@@ -1,13 +1,13 @@
 # KJ
 
-**KJ** (pronuncia *Kay Jay*) è una DAW open source in progettazione per chi compone, registra e mixa. Il progetto musicale resta modificabile dal musicista. Se lo desidera, può collegare Codex alla sessione e chiedergli di lavorare sulle stesse note, clip, automazioni e tracce.
+**KJ** (pronounced *Kay Jay*) is an open-source DAW in development for musicians who compose, record, and mix. Musicians can edit projects directly and optionally connect Codex to work on the same notes, clips, automation, and tracks.
 
-La prima dimostrazione prevista parte da un beat esistente. Codex ne legge il drum mapping, cambia gli accenti degli hi-hat in una variante e restituisce una breve anteprima audio. Il musicista può conservare la variante, modificarla a mano o tornare all'originale.
+The first planned demo starts with an existing beat. Codex reads the drum mapping, adjusts the hi-hat accents in a variant, and returns a short audio preview. The musician can keep the variant, edit it manually, or return to the original.
 
-## Documentazione di sviluppo
+## Developer documentation
 
-- [Specifica di prodotto e contratti](SPEC.md) — comportamento atteso della DAW completa e invarianti comuni.
-- [Stack e licenza](docs/stack.md) — raccomandazioni di progetto, alternative e decisioni aperte.
-- [Piano implementativo](docs/piano.md) — incrementi verificabili, a partire dall'integrazione con Codex.
+- [Product specification](SPEC.md) — full DAW requirements and shared contracts.
+- [Technology stack and licensing](docs/stack.md) — recommendations, alternatives, and open decisions.
+- [Implementation plan](docs/implementation-plan.md) — verifiable milestones starting with Codex integration.
 
-Il repository contiene la documentazione iniziale. La prima build eseguibile è prevista nella milestone M1. Il testo di licenza presente è la [GNU GPL versione 2](LICENSE).
+The first runnable build is planned for M1. The repository includes the [GNU GPL version 2](LICENSE) license text.

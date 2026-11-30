@@ -1,63 +1,63 @@
-# KJ · Specifica di prodotto e architettura
+# KJ · Product and architecture specification
 
-Bozza 0.1 · 30 novembre 2026. La visione deriva dai messaggi V1–V3 riportati nel dossier *DAW Project Vision*. Il nome KJ, la priorità a Codex e il rinvio dell'harness interno derivano dal mandato corrente. I contratti qui proposti danno una base verificabile al lavoro. L'ordine di consegna è nel [piano](docs/piano.md).
+Draft 0.1 · November 30, 2026. The product vision comes from messages V1–V3 in the *DAW Project Vision* dossier. The current project brief establishes the KJ name, prioritizes Codex, and defers a built-in harness. The proposed contracts provide a testable baseline. Delivery order is in the [implementation plan](docs/implementation-plan.md).
 
-## Requisiti del prodotto finale
+## Full product requirements
 
-| ID | Capacità | Prova dal punto di vista del musicista |
+| ID | Capability | Musician-facing acceptance test |
 | --- | --- | --- |
-| KJ-01 | Produzione manuale completa | Con l'agente scollegato, importare un sample, registrare audio e MIDI, programmare un pattern, editare nel piano roll, arrangiare sulla timeline, automatizzare un effetto, mixare ed esportare. |
-| KJ-02 | API comune a GUI, script e agenti | Spostare una nota dalla GUI e con l'API su due copie equivalenti produce lo stesso diff musicale e lo stesso undo. Ogni nuova operazione musicale espone schema, unità e comportamento. |
-| KJ-03 | Programmazione musicale generale | Uno script con cicli, funzioni, condizioni e seed genera tre arpeggi a partire dalle note selezionate. Gli output restano note indipendentemente dalla disponibilità del runtime o del provider. |
-| KJ-04 | Agenti esterni via MCP | Da una richiesta musicale, Codex scopre sessione, mapping e primitive, prepara una modifica, ne osserva il risultato e la corregge. Il produttore può interrompere l'intervento. |
-| KJ-05 | Varianti ascoltabili e reversibili | Da un beat si aprono due alternative, si confrontano nel piano roll e all'ascolto, poi si importano solo gli accenti di una delle due. |
-| KJ-06 | Mixer osservabile | Su kick e basso l'agente misura livelli e spettro, modifica gain o sidechain in una variante e ripete la misura sullo stesso intervallo. Il produttore sceglie il mix. |
-| KJ-07 | Hosting e multicore | Due catene indipendenti possono lavorare in parallelo. Sul bus il risultato conserva ordine causale, allineamento e compensazione della latenza. |
-| KJ-08 | Continuità della sessione | Con agente disconnesso si continua a suonare. Alla riapertura, asset e plugin mancanti sono identificabili e sostituibili conservando clip, routing e stato salvato. |
+| KJ-01 | Complete manual production | With the agent disconnected, import a sample, record audio and MIDI, program a pattern, edit in the piano roll, arrange on the timeline, automate an effect, mix, and export. |
+| KJ-02 | Shared API for GUI, scripts, and agents | Moving a note through the GUI and the API on equivalent copies produces the same musical diff and undo. Each new musical operation exposes its schema, units, and behavior. |
+| KJ-03 | General-purpose musical scripting | A script with loops, functions, conditions, and a seed generates three arpeggios from selected notes. The results remain editable as notes regardless of provider or runtime availability. |
+| KJ-04 | External agents through MCP | Given a musical request, Codex discovers the session, mapping, and primitives, prepares an edit, observes the result, and refines it. The producer can stop the operation. |
+| KJ-05 | Audible and reversible variants | Create two beat alternatives, compare them in the piano roll and by ear, then import only the accents from one variant. |
+| KJ-06 | Observable mixer | The agent measures kick and bass levels and spectra, adjusts gain or sidechain settings in a variant, and repeats the measurements over the same interval. The producer chooses the mix. |
+| KJ-07 | Hosting and multicore processing | Two independent chains can run in parallel. The bus output preserves causal ordering, alignment, and latency compensation. |
+| KJ-08 | Session continuity | Playback continues if the agent disconnects. Reopening a project identifies missing assets and plugins and supports replacement while preserving clips, routing, and saved state. |
 
-Nella DAW completa il producer opera da browser di sample, step sequencer, piano roll, arrangement, mixer e cronologia. La selezione indica all'agente l'oggetto suggerito. Tracce protette e perimetro autorizzato delimitano le scritture. L'interfaccia presenta «Ascolta variante», «Tieni», «Scarta» e differenze musicali comprensibili. Un pannello per un agente integrato resta un'evoluzione possibile.
+The full DAW gives producers a sample browser, step sequencer, piano roll, arrangement, mixer, and history. Selection suggests a target to the agent. Protected tracks and permissions constrain writes. The interface offers “Audition variant,” “Keep,” and “Discard,” alongside readable musical differences. An integrated agent panel remains a possible extension.
 
-## Modello canonico e persistenza
+## Canonical model and persistence
 
-Il progetto contiene mappa di tempo e metrica, marker, tracce, pattern, istanze di clip, note, CC/MPE, asset audio, strumenti, effetti, parametri, automazioni, modulazioni, bus e collegamenti. Un'istanza di pattern condiviso distingue la modifica del pattern dalla creazione di una copia locale. Ogni oggetto ha un ID stabile. Il riordino delle tracce conserva i riferimenti di routing e automazione.
+The project contains tempo and meter maps, markers, tracks, patterns, clip instances, notes, CC/MPE events, audio assets, instruments, effects, parameters, automation, modulation, buses, and connections. A shared pattern instance distinguishes editing the source pattern from making a local copy. Each object has a stable ID. Track reordering preserves routing and automation references.
 
-Proposta temporale: posizione e durata musicali in quarti razionali, offset audio in frame interi alla frequenza dichiarata. Gli intervalli includono l'inizio ed escludono la fine. Il motore converte attraverso la mappa di tempo con arrotondamento al frame più vicino al confine di rendering. Una variazione di BPM conserva le posizioni musicali MIDI. La politica di time-stretch delle clip audio deve essere esplicita per clip.
+Represent musical positions and durations as rational quarter-note units and audio offsets as integer frames at the declared sample rate. Intervals include the start and exclude the end. The engine converts through the tempo map and rounds to the nearest frame at the render boundary. Tempo changes preserve MIDI positions in musical time. Each audio clip declares a time-stretch policy.
 
-Il primo formato è una cartella con manifesto JSON versionato, snapshot di revisione e asset immutabili identificati da hash. Pubblicare gli asset e la revisione prima di sostituire atomicamente il riferimento corrente. Al riavvio si apre l'ultima revisione completa. Testare migrazione su copia, riferimenti mancanti e formato futuro con diagnosi leggibile. Selezione, playhead e meter hanno durata di sessione. Il materiale generato è salvato nel progetto; uno script persistente può conservare anche seed, versione e parametri. Rigenerare su una variante preserva gli interventi manuali.
+The initial project format is a directory with a versioned JSON manifest, revision snapshots, and immutable assets identified by hash. Publish assets and the revision before atomically replacing the current reference. On restart, open the last complete revision. Test migration on a copy, missing references, and readable diagnostics for newer unsupported formats. Selection, playhead, and meters are session state. Save generated material in the project. Persistent scripts can also retain their seed, version, and parameters. Regenerating into a variant preserves manual edits.
 
-## API, transazioni e cronologia
+## API, transactions, and history
 
-Un solo servizio di controllo possiede lo stato scrivibile. GUI, CLI di test e ponte MCP invocano lo stesso catalogo versionato di query e comandi. Ogni schema dichiara tipi, unità, range, permessi, esempi ed errori. Le query ampie accettano filtro, limite e cursore associato a una revisione.
+One control service owns writable state. The GUI, test CLI, and MCP bridge use the same versioned catalog of queries and commands. Each schema declares types, units, ranges, permissions, examples, and errors. Broad queries accept a filter, a limit, and a cursor tied to a revision.
 
-Una transazione identifica sessione, variante, revisione di base e ID di richiesta. Il controllo verifica autorizzazione, revisione, riferimenti, unità e vincoli su tutto il batch. Un successo pubblica una sola revisione e un diff con ID e campi prima/dopo. Un errore scarta l'intero batch. Ripetere la medesima richiesta restituisce l'esito originale; riusare l'ID con contenuto diverso produce errore. Una base superata restituisce la revisione corrente e richiede una nuova lettura. Esempi di codici stabili: `stale_revision`, `protected_object`, `invalid_value`, `missing_asset`, `session_closed`. Un errore indica anche l'operazione interessata.
+Transactions identify the session, variant, base revision, and request ID. The service validates authorization, revision, references, units, and constraints for the entire batch. Success publishes one revision and a diff with object IDs and before-and-after values. Failure discards the batch. An identical replay returns the original result. Reusing its ID with different content raises an error. A stale base returns the current revision and requires a fresh read. Stable errors include `stale_revision`, `protected_object`, `invalid_value`, `missing_asset`, and `session_closed`. Errors identify the affected operation.
 
-Undo e redo raggruppano il gesto o batch. Un checkpoint dà un nome a una revisione immutabile; una variante nasce da quel checkpoint. Integrare selettivamente significa confrontare base comune, sorgente e destinazione. Modifiche disgiunte possono unirsi; due valori cambiati diversamente sullo stesso campo richiedono una scelta. Per un parametro automatizzato occorre preservare anche il plugin di destinazione. Uno stato plugin opaco si ripristina come unità. Anteprime e file esportati riportano revisione, intervallo e impostazioni. L'export su disco è un job distinto dall'undo musicale.
+Undo and redo operate on a gesture or batch. A checkpoint names an immutable revision. A variant starts from a checkpoint. Selective integration compares a common base, source, and destination. Disjoint changes can merge. Different edits to the same field require a choice. An automated parameter requires its destination plugin. Opaque plugin state is restored as a unit. Previews and exports carry revision, range, and settings. Disk export is a job separate from musical undo.
 
-## Collegamento con Codex e scripting
+## Codex integration and scripting
 
-Codex avvia il ponte MCP via stdio. Il ponte si collega al servizio KJ locale già aperto tramite IPC per utente. Con due progetti aperti, KJ mostra nome e sessione da autorizzare. Il collegamento è revocabile e legato al progetto. Per default l'agente scrive in una variante; il musicista sceglie se integrarla. Il client esterno può inviare al proprio provider i dati ricevuti. Il collegamento esplicita quali dati vengono esposti; l'accesso a note e misure e la condivisione di audio sono consensi distinti.
+Codex starts the MCP bridge over stdio. The bridge connects to the running KJ service over per-user local IPC. When two projects are open, KJ displays the project name and session for authorization. Connections are revocable and scoped to the project. Agent writes default to a variant, and the musician decides whether to integrate it. The external client may send received data to its provider. Authorization shows what data is exposed. Consent for notes and measurements is separate from consent to share audio.
 
-| Tool MCP proposto | Contratto minimo |
+| Proposed MCP tool | Minimum contract |
 | --- | --- |
-| `session_context` | Restituisce sessione autorizzata, revisione, tempo, selezione, mapping e permessi. |
-| `api_describe` | Cerca primitive per dominio e restituisce schema ed esempi alla versione negoziata. |
-| `project_query` | Legge entità e relazioni alla revisione indicata con paginazione. |
-| `script_run` | Esegue su snapshot in modalità prova o applicazione. La prova restituisce diff previsto; l'applicazione verifica ancora la base e registra un batch atomico. |
-| `revision` | Crea o scarta una variante, confronta revisioni e applica modifiche selezionate nei limiti del consenso. |
-| `render` | Avvia un job cancellabile su un intervallo e una revisione. Ritorna ID, stato, riferimento all'anteprima e misure con unità. |
+| `session_context` | Returns the authorized session, revision, tempo, selection, mapping, and permissions. |
+| `api_describe` | Searches primitives by domain and returns schemas and examples for the negotiated version. |
+| `project_query` | Reads paginated entities and relationships at a specified revision. |
+| `script_run` | Runs against a snapshot in preview or apply mode. Preview returns the proposed diff. Apply rechecks the base and records an atomic batch. |
+| `revision` | Creates or discards a variant, compares revisions, and integrates selected changes within granted permissions. |
+| `render` | Starts a cancellable render for an interval and revision. Returns job ID, status, preview reference, and measurements with units. |
 
-Il runtime proposto è Lua con un modulo musicale KJ per query, note, durate, parametri, batch e random con seed. L'agente può scrivere un algoritmo nuovo per ogni richiesta. Un worker isolato riceve uno snapshot e restituisce operazioni al servizio di controllo. Esporre solo librerie autorizzate, escludere shell, rete, caricamento nativo e accesso diretto ai file; imporre limiti a istruzioni, memoria, tempo e dimensione del batch. Annullamento o crash prima del commit scartano le operazioni. I moduli DSP offline e le estensioni future dichiarano versione, capacità e dipendenze. Codex gestisce ragionamento, conversazione e credenziali del modello.
+Lua is the proposed runtime, with a musical KJ module for queries, notes, durations, parameters, batches, and seeded randomness. The agent can write a new algorithm per request. An isolated worker receives a snapshot and returns operations to the control service. Allowlist libraries, exclude shell, network, native loading, and direct filesystem access, and bound instructions, memory, time, and batch size. Cancellation or a crash before commit discards pending operations. Offline DSP modules and future extensions declare versions, capabilities, and dependencies. Codex handles reasoning, conversation, and model credentials.
 
-## Audio, osservazione e prestazioni
+## Audio, measurement, and performance
 
-Il controllo compila il routing in un piano di esecuzione immutabile. Il motore lo adotta al confine di blocco, con rilascio delle vecchie risorse fuori dal callback. Buffer e worker sono preallocati. Accessi a disco, script, analisi pesante, rete e attese su lock contesi appartengono ad altri thread. Rendering offline e playback condividono il grafo DSP.
+The control service compiles routing into an immutable execution plan. The engine adopts it at a block boundary and releases old resources outside the callback. Preallocate buffers and workers. Disk access, scripts, heavy analysis, network I/O, and waits on contended locks run elsewhere. Offline rendering and playback share the DSP graph.
 
-Per ogni blocco, strumenti, insert, send, bus e sidechain dichiarano dipendenze. Si parallelizzano i rami pronti; una catena seriale mantiene l'ordine. I cicli richiedono un ritardo esplicito. La latenza dichiarata dai plugin entra nella compensazione. Monitoraggio live e tracce prevedibili hanno budget distinti; freeze, bounce e calcolo anticipato sono disponibili dove lo stato è riproducibile. Un adapter VST3, CLAP o AU traduce eventi, parametri esposti, cambi di latenza e stato. L'isolamento dei plugin instabili va misurato rispetto al costo IPC.
+For each block, instruments, inserts, sends, buses, and sidechains declare dependencies. Ready branches can run in parallel. Serial chains preserve their order. Cycles require an explicit delay. Plugin-reported latency feeds compensation. Live monitoring and predictable tracks have separate budgets. Freeze, bounce, and anticipatory processing are available where state is reproducible. VST3, CLAP, and AU adapters translate events, exposed parameters, latency changes, and state. Measure plugin isolation against its IPC latency cost.
 
-L'agente può richiedere clip, stem, bus o master con intervallo e frequenza espliciti. Prima misura: sample peak e RMS in dBFS per canale, con convenzione dichiarata per il silenzio. In seguito aggiungere true peak, LUFS, transienti, FFT, fase e accesso a blocchi PCM autorizzati. I confronti registrano stato iniziale, preroll e coda. Per DSP nativo deterministico si confrontano campioni con tolleranza dichiarata; per plugin esterni si verificano ripristino e misure su fixture note.
+The agent can request clips, stems, buses, or master output with explicit intervals and sample rates. Start with per-channel sample peak and RMS in dBFS and declare how silence is represented. Extend to true peak, LUFS, transients, FFT, phase, and authorized PCM blocks. Comparisons record initial state, preroll, and tail. Compare deterministic native DSP samples with a declared tolerance. Verify state restoration and measurements using known fixtures for third-party plugins.
 
-A 48 kHz e 128 frame il budget nominale è circa 2,67 ms per blocco. Il benchmark riporta hardware, driver, buffer, grafo, costo per nodo, p99, massimo, underrun e percorso critico. Il target di prodotto per latenza e carico si decide dopo il confronto con l'esecutore seriale.
+At 48 kHz and 128 frames, the nominal budget is about 2.67 ms per block. Benchmarks report hardware, driver, buffer size, graph, per-node cost, p99, maximum duration, underruns, and critical path. Set product targets for latency and load after comparing with the serial executor.
 
-## Decisioni aperte
+## Open decisions
 
-Confermare piattaforme di rilascio, variante GPL, backend audio professionali e requisiti di accessibilità. Validare risoluzione temporale e migrazioni su progetti reali, limiti del runtime, portabilità di plugin e policy per asset esterni. Multi-macchina, marketplace ed eventuale harness in abbonamento richiedono una decisione di prodotto dedicata.
+Confirm release platforms, GPL variant, professional audio backends, and accessibility requirements. Validate time resolution and migrations on real projects, along with runtime limits, plugin portability, and external asset policy. Distributed processing across machines, a marketplace, and a potential subscription harness need separate product decisions.
