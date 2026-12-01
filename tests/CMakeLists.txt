@@ -7,6 +7,7 @@ FetchContent_Declare(Catch2
 FetchContent_MakeAvailable(Catch2)
 add_executable(kj-tests unit/core.cpp)
 kj_configure(kj-tests)
+target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
 target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence Threads::Threads)
 foreach(tier unit contract persistence audio)
     add_test(NAME ${tier} COMMAND kj-tests "[${tier}]")

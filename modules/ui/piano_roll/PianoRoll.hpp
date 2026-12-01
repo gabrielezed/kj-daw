@@ -1,0 +1,425 @@
+#pragma once
+
+#include "../components/TimeGrid.hpp"
+#include "../core/WorkspaceState.hpp"
+#include <optional>
+
+namespace kj::ui {
+
+class PianoRoll final : public juce::Component {
+public:
+    PianoRoll(WorkspaceState& model, Theme& appearance) : state(model), theme(appearance) {
+        setTitle("Piano roll and velocity editor");
+        setDescription("Draw or double-click to create notes. Drag notes or their right edges. Shift-drag to select in a rectangle.");
+        setWantsKeyboardFocus(true);
+        setMouseClickGrabsKeyboardFocus(true);
+    }
+
+    std::function<void(Tick)> seek;
+    std::function<void(const juce::String&)> report;
+    Timeline timeline{0, 94, 18};
+    Tick playhead{};
+    std::int64_t snap{ticks_per_quarter / 4};
+    bool draw{true};
+
+    void changed_clip() {
+        if (shown_clip == state.selection.clip && shown_generation == state.generation) return;
+        shown_clip = state.selection.clip;
+        shown_generation = state.generation;
+        cancel();
+        timeline.offset = 0;
+        const auto v = locate(*state.view.project, shown_clip);
+        int middle = 64;
+        int highest = 64;
+        if (v.clip && !v.clip->notes.empty()) {
+            const auto pitch_of = [](const Note& n) { return n.data.pitch; };
+            const auto [low, high] = std::ranges::minmax_element(v.clip->notes, {}, pitch_of);
+            middle = static_cast<int>((low->data.pitch + high->data.pitch) / 2);
+            highest = static_cast<int>(high->data.pitch);
+        }
+        top_pitch = std::clamp(std::max(highest + 1, middle + visible_rows() / 2), 0, 127);
+    }
+
+    bool cancel() {
+        const auto result = gesture.has_value();
+        gesture.reset();
+        repaint();
+        return result;
+    }
+
+    void paint(juce::Graphics& g) override {
+        const auto& p = theme.colors;
+        const auto v = locate(*state.view.project, state.selection.clip);
+        g.fillAll(p.well);
+        g.setColour(p.panel);
+        g.fillRect(0, 0, getWidth(), ruler_height);
+        g.fillRect(0, 0, keyboard_width, getHeight());
+        if (!v.clip) {
+            text(g, "Select a MIDI clip to edit its notes", {14, 42, getWidth() - 28, 22}, p.muted);
+            return;
+        }
+        text(g, "PITCH", {11, 0, keyboard_width - 12, ruler_height}, p.muted, 11, true);
+        {
+            juce::Graphics::ScopedSaveState guard(g);
+            g.reduceClipRegion(0, ruler_height, getWidth(), notes_bottom() - ruler_height);
+            for (int pitch = top_pitch; pitch >= 0 && y(pitch) < notes_bottom(); --pitch) {
+                const auto top = y(pitch);
+                const auto black = black_key(pitch);
+                g.setColour(black ? p.alternate : p.well);
+                g.fillRect(0, top, getWidth(), pitch_height);
+                if (black) {
+                    g.setColour(p.muted.interpolatedWith(p.backdrop, 0.30f));
+                    g.fillRect(0, top + 1, keyboard_width - 30, pitch_height - 2);
+                }
+                g.setColour(pitch % 12 == 0 ? p.line : p.grid);
+                g.drawHorizontalLine(top + pitch_height - 1, 0, static_cast<float>(getWidth()));
+                if (pitch % 12 == 0 || pitch_height >= 20)
+                    text(g, pitch_name(pitch), {keyboard_width - 31, top, 30, pitch_height}, p.muted, 11, pitch % 12 == 0);
+            }
+        }
+        g.setColour(p.panel);
+        g.fillRect(0, notes_bottom(), getWidth(), velocity_height);
+        text(g, "VELOCITY", {9, notes_bottom() + 3, keyboard_width - 12, 16}, p.muted, 11, true);
+        text(g, "127", {9, notes_bottom() + 21, keyboard_width - 12, 14}, p.muted, 10);
+        text(g, "1", {9, getHeight() - 17, keyboard_width - 12, 13}, p.muted, 10);
+
+        const auto end = timeline.x(v.clip->length.value);
+        {
+            juce::Graphics::ScopedSaveState guard(g);
+            g.reduceClipRegion(keyboard_width, 0, getWidth() - keyboard_width, getHeight());
+            g.setOrigin(keyboard_width, 0);
+            const auto length = getWidth() - keyboard_width;
+            const auto outside = std::clamp(static_cast<int>(end), 0, length);
+            g.setColour(p.backdrop.withAlpha(0.7f));
+            g.fillRect(outside, ruler_height, length - outside, getHeight() - ruler_height);
+            draw_grid(g, p, timeline, length, getHeight(), v.clip->length.value);
+            g.setColour(p.line);
+            g.drawHorizontalLine(notes_bottom(), 0, static_cast<float>(length));
+            g.drawVerticalLine(static_cast<int>(end), 0, static_cast<float>(getHeight()));
+            for (std::size_t index = 0; index < v.clip->notes.size(); ++index) {
+                const auto& note = v.clip->notes[index];
+                draw_velocity(g, p, note, state.selection.notes.contains(note.id),
+                              handle_offset(index));
+            }
+            {
+                juce::Graphics::ScopedSaveState note_guard(g);
+                g.reduceClipRegion(0, ruler_height, length, notes_bottom() - ruler_height);
+                for (const auto& note : v.clip->notes) {
+                    const auto selected = state.selection.notes.contains(note.id);
+                    draw_note(g, p, note.data, selected, selected && moving() ? 0.30f : 1.0f);
+                }
+                if (gesture) {
+                    if (gesture->mode == Mode::box) {
+                        auto box = drag_box().translated(-keyboard_width, 0);
+                        g.setColour(p.accent.withAlpha(0.16f));
+                        g.fillRect(box);
+                        g.setColour(p.accent);
+                        g.drawRect(box);
+                    } else if (gesture->mode == Mode::create) {
+                        draw_note(g, p, gesture->created, true, 0.85f);
+                    } else {
+                        for (const auto& item : gesture->notes) draw_note(g, p, adjusted(item), true, 0.85f);
+                    }
+                }
+            }
+            if (gesture && gesture->mode == Mode::velocity && !gesture->notes.empty()) {
+                for (const auto& item : gesture->notes) {
+                    auto updated = item;
+                    updated.data = adjusted(item);
+                    draw_velocity(g, p, updated, true, 0);
+                }
+                const auto value = adjusted(gesture->notes.front()).velocity;
+                const int x = std::clamp(gesture->point.x - keyboard_width + 9, 2, std::max(2, length - 48));
+                g.setColour(p.panel);
+                g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(notes_bottom() + 4), 40.0f, 19.0f, 3.0f);
+                text(g, juce::String(value), {x + 5, notes_bottom() + 4, 38, 19}, p.accent, 12, true);
+            }
+            const auto relative = playhead.value - v.clip->start.value;
+            if (relative >= 0 && relative <= v.clip->length.value)
+                draw_playhead(g, p, timeline.x(relative), getHeight());
+        }
+        g.setColour(hasKeyboardFocus(false) ? p.focus : p.line);
+        g.drawVerticalLine(keyboard_width - 1, 0, static_cast<float>(getHeight()));
+        g.drawHorizontalLine(notes_bottom(), 0, static_cast<float>(getWidth()));
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override {
+        cancel();
+        const auto v = locate(*state.view.project, state.selection.clip);
+        if (!v.clip || e.x < keyboard_width) return;
+        const auto& clip = *v.clip;
+        const auto tick = timeline.tick(e.x - keyboard_width);
+        if (e.y < ruler_height) {
+            if (seek) seek({clip.start.value + std::clamp(snap_to(tick, snap), std::int64_t{}, clip.length.value)});
+            return;
+        }
+        state.selection.piano = true;
+        const auto* hit = e.y >= notes_bottom() ? velocity_hit(e.getPosition(), clip) : note_hit(e.getPosition(), clip);
+        if (e.mods.isPopupMenu()) {
+            if (hit && !state.selection.notes.contains(hit->id)) {
+                state.selection.notes = {hit->id};
+                state.publish();
+            }
+            if (hit) note_menu();
+            return;
+        }
+        const bool toggle = e.mods.isShiftDown() || e.mods.isCommandDown();
+        Gesture next{Mode::box, state.view.revision, state.generation, clip.id,
+                     e.getPosition(), e.getPosition(), {}, {}, 0, 0, 0, false, toggle};
+        if (hit) {
+            if (toggle && e.y < notes_bottom()) {
+                if (!state.selection.notes.erase(hit->id)) state.selection.notes.insert(hit->id);
+                state.publish();
+                return;
+            }
+            if (!state.selection.notes.contains(hit->id)) state.selection.notes = {hit->id};
+            if (e.y >= notes_bottom()) next.mode = Mode::velocity;
+            else next.mode = std::abs(e.x - keyboard_width -
+                                      timeline.x(hit->data.start.value + hit->data.duration.value)) <= 6
+                           ? Mode::resize : Mode::move;
+            next.anchor = next.mode == Mode::resize ? hit->data.start.value + hit->data.duration.value
+                                                   : hit->data.start.value;
+            for (const auto& note : clip.notes)
+                if (state.selection.notes.contains(note.id)) next.notes.push_back(note);
+        } else if (e.y < notes_bottom() && (draw || e.getNumberOfClicks() > 1) && !toggle) {
+            const auto start = std::clamp(snap_to(tick, snap), std::int64_t{}, clip.length.value - 1);
+            next.mode = Mode::create;
+            next.created = {{start}, {std::min(last_duration, clip.length.value - start)},
+                            static_cast<unsigned>(pitch_at(e.y)), velocity};
+            next.changed = true;
+        } else if (e.y >= notes_bottom()) {
+            return;
+        } else if (!toggle) {
+            state.selection.notes.clear();
+        }
+        gesture = std::move(next);
+        state.publish();
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override {
+        if (!gesture || gesture->generation != state.generation || gesture->base != state.view.revision) return;
+        auto& d = *gesture;
+        const auto view = locate(*state.view.project, d.clip);
+        if (!view.clip) return;
+        d.point = e.getPosition();
+        const auto& clip = *view.clip;
+        if (d.mode == Mode::box) {
+            d.changed = e.getDistanceFromDragStart() > 2;
+        } else if (d.mode == Mode::create) {
+            const auto end = snap_to(timeline.tick(e.x - keyboard_width), snap);
+            if (e.getDistanceFromDragStart() > 3)
+                d.created.duration.value = std::clamp(end - d.created.start.value, std::int64_t{1},
+                                                     clip.length.value - d.created.start.value);
+        } else if (d.mode == Mode::velocity) {
+            d.velocity_delta = static_cast<int>(std::lround((d.origin.y - e.y) * 127.0 / (velocity_height - 12)));
+            d.changed = d.velocity_delta != 0;
+        } else {
+            const auto delta = static_cast<std::int64_t>(std::llround((e.x - d.origin.x) / timeline.pixels_per_tick()));
+            d.delta = snap_to(d.anchor + delta, snap) - d.anchor;
+            d.pitch_delta = d.mode == Mode::move ? pitch_at(e.y) - pitch_at(d.origin.y) : 0;
+            for (const auto& item : d.notes) {
+                const auto& n = item.data;
+                const auto remaining = clip.length.value - n.start.value - n.duration.value;
+                d.delta = std::clamp(d.delta, d.mode == Mode::move ? -n.start.value : 1 - n.duration.value, remaining);
+                d.pitch_delta = std::clamp(d.pitch_delta, -static_cast<int>(n.pitch), 127 - static_cast<int>(n.pitch));
+            }
+            d.changed = d.delta != 0 || d.pitch_delta != 0;
+        }
+        repaint();
+    }
+
+    void mouseUp(const juce::MouseEvent&) override {
+        if (!gesture) return;
+        const auto& d = *gesture;
+        if (d.generation != state.generation || d.base != state.view.revision) {
+            cancel();
+            return;
+        }
+        if (!d.changed) { cancel(); return; }
+        try {
+            if (d.mode == Mode::box) {
+                if (const auto v = locate(*state.view.project, d.clip); v.clip) {
+                    for (const auto& note : v.clip->notes) {
+                        if (drag_box().intersects(note_box(note.data).translated(keyboard_width, 0).getSmallestIntegerContainer()))
+                            state.selection.notes.insert(note.id);
+                    }
+                }
+                state.publish();
+            } else if (d.mode == Mode::create) {
+                const auto created = d.created;
+                const std::array<Command, 1> commands{AddNote{d.clip, created}};
+                const auto ids = state.commit(commands, d.base);
+                state.selection.notes = {{ids.front()}};
+                last_duration = created.duration.value;
+                state.publish();
+            } else {
+                std::vector<Command> commands;
+                const auto new_velocity = adjusted(d.notes.front()).velocity;
+                for (const auto& item : d.notes) {
+                    const auto next = adjusted(item);
+                    if (item.data != next) commands.emplace_back(EditNote{item.id, next});
+                }
+                if (d.mode == Mode::velocity) velocity = new_velocity;
+                state.commit(commands, d.base);
+            }
+        } catch (const std::exception& e) {
+            if (report) report(e.what());
+        }
+        cancel();
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override {
+        const auto v = locate(*state.view.project, state.selection.clip);
+        const auto* hit = v.clip && e.y < notes_bottom() ? note_hit(e.getPosition(), *v.clip) : nullptr;
+        const auto edge = hit && std::abs(e.x - keyboard_width -
+                     timeline.x(hit->data.start.value + hit->data.duration.value)) <= 6;
+        setMouseCursor(edge ? juce::MouseCursor::LeftRightResizeCursor
+            : draw && e.y > ruler_height && e.y < notes_bottom() ? juce::MouseCursor::CrosshairCursor
+            : juce::MouseCursor::NormalCursor);
+    }
+
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
+        if (e.mods.isAltDown()) {
+            const auto anchor = pitch_at(e.y);
+            pitch_height = std::clamp(pitch_height + static_cast<int>(std::lround(wheel.deltaY * 7)), 9, 32);
+            top_pitch = std::clamp(anchor + (e.y - ruler_height) / pitch_height, 0, 127);
+        } else if (e.mods.isCommandDown() || e.mods.isCtrlDown()) {
+            timeline.zoom(std::pow(2.0, wheel.deltaY), std::max(0, e.x - keyboard_width));
+        } else if (e.mods.isShiftDown() || wheel.deltaX != 0.0f) {
+            timeline.scroll(-300.0 * (wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY));
+        } else {
+            top_pitch = std::clamp(top_pitch + static_cast<int>(std::lround(wheel.deltaY * 12)),
+                                   std::min(127, visible_rows() - 1), 127);
+        }
+        repaint();
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override {
+        if (key == juce::KeyPress::escapeKey) return cancel();
+        return false;
+    }
+
+private:
+    WorkspaceState& state;
+    Theme& theme;
+    ClipId shown_clip;
+    std::uint64_t shown_generation{};
+    int top_pitch{75};
+    int pitch_height{12};
+    unsigned velocity{96};
+    std::int64_t last_duration{ticks_per_quarter / 2};
+    enum class Mode { box, move, resize, velocity, create };
+    struct Gesture {
+        Mode mode;
+        Revision base;
+        std::uint64_t generation;
+        ClipId clip;
+        juce::Point<int> origin, point;
+        std::vector<Note> notes;
+        NoteData created;
+        std::int64_t delta;
+        int pitch_delta, velocity_delta;
+        bool changed, additive;
+        std::int64_t anchor{};
+    };
+    std::optional<Gesture> gesture;
+
+    int notes_bottom() const { return std::max(ruler_height, getHeight() - velocity_height); }
+    int visible_rows() const { return std::max(1, (notes_bottom() - ruler_height) / pitch_height); }
+    int y(int pitch) const { return ruler_height + (top_pitch - pitch) * pitch_height; }
+    int pitch_at(int coordinate) const {
+        return std::clamp(top_pitch - (std::max(ruler_height, coordinate) - ruler_height) / pitch_height, 0, 127);
+    }
+    bool moving() const { return gesture && gesture->changed &&
+        (gesture->mode == Mode::move || gesture->mode == Mode::resize); }
+    int handle_offset(std::size_t index) const { return static_cast<int>(index % 5) * 3; }
+    juce::Rectangle<int> drag_box() const { return juce::Rectangle<int>(gesture->origin, gesture->point); }
+
+    NoteData adjusted(const Note& note) const {
+        auto n = note.data;
+        const auto& d = *gesture;
+        if (d.mode == Mode::move) {
+            n.start.value += d.delta;
+            n.pitch = static_cast<unsigned>(static_cast<int>(n.pitch) + d.pitch_delta);
+        }
+        if (d.mode == Mode::resize) n.duration.value += d.delta;
+        if (d.mode == Mode::velocity)
+            n.velocity = static_cast<unsigned>(std::clamp(static_cast<int>(n.velocity) + d.velocity_delta, 1, 127));
+        return n;
+    }
+
+    juce::Rectangle<float> note_box(const NoteData& n) const {
+        const auto x = timeline.x(n.start.value);
+        return {x + 0.5f, static_cast<float>(y(static_cast<int>(n.pitch)) + 1),
+                std::max(3.0f, timeline.x(n.start.value + n.duration.value) - x - 1),
+                static_cast<float>(pitch_height - 2)};
+    }
+
+    const Note* note_hit(juce::Point<int> point, const MidiClip& clip) const {
+        if (point.y < ruler_height || point.y >= notes_bottom()) return nullptr;
+        for (auto it = clip.notes.rbegin(); it != clip.notes.rend(); ++it)
+            if (note_box(it->data).contains(static_cast<float>(point.x - keyboard_width), static_cast<float>(point.y)))
+                return &*it;
+        return nullptr;
+    }
+
+    int velocity_top(unsigned v) const { return getHeight() - 5 - static_cast<int>(v) * (velocity_height - 12) / 127; }
+    const Note* velocity_hit(juce::Point<int> point, const MidiClip& clip) const {
+        const Note* result = nullptr;
+        float minimum = 100.0f;
+        for (std::size_t index = 0; index < clip.notes.size(); ++index) {
+            const auto& n = clip.notes[index];
+            const auto dx = std::abs(keyboard_width + timeline.x(n.data.start.value) + handle_offset(index) - point.x);
+            const auto dy = std::abs(velocity_top(n.data.velocity) - point.y);
+            const auto score = dx * 2 + static_cast<float>(dy) * 0.34f;
+            if (dx <= 9 && point.y >= velocity_top(n.data.velocity) - 8 && score <= minimum) {
+                result = &n;
+                minimum = score;
+            }
+        }
+        return result;
+    }
+
+    void draw_note(juce::Graphics& g, const Palette& p, const NoteData& n, bool selected, float alpha) const {
+        const auto box = note_box(n);
+        if (box.getRight() < 0 || box.getX() >= getWidth() - keyboard_width ||
+            box.getBottom() < ruler_height || box.getY() >= notes_bottom()) return;
+        g.setColour((selected ? p.accent : track_colour(state.selection.track.value))
+                        .withAlpha((0.55f + static_cast<float>(n.velocity) / 300.0f) * alpha));
+        g.fillRoundedRectangle(box, 2.0f);
+        g.setColour((selected ? p.ink : p.accent).withAlpha(alpha * 0.8f));
+        g.drawRoundedRectangle(box, 2.0f, selected ? 1.25f : 0.6f);
+        if (selected && box.getWidth() > 12) g.fillRect(box.getRight() - 3, box.getY() + 2, 1.0f, box.getHeight() - 4);
+        if (box.getWidth() > 46 && pitch_height >= 13)
+            text(g, pitch_name(static_cast<int>(n.pitch)), box.toNearestInt().reduced(5, 0),
+                 juce::Colours::white, 10, true);
+    }
+
+    void draw_velocity(juce::Graphics& g, const Palette& p, const Note& n, bool selected, int offset) const {
+        const auto x = timeline.x(n.data.start.value) + static_cast<float>(offset);
+        const auto top = velocity_top(n.data.velocity);
+        if (x < -5 || x > getWidth() - keyboard_width + 3.0f) return;
+        g.setColour((selected ? p.accent : track_colour(state.selection.track.value)).withAlpha(selected ? 1.0f : 0.55f));
+        g.fillRect(x, static_cast<float>(top), selected ? 3.0f : 2.0f, static_cast<float>(getHeight() - 4 - top));
+        g.fillEllipse(x - 2, static_cast<float>(top - 2), 6.0f, 6.0f);
+    }
+
+    void note_menu() {
+        juce::PopupMenu m;
+        m.addItem(1, "Delete Selected Notes");
+        const auto guard = juce::Component::SafePointer<PianoRoll>(this);
+        const auto saved = state.selection.notes;
+        const auto revision = state.view.revision;
+        const auto generation = state.generation;
+        m.showMenuAsync({}, [guard, saved, revision, generation](int result) {
+            if (result != 1 || !guard || guard->state.generation != generation) return;
+            try {
+                std::vector<Command> commands;
+                for (const auto id : saved) commands.emplace_back(RemoveNote{id});
+                guard->state.commit(commands, revision);
+            } catch (const std::exception& e) { if (guard->report) guard->report(e.what()); }
+        });
+    }
+};
+
+} // namespace kj::ui

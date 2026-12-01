@@ -1,0 +1,84 @@
+#include "workspace/Workspace.hpp"
+
+namespace {
+class Window final : public juce::DocumentWindow {
+public:
+    explicit Window(juce::PropertiesFile* prefs)
+        : DocumentWindow("Untitled | KJ", juce::Colours::white, allButtons), preferences(prefs) {
+        setUsingNativeTitleBar(true);
+        setResizable(true, true);
+        setResizeLimits(850, 600, 8192, 8192);
+        auto workspace = std::make_unique<kj::ui::Workspace>(preferences);
+        body = workspace.get();
+        setContentOwned(workspace.release(), true);
+        body->title_changed = [this](juce::String title) { setName(title); };
+        centreWithSize(1280, 800);
+        if (preferences) restoreWindowStateFromString(preferences->getValue("windowState"));
+        setVisible(true);
+        body->grabKeyboardFocus();
+    }
+    void closeButtonPressed() override { close(); }
+    void close() {
+        body->request_close([this] {
+            if (preferences) preferences->setValue("windowState", getWindowStateAsString());
+            juce::JUCEApplication::getInstance()->quit();
+        });
+    }
+    kj::ui::Workspace& workspace() const { return *body; }
+private:
+    juce::PropertiesFile* preferences;
+    kj::ui::Workspace* body{};
+};
+
+class KJApplication final : public juce::JUCEApplication {
+public:
+    const juce::String getApplicationName() override { return "KJ"; }
+    const juce::String getApplicationVersion() override { return "0.1.0-alpha.2"; }
+
+    void initialise(const juce::String& command) override {
+        auto args = juce::StringArray::fromTokens(command, true);
+        for (auto& arg : args) arg = arg.unquoted();
+
+        if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device")) {
+            kj::ui::Workspace isolated;
+            const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
+            const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                                    .getSiblingFile("evening-desktop.kj");
+            if (args[0] == "--verify-device") {
+                setApplicationReturnValue(kj::ui::Workspace::verify_device(directory));
+                quit();
+                return;
+            }
+            const auto ok = args[0] == "--capture" ? isolated.capture(directory, fixture) : isolated.verify(directory);
+            setApplicationReturnValue(ok ? 0 : 1);
+            quit();
+            return;
+        }
+        juce::PropertiesFile::Options options;
+        options.applicationName = "KJ Desktop";
+        options.filenameSuffix = "settings";
+        options.folderName = "KJ Desktop";
+        options.osxLibrarySubFolder = "Application Support";
+        properties.setStorageParameters(options);
+        window = std::make_unique<Window>(properties.getUserSettings());
+        if (args.size() == 1) {
+            const auto file = args[0] == "--demo" ? juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                                                    .getSiblingFile("evening-desktop.kj")
+                                                : juce::File::getCurrentWorkingDirectory().getChildFile(args[0]);
+            window->workspace().load(file);
+        }
+    }
+
+    void shutdown() override {
+        window.reset();
+        properties.saveIfNeeded();
+    }
+    void systemRequestedQuit() override { if (window) window->close(); else quit(); }
+
+private:
+    juce::ApplicationProperties properties;
+    std::unique_ptr<Window> window;
+};
+} // namespace
+
+START_JUCE_APPLICATION(KJApplication)

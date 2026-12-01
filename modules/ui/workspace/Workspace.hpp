@@ -1,0 +1,124 @@
+#pragma once
+
+#include "../arrangement/Arrangement.hpp"
+#include "../inspector/Inspector.hpp"
+#include "../piano_roll/PianoRoll.hpp"
+#include "../transport/Transport.hpp"
+#include <thread>
+
+namespace kj::ui {
+
+enum Action {
+    new_project = 1, open_project, open_demo, save, save_as, export_wave,
+    undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection,
+    add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out
+};
+
+class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
+public:
+    explicit Workspace(juce::PropertiesFile* preferences = nullptr);
+    ~Workspace() override;
+    void resized() override;
+    void paint(juce::Graphics&) override;
+    bool keyPressed(const juce::KeyPress&) override;
+
+    void request_close(std::function<void()> continuation);
+    bool load(const juce::File& file);
+    bool capture(const juce::File& folder, const juce::File& fixture);
+    bool verify(const juce::File& folder);
+    static int verify_device(const juce::File& folder);
+
+    std::function<void(juce::String)> title_changed;
+
+private:
+    class TimelineScroll final : public juce::ScrollBar, private juce::ScrollBar::Listener {
+    public:
+        TimelineScroll(Timeline& view, juce::Component& target)
+            : juce::ScrollBar(false), timeline(view), canvas(target) {
+            addListener(this);
+            setAutoHide(false);
+            setTitle("Scroll timeline");
+        }
+        ~TimelineScroll() override { removeListener(this); }
+        void sync(double width, std::int64_t content) {
+            const auto view = width / timeline.pixels_per_tick();
+            if (view < 1.0) return;
+            const auto from = timeline.offset;
+            setRangeLimits(0.0, std::max(static_cast<double>(content), from + view), juce::dontSendNotification);
+            setCurrentRange(from, view, juce::dontSendNotification);
+        }
+    private:
+        Timeline& timeline;
+        juce::Component& canvas;
+        void scrollBarMoved(juce::ScrollBar*, double start) override {
+            timeline.offset = std::clamp(start, 0.0, static_cast<double>(max_tick));
+            canvas.repaint();
+        }
+    };
+
+    class Splitter final : public juce::Component {
+    public:
+        Splitter() { setMouseCursor(juce::MouseCursor::UpDownResizeCursor); setTitle("Resize piano roll"); }
+        std::function<void(int)> moved;
+        void mouseDown(const juce::MouseEvent& e) override { previous = e.getDistanceFromDragStartY(); }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            const auto displacement = e.getDistanceFromDragStartY();
+            if (moved) moved(displacement - previous);
+            previous = displacement;
+        }
+    private:
+        int previous{};
+    };
+
+    juce::PropertiesFile* preferences;
+    Theme theme;
+    WorkspaceState state;
+    Arrangement arrangement;
+    PianoRoll roll;
+    Inspector inspector;
+    Transport transport;
+    juce::MenuBarComponent menu;
+    Splitter splitter;
+    TimelineScroll arrange_scroll, roll_scroll;
+    juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ MIDI Track"},
+        arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
+        inspector_button{"Inspector"}, piano_button{"Piano Roll"}, audio_button{"Audio"};
+    juce::TextEditor tempo;
+    juce::ComboBox snap, tool, lane_height;
+    juce::Label position, elapsed, tempo_label, meter, arrange_title, context, status, device_label;
+    std::unique_ptr<juce::FileChooser> chooser;
+    std::jthread export_job;
+    std::vector<NoteData> clipboard;
+    juce::String message;
+    bool warning{};
+    bool export_busy{};
+    bool dark{};
+    bool show_inspector{true};
+    bool show_piano{true};
+    int lower_height{330};
+    std::uint64_t current_generation{};
+    Revision layout_revision{~Revision{}};
+    std::int64_t layout_end{bar * 8}, clip_end{bar};
+
+    juce::StringArray getMenuBarNames() override;
+    juce::PopupMenu getMenuForIndex(int index, const juce::String&) override;
+    void menuItemSelected(int action, int) override { dispatch(action); }
+    void timerCallback() override;
+    void dispatch(int action);
+    void refresh();
+    void update_title();
+    void report(juce::String text, bool error = true);
+    void change_theme();
+    void tempo_entered();
+    void save_project_to(const std::filesystem::path&, std::function<void()> continuation = {});
+    void save_action(bool choose, std::function<void()> continuation = {});
+    void file_dialog(int flags, juce::String title, juce::String wildcard, juce::File location,
+                     std::function<void(const juce::File&)> continuation);
+    void export_to(const juce::File&);
+    void audio_settings();
+    void edit_selection(int action);
+    bool nudge(const juce::KeyPress&);
+    juce::File demo_file() const;
+};
+
+} // namespace kj::ui

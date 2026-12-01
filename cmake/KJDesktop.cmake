@@ -1,0 +1,38 @@
+if(MINGW)
+    message(FATAL_ERROR "JUCE 8.0.13 requires a supported Windows compiler. Configure a separate desktop preset with MSVC.")
+endif()
+enable_language(C)
+include(FetchContent)
+FetchContent_Declare(JUCE
+    URL https://codeload.github.com/juce-framework/JUCE/tar.gz/refs/tags/8.0.13
+    URL_HASH SHA256=6aedfcaf2474f6a1d841081f12a21e03035e4c39da5805d0c2b51d05da1373b7
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+)
+FetchContent_MakeAvailable(JUCE)
+
+juce_add_gui_app(kj-desktop PRODUCT_NAME "KJ" COMPANY_NAME "KJ")
+target_compile_features(kj-desktop PRIVATE cxx_std_20)
+target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
+set(KJ_DESKTOP_SOURCES
+    "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceVerification.cpp"
+)
+target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
+if(MSVC)
+    set_source_files_properties(${KJ_DESKTOP_SOURCES} PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
+endif()
+target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_audio
+    juce::juce_gui_basics juce::juce_audio_devices
+)
+add_custom_command(TARGET kj-desktop POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${PROJECT_SOURCE_DIR}/tests/fixtures/evening-desktop.kj"
+            "$<TARGET_FILE_DIR:kj-desktop>/evening-desktop.kj"
+)
+if(BUILD_TESTING)
+    add_test(NAME desktop-workflow
+        COMMAND kj-desktop --verify-ui "${CMAKE_BINARY_DIR}/desktop-verification")
+    set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
+endif()

@@ -17,12 +17,15 @@ struct RemoveTrack { TrackId track; };
 struct AddClip { TrackId track; std::string name; Tick start; Tick length; };
 struct MoveClip { ClipId clip; TrackId track; Tick start; };
 struct RemoveClip { ClipId clip; };
+struct RenameClip { ClipId clip; std::string name; };
+struct ResizeClip { ClipId clip; Tick length; };
+struct DuplicateClip { ClipId clip; TrackId track; Tick start; };
 struct AddNote { ClipId clip; NoteData note; };
 struct EditNote { NoteId note; NoteData replacement; };
 struct RemoveNote { NoteId note; };
 
 using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddClip, MoveClip,
-                             RemoveClip, AddNote, EditNote, RemoveNote>;
+                             RemoveClip, AddNote, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
@@ -42,6 +45,8 @@ class Session {
 public:
     explicit Session(Project project);
     Snapshot snapshot() const;
+    bool can_undo() const;
+    bool can_redo() const;
     EditResult preview(Revision base, std::span<const Command> commands) const;
     EditResult commit(Revision base, std::span<const Command> commands);
     Snapshot undo(Revision base);

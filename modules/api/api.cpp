@@ -55,6 +55,15 @@ constexpr std::array operations{
     Operation{"midi.remove-note", "note:noteId", [](Record& r) -> Command {
         return RemoveNote{entity<NoteId>(r)};
     }},
+    Operation{"clips.rename", "clip:clipId name:string", [](Record& r) -> Command {
+        return RenameClip{entity<ClipId>(r), r.name()};
+    }},
+    Operation{"clips.resize", "clip:clipId length:tick", [](Record& r) -> Command {
+        return ResizeClip{entity<ClipId>(r), tick(r)};
+    }},
+    Operation{"clips.duplicate", "clip:clipId track:trackId start:tick", [](Record& r) -> Command {
+        return DuplicateClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)};
+    }},
 };
 static_assert(operations.size() == std::variant_size_v<Command>);
 

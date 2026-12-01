@@ -1,8 +1,21 @@
 # KJ
 
-KJ is a native, programmable Digital Audio Workstation in development. The current engineering baseline runs headlessly and supports transactional MIDI arrangement editing, versioned project files and an offline reference render. [Current state](docs/agents/current-state.md)
+KJ is a native, programmable Digital Audio Workstation in development. The current MIDI workspace supports native desktop editing and playback, transactional MIDI commands, versioned projects and offline WAV export. A desktop-independent CLI exercises the same project operations. [Current state](docs/agents/current-state.md)
 
-## Build and exercise the baseline
+## Desktop on Windows
+
+From an x64 MSVC developer environment with CMake and Ninja on PATH:
+
+```powershell
+cmake --preset desktop-release
+cmake --build --preset desktop-release
+ctest --preset desktop-release
+& .local/build/desktop-msvc/kj-desktop_artefacts/Release/KJ.exe --demo
+```
+
+Omit `--demo` for an empty project. Double-click a clip for the piano roll and press Space to play. [Workspace guide](docs/design/interaction-model.md) · [Verification](docs/verification/windows-desktop.md)
+
+## Build and exercise the headless baseline
 
 With a C++20 compiler, CMake 3.24 or newer and Ninja on PATH:
 

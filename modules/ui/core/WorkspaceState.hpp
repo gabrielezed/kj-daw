@@ -1,0 +1,118 @@
+#pragma once
+
+#include <kj/persistence.hpp>
+#include <kj/session.hpp>
+
+#include <algorithm>
+#include <functional>
+#include <initializer_list>
+#include <set>
+
+namespace kj::ui {
+
+struct ClipView {
+    const Track* track{};
+    const MidiClip* clip{};
+};
+
+inline ClipView locate(const Project& project, ClipId id) {
+    for (const auto& track : project.tracks) {
+        const auto found = std::ranges::find(track.clips, id, &MidiClip::id);
+        if (found != track.clips.end()) return {&track, &*found};
+    }
+    return {};
+}
+
+struct Selection {
+    TrackId track;
+    ClipId clip;
+    std::set<ClipId> clips;
+    std::set<NoteId> notes;
+    bool piano{};
+
+    void choose(TrackId trackId, ClipId clipId, bool toggle) {
+        track = trackId;
+        if (clip != clipId) notes.clear();
+        clip = clipId;
+        if (!toggle) clips.clear();
+        if (clipId.value == 0) return;
+        if (toggle && clips.erase(clipId)) {
+            clip = clips.empty() ? ClipId{} : *clips.begin();
+            return;
+        }
+        clips.insert(clipId);
+    }
+    void reconcile(const Project& project) {
+        std::erase_if(clips, [&](ClipId id) { return !locate(project, id).clip; });
+        if (!locate(project, clip).clip) clip = clips.empty() ? ClipId{} : *clips.begin();
+        const auto found = locate(project, clip);
+        if (found.track) track = found.track->id;
+        else if (std::ranges::find(project.tracks, track, &Track::id) == project.tracks.end()) track = {};
+        if (found.clip) {
+            std::erase_if(notes, [&](NoteId id) {
+                return std::ranges::find(found.clip->notes, id, &Note::id) == found.clip->notes.end();
+            });
+        } else {
+            notes.clear();
+        }
+    }
+};
+
+class WorkspaceState {
+public:
+    WorkspaceState() { replace(Project{"Untitled", 120'000, 1, {}}); }
+
+    void replace(Project project, std::filesystem::path destination = {}) {
+        auto updated = std::make_unique<Session>(std::move(project));
+        auto initial = updated->snapshot();
+        session = std::move(updated);
+        ++generation;
+        view = initial;
+        saved = initial.project;
+        path = std::move(destination);
+        selection = {};
+        publish();
+    }
+
+    bool dirty() const {
+        const auto& a = *saved;
+        const auto& b = *view.project;
+        return saved != view.project && (a.name != b.name || a.milli_bpm != b.milli_bpm || a.tracks != b.tracks);
+    }
+    void save(std::filesystem::path destination) {
+        save_project(destination, *view.project);
+        saved = view.project;
+        path = std::move(destination);
+    }
+    std::vector<std::uint64_t> commit(std::span<const Command> commands, Revision base) {
+        if (commands.empty()) return {};
+        auto result = session->commit(base, commands);
+        view = std::move(result.state);
+        publish();
+        return std::move(result.created);
+    }
+    std::vector<std::uint64_t> commit(std::initializer_list<Command> commands) {
+        return commit(commands, view.revision);
+    }
+    void history(bool redo) {
+        view = redo ? session->redo(view.revision) : session->undo(view.revision);
+        publish();
+    }
+    bool history_available(bool redo) const { return redo ? session->can_redo() : session->can_undo(); }
+    void publish() {
+        selection.reconcile(*view.project);
+        if (changed) changed();
+    }
+
+    Snapshot view{};
+    Selection selection;
+    std::filesystem::path path;
+    std::uint64_t generation{};
+    std::function<void()> changed;
+
+private:
+    std::unique_ptr<Session> session;
+    std::shared_ptr<const Project> saved;
+};
+
+} // namespace kj::ui

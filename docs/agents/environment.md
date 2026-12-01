@@ -14,3 +14,16 @@ ctest --preset debug
 If multiple toolchain versions match, select one directory explicitly. For MSVC, enter a Visual Studio Developer Shell and select a fresh build directory or user preset. Linux requires a C++20 compiler, Ninja and CMake 3.24+. The Linux sanitizer preset enables ASan and UBSan. `KJ_CLANG_TIDY=ON` is optional and requires clang-tidy. TSan and native device SDK setup remain platform-specific work.
 
 For a debug session, launch the Debug CLI with the fixture arguments in the [README](../../README.md) and set breakpoints in `Session::prepare` or `read_project`. `RelWithDebInfo` is intended for profiling. Use a user preset to configure per-machine compiler and IDE paths. The current CLI uses the chosen toolchain's shared runtimes if linked dynamically. Packaging, dependency bundling and runtime smoke tests on a clean machine are pending.
+
+## Windows desktop
+
+JUCE 8.0.13 rejects MinGW. Use an x64 MSVC developer environment or configure the include, library and tool paths from a local MSVC toolchain and Windows SDK. The first local desktop verification used MSVC 19.44.35230 and SDK 10.0.26100.0 in `.local/sdk/desktop-toolchain`, downloaded from Microsoft manifests into the ignored workspace, with no machine PATH changes. The compiler and SDK are development dependencies. The release executable uses the normal Windows MSVC redistributable.
+
+```powershell
+cmake --preset desktop-release
+cmake --build --preset desktop-release
+ctest --preset desktop-release
+& .local/build/desktop-msvc/kj-desktop_artefacts/Release/KJ.exe --demo
+```
+
+Keep a separate build directory from WinLibs. Running `kj-headless` or configuring a headless preset never downloads JUCE. The desktop target places the authorized synthetic MIDI fixture beside the executable.

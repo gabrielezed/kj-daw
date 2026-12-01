@@ -34,7 +34,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force .local/reports | Out-Null
           if ($env:KJ_CI_PRESET -eq 'msvc-debug') {
-            cmake -S . -B .local/build/msvc-debug -G 'Visual Studio 17 2022' -A x64 -DKJ_WARNINGS_AS_ERRORS=ON
+            cmake -S . -B .local/build/msvc-debug -G 'Visual Studio 17 2022' -A x64 -DKJ_WARNINGS_AS_ERRORS=ON -DKJ_BUILD_DESKTOP=ON
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cmake --build .local/build/msvc-debug --config Debug --parallel 3
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -42,6 +42,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $binary = '.local/build/msvc-debug/bin/Debug/kj-headless.exe'
             $cache = '.local/build/msvc-debug/CMakeCache.txt'
+            Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt
           } else {
             cmake --preset $env:KJ_CI_PRESET
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

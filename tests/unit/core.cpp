@@ -1,6 +1,8 @@
 #include <kj/api.hpp>
 #include <kj/persistence.hpp>
 #include <kj/render.hpp>
+#include <kj/playback.hpp>
+#include <navigation/Timeline.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -108,19 +110,25 @@ TEST_CASE("All discoverable batch operations resolve to their typed contract", "
         "clips.move 5 1 3120\n"
         "midi.remove-note 3\n"
         "clips.remove 2\n"
-        "tracks.remove 4\n");
+        "tracks.remove 4\n"
+        "clips.rename 5 \"Answer B\"\n"
+        "clips.resize 5 1200\n"
+        "clips.duplicate 5 1 5400\n"
+        "clips.remove 7\n");
     const auto commands = kj::read_batch(input);
-    REQUIRE(commands.size() == std::variant_size_v<kj::Command>);
+    REQUIRE(commands.size() == std::variant_size_v<kj::Command> + 1);
     kj::Session session(project());
     const auto result = session.commit(0, commands);
     const auto& state = *result.state.project;
     CHECK(state.milli_bpm == 132'500);
-    CHECK(result.created == std::vector<std::uint64_t>{4, 5, 6});
+    CHECK(result.created == std::vector<std::uint64_t>{4, 5, 6, 7, 8});
     REQUIRE(state.tracks.size() == 1);
     REQUIRE(state.tracks.front().clips.size() == 1);
     const auto& clip = state.tracks.front().clips.front();
     CHECK(clip.id.value == 5);
     CHECK(clip.start.value == 3120);
+    CHECK(clip.name == "Answer B");
+    CHECK(clip.length.value == 1200);
     REQUIRE(clip.notes.size() == 1);
     CHECK(clip.notes.front().data == kj::NoteData{{120}, {360}, 74, 105});
 }
@@ -182,4 +190,57 @@ TEST_CASE("Velocity affects signal amplitude and simultaneous voices mix", "[aud
     const auto peak = [](const kj::OfflineAudio& audio) { return std::ranges::max(audio.mono); };
     CHECK(std::abs(peak(soft) * 2 - peak(loud)) <= 1);
     CHECK(doubled.mono == loud.mono);
+}
+
+TEST_CASE("Clip resize refuses note loss and duplication allocates fresh IDs", "[contract]") {
+    kj::Session session(project());
+    const std::array<kj::Command, 1> truncate{kj::ResizeClip{{2}, {700}}};
+    CHECK_THROWS_AS(session.commit(0, truncate), kj::Error);
+    CHECK_FALSE(session.can_undo());
+    const std::array<kj::Command, 1> duplicate{kj::DuplicateClip{{2}, {1}, {3840}}};
+    const auto result = session.commit(0, duplicate);
+    REQUIRE(result.created == std::vector<std::uint64_t>{4, 5});
+    const auto& clips = result.state.project->tracks.front().clips;
+    REQUIRE(clips.size() == 2);
+    CHECK(clips.back().notes.front().id.value == 5);
+    CHECK(clips.back().notes.front().data == clips.front().notes.front().data);
+    CHECK(session.can_undo());
+    session.undo(1);
+    CHECK(session.can_redo());
+}
+
+TEST_CASE("MIDI viewport preserves time anchors and snaps signed deltas", "[unit]") {
+    kj::ui::Timeline t;
+    t.scroll(100);
+    CHECK(t.tick(t.x(7680)) == 7680);
+    const auto at = t.tick(183);
+    t.zoom(1.7, 183);
+    CHECK(t.tick(183) == at);
+    CHECK(kj::ui::snap_to(239, 240) == 240);
+    CHECK(kj::ui::snap_to(-121, 240) == -240);
+    CHECK(kj::ui::snap_to(119, 0) == 119);
+    CHECK(kj::ui::black_key(61));
+    CHECK_FALSE(kj::ui::black_key(60));
+}
+
+TEST_CASE("Playback uses half-open timing and reconstructs phases after seek", "[audio]") {
+    auto composition = project();
+    auto& clip = composition.tracks.front().clips.front();
+    clip.notes.push_back({{4}, {{240}, {480}, 72, 90}});
+    composition.next_id = 5;
+    const auto plan = kj::prepare_playback(composition, 48000);
+    REQUIRE(plan.voices.size() == 2);
+    REQUIRE(plan.voices[0].begin == 30000);
+    REQUIRE(plan.voices[0].end == 42000);
+    std::array<float, 700> full{};
+    std::array<float, 256> after_seek{};
+    kj::process_playback(plan, 29900, full);
+    CHECK(std::ranges::all_of(full.begin(), full.begin() + 100, [](float s) { return s == 0; }));
+    CHECK(std::ranges::any_of(full.begin() + 101, full.end(), [](float s) { return s != 0; }));
+    kj::process_playback(plan, 30200, after_seek);
+    CHECK(std::ranges::equal(after_seek, std::span(full).subspan(300, 256)));
+    kj::process_playback(plan, 42000, after_seek);
+    CHECK(std::ranges::all_of(after_seek, [](float s) { return s == 0; }));
+    CHECK(kj::playback_tick(plan, 42000).value == 1680);
+    CHECK_THROWS_AS(kj::prepare_playback(composition, 441), kj::Error);
 }

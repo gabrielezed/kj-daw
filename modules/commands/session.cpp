@@ -73,6 +73,15 @@ struct Apply {
             erase(current, cmd.clip);
         }
     }
+    void operator()(const RenameClip& cmd) { get(clips(cmd.clip), cmd.clip).name = cmd.name; }
+    void operator()(const ResizeClip& cmd) { get(clips(cmd.clip), cmd.clip).length = cmd.length; }
+    void operator()(const DuplicateClip& cmd) {
+        auto copy = get(clips(cmd.clip), cmd.clip);
+        copy.id = {allocate()};
+        copy.start = cmd.start;
+        for (auto& note : copy.notes) note.id = {allocate()};
+        get(project.tracks, cmd.track).clips.push_back(std::move(copy));
+    }
     void operator()(const RemoveClip& cmd) { erase(clips(cmd.clip), cmd.clip); }
     void operator()(const AddNote& cmd) {
         get(clips(cmd.clip), cmd.clip).notes.push_back({{allocate()}, cmd.note});
@@ -97,6 +106,16 @@ Session::Session(Project project) {
 Snapshot Session::snapshot() const {
     const std::scoped_lock lock(mutex_);
     return state_;
+}
+
+bool Session::can_undo() const {
+    const std::scoped_lock lock(mutex_);
+    return !undo_.empty();
+}
+
+bool Session::can_redo() const {
+    const std::scoped_lock lock(mutex_);
+    return !redo_.empty();
 }
 
 void Session::check_base(Revision base) const {
