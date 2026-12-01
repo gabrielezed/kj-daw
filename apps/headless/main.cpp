@@ -1,0 +1,122 @@
+#include <kj/api.hpp>
+#include <kj/persistence.hpp>
+#include <kj/render.hpp>
+
+#include <fstream>
+#include <iostream>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+
+constexpr auto usage =
+    "kj-headless --version | discover\n"
+    "kj-headless new OUTPUT NAME\n"
+    "kj-headless inspect PROJECT | validate PROJECT\n"
+    "kj-headless preview PROJECT BATCH\n"
+    "kj-headless apply PROJECT BATCH OUTPUT\n"
+    "kj-headless render PROJECT WAVE\n";
+
+std::filesystem::path path(const std::string& value) {
+    return std::filesystem::path(std::u8string(value.begin(), value.end()));
+}
+
+bool same_file(const std::filesystem::path& first, const std::filesystem::path& second) {
+    std::error_code error;
+    if (std::filesystem::equivalent(first, second, error)) return true;
+    return std::filesystem::weakly_canonical(first) == std::filesystem::weakly_canonical(second);
+}
+
+int run(const std::vector<std::string>& args) {
+    using namespace kj;
+    const auto size = args.size();
+    if (size == 0 || (size == 1 && args[0] == "--help")) {
+        std::cout << usage;
+        return 0;
+    }
+    const auto& op = args[0];
+    if (size == 1 && op == "--version") {
+        std::cout << "kj-headless " KJ_VERSION "\n";
+    } else if (size == 1 && op == "discover") {
+        write_discovery(std::cout);
+    } else if (size == 3 && op == "new") {
+        save_project(path(args[1]), Project{args[2], 120'000, 1, {}});
+    } else if (size == 2 && op == "inspect") {
+        write_project(std::cout, load_project(path(args[1])));
+    } else if (size == 2 && op == "validate") {
+        load_project(path(args[1]));
+        std::cout << "valid\n";
+    } else if ((size == 3 && op == "preview") || (size == 4 && op == "apply")) {
+        Session session(load_project(path(args[1])));
+        std::ifstream batch(path(args[2]), std::ios::binary);
+        if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
+        const auto commands = read_batch(batch);
+        const auto revision = session.snapshot().revision;
+        if (op == "preview") {
+            write_project(std::cout, *session.preview(revision, commands).state.project);
+        } else {
+            const auto output = path(args[3]);
+            if (same_file(path(args[1]), output) || same_file(path(args[2]), output)) {
+                throw Error(ErrorCode::invalid, "Apply requires a separate output file");
+            }
+            save_project(output, *session.commit(revision, commands).state.project);
+        }
+    } else if (size == 3 && op == "render") {
+        const auto input = path(args[1]);
+        const auto output = path(args[2]);
+        if (same_file(input, output)) throw Error(ErrorCode::invalid, "Render requires a separate output file");
+        save_wave(output, render_reference(load_project(input)));
+    } else {
+        std::cerr << usage;
+        return 2;
+    }
+    if (!std::cout) throw Error(ErrorCode::io, "Output write failed");
+    return 0;
+}
+
+#ifdef _WIN32
+std::string utf8(const wchar_t* value) {
+    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, nullptr, 0, nullptr, nullptr);
+    if (size == 0) throw kj::Error(kj::ErrorCode::invalid, "Invalid command line Unicode");
+    std::string converted(static_cast<std::size_t>(size), '\0');
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, converted.data(), size, nullptr, nullptr)) {
+        throw kj::Error(kj::ErrorCode::invalid, "Cannot decode command line");
+    }
+    converted.pop_back();
+    return converted;
+}
+#endif
+
+} // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+#else
+int main(int argc, char** argv) {
+#endif
+    try {
+        std::vector<std::string> arguments;
+        for (int index = 1; index < argc; ++index) {
+#ifdef _WIN32
+            arguments.push_back(utf8(argv[index]));
+#else
+            arguments.emplace_back(argv[index]);
+#endif
+        }
+        return run(arguments);
+    } catch (const kj::Error& error) {
+        std::cerr << kj::code_name(error.code) << ": " << error.what() << '\n';
+        return 1;
+    } catch (const std::filesystem::filesystem_error& error) {
+        std::cerr << "io: " << error.what() << '\n';
+        return 1;
+    } catch (const std::exception& error) {
+        std::cerr << "internal: " << error.what() << '\n';
+        return 1;
+    }
+}

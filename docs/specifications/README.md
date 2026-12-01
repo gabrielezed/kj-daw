@@ -1,0 +1,16 @@
+# Specifications and traceability
+
+Stable IDs below link approved product requirements to contracts and evidence. Baseline contracts describe supported behavior. Proposed contracts state testable direction pending validation. [Verification results](../verification/README.md) record the actual executions.
+
+| Requirement | Contract | Implementation and acceptance |
+| --- | --- | --- |
+| REQ-01 | [Product](01-product-requirements.md), [Desktop](15-user-interface.md) | Desktop musician workflow BLOCKED on framework decision |
+| REQ-02 | [System](02-system-architecture.md), [Model](03-project-object-model.md), [Time](04-musical-time-and-events.md) | `foundation`, `project`; unit, audio timing and reopen |
+| REQ-03 | [API](05-universal-api.md), [Transactions](06-command-and-transaction-model.md) | `api`, `commands`; stale writer, rollback, preview and CLI discovery |
+| REQ-04 | [Persistence](07-persistence-and-assets.md) | `persistence`, `platform`; round trip, failure and malformed fixture tests |
+| REQ-05 | [Musical history](08-version-control.md) | Session undo/redo tested; persistent branching, revisions and merge NOT RUN |
+| REQ-06 | [Audio engine](09-audio-engine.md), [Graph](10-processing-graph.md) | `audio`; offline PCM and WAV tests. Device deadlines and graph checks NOT RUN |
+| REQ-07 | [Plugin hosting](11-plugin-hosting.md) | Plugin lifecycle and platform matrix NOT RUN |
+| REQ-08 | [Scripting](12-scripting-runtime.md), [MCP](13-mcp-and-agent-protocol.md), [Security](16-security-model.md) | Native preview and transaction code available; sandbox and client workflow NOT RUN |
+| REQ-09 | [Analysis](14-audio-analysis.md) | Audio export substrate tested; analyzers and observation API NOT RUN |
+| REQ-10 | [Extension SDK](17-extension-sdk.md) | Version/permission compatibility checks NOT RUN |

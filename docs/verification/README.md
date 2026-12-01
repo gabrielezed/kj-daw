@@ -1,0 +1,7 @@
+# Verification records
+
+[Windows baseline](windows-baseline.md) records the first host verification and evidence boundaries. [Test tiers](../agents/testing.md) explain what each result covers.
+
+Use `tools/build-evidence.ps1` from a known checkout to record the configuration, source revision, working-tree state and artifact hashes. Keep compiler, relevant flags, build/test commands and logs alongside the record. A source change after compilation invalidates a claim that the artifact was built from the changed code. For a test-run report, record each status as PASS, FAIL, NOT RUN or BLOCKED.
+
+Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock process startup, project load, offline render and WAV file publication. Capture cold/steady runs and machine load separately when comparing changes. The benchmark does not measure callback deadlines, device latency or multicore throughput.

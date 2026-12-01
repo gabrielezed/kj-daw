@@ -1,0 +1,49 @@
+#pragma once
+
+#include <compare>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace kj {
+
+enum class ErrorCode { invalid, missing, conflict, limit, format, version, io, history };
+std::string_view code_name(ErrorCode code) noexcept;
+
+class Error : public std::runtime_error {
+public:
+    Error(ErrorCode code, const std::string& message) : std::runtime_error(message), code(code) {}
+    const ErrorCode code;
+};
+
+template<class Tag>
+struct Id {
+    std::uint64_t value{};
+    auto operator<=>(const Id&) const = default;
+};
+
+using TrackId = Id<struct TrackTag>;
+using ClipId = Id<struct ClipTag>;
+using NoteId = Id<struct NoteTag>;
+
+struct Tick {
+    std::int64_t value{};
+    auto operator<=>(const Tick&) const = default;
+};
+
+struct SampleFrame {
+    std::uint64_t value{};
+    auto operator<=>(const SampleFrame&) const = default;
+};
+
+inline constexpr std::int64_t ticks_per_quarter = 960;
+inline constexpr std::int64_t max_tick = 1'000'000'000;
+inline constexpr std::uint64_t max_entity_id = 9'007'199'254'740'991;
+inline constexpr unsigned min_tempo = 10'000;
+inline constexpr unsigned max_tempo = 999'000;
+
+SampleFrame frame_at(Tick tick, unsigned milli_bpm, unsigned sample_rate);
+bool valid_name(std::string_view text) noexcept;
+
+} // namespace kj

@@ -1,0 +1,55 @@
+#include <kj/foundation.hpp>
+
+namespace kj {
+
+std::string_view code_name(ErrorCode code) noexcept {
+    switch (code) {
+        case ErrorCode::invalid: return "invalid";
+        case ErrorCode::missing: return "missing";
+        case ErrorCode::conflict: return "conflict";
+        case ErrorCode::limit: return "limit";
+        case ErrorCode::format: return "format";
+        case ErrorCode::version: return "version";
+        case ErrorCode::io: return "io";
+        case ErrorCode::history: return "history";
+    }
+    return "internal";
+}
+
+SampleFrame frame_at(Tick tick, unsigned milli_bpm, unsigned sample_rate) {
+    if (tick.value < 0 || tick.value > max_tick || milli_bpm < min_tempo ||
+        milli_bpm > max_tempo || sample_rate < 8'000 || sample_rate > 192'000) {
+        throw Error(ErrorCode::invalid, "Invalid tick, tempo or sample rate");
+    }
+    const auto numerator = static_cast<std::uint64_t>(tick.value) * 60'000 * sample_rate;
+    const auto denominator = static_cast<std::uint64_t>(ticks_per_quarter) * milli_bpm;
+    return {numerator / denominator};
+}
+
+bool valid_name(std::string_view text) noexcept {
+    if (text.empty() || text.size() > 160) return false;
+    bool visible = false;
+    for (std::size_t offset = 0; offset < text.size();) {
+        const auto first = static_cast<unsigned char>(text[offset++]);
+        if (first < 0x20 || first == 0x7f) return false;
+        if (first < 0x80) {
+            visible |= first != ' ';
+            continue;
+        }
+        const unsigned width = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+        if (first < 0xc2 || first > 0xf4 || width - 1 > text.size() - offset) return false;
+        unsigned point = first & (0x7fu >> width);
+        for (unsigned index = 1; index < width; ++index) {
+            const auto next = static_cast<unsigned char>(text[offset++]);
+            if ((next & 0xc0) != 0x80) return false;
+            point = (point << 6) | (next & 0x3f);
+        }
+        if (point < (width == 2 ? 0x80u : width == 3 ? 0x800u : 0x10000u) ||
+            point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ||
+            (point >= 0x80 && point <= 0x9f)) return false;
+        visible = true;
+    }
+    return visible;
+}
+
+} // namespace kj

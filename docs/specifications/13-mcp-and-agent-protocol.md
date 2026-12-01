@@ -1,0 +1,7 @@
+# MCP and agent protocol
+
+**Proposed contract for REQ-08.** Use an official SDK in a process adapter and negotiate the protocol version independently from the Universal API. Evaluate [Python SDK](https://github.com/modelcontextprotocol/python-sdk) and [TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) against installation footprint, transport, cancellation and schema fidelity. Select and pin a released SDK after a deterministic interoperability probe.
+
+Pair explicitly with a known local session and project. A session descriptor exposes granted capabilities, selected context and API version. Discovery uses a compact tool surface and paginated schemas. Typed project queries, script validation, previewed batch execution, semantic changes, render and analysis and revision controls route through the same command/query layer. Gate file exports and external data access separately. Track job deadline and request ID; cancelling discards an unpublished result. Use structured errors with stable codes, retry hints where safe and no sensitive path/token exposure.
+
+Acceptance starts with only an authorized connection and a musical request. A fresh client identifies context, discovers operations, builds an original algorithm, applies it to a preview or variant, renders and interprets results, corrects a mistake and returns editable data. Run deterministic conformance and real-client (initially Codex) workflows separately. Multi-project routing, transport and permission UX are open.

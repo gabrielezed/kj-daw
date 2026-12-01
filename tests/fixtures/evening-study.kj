@@ -1,0 +1,19 @@
+KJ-PROJECT 1
+project "Evening Study" 108000 17
+track 1 "Keys"
+clip 2 "Opening voicings" 0 7680
+note 3 0 1740 57 86
+note 4 120 1620 60 72
+note 5 240 1470 64 79
+note 6 1920 1720 55 84
+note 7 2040 1570 59 69
+note 8 2160 1490 62 77
+note 9 3960 1620 53 89
+note 10 3840 1740 57 70
+note 11 4080 1460 60 77
+track 12 "Bass"
+clip 13 "Pickup and response" 480 6240
+note 14 0 480 45 95
+note 15 1440 720 43 90
+note 16 3440 660 41 93
+end

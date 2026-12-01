@@ -1,0 +1,7 @@
+# Musical time and events
+
+**Baseline contract for REQ-02.** `Tick` is a signed 64-bit value at 960 ticks per quarter, with project positions and range ends within 0–1,000,000,000. Duration is positive. Clips and notes use half-open ranges. Clip start is absolute, note start relative to its clip. Offset and duration do not imply editor snap. Session tempo is an integer in milli-BPM from 10,000 through 999,000. `SampleFrame` is a separate unsigned type. The reference renderer converts absolute tick endpoints using floor(tick × 60,000 × rate / (960 × milli-BPM)), with rate in hertz from 8,000 to 192,000. Empty quantized ranges produce no samples.
+
+**Proposed map contract.** For stepped tempo, each segment starts at an exact musical position; integrate elapsed time across segments before quantizing only the final sample endpoint. Meter changes affect bars/beats labeling and snapping with no effect on elapsed audio time. Define same-sample ordering for note-off/retrigger, MIDI CC, MPE and automation before implementing playback. Keep sample-origin recordings distinct from musically anchored clips. Ramp integration, sample-to-tick rounding, microtonality, pickup bars and a lossless higher-resolution time encoding are open.
+
+Verify triplets, tied boundaries, overflow, long-form drift, fractional tempos and event ordering across blocks. Run conversion against an independent rational oracle when implementing tempo maps.

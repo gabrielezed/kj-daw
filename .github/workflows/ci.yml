@@ -1,0 +1,64 @@
+name: Core verification
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            preset: release
+          - os: ubuntu-24.04
+            preset: asan-ubsan
+          - os: windows-2022
+            preset: msvc-debug
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - name: Check documentation
+        shell: pwsh
+        run: ./tools/check-docs.ps1
+      - name: Configure, build and test
+        shell: pwsh
+        env:
+          KJ_CI_PRESET: ${{ matrix.preset }}
+        run: |
+          New-Item -ItemType Directory -Force .local/reports | Out-Null
+          if ($env:KJ_CI_PRESET -eq 'msvc-debug') {
+            cmake -S . -B .local/build/msvc-debug -G 'Visual Studio 17 2022' -A x64 -DKJ_WARNINGS_AS_ERRORS=ON
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --build .local/build/msvc-debug --config Debug --parallel 3
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            ctest --test-dir .local/build/msvc-debug -C Debug --output-on-failure --output-junit "$PWD/.local/reports/results.xml"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $binary = '.local/build/msvc-debug/bin/Debug/kj-headless.exe'
+            $cache = '.local/build/msvc-debug/CMakeCache.txt'
+          } else {
+            cmake --preset $env:KJ_CI_PRESET
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmake --build --preset $env:KJ_CI_PRESET --parallel 3
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            ctest --preset $env:KJ_CI_PRESET --output-junit "$PWD/.local/reports/results.xml"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $binary = ".local/build/$env:KJ_CI_PRESET/bin/kj-headless"
+            $cache = ".local/build/$env:KJ_CI_PRESET/CMakeCache.txt"
+          }
+          ./tools/build-evidence.ps1 -Configuration $env:KJ_CI_PRESET -Artifact @($binary) -Output .local/reports/build.json
+          Select-String -Path $cache -Pattern '^CMAKE_(CXX_COMPILER|GENERATOR|BUILD_TYPE):' |
+            ForEach-Object Line | Set-Content .local/reports/toolchain.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verification-${{ matrix.preset }}
+          path: .local/reports/
+          include-hidden-files: true
+          if-no-files-found: warn

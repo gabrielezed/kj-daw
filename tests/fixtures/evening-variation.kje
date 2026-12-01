@@ -1,0 +1,5 @@
+KJ-EDIT 1
+tracks.rename 12 "Bass, variation"
+clips.move 13 12 960
+midi.edit-note 15 1440 840 43 102
+midi.add-note 13 4620 660 40 77

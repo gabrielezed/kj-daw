@@ -1,0 +1,13 @@
+# Verification levels
+
+| Tier | Scope | Baseline command or gate |
+| --- | --- | --- |
+| 1 | Strict build, unit invariants, time arithmetic, docs | `cmake --build --preset debug`, `ctest --preset debug -L unit`, `pwsh -File tools/check-docs.ps1` |
+| 2 | Transactions, conflicts, persistence and CLI contracts | `ctest --preset debug -L 'contract|persistence|integration'` |
+| 3 | Sample alignment, level, mix and WAV | `ctest --preset debug -L audio` |
+| 4 | Realtime deadlines, allocations, underruns, contention and endurance | Future device and isolated benchmark gates in [audio contract](../specifications/09-audio-engine.md) |
+| 5 | Platform audio/MIDI and plugin compatibility | Future platform matrix and isolated plugin probes |
+| 6 | MCP, sandbox limits, authorization and real-agent workflow | Future deterministic client plus blind agent trial |
+| 7 | Visual, keyboard, accessibility and owner musician acceptance | Future isolated desktop runs |
+
+Use PASS for observed success, FAIL for observed failure, NOT RUN for a check that has not been executed and BLOCKED when a named prerequisite prevents execution. Record configuration, commit, dirty state, toolchain, exact commands, fixture and artifact hashes. Keep functional, audible, graphical and owner observations independent.

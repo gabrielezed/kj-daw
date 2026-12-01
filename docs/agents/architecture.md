@@ -1,0 +1,18 @@
+# Ownership and dependencies
+
+An arrow in the table means the row imports the listed dependency. The CMake target graph is the executable record.
+
+| Target | Direct dependencies | Owns |
+| --- | --- | --- |
+| foundation | C++ standard library | Units, typed IDs, error codes, bounded record parsing |
+| project | foundation | Canonical value model, ownership and invariants |
+| commands | project, Threads | Serialized edits, base revisions, snapshots and bounded history |
+| api | commands | Versioned discovery and text batch adapter |
+| platform | foundation | Same-directory staged publication |
+| persistence | project, platform | Project record codec and file loading/saving |
+| audio | project, platform | Offline MIDI synthesis and WAV sink |
+| headless | api, persistence, audio | Process composition, arguments and exit status |
+
+The control domain owns snapshots and commands. An offline renderer reads an immutable snapshot. The planned runtime bridge prepares graph resources asynchronously and publishes at an audio block boundary. Desktop and MCP are clients of the same operations. Keep DSP, graph, history, assets, transport, plugin hosting and scripting contracts in the relevant specifications until each has a substantive implementation. Split modules further when their required dependency or lifecycle differs.
+
+Extend CMake with narrow direct dependencies. A model or command target may not import a GUI, device, scripting engine or plugin ABI. [System contract](../specifications/02-system-architecture.md)

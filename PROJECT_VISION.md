@@ -1,0 +1,31 @@
+# KJ Project Vision
+
+**Musician-first in its experience. Agent-native in its architecture.**
+
+## Approved direction
+
+KJ is a native Digital Audio Workstation for musicians, producers, composers, beatmakers and audio engineers. A musician can begin with an empty project and finish an export by composing, arranging, recording, editing, designing sounds and mixing through the desktop workspace. Human and programmatic edits share musical semantics. Projects remain usable when the musician works offline or chooses to work without an agent.
+
+The musician owns the work and the artistic decisions. Experiments produce editable notes, clips, automations, sound and routing, with previews and reversible changes. Checkpoints, comparisons and variants belong to the musician's normal workspace. Agents discover capabilities, reason about a session, write original algorithms, measure results and offer inspectable changes. An agent connection is optional, authorized and provider-independent.
+
+The desktop should reward familiar production skills. Keep time, transport, selection and editing context visible. Use dense, legible controls with consistent gestures, keyboard access and accessible state. The initial theme direction is light with an equivalent selectable dark theme. Hide technical protocol and scripting mechanics in ordinary workflows.
+
+Professional quality requires bounded real-time behavior, reliable saves and recovery, correctly aligned audio, meaningful plugin compatibility and acceptance with realistic sessions. Multicore processing respects signal dependencies and is measured against a serial reference. A successful build, a screenshot, and a device test each answer different questions.
+
+## Scope and anti-goals
+
+The product encompasses linear arrangement, pattern and piano-roll editing, audio capture and editing, instruments, effects, mixing, routing, automation, analysis, export, extension and semantic versioning. The core creative mechanisms are general musical primitives and scripting. Text-to-song generation, mandatory coding or agent use, provider-specific workflows, hardcoded musical generators and permanent demo interfaces fall outside the product definition.
+
+## Status and authority
+
+| Label | Meaning |
+| --- | --- |
+| APPROVED DIRECTION | Owner direction that constrains design and implementation |
+| PROPOSAL | Concrete option pending evaluation or approval |
+| OPEN DECISION | Choice with named evidence or owner approval still required |
+| EXPERIMENTAL PROTOTYPE | Isolated trial with exit criteria and no automatic adoption |
+| IMPLEMENTATION STATUS | Observed behavior with a source and verification record |
+
+The [unaltered owner dossier](docs/reference/DAW_Project_Vision.md) is the primary source. Its three original statements have priority over earlier assistant proposals. This charter and approved owner decisions govern specifications. Approved specifications govern ADRs and implementation plans. Code and tests provide evidence for the [current state](docs/agents/current-state.md).
+
+Agents may make reversible technical choices and record them in ADRs. Changes to product identity, musician-first operation, full API coverage, semantic history, core product scope or licensing require explicit owner approval. Evaluate prototypes against a stated question, fixture and exit criterion before integrating them. Incremental delivery may change sequence and timing while preserving the product scope.

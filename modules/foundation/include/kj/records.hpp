@@ -1,0 +1,39 @@
+#pragma once
+
+#include <kj/foundation.hpp>
+
+#include <charconv>
+#include <istream>
+#include <locale>
+#include <sstream>
+
+namespace kj {
+
+class Record {
+public:
+    explicit Record(std::string line) : stream_(std::move(line)) {
+        stream_.imbue(std::locale::classic());
+    }
+
+    std::string word();
+    std::string name();
+    void end();
+
+    template<class Integer>
+    Integer integer() {
+        const auto token = word();
+        Integer value{};
+        const auto result = std::from_chars(token.data(), token.data() + token.size(), value);
+        if (result.ec != std::errc{} || result.ptr != token.data() + token.size()) {
+            throw Error(ErrorCode::format, "Invalid decimal integer");
+        }
+        return value;
+    }
+
+private:
+    std::istringstream stream_;
+};
+
+bool read_record(std::istream& stream, std::string& line);
+
+} // namespace kj
