@@ -61,3 +61,7 @@ At 48 kHz and 128 frames, the nominal budget is about 2.67 ms per block. Benchma
 ## Open decisions
 
 Confirm release platforms, GPL variant, professional audio backends, and accessibility requirements. Validate time resolution and migrations on real projects, along with runtime limits, plugin portability, and external asset policy. Distributed processing across machines, a marketplace, and a potential subscription harness need separate product decisions.
+
+## Appearance
+
+Default to a bright, white-based interface on first launch. Offer a dark theme, apply changes immediately, and restore the user's choice across launches.

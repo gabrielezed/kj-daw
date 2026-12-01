@@ -10,4 +10,16 @@ The first planned demo starts with an existing beat. Codex reads the drum mappin
 - [Technology stack and licensing](docs/stack.md) — recommendations, alternatives, and open decisions.
 - [Implementation plan](docs/implementation-plan.md) — verifiable milestones starting with Codex integration.
 
-The first runnable build is planned for M1. The repository includes the [GNU GPL version 2](LICENSE) license text.
+## Run the desktop prototype on Windows
+
+Install Git and the WinLibs POSIX UCRT toolchain (GCC, CMake, and Ninja). With the toolchain's mingw64/bin directory on PATH, run the following from the repository root. The first configure downloads the pinned raylib 5.5 sources.
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+.\build\kj.exe
+```
+
+KJ Studio opens with a four-bar drum arrangement. Press Space to play or stop. Select a bar in the arrangement and edit its sixteen steps below. Left-click toggles a hit and right-click cycles its velocity. Each instrument has a mute switch and a gain slider. The tempo controls span 40–240 BPM. Save and Open preserve the arrangement and mix in a .kj session. Export WAV writes the same mix as 48 kHz stereo PCM. The bright and dark themes use Windows Segoe UI. Press T or use the theme button to switch. Windows stores this preference in %LOCALAPPDATA%/KJ/theme.txt. Codex session integration is planned.
+
+The repository includes the [GNU GPL version 2](LICENSE) license text.
