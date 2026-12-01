@@ -9,4 +9,4 @@
 | Desktop actions | When implemented, every action has an inventory entry, a shared semantic operation and interaction parity evidence |
 | Plugin/session compatibility | Verify format/OS combinations individually and include missing-plugin reopen and restored state |
 
-Old raylib sessions use the archived executable and format. The active format starts at version 1. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
+The active project format starts at version 1. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.

@@ -12,7 +12,7 @@
 | PASS | Dependency-free headless-only build | All production targets built with testing disabled |
 | PASS | Project, command and file checks | Stale writer and rollback, all ten commands, UTF-8 name/path, undo/redo and ID non-reuse, malformed input, preview/commit/reopen equality and failed publication preserving destination |
 | PASS | Offline audio | Onset and trailing silence at expected frames, velocity and summation, repeated render; independent ffprobe confirms mono PCM16 at 48 kHz and 213,333 frames |
-| PASS | Documentation and source audit | 100 relative document links, clean diff check, verified archive tag and byte-identical dossier blob, no change to LICENSE |
+| PASS | Documentation and source audit | 100 relative document links, clean diff check, byte-identical dossier blob, no change to LICENSE |
 | PASS | Reference benchmark runner | Five warm runs, median 27.172 ms wall-clock on this host. Includes CLI startup, fixture load and WAV publication. |
 | FAIL | Final execution | None |
 | NOT RUN | Linux, MSVC, sanitizers, hosted CI | Workflow configured. Local run used Windows GCC. |
@@ -31,7 +31,7 @@ cmake --build --preset debug --clean-first --parallel 5
 ctest --preset debug --output-junit "$PWD/.local/reports/debug-tests.xml"
 & .local/build/debug/bin/kj-tests.exe --reporter compact
 ./tools/check-docs.ps1
-git diff --check archive/raylib-prototype HEAD
+git diff --check 'dcad602^' dcad602
 $kj = ".local/build/headless-only/bin/kj-headless.exe"
 & $kj --version
 & $kj discover

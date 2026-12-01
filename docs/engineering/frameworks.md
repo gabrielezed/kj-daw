@@ -2,7 +2,7 @@
 
 ## Desktop and native audio
 
-**Preferred candidate.** JUCE 8.0.13 is the inspected baseline. It offers application lifecycle, window/input/DPI handling, accessibility, device and MIDI enumeration, buffers, formats, DSP, plugin hosting and native plugin editor embedding. Keep JUCE in the platform, device, hosting and desktop edges. Build original timeline/editor components and measure cursor/drag throughput, scaling and accessibility. An alternative native UI plus audio/device stack would expand integration and test surface. The old raylib path lacks the required audio host and desktop integration boundaries.
+**Preferred candidate.** JUCE 8.0.13 is the inspected baseline. It offers application lifecycle, window/input/DPI handling, accessibility, device and MIDI enumeration, buffers, formats, DSP, plugin hosting and native plugin editor embedding. Keep JUCE in the platform, device, hosting and desktop edges. Build original timeline/editor components and measure cursor/drag throughput, scaling and accessibility. An alternative native UI plus audio/device stack would expand integration and test surface.
 
 JUCE 8.0.13 framework modules are dual-licensed under AGPLv3 or the JUCE commercial EULA. Version/module matters because older JUCE releases did not use identical terms. Bundled libraries also differ; audit the enabled subset, especially ASIO and optional plugin SDKs. [Pinned JUCE terms](https://github.com/juce-framework/JUCE/blob/8.0.13/LICENSE.md) · [JUCE EULA](https://juce.com/legal/juce-8-licence/)
 

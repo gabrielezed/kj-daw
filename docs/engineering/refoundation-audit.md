@@ -1,8 +1,4 @@
-# Refoundation audit
-
-Starting branch `main` matched `origin/main` at `8386852d0d9846c4ff68432de52012550ed2a096`. The user working tree was clean. Ignored `build` and `build-desktop` contained prototype build products and dependency caches. Local Git settings were standard repository, remote and branch settings. The annotated tag `archive/raylib-prototype` resolves to the same commit, before any prototype source removal. New work is on `codex/refoundation`. Existing ignored build directories remain available for recovery.
-
-The old program fixed the session at four percussion lanes, four measures and sixteen steps, and treated the GUI loop as a coordinator for project mutation and audio stream servicing. Its file format and tests reinforced those assumptions. Active source, tests and raylib dependency were removed as a unit. Historical sessions can be opened with the archived source/toolchain. They have no automatic migration.
+# Refoundation sources
 
 The owner dossier was recovered from the local Downloads folder and copied byte-for-byte to [DAW_Project_Vision.md](../reference/DAW_Project_Vision.md). SHA-256 `9d84bcf50a73b30b0f54f5d24ee97ede079371b1a9155e1adf6804add4db895d`. Git text conversion is disabled for this primary source.
 
