@@ -72,6 +72,13 @@ public:
         g.drawRoundedRectangle(bounds, 3.0f, 1.0f);
     }
     juce::Font getTextButtonFont(juce::TextButton&, int) override { return font(13, true); }
+    void drawCallOutBoxBackground(juce::CallOutBox&, juce::Graphics& g, const juce::Path& outline,
+                                  juce::Image&) override {
+        g.setColour(colors.panel);
+        g.fillPath(outline);
+        g.setColour(colors.muted);
+        g.strokePath(outline, juce::PathStrokeType(1.0f));
+    }
     Palette colors;
 };
 

@@ -167,22 +167,20 @@ Workspace::Workspace(juce::PropertiesFile* settings)
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
     if (preferences) {
         dark = preferences->getBoolValue("dark");
-        show_inspector = preferences->getBoolValue("inspector", true);
         show_piano = preferences->getBoolValue("piano", true);
         lower_height = preferences->getIntValue("editorHeight", lower_height);
     }
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
     for (juce::Component* component : std::initializer_list<juce::Component*>{
-         &menu, &arrangement, &roll, &inspector, &splitter, &play_button, &stop_button, &add_button,
-         &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out, &inspector_button,
+         &menu, &arrangement, &roll, &splitter, &play_button, &stop_button, &add_button,
+         &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out,
          &piano_button, &audio_button, &tempo, &snap, &tool, &lane_height, &position, &elapsed, &tempo_label, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
 
     play_button.onClick = [this] { dispatch(play); };
     stop_button.onClick = [this] { dispatch(stop); };
     add_button.onClick = [this] { dispatch(add_track); };
-    inspector_button.onClick = [this] { dispatch(inspector_view); };
     piano_button.onClick = [this] { dispatch(piano_view); };
     audio_button.onClick = [this] { dispatch(devices); };
     arrange_zoom_in.onClick = [this] { arrangement.timeline.zoom(1.3, 0); arrangement.repaint(); };
@@ -212,11 +210,10 @@ Workspace::Workspace(juce::PropertiesFile* settings)
         const auto id = std::clamp(snap.getSelectedId(), 1, 5);
         arrangement.snap = roll.snap = choices[static_cast<std::size_t>(id - 1)];
     };
-    tool.setTitle("Editing tool");
+    tool.setTitle("Arrangement tool");
     tool.addItem("Select", 1); tool.addItem("Draw", 2);
     tool.setSelectedId(1, juce::dontSendNotification);
-    roll.draw = false;
-    tool.onChange = [this] { arrangement.draw = roll.draw = tool.getSelectedId() == 2; };
+    tool.onChange = [this] { arrangement.draw = tool.getSelectedId() == 2; };
 
     lane_height.setTitle("Track height");
     lane_height.addItem("Compact", 1); lane_height.addItem("Standard", 2); lane_height.addItem("Tall", 3);
@@ -242,6 +239,12 @@ Workspace::Workspace(juce::PropertiesFile* settings)
     label(device_label, "Audio inactive", 12);
     state.changed = [this] { refresh(); };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
+    arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
+    roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
+    inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
+    roll.audition = [this](unsigned pitch, unsigned velocity) {
+        if (!transport.audition(pitch, velocity) && transport.error().isNotEmpty()) report(transport.error());
+    };
     arrangement.seek = roll.seek = [this](Tick tick) { transport.seek(tick); timerCallback(); };
     arrangement.pianoOpened = [this] {
         show_piano = true;
@@ -267,9 +270,9 @@ Workspace::Workspace(juce::PropertiesFile* settings)
 
 Workspace::~Workspace() {
     stopTimer();
+    close_properties();
     if (preferences) {
         preferences->setValue("dark", dark);
-        preferences->setValue("inspector", show_inspector);
         preferences->setValue("piano", show_piano);
         preferences->setValue("editorHeight", lower_height);
         preferences->setValue("snap", snap.getSelectedId());
@@ -309,23 +312,19 @@ void Workspace::resized() {
     transport_row.removeFromLeft(12);
     place(meter, transport_row, 51);
     place(snap, transport_row, 116);
-    place(tool, transport_row, 96);
+
     audio_button.setBounds(transport_row.removeFromRight(75).reduced(2, 1));
-    inspector_button.setBounds(transport_row.removeFromRight(94).reduced(2, 1));
     auto footer = bounds.removeFromBottom(footer_size);
     device_label.setBounds(footer.removeFromRight(std::min(getWidth() / 2, 380)).reduced(10, 0));
     status.setBounds(footer.reduced(10, 0));
 
-    const auto show_side = show_inspector && getWidth() >= 850;
-    inspector.setVisible(show_side);
-    inspector_button.setToggleState(show_side, juce::dontSendNotification);
     piano_button.setToggleState(show_piano, juce::dontSendNotification);
-    if (show_side) inspector.setBounds(bounds.removeFromRight(202));
 
     auto arrange_bar = bounds.removeFromTop(header_size).reduced(9, 3);
     place(arrange_title, arrange_bar, 134);
     place(add_button, arrange_bar, 104);
     place(lane_height, arrange_bar, 104);
+    place(tool, arrange_bar, 96);
     arrange_zoom_in.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
     arrange_zoom_out.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
     if (show_piano) {
@@ -365,6 +364,7 @@ void Workspace::change_theme() {
 void Workspace::refresh() {
     if (current_generation != state.generation) {
         current_generation = state.generation;
+        close_properties();
         layout_revision = ~Revision{};
         arrangement.reset();
         transport.stop();
@@ -374,7 +374,7 @@ void Workspace::refresh() {
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
     roll.changed_clip();
     roll.repaint();
-    inspector.refresh();
+    if (properties_popup && properties_popup->isVisible()) inspector.refresh();
     if (!tempo.hasKeyboardFocus(true))
         tempo.setText(juce::String(state.view.project->milli_bpm / 1000.0, 3), false);
     const auto v = locate(*state.view.project, state.selection.clip);
@@ -388,8 +388,10 @@ void Workspace::refresh() {
     }
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
-    context.setText(v.clip ? juce::String(v.track->name) + "  /  " + juce::String(v.clip->name) : "No clip selected",
-                    juce::dontSendNotification);
+    auto clip_label = v.clip ? juce::String(v.track->name) + "  /  " + juce::String(v.clip->name)
+                             : juce::String("No clip selected");
+    if (v.clip && v.clip->notes.empty()) clip_label += "  /  Click the grid to add a note";
+    context.setText(clip_label, juce::dontSendNotification);
     transport.update(state.view.project);
     update_title();
 }
@@ -411,6 +413,7 @@ void Workspace::report(juce::String value, bool error) {
 void Workspace::timerCallback() {
     transport.update(state.view.project);
     transport.collect();
+    if (properties_popup && !properties_popup->isVisible()) properties_popup.reset();
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
     const auto now = transport.position();
@@ -464,7 +467,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(delete_selection, "Delete    Del");
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
-        m.addItem(inspector_view, "Inspector", true, show_inspector);
+        m.addItem(inspector_view, "Inspector...    I");
         m.addSeparator();
         m.addItem(dark_theme, "Dark Theme", true, dark);
         m.addItem(zoom_in, "Zoom In    +");
@@ -485,6 +488,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     const bool shift = key.getModifiers().isShiftDown();
     const bool ctrl = key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown();
     if (code == juce::KeyPress::escapeKey) return arrangement.cancel() || roll.cancel();
+    if (!ctrl && !key.getModifiers().isAltDown() && (code == 'i' || code == 'I')) {
+        dispatch(inspector_view);
+        return true;
+    }
     if (ctrl) {
         switch (juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(code))) {
             case 'n': dispatch(new_project); return true;
@@ -547,7 +554,7 @@ void Workspace::dispatch(int action) {
         } else if (action == stop) { transport.stop(); timerCallback(); }
         else if (action == devices) audio_settings();
         else if (action == dark_theme) { dark = !dark; change_theme(); }
-        else if (action == inspector_view) { show_inspector = !show_inspector; resized(); }
+        else if (action == inspector_view) show_properties({146, menu.getBottom()});
         else if (action == piano_view) {
             show_piano = !show_piano;
             if (!show_piano) { state.selection.piano = false; arrangement.grabKeyboardFocus(); }
@@ -653,6 +660,24 @@ void Workspace::export_to(const juce::File& file) {
             if (guard) { guard->export_busy = false; guard->report(result, failure); }
         });
     });
+}
+
+void Workspace::show_properties(juce::Point<int> anchor) {
+    close_properties();
+    arrangement.cancel();
+    roll.cancel();
+    inspector.refresh(true);
+    inspector.setSize(236, inspector.getHeight());
+    properties_popup = std::make_unique<juce::CallOutBox>(inspector,
+        juce::Rectangle<int>(anchor.x, anchor.y, 1, 1), this);
+    properties_popup->setTitle("Inspector");
+    properties_popup->enterModalState(isShowing());
+}
+
+void Workspace::close_properties() {
+    if (!properties_popup) return;
+    properties_popup->exitModalState(0);
+    properties_popup.reset();
 }
 
 void Workspace::audio_settings() {

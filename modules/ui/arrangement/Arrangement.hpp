@@ -18,6 +18,7 @@ public:
     std::function<void(Tick)> seek;
     std::function<void(const juce::String&)> report;
     std::function<void()> pianoOpened;
+    std::function<void(juce::Point<int>)> properties;
     Timeline timeline;
     std::int64_t snap{ticks_per_quarter / 4};
     Tick playhead{};
@@ -130,7 +131,7 @@ public:
                 state.selection.notes.clear();
             }
             state.publish();
-            if (e.mods.isPopupMenu()) { menu(track.id, hit.clip->id); return; }
+            if (e.mods.isPopupMenu()) { menu(track.id, hit.clip->id, e.getPosition()); return; }
             if (e.getNumberOfClicks() > 1) {
                 state.selection.piano = true;
                 state.publish();
@@ -156,7 +157,7 @@ public:
         }
         state.selection.choose(track.id, {}, false);
         state.publish();
-        if (e.mods.isPopupMenu()) { menu(track.id, {}); return; }
+        if (e.mods.isPopupMenu()) { menu(track.id, {}, e.getPosition()); return; }
         if (e.x >= header_width && (draw || e.getNumberOfClicks() > 1)) {
             const auto tick = std::clamp(snap_to(timeline.tick(e.x - header_width), snap), std::int64_t{}, max_tick - bar);
             perform([&] {
@@ -291,17 +292,21 @@ private:
         try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
     }
 
-    void menu(TrackId track, ClipId clip) {
+    void menu(TrackId track, ClipId clip, juce::Point<int> anchor) {
         juce::PopupMenu m;
         if (clip.value != 0) {
             m.addItem(1, "Open Piano Roll");
+            m.addItem(5, "Clip Properties...");
             m.addItem(2, "Duplicate Clip");
             m.addItem(3, "Delete Clip");
-        } else m.addItem(4, "Delete Track");
+        } else {
+            m.addItem(5, "Track Properties...");
+            m.addItem(4, "Delete Track");
+        }
         const auto guard = juce::Component::SafePointer<Arrangement>(this);
         const auto revision = state.view.revision;
         const auto generation = state.generation;
-        m.showMenuAsync({}, [guard, track, clip, revision, generation](int result) {
+        m.showMenuAsync({}, [guard, track, clip, revision, generation, anchor](int result) {
             if (!guard || guard->state.generation != generation || guard->state.view.revision != revision) return;
             auto& w = guard->state;
             guard->perform([&] {
@@ -314,6 +319,7 @@ private:
                         w.commit({DuplicateClip{clip, track, {view.clip->start.value + view.clip->length.value}}});
                 } else if (result == 3) w.commit({RemoveClip{clip}});
                 else if (result == 4) w.commit({RemoveTrack{track}});
+                else if (result == 5 && guard->properties) guard->properties(anchor);
             });
         });
     }

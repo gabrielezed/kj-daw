@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replaced the persistent Inspector pane with on-demand properties. Piano roll clicks now insert and audition notes directly, and piano keys preview pitch without editing the project.
+
 - Added the Windows JUCE MIDI workspace with arrangement, piano roll, velocity editing, inspector, light and dark themes and desktop save/reopen.
 - Added live polyphonic reference playback, device settings, WAV export and shared clip rename, resize and duplicate commands.
 - Relicensed KJ under AGPL-3.0-only, aligning with the open-source licensing option for JUCE 8.0.13.

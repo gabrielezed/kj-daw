@@ -39,7 +39,9 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
         require(image(*this, folder.getChildFile("workspace-light-1280x800.png"), 1), "Light screenshot failed");
         state.selection.notes = {track.clips.front().notes.front().id};
         state.publish();
+        show_properties({280, getHeight() / 2});
         require(image(*this, folder.getChildFile("note-inspector-150pct.png"), 1.5f), "Inspector screenshot failed");
+        close_properties();
         const auto y = roll.getHeight() - 5 - static_cast<int>(track.clips.front().notes.front().data.velocity) *
                        (velocity_height - 12) / 127;
         const juce::Point<int> down{keyboard_width + 1, y + 1};
@@ -51,7 +53,6 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
         change_theme();
         setSize(1920, 1080);
         require(image(*this, folder.getChildFile("workspace-dark-1920x1080.png"), 1), "Dark screenshot failed");
-        show_inspector = false;
         setSize(960, 640);
         require(image(*this, folder.getChildFile("compact-dark-200pct.png"), 2), "Compact screenshot failed");
         folder.getChildFile("capture.txt").replaceWithText("PASS: JUCE Workspace components rendered offscreen.");
@@ -74,11 +75,36 @@ bool Workspace::verify(const juce::File& folder) {
         require(state.view.project->tracks.front().clips.size() == 1, "Arrangement create failed");
         arrangement.mouseDown(mouse(arrangement, lane, 2));
 
-        const juce::Point<int> note{keyboard_width + 21, ruler_height + 8};
-        roll.mouseDown(mouse(roll, note, 2));
+        require(inspector.getParentComponent() == nullptr && arrangement.getWidth() == getWidth(),
+                "Inspector reserved space without being requested");
+        dispatch(inspector_view);
+        require(properties_popup && properties_popup->isVisible() && arrangement.getWidth() == getWidth(),
+                "Context inspector changed arrangement width");
+        close_properties();
+        require(inspector.getParentComponent() == nullptr, "Inspector remained attached after dismissal");
+
+        std::optional<unsigned> preview_pitch;
+        roll.audition = [&](unsigned pitch, unsigned) { preview_pitch = pitch; };
+        const auto before_audition = state.view.revision;
+        const juce::Point<int> key{keyboard_width / 2, ruler_height + 8};
+        roll.mouseDown(mouse(roll, key));
+        roll.mouseUp(mouse(roll, key));
+        require(preview_pitch.has_value() && *preview_pitch >= 60 && state.view.revision == before_audition,
+                "Piano key did not audition in a useful register without editing");
+
+        const juce::Point<int> outside{keyboard_width + static_cast<int>(roll.timeline.x(bar)) + 8, key.y};
+        roll.mouseDown(mouse(roll, outside));
+        roll.mouseUp(mouse(roll, outside));
+        require(state.view.revision == before_audition, "Click beyond the clip unexpectedly inserted a note");
+
+        preview_pitch.reset();
+        const juce::Point<int> note{keyboard_width + 21, key.y};
+        roll.mouseDown(mouse(roll, note));
         roll.mouseUp(mouse(roll, note));
         require(state.view.project->tracks.front().clips.front().notes.size() == 1, "Note create failed");
         const auto created = state.view.project->tracks.front().clips.front().notes.front();
+        require(preview_pitch == created.data.pitch && state.view.revision == before_audition + 1,
+                "A single click did not commit and audition the inserted note");
         const auto handle = juce::Point<int>{keyboard_width + static_cast<int>(roll.timeline.x(created.data.start.value)) + 6,
                                             ruler_height + 8};
         const auto released = handle.translated(47, 15);
@@ -175,7 +201,7 @@ bool Workspace::verify(const juce::File& folder) {
         state.selection.choose(state.view.project->tracks.front().id, state.view.project->tracks.front().clips.front().id, false);
         state.publish();
         require(image(*this, run.getChildFile("large-project.png"), 1), "Stress project could not paint");
-        folder.getChildFile("workflow.txt").replaceWithText("PASS: synthetic GUI creation, cross-track clip move, clip and note resize, note and velocity gestures, cancel, undo/redo, tempo, save/reopen, WAV and 8192-note workspace paint. Artifacts: " + run.getFileName());
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: on-demand inspector, piano key audition and single-click note creation, cross-track clip move, clip and note resize, note and velocity gestures, cancel, undo/redo, tempo, save/reopen, WAV and 8192-note workspace paint. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Desktop workflow: " << e.what() << '\n';
@@ -204,6 +230,10 @@ int Workspace::verify_device(const juce::File& folder) {
         return false;
     };
     try {
+        require(output.audition(69, 100), "Device did not accept a piano preview");
+        require(wait([&] { return output.observed_audition(); }) &&
+                !output.running() && output.position().value == 0,
+                "Piano preview did not synthesize independently of transport");
         output.toggle(project);
         require(wait([&] { return output.observed_signal() && output.position().value > 70; }),
                 "Device callback did not advance and synthesize signal");
@@ -223,7 +253,7 @@ int Workspace::verify_device(const juce::File& folder) {
         output.stop();
         require(!output.running() && output.position().value == 0, "Stop did not reset to project start");
         log.replaceWithText("PASS: " + output.device_text() +
-            ". Hardware callback synthesized non-zero samples before muting output. Seek, pause, plan replacement and stop verified.");
+            ". Hardware callback synthesized non-zero samples for piano audition and playback before muting output. Seek, pause, plan replacement and stop verified.");
         return 0;
     } catch (const std::exception& e) {
         log.replaceWithText("FAIL: " + juce::String(e.what()));

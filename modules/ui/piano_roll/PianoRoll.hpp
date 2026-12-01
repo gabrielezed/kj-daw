@@ -10,17 +10,18 @@ class PianoRoll final : public juce::Component {
 public:
     PianoRoll(WorkspaceState& model, Theme& appearance) : state(model), theme(appearance) {
         setTitle("Piano roll and velocity editor");
-        setDescription("Draw or double-click to create notes. Drag notes or their right edges. Shift-drag to select in a rectangle.");
+        setDescription("Click the grid to create a note, or the keys to audition a pitch. Drag notes or their right edges. Shift-drag to select in a rectangle.");
         setWantsKeyboardFocus(true);
         setMouseClickGrabsKeyboardFocus(true);
     }
 
     std::function<void(Tick)> seek;
+    std::function<void(unsigned, unsigned)> audition;
+    std::function<void(juce::Point<int>)> properties;
     std::function<void(const juce::String&)> report;
     Timeline timeline{0, 94, 18};
     Tick playhead{};
     std::int64_t snap{ticks_per_quarter / 4};
-    bool draw{true};
 
     void changed_clip() {
         if (shown_clip == state.selection.clip && shown_generation == state.generation) return;
@@ -41,7 +42,8 @@ public:
     }
 
     bool cancel() {
-        const auto result = gesture.has_value();
+        const auto result = gesture.has_value() || audition_key >= 0;
+        audition_key = -1;
         gesture.reset();
         repaint();
         return result;
@@ -71,9 +73,13 @@ public:
                     g.setColour(p.muted.interpolatedWith(p.backdrop, 0.30f));
                     g.fillRect(0, top + 1, keyboard_width - 30, pitch_height - 2);
                 }
+                if (audition_key == pitch) {
+                    g.setColour(p.accent.withAlpha(0.35f));
+                    g.fillRect(0, top, keyboard_width, pitch_height);
+                }
                 g.setColour(pitch % 12 == 0 ? p.line : p.grid);
                 g.drawHorizontalLine(top + pitch_height - 1, 0, static_cast<float>(getWidth()));
-                if (pitch % 12 == 0 || pitch_height >= 20)
+                if (!black || pitch_height >= 20)
                     text(g, pitch_name(pitch), {keyboard_width - 31, top, 30, pitch_height}, p.muted, 11, pitch % 12 == 0);
             }
         }
@@ -146,7 +152,11 @@ public:
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
         const auto v = locate(*state.view.project, state.selection.clip);
-        if (!v.clip || e.x < keyboard_width) return;
+        if (!v.clip) return;
+        if (e.x < keyboard_width) {
+            if (!e.mods.isPopupMenu() && e.y >= ruler_height && e.y < notes_bottom()) play_key_at(e.y);
+            return;
+        }
         const auto& clip = *v.clip;
         const auto tick = timeline.tick(e.x - keyboard_width);
         if (e.y < ruler_height) {
@@ -160,7 +170,7 @@ public:
                 state.selection.notes = {hit->id};
                 state.publish();
             }
-            if (hit) note_menu();
+            if (hit) note_menu(e.getPosition());
             return;
         }
         const bool toggle = e.mods.isShiftDown() || e.mods.isCommandDown();
@@ -181,8 +191,11 @@ public:
                                                    : hit->data.start.value;
             for (const auto& note : clip.notes)
                 if (state.selection.notes.contains(note.id)) next.notes.push_back(note);
-        } else if (e.y < notes_bottom() && (draw || e.getNumberOfClicks() > 1) && !toggle) {
-            const auto start = std::clamp(snap_to(tick, snap), std::int64_t{}, clip.length.value - 1);
+        } else if (e.y < notes_bottom() && !toggle) {
+            if (timeline.tick_at(e.x - keyboard_width) >= static_cast<double>(clip.length.value)) return;
+            const auto last_tick = clip.length.value - 1;
+            const auto last_start = snap > 0 ? last_tick / snap * snap : last_tick;
+            const auto start = std::clamp(snap_to(tick, snap), std::int64_t{}, last_start);
             next.mode = Mode::create;
             next.created = {{start}, {std::min(last_duration, clip.length.value - start)},
                             static_cast<unsigned>(pitch_at(e.y)), velocity};
@@ -197,6 +210,10 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
+        if (audition_key >= 0) {
+            if (e.x < keyboard_width && e.y >= ruler_height && e.y < notes_bottom()) play_key_at(e.y);
+            return;
+        }
         if (!gesture || gesture->generation != state.generation || gesture->base != state.view.revision) return;
         auto& d = *gesture;
         const auto view = locate(*state.view.project, d.clip);
@@ -229,7 +246,10 @@ public:
     }
 
     void mouseUp(const juce::MouseEvent&) override {
-        if (!gesture) return;
+        if (!gesture) {
+            cancel();
+            return;
+        }
         const auto& d = *gesture;
         if (d.generation != state.generation || d.base != state.view.revision) {
             cancel();
@@ -251,6 +271,7 @@ public:
                 const auto ids = state.commit(commands, d.base);
                 state.selection.notes = {{ids.front()}};
                 last_duration = created.duration.value;
+                if (audition) audition(created.pitch, created.velocity);
                 state.publish();
             } else {
                 std::vector<Command> commands;
@@ -274,7 +295,8 @@ public:
         const auto edge = hit && std::abs(e.x - keyboard_width -
                      timeline.x(hit->data.start.value + hit->data.duration.value)) <= 6;
         setMouseCursor(edge ? juce::MouseCursor::LeftRightResizeCursor
-            : draw && e.y > ruler_height && e.y < notes_bottom() ? juce::MouseCursor::CrosshairCursor
+            : v.clip && !hit && e.x >= keyboard_width && e.y >= ruler_height && e.y < notes_bottom() &&
+              timeline.tick_at(e.x - keyboard_width) < static_cast<double>(v.clip->length.value) ? juce::MouseCursor::CrosshairCursor
             : juce::MouseCursor::NormalCursor);
     }
 
@@ -306,6 +328,7 @@ private:
     std::uint64_t shown_generation{};
     int top_pitch{75};
     int pitch_height{12};
+    int audition_key{-1};
     unsigned velocity{96};
     std::int64_t last_duration{ticks_per_quarter / 2};
     enum class Mode { box, move, resize, velocity, create };
@@ -323,6 +346,14 @@ private:
         std::int64_t anchor{};
     };
     std::optional<Gesture> gesture;
+
+    void play_key_at(int y_position) {
+        const auto pitch = pitch_at(y_position);
+        if (audition_key == pitch) return;
+        audition_key = pitch;
+        if (audition) audition(static_cast<unsigned>(pitch), velocity);
+        repaint();
+    }
 
     int notes_bottom() const { return std::max(ruler_height, getHeight() - velocity_height); }
     int visible_rows() const { return std::max(1, (notes_bottom() - ruler_height) / pitch_height); }
@@ -404,15 +435,18 @@ private:
         g.fillEllipse(x - 2, static_cast<float>(top - 2), 6.0f, 6.0f);
     }
 
-    void note_menu() {
+    void note_menu(juce::Point<int> anchor) {
         juce::PopupMenu m;
+        m.addItem(2, "Note Properties...", state.selection.notes.size() == 1);
         m.addItem(1, "Delete Selected Notes");
         const auto guard = juce::Component::SafePointer<PianoRoll>(this);
         const auto saved = state.selection.notes;
         const auto revision = state.view.revision;
         const auto generation = state.generation;
-        m.showMenuAsync({}, [guard, saved, revision, generation](int result) {
-            if (result != 1 || !guard || guard->state.generation != generation) return;
+        m.showMenuAsync({},         [guard, saved, revision, generation, anchor](int result) {
+            if (!guard || guard->state.generation != generation || guard->state.view.revision != revision) return;
+            if (result == 2 && guard->properties) guard->properties(anchor);
+            if (result != 1) return;
             try {
                 std::vector<Command> commands;
                 for (const auto id : saved) commands.emplace_back(RemoveNote{id});

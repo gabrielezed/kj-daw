@@ -21,12 +21,13 @@ public:
             };
             field.edit.onEscapeKey = [this] {
                 refresh(true);
-                if (auto* owner = getParentComponent()) owner->grabKeyboardFocus();
+                if (dismiss) dismiss();
             };
         }
     }
 
     std::function<void(const juce::String&)> report;
+    std::function<void()> dismiss;
 
     void apply_theme(const Palette& p) {
         for (auto& field : fields) field.edit.applyColourToAllText(p.ink);
@@ -91,6 +92,7 @@ public:
             fields[i].label.setVisible(i < used);
             fields[i].edit.setVisible(i < used);
         }
+        setSize(getWidth(), static_cast<int>(used) * 52 + 46);
         resized();
         repaint();
     }

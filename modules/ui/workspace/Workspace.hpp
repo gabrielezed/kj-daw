@@ -76,13 +76,14 @@ private:
     Arrangement arrangement;
     PianoRoll roll;
     Inspector inspector;
+    std::unique_ptr<juce::CallOutBox> properties_popup;
     Transport transport;
     juce::MenuBarComponent menu;
     Splitter splitter;
     TimelineScroll arrange_scroll, roll_scroll;
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ MIDI Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
-        inspector_button{"Inspector"}, piano_button{"Piano Roll"}, audio_button{"Audio"};
+        piano_button{"Piano Roll"}, audio_button{"Audio"};
     juce::TextEditor tempo;
     juce::ComboBox snap, tool, lane_height;
     juce::Label position, elapsed, tempo_label, meter, arrange_title, context, status, device_label;
@@ -93,7 +94,6 @@ private:
     bool warning{};
     bool export_busy{};
     bool dark{};
-    bool show_inspector{true};
     bool show_piano{true};
     int lower_height{330};
     std::uint64_t current_generation{};
@@ -116,6 +116,8 @@ private:
                      std::function<void(const juce::File&)> continuation);
     void export_to(const juce::File&);
     void audio_settings();
+    void show_properties(juce::Point<int> anchor);
+    void close_properties();
     void edit_selection(int action);
     bool nudge(const juce::KeyPress&);
     juce::File demo_file() const;

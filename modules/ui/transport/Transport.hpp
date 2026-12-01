@@ -4,6 +4,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <atomic>
 #include <memory>
+#include <numbers>
 
 namespace kj::ui {
 
@@ -46,6 +47,13 @@ public:
 
     void stop() { playing.store(false); seek({0}); }
 
+    bool audition(unsigned pitch, unsigned velocity) {
+        if (pitch > 127 || velocity == 0 || velocity > 127 || !open()) return false;
+        // A single short preview voice. Publish its generation and both MIDI values together.
+        preview_request.store((++preview_generation << 14) | (pitch << 7) | velocity);
+        return true;
+    }
+
     void seek(Tick position) {
         cursor.store(position.value);
         requested.store(position.value);
@@ -56,6 +64,7 @@ public:
         return {applied_request.load() == request_id.load() ? cursor.load() : requested.load()};
     }
     bool observed_signal() const { return signal_seen.load(); }
+    bool observed_audition() const { return audition_seen.load(); }
     bool running() const { return playing.load(); }
     const juce::String& error() const { return last_error; }
 
@@ -84,12 +93,17 @@ private:
     std::vector<std::unique_ptr<PlaybackPlan>> retired;
     std::atomic<const PlaybackPlan*> offered{nullptr}, hazard{nullptr};
     std::atomic<unsigned> device_rate{};
-    std::atomic<bool> playing{}, signal_seen{};
+    std::atomic<bool> playing{}, signal_seen{}, audition_seen{};
     const bool silent;
     std::atomic<std::int64_t> cursor{}, requested{};
     std::atomic<std::uint64_t> request_id{}, plan_id{}, applied_request{};
     std::uint64_t used_request{~std::uint64_t{}}, used_plan{~std::uint64_t{}}, frame{};
     juce::String last_error;
+    std::uint64_t preview_generation{};
+    std::atomic<std::uint64_t> preview_request{};
+    std::uint64_t used_preview{};
+    unsigned preview_frame{}, preview_length{}, preview_ramp{};
+    double preview_phase{}, preview_step{}, preview_level{};
 
     void publish(std::unique_ptr<PlaybackPlan> plan) {
         // Reserve before transferring ownership. Publication and reclamation run on the message thread.
@@ -105,6 +119,8 @@ private:
         device_rate.store(static_cast<unsigned>(std::lround(device->getCurrentSampleRate())));
         used_request = ~std::uint64_t{};
         used_plan = ~std::uint64_t{};
+        used_preview = preview_request.load();
+        preview_length = 0;
     }
 
     void audioDeviceStopped() override {
@@ -116,19 +132,58 @@ private:
                                           int count, const juce::AudioIODeviceCallbackContext&) override {
         for (int channel = 0; channel < channels; ++channel)
             if (outputs[channel]) std::fill_n(outputs[channel], count, 0.0f);
-        if (!playing.load() || channels == 0) return;
-        const auto serial = plan_id.load();
-        if ((serial & 1u) != 0) return;
-        const auto* plan = offered.load();
-        hazard.store(plan);
-        if (plan && offered.load() == plan && plan_id.load() == serial && plan->rate == device_rate.load()) {
-            render_block(*plan, outputs, channels, count, serial);
+        int first = 0;
+        while (first < channels && outputs[first] == nullptr) ++first;
+        if (first == channels) return;
+        std::span<float> output{outputs[first], static_cast<std::size_t>(count)};
+        if (playing.load()) {
+            const auto serial = plan_id.load();
+            if ((serial & 1u) == 0) {
+                const auto* plan = offered.load();
+                hazard.store(plan);
+                if (plan && offered.load() == plan && plan_id.load() == serial && plan->rate == device_rate.load())
+                    render_block(*plan, output, serial);
+                hazard.store(nullptr);
+            }
         }
-        hazard.store(nullptr);
+        render_audition(output);
+        if (silent) std::ranges::fill(output, 0.0f);
+        for (int i = first + 1; i < channels; ++i)
+            if (outputs[i]) std::ranges::copy(output, outputs[i]);
     }
 
-    void render_block(const PlaybackPlan& plan, float* const* outputs, int channels, int count,
-                      std::uint64_t serial) noexcept {
+    void render_audition(std::span<float> output) noexcept {
+        const auto rate = device_rate.load();
+        if (rate == 0) return;
+        const auto request = preview_request.load();
+        if (request != used_preview) {
+            used_preview = request;
+            const auto pitch = static_cast<unsigned>((request >> 7) & 127);
+            const auto velocity = static_cast<unsigned>(request & 127);
+            const auto hz = 440.0 * std::exp2((static_cast<double>(pitch) - 69) / 12);
+            preview_length = hz < rate / 2.0 ? rate / 6 : 0;
+            preview_ramp = std::max(1u, rate / 125);
+            preview_frame = 0;
+            preview_phase = 0;
+            preview_step = 2 * std::numbers::pi * hz / rate;
+            preview_level = 0.15 * velocity / 127;
+        }
+        if (preview_frame >= preview_length) return;
+        bool nonzero = false;
+        for (auto& sample : output) {
+            if (preview_frame >= preview_length) break;
+            const auto ramp = std::min({preview_frame, preview_length - preview_frame - 1, preview_ramp});
+            const double level = preview_level * ramp / preview_ramp;
+            const auto tone = static_cast<float>(std::sin(preview_phase) * level);
+            sample = std::clamp(sample + tone, -1.0f, 1.0f);
+            nonzero |= std::abs(tone) > 0.001f;
+            preview_phase += preview_step;
+            ++preview_frame;
+        }
+        if (silent && nonzero) audition_seen.store(true);
+    }
+
+    void render_block(const PlaybackPlan& plan, std::span<float> output, std::uint64_t serial) noexcept {
         const auto request = request_id.load();
         if (request != used_request || serial != used_plan) {
             const auto tick = std::clamp(request != used_request ? requested.load() : cursor.load(),
@@ -138,20 +193,10 @@ private:
             used_request = request;
             used_plan = serial;
         }
-        int first = 0;
-        while (first < channels && outputs[first] == nullptr) ++first;
-        if (first < channels) {
-            process_playback(plan, frame, {outputs[first], static_cast<std::size_t>(count)});
-            if (silent) {
-                if (std::any_of(outputs[first], outputs[first] + count, [](float sample) {
-                    return std::abs(sample) > 0.001f;
-                })) signal_seen.store(true);
-                std::fill_n(outputs[first], count, 0.0f);
-            }
-            for (int i = first + 1; i < channels; ++i)
-                if (outputs[i]) std::copy_n(outputs[first], count, outputs[i]);
-        }
-        frame = std::min(plan.frames, frame + static_cast<std::uint64_t>(count));
+        process_playback(plan, frame, output);
+        if (silent && std::ranges::any_of(output, [](float sample) { return std::abs(sample) > 0.001f; }))
+            signal_seen.store(true);
+        frame = std::min(plan.frames, frame + output.size());
         if (request_id.load() != request || !playing.load()) return;
         cursor.store(playback_tick(plan, frame).value);
         applied_request.store(request);
