@@ -21,4 +21,8 @@ $kj = ".local/build/debug/bin/kj-headless.exe"
 
 Windows WinLibs users can follow the [environment setup](docs/agents/environment.md) to add installed tools to the current shell. Use the same binary without `.exe` on Linux. Tests fetch a pinned Catch2 archive. The `headless-only` preset builds without test downloads.
 
+## License
+
+KJ is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (AGPL-3.0-only).
+
 [Product vision](PROJECT_VISION.md) · [Contributing](CONTRIBUTING.md) · [Specifications and traceability](docs/specifications/README.md) · [Dependencies and license status](THIRD_PARTY_NOTICES.md)

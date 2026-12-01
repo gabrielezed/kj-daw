@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Relicensed KJ under AGPL-3.0-only, aligning with the open-source licensing option for JUCE 8.0.13.
+
 ## 0.1.0-alpha.1
 
 - Replaced the raylib experiment with a modular, desktop-independent C++20 baseline.

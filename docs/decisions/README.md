@@ -2,10 +2,11 @@
 
 | Record | Scope | Status |
 | --- | --- | --- |
-| [ADR-001](0001-build-framework-and-licensing.md) | Build, framework, desktop rendering and licensing | Baseline accepted; desktop dependency open |
+| [ADR-001](0001-build-framework-and-licensing.md) | Build, framework, desktop rendering and licensing | Baseline accepted; licensing updated by ADR-006 |
 | [ADR-002](0002-model-time-and-identity.md) | Canonical model, time, IDs and module ownership | Baseline accepted |
 | [ADR-003](0003-commands-transactions-and-persistence.md) | Command architecture, transactions and persistence | Baseline accepted |
 | [ADR-004](0004-audio-and-plugin-boundaries.md) | Audio domain, scheduler and plugin hosting | Reference accepted; host proposal |
 | [ADR-005](0005-scripting-and-mcp.md) | Runtime isolation and MCP | Proposal |
+| [ADR-006](0006-agpl-licensing.md) | KJ license and JUCE open-source licensing option | Owner approved |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

@@ -1,6 +1,6 @@
 # Third-party notices and distribution status
 
-The repository retains its existing GPL version 2 license file. See [license and framework evaluation](docs/engineering/frameworks.md) for scope and unresolved terms.
+KJ is licensed under the [GNU Affero General Public License, version 3 only](LICENSE). Third-party dependencies retain their own licenses. See the [framework evaluation](docs/engineering/frameworks.md) for JUCE and its bundled components.
 
 | Dependency | Pin, acquisition and configuration | Terms and distribution |
 | --- | --- | --- |

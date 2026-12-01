@@ -2,13 +2,13 @@
 
 ## Desktop and native audio
 
-**Preferred candidate, integration blocked.** JUCE 8.0.13 is the inspected baseline. It offers application lifecycle, window/input/DPI handling, accessibility, device and MIDI enumeration, buffers, formats, DSP, plugin hosting and native plugin editor embedding. Keep JUCE in the platform, device, hosting and desktop edges. Build original timeline/editor components and measure cursor/drag throughput, scaling and accessibility. An alternative native UI plus audio/device stack would expand integration and test surface. The old raylib path lacks the required audio host and desktop integration boundaries.
+**Preferred candidate.** JUCE 8.0.13 is the inspected baseline. It offers application lifecycle, window/input/DPI handling, accessibility, device and MIDI enumeration, buffers, formats, DSP, plugin hosting and native plugin editor embedding. Keep JUCE in the platform, device, hosting and desktop edges. Build original timeline/editor components and measure cursor/drag throughput, scaling and accessibility. An alternative native UI plus audio/device stack would expand integration and test surface. The old raylib path lacks the required audio host and desktop integration boundaries.
 
 JUCE 8.0.13 framework modules are dual-licensed under AGPLv3 or the JUCE commercial EULA. Version/module matters because older JUCE releases did not use identical terms. Bundled libraries also differ; audit the enabled subset, especially ASIO and optional plugin SDKs. [Pinned JUCE terms](https://github.com/juce-framework/JUCE/blob/8.0.13/LICENSE.md) · [JUCE EULA](https://juce.com/legal/juce-8-licence/)
 
 ## Tracktion Engine
 
-**Evaluated from source; runtime spike pending a valid license path.** Reference commit [691df2a](https://github.com/Tracktion/tracktion_engine/tree/691df2a80294ac331a3e09c0a4b6db1d53ef8d72).
+**Evaluated from source.** Graph reuse still requires a runtime spike and an audit of the selected components. Reference commit [691df2a](https://github.com/Tracktion/tracktion_engine/tree/691df2a80294ac331a3e09c0a4b6db1d53ef8d72).
 
 | Concern | Observed seam and implication |
 | --- | --- |
@@ -23,9 +23,9 @@ Decision for this baseline is for KJ to own canonical state. Evaluate graph-only
 
 ## Distribution decision
 
-The original repository contains GPLv2 text with no separate project-specific “or later” grant found in its documentation or source. Example boilerplate in the license text is not a grant. Treat GPL-2.0-only compatibility as the conservative constraint until the owner clarifies the grant. GPLv2-only has no automatic path to combination with GPLv3-only, GPLv3-or-later or AGPLv3 components. GPL-2.0-or-later can permit a version-3 path if the actual grant applies. LGPL has version-specific terms; LGPLv3 is not compatible with GPLv2-only and older LGPL conditions must be checked separately. Tracktion at the pinned revision offers GPLv3-or-later or commercial terms and still needs an appropriate JUCE grant. A commercial license is an option only if its concrete terms and the project's outgoing distribution obligations are compatible. No distribution clearance has been claimed.
+The project owner approved relicensing KJ as [AGPL-3.0-only](../../LICENSE) on 2026-12-01. Use JUCE's AGPLv3 option for the planned open-source integration. The commercial JUCE EULA is a separate licensing option provided by JUCE. Before integrating or distributing a linked artifact, pin the actual JUCE version and review the enabled modules, bundled dependencies and redistribution notices. See [ADR-006](../decisions/0006-agpl-licensing.md).
 
-Owner decision required on the effective KJ grant and intended distribution. Confirm exact dependency terms and selected modules before adding either framework or shipping a linked artifact. [FSF compatibility notes](https://www.gnu.org/licenses/license-list.html) · [Pinned Tracktion terms](https://github.com/Tracktion/tracktion_engine/blob/691df2a80294ac331a3e09c0a4b6db1d53ef8d72/LICENSE.md)
+Tracktion Engine at the inspected revision offers GPLv3-or-later or commercial terms. AGPLv3 section 13 permits combining AGPLv3 work with GPLv3 work, with each part retaining its applicable terms and the AGPLv3 network-interaction requirement applying to the combination. Review its bundled components and JUCE requirements alongside the integration spike. [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html) · [Pinned Tracktion terms](https://github.com/Tracktion/tracktion_engine/blob/691df2a80294ac331a3e09c0a4b6db1d53ef8d72/LICENSE.md)
 
 ## Other dependencies
 
