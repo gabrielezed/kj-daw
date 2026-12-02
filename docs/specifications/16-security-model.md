@@ -1,5 +1,7 @@
 # Security and privacy
 
+The Windows desktop implements explicit local, per-session read and edit grants. See the [protocol threat model and lifecycle](../engineering/live-protocol.md) for admission, expiry, revocation and resource bounds.
+
 **Proposed contract for REQ-08.** Human control grants read, edit, render, export, extension load and external disclosure separately per project and session. Default local access applies least privilege, short expiry and explicit revocation. Requests validate version, principal, project binding, operation schema, revision and resource budgets before creating a job. Record safe metadata and outcomes without recording tokens, confidential media or full script contents by default.
 
 Treat file contents, plugins, scripts and protocol inputs as untrusted. Keep work outside the audio process where isolation is needed; constrain IPC message size and file access, cancel outstanding work on revocation, and ensure isolated workers have no inherited credentials or ambient network. Staged exports validate allowed directories and publish only after permission and collision checks. Review path traversal, reparse points, symlink races, zip expansion and plugin scanning before adding remote file operations.

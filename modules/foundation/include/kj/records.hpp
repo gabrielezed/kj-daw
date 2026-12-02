@@ -34,6 +34,8 @@ private:
     std::istringstream stream_;
 };
 
+inline constexpr std::size_t max_record_bytes = 1024;
+
 bool read_record(std::istream& stream, std::string& line);
 
 } // namespace kj

@@ -40,7 +40,7 @@ bool read_record(std::istream& stream, std::string& line) {
     line.clear();
     for (char byte; stream.get(byte);) {
         if (byte == '\n') return true;
-        if (line.size() == 1024) throw Error(ErrorCode::limit, "Record exceeds 1024 bytes");
+        if (line.size() == max_record_bytes) throw Error(ErrorCode::limit, "Record exceeds 1024 bytes");
         line.push_back(byte);
     }
     if (stream.bad() || !stream.eof()) throw Error(ErrorCode::io, "Input read failed");

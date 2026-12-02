@@ -1,28 +1,30 @@
 # MIDI workspace interactions
 
-KJ opens an empty project. Use **File → Open Evening Study** for a six-track editable project. The arrangement uses project time and the piano roll uses clip-relative time. Both use a shared tick/pixel transform at 960 ticks per quarter. Bar labels assume four quarter notes. The transport shows song position, elapsed time and global tempo.
+KJ opens an empty project. Use **File → Open Evening Study** for a six-track editable copy. Save As creates your own project file. The arrangement uses project time and the piano roll uses clip-relative time. Both use a shared tick/pixel transform at 960 ticks per quarter. Bar labels assume four quarter notes. The Snap menu offers binary and triplet subdivisions, bar snap and Off. The transport shows song position, elapsed time and global tempo.
 
 | Surface | Interaction |
 | --- | --- |
 | Track header | Click selects the track. Right-click and choose Track Properties to edit its name, then press Enter. Compact, Standard and Tall change the track lane height. |
 | Arrangement | Double-click a lane to create a one-bar clip, or select Draw and click. Double-click a clip to focus the piano roll. Click or Shift-click/Control-click to select clips. Drag horizontally or to another track. Drag the right edge of a single clip to resize it. Clip Properties edits name, start and length. Clip overlap is allowed. Resize preserves notes and cannot trim through a note. |
-| Piano roll | Click inside the clip to add a note. Drag while creating to set duration. Drag existing notes to move time and pitch, or drag their right edge to resize. Shift-click or Control-click toggles selection. Shift-drag over empty space makes a rectangle selection. Click the piano keys to audition a pitch without editing the project. Group moves preserve relative offsets. |
+| Piano roll | Click inside the clip to add a note. Drag while creating to set duration. Drag existing notes to move time and pitch, or drag their right edge to resize. Shift-click or Control-click toggles selection. Shift-drag over empty space makes a rectangle selection. Click the piano keys to audition a pitch without editing the project. Group moves preserve off-grid timing and change the full selection by the same snapped offset. Alt-click cycles overlapping notes, and very short notes retain a move area. |
 | Velocity | Drag a handle vertically to adjust the note or the existing selection, preserving relative velocity up to MIDI limits. Nearby simultaneous notes have staggered handles. Select a note in the grid to target a handle when several values overlap, or enter its exact velocity in the inspector. |
 | Navigation | Use each horizontal scrollbar or Shift+wheel. Wheel scrolls tracks or pitches. Control+wheel zooms about the pointer. Alt+wheel changes pitch height. Click either ruler to seek. |
 | Layout | Open the Inspector through View, I or a Properties context item. Escape or an outside click dismisses it, and arrangement and piano roll retain the full width. Toggle Piano Roll in View or open a clip. Drag the divider to adjust editor height. Window bounds, theme and editor layout persist separately from the project. |
+| Session on Windows | Enable Local Access opens the local endpoint. Review Connection Request shows the client's name and PID. Choose Read Only, Read and Edit or Deny. The menu shows authorized client scopes. Revoke All Access clears grants. Disable Local Access also closes the endpoint. |
 
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+N, Ctrl+O | New, Open |
 | Ctrl+S, Ctrl+Shift+S | Save, Save As |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, Redo |
-| Ctrl+A, Delete | Select all in active editor, delete |
-| Ctrl+C, Ctrl+V | Copy/paste notes in the internal musical clipboard. Paste starts at the snapped clip-relative transport position. |
+| Ctrl+A, Delete | Select all in active editor, delete. The note context menu also deletes the current selection. |
+| Ctrl+C, Ctrl+V | Copy/paste notes in the internal musical clipboard. Paste starts at the snapped clip-relative transport position and rejects the whole batch when it will overflow the clip. |
 | Ctrl+D | Duplicate notes immediately after their selected time extent, or duplicate clips after their source placement. |
+| Q | Quantize selected note starts to the current grid. Grid Off leaves the project unchanged. |
 | Arrow keys | Move selected notes in time or pitch; Shift+Up/Down transposes an octave. Left/Right moves selected clips. |
 | Space | Play/Pause. Stop returns to project start. |
 | I | Open the Inspector for the current context. |
-| Escape | Cancel a pending gesture or dismiss the Inspector and discard unsubmitted edits. |
+| Escape | Cancel a pending gesture, dismiss the Inspector and discard unsubmitted edits, or clear the current piano-roll selection. |
 | +, - | Zoom the active editor. |
 
-Focus in a text field gives keyboard input to that field. Typed inspector changes commit on Enter. Gestures have a transient preview and commit once against the original revision. The underlying project generation prevents applying a gesture to a newly opened project. Arrangement transactions report stale revisions; piano roll cancels a stale gesture. Control fields expose accessible names and tooltips/descriptions where implemented. A semantic accessibility tree for custom-painted notes/clips and full screen-reader verification remain open.
+Right-click opens the editing context menu. Right-edge resize is supported; left-edge resize, drag erasing and gesture autoscroll are deferred. Focus in a text field gives keyboard input to that field. Typed inspector changes commit on Enter. Gestures have a transient preview and commit once against the original revision. The underlying project generation prevents applying a gesture to a newly opened project. Arrangement transactions report stale revisions; piano roll cancels a stale gesture. Control fields expose accessible names and tooltips/descriptions where implemented. A semantic accessibility tree for custom-painted notes/clips and full screen-reader verification remain open.

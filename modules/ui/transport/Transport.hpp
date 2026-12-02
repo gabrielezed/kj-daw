@@ -64,6 +64,7 @@ public:
         return {applied_request.load() == request_id.load() ? cursor.load() : requested.load()};
     }
     bool observed_signal() const { return signal_seen.load(); }
+    float observed_playback_peak() const { return playback_peak.load(); }
     bool observed_audition() const { return audition_seen.load(); }
     bool running() const { return playing.load(); }
     const juce::String& error() const { return last_error; }
@@ -94,6 +95,7 @@ private:
     std::atomic<const PlaybackPlan*> offered{nullptr}, hazard{nullptr};
     std::atomic<unsigned> device_rate{};
     std::atomic<bool> playing{}, signal_seen{}, audition_seen{};
+    std::atomic<float> playback_peak{};
     const bool silent;
     std::atomic<std::int64_t> cursor{}, requested{};
     std::atomic<std::uint64_t> request_id{}, plan_id{}, applied_request{};
@@ -194,8 +196,12 @@ private:
             used_plan = serial;
         }
         process_playback(plan, frame, output);
-        if (silent && std::ranges::any_of(output, [](float sample) { return std::abs(sample) > 0.001f; }))
-            signal_seen.store(true);
+        if (silent) {
+            float peak = 0;
+            for (float sample : output) peak = std::max(peak, std::abs(sample));
+            playback_peak.store(peak);
+            if (peak > 0.001f) signal_seen.store(true);
+        }
         frame = std::min(plan.frames, frame + output.size());
         if (request_id.load() != request || !playing.load()) return;
         cursor.store(playback_tick(plan, frame).value);

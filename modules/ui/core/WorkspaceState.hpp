@@ -84,20 +84,27 @@ public:
         saved = view.project;
         path = std::move(destination);
     }
-    std::vector<std::uint64_t> commit(std::span<const Command> commands, Revision base) {
+    std::vector<std::uint64_t> commit(std::span<const Command> commands, Revision base,
+                                     std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) {
         if (commands.empty()) return {};
-        auto result = session->commit(base, commands);
-        view = std::move(result.state);
-        publish();
+        auto result = session->commit(base, commands, creation_limit);
+        if (result.state.revision != view.revision) {
+            view = std::move(result.state);
+            publish();
+        }
         return std::move(result.created);
     }
     std::vector<std::uint64_t> commit(std::initializer_list<Command> commands) {
         return commit(commands, view.revision);
     }
-    void history(bool redo) {
-        view = redo ? session->redo(view.revision) : session->undo(view.revision);
+    EditResult preview(std::span<const Command> commands, Revision base, std::size_t creation_limit) const {
+        return session->preview(base, commands, creation_limit);
+    }
+    void history(bool redo, Revision base) {
+        view = redo ? session->redo(base) : session->undo(base);
         publish();
     }
+    void history(bool redo) { history(redo, view.revision); }
     bool history_available(bool redo) const { return redo ? session->can_redo() : session->can_undo(); }
     void publish() {
         selection.reconcile(*view.project);

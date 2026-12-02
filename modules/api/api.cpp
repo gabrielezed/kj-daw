@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <type_traits>
 
 namespace kj {
 namespace {
@@ -18,54 +20,109 @@ NoteData note(Record& record) {
     return {tick(record), tick(record), record.integer<unsigned>(), record.integer<unsigned>()};
 }
 
+std::vector<NoteId> note_ids(Record& record) {
+    auto token = record.word();
+    std::string_view remaining(token);
+    std::vector<NoteId> ids;
+    for (;;) {
+        const auto delimiter = remaining.find(',');
+        const auto value = remaining.substr(0, delimiter);
+        std::uint64_t id{};
+        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), id);
+        if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+            id == 0 || id > max_entity_id)
+            throw Error(ErrorCode::format, "Expected comma-separated positive note IDs");
+        ids.push_back({id});
+        if (ids.size() > max_batch) throw Error(ErrorCode::limit, "Too many note IDs");
+        if (delimiter == std::string_view::npos) break;
+        remaining.remove_prefix(delimiter + 1);
+    }
+    return ids;
+}
+
 struct Operation {
     std::string_view name;
     std::string_view input;
     Command (*parse)(Record&);
+    std::size_t kind;
 };
 
+template<class T, std::size_t... I>
+consteval std::size_t command_index(std::index_sequence<I...>) {
+    static_assert((std::size_t{0} + ... + std::is_same_v<T, std::variant_alternative_t<I, Command>>) == 1);
+    return (std::size_t{0} + ... + (std::is_same_v<T, std::variant_alternative_t<I, Command>> ? I : 0));
+}
+
+template<auto Parser>
+consteval Operation operation(std::string_view name, std::string_view input) {
+    using T = std::invoke_result_t<decltype(Parser), Record&>;
+    return {name, input, [](Record& record) -> Command { return Parser(record); },
+            command_index<T>(std::make_index_sequence<std::variant_size_v<Command>>{})};
+}
+
 constexpr std::array operations{
-    Operation{"project.set-tempo", "milliBpm:u32", [](Record& r) -> Command {
-        return SetTempo{r.integer<unsigned>()};
-    }},
-    Operation{"tracks.add", "name:string", [](Record& r) -> Command {
-        return AddTrack{r.name()};
-    }},
-    Operation{"tracks.rename", "track:trackId name:string", [](Record& r) -> Command {
-        return RenameTrack{entity<TrackId>(r), r.name()};
-    }},
-    Operation{"tracks.remove", "track:trackId", [](Record& r) -> Command {
-        return RemoveTrack{entity<TrackId>(r)};
-    }},
-    Operation{"clips.add", "track:trackId name:string start:tick length:tick", [](Record& r) -> Command {
-        return AddClip{entity<TrackId>(r), r.name(), tick(r), tick(r)};
-    }},
-    Operation{"clips.move", "clip:clipId track:trackId start:tick", [](Record& r) -> Command {
-        return MoveClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)};
-    }},
-    Operation{"clips.remove", "clip:clipId", [](Record& r) -> Command {
-        return RemoveClip{entity<ClipId>(r)};
-    }},
-    Operation{"midi.add-note", "clip:clipId start:tick duration:tick pitch:u32 velocity:u32", [](Record& r) -> Command {
-        return AddNote{entity<ClipId>(r), note(r)};
-    }},
-    Operation{"midi.edit-note", "note:noteId start:tick duration:tick pitch:u32 velocity:u32", [](Record& r) -> Command {
-        return EditNote{entity<NoteId>(r), note(r)};
-    }},
-    Operation{"midi.remove-note", "note:noteId", [](Record& r) -> Command {
-        return RemoveNote{entity<NoteId>(r)};
-    }},
-    Operation{"clips.rename", "clip:clipId name:string", [](Record& r) -> Command {
-        return RenameClip{entity<ClipId>(r), r.name()};
-    }},
-    Operation{"clips.resize", "clip:clipId length:tick", [](Record& r) -> Command {
-        return ResizeClip{entity<ClipId>(r), tick(r)};
-    }},
-    Operation{"clips.duplicate", "clip:clipId track:trackId start:tick", [](Record& r) -> Command {
-        return DuplicateClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)};
-    }},
+    operation<[](Record& r) { return SetTempo{r.integer<unsigned>()}; }>("project.set-tempo", "milliBpm:u32"),
+    operation<[](Record& r) { return AddTrack{r.name()}; }>("tracks.add", "name:string"),
+    operation<[](Record& r) { return RenameTrack{entity<TrackId>(r), r.name()}; }>("tracks.rename", "track:trackId name:string"),
+    operation<[](Record& r) { return RemoveTrack{entity<TrackId>(r)}; }>("tracks.remove", "track:trackId"),
+    operation<[](Record& r) { return AddClip{entity<TrackId>(r), r.name(), tick(r), tick(r)}; }>("clips.add", "track:trackId name:string start:tick length:tick"),
+    operation<[](Record& r) { return MoveClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>("clips.move", "clip:clipId track:trackId start:tick"),
+    operation<[](Record& r) { return RemoveClip{entity<ClipId>(r)}; }>("clips.remove", "clip:clipId"),
+    operation<[](Record& r) { return AddNote{entity<ClipId>(r), note(r)}; }>("midi.add-note", "clip:clipId start:tick duration:tick pitch:u32 velocity:u32"),
+    operation<[](Record& r) { return EditNote{entity<NoteId>(r), note(r)}; }>("midi.edit-note", "note:noteId start:tick duration:tick pitch:u32 velocity:u32"),
+    operation<[](Record& r) { return RemoveNote{entity<NoteId>(r)}; }>("midi.remove-note", "note:noteId"),
+    operation<[](Record& r) { return RenameClip{entity<ClipId>(r), r.name()}; }>("clips.rename", "clip:clipId name:string"),
+    operation<[](Record& r) { return ResizeClip{entity<ClipId>(r), tick(r)}; }>("clips.resize", "clip:clipId length:tick"),
+    operation<[](Record& r) { return DuplicateClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>("clips.duplicate", "clip:clipId track:trackId start:tick"),
+    operation<[](Record& r) { return MoveNotes{entity<ClipId>(r), tick(r), r.integer<int>(), note_ids(r)}; }>(
+        "midi.move-notes", "clip:clipId offset:tick semitones:i32 notes:noteIds"),
+    operation<[](Record& r) { return QuantizeNotes{entity<ClipId>(r), tick(r), note_ids(r)}; }>(
+        "midi.quantize-notes", "clip:clipId step:tick notes:noteIds"),
+    operation<[](Record& r) { return DuplicateNotes{entity<ClipId>(r), note_ids(r)}; }>(
+        "midi.duplicate-notes", "clip:clipId notes:noteIds"),
 };
-static_assert(operations.size() == std::variant_size_v<Command>);
+static_assert([] {
+    if (operations.size() != std::variant_size_v<Command>) return false;
+    for (std::size_t i = 0; i < operations.size(); ++i)
+        for (std::size_t j = i + 1; j < operations.size(); ++j)
+            if (operations[i].name == operations[j].name || operations[i].kind == operations[j].kind) return false;
+    return true;
+}());
+
+void write_fields(std::ostream& out, std::string_view input, std::string_view operation_name) {
+    out << '[';
+    bool first = true;
+    while (!input.empty()) {
+        const auto end = input.find(' ');
+        const auto field = input.substr(0, end);
+        const auto colon = field.find(':');
+        const auto key = field.substr(0, colon);
+        const auto type = field.substr(colon + 1);
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":\"" << key << "\",\"type\":\"" << type << "\",\"required\":true";
+        if (type == "tick") {
+            const auto unit = key == "start" ? (operation_name.starts_with("midi.") ? "clip-tick" : "project-tick") : "tick";
+            out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" ? 0 : 1)
+                << ",\"maximum\":" << max_tick;
+        } else if (key == "pitch" || key == "velocity" || key == "semitones") {
+            out << ",\"unit\":\"" << (key == "velocity" ? "midi-velocity" : "semitone")
+                << "\",\"minimum\":" << (key == "velocity" ? 1 : key == "semitones" ? -127 : 0) << ",\"maximum\":127";
+        } else if (key == "milliBpm") {
+            out << ",\"unit\":\"milli-BPM\",\"minimum\":" << min_tempo << ",\"maximum\":" << max_tempo;
+        } else if (type == "noteIds") {
+            out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
+        } else if (type == "string") {
+            out << ",\"maxUtf8Bytes\":160";
+        } else {
+            out << ",\"minimum\":1,\"maximum\":" << max_entity_id;
+        }
+        out << '}';
+        if (end == std::string_view::npos) break;
+        input.remove_prefix(end + 1);
+    }
+    out << ']';
+}
 
 } // namespace
 
@@ -92,15 +149,21 @@ std::vector<Command> read_batch(std::istream& stream) {
 
 void write_discovery(std::ostream& stream) {
     stream << "{\"apiVersion\":" << api_version << ",\"ticksPerQuarter\":" << ticks_per_quarter
-           << ",\"maxBatch\":" << max_batch << ",\"commands\":[\n";
+           << ",\"maxBatch\":" << max_batch << ",\"maxRecordBytes\":" << max_record_bytes << ",\"commands\":[\n";
     for (std::size_t index = 0; index < operations.size(); ++index) {
         const auto& op = operations[index];
         if (index != 0) stream << ",\n";
         stream << "  {\"name\":\"" << op.name << "\",\"input\":\"" << op.input
-               << "\",\"permission\":\"project.write\"}";
+               << "\",\"permission\":\"project.write\",\"fields\":";
+        write_fields(stream, op.input, op.name);
+        stream << ",\"output\":\"snapshot and created IDs\",\"history\":\"one step per changed batch\""
+                  ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
     }
     stream << "\n],\"queries\":[\"project.snapshot\"],"
-              "\"transactions\":[\"preview\",\"commit\",\"undo\",\"redo\"]}\n";
+              "\"transactions\":[\"preview\",\"commit\",\"undo\",\"redo\"],"
+              "\"access\":{\"liveSession\":false,\"scripting\":false,\"mcp\":false,"
+              "\"headless\":[\"new\",\"inspect\",\"validate\",\"preview\",\"apply\",\"render\"],"
+              "\"history\":\"in-process\"}}\n";
 }
 
 } // namespace kj

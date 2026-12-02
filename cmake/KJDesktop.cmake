@@ -10,7 +10,18 @@ FetchContent_Declare(JUCE
 )
 FetchContent_MakeAvailable(JUCE)
 
+find_package(Git QUIET)
+set(identity "${CMAKE_CURRENT_BINARY_DIR}/generated/kj_build_identity.hpp")
+add_custom_target(kj-desktop-identity
+    COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DSOURCE=${PROJECT_SOURCE_DIR}"
+            "-DOUTPUT=${identity}" -P "${PROJECT_SOURCE_DIR}/cmake/DesktopBuildIdentity.cmake"
+    BYPRODUCTS "${identity}"
+    VERBATIM
+)
 juce_add_gui_app(kj-desktop PRODUCT_NAME "KJ" COMPANY_NAME "KJ")
+add_dependencies(kj-desktop kj-desktop-identity)
+target_include_directories(kj-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(kj-desktop PRIVATE KJ_BUILD_CONFIGURATION="$<CONFIG>")
 target_compile_features(kj-desktop PRIVATE cxx_std_20)
 target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
 target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
@@ -26,6 +37,12 @@ endif()
 target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_audio
     juce::juce_gui_basics juce::juce_audio_devices
 )
+if(WIN32)
+    target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
+    target_link_libraries(kj-desktop PRIVATE kj_platform)
+    set_source_files_properties("${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
+        PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
+endif()
 add_custom_command(TARGET kj-desktop POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${PROJECT_SOURCE_DIR}/tests/fixtures/evening-desktop.kj"
@@ -35,4 +52,15 @@ if(BUILD_TESTING)
     add_test(NAME desktop-workflow
         COMMAND kj-desktop --verify-ui "${CMAKE_BINARY_DIR}/desktop-verification")
     set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
+    if(WIN32)
+        target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_LIVE_VERIFICATION=1)
+        find_program(KJ_PWSH pwsh)
+        if(KJ_PWSH)
+            add_test(NAME live-desktop-workflow
+                COMMAND "${KJ_PWSH}" -NoProfile -File "${PROJECT_SOURCE_DIR}/tools/test-live-session.ps1"
+                    -Executable "$<TARGET_FILE:kj-desktop>" -Headless "$<TARGET_FILE:kj-headless>"
+                    -ReportDirectory "${CMAKE_BINARY_DIR}/live-verification")
+            set_tests_properties(live-desktop-workflow PROPERTIES LABELS "desktop;integration;live" TIMEOUT 75)
+        endif()
+    endif()
 endif()

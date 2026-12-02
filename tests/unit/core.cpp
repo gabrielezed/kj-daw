@@ -71,6 +71,18 @@ TEST_CASE("Preview is isolated and committed IDs survive moves and history", "[c
     CHECK_THROWS_AS(session.redo(5), kj::Error);
 }
 
+TEST_CASE("Transaction creation budgets fail atomically in preview and commit", "[contract]") {
+    kj::Session session(kj::Project{"Budget", 120'000, 1, {}});
+    const auto initial = session.snapshot();
+    const std::array<kj::Command, 2> batch{kj::AddTrack{"First"}, kj::AddTrack{"Second"}};
+    CHECK_THROWS_AS(session.preview(0, batch, 1), kj::Error);
+    CHECK_THROWS_AS(session.commit(0, batch, 1), kj::Error);
+    CHECK(session.snapshot().project == initial.project);
+    CHECK(session.snapshot().revision == initial.revision);
+    CHECK_FALSE(session.can_undo());
+    CHECK(session.commit(0, batch, 2).created == std::vector<std::uint64_t>{1, 2});
+}
+
 TEST_CASE("Writers sharing a base cannot silently overwrite one another", "[contract]") {
     kj::Session session(project());
     std::barrier start(2);
@@ -114,14 +126,17 @@ TEST_CASE("All discoverable batch operations resolve to their typed contract", "
         "clips.rename 5 \"Answer B\"\n"
         "clips.resize 5 1200\n"
         "clips.duplicate 5 1 5400\n"
-        "clips.remove 7\n");
+        "clips.remove 7\n"
+        "midi.move-notes 5 120 2 6\n"
+        "midi.quantize-notes 5 480 6\n"
+        "midi.duplicate-notes 5 6\n");
     const auto commands = kj::read_batch(input);
     REQUIRE(commands.size() == std::variant_size_v<kj::Command> + 1);
     kj::Session session(project());
     const auto result = session.commit(0, commands);
     const auto& state = *result.state.project;
     CHECK(state.milli_bpm == 132'500);
-    CHECK(result.created == std::vector<std::uint64_t>{4, 5, 6, 7, 8});
+    CHECK(result.created == std::vector<std::uint64_t>{4, 5, 6, 7, 8, 9});
     REQUIRE(state.tracks.size() == 1);
     REQUIRE(state.tracks.front().clips.size() == 1);
     const auto& clip = state.tracks.front().clips.front();
@@ -129,8 +144,10 @@ TEST_CASE("All discoverable batch operations resolve to their typed contract", "
     CHECK(clip.start.value == 3120);
     CHECK(clip.name == "Answer B");
     CHECK(clip.length.value == 1200);
-    REQUIRE(clip.notes.size() == 1);
-    CHECK(clip.notes.front().data == kj::NoteData{{120}, {360}, 74, 105});
+    REQUIRE(clip.notes.size() == 2);
+    CHECK(clip.notes.front().data == kj::NoteData{{480}, {360}, 76, 105});
+    CHECK(clip.notes.back().id.value == 9);
+    CHECK(clip.notes.back().data == kj::NoteData{{840}, {360}, 76, 105});
 }
 
 TEST_CASE("Persistence round trips names, ordering, scoped IDs and allocator", "[persistence]") {
@@ -207,6 +224,40 @@ TEST_CASE("Clip resize refuses note loss and duplication allocates fresh IDs", "
     CHECK(session.can_undo());
     session.undo(1);
     CHECK(session.can_redo());
+}
+
+TEST_CASE("Group MIDI edits preserve intervals and reject invalid batches atomically", "[contract]") {
+    auto source = project();
+    source.tracks.front().clips.front().notes.push_back({{4}, {{365}, {240}, 74, 80}});
+    source.next_id = 5;
+    kj::Session session(source);
+    const std::array<kj::Command, 1> move{kj::MoveNotes{{2}, {240}, -2, {{3}, {4}}}};
+    const auto preview = session.preview(0, move);
+    CHECK(session.snapshot().revision == 0);
+    const auto changed = session.commit(0, move);
+    CHECK(*changed.state.project == *preview.state.project);
+    const auto& notes = changed.state.project->tracks.front().clips.front().notes;
+    CHECK(notes[1].data.start.value - notes[0].data.start.value == 125);
+    CHECK(notes[1].data.pitch - notes[0].data.pitch == 5);
+    CHECK(notes[0].data.velocity == 100);
+    CHECK_THROWS_AS(session.commit(0, move), kj::Error);
+
+    const std::array<kj::Command, 2> invalid{kj::SetTempo{160'000}, kj::MoveNotes{{2}, {0}, 57, {{3}, {4}}}};
+    CHECK_THROWS_AS(session.commit(1, invalid), kj::Error);
+    CHECK(session.snapshot().project == changed.state.project);
+    const std::array<kj::Command, 1> repeated{kj::DuplicateNotes{{2}, {{3}, {3}}}};
+    CHECK_THROWS_AS(session.commit(1, repeated), kj::Error);
+    const std::array<kj::Command, 1> unknown{kj::QuantizeNotes{{2}, {240}, {{3}, {500}}}};
+    CHECK_THROWS_AS(session.commit(1, unknown), kj::Error);
+
+    const std::array<kj::Command, 1> duplicate{kj::DuplicateNotes{{2}, {{4}, {3}}}};
+    CHECK(session.commit(1, duplicate).created == std::vector<std::uint64_t>{5, 6});
+    const auto undone = session.undo(2);
+    const std::array<kj::Command, 1> no_op{kj::QuantizeNotes{{2}, {240}, {{3}}}};
+    CHECK(session.commit(undone.revision, no_op).state.project == undone.project);
+    CHECK(session.snapshot().revision == undone.revision);
+    CHECK(session.can_redo());
+    CHECK(session.redo(undone.revision).project->tracks.front().clips.front().notes.size() == 4);
 }
 
 TEST_CASE("MIDI viewport preserves time anchors and snaps signed deltas", "[unit]") {

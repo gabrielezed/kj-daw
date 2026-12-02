@@ -5,8 +5,9 @@
 | Project format 1 | Read known fixture and malformed examples, round-trip UTF-8, preserve IDs and allocator, reject unknown version |
 | Transaction | Same snapshot after failure, one success for two writers on one base, preview equality, undo/redo and ID non-reuse |
 | Headless route | Discovery declarations match supported command variants, preview/save/reopen parity and invalid output preservation |
+| Windows live route | Registry parity, revision-bound pages, read/write pairing, shared preview/commit/history, malicious or stale input rejection, project replacement, and an independent external client against the desktop |
 | Offline audio | Sample boundaries, velocity and concurrent-note summation, PCM container properties |
-| Desktop actions | [Interaction inventory](../design/interaction-model.md), [shared API](../specifications/05-universal-api.md) and desktop workflow check for supported edits. Preserve command parity and add interaction evidence for new actions. |
+| Desktop actions | [Interaction inventory](../design/interaction-model.md), [shared API](../specifications/05-universal-api.md) and desktop workflow check for supported edits. Preserve command parity and document each action in the [coverage matrix](../engineering/api-coverage.md). Record component, OS-routed and owner interaction evidence separately. |
 | Plugin/session compatibility | Verify format/OS combinations individually and include missing-plugin reopen and restored state |
 
 The active project format starts at version 1. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
