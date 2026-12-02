@@ -23,9 +23,13 @@ struct DuplicateClip { ClipId clip; TrackId track; Tick start; };
 struct AddNote { ClipId clip; NoteData note; };
 struct EditNote { NoteId note; NoteData replacement; };
 struct RemoveNote { NoteId note; };
+struct MoveNotes { ClipId clip; Tick offset; int semitones; std::vector<NoteId> notes; };
+struct QuantizeNotes { ClipId clip; Tick step; std::vector<NoteId> notes; };
+struct DuplicateNotes { ClipId clip; std::vector<NoteId> notes; };
 
 using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddClip, MoveClip,
-                             RemoveClip, AddNote, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip>;
+                             RemoveClip, AddNote, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip,
+                             MoveNotes, QuantizeNotes, DuplicateNotes>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

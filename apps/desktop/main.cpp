@@ -39,11 +39,24 @@ public:
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
 
-        if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device")) {
+        if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
+                                 args[0] == "--verify-native" || args[0] == "--build-info")) {
             kj::ui::Workspace isolated;
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
             const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                                     .getSiblingFile("evening-desktop.kj");
+            if (args[0] == "--build-info") {
+                const auto ok = directory.createDirectory().wasOk() &&
+                    directory.getChildFile("build-info.txt").replaceWithText(kj::ui::Workspace::build_details());
+                setApplicationReturnValue(ok ? 0 : 1);
+                quit();
+                return;
+            }
+            if (args[0] == "--verify-native") {
+                setApplicationReturnValue(isolated.verify_native(directory));
+                quit();
+                return;
+            }
             if (args[0] == "--verify-device") {
                 setApplicationReturnValue(kj::ui::Workspace::verify_device(directory));
                 quit();
@@ -65,7 +78,7 @@ public:
             const auto file = args[0] == "--demo" ? juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                                                     .getSiblingFile("evening-desktop.kj")
                                                 : juce::File::getCurrentWorkingDirectory().getChildFile(args[0]);
-            window->workspace().load(file);
+            window->workspace().load(file, args[0] == "--demo");
         }
     }
 

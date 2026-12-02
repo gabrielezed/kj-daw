@@ -1,4 +1,5 @@
 #include "Workspace.hpp"
+#include <kj_build_identity.hpp>
 
 #include <charconv>
 #include <kj/render.hpp>
@@ -203,11 +204,13 @@ Workspace::Workspace(juce::PropertiesFile* settings)
     snap.setTitle("Snap resolution");
     snap.addItem("Snap 1/16", 1); snap.addItem("Snap 1/8", 2);
     snap.addItem("Snap 1/4", 3); snap.addItem("Snap Bar", 4); snap.addItem("Snap Off", 5);
+    snap.addItem("Snap 1/16T", 6); snap.addItem("Snap 1/8T", 7);
     snap.setSelectedId(1, juce::dontSendNotification);
     snap.onChange = [this] {
-        constexpr std::array<std::int64_t, 5> choices{ticks_per_quarter / 4, ticks_per_quarter / 2,
-                                                     ticks_per_quarter, bar, 0};
-        const auto id = std::clamp(snap.getSelectedId(), 1, 5);
+        constexpr std::array<std::int64_t, 7> choices{ticks_per_quarter / 4, ticks_per_quarter / 2,
+                                                     ticks_per_quarter, bar, 0, ticks_per_quarter / 6,
+                                                     ticks_per_quarter / 3};
+        const auto id = std::clamp(snap.getSelectedId(), 1, static_cast<int>(choices.size()));
         arrangement.snap = roll.snap = choices[static_cast<std::size_t>(id - 1)];
     };
     tool.setTitle("Arrangement tool");
@@ -443,7 +446,7 @@ void Workspace::tempo_entered() {
     tempo.setText(juce::String(state.view.project->milli_bpm / 1000.0, 3), false);
 }
 
-juce::StringArray Workspace::getMenuBarNames() { return {"File", "Edit", "View", "Track", "Audio"}; }
+juce::StringArray Workspace::getMenuBarNames() { return {"File", "Edit", "View", "Track", "Audio", "Help"}; }
 
 juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     juce::PopupMenu m;
@@ -464,6 +467,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(copy_notes, "Copy Notes    Ctrl+C", state.selection.piano && !state.selection.notes.empty());
         m.addItem(paste_notes, "Paste Notes    Ctrl+V", state.selection.piano && !clipboard.empty());
         m.addItem(duplicate, "Duplicate    Ctrl+D");
+        m.addItem(quantize_notes, "Quantize Note Starts    Q",
+                  state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(delete_selection, "Delete    Del");
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
@@ -474,11 +479,11 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(zoom_out, "Zoom Out    -");
     } else if (index == 3) {
         m.addItem(add_track, "Add MIDI Track");
-    } else {
+    } else if (index == 4) {
         m.addItem(play, transport.running() ? "Pause    Space" : "Play    Space");
         m.addItem(stop, "Stop");
         m.addItem(devices, "Audio Settings...");
-    }
+    } else m.addItem(about, "About KJ");
     return m;
 }
 
@@ -506,11 +511,21 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
             default: break;
         }
     }
+    if (!ctrl && !key.getModifiers().isAltDown() && (code == 'q' || code == 'Q') &&
+        state.selection.piano && !state.selection.notes.empty()) {
+        dispatch(quantize_notes);
+        return true;
+    }
     if (code == juce::KeyPress::spaceKey) { dispatch(play); return true; }
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { dispatch(delete_selection); return true; }
     if (code == '+' || code == '=') { dispatch(zoom_in); return true; }
     if (code == '-') { dispatch(zoom_out); return true; }
     return nudge(key);
+}
+
+juce::String Workspace::build_details() {
+    return "KJ " + juce::JUCEApplication::getInstance()->getApplicationVersion() + "\nCommit "
+          + KJ_BUILD_COMMIT + "\n" + KJ_BUILD_CONFIGURATION + " / " + KJ_BUILD_STATE;
 }
 
 void Workspace::dispatch(int action) {
@@ -531,7 +546,10 @@ void Workspace::dispatch(int action) {
                     else load(file);
                 });
             });
-        } else if (action == open_demo) request_close([this] { load(demo_file()); });
+        } else if (action == about) {
+            juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("About KJ")
+                .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
+        } else if (action == open_demo) request_close([this] { load(demo_file(), true); });
         else if (action == save || action == save_as) save_action(action == save_as);
         else if (action == export_wave && !export_busy) {
             file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
@@ -627,12 +645,13 @@ void Workspace::save_action(bool choose, std::function<void()> continuation) {
     });
 }
 
-bool Workspace::load(const juce::File& file) {
+bool Workspace::load(const juce::File& file, bool as_copy) {
     try {
         auto path = file_path(file);
         auto incoming = load_project(path);
-        state.replace(std::move(incoming), std::move(path));
-        report("Opened  /  " + file.getFileName(), false);
+        state.replace(std::move(incoming), as_copy ? std::filesystem::path{} : std::move(path));
+        report(as_copy ? juce::String("Demo copy  /  Save As to keep your changes")
+                       : "Opened  /  " + file.getFileName(), false);
         return true;
     } catch (const std::exception& e) { report(e.what()); return false; }
 }
@@ -719,20 +738,15 @@ void Workspace::edit_selection(int action) {
                 n.start.value = n.start.value - first + snap_to(at, roll.snap);
                 commands.emplace_back(AddNote{clip.id, n});
             }
-        } else if (action == duplicate || action == delete_selection) {
-            std::int64_t start = clip.length.value;
-            std::int64_t end = 0;
-            for (const auto& n : clip.notes) if (state.selection.notes.contains(n.id)) {
-                start = std::min(start, n.data.start.value);
-                end = std::max(end, n.data.start.value + n.data.duration.value);
+        } else if (!state.selection.notes.empty()) {
+            const std::vector<NoteId> notes(state.selection.notes.begin(), state.selection.notes.end());
+            if (action == duplicate) commands.emplace_back(DuplicateNotes{clip.id, notes});
+            if (action == quantize_notes) {
+                if (roll.snap == 0) { report("Choose a snap grid before quantizing."); return; }
+                commands.emplace_back(QuantizeNotes{clip.id, {roll.snap}, notes});
             }
-            for (const auto& n : clip.notes) if (state.selection.notes.contains(n.id)) {
-                if (action == duplicate) {
-                    auto data = n.data;
-                    data.start.value += end - start;
-                    commands.emplace_back(AddNote{clip.id, data});
-                } else commands.emplace_back(RemoveNote{n.id});
-            }
+            if (action == delete_selection)
+                for (auto id : notes) commands.emplace_back(RemoveNote{id});
         }
         if (const auto created = state.commit(commands, state.view.revision); !created.empty()) {
             state.selection.notes.clear();
@@ -768,14 +782,10 @@ bool Workspace::nudge(const juce::KeyPress& key) {
     std::vector<Command> commands;
     if (state.selection.piano) {
         const auto dx = horizontal * std::max(std::int64_t{1}, roll.snap);
-        for (const auto& note : view.clip->notes) if (state.selection.notes.contains(note.id)) {
-            auto data = note.data;
-            const auto pitch = static_cast<int>(data.pitch) + vertical * (key.getModifiers().isShiftDown() ? 12 : 1);
-            if (pitch < 0 || pitch > 127) return true;
-            data.pitch = static_cast<unsigned>(pitch);
-            data.start.value += dx;
-            commands.emplace_back(EditNote{note.id, data});
-        }
+        const std::vector<NoteId> notes(state.selection.notes.begin(), state.selection.notes.end());
+        if (!notes.empty())
+            commands.emplace_back(MoveNotes{view.clip->id, {dx},
+                vertical * (key.getModifiers().isShiftDown() ? 12 : 1), notes});
     } else if (horizontal != 0) {
         for (auto id : state.selection.clips) {
             const auto v = locate(*state.view.project, id);

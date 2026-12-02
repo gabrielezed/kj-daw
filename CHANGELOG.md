@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added typed group note movement, start quantization and duplication, with structured discovery and desktop/API parity checks.
+- Added overlap selection, more usable short-note handles, demo copy opening and build provenance through Help → About KJ.
+
 - Replaced the persistent Inspector pane with on-demand properties. Piano roll clicks now insert and audition notes directly, and piano keys preview pitch without editing the project.
 
 - Added the Windows JUCE MIDI workspace with arrangement, piano roll, velocity editing, inspector, light and dark themes and desktop save/reopen.

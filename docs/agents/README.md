@@ -1,6 +1,6 @@
 # Coding agent handbook
 
-Start with [current state](current-state.md) and the [Project Vision](../../PROJECT_VISION.md). Pick the relevant contract before changing code.
+Start with [current state](current-state.md), the [Project Vision](../../PROJECT_VISION.md), the [handoff](handoff.md) and the [active milestone](../roadmap/active-milestone.md). Use the [backlog](../roadmap/backlog.md) and [continuity policy](development-continuity.md) to record progress.
 
 | Task | Read |
 | --- | --- |

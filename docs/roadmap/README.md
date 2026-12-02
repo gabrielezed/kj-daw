@@ -1,5 +1,7 @@
 # Vertical milestones
 
+See the [active milestone](active-milestone.md) and [persistent backlog](backlog.md) for current delivery and acceptance.
+
 Dependency order: verified project slice → namespace/time and persistence decisions → licensed desktop/device path → real-time playback/editing → production graph and plugin hosting. The scripting/agent and revision tracks can advance against shared commands and offline render. They converge on an authorized end-to-end editing and listening workflow.
 
 | Milestone | Prerequisite and deliverable | Acceptance and risk |

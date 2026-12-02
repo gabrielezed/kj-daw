@@ -1,13 +1,21 @@
 #include "Workspace.hpp"
 
 #include <iostream>
+#include <sstream>
+#include <kj/api.hpp>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace kj::ui {
 namespace {
 juce::MouseEvent mouse(juce::Component& target, juce::Point<int> point, int clicks = 1,
-                      juce::Point<int> down = {}, bool dragged = false) {
+                      juce::Point<int> down = {}, bool dragged = false, int modifiers = 0) {
     auto source = juce::Desktop::getInstance().getMainMouseSource();
-    return {source, point.toFloat(), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+    return {source, point.toFloat(), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | modifiers),
             1.0f, 0, 0, 0, 0, &target, &target, juce::Time::getCurrentTime(),
             dragged ? down.toFloat() : point.toFloat(), juce::Time::getCurrentTime(), clicks, dragged};
 }
@@ -69,10 +77,18 @@ bool Workspace::verify(const juce::File& folder) {
         require(run.createDirectory().wasOk(), "Cannot create verification directory");
         setSize(1280, 800);
         dispatch(new_project);
+        Session mirror(Project{"Untitled", 120'000, 1, {}});
+        const auto api = [&](const std::string& line) {
+            std::istringstream input("KJ-EDIT 1\n" + line + "\n");
+            const auto result = mirror.commit(mirror.snapshot().revision, read_batch(input));
+            require(*result.state.project == *state.view.project, ("GUI/API mismatch: " + line).c_str());
+        };
         dispatch(add_track);
+        api("tracks.add \"MIDI 1\"");
         const juce::Point<int> lane{header_width + 4, ruler_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane, 2));
         require(state.view.project->tracks.front().clips.size() == 1, "Arrangement create failed");
+        api("clips.add 1 \"MIDI Clip\" 0 3840");
         arrangement.mouseDown(mouse(arrangement, lane, 2));
 
         require(inspector.getParentComponent() == nullptr && arrangement.getWidth() == getWidth(),
@@ -105,6 +121,9 @@ bool Workspace::verify(const juce::File& folder) {
         const auto created = state.view.project->tracks.front().clips.front().notes.front();
         require(preview_pitch == created.data.pitch && state.view.revision == before_audition + 1,
                 "A single click did not commit and audition the inserted note");
+        const auto pitch = std::to_string(created.data.pitch);
+        const auto moved_pitch = std::to_string(created.data.pitch - 1);
+        api("midi.add-note 2 240 480 " + pitch + " 96");
         const auto handle = juce::Point<int>{keyboard_width + static_cast<int>(roll.timeline.x(created.data.start.value)) + 6,
                                             ruler_height + 8};
         const auto released = handle.translated(47, 15);
@@ -120,6 +139,7 @@ bool Workspace::verify(const juce::File& folder) {
         roll.mouseUp(mouse(roll, released, 1, handle, true));
         require(state.view.revision == base + 1, "Gesture was not a single commit");
 
+        api("midi.move-notes 2 480 -1 3");
         auto changed = state.view.project->tracks.front().clips.front().notes.front();
         require(changed.id == created.id && changed.data.pitch + 1 == created.data.pitch &&
                 changed.data.start.value > created.data.start.value, "Moved note identity or position is incorrect");
@@ -129,6 +149,7 @@ bool Workspace::verify(const juce::File& folder) {
         roll.mouseDown(mouse(roll, edge));
         roll.mouseDrag(mouse(roll, edge.translated(47, 0), 1, edge, true));
         roll.mouseUp(mouse(roll, edge.translated(47, 0), 1, edge, true));
+        api("midi.edit-note 3 720 960 " + moved_pitch + " 96");
         auto resized = state.view.project->tracks.front().clips.front().notes.front();
         require(resized.data.duration.value > changed.data.duration.value, "Note resize failed");
         const int velocity_y = roll.getHeight() - 5 - static_cast<int>(resized.data.velocity) *
@@ -138,23 +159,54 @@ bool Workspace::verify(const juce::File& folder) {
         roll.mouseDown(mouse(roll, velocity_point));
         roll.mouseDrag(mouse(roll, velocity_point.translated(0, 12), 1, velocity_point, true));
         roll.mouseUp(mouse(roll, velocity_point.translated(0, 12), 1, velocity_point, true));
+        api("midi.edit-note 3 720 960 " + moved_pitch + " 70");
         auto edited = state.view.project->tracks.front().clips.front().notes.front();
         require(edited.data.velocity < resized.data.velocity, "Velocity drag failed");
 
         dispatch(duplicate);
+        api("midi.duplicate-notes 2 3");
         require(state.view.project->tracks.front().clips.front().notes.size() == 2, "Duplicate note failed");
         dispatch(undo);
-        require(state.view.project->tracks.front().clips.front().notes.size() == 1, "Undo failed");
+        const auto undone = mirror.undo(mirror.snapshot().revision);
+        require(*undone.project == *state.view.project, "API/GUI undo mismatch");
         dispatch(redo);
-        require(state.view.project->tracks.front().clips.front().notes.size() == 2, "Redo failed");
+        const auto redone = mirror.redo(mirror.snapshot().revision);
+        require(*redone.project == *state.view.project, "API/GUI redo mismatch");
+
+        dispatch(select_all);
+        dispatch(copy_notes);
+        transport.seek({0});
+        dispatch(paste_notes);
+        api("midi.add-note 2 0 960 " + moved_pitch + " 70\nmidi.add-note 2 960 960 " + moved_pitch + " 70");
+        dispatch(delete_selection);
+        api("midi.remove-note 5\nmidi.remove-note 6");
+        const auto insert = juce::Point<int>{keyboard_width + 71, ruler_height + 33};
+        roll.snap = 0;
+        roll.mouseDown(mouse(roll, insert));
+        roll.mouseUp(mouse(roll, insert));
+        const auto third = state.view.project->tracks.front().clips.front().notes.back();
+        require(third.id.value == 7 && third.data.start.value % 240 != 0, "Off-grid insertion failed");
+        api("midi.add-note 2 " + std::to_string(third.data.start.value) + " 480 " +
+            std::to_string(third.data.pitch) + " 70");
+        roll.snap = 240;
+        dispatch(quantize_notes);
+        api("midi.quantize-notes 2 240 7");
+        snap.setSelectedId(6, juce::sendNotificationSync);
+        require(roll.snap == 160 && arrangement.snap == 160, "Triplet snap did not reach both editors");
+        snap.setSelectedId(1, juce::sendNotificationSync);
+        const auto quantized = state.view.revision;
+        dispatch(quantize_notes);
+        require(state.view.revision == quantized, "Quantize no-op created a revision");
         const auto clip_id = state.selection.clip;
         dispatch(add_track);
+        api("tracks.add \"MIDI 2\"");
         const auto moved = juce::Point<int>{header_width + 56, ruler_height + arrangement.lane_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane));
         const auto move_base = state.view.revision;
         arrangement.mouseDrag(mouse(arrangement, moved, 1, lane, true));
         arrangement.mouseUp(mouse(arrangement, moved, 1, lane, true));
         require(state.view.revision == move_base + 1, "Arrangement drag did not commit once");
+        api("clips.move 2 8 960");
         const auto relocated = locate(*state.view.project, clip_id);
         require(relocated.track && relocated.track->id == state.view.project->tracks.back().id &&
                 relocated.clip->start.value > 0, "Cross-track clip move failed");
@@ -166,10 +218,77 @@ bool Workspace::verify(const juce::File& folder) {
         arrangement.mouseDrag(mouse(arrangement, arr_edge.translated(56, 0), 1, arr_edge, true));
         arrangement.mouseUp(mouse(arrangement, arr_edge.translated(56, 0), 1, arr_edge, true));
         require(locate(*state.view.project, clip_id).clip->length > original_length, "Arrangement resize failed");
+        api("clips.resize 2 4800");
+        dispatch(duplicate);
+        api("clips.duplicate 2 8 5760");
+        dispatch(undo);
+        require(*mirror.undo(mirror.snapshot().revision).project == *state.view.project, "Clip duplicate undo mismatch");
 
         tempo.setText("132.5", false);
         tempo_entered();
         require(state.view.project->milli_bpm == 132'500, "Tempo entry failed");
+        api("project.set-tempo 132500");
+
+        require(image(*this, run.getChildFile("edited-arrangement.png"), 1), "Edited arrangement screenshot failed");
+
+        state.selection.choose(locate(*state.view.project, clip_id).track->id, clip_id, false);
+        state.selection.piano = true;
+        state.publish();
+        const auto selected_box = roll.note_box(edited.data);
+        const juce::Point<int> selected{keyboard_width + static_cast<int>(selected_box.getX()) + 6,
+                                       static_cast<int>(selected_box.getCentreY())};
+        const auto chord_point = selected.translated(0, roll.pitch_height * 2);
+        roll.mouseDown(mouse(roll, chord_point));
+        roll.mouseUp(mouse(roll, chord_point));
+        const auto chord = locate(*state.view.project, clip_id).clip->notes.back();
+        require(chord.data.start.value == 720 && chord.data.pitch != edited.data.pitch, "Chord insertion failed");
+        api("midi.add-note 2 720 480 " + std::to_string(chord.data.pitch) + " 70");
+        roll.mouseDown(mouse(roll, selected, 1, {}, false, juce::ModifierKeys::shiftModifier));
+        require(state.selection.notes == std::set<NoteId>{created.id, chord.id}, "Shift selection lost a chord member");
+        require(image(*this, run.getChildFile("chord-selection.png"), 1), "Chord screenshot failed");
+        const auto group_base = state.view.revision;
+        const auto destination = selected.translated(24, 0);
+        roll.mouseDown(mouse(roll, selected));
+        roll.mouseDrag(mouse(roll, destination, 1, selected, true));
+        roll.mouseUp(mouse(roll, destination, 1, selected, true));
+        require(state.view.revision == group_base + 1, "Chord drag was not one transaction");
+        api("midi.move-notes 2 240 0 3," + std::to_string(chord.id.value));
+        auto overlapping = chord.data;
+        overlapping.start.value += 240;
+        const auto overlapping_pitch = std::to_string(chord.data.pitch);
+        const Command overlap = AddNote{clip_id, overlapping};
+        const auto overlap_id = NoteId{state.commit({overlap}).front()};
+        api("midi.add-note 2 960 480 " + overlapping_pitch + " 70");
+        const auto overlap_point = chord_point.translated(24, 0);
+        roll.mouseDown(mouse(roll, overlap_point, 1, {}, false, juce::ModifierKeys::altModifier));
+        const auto first_hit = state.selection.notes;
+        roll.mouseDown(mouse(roll, overlap_point, 1, {}, false, juce::ModifierKeys::altModifier));
+        require(first_hit.size() == 1 && state.selection.notes.size() == 1 &&
+                first_hit != state.selection.notes &&
+                (first_hit.contains(overlap_id) || state.selection.notes.contains(overlap_id)),
+                "Alt-click did not cycle overlapping notes");
+        require(roll.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) &&
+                state.selection.notes.empty(), "Escape did not clear the selection");
+        const auto boundary = juce::Point<int>{
+            keyboard_width + static_cast<int>(roll.timeline.x(4799)), selected.y + roll.pitch_height * 4};
+        roll.mouseDown(mouse(roll, boundary));
+        roll.mouseUp(mouse(roll, boundary));
+        const auto last_note = locate(*state.view.project, clip_id).clip->notes.back();
+        require(last_note.data.start.value == 4560 && last_note.data.duration.value == 240,
+                "Insertion at the clip boundary did not clamp duration");
+        api("midi.add-note 2 4560 240 " + std::to_string(last_note.data.pitch) + " 70");
+        const auto start_box = roll.note_box(overlapping);
+        const juce::Point<int> stale_start{keyboard_width + static_cast<int>(start_box.getX()) + 6,
+                                          static_cast<int>(start_box.getCentreY())};
+        const auto stale_end = stale_start.translated(48, 0);
+        roll.mouseDown(mouse(roll, stale_start));
+        roll.mouseDrag(mouse(roll, stale_end, 1, stale_start, true));
+        state.commit({SetTempo{134'000}});
+        api("project.set-tempo 134000");
+        const auto stale = state.view;
+        roll.mouseUp(mouse(roll, stale_end, 1, stale_start, true));
+        require(state.view.project == stale.project && state.view.revision == stale.revision,
+                "A stale drag overwrote the new revision");
 
         const auto target = run.getChildFile("desktop-roundtrip.kj");
         auto before = *state.view.project;
@@ -201,13 +320,74 @@ bool Workspace::verify(const juce::File& folder) {
         state.selection.choose(state.view.project->tracks.front().id, state.view.project->tracks.front().clips.front().id, false);
         state.publish();
         require(image(*this, run.getChildFile("large-project.png"), 1), "Stress project could not paint");
-        folder.getChildFile("workflow.txt").replaceWithText("PASS: on-demand inspector, piano key audition and single-click note creation, cross-track clip move, clip and note resize, note and velocity gestures, cancel, undo/redo, tempo, save/reopen, WAV and 8192-note workspace paint. Artifacts: " + run.getFileName());
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; on-demand inspector, piano key audition, note and chord creation, group movement, overlap cycling, paste, delete, quantize, cross-track clip move, clip and note resize, note and velocity gestures, cancel, undo/redo, tempo, save/reopen, WAV and 8192-note workspace paint. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Desktop workflow: " << e.what() << '\n';
         folder.getChildFile("workflow.txt").replaceWithText("FAIL: " + juce::String(e.what()));
         return false;
     }
+}
+
+int Workspace::verify_native(const juce::File& folder) {
+    if (!folder.createDirectory().wasOk()) return 1;
+    const auto log = folder.getChildFile("native-input.txt");
+#ifdef _WIN32
+    wchar_t desktop[128]{};
+    if (!GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME,
+                                  desktop, sizeof desktop, nullptr) ||
+        !std::wstring_view(desktop).starts_with(L"KJ-MIDI-")) {
+        log.replaceWithText("BLOCKED: launch on the dedicated Windows test desktop.");
+        return 2;
+    }
+    try {
+        setBounds(30, 30, 1280, 800);
+        addToDesktop(juce::ComponentPeer::windowAppearsOnTaskbar);
+        setVisible(true);
+        roll.audition = {};
+        auto* peer = getPeer();
+        require(peer != nullptr, "Could not create native peer");
+        const auto window = static_cast<HWND>(peer->getNativeHandle());
+        require(window && IsWindow(window), "Missing native window");
+        const auto click = [&](juce::Point<int> point) {
+            const auto scale = peer->getPlatformScaleFactor();
+            const auto x = static_cast<int>(std::lround(point.x * scale));
+            const auto y = static_cast<int>(std::lround(point.y * scale));
+            const auto position = MAKELPARAM(x, y);
+            SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, position);
+            SendMessageW(window, WM_LBUTTONUP, 0, position);
+        };
+        dispatch(add_track);
+        const auto id = state.view.project->tracks.front().id;
+        state.commit({AddClip{id, "Native empty clip", {0}, {bar}}});
+        const auto lane = arrangement.getPosition().translated(header_width + 19, ruler_height + 12);
+        require(getComponentAt(lane) == &arrangement, "Arrangement lane was covered");
+        click(lane);
+        require(state.selection.clip.value != 0, "Win32 click did not select the clip");
+        const auto grid = roll.getPosition().translated(keyboard_width + 25, ruler_height + 22);
+        require(getComponentAt(grid) == &roll, "Piano roll grid was covered");
+        const auto base = state.view.revision;
+        click(grid);
+        require(state.view.revision == base + 1 &&
+                locate(*state.view.project, state.selection.clip).clip->notes.size() == 1,
+                "Win32 down/up did not place a note in the selected clip");
+        click(grid.translated(96, 25));
+        require(locate(*state.view.project, state.selection.clip).clip->notes.size() == 2,
+                "Win32 dispatch did not place a second note");
+        const auto dpi = GetDpiForWindow(window);
+        removeFromDesktop();
+        log.replaceWithText("PASS: Win32 mouse messages through the JUCE peer selected an empty clip and inserted two notes at DPI "
+                           + juce::String(dpi) + ". Dedicated desktop, no physical pointer movement.");
+        return 0;
+    } catch (const std::exception& e) {
+        if (getPeer()) removeFromDesktop();
+        log.replaceWithText("FAIL: " + juce::String(e.what()));
+        return 1;
+    }
+#else
+    log.replaceWithText("BLOCKED: native input harness is Windows-only.");
+    return 2;
+#endif
 }
 
 int Workspace::verify_device(const juce::File& folder) {
@@ -237,6 +417,25 @@ int Workspace::verify_device(const juce::File& folder) {
         output.toggle(project);
         require(wait([&] { return output.observed_signal() && output.position().value > 70; }),
                 "Device callback did not advance and synthesize signal");
+        Session edits(*project);
+        const auto initial_peak = output.observed_playback_peak();
+        require(initial_peak > 0.01f, "Reference signal peak was too low");
+        auto reduced = tone.data;
+        reduced.velocity = 25;
+        const std::array<Command, 1> soften{EditNote{tone.id, reduced}};
+        output.update(edits.commit(0, soften).state.project);
+        require(wait([&] {
+            const auto peak = output.observed_playback_peak();
+            return peak > initial_peak * 0.20f && peak < initial_peak * 0.30f;
+        }), "Live velocity edit did not change callback level");
+        const std::array<Command, 1> remove{RemoveNote{tone.id}};
+        output.update(edits.commit(1, remove).state.project);
+        require(wait([&] { return output.observed_playback_peak() == 0; }),
+                "Removed note remained active in playback");
+        const std::array<Command, 1> add{AddNote{clip.id, tone.data}};
+        output.update(edits.commit(2, add).state.project);
+        require(wait([&] { return output.observed_playback_peak() > initial_peak * 0.9f; }),
+                "Added note did not enter active playback");
         output.seek({1920});
         require(wait([&] { return output.position().value > 1970; }), "Device seek did not resume from requested tick");
         output.toggle(project);
@@ -253,7 +452,7 @@ int Workspace::verify_device(const juce::File& folder) {
         output.stop();
         require(!output.running() && output.position().value == 0, "Stop did not reset to project start");
         log.replaceWithText("PASS: " + output.device_text() +
-            ". Hardware callback synthesized non-zero samples for piano audition and playback before muting output. Seek, pause, plan replacement and stop verified.");
+            ". Hardware callback synthesized non-zero samples for piano audition and playback before muting output. Live velocity, note deletion and insertion, seek, pause, plan replacement and stop verified.");
         return 0;
     } catch (const std::exception& e) {
         log.replaceWithText("FAIL: " + juce::String(e.what()));

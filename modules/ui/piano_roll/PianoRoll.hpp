@@ -173,6 +173,10 @@ public:
             if (hit) note_menu(e.getPosition());
             return;
         }
+        if (hit && e.mods.isAltDown() && e.y < notes_bottom()) {
+            cycle_note(e.getPosition(), clip);
+            return;
+        }
         const bool toggle = e.mods.isShiftDown() || e.mods.isCommandDown();
         Gesture next{Mode::box, state.view.revision, state.generation, clip.id,
                      e.getPosition(), e.getPosition(), {}, {}, 0, 0, 0, false, toggle};
@@ -184,8 +188,7 @@ public:
             }
             if (!state.selection.notes.contains(hit->id)) state.selection.notes = {hit->id};
             if (e.y >= notes_bottom()) next.mode = Mode::velocity;
-            else next.mode = std::abs(e.x - keyboard_width -
-                                      timeline.x(hit->data.start.value + hit->data.duration.value)) <= 6
+            else next.mode = resize_edge(*hit, e.x)
                            ? Mode::resize : Mode::move;
             next.anchor = next.mode == Mode::resize ? hit->data.start.value + hit->data.duration.value
                                                    : hit->data.start.value;
@@ -232,7 +235,8 @@ public:
             d.changed = d.velocity_delta != 0;
         } else {
             const auto delta = static_cast<std::int64_t>(std::llround((e.x - d.origin.x) / timeline.pixels_per_tick()));
-            d.delta = snap_to(d.anchor + delta, snap) - d.anchor;
+            d.delta = delta == 0 ? 0 : d.mode == Mode::move ? snap_to(delta, snap)
+                                                            : snap_to(d.anchor + delta, snap) - d.anchor;
             d.pitch_delta = d.mode == Mode::move ? pitch_at(e.y) - pitch_at(d.origin.y) : 0;
             for (const auto& item : d.notes) {
                 const auto& n = item.data;
@@ -273,6 +277,12 @@ public:
                 last_duration = created.duration.value;
                 if (audition) audition(created.pitch, created.velocity);
                 state.publish();
+            } else if (d.mode == Mode::move) {
+                std::vector<NoteId> ids;
+                ids.reserve(d.notes.size());
+                for (const auto& note : d.notes) ids.push_back(note.id);
+                const std::array<Command, 1> commands{MoveNotes{d.clip, {d.delta}, d.pitch_delta, std::move(ids)}};
+                state.commit(commands, d.base);
             } else {
                 std::vector<Command> commands;
                 const auto new_velocity = adjusted(d.notes.front()).velocity;
@@ -292,8 +302,7 @@ public:
     void mouseMove(const juce::MouseEvent& e) override {
         const auto v = locate(*state.view.project, state.selection.clip);
         const auto* hit = v.clip && e.y < notes_bottom() ? note_hit(e.getPosition(), *v.clip) : nullptr;
-        const auto edge = hit && std::abs(e.x - keyboard_width -
-                     timeline.x(hit->data.start.value + hit->data.duration.value)) <= 6;
+        const auto edge = hit && resize_edge(*hit, e.x);
         setMouseCursor(edge ? juce::MouseCursor::LeftRightResizeCursor
             : v.clip && !hit && e.x >= keyboard_width && e.y >= ruler_height && e.y < notes_bottom() &&
               timeline.tick_at(e.x - keyboard_width) < static_cast<double>(v.clip->length.value) ? juce::MouseCursor::CrosshairCursor
@@ -317,11 +326,19 @@ public:
     }
 
     bool keyPressed(const juce::KeyPress& key) override {
-        if (key == juce::KeyPress::escapeKey) return cancel();
+        if (key == juce::KeyPress::escapeKey) {
+            if (cancel()) return true;
+            if (!state.selection.notes.empty()) {
+                state.selection.notes.clear();
+                state.publish();
+                return true;
+            }
+        }
         return false;
     }
 
 private:
+    friend class Workspace;
     WorkspaceState& state;
     Theme& theme;
     ClipId shown_clip;
@@ -386,12 +403,40 @@ private:
                 static_cast<float>(pitch_height - 2)};
     }
 
+    bool resize_edge(const Note& note, int x) const {
+        const auto box = note_box(note.data);
+        const float width = std::clamp(box.getWidth() * 0.30f, 1.0f, 6.0f);
+        return x - keyboard_width >= box.getRight() - width;
+    }
+
+    void cycle_note(juce::Point<int> point, const MidiClip& clip) {
+        const Note* first = nullptr;
+        const Note* next = nullptr;
+        bool passed_selected = false;
+        for (auto it = clip.notes.rbegin(); it != clip.notes.rend(); ++it) {
+            if (!note_box(it->data).contains(static_cast<float>(point.x - keyboard_width), static_cast<float>(point.y)))
+                continue;
+            if (!first) first = &*it;
+            if (passed_selected) { next = &*it; break; }
+            passed_selected = state.selection.notes.contains(it->id);
+        }
+        const auto* picked = next != nullptr ? next : first;
+        if (picked) {
+            state.selection.notes = {picked->id};
+            state.publish();
+        }
+    }
+
     const Note* note_hit(juce::Point<int> point, const MidiClip& clip) const {
         if (point.y < ruler_height || point.y >= notes_bottom()) return nullptr;
-        for (auto it = clip.notes.rbegin(); it != clip.notes.rend(); ++it)
-            if (note_box(it->data).contains(static_cast<float>(point.x - keyboard_width), static_cast<float>(point.y)))
-                return &*it;
-        return nullptr;
+        const Note* top = nullptr;
+        for (auto it = clip.notes.rbegin(); it != clip.notes.rend(); ++it) {
+            if (!note_box(it->data).contains(static_cast<float>(point.x - keyboard_width), static_cast<float>(point.y)))
+                continue;
+            if (state.selection.notes.contains(it->id)) return &*it;
+            if (!top) top = &*it;
+        }
+        return top;
     }
 
     int velocity_top(unsigned v) const { return getHeight() - 5 - static_cast<int>(v) * (velocity_height - 12) / 127; }

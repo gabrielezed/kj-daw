@@ -10,7 +10,18 @@ FetchContent_Declare(JUCE
 )
 FetchContent_MakeAvailable(JUCE)
 
+find_package(Git QUIET)
+set(identity "${CMAKE_CURRENT_BINARY_DIR}/generated/kj_build_identity.hpp")
+add_custom_target(kj-desktop-identity
+    COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DSOURCE=${PROJECT_SOURCE_DIR}"
+            "-DOUTPUT=${identity}" -P "${PROJECT_SOURCE_DIR}/cmake/DesktopBuildIdentity.cmake"
+    BYPRODUCTS "${identity}"
+    VERBATIM
+)
 juce_add_gui_app(kj-desktop PRODUCT_NAME "KJ" COMPANY_NAME "KJ")
+add_dependencies(kj-desktop kj-desktop-identity)
+target_include_directories(kj-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(kj-desktop PRIVATE KJ_BUILD_CONFIGURATION="$<CONFIG>")
 target_compile_features(kj-desktop PRIVATE cxx_std_20)
 target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
 target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")

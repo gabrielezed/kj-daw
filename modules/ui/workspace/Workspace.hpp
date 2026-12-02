@@ -10,8 +10,8 @@ namespace kj::ui {
 
 enum Action {
     new_project = 1, open_project, open_demo, save, save_as, export_wave,
-    undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection,
-    add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out
+    undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
+    add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about
 };
 
 class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
@@ -23,9 +23,11 @@ public:
     bool keyPressed(const juce::KeyPress&) override;
 
     void request_close(std::function<void()> continuation);
-    bool load(const juce::File& file);
+    bool load(const juce::File& file, bool as_copy = false);
     bool capture(const juce::File& folder, const juce::File& fixture);
     bool verify(const juce::File& folder);
+    int verify_native(const juce::File& folder);
+    static juce::String build_details();
     static int verify_device(const juce::File& folder);
 
     std::function<void(juce::String)> title_changed;

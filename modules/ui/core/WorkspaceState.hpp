@@ -87,8 +87,10 @@ public:
     std::vector<std::uint64_t> commit(std::span<const Command> commands, Revision base) {
         if (commands.empty()) return {};
         auto result = session->commit(base, commands);
-        view = std::move(result.state);
-        publish();
+        if (result.state.revision != view.revision) {
+            view = std::move(result.state);
+            publish();
+        }
         return std::move(result.created);
     }
     std::vector<std::uint64_t> commit(std::initializer_list<Command> commands) {
