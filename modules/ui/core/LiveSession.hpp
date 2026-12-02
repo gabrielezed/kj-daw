@@ -1,0 +1,70 @@
+#pragma once
+
+#include "WorkspaceState.hpp"
+#include <kj/local_pipe.hpp>
+#include <juce_core/juce_core.h>
+
+#include <chrono>
+#include <mutex>
+#include <optional>
+
+namespace kj::ui {
+
+// The GUI and this gateway share WorkspaceState on the JUCE message thread.
+class LiveSession {
+public:
+    struct Pairing {
+        std::string ticket, label;
+        std::uint32_t pid;
+    };
+
+    explicit LiveSession(WorkspaceState& workspace) : state(workspace) {}
+    void start();
+    void stop();
+    void tick();
+    void revoke();
+    void decide(const std::string& ticket, bool allow, bool write);
+    std::optional<Pairing> pending() const;
+    juce::String status() const;
+    juce::StringArray connections() const;
+    bool enabled() const { return bool(pipe); }
+
+#ifdef KJ_ENABLE_LIVE_VERIFICATION
+    void advance_grant_clock(std::chrono::minutes elapsed) { grant_clock_offset += elapsed; }
+#endif
+
+private:
+    using Clock = std::chrono::steady_clock;
+    struct Request;
+    struct Exchange;
+    struct Grant {
+        Pairing client;
+        Clock::time_point expires;
+        bool write;
+        std::uint64_t last_write{};
+        std::string last_request;
+        juce::var last_response;
+    };
+
+    WorkspaceState& state;
+    std::uint64_t generation{};
+    std::string session_id;
+    std::optional<Pairing> pairing;
+    Clock::time_point pairing_deadline{};
+    std::vector<Grant> grants;
+    std::mutex mailbox_lock;
+    std::shared_ptr<Exchange> mailbox;
+    // Destroy the worker before the mailbox it can access.
+    std::unique_ptr<platform::LocalPipe> pipe;
+
+#ifdef KJ_ENABLE_LIVE_VERIFICATION
+    std::chrono::minutes grant_clock_offset{};
+#endif
+    Clock::time_point grant_now() const;
+
+    void synchronize();
+    std::string receive(std::string, std::uint32_t, const platform::LocalPipe::Cancelled&);
+    juce::var dispatch(const Request&);
+};
+
+} // namespace kj::ui

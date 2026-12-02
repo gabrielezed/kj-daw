@@ -7,3 +7,5 @@ Use `tools/build-evidence.ps1` from a known checkout to record the configuration
 Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock process startup, project load, offline render and WAV file publication. Capture cold/steady runs and machine load separately when comparing changes. The benchmark does not measure callback deadlines, device latency or multicore throughput.
 
 [Windows desktop baseline](windows-desktop.md) records synthetic editing, the live callback smoke and actual workspace captures separately. [Windows MIDI maturation](windows-midi.md) adds command parity, the dedicated Win32 input harness and artifact provenance.
+
+[Windows live session](windows-live-session.md) records external process access, shared desktop state, authorization and playback.

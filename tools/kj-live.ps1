@@ -1,0 +1,75 @@
+#requires -Version 7.0
+# Dot-source to use the Windows reference client. Keep tickets in variables.
+
+function Get-KjLiveEndpoint {
+    [IO.Directory]::GetFiles('\\.\pipe\') |
+        ForEach-Object { [IO.Path]::GetFileName($_) } |
+        Where-Object { $_ -cmatch '^kj-live-v1-[0-9]+$' }
+}
+
+function Read-KjLiveBytes($Stream, [byte[]]$Buffer, $Token) {
+    $offset = 0
+    while ($offset -lt $Buffer.Length) {
+        $read = $Stream.ReadAsync($Buffer, $offset, $Buffer.Length - $offset, $Token).GetAwaiter().GetResult()
+        if ($read -eq 0) { throw 'KJ disconnected before completing the response.' }
+        $offset += $read
+    }
+}
+
+function Invoke-KjLiveFrame {
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^kj-live-v1-[0-9]+$')][string]$Endpoint,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Frame
+    )
+    $stream = [IO.Pipes.NamedPipeClientStream]::new(
+        '.', $Endpoint, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous,
+        [Security.Principal.TokenImpersonationLevel]::Identification)
+    $deadline = [Threading.CancellationTokenSource]::new(10000)
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    try {
+        $null = $stream.ConnectAsync(3000, $deadline.Token).GetAwaiter().GetResult()
+        $body = $utf8.GetBytes($Frame)
+        $header = [BitConverter]::GetBytes([uint32]$body.Length)
+        $null = $stream.WriteAsync($header, 0, $header.Length, $deadline.Token).GetAwaiter().GetResult()
+        if ($body.Length -le 70KB) {
+            $null = $stream.WriteAsync($body, 0, $body.Length, $deadline.Token).GetAwaiter().GetResult()
+        }
+        Read-KjLiveBytes $stream $header $deadline.Token
+        $size = [BitConverter]::ToUInt32($header, 0)
+        if ($size -eq 0 -or $size -gt 2MB) { throw 'Invalid KJ response length.' }
+        $body = [byte[]]::new($size)
+        Read-KjLiveBytes $stream $body $deadline.Token
+        $stream.WriteByte(0)
+        $utf8.GetString($body) | ConvertFrom-Json
+    } finally {
+        $deadline.Dispose()
+        $stream.Dispose()
+    }
+}
+
+function Invoke-KjLive {
+    param(
+        [Parameter(Mandatory)][string]$Endpoint,
+        [Parameter(Mandatory)][ValidatePattern('^[a-z.]+$')][string]$Method,
+        [ValidatePattern('^(-|[0-9a-f]{64})$')][string]$Session = '-',
+        [ValidatePattern('^(-|[0-9a-f]{64})$')][string]$Ticket = '-',
+        [uint64]$Id = 1,
+        [string]$Fields = '',
+        [string[]]$Commands
+    )
+    if ($Fields -match '[\r\n]') { throw 'Live fields must be on one record.' }
+    $frame = "KJ-LIVE 1 $Id $Method $Session $Ticket $Fields`n"
+    if ($null -ne $Commands) { $frame += "KJ-EDIT 1`n" + ($Commands -join "`n") + "`n" }
+    Invoke-KjLiveFrame -Endpoint $Endpoint -Frame $frame
+}
+
+function Request-KjLiveAccess {
+    param([Parameter(Mandatory)][string]$Endpoint, [Parameter(Mandatory)][string]$Label)
+    $hello = Invoke-KjLive -Endpoint $Endpoint -Method 'session.hello'
+    if (!$hello.ok) { throw "Discovery failed ($($hello.error.code))." }
+    $sessionId = $hello.result.session
+    $name = '"' + $Label.Replace('\', '\\').Replace('"', '\"') + '"'
+    $request = Invoke-KjLive -Endpoint $Endpoint -Method 'session.request' -Session $sessionId -Fields $name
+    if (!$request.ok) { throw "Pairing failed ($($request.error.code))." }
+    @{ Endpoint = $Endpoint; Session = $sessionId; Ticket = $request.result.ticket }
+}

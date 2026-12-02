@@ -4,6 +4,9 @@
 #include "../inspector/Inspector.hpp"
 #include "../piano_roll/PianoRoll.hpp"
 #include "../transport/Transport.hpp"
+#ifdef _WIN32
+#include "../core/LiveSession.hpp"
+#endif
 #include <thread>
 
 namespace kj::ui {
@@ -11,22 +14,27 @@ namespace kj::ui {
 enum Action {
     new_project = 1, open_project, open_demo, save, save_as, export_wave,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
-    add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about
+    add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
+    live_enable, live_review, live_revoke, live_disable
 };
 
 class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
 public:
-    explicit Workspace(juce::PropertiesFile* preferences = nullptr);
+    explicit Workspace(juce::PropertiesFile* preferences = nullptr, bool silent_audio = false);
     ~Workspace() override;
     void resized() override;
     void paint(juce::Graphics&) override;
     bool keyPressed(const juce::KeyPress&) override;
 
     void request_close(std::function<void()> continuation);
+    void stop_live();
     bool load(const juce::File& file, bool as_copy = false);
     bool capture(const juce::File& folder, const juce::File& fixture);
     bool verify(const juce::File& folder);
     int verify_native(const juce::File& folder);
+#ifdef KJ_ENABLE_LIVE_VERIFICATION
+    int verify_live(const juce::File& folder);
+#endif
     static juce::String build_details();
     static int verify_device(const juce::File& folder);
 
@@ -75,6 +83,11 @@ private:
     juce::PropertiesFile* preferences;
     Theme theme;
     WorkspaceState state;
+#ifdef _WIN32
+    LiveSession live{state};
+    juce::String live_status;
+    void review_connection();
+#endif
     Arrangement arrangement;
     PianoRoll roll;
     Inspector inspector;

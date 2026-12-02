@@ -163,8 +163,9 @@ private:
 };
 } // namespace
 
-Workspace::Workspace(juce::PropertiesFile* settings)
-    : preferences(settings), arrangement(state, theme), roll(state, theme), inspector(state, theme), menu(this),
+Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
+    : preferences(settings), arrangement(state, theme), roll(state, theme), inspector(state, theme),
+      transport(silent_audio), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
     if (preferences) {
         dark = preferences->getBoolValue("dark");
@@ -401,9 +402,12 @@ void Workspace::refresh() {
 
 void Workspace::update_title() {
     if (title_changed) title_changed(juce::String(state.view.project->name) + (state.dirty() ? " *" : "") + " | KJ");
-    status.setText(message.isNotEmpty() ? message
-        : juce::String(state.view.project->name) + (state.dirty() ? "  /  Unsaved changes" : "  /  MIDI project"),
-        juce::dontSendNotification);
+    auto text = message.isNotEmpty() ? message
+        : juce::String(state.view.project->name) + (state.dirty() ? "  /  Unsaved changes" : "  /  MIDI project");
+#ifdef _WIN32
+    if (live_status.isNotEmpty()) text = live_status + "  /  " + text;
+#endif
+    status.setText(text, juce::dontSendNotification);
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
 }
 
@@ -414,6 +418,14 @@ void Workspace::report(juce::String value, bool error) {
 }
 
 void Workspace::timerCallback() {
+#ifdef _WIN32
+    live.tick();
+    const auto connection_status = live.status();
+    if (connection_status != live_status) {
+        live_status = connection_status;
+        update_title();
+    }
+#endif
     transport.update(state.view.project);
     transport.collect();
     if (properties_popup && !properties_popup->isVisible()) properties_popup.reset();
@@ -446,7 +458,13 @@ void Workspace::tempo_entered() {
     tempo.setText(juce::String(state.view.project->milli_bpm / 1000.0, 3), false);
 }
 
-juce::StringArray Workspace::getMenuBarNames() { return {"File", "Edit", "View", "Track", "Audio", "Help"}; }
+juce::StringArray Workspace::getMenuBarNames() {
+#ifdef _WIN32
+    return {"File", "Edit", "View", "Track", "Audio", "Session", "Help"};
+#else
+    return {"File", "Edit", "View", "Track", "Audio", "Help"};
+#endif
+}
 
 juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     juce::PopupMenu m;
@@ -483,7 +501,22 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(play, transport.running() ? "Pause    Space" : "Play    Space");
         m.addItem(stop, "Stop");
         m.addItem(devices, "Audio Settings...");
-    } else m.addItem(about, "About KJ");
+    }
+#ifdef _WIN32
+    else if (index == 5) {
+        m.addItem(live_enable, "Enable Local Access", !live.enabled());
+        m.addItem(live_review, "Review Connection Request...", live.pending().has_value());
+        m.addItem(live_revoke, "Revoke All Access", live.enabled());
+        m.addItem(live_disable, "Disable Local Access", live.enabled());
+        const auto connections = live.connections();
+        if (!connections.isEmpty()) {
+            m.addSeparator();
+            m.addSectionHeader("Authorized Clients");
+            for (const auto& connection : connections) m.addItem(connection, false, false, [] {});
+        }
+    }
+#endif
+    else m.addItem(about, "About KJ");
     return m;
 }
 
@@ -530,6 +563,12 @@ juce::String Workspace::build_details() {
 
 void Workspace::dispatch(int action) {
     try {
+#ifdef _WIN32
+        if (action == live_enable) { live.start(); return; }
+        if (action == live_disable) { stop_live(); return; }
+        if (action == live_revoke) { live.revoke(); return; }
+        if (action == live_review) { review_connection(); return; }
+#endif
         if (action == new_project) {
             request_close([this] {
                 state.replace(Project{"Untitled", 120'000, 1, {}});
@@ -588,6 +627,33 @@ void Workspace::dispatch(int action) {
         } else edit_selection(action);
     } catch (const std::exception& e) { report(e.what()); }
 }
+
+void Workspace::stop_live() {
+#ifdef _WIN32
+    live.stop();
+#endif
+}
+
+#ifdef _WIN32
+void Workspace::review_connection() {
+    const auto request = live.pending();
+    if (!request) return;
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    auto dialog = std::make_unique<juce::AlertWindow>("Allow local session access?",
+        juce::String(request->label) + " (local process " + juce::String(request->pid) +
+            ") requests access to " + juce::String(state.view.project->name) +
+            ". The client supplied its name. Edit access includes reading and undoing project changes.",
+        juce::MessageBoxIconType::WarningIcon, this);
+    dialog->addButton("Read Only", 1);
+    dialog->addButton("Read and Edit", 2);
+    dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, ticket = request->ticket](int button) {
+            if (!guard) return;
+            try { guard->live.decide(ticket, button == 1 || button == 2, button == 2); }
+            catch (const std::exception& error) { guard->report(error.what()); }
+        }), true);
+}
+#endif
 
 void Workspace::request_close(std::function<void()> continuation) {
     if (!state.dirty()) { continuation(); return; }

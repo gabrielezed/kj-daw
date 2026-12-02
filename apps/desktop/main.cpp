@@ -20,6 +20,7 @@ public:
     void closeButtonPressed() override { close(); }
     void close() {
         body->request_close([this] {
+            body->stop_live();
             if (preferences) preferences->setValue("windowState", getWindowStateAsString());
             juce::JUCEApplication::getInstance()->quit();
         });
@@ -39,6 +40,15 @@ public:
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
 
+#ifdef KJ_ENABLE_LIVE_VERIFICATION
+        if (args.size() == 2 && args[0] == "--verify-live") {
+            kj::ui::Workspace isolated(nullptr, true);
+            setApplicationReturnValue(isolated.verify_live(
+                juce::File::getCurrentWorkingDirectory().getChildFile(args[1])));
+            quit();
+            return;
+        }
+#endif
         if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
                                  args[0] == "--verify-native" || args[0] == "--build-info")) {
             kj::ui::Workspace isolated;

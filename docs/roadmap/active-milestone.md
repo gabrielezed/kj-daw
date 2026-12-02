@@ -1,9 +1,9 @@
-# MIDI-EDIT-01 MIDI editing maturity
+# LIVE-SESSION-01 Authorized Windows session access
 
-**Status: VERIFY.** Deliver an editable, repeatable native MIDI workflow and its discoverable programmatic equivalent. [Backlog](backlog.md) owns task status.
+**Status: VERIFY.** API-002 makes the open Windows MIDI project accessible through the [live protocol](../engineering/live-protocol.md). The [backlog](backlog.md) owns task status. DEV-002 defines how the active branch and pull request remain continuous across coding sessions.
 
-Scope: MIDI-001/002, API-001, QA-001, DEV-001, and playback evidence for RT-001. The previous Windows MIDI baseline is the prerequisite. Linked patterns, real-time IPC, new instruments, routing, scripting and MCP are outside this increment.
+Exercise session discovery and explicit read/edit approval, revision-bound queries, isolated preview, atomic MIDI writes, GUI refresh and undo/redo, playback changes, and grant loss on project replacement. Verify the open workspace from a real second process. See the [verification record](../verification/windows-live-session.md).
 
-Acceptance requires clip and note creation, chord editing, group move, velocity, quantization, duplicate, delete/undo, playback, save/reopen and export. Run typed registry, headless, desktop parity, preview/transaction, playback and visual checks. OS-routed checks and owner acceptance are independent gates. [Verification](../verification/windows-midi.md)
+MIDI-EDIT-01 remains a pending acceptance gate. MIDI-001 and QA-001 need the owner playtest and closure of the original piano-roll report. MIDI-002 retains the native overlap/focus follow-up. The [MIDI record](../verification/windows-midi.md) identifies the retained playtest build. These checks can proceed alongside the live acceptance run.
 
-Close the owner gap first. Then take API-002 using the [same-session design](../engineering/live-session.md). ARR-001 needs a migration and can progress independently once the MIDI contract is stable.
+After review, use MCP-001 to validate the shared boundary with an adapter and independent client. Keep ARR-001 behind source identity and persistence prerequisites.

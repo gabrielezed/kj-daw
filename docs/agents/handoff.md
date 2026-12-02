@@ -1,15 +1,9 @@
 # Current engineering handoff
 
-Start on `codex/refoundation` with [current state](current-state.md), [Git workflow](git-workflow.md), [continuity rules](development-continuity.md), [active milestone](../roadmap/active-milestone.md) and the [backlog](../roadmap/backlog.md). Preserve owner projects and keep new evidence under an isolated local run directory.
+Resume on `codex/refoundation` and update [draft PR #1](https://github.com/gabrielezed/kj-daw/pull/1). Integrated `main` is `3d960a3f6db4259b1d8d912c7cb16abc83c1dc48`. Follow the [Git workflow](git-workflow.md) and [active milestone](../roadmap/active-milestone.md). Integration requires the owner.
 
-## Baseline and recently completed
+The MIDI artifact remains at source `48d1e3272d16101b40e55ddfab72dc0d036423f2`. Preserve the existing shortcut and [verification record](../verification/windows-midi.md). API-002 provides authorized external access to the actual desktop workspace. See [ADR-008](../decisions/0008-authorized-local-session-access.md), [protocol](../engineering/live-protocol.md), and [verification](../verification/windows-live-session.md).
 
-Source `48d1e3272d16101b40e55ddfab72dc0d036423f2` identifies the Windows Release playtest build. MIDI-001 has verified component and 96-DPI Win32 input paths. API-001 has a typed registry, L2 discovery and GUI/API parity. DEV-001 added the continuity workflow. The Windows JUCE editor, typed Session and headless file operations are the executable baseline. Workspace and CLI parity is checked on immutable snapshots. The bundled demo opens as a new copy. The build identifies its source in Help → About KJ and with `--build-info <report-directory>`. See the [Windows MIDI record](../verification/windows-midi.md) for executable provenance, limits and reproduction steps.
-
-## Incomplete work, gates and next steps
-
-MIDI-EDIT-01 remains VERIFY. The original owner report is open. The linked report lists all reproduction commands, device and visual evidence, and checks still due. No licensing or product direction decision is required to run the playtest.
-
-1. Complete MIDI-001 and QA-001 with the owner on the identified build. Capture project origin, exact pointer/keyboard sequence, theme, scale and build identity if input fails. Keep native harness and owner tests separate.
-2. Proceed with API-002 after API-001 and the MIDI acceptance findings. The [live-session design](../engineering/live-session.md) specifies shared Session ownership, current-user local access, authorization, stale-base rejection, snapshot, mutation and undo. Accept when a second process observes an existing desktop project and commits one reversible edit with matching state and history. Record an ADR for the chosen session boundary and transport.
-3. Keep ARR-001 and PERSIST-001 queued for explicit source identity, format migration and interruption evidence. Take RT-001 for callback and device cases still open in the backlog.
+1. Complete the live verification record and collect owner acceptance for the Windows consent and MIDI workflows. MIDI-001, API-001, API-002 and QA-001 remain VERIFY. MIDI-002 remains PARTIAL.
+2. Keep draft PR #1 as the review surface for the MIDI baseline, governance and the live increment.
+3. After API-002 review, MCP-001 is the next increment. Exercise independent protocol negotiation, authorized discovery/query/write and cancellation against the open workspace. Reuse its session binding, registry and revisions. Keep ARR-001, PERSIST-001 and RT-001 in the [backlog](../roadmap/backlog.md).

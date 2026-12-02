@@ -3,6 +3,7 @@
 #include <kj/project.hpp>
 
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -51,14 +52,16 @@ public:
     Snapshot snapshot() const;
     bool can_undo() const;
     bool can_redo() const;
-    EditResult preview(Revision base, std::span<const Command> commands) const;
-    EditResult commit(Revision base, std::span<const Command> commands);
+    EditResult preview(Revision base, std::span<const Command> commands,
+                       std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) const;
+    EditResult commit(Revision base, std::span<const Command> commands,
+                      std::size_t creation_limit = std::numeric_limits<std::size_t>::max());
     Snapshot undo(Revision base);
     Snapshot redo(Revision base);
 
 private:
     void check_base(Revision base) const;
-    EditResult prepare(std::span<const Command> commands) const;
+    EditResult prepare(std::span<const Command> commands, std::size_t creation_limit) const;
     Snapshot restore(Revision base, std::deque<std::shared_ptr<const Project>>& source,
                      std::deque<std::shared_ptr<const Project>>& destination);
 

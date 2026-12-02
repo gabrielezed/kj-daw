@@ -15,6 +15,8 @@ ctest --preset desktop-release
 
 Omit `--demo` for an empty project. Double-click a clip for the piano roll and press Space to play. [Workspace guide](docs/design/interaction-model.md) · [Verification](docs/verification/windows-desktop.md)
 
+The Windows Session menu allows a local client to read and edit the open project after musician approval. The [live-session walkthrough](docs/engineering/live-session.md) uses the PowerShell reference client and bundled demo.
+
 ## Build and exercise the headless baseline
 
 With a C++20 compiler, CMake 3.24 or newer and Ninja on PATH:

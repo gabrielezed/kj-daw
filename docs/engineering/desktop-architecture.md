@@ -6,6 +6,8 @@
 
 The session controller stores a saved snapshot and compares musical content to report dirty state. The allocator watermark still follows the saved document format and survives undo. Project changes replace the session and clear workspace selection. Unsaved changes offer Save, Discard and Cancel. WAV export snapshots the current project, renders on a joined worker and reports completion on the message thread. This export supports mono PCM16 at 48 kHz with the existing offline duration/work limits.
 
+The Windows Session menu enables an optional [local access gateway](live-protocol.md). The message thread dispatches external edits through the same workspace and publication path as editor actions.
+
 Timeline mapping is common to ruler, painted data, scrolling and hit tests. Arrangement only paints visible track rows and horizontal intersections. Note and velocity data use one painted surface; there are no per-note widgets or subdivisions. Piano roll scans the selected clip per paint, so larger single-clip density and repaint profiling remain follow-up gates. Future browser and mixer can be additional sibling panes, with one shared selection and action scope.
 
 ## Live playback

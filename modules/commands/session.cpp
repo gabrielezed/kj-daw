@@ -62,8 +62,10 @@ std::vector<std::size_t> note_indices(const MidiClip& clip, const std::vector<No
 struct Apply {
     Project& project;
     std::vector<std::uint64_t>& created;
+    std::size_t creation_limit;
 
     std::uint64_t allocate() {
+        if (created.size() >= creation_limit) throw Error(ErrorCode::limit, "Transaction creation limit exceeded");
         if (project.next_id > max_entity_id) throw Error(ErrorCode::limit, "Entity ID space exhausted");
         const auto id = project.next_id++;
         created.push_back(id);
@@ -192,26 +194,26 @@ void Session::check_base(Revision base) const {
     if (base == std::numeric_limits<Revision>::max()) throw Error(ErrorCode::limit, "Revision space exhausted");
 }
 
-EditResult Session::prepare(std::span<const Command> commands) const {
+EditResult Session::prepare(std::span<const Command> commands, std::size_t creation_limit) const {
     if (commands.empty() || commands.size() > max_batch) throw Error(ErrorCode::limit, "Invalid batch size");
     auto candidate = std::make_shared<Project>(*state_.project);
     std::vector<std::uint64_t> created;
-    for (const auto& command : commands) std::visit(Apply{*candidate, created}, command);
+    for (const auto& command : commands) std::visit(Apply{*candidate, created, creation_limit}, command);
     validate(*candidate);
     if (*candidate == *state_.project) return {state_, {}};
     return {{state_.revision + 1, std::move(candidate)}, std::move(created)};
 }
 
-EditResult Session::preview(Revision base, std::span<const Command> commands) const {
+EditResult Session::preview(Revision base, std::span<const Command> commands, std::size_t creation_limit) const {
     const std::scoped_lock lock(mutex_);
     check_base(base);
-    return prepare(commands);
+    return prepare(commands, creation_limit);
 }
 
-EditResult Session::commit(Revision base, std::span<const Command> commands) {
+EditResult Session::commit(Revision base, std::span<const Command> commands, std::size_t creation_limit) {
     const std::scoped_lock lock(mutex_);
     check_base(base);
-    auto result = prepare(commands);
+    auto result = prepare(commands, creation_limit);
     if (result.state.revision == state_.revision) return result;
     remember(undo_, state_.project);
     redo_.clear();

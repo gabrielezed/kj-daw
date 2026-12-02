@@ -460,4 +460,169 @@ int Workspace::verify_device(const juce::File& folder) {
     }
 }
 
+#ifdef KJ_ENABLE_LIVE_VERIFICATION
+int Workspace::verify_live(const juce::File& folder) {
+    using namespace std::chrono_literals;
+    const auto report_file = folder.getChildFile("desktop-live.txt");
+    try {
+        require(folder.isDirectory(), "Missing isolated live verification directory");
+        const auto fixture = folder.getChildFile("fixture.kj");
+        const auto saved = folder.getChildFile("saved.kj");
+        const Note tone{{3}, {{0}, {7680}, 69, 100}};
+        const Project project{"Live Session Fixture", 120'000, 4,
+            {{{1}, "Instrument", {{{2}, "Reference", {0}, {7680}, {tone}}}}}};
+        require(!fixture.exists() && !saved.exists(), "Use a fresh isolated live verification directory");
+        save_project(fixture.getFullPathName().toWideCharPointer(), project);
+        setSize(1280, 800);
+        require(load(fixture, true), "Cannot load the isolated live fixture");
+        dispatch(add_track); // Deliberately unsaved workspace edit.
+        state.selection.choose({1}, {2}, false);
+        state.selection.piano = true;
+        state.publish();
+        dispatch(live_enable);
+        require(live.enabled(), "Could not enable the isolated endpoint");
+        require(folder.getChildFile("ready").create().wasOk(), "Cannot announce the test endpoint");
+        const auto wait = [&](const auto& predicate, std::chrono::milliseconds timeout) {
+            const auto deadline = std::chrono::steady_clock::now() + timeout;
+            while (std::chrono::steady_clock::now() < deadline) {
+                timerCallback();
+                if (predicate()) return true;
+                juce::Thread::sleep(10);
+            }
+            return false;
+        };
+        const auto checkpoint = [&](const char* name, const auto& action) {
+            require(wait([&] { return folder.getChildFile(juce::String(name) + ".request").existsAsFile(); }, 20s), name);
+            action();
+            require(folder.getChildFile(juce::String(name) + ".done").create().wasOk(), "Cannot acknowledge desktop step");
+        };
+        const auto approve = [&](bool write) {
+            const auto pending = live.pending();
+            require(pending.has_value(), "Expected an IPC pairing request");
+            live.decide(pending->ticket, true, write);
+        };
+        checkpoint("read", [&] { approve(false); });
+        checkpoint("write-a", [&] { approve(true); });
+        checkpoint("write-b", [&] { approve(true); });
+        checkpoint("gui-change", [&] { dispatch(add_track); });
+        state.selection.choose({1}, {2}, false);
+        state.selection.piano = true;
+        state.publish();
+        const auto box = roll.note_box(tone.data);
+        const juce::Point<int> grip{keyboard_width + static_cast<int>(box.getX()) + 8,
+                                   static_cast<int>(box.getCentreY())};
+        const auto moved = grip.translated(48, 0);
+        bool hardware{};
+        float initial_peak{};
+        checkpoint("gesture", [&] {
+            roll.mouseDown(mouse(roll, grip));
+            roll.mouseDrag(mouse(roll, moved, 1, grip, true));
+            require(roll.gesture.has_value(), "Piano roll drag did not start");
+            hardware = transport.open();
+            if (hardware) {
+                dispatch(play);
+                require(wait([&] { return transport.position().value > 80 && transport.observed_signal(); }, 2s),
+                        "No signal from the live workspace hardware callback");
+                initial_peak = transport.observed_playback_peak();
+            }
+        });
+        const auto velocity = [&] { return locate(*state.view.project, {2}).clip->notes.front().data.velocity; };
+        checkpoint("observe", [&] {
+            require(velocity() == 25 && state.dirty() && state.selection.clip == ClipId{2},
+                    "External note edit did not reach the workspace view");
+            const auto edited = state.view.revision;
+            roll.mouseUp(mouse(roll, moved, 1, grip, true));
+            require(state.view.revision == edited, "A stale piano-roll drag modified the project");
+            if (hardware) {
+                require(wait([&] {
+                    const auto peak = transport.observed_playback_peak();
+                    return peak > initial_peak * 0.20f && peak < initial_peak * 0.30f;
+                }, 2s), "The IPC velocity edit did not reach the active hardware playback plan");
+                transport.seek({1920});
+                require(wait([&] { return transport.position().value > 1970; }, 2s), "Seek did not advance");
+            }
+            require(image(*this, folder.getChildFile("external-edit.png"), 1), "Could not capture workspace after IPC edit");
+        });
+        checkpoint("undo", [&] {
+            keyPressed(juce::KeyPress('Z', juce::ModifierKeys::ctrlModifier, 'z'));
+            require(velocity() == 100, "GUI undo did not restore the external note edit");
+        });
+        checkpoint("redo", [&] {
+            keyPressed(juce::KeyPress('Z', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::shiftModifier, 'Z'));
+            require(velocity() == 25, "GUI redo did not restore the external edit");
+            dispatch(stop);
+            require(!transport.running() && transport.position().value == 0, "Stop did not reset the workspace transport");
+            state.save(saved.getFullPathName().toWideCharPointer());
+            require(!state.dirty() && *state.view.project == load_project(saved.getFullPathName().toWideCharPointer()),
+                    "Saved project differs from the active session");
+        });
+        checkpoint("resume", [&] {
+            if (hardware) {
+                dispatch(play);
+                require(wait([&] { return transport.position().value > 80 && transport.observed_playback_peak() > 0.01f; }, 2s),
+                        "Could not restart callback playback before removing the note");
+            }
+        });
+        checkpoint("silence", [&] {
+            require(locate(*state.view.project, {2}).clip->notes.empty() && state.selection.notes.empty(),
+                    "External note removal did not reconcile the GUI selection");
+            if (hardware)
+                require(wait([&] { return transport.observed_playback_peak() == 0; }, 2s),
+                        "Removed IPC note remained audible");
+        });
+        checkpoint("insert", [&] {
+            require(locate(*state.view.project, {2}).clip->notes.size() == 1, "IPC insert did not reach the workspace");
+            if (hardware)
+                require(wait([&] { return transport.observed_playback_peak() > 0.01f; }, 2s),
+                        "Inserted IPC note did not enter the callback plan");
+        });
+        checkpoint("clip-edit", [&] {
+            const auto view = locate(*state.view.project, {2});
+            require(view.clip && view.clip->start.value == 960 && state.selection.clip == ClipId{2},
+                    "Moved clip did not retain selection and position");
+            state.selection.choose({1}, {}, false);
+            const juce::Point<int> hit{header_width + static_cast<int>(arrangement.timeline.x(960)) + 8, ruler_height + 12};
+            arrangement.mouseDown(mouse(arrangement, hit));
+            arrangement.mouseUp(mouse(arrangement, hit));
+            require(state.selection.clip == ClipId{2}, "Arrangement hit testing did not use the moved clip");
+            dispatch(stop);
+        });
+        const auto stall = [&](const char* marker) {
+            require(folder.getChildFile(juce::String(marker) + ".ready").create().wasOk(), "Cannot announce held dispatch");
+            const auto deadline = std::chrono::steady_clock::now() + 3s;
+            while (!folder.getChildFile(juce::String(marker) + ".release").existsAsFile()) {
+                require(std::chrono::steady_clock::now() < deadline, "Client did not release held dispatch");
+                juce::Thread::sleep(10);
+            }
+            juce::Thread::sleep(100);
+        };
+        checkpoint("cancel", [&] { stall("cancel"); });
+        checkpoint("replace", [&] {
+            require(load(saved) && velocity() == 25 && state.view.revision == 0, "Saved fixture did not reopen");
+        });
+        checkpoint("read-again", [&] { approve(false); });
+        checkpoint("revoke", [&] { dispatch(live_revoke); });
+        checkpoint("expiring", [&] { approve(false); });
+        checkpoint("expire-grant", [&] { live.advance_grant_clock(31min); });
+        checkpoint("expire-pairing", [&] { live.advance_grant_clock(2min); });
+        checkpoint("final-write", [&] { approve(true); });
+        checkpoint("shutdown", [&] {
+            const auto before = state.view.revision;
+            stall("shutdown");
+            stop_live();
+            require(state.view.revision == before, "Shutdown published a queued request");
+        });
+        report_file.replaceWithText(
+            "PASS: workspace unsaved edit, stale gesture, external refresh, Ctrl+Z, Ctrl+Shift+Z, save/reopen, seek/stop when device available.\n" +
+            (hardware ? "PASS: silent hardware callback consumed the updated playback plan. " + transport.device_text()
+                      : "BLOCKED: hardware endpoint unavailable. " + transport.error()));
+        return 0;
+    } catch (const std::exception& error) {
+        stop_live();
+        report_file.replaceWithText("FAIL: " + juce::String(error.what()));
+        return 1;
+    }
+}
+#endif
+
 } // namespace kj::ui

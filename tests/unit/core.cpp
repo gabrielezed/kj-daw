@@ -71,6 +71,18 @@ TEST_CASE("Preview is isolated and committed IDs survive moves and history", "[c
     CHECK_THROWS_AS(session.redo(5), kj::Error);
 }
 
+TEST_CASE("Transaction creation budgets fail atomically in preview and commit", "[contract]") {
+    kj::Session session(kj::Project{"Budget", 120'000, 1, {}});
+    const auto initial = session.snapshot();
+    const std::array<kj::Command, 2> batch{kj::AddTrack{"First"}, kj::AddTrack{"Second"}};
+    CHECK_THROWS_AS(session.preview(0, batch, 1), kj::Error);
+    CHECK_THROWS_AS(session.commit(0, batch, 1), kj::Error);
+    CHECK(session.snapshot().project == initial.project);
+    CHECK(session.snapshot().revision == initial.revision);
+    CHECK_FALSE(session.can_undo());
+    CHECK(session.commit(0, batch, 2).created == std::vector<std::uint64_t>{1, 2});
+}
+
 TEST_CASE("Writers sharing a base cannot silently overwrite one another", "[contract]") {
     kj::Session session(project());
     std::barrier start(2);

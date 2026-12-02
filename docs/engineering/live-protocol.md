@@ -1,0 +1,56 @@
+# Windows live protocol 1
+
+This protocol binds a client to the open desktop workspace. The [Universal DAW API](../specifications/05-universal-api.md) still owns musical commands, field encoding and units. The API and transport have independent versions.
+
+## Connection and framing
+
+Enumerate local named pipes matching `kj-live-v1-<desktop PID>`. Connect to `\\.\pipe\<endpoint>` in duplex byte mode. Each connection carries one request. Send an unsigned 32-bit little-endian byte count followed by that many UTF-8 bytes, with no BOM or embedded NUL. Read the response with the same length prefix. Once you have received all response bytes, send one NUL byte or close. The server disconnects after the acknowledgement, disconnect or output deadline. Keep the connection open while waiting for the result.
+
+Requests have one bounded header record, followed by a batch only for preview or commit:
+
+```text
+KJ-LIVE 1 <requestId> <method> <sessionId> <ticket> [fields...]
+```
+
+Fields use ASCII whitespace separators. Decimal identifiers are unsigned and the request ID must be positive. Use `-` for unused session or ticket fields. Record termination may be LF, CRLF or end-of-frame. Quoted labels follow the command name escaping rules and are limited to 64 UTF-8 bytes. Commit and preview put the base revision in the header and begin the following record with `KJ-EDIT 1`. Every command is an unmodified registry record. Limits are 70 KiB per request, 1,024 bytes per record, 64 commands, 8,192 new entity IDs per transaction and 2 MiB per response. Queries page at most 128 entities.
+
+The endpoint admits one connection at a time. Request reads and response writes each have a two-second deadline. Control response waiting is bounded to five seconds. The desktop polls one mailbox slot at 30 Hz. A request disconnected or timed out before dispatch is discarded once the worker observes it. After dispatch, publication is atomic and delivery may fail independently. Disable, revoke and document replacement invalidate pending work at the control thread before it starts a mutation.
+
+## Discovery and authorization
+
+| Method | Header fields | Access and result |
+| --- | --- | --- |
+| `session.hello` | — | Public. Returns `protocol`, `apiVersion`, `session` and `endpoint`. |
+| `session.request` | Quoted client label | Public with the discovered session ID. Returns a random `ticket` and `approvalSeconds`. |
+| `session.describe` | — | Read. Returns session/API identity, `projectName`, `revision`, `milliBpm`, `trackCount`, `dirty`, `canUndo`, `canRedo` and `permissions`. |
+| `api.discover` | — | Read. Returns the canonical command schema plus `live` method, permission and limit descriptors. |
+| `session.disconnect` | — | Read. Revokes the caller's grant and acknowledges with `disconnected`. |
+
+Enabling access is explicit and resets on process restart. The application allows one pending pairing for 60 seconds and up to four active grants. The musician approves in the Session menu. Until approval, an authenticated call with the pending ticket receives `pending`. After approval, the ticket is a bearer credential with `project.read` or both `project.read` and `project.write`. Grants expire after 30 minutes from approval. Denial, revocation, disabling and project replacement invalidate the ticket. New/Open and reopening the same file rotate the session ID. Save and Save As retain it. The project name is descriptive. Project records have scoped entity IDs and no separate persistent project UUID.
+
+The pipe requires the Windows process user's SID and rejects remote transport at creation. The single first instance remains open while enabled. Public methods disclose no project data. The ticket is returned only to the requesting connection and is kept out of logs, command-line arguments and discovery. Keep it in client memory. The PID and label help identify the request to the musician. Software with the same account privileges can still interfere with or impersonate other local software.
+
+## Queries and transactions
+
+| Method | Header fields | Access and result |
+| --- | --- | --- |
+| `tracks.list` | `revision offset limit` | Read. Track `id` and `name`. |
+| `clips.list` | `revision trackId offset limit` | Read. Clip `id`, `name`, absolute `start` and `length`. |
+| `midi.notes.list` | `revision clipId offset limit` | Read. Note `id`, clip-relative `start`, `duration`, `pitch` and `velocity`. |
+| `ui.selection.get` | — | Read. `revision`, `trackId`, `clipId`, `clipIds`, `noteIds` and `truncated`. Each list is capped at 128 and zero means no primary track/clip. |
+| `transaction.preview` | `baseRevision` plus batch | Write. Returns observed `revision`, `candidateRevision`, `changed` and provisional `created` IDs. |
+| `transaction.commit` | `baseRevision` plus batch | Write. Returns resulting `revision`, `changed` and allocated `created` IDs, in allocation order. |
+| `history.undo`, `history.redo` | `baseRevision` | Write. Same receipt as commit with an empty `created` list. Shares history with the GUI. |
+
+Read pages return `revision`, `items`, `total` and `nextOffset`. Offsets use the order of the current immutable snapshot and begin at zero. `nextOffset` is null at the end. Use `session.describe` first and the same revision for every page. On `conflict`, discard mixed pages and refresh. Selection can change without revision movement. Poll `session.describe` on demand or at a modest rate such as 2 Hz to observe changes. `session` and `unauthorized` errors signal replacement or grant loss respectively. Transport, device queries, durable history, files and event subscriptions remain outside this version.
+
+Preview never advances revision or history. Successful no-ops report `changed: false` and preserve revision and redo. All 16 operations are available through the canonical schema, subject to the live limits and base revision. Commit/undo/redo share a strictly increasing write request-ID sequence per grant. An exact byte-for-byte retry of the latest admitted write returns its retained receipt while the grant is valid. An older ID or a changed payload with the same ID returns `duplicate_request`. Aborted requests prior to admission and schema/authorization rejections do not consume write IDs. Other admitted write failures retain their receipt. There is no persisted replay ledger. On a lost response after revocation or restart, read the current session and decide what to submit.
+
+## Response envelope
+
+```json
+{"protocol":1,"id":"42","ok":true,"result":{"revision":"7","changed":true,"created":["12"]}}
+{"protocol":1,"id":"43","ok":false,"error":{"code":"conflict","message":"Working revision changed"}}
+```
+
+Request IDs, revisions and entity IDs in JSON are decimal strings. The response ID is null if it could not be decoded. Accept responses by ID and code. Error messages are for display. Canonical codes include `format`, `version`, `invalid`, `missing`, `limit`, `conflict` and `history`. Gateway codes add `method`, `session`, `pending`, `unauthorized`, `permission`, `busy`, `duplicate_request`, `timeout` and `internal`. I/O failure or an incomplete frame may close the connection without a response.
