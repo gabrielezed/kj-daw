@@ -10,6 +10,7 @@ KJ opens an empty project. Use **File → Open Evening Study** for a six-track e
 | Velocity | Drag a handle vertically to adjust the note or the existing selection, preserving relative velocity up to MIDI limits. Nearby simultaneous notes have staggered handles. Select a note in the grid to target a handle when several values overlap, or enter its exact velocity in the inspector. |
 | Navigation | Use each horizontal scrollbar or Shift+wheel. Wheel scrolls tracks or pitches. Control+wheel zooms about the pointer. Alt+wheel changes pitch height. Click either ruler to seek. |
 | Layout | Open the Inspector through View, I or a Properties context item. Escape or an outside click dismisses it, and arrangement and piano roll retain the full width. Toggle Piano Roll in View or open a clip. Drag the divider to adjust editor height. Window bounds, theme and editor layout persist separately from the project. |
+| Session on Windows | Enable Local Access opens the local endpoint. Review Connection Request shows the client's name and PID. Choose Read Only, Read and Edit or Deny. The menu shows authorized client scopes. Revoke All Access clears grants. Disable Local Access also closes the endpoint. |
 
 | Shortcut | Action |
 | --- | --- |
