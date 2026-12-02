@@ -26,7 +26,7 @@ The endpoint admits one connection at a time. Request reads and response writes 
 | `session.request` | Quoted client label | Public with the discovered session ID. Returns a random `ticket` and `approvalSeconds`. |
 | `session.describe` | — | Read. Returns session/API identity, `projectName`, `revision`, `milliBpm`, `trackCount`, `dirty`, `canUndo`, `canRedo` and `permissions`. |
 | `api.discover` | — | Read. Returns the canonical command schema plus `live` method, permission and limit descriptors. |
-| `session.disconnect` | — | Read. Revokes the caller's grant and acknowledges with `disconnected`. |
+| `session.disconnect` | — | Any valid grant. Revokes the caller's grant and acknowledges with `disconnected`. |
 
 Enabling access is explicit and resets on process restart. The application allows one pending pairing for 60 seconds and up to four active grants. The musician approves in the Session menu. Until approval, an authenticated call with the pending ticket receives `pending`. After approval, the ticket is a bearer credential with `project.read` or both `project.read` and `project.write`. Grants expire after 30 minutes from approval. Denial, revocation, disabling and project replacement invalidate the ticket. New/Open and reopening the same file rotate the session ID. Save and Save As retain it. The project name is descriptive. Project records have scoped entity IDs and no separate persistent project UUID.
 
