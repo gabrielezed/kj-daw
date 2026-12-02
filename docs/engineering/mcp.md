@@ -36,6 +36,8 @@ To apply a variation, the agent can first create a separate clip, read the retur
 
 After an approved edit, inspect the arrangement, play in KJ, press Ctrl+Z and check the restored state with the agent. Ctrl+Shift+Z redoes the edit. Save As to a disposable location and reopen to verify data and grant invalidation. End access with `kj_disconnect` or **Session → Revoke All Access**. **Disable Local Access** closes the endpoint. A pending request can be denied or allowed to expire. Closing a healthy adapter attempts a bounded disconnect. After hard termination use the desktop revoke action, or let its grant expire.
 
+Use an interactive Codex session that can prompt you for approval of MCP tool calls. Codex tool approval controls whether the request reaches the service. KJ's Session dialog independently controls the project's access grant. The audited noninteractive Codex invocation had approval policy `never` and blocked `kj_connect` before the desktop received it.
+
 ## Tools and recovery
 
 | Tool | Purpose |
