@@ -9,6 +9,7 @@ from .registry import encode_batch, entity_id, registry
 from .wire import MAX_U64, OPAQUE_ID, LiveError, WindowsPipe, decode_result, request_frame
 
 LOSS = {"unauthorized", "denied", "expired", "revoked", "session"}
+SCOPES = {"project.read", "project.write", "transport.read", "transport.control", "device.read"}
 
 
 def revision(value: str) -> str:
@@ -35,6 +36,8 @@ class Binding:
     state: str = "pending"
     permissions: tuple = ()
     schema: dict | None = None
+    runtime: bool = False
+    scoped: tuple = ()
 
 
 @dataclass
@@ -68,21 +71,30 @@ class LiveClient:
             for endpoint in self.pipe.endpoints()
         ]}
 
-    async def connect(self, endpoint: str) -> dict:
+    async def connect(self, endpoint: str, scopes: list[str] | None = None) -> dict:
         if self.binding and self.binding.ticket:
             raise LiveError("busy")
+        if scopes is not None and (not scopes or len(scopes) > len(SCOPES)
+                                  or any(scope not in SCOPES for scope in scopes)
+                                  or len(set(scopes)) != len(scopes)):
+            raise LiveError("arguments")
         hello = await self._call(endpoint, "session.hello")
         if hello.get("protocol") != 1 or hello.get("apiVersion") != 1:
             raise LiveError("version")
         session = hello.get("session")
         if hello.get("endpoint") != endpoint or not isinstance(session, str) or not re.fullmatch(OPAQUE_ID, session):
             raise LiveError("response")
-        result = await self._call(endpoint, "session.request", session, fields='"KJ MCP adapter"')
+        runtime = hello.get("runtimeVersion") == 1
+        if scopes and not runtime:
+            raise LiveError("unsupported")
+        method = "session.request-scopes" if scopes else "session.request"
+        fields = '"KJ MCP adapter"' + (" " + ",".join(scopes) if scopes else "")
+        result = await self._call(endpoint, method, session, fields=fields)
         ticket = result.get("ticket")
         seconds = result.get("approvalSeconds")
         if not isinstance(ticket, str) or not re.fullmatch(OPAQUE_ID, ticket) or seconds != 60:
             raise LiveError("response")
-        self.binding = Binding(endpoint, session, ticket)
+        self.binding = Binding(endpoint, session, ticket, runtime=runtime, scoped=tuple(scopes or ()))
         self.uncertain = None
         return {"state": "pending", "endpoint": endpoint, "session": session, "approvalSeconds": seconds}
 
@@ -130,23 +142,50 @@ class LiveClient:
         if binding.ticket is None:
             return {"state": binding.state, **context}
         try:
-            result = await self._bound_call(binding, "session.describe")
+            project_access = not binding.scoped or "project.read" in binding.scoped
+            result = await self._bound_call(binding, "session.describe" if project_access else "session.permissions")
         except LiveError as error:
             if error.code in LOSS | {"pending", "unavailable"}:
                 return {"state": error.code, **context}
             raise
+        granted = result.get("permissions")
         if (result.get("session") != binding.session or result.get("apiVersion") != 1
-                or result.get("permissions") not in (["project.read"], ["project.read", "project.write"])):
+                or not isinstance(granted, list) or not granted
+                or any(not isinstance(scope, str) or scope not in SCOPES for scope in granted)):
             raise LiveError("response")
-        try:
-            revision(result.get("revision"))
-        except LiveError:
-            raise LiveError("response") from None
-        binding.permissions = tuple(result["permissions"])
+        if project_access:
+            try:
+                revision(result.get("revision"))
+            except LiveError:
+                raise LiveError("response") from None
+        binding.permissions = tuple(granted)
         binding.state = "authorized"
         if self.uncertain:
             self.uncertain.inspected = True
         return {"state": binding.state, **context, **result, "uncertainWrite": bool(self.uncertain)}
+
+    async def runtime(self, session: str, method: str) -> dict:
+        if method not in ("runtime.discover", "transport.status", "device.status"):
+            raise LiveError("method")
+        binding = self._bound(session)
+        if not binding.runtime:
+            raise LiveError("unsupported")
+        return await self._bound_call(binding, method)
+
+    async def transport_control(self, session: str, action: str, position_ticks: int | None) -> dict:
+        binding = self._bound(session)
+        if not binding.runtime:
+            raise LiveError("unsupported")
+        if (action not in ("play", "pause", "stop", "seek") or (action == "seek") != (position_ticks is not None)
+                or (position_ticks is not None and (type(position_ticks) is not int or position_ticks < 0))):
+            raise LiveError("arguments")
+        try:
+            return await self._bound_call(binding, "transport." + action,
+                                          str(position_ticks) if position_ticks is not None else "")
+        except LiveError as error:
+            if error.sent:
+                raise LiveError("runtime_uncertain") from None
+            raise
 
     async def discover(self, session: str, operation: str | None) -> dict:
         binding = self._bound(session)

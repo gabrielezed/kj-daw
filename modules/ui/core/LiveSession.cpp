@@ -1,8 +1,10 @@
 #include "LiveSession.hpp"
+#include "../transport/Transport.hpp"
 
 #include <kj/api.hpp>
 #include <kj/records.hpp>
 
+#include <array>
 #include <future>
 
 namespace kj::ui {
@@ -67,8 +69,42 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 }
 
 enum Method {
-    hello, request_access, describe, discover, disconnect, tracks, clips, notes, selection, preview, commit, undo, redo
+    hello, request_access, request_scopes, permissions, describe, discover, disconnect, tracks, clips, notes,
+    selection, preview, commit, undo, redo, runtime_discover, transport_status, device_status,
+    transport_play, transport_pause, transport_stop, transport_seek
 };
+
+constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read"};
+constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u;
+
+unsigned scope_for(std::string_view name) {
+    const auto found = std::ranges::find(scope_names, name);
+    return found == scope_names.end() ? 0u : (1u << (found - scope_names.begin()));
+}
+
+unsigned parse_scopes(std::string_view fields) {
+    unsigned scopes{};
+    for (;;) {
+        const auto comma = fields.find(',');
+        const auto bit = scope_for(fields.substr(0, comma));
+        if (!bit || (scopes & bit)) throw Error(ErrorCode::invalid, "Invalid or duplicate permission");
+        scopes |= bit;
+        if (comma == std::string_view::npos) break;
+        fields.remove_prefix(comma + 1);
+    }
+    if (((scopes & project_write) && !(scopes & project_read)) ||
+        ((scopes & transport_control) && !(scopes & transport_read)))
+        throw Error(ErrorCode::invalid, "Write and control permissions also require their corresponding read permission");
+    return scopes;
+}
+
+var scope_list(unsigned scopes) {
+    juce::Array<var> values;
+    for (const auto* name : scope_names)
+        if (scopes & scope_for(name)) values.add(var(name));
+    return values;
+}
+
 constexpr struct MethodInfo {
     const char* name;
     const char* permission;
@@ -76,9 +112,11 @@ constexpr struct MethodInfo {
 } methods[] = {
     {"session.hello", "public", ""},
     {"session.request", "public", "\"client label\""},
+    {"session.request-scopes", "public", "\"client label\" scope,scope"},
+    {"session.permissions", "authorized", ""},
     {"session.describe", "project.read", ""},
     {"api.discover", "project.read", ""},
-    {"session.disconnect", "project.read", ""},
+    {"session.disconnect", "authorized", ""},
     {"tracks.list", "project.read", "revision offset limit"},
     {"clips.list", "project.read", "revision trackId offset limit"},
     {"midi.notes.list", "project.read", "revision clipId offset limit"},
@@ -86,24 +124,53 @@ constexpr struct MethodInfo {
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
     {"transaction.commit", "project.write", "baseRevision + KJ-EDIT batch"},
     {"history.undo", "project.write", "baseRevision"},
-    {"history.redo", "project.write", "baseRevision"}
+    {"history.redo", "project.write", "baseRevision"},
+    {"runtime.discover", "authorized", ""},
+    {"transport.status", "transport.read", ""},
+    {"device.status", "device.read", ""},
+    {"transport.play", "transport.control", ""},
+    {"transport.pause", "transport.control", ""},
+    {"transport.stop", "transport.control", ""},
+    {"transport.seek", "transport.control", "positionTicks"}
 };
 
-var discovery(bool write) {
+var methods_for(unsigned scopes, std::size_t first) {
+    juce::Array<var> live_methods;
+    for (const auto& method : std::span(methods).subspan(first)) {
+        const auto bit = scope_for(method.permission);
+        auto entry = object({{"name", method.name}, {"permission", method.permission},
+            {"parameters", method.parameters}, {"granted", !bit || (scopes & bit) != 0}});
+        if (std::string_view(method.name) == "transport.seek")
+            entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
+                {"minimum", 0}, {"maximum", tick_value({max_tick})}}));
+        live_methods.add(entry);
+    }
+    return live_methods;
+}
+
+var discovery(unsigned scopes) {
     std::ostringstream stream;
     write_discovery(stream);
     auto schema = juce::JSON::parse(juce::String(stream.str()));
     schema["access"].getDynamicObject()->setProperty("liveSession", true);
-    juce::Array<var> live_methods;
-    for (const auto& method : methods)
-        live_methods.add(object({{"name", method.name}, {"permission", method.permission},
-                                 {"parameters", method.parameters},
-                                 {"granted", write || std::string_view(method.permission) != "project.write"}}));
     schema.getDynamicObject()->setProperty("live",
         object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
                 {"pageLimit", page_limit},
-                {"methods", live_methods}, {"notifications", "revision polling"}}));
+                {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
     return schema;
+}
+
+var runtime_status(const Transport& transport, const Snapshot& snapshot, const std::string& session) {
+    const auto position = transport.observation();
+    constexpr std::array modes{"stopped", "playing", "paused", "ended"};
+    return object({{"session", juce::String(session)}, {"revision", number(snapshot.revision)},
+        {"state", modes[static_cast<std::size_t>(position.mode)]}, {"generation", number(position.generation)},
+        {"positionTicks", tick_value(position.tick)}, {"positionSource", position.processed ? "processed" : "requested"},
+        {"ticksPerQuarter", int(ticks_per_quarter)}, {"extentTicks", tick_value(transport.project_extent())},
+        {"milliBpm", int(snapshot.project->milli_bpm)}, {"planAvailable", transport.plan_ready()},
+        {"elapsedMillis", static_cast<juce::int64>(position.tick.value * 60'000'000 /
+            (ticks_per_quarter * static_cast<std::int64_t>(snapshot.project->milli_bpm)))},
+        {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
 } // namespace
 
@@ -114,10 +181,12 @@ struct LiveSession::Request {
     std::size_t offset{}, count{};
     std::uint32_t pid{};
     Method method{};
+    unsigned scopes{};
+    Tick position{};
     std::vector<Command> commands;
 
-    bool writing() const { return method >= preview; }
-    bool replayable() const { return method >= commit; }
+    bool writing() const { return method >= preview && method <= redo; }
+    bool replayable() const { return method >= commit && method <= redo; }
 
     void parse() {
         if (raw.find('\0') != std::string::npos) throw Error(ErrorCode::format, "Embedded NUL");
@@ -137,11 +206,12 @@ struct LiveSession::Request {
         session = header.word();
         credential = header.word();
         if ((method == hello ? session != "-" : !opaque_id(session)) ||
-            (method <= request_access ? credential != "-" : credential != "-" && !opaque_id(credential)))
+            (method <= request_scopes ? credential != "-" : credential != "-" && !opaque_id(credential)))
             throw Error(ErrorCode::format, "Invalid session or credential field");
-        if (method == request_access) {
+        if (method == request_access || method == request_scopes) {
             label = header.name();
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
+            if (method == request_scopes) scopes = parse_scopes(header.word());
         }
         if (method >= tracks && method <= notes) {
             base = header.integer<Revision>();
@@ -150,6 +220,7 @@ struct LiveSession::Request {
             count = header.integer<std::size_t>();
         }
         if (writing()) base = header.integer<Revision>();
+        if (method == transport_seek) position = {header.integer<std::int64_t>()};
         header.end();
         if (method == preview || method == commit) {
             commands = read_batch(input);
@@ -160,6 +231,16 @@ struct LiveSession::Request {
         }
     }
 };
+
+juce::String LiveSession::Pairing::scope_description() const {
+    constexpr std::array labels{"Read musical material", "Edit musical material and use shared undo",
+        "Observe playback position and state", "Play, pause, stop and reposition playback",
+        "Observe audio output status"};
+    juce::StringArray requested_labels;
+    for (std::size_t i = 0; i < labels.size(); ++i)
+        if (scopes & (1u << i)) requested_labels.add(labels[i]);
+    return requested_labels.joinIntoString("\n");
+}
 
 struct LiveSession::Exchange {
     Request request;
@@ -232,7 +313,8 @@ void LiveSession::decide(const std::string& ticket, bool allow, bool write) {
     if (!pairing || pairing->ticket != ticket) throw Error(ErrorCode::missing, "The connection request expired");
     auto client = std::move(*pairing);
     pairing.reset();
-    if (allow) grants.push_back({std::move(client), grant_now() + 30min, write, 0, {}, {}});
+    const auto scopes = client.scopes ? client.scopes : (project_read | (write ? project_write : 0u));
+    if (allow) grants.push_back({std::move(client), grant_now() + 30min, scopes, 0, {}, {}, 0, {}, {}});
     else remember_loss(client.ticket, "denied");
 }
 
@@ -246,8 +328,11 @@ juce::String LiveSession::status() const {
 
 juce::StringArray LiveSession::connections() const {
     juce::StringArray clients;
-    for (const auto& grant : grants)
-        clients.add(juce::String(grant.client.label) + (grant.write ? " (read and edit)" : " (read only)"));
+    for (const auto& grant : grants) {
+        auto client = grant.client;
+        client.scopes = grant.scopes;
+        clients.add(juce::String(client.label) + " (" + client.scope_description().replace("\n", ", ") + ")");
+    }
     return clients;
 }
 
@@ -309,12 +394,13 @@ juce::var LiveSession::dispatch(const Request& r) {
     const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
     if (r.method == hello) {
         return reply(object({{"protocol", int(protocol)}, {"apiVersion", int(api_version)},
-            {"session", juce::String(session_id)}, {"endpoint", juce::String(platform::LocalPipe::endpoint())}}));
+            {"session", juce::String(session_id)}, {"endpoint", juce::String(platform::LocalPipe::endpoint())},
+            {"runtimeVersion", 1}}));
     }
     if (r.session != session_id) throw LiveError{"session", "The requested session is no longer open"};
-    if (r.method == request_access) {
+    if (r.method == request_access || r.method == request_scopes) {
         if (pairing || grants.size() >= 4) throw LiveError{"busy", "No pairing slot is available"};
-        pairing = Pairing{platform::LocalPipe::random_id(), r.label, r.pid};
+        pairing = Pairing{platform::LocalPipe::random_id(), r.label, r.pid, r.scopes};
         pairing_deadline = grant_now() + 60s;
         return reply(object({{"ticket", juce::String(pairing->ticket)}, {"approvalSeconds", 60}}));
     }
@@ -330,23 +416,63 @@ juce::var LiveSession::dispatch(const Request& r) {
         throw LiveError{"unauthorized", "A valid grant is required", previous == lost.end() ? nullptr : previous->reason};
     }
     auto& grant = *found;
-    if (r.writing() && !grant.write) throw LiveError{"permission", "This grant permits project reads only"};
+    const auto required = scope_for(methods[r.method].permission);
+    if (required && !(grant.scopes & required)) throw LiveError{"permission", "The required permission was not granted"};
     if (r.method == disconnect) {
         grants.erase(found);
         return reply(object({{"disconnected", true}}));
     }
     const auto& snapshot = state.view;
     const auto& project = *snapshot.project;
+    if (r.method == permissions)
+        return reply(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
+            {"runtimeVersion", 1}, {"permissions", scope_list(grant.scopes)}}));
+    if (r.method == runtime_discover)
+        return reply(object({{"runtimeVersion", 1}, {"methods", methods_for(grant.scopes, runtime_discover)}}));
+    if (r.method == transport_status) return reply(runtime_status(transport, snapshot, session_id));
+    if (r.method == device_status) {
+        const auto device = transport.device_status();
+        return reply(object({{"session", juce::String(session_id)},
+            {"state", device.rate ? "active" : device.failed ? "failed" : device.attempted ? "inactive" : "uninitialized"},
+            {"available", device.outputs != 0}, {"sampleRateHz", int(device.rate)}, {"blockFrames", int(device.block)},
+            {"outputChannels", int(device.outputs)}, {"playbackReady", device.ready},
+            {"error", device.failed ? var("device") : var{}}}));
+    }
+    if (r.method >= transport_play) {
+        if (r.id == grant.last_runtime && r.raw == grant.runtime_request && !grant.runtime_response.isVoid())
+            return grant.runtime_response;
+        if (r.id <= grant.last_runtime) throw LiveError{"duplicate_request", "Runtime request ID was already used"};
+        grant.runtime_request = r.raw;
+        grant.runtime_response = var{};
+        grant.last_runtime = r.id;
+        constexpr std::array actions{TransportAction::play, TransportAction::pause,
+            TransportAction::stop, TransportAction::seek};
+        const auto before = transport.observation().generation;
+        const auto result = transport.control({actions[r.method - transport_play], r.position}, snapshot.project);
+        switch (result) {
+        case TransportError::outside_extent:
+            grant.runtime_response = failure(r.id, "invalid", "Seek must be within the project extent"); break;
+        case TransportError::empty:
+            grant.runtime_response = failure(r.id, "empty", "The project has no playback extent"); break;
+        case TransportError::device:
+            grant.runtime_response = failure(r.id, "device", "No usable audio output"); break;
+        case TransportError::plan:
+            grant.runtime_response = failure(r.id, "plan", "No usable playback plan"); break;
+        case TransportError::none:
+            grant.runtime_response = reply(object({{"accepted", true},
+                {"changed", before != transport.observation().generation},
+                {"transport", runtime_status(transport, snapshot, session_id)}})); break;
+        }
+        return grant.runtime_response;
+    }
     if (r.method == describe) {
-        juce::Array<var> permissions{var("project.read")};
-        if (grant.write) permissions.add(var("project.write"));
         return reply(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
             {"projectName", juce::String(project.name)}, {"revision", number(snapshot.revision)},
             {"milliBpm", int(project.milli_bpm)}, {"trackCount", int(project.tracks.size())}, {"dirty", state.dirty()},
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
-            {"permissions", permissions}}));
+            {"permissions", scope_list(grant.scopes)}}));
     }
-    if (r.method == discover) return reply(discovery(grant.write));
+    if (r.method == discover) return reply(discovery(grant.scopes));
     if (r.method == selection) {
         juce::Array<var> notes_selected, clips_selected;
         for (const auto id : state.selection.notes) {

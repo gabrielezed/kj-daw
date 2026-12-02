@@ -1,5 +1,7 @@
 # Windows live protocol 1
 
+The [runtime extension](live-transport.md) adds scoped pairing, permission discovery and transport/device methods to protocol 1. Legacy pairing grants project scopes only. Preview, commits and runtime controls use distinct semantics.
+
 This protocol binds a client to the open desktop workspace. The [Universal DAW API](../specifications/05-universal-api.md) still owns musical commands, field encoding and units. The API and transport have independent versions.
 
 ## Connection and framing
@@ -44,7 +46,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `transaction.commit` | `baseRevision` plus batch | Write. Returns resulting `revision`, `changed` and allocated `created` IDs, in allocation order. |
 | `history.undo`, `history.redo` | `baseRevision` | Write. Same receipt as commit with an empty `created` list. Shares history with the GUI. |
 
-Read pages return `revision`, `items`, `total` and `nextOffset`. Offsets use the order of the current immutable snapshot and begin at zero. `nextOffset` is null at the end. Use `session.describe` first and the same revision for every page. On `conflict`, discard mixed pages and refresh. Selection can change without revision movement. Poll `session.describe` on demand or at a modest rate such as 2 Hz to observe changes. `session` and `unauthorized` errors signal replacement or grant loss respectively. Transport, device queries, durable history, files and event subscriptions remain outside this version.
+Read pages return `revision`, `items`, `total` and `nextOffset`. Offsets use the order of the current immutable snapshot and begin at zero. `nextOffset` is null at the end. Use `session.describe` first and the same revision for every page. On `conflict`, discard mixed pages and refresh. Selection can change without revision movement. Poll `session.describe` on demand or at a modest rate such as 2 Hz to observe changes. `session` and `unauthorized` errors signal replacement or grant loss respectively. Durable history, files and event subscriptions remain outside this version.
 
 Preview never advances revision or history. Successful no-ops report `changed: false` and preserve revision and redo. All 16 operations are available through the canonical schema, subject to the live limits and base revision. Commit/undo/redo share a strictly increasing write request-ID sequence per grant. An exact byte-for-byte retry of the latest admitted write returns its retained receipt while the grant is valid. An older ID or a changed payload with the same ID returns `duplicate_request`. Aborted requests prior to admission and schema/authorization rejections do not consume write IDs. Other admitted write failures retain their receipt. There is no persisted replay ledger. On a lost response after revocation or restart, read the current session and decide what to submit.
 

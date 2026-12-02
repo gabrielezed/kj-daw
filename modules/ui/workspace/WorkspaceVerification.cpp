@@ -535,6 +535,114 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             require(pending.has_value(), "Expected an IPC pairing request");
             live.decide(pending->ticket, true, write);
         };
+        const auto hold_dispatch = [&](const char* marker) {
+            require(folder.getChildFile(juce::String(marker) + ".ready").create().wasOk(), "Cannot announce held dispatch");
+            const auto deadline = std::chrono::steady_clock::now() + 3s;
+            while (!folder.getChildFile(juce::String(marker) + ".release").existsAsFile()) {
+                require(std::chrono::steady_clock::now() < deadline, "Client did not release held dispatch");
+                juce::Thread::sleep(10);
+            }
+            juce::Thread::sleep(100);
+        };
+        if (mode == "--verify-transport") {
+            state.commit({SetTempo{125'000}});
+            state.history(false);
+            const auto baseline = state.view;
+            const auto original = fixture.loadFileAsString();
+            const bool dirty = state.dirty();
+            const bool undo_available = state.history_available(false);
+            const bool redo_available = state.history_available(true);
+            const auto hardware = [&] { return transport.device_status().rate != 0; };
+            const auto gui_toggle = [&] {
+                require(keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)), "Space did not reach shared transport");
+            };
+            const auto gui_seek = [&](int tick) {
+                const auto x = header_width + static_cast<int>(arrangement.timeline.x(tick));
+                arrangement.mouseDown(mouse(arrangement, {x, ruler_height / 2}));
+            };
+            checkpoint("transport-legacy", [&] { approve(true); });
+            checkpoint("transport-observer", [&] { approve(false); });
+            checkpoint("transport-operator", [&] { approve(false); });
+            checkpoint("transport-human-pause", [&] {
+                if (hardware()) {
+                    require(transport.running() && play_button.getButtonText() == "Pause",
+                            "External Play did not reach the GUI");
+                    gui_toggle();
+                    require(!transport.running(), "GUI could not pause external playback");
+                }
+            });
+            float peak{};
+            checkpoint("transport-human-play", [&] {
+                require(transport.position().value == 960 && arrangement.playhead.value == 960,
+                        "External Seek did not reach the GUI playhead");
+                if (hardware()) {
+                    gui_toggle();
+                    require(wait([&] { return transport.position().value > 1040 && transport.observed_signal(); }, 2s),
+                            "GUI playback did not resume from the external seek");
+                    peak = transport.observed_playback_peak();
+                }
+            });
+            checkpoint("transport-invariants", [&] {
+                require(state.view.project == baseline.project && state.view.revision == baseline.revision &&
+                        state.dirty() == dirty && state.history_available(false) == undo_available &&
+                        state.history_available(true) == redo_available && fixture.loadFileAsString() == original,
+                        "Runtime controls changed the project, history or fixture");
+                if (hardware()) dispatch(play);
+            });
+            checkpoint("transport-edit", [&] {
+                const auto& edited = locate(*state.view.project, {2}).clip->notes.front();
+                require(edited.data.velocity == 25, "The external edit did not reach the workspace");
+                gui_seek(1920);
+                if (hardware()) {
+                    require(wait([&] {
+                        const auto updated = transport.observed_playback_peak();
+                        return transport.position().value > 1970 && updated > peak * 0.20f && updated < peak * 0.30f;
+                    }, 2s), "The callback did not hear the revised plan after a GUI seek");
+                }
+            });
+            checkpoint("transport-undo", [&] {
+                keyPressed(juce::KeyPress('Z', juce::ModifierKeys::ctrlModifier, 'z'));
+                require(*state.view.project == *baseline.project, "GUI undo did not recover the musical state");
+                require(state.history_available(true), "GUI undo did not leave redo available");
+            });
+            checkpoint("transport-restart", [&] {
+                if (hardware()) {
+                    transport.manager.closeAudioDevice();
+                    require(!transport.running() && transport.device_status().rate == 0,
+                            "Device stop left playback active");
+                    transport.manager.restartLastAudioDevice();
+                    timerCallback();
+                    require(hardware() && !transport.running(), "Device restart did not recover inactive output");
+                }
+            });
+            const bool tested_hardware = hardware();
+            const auto profiled_device = transport.device_text();
+            checkpoint("transport-cancel", [&] { hold_dispatch("transport-cancel"); });
+            checkpoint("transport-revoke", [&] {
+                const auto playing = transport.running();
+                dispatch(live_revoke);
+                require(!playing || transport.running(), "Revocation stopped the musician's playback");
+            });
+            checkpoint("transport-empty", [&] {
+                state.replace(Project{"Empty transport fixture", 120'000, 1, {}});
+                require(transport.observation().mode == TransportMode::stopped && transport.position().value == 0,
+                        "Document replacement retained transport state");
+            });
+            checkpoint("transport-expiring", [&] { approve(false); });
+            checkpoint("transport-expire", [&] { live.advance_grant_clock(31min); });
+            checkpoint("transport-reload", [&] { require(load(fixture, true), "Cannot reopen runtime fixture"); });
+            checkpoint("transport-closing", [&] { approve(false); });
+            checkpoint("transport-done", [&] {
+                hold_dispatch("transport-done");
+                stop_live();
+                require(transport.position().value == 0, "A pending seek survived shutdown");
+            });
+            report_file.replaceWithText(
+                "PASS: shared runtime, GUI playhead and persistent snapshot, allocator, history and file invariants.\n" +
+                (tested_hardware ? juce::String("PASS: live callback signal, seek, plan replacement and device restart. ") +
+                    profiled_device + "\n" + transport.profile() : juce::String("BLOCKED: hardware device unavailable.")));
+            return 0;
+        }
         if (mode == "--verify-mcp") checkpoint("deny", [&] {
             const auto pending = live.pending();
             require(pending.has_value(), "Expected an IPC pairing request to deny");
@@ -626,16 +734,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             require(state.selection.clip == ClipId{2}, "Arrangement hit testing did not use the moved clip");
             dispatch(stop);
         });
-        const auto stall = [&](const char* marker) {
-            require(folder.getChildFile(juce::String(marker) + ".ready").create().wasOk(), "Cannot announce held dispatch");
-            const auto deadline = std::chrono::steady_clock::now() + 3s;
-            while (!folder.getChildFile(juce::String(marker) + ".release").existsAsFile()) {
-                require(std::chrono::steady_clock::now() < deadline, "Client did not release held dispatch");
-                juce::Thread::sleep(10);
-            }
-            juce::Thread::sleep(100);
-        };
-        checkpoint("cancel", [&] { stall("cancel"); });
+        checkpoint("cancel", [&] { hold_dispatch("cancel"); });
         checkpoint("replace", [&] {
             require(load(saved) && velocity() == 25 && state.view.revision == 0, "Saved fixture did not reopen");
         });
@@ -647,7 +746,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         checkpoint("final-write", [&] { approve(true); });
         checkpoint("shutdown", [&] {
             const auto before = state.view.revision;
-            stall("shutdown");
+            hold_dispatch("shutdown");
             stop_live();
             require(state.view.revision == before, "Shutdown published a queued request");
         });

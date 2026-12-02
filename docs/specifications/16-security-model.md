@@ -1,5 +1,7 @@
 # Security and privacy
 
+Exact runtime pairing requests use separate `transport.read`, `transport.control` and `device.read` scopes approved by the musician. Legacy project grants carry no runtime permissions. See the [runtime reference](../engineering/live-transport.md).
+
 The Windows desktop implements explicit local, per-session read and edit grants. See the [protocol threat model and lifecycle](../engineering/live-protocol.md) for admission, expiry, revocation and resource bounds.
 
 The [MCP adapter](../engineering/mcp.md) keeps the desktop-issued ticket in its process memory and maps allowed tools to the chosen session. The model receives only the granted scope and public session identity. The process opens the local pipe with security identification and checks its PID. MCP adds no network listener, script execution or file grant.

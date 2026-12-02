@@ -1,9 +1,9 @@
 # Current engineering handoff
 
-The integrated baseline is `main` at `1c0cff46c8e1ef35fc1fb7fb8ac74ce5da70be4f`, the merge of [PR #1](https://github.com/gabrielezed/kj-daw/pull/1). Use `codex/mcp-integration` and [draft PR #2](https://github.com/gabrielezed/kj-daw/pull/2) for MCP-001. Follow the [Git workflow](git-workflow.md) and [active milestone](../roadmap/active-milestone.md).
+The integrated baseline is `main` at `4d231b88f972a0fe08a18cccaa44190474481897`, the merge of [PR #2](https://github.com/gabrielezed/kj-daw/pull/2). Use `codex/live-transport` for the [active milestone](../roadmap/active-milestone.md). Verify the branch's open PR before publishing.
 
-MCP-001 adds an independent Python stdio adapter on the authorized Windows session. The verified build uses clean source `ea1659f8ad84ffd898bc2c0662e0e34756d42670`. The deterministic MCP/desktop workflow passed. Codex loaded the tools, but its noninteractive approval policy blocked `kj_connect`. Read the [MCP guide](../engineering/mcp.md), [ADR-009](../decisions/0009-mcp-same-session-adapter.md) and [verification record](../verification/windows-mcp.md). Prior builds remain identified at `08850b1` for IPC and `48d1e32` for MIDI.
+API-003 adds separately authorized transport and device observations and explicit Play, Pause, Stop and Seek over live IPC and MCP. See [ADR-010](../decisions/0010-authorized-live-transport.md), the [runtime reference](../engineering/live-transport.md) and [verification](../verification/windows-transport.md).
 
-1. Run the Codex musical walkthrough interactively with tool approval and collect owner acceptance for MCP and the earlier MIDI/live gates. MIDI-001, API-001, API-002 and QA-001 remain VERIFY. MIDI-002 and RT-001 remain PARTIAL.
-2. Verify branch ancestry and authorization before retiring `codex/refoundation`.
-3. After MCP review, take API-003 for explicitly authorized transport and device status. Keep rendering, analysis and subscriptions in their own backlog entries.
+1. Collect native consent, interactive Codex and owner playback evidence. Preserve the outstanding MIDI, API-002, MCP-001 and RT-001 gates in the [backlog](../roadmap/backlog.md).
+2. Obtain owner authorization to delete local and remote `codex/refoundation` and `codex/mcp-integration`. Both were verified as ancestors of the integrated baseline. Recheck for new unique work before deleting.
+3. After API-003 review, start API-004 with immutable bounded rendering and separately scoped signal analysis. Durable export remains a distinct publication and authorization problem.

@@ -20,6 +20,11 @@ OPAQUE_ID = r"[0-9a-f]{64}"
 PIPE_ROOT = "\\\\.\\pipe\\"
 
 MESSAGES = {
+    "device": "KJ has no usable audio output.",
+    "empty": "The project has no playback extent.",
+    "plan": "KJ has no usable playback plan.",
+    "unsupported": "The selected desktop does not advertise this runtime capability.",
+    "runtime_uncertain": "The control reply was lost. Observe the shared transport before deciding on a new action.",
     "arguments": "Check the tool arguments and discover the operation's fields.",
     "busy": "The adapter or desktop is busy. Wait before trying again.",
     "conflict": "Read the current session revision and plan again. Discard mixed query pages.",

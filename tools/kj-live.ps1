@@ -64,12 +64,22 @@ function Invoke-KjLive {
 }
 
 function Request-KjLiveAccess {
-    param([Parameter(Mandatory)][string]$Endpoint, [Parameter(Mandatory)][string]$Label)
+    param(
+        [Parameter(Mandatory)][string]$Endpoint, [Parameter(Mandatory)][string]$Label,
+        [ValidateSet('project.read','project.write','transport.read','transport.control','device.read')]
+        [string[]]$Scopes
+    )
     $hello = Invoke-KjLive -Endpoint $Endpoint -Method 'session.hello'
     if (!$hello.ok) { throw "Discovery failed ($($hello.error.code))." }
     $sessionId = $hello.result.session
     $name = '"' + $Label.Replace('\', '\\').Replace('"', '\"') + '"'
-    $request = Invoke-KjLive -Endpoint $Endpoint -Method 'session.request' -Session $sessionId -Fields $name
+    $method = 'session.request'
+    if ($Scopes) {
+        if ($hello.result.runtimeVersion -ne 1) { throw 'The desktop does not support scoped runtime pairing.' }
+        $method = 'session.request-scopes'
+        $name += ' ' + ($Scopes -join ',')
+    }
+    $request = Invoke-KjLive -Endpoint $Endpoint -Method $method -Session $sessionId -Fields $name
     if (!$request.ok) { throw "Pairing failed ($($request.error.code))." }
     @{ Endpoint = $Endpoint; Session = $sessionId; Ticket = $request.result.ticket }
 }

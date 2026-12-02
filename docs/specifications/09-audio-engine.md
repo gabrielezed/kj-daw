@@ -1,5 +1,7 @@
 # Audio engine
 
+The [live transport contract](../engineering/live-transport.md) documents context, controls and device status. The callback publishes position, mode and generation atomically. It rejects stale results after a concurrent desktop control or plan change.
+
 **Baseline contract for REQ-06.** The offline reference consumes an immutable project, maps clip and note endpoints to sample frames and mixes velocity-scaled sine voices with short linear ramps. It emits mono signed PCM16 WAV at 48 kHz by default; C++ accepts 8–192 kHz. Silence extends to the last clip end. Out-of-band frequencies at or above Nyquist are omitted. Peak gain is fixed per voice and sums are clipped at full scale. Reference work is bounded by 120 seconds and 60 million scheduled note-frames. Repeated renders on the same build are tested. Cross-toolchain bit identity and the production instrument timbre are outside this contract.
 
 **Implemented reference playback.** A device-rate plan describes up to 8,192 sounding notes with up to 64 simultaneous voices. The desktop control domain publishes plans; JUCE consumes them in its output callback. The callback synthesizes the active frame interval and duplicates the reference mono voice mix across chosen output channels. Seek reconstructs phase at the requested frame. Playback telemetry reflects processed sample frames before device latency. Offline WAV export keeps its existing renderer and limits. [Desktop audio architecture](../engineering/desktop-architecture.md)
