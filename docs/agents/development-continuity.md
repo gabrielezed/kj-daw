@@ -4,6 +4,7 @@ Git owns engineering memory. Start with repository status, the [current state](c
 
 | Record | Canonical responsibility |
 | --- | --- |
+| [Git workflow](git-workflow.md) | Branch, checkpoint, PR and integration policy |
 | [Vision](../../PROJECT_VISION.md) and [specifications](../specifications/README.md) | Product direction and expected behavior |
 | [ADRs](../decisions/README.md) | Accepted architectural choices and alternatives |
 | [Roadmap](../roadmap/README.md) and [active milestone](../roadmap/active-milestone.md) | Sequence of increments and current acceptance gate |

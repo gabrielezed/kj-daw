@@ -1,6 +1,6 @@
 # Current engineering handoff
 
-Start on `codex/refoundation` with [current state](current-state.md), [continuity rules](development-continuity.md), [active milestone](../roadmap/active-milestone.md) and the [backlog](../roadmap/backlog.md). Preserve owner projects and keep new evidence under an isolated local run directory.
+Start on `codex/refoundation` with [current state](current-state.md), [Git workflow](git-workflow.md), [continuity rules](development-continuity.md), [active milestone](../roadmap/active-milestone.md) and the [backlog](../roadmap/backlog.md). Preserve owner projects and keep new evidence under an isolated local run directory.
 
 ## Baseline and recently completed
 
