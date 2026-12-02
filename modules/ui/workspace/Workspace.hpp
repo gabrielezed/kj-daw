@@ -33,7 +33,7 @@ public:
     bool verify(const juce::File& folder);
     int verify_native(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
-    int verify_live(const juce::File& folder);
+    int verify_live(const juce::File& folder, const juce::String& mode);
 #endif
     static juce::String build_details();
     static int verify_device(const juce::File& folder);

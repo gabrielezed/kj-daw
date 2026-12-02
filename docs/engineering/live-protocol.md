@@ -28,6 +28,8 @@ The endpoint admits one connection at a time. Request reads and response writes 
 
 Enabling access is explicit and resets on process restart. The application allows one pending pairing for 60 seconds and up to four active grants. The musician approves in the Session menu. Until approval, an authenticated call with the pending ticket receives `pending`. After approval, the ticket is a bearer credential with `project.read` or both `project.read` and `project.write`. Grants expire after 30 minutes from approval. Denial, revocation, disabling and project replacement invalidate the ticket. New/Open and reopening the same file rotate the session ID. Save and Save As retain it. The project name is descriptive. Project records have scoped entity IDs and no separate persistent project UUID.
 
+An `unauthorized` error can carry an optional `reason` of `denied`, `expired` or `revoked` for one of the last 16 invalidated tickets within the current session. Older clients can continue checking the same error code. Replaced project requests still return `session`. Unknown tickets and evicted reasons return the ordinary `unauthorized` error.
+
 The pipe requires the Windows process user's SID and rejects remote transport at creation. The single first instance remains open while enabled. Public methods disclose no project data. The ticket is returned only to the requesting connection and is kept out of logs, command-line arguments and discovery. Keep it in client memory. The PID and label help identify the request to the musician. Software with the same account privileges can still interfere with or impersonate other local software.
 
 ## Queries and transactions

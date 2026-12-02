@@ -41,10 +41,11 @@ public:
         for (auto& arg : args) arg = arg.unquoted();
 
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
-        if (args.size() == 2 && args[0] == "--verify-live") {
+        if (args.size() == 2 && (args[0] == "--verify-live" || args[0] == "--verify-mcp" ||
+                                 args[0] == "--verify-mcp-agent")) {
             kj::ui::Workspace isolated(nullptr, true);
             setApplicationReturnValue(isolated.verify_live(
-                juce::File::getCurrentWorkingDirectory().getChildFile(args[1])));
+                juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args[0]));
             quit();
             return;
         }

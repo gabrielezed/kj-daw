@@ -1,6 +1,6 @@
 # ADR-005 Scripting and MCP
 
-**Status.** Proposal.
+**Status.** Scripting proposal. [ADR-009](0009-mcp-same-session-adapter.md) records the implemented MCP adapter decision.
 
 **Context and constraints.** A musician can work with an authorized external agent. Scripts may be untrusted, may run for arbitrary time and must leave the project recoverable.
 

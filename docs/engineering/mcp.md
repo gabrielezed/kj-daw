@@ -1,0 +1,55 @@
+# Connect an MCP client to the open KJ session
+
+KJ exposes its Windows live MIDI surface through a local stdio server. An MCP host launches the adapter as a separate process. The adapter requests access to one explicitly chosen desktop endpoint and holds the ticket in memory. The desktop owns the project, authorization, history and playback. See [ADR-009](../decisions/0009-mcp-same-session-adapter.md) and [verification](../verification/windows-mcp.md).
+
+## Install and launch
+
+Install Python 3.13 x64 and PowerShell 7 on Windows. From the repository root, create a workspace-local virtual environment and install the hash-locked dependencies:
+
+```powershell
+py -3.13 -m venv .local/mcp-venv
+& .local/mcp-venv/Scripts/python.exe -m pip install --require-hashes -r services/mcp/requirements.lock
+```
+
+With uv, use `uv venv .local/mcp-venv --python 3.13` and `uv pip sync --python .local/mcp-venv/Scripts/python.exe --require-hashes services/mcp/requirements.lock`. Run the adapter from `services/mcp` with `<absolute-venv-python.exe> -m kj_mcp`. It waits for MCP on stdin. Stdout carries protocol messages and diagnostics go to stderr. Desktop and headless builds are independent of this installation.
+
+Build the desktop with `cmake --preset desktop-release` and `cmake --build --preset desktop-release`. Start `.local/build/desktop-msvc/kj-desktop_artefacts/Release/KJ.exe --demo` for a disposable arrangement. The previously audited API-002 build also speaks live protocol 1. The MCP candidate additionally reports distinct denial, expiry and revocation reasons.
+
+## Configure Codex locally
+
+Put this in a trusted project's `.codex/config.toml`, using your own absolute paths. Start the session from that project. A fresh Codex session starts a new adapter, so request access again. For a one-off CLI run, supply the same `mcp_servers.kj` settings with `codex -c` overrides. See the [Codex MCP guide](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) and [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
+
+```toml
+[mcp_servers.kj]
+command = 'C:\code\kj\.local\mcp-venv\Scripts\python.exe'
+args = ["-m", "kj_mcp"]
+cwd = 'C:\code\kj\services\mcp'
+```
+
+Use the **Session → Enable Local Access** action in KJ. Open and select a populated MIDI clip. Let the client list endpoints, and tell it the intended PID if multiple desktops are listed. After the adapter requests access, select **Session → Review Connection Request**. Match the label and PID, then choose **Read Only** or **Read and Edit**. Use **Read and Edit** for previews and transactions. The agent should still wait for your edit intent before committing.
+
+Example request:
+
+> Inspect the selected MIDI clip and propose a rhythmically varied arpeggio from its existing pitches. Preserve the original material. Explain the planned timing and accent pattern, preview the ordered changes, and wait for me to authorize the actual edit.
+
+To apply a variation, the agent can first create a separate clip, read the returned ID and new revision, then preview and commit notes in that clip as a second transaction. Choose an appropriate placement and preserve the original clip. Batch-local ID references and persistent semantic variants are future work. The preview receipt reports an observed revision, candidate revision and provisional allocated IDs. It is not a full diff or audio preview.
+
+After an approved edit, inspect the arrangement, play in KJ, press Ctrl+Z and check the restored state with the agent. Ctrl+Shift+Z redoes the edit. Save As to a disposable location and reopen to verify data and grant invalidation. End access with `kj_disconnect` or **Session → Revoke All Access**. **Disable Local Access** closes the endpoint. A pending request can be denied or allowed to expire. Closing a healthy adapter attempts a bounded disconnect. After hard termination use the desktop revoke action, or let its grant expire.
+
+## Tools and recovery
+
+| Tool | Purpose |
+| --- | --- |
+| `kj_list_sessions`, `kj_connect` | List candidate pipe names and desktop PIDs. Explicitly select an endpoint and request musician consent. |
+| `kj_session_status`, `kj_disconnect` | Inspect the binding, revision, project name, dirty state, milli-BPM, grants and undo/redo availability, or end the binding. |
+| `kj_discover_operations` | List all operation names. Pass an operation name to retrieve its field schema, bounds, units, permission and errors. |
+| `kj_query` | Query `tracks`, `clips`, `notes` or `selection`. Use the same session and base for revisioned pages. Clips take a track ID and notes take a clip ID as `parent`. |
+| `kj_preview_transaction`, `kj_commit_transaction` | Submit a session, base revision, and ordered `{name, fields}` objects. Preview is isolated. Commit requires edit scope and publishes one atomic revision. |
+| `kj_undo`, `kj_redo` | Move one step in shared desktop history against the supplied session and base. |
+| `kj_resolve_write` | Inspect status and musical state first. Choose `discard` to clear a pending receipt, or explicitly `retry` the same payload and ID. A retry can apply an originally unadmitted write. |
+
+IDs and revisions are exact decimal strings. Time uses 960 ticks per quarter note. Note starts are clip-relative. Clip starts are project-absolute. Pitch ranges from 0 to 127 and velocity from 1 to 127. Follow `nextOffset` until null. A revision conflict invalidates any partially collected pages. Refresh and re-plan rather than retrying on a different base. An edit grant covers at most 64 commands and 8,192 new entity IDs per transaction. Large requests fail atomically and must be planned as smaller separate transactions by the caller.
+
+If no endpoint appears, enable local access in the intended desktop running under the same Windows account. If status stays `pending`, check the consent dialog within its 60-second pairing window. A denied, expired or revoked grant requires a new explicit request. Older desktops may report `unauthorized` for those outcomes. A replaced document returns `session` and requires a new binding even if musical IDs match. Grants expire after 30 minutes. An overlapping call gets `busy`. A dropped write response is `uncertain`. No new write will be sent until the caller has inspected status and explicitly resolved it. A cancelled call closes the pipe. A write already admitted by the desktop can still finish.
+
+This version exposes MIDI project queries and changes. Transport, device queries, audio render/export, analysis, event subscriptions, scripting and filesystem operations are outside the MCP surface.

@@ -5,6 +5,7 @@
 #include <juce_core/juce_core.h>
 
 #include <chrono>
+#include <deque>
 #include <mutex>
 #include <optional>
 
@@ -45,6 +46,7 @@ private:
         std::string last_request;
         juce::var last_response;
     };
+    struct LostGrant { std::string ticket; const char* reason; };
 
     WorkspaceState& state;
     std::uint64_t generation{};
@@ -52,6 +54,7 @@ private:
     std::optional<Pairing> pairing;
     Clock::time_point pairing_deadline{};
     std::vector<Grant> grants;
+    std::deque<LostGrant> lost;
     std::mutex mailbox_lock;
     std::shared_ptr<Exchange> mailbox;
     // Destroy the worker before the mailbox it can access.
@@ -63,6 +66,7 @@ private:
     Clock::time_point grant_now() const;
 
     void synchronize();
+    void remember_loss(const std::string& ticket, const char* reason);
     std::string receive(std::string, std::uint32_t, const platform::LocalPipe::Cancelled&);
     juce::var dispatch(const Request&);
 };

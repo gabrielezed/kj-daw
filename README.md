@@ -17,6 +17,8 @@ Omit `--demo` for an empty project. Double-click a clip for the piano roll and p
 
 The Windows Session menu allows a local client to read and edit the open project after musician approval. The [live-session walkthrough](docs/engineering/live-session.md) uses the PowerShell reference client and bundled demo.
 
+MCP-compatible agents can use the same authorized session through the separate [KJ MCP adapter](docs/engineering/mcp.md). The reference includes a Codex configuration and a disposable musical workflow.
+
 ## Build and exercise the headless baseline
 
 With a C++20 compiler, CMake 3.24 or newer and Ninja on PATH:

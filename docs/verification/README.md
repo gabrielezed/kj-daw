@@ -9,3 +9,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Windows desktop baseline](windows-desktop.md) records synthetic editing, the live callback smoke and actual workspace captures separately. [Windows MIDI maturation](windows-midi.md) adds command parity, the dedicated Win32 input harness and artifact provenance.
 
 [Windows live session](windows-live-session.md) records external process access, shared desktop state, authorization and playback.
+
+[Windows MCP verification](windows-mcp.md) records independent protocol clients, desktop integration and the separate Codex workflow.

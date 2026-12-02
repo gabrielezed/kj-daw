@@ -1,0 +1,93 @@
+import json
+import struct
+import unittest
+
+import anyio
+
+from kj_mcp.client import Binding, LiveClient
+from kj_mcp.registry import encode_batch, entity_id
+from kj_mcp.wire import LiveError, decode_result, quote_text, request_frame
+
+
+class WireTests(unittest.TestCase):
+    def test_request_framing_and_escaping(self):
+        frame = request_frame(17, "session.request", "a" * 64, fields=quote_text('Café "A" \\', 64))
+        self.assertEqual(struct.unpack("<I", frame[:4])[0], len(frame) - 4)
+        self.assertIn(b'\\"A\\" \\\\', frame)
+        for invalid in ("", " ", "name\nmidi.remove-note 4", "nul\0", "\ud800"):
+            with self.assertRaises(LiveError):
+                quote_text(invalid, 160)
+
+    def test_response_is_correlated_and_errors_are_sanitized(self):
+        secret = "5" * 64
+        reply = {"protocol": 1, "id": "42", "ok": False,
+                 "error": {"code": "unauthorized", "reason": "denied", "message": secret}}
+        with self.assertRaises(LiveError) as caught:
+            decode_result(json.dumps(reply).encode(), 42)
+        self.assertEqual(caught.exception.code, "denied")
+        self.assertNotIn(secret, str(caught.exception))
+        for response in (b"{", b'{"ok":true}', json.dumps(reply).encode(), b"\xff"):
+            with self.assertRaises(LiveError) as caught:
+                decode_result(response, 43)
+            self.assertEqual(caught.exception.code, "response")
+
+    def test_ids_and_registry_fields(self):
+        large = "9007199254740991"
+        self.assertEqual(entity_id(large), large)
+        fields = [
+            {"name": "clip", "type": "clipId", "maximum": int(large)},
+            {"name": "notes", "type": "noteIds", "minItems": 1, "maxItems": 1024},
+        ]
+        schema = {"midi.test": {"name": "midi.test", "fields": fields}}
+        edit = {"name": "midi.test", "fields": {"notes": ["5", large], "clip": large}}
+        self.assertEqual(encode_batch(schema, [edit]), (f"midi.test {large} 5,{large}",))
+        for invalid in ([5], ["05"], [large, large], [large + "0"]):
+            with self.assertRaises(LiveError):
+                encode_batch(schema, [{"name": "midi.test", "fields": {"clip": large, "notes": invalid}}])
+        with self.assertRaises(LiveError):
+            encode_batch(schema, [edit] * 65)
+        with self.assertRaises(LiveError):
+            encode_batch(schema, [{"name": "midi.test", "fields": {"clip": large, "notes": [str(i) for i in range(1, 600)]}}])
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_uncertain_write_replays_original_id_and_payload_once(self):
+        class LostReceiptPipe:
+            def __init__(self):
+                self.frames = []
+
+            async def exchange(self, endpoint, frame, *, submitted=None):
+                if submitted:
+                    submitted()
+                self.frames.append(frame)
+                _, _, request_id, method, *_ = frame[4:].decode().split()
+                if len(self.frames) == 1:
+                    return b"{malformed:receipt"
+                if method == "session.describe":
+                    result = {"session": "a" * 64, "apiVersion": 1, "permissions": ["project.read", "project.write"],
+                              "revision": "18446744073709551614", "projectName": "b" * 64}
+                else:
+                    result = {"revision": "18446744073709551614", "changed": True, "created": []}
+                return json.dumps({"protocol": 1, "id": request_id, "ok": True, "result": result}).encode()
+
+        async def run():
+            pipe = LostReceiptPipe()
+            client = LiveClient(pipe)
+            session = "a" * 64
+            client.binding = Binding("kj-live-v1-123", session, "b" * 64)
+            base = "18446744073709551613"
+            for operation in (lambda: client.history(session, base, False), lambda: client.resolve(session, "retry")):
+                with self.assertRaises(LiveError) as caught:
+                    await operation()
+                self.assertEqual(caught.exception.code, "uncertain")
+            self.assertEqual(len(pipe.frames), 1)
+            self.assertEqual((await client.status())["projectName"], "[redacted]")
+            self.assertEqual((await client.resolve(session, "retry"))["revision"], "18446744073709551614")
+            self.assertEqual(pipe.frames[0], pipe.frames[2])
+            self.assertIsNone(client.uncertain)
+
+        anyio.run(run)
+
+
+if __name__ == "__main__":
+    unittest.main()
