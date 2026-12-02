@@ -9,6 +9,6 @@
 | Project storage | Implemented for format 1 | UTF-8 bounded project records, staged replacement and reopen. Asset store, crash durability and host file coordination are specified. |
 | Audio | Reference playback and export implemented | Windows output via JUCE and bounded polyphonic MIDI playback. Independent offline PCM16 mono export. Plugin graphs and production instruments remain specified. |
 | Desktop | Windows MIDI workspace implemented | Arrangement and piano roll use shared edits, snapshots and typed IDs. Project lifecycle, themes, on-demand properties, click-to-draw notes, piano audition, group editing, start quantization, velocity and output settings are functional. See [Windows MIDI verification](../verification/windows-midi.md) for checked behavior and open acceptance. |
-| Agent integration | Local substrate implemented | Explicit read and edit tickets and an independent Windows PowerShell client. MCP, script isolation, extension SDK and real-agent acceptance remain planned. |
+| Agent integration | Authorized Windows MCP slice implemented | Separate stdio adapter exposes revisioned queries, preview, atomic MIDI writes and shared history through the existing desktop grants. Scripting and the extension SDK remain planned. [MCP verification](../verification/windows-mcp.md) |
 
 [Requirements and check mapping](../specifications/README.md) · [Milestones](../roadmap/README.md)

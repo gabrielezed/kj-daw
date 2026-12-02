@@ -7,7 +7,7 @@
 | 3 | Sample alignment, level, mix and WAV | `ctest --preset debug -L audio` |
 | 4 | Realtime deadlines, allocations, underruns, contention and endurance | Future device and isolated benchmark gates in [audio contract](../specifications/09-audio-engine.md) |
 | 5 | Platform audio/MIDI and plugin compatibility | Future platform matrix and isolated plugin probes |
-| 6 | MCP, sandbox limits, authorization and real-agent workflow | Future deterministic client plus blind agent trial |
+| 6 | MCP, authorization and real-agent workflow | Adapter tests, independent SDK client, desktop integration and separate Codex trial |
 | 7 | Visual, keyboard, accessibility and owner musician acceptance | Future isolated desktop runs |
 
 Use PASS for observed success, FAIL for observed failure, NOT RUN for a check that has not been executed and BLOCKED when a named prerequisite prevents execution. Record configuration, commit, dirty state, toolchain, exact commands, fixture and artifact hashes. Keep functional, audible, graphical and owner observations independent.
@@ -15,3 +15,5 @@ Use PASS for observed success, FAIL for observed failure, NOT RUN for a check th
 For the Windows desktop slice, run `ctest --preset desktop-release -L desktop` for synthetic editor events through real JUCE components. Run `KJ.exe --capture <folder>` for isolated component renders, and `KJ.exe --verify-device <folder>` for optional silent hardware callback evidence. The device probe uses the default endpoint and does not change Windows settings. Inspect the result files after each process exits. Capture scale is an image scale; native DPI transition and owner interaction require independent verification.
 
 Run `ctest --preset desktop-release -L live` with PowerShell 7 available at configure time. The Windows suite starts a separate KJ process over a synthetic project, exercises the actual named pipe, and records workspace and hardware outcomes separately. [Live verification](../verification/windows-live-session.md)
+
+Use the [MCP verification commands](../verification/windows-mcp.md) to run the adapter contract, stdio negotiation and independent-desktop suites. Run the authenticated Codex workflow only on an isolated fixture and record it separately from owner acceptance.

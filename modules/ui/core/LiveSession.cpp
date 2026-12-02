@@ -14,7 +14,7 @@ constexpr int page_limit = 128;
 constexpr std::size_t batch_limit = 64;
 constexpr std::size_t creation_limit = 8192;
 
-struct LiveError { const char* code; const char* message; };
+struct LiveError { const char* code; const char* message; const char* reason{}; };
 
 var object(std::initializer_list<std::pair<const char*, var>> fields) {
     const juce::DynamicObject::Ptr output(new juce::DynamicObject());
@@ -37,9 +37,11 @@ bool same_ticket(std::string_view left, std::string_view right) {
     return difference == 0;
 }
 
-var failure(std::uint64_t id, std::string_view code, const char* message) {
+var failure(std::uint64_t id, std::string_view code, const char* message, const char* reason = nullptr) {
+    auto error = object({{"code", juce::String(std::string(code))}, {"message", message}});
+    if (reason) error.getDynamicObject()->setProperty("reason", reason);
     return object({{"protocol", int(protocol)}, {"id", id ? number(id) : var{}}, {"ok", false},
-        {"error", object({{"code", juce::String(std::string(code))}, {"message", message}})}});
+        {"error", error}});
 }
 
 var success(std::uint64_t id, var result) {
@@ -175,23 +177,41 @@ void LiveSession::start() {
 
 void LiveSession::stop() {
     pipe.reset();
-    revoke();
+    grants.clear();
+    pairing.reset();
+    lost.clear();
+}
+
+void LiveSession::remember_loss(const std::string& ticket, const char* reason) {
+    lost.push_back({ticket, reason});
+    if (lost.size() > 16) lost.pop_front();
 }
 
 void LiveSession::revoke() {
+    for (const auto& grant : grants) remember_loss(grant.client.ticket, "revoked");
+    if (pairing) remember_loss(pairing->ticket, "revoked");
     grants.clear();
     pairing.reset();
 }
 
 void LiveSession::synchronize() {
     if (generation != state.generation) {
-        revoke();
+        grants.clear();
+        pairing.reset();
+        lost.clear();
         session_id = platform::LocalPipe::random_id();
         generation = state.generation;
     }
     const auto now = grant_now();
-    if (now >= pairing_deadline) pairing.reset();
-    std::erase_if(grants, [now](const Grant& grant) { return grant.expires <= now; });
+    if (pairing && now >= pairing_deadline) {
+        remember_loss(pairing->ticket, "expired");
+        pairing.reset();
+    }
+    std::erase_if(grants, [this, now](const Grant& grant) {
+        if (grant.expires > now) return false;
+        remember_loss(grant.client.ticket, "expired");
+        return true;
+    });
 }
 
 std::optional<LiveSession::Pairing> LiveSession::pending() const {
@@ -213,6 +233,7 @@ void LiveSession::decide(const std::string& ticket, bool allow, bool write) {
     auto client = std::move(*pairing);
     pairing.reset();
     if (allow) grants.push_back({std::move(client), grant_now() + 30min, write, 0, {}, {}});
+    else remember_loss(client.ticket, "denied");
 }
 
 juce::String LiveSession::status() const {
@@ -238,6 +259,7 @@ std::string LiveSession::receive(std::string bytes, std::uint32_t pid, const pla
     var reply;
     try {
         request.parse();
+        if (cancelled()) return {};
         auto future = job->result.get_future();
         {
             std::scoped_lock lock(mailbox_lock);
@@ -257,7 +279,7 @@ std::string LiveSession::receive(std::string bytes, std::uint32_t pid, const pla
     } catch (const Error& error) {
         reply = failure(request.id, code_name(error.code), error.what());
     } catch (const LiveError& error) {
-        reply = failure(request.id, error.code, error.message);
+        reply = failure(request.id, error.code, error.message, error.reason);
     } catch (const std::exception&) {
         reply = failure(request.id, "internal", "Could not process the live request");
     }
@@ -277,7 +299,7 @@ void LiveSession::tick() {
     } catch (const Error& error) {
         if (job) job->result.set_value(failure(job->request.id, code_name(error.code), error.what()));
     } catch (const LiveError& error) {
-        if (job) job->result.set_value(failure(job->request.id, error.code, error.message));
+        if (job) job->result.set_value(failure(job->request.id, error.code, error.message, error.reason));
     } catch (const std::exception&) {
         if (job) job->result.set_value(failure(job->request.id, "internal", "Could not execute the live request"));
     }
@@ -301,7 +323,12 @@ juce::var LiveSession::dispatch(const Request& r) {
     const auto found = std::ranges::find_if(grants, [&](const Grant& grant) {
         return same_ticket(grant.client.ticket, r.credential);
     });
-    if (found == grants.end()) throw LiveError{"unauthorized", "A valid grant is required"};
+    if (found == grants.end()) {
+        const auto previous = std::ranges::find_if(lost, [&](const LostGrant& grant) {
+            return same_ticket(grant.ticket, r.credential);
+        });
+        throw LiveError{"unauthorized", "A valid grant is required", previous == lost.end() ? nullptr : previous->reason};
+    }
     auto& grant = *found;
     if (r.writing() && !grant.write) throw LiveError{"permission", "This grant permits project reads only"};
     if (r.method == disconnect) {

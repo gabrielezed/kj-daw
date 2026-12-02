@@ -1,0 +1,269 @@
+"""One explicitly selected desktop session and one in-flight request per adapter."""
+
+import re
+from dataclasses import dataclass, field
+
+import anyio
+
+from .registry import encode_batch, entity_id, registry
+from .wire import MAX_U64, OPAQUE_ID, LiveError, WindowsPipe, decode_result, request_frame
+
+LOSS = {"unauthorized", "denied", "expired", "revoked", "session"}
+
+
+def revision(value: str) -> str:
+    if (not isinstance(value, str) or not re.fullmatch(r"0|[1-9][0-9]{0,19}", value)
+            or int(value) > MAX_U64):
+        raise LiveError("arguments")
+    return value
+
+
+def decode_id(value, allow_empty: bool = False) -> str:
+    if allow_empty and value == "0":
+        return value
+    try:
+        return entity_id(value)
+    except LiveError:
+        raise LiveError("response") from None
+
+
+@dataclass
+class Binding:
+    endpoint: str
+    session: str
+    ticket: str | None = field(repr=False)
+    state: str = "pending"
+    permissions: tuple = ()
+    schema: dict | None = None
+
+
+@dataclass
+class UncertainWrite:
+    request_id: int
+    frame: bytes = field(repr=False)
+    inspected: bool = False
+
+
+class LiveClient:
+    def __init__(self, pipe=None):
+        self.pipe = pipe if pipe is not None else WindowsPipe()
+        self.binding: Binding | None = None
+        self.uncertain: UncertainWrite | None = None
+        self.request_id = 0
+
+    def _next_id(self) -> int:
+        if self.request_id >= MAX_U64:
+            raise LiveError("limit")
+        self.request_id += 1
+        return self.request_id
+
+    async def _call(self, endpoint, method, session="-", ticket="-", fields="", records=()):
+        request_id = self._next_id()
+        frame = request_frame(request_id, method, session, ticket, fields, records)
+        return decode_result(await self.pipe.exchange(endpoint, frame), request_id)
+
+    def sessions(self) -> dict:
+        return {"endpoints": [
+            {"endpoint": endpoint, "pid": int(endpoint.rsplit("-", 1)[1])}
+            for endpoint in self.pipe.endpoints()
+        ]}
+
+    async def connect(self, endpoint: str) -> dict:
+        if self.binding and self.binding.ticket:
+            raise LiveError("busy")
+        hello = await self._call(endpoint, "session.hello")
+        if hello.get("protocol") != 1 or hello.get("apiVersion") != 1:
+            raise LiveError("version")
+        session = hello.get("session")
+        if hello.get("endpoint") != endpoint or not isinstance(session, str) or not re.fullmatch(OPAQUE_ID, session):
+            raise LiveError("response")
+        result = await self._call(endpoint, "session.request", session, fields='"KJ MCP adapter"')
+        ticket = result.get("ticket")
+        seconds = result.get("approvalSeconds")
+        if not isinstance(ticket, str) or not re.fullmatch(OPAQUE_ID, ticket) or seconds != 60:
+            raise LiveError("response")
+        self.binding = Binding(endpoint, session, ticket)
+        self.uncertain = None
+        return {"state": "pending", "endpoint": endpoint, "session": session, "approvalSeconds": seconds}
+
+    def _bound(self, session: str) -> Binding:
+        if not self.binding or session != self.binding.session:
+            raise LiveError("session")
+        if not self.binding.ticket:
+            raise LiveError(self.binding.state)
+        return self.binding
+
+    def _record_loss(self, binding: Binding, error: LiveError):
+        if error.code in LOSS:
+            binding.ticket = None
+            binding.schema = None
+            binding.permissions = ()
+            binding.state = error.code
+            self.uncertain = None
+
+    async def _bound_call(self, binding: Binding, method: str, fields="", records=()):
+        try:
+            result = await self._call(binding.endpoint, method, binding.session, binding.ticket, fields, records)
+            return self._redact(binding, result)
+        except LiveError as error:
+            self._record_loss(binding, error)
+            raise
+
+    @staticmethod
+    def _redact(binding: Binding, value):
+        # Authorization replies never enter this path. Also suppress accidental
+        # echoing by future desktop fields or diagnostics.
+        if isinstance(value, dict):
+            return {key: LiveClient._redact(binding, item) for key, item in value.items()
+                    if key.lower() not in ("ticket", "credential") and key != binding.ticket}
+        if isinstance(value, list):
+            return [LiveClient._redact(binding, item) for item in value]
+        if isinstance(value, str) and binding.ticket:
+            return value.replace(binding.ticket, "[redacted]")
+        return value
+
+    async def status(self) -> dict:
+        binding = self.binding
+        if binding is None:
+            return {"state": "disconnected"}
+        context = {"endpoint": binding.endpoint, "session": binding.session}
+        if binding.ticket is None:
+            return {"state": binding.state, **context}
+        try:
+            result = await self._bound_call(binding, "session.describe")
+        except LiveError as error:
+            if error.code in LOSS | {"pending", "unavailable"}:
+                return {"state": error.code, **context}
+            raise
+        if (result.get("session") != binding.session or result.get("apiVersion") != 1
+                or result.get("permissions") not in (["project.read"], ["project.read", "project.write"])):
+            raise LiveError("response")
+        try:
+            revision(result.get("revision"))
+        except LiveError:
+            raise LiveError("response") from None
+        binding.permissions = tuple(result["permissions"])
+        binding.state = "authorized"
+        if self.uncertain:
+            self.uncertain.inspected = True
+        return {"state": binding.state, **context, **result, "uncertainWrite": bool(self.uncertain)}
+
+    async def discover(self, session: str, operation: str | None) -> dict:
+        binding = self._bound(session)
+        if binding.schema is None:
+            binding.schema = registry(await self._bound_call(binding, "api.discover"))
+        data = binding.schema
+        operations = data["operations"]
+        if operation is not None and operation not in operations:
+            raise LiveError("method")
+        return {
+            **{key: value for key, value in data.items() if key != "operations"},
+            "operations": [operations[operation]] if operation else list(operations),
+        }
+
+    async def query(self, session: str, kind: str, base: str | None, parent: str | None,
+                    offset: int, limit: int) -> dict:
+        binding = self._bound(session)
+        method = {"tracks": "tracks.list", "clips": "clips.list", "notes": "midi.notes.list",
+                  "selection": "ui.selection.get"}[kind]
+        if kind == "selection":
+            if base is not None or parent is not None or offset != 0 or limit != 128:
+                raise LiveError("arguments")
+            result = await self._bound_call(binding, method)
+            for key in ("trackId", "clipId"):
+                decode_id(result.get(key), allow_empty=True)
+            for key in ("noteIds", "clipIds"):
+                if not isinstance(result.get(key), list) or len(result[key]) > 128:
+                    raise LiveError("response")
+                for value in result[key]:
+                    decode_id(value)
+            return result
+        current = revision(base)
+        if kind == "tracks" and parent is not None:
+            raise LiveError("arguments")
+        owner = " " + entity_id(parent) if kind != "tracks" else ""
+        result = await self._bound_call(binding, method, f"{current}{owner} {offset} {limit}")
+        if (result.get("revision") != current or not isinstance(result.get("items"), list)
+                or len(result["items"]) > limit):
+            raise LiveError("response")
+        for item in result["items"]:
+            if not isinstance(item, dict):
+                raise LiveError("response")
+            decode_id(item.get("id"))
+        return result
+
+    async def transaction(self, session: str, base: str, operations: list[dict], commit: bool) -> dict:
+        binding = self._bound(session)
+        revision(base)
+        await self.discover(session, None)
+        records = encode_batch(binding.schema["operations"], operations)
+        if commit:
+            return await self._write(binding, "transaction.commit", base, records)
+        return await self._bound_call(binding, "transaction.preview", base, records)
+
+    async def history(self, session: str, base: str, redo: bool) -> dict:
+        return await self._write(self._bound(session), "history.redo" if redo else "history.undo", revision(base))
+
+    async def _write(self, binding: Binding, method: str, base: str, records=()) -> dict:
+        if self.uncertain is not None:
+            raise LiveError("uncertain")
+        request_id = self._next_id()
+        frame = request_frame(request_id, method, binding.session, binding.ticket, base, records)
+        return await self._send_write(binding, UncertainWrite(request_id, frame))
+
+    async def _send_write(self, binding: Binding, pending: UncertainWrite) -> dict:
+        submitted = False
+
+        def mark_submitted():
+            nonlocal submitted
+            submitted = True
+
+        try:
+            reply = await self.pipe.exchange(binding.endpoint, pending.frame, submitted=mark_submitted)
+            result = decode_result(reply, pending.request_id)
+            if type(result.get("changed")) is not bool or not isinstance(result.get("created"), list):
+                raise LiveError("response", sent=True)
+            try:
+                revision(result.get("revision"))
+                for created in result["created"]:
+                    entity_id(created)
+            except LiveError:
+                raise LiveError("response", sent=True) from None
+        except anyio.get_cancelled_exc_class():
+            # Cancellation closes the pipe. Admission may already have occurred.
+            if submitted or self.uncertain is pending:
+                self.uncertain = pending
+                pending.inspected = False
+            raise
+        except LiveError as error:
+            self._record_loss(binding, error)
+            if error.sent or (self.uncertain and error.code not in LOSS and error.code in {"busy", "unavailable"}):
+                pending.inspected = False
+                self.uncertain = pending
+                raise LiveError("uncertain") from None
+            self.uncertain = None
+            raise
+        self.uncertain = None
+        return self._redact(binding, result)
+
+    async def resolve(self, session: str, action: str) -> dict:
+        binding = self._bound(session)
+        if not self.uncertain or not self.uncertain.inspected:
+            raise LiveError("uncertain")
+        if action == "discard":
+            self.uncertain = None
+            return {"discarded": True}
+        return await self._send_write(binding, self.uncertain)
+
+    async def disconnect(self) -> dict:
+        binding = self.binding
+        try:
+            if binding and binding.ticket:
+                await self._bound_call(binding, "session.disconnect")
+                return {"state": "disconnected", "desktopGrantRevoked": True}
+        except LiveError as error:
+            if error.code not in LOSS | {"pending", "unavailable", "timeout", "busy"}:
+                raise
+        finally:
+            self.binding = self.uncertain = None
+        return {"state": "disconnected", "desktopGrantRevoked": False}

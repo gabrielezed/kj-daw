@@ -12,5 +12,6 @@ Start with [current state](current-state.md), the [Project Vision](../../PROJECT
 | Audio or routing | [Audio engine](../specifications/09-audio-engine.md), [processing graph](../specifications/10-processing-graph.md), [analysis](../specifications/14-audio-analysis.md) |
 | Plugin hosting | [Host lifecycle](../specifications/11-plugin-hosting.md), [framework review](../engineering/frameworks.md) |
 | API, scripting or MCP | [API](../specifications/05-universal-api.md), [runtime](../specifications/12-scripting-runtime.md), [MCP](../specifications/13-mcp-and-agent-protocol.md), [security](../specifications/16-security-model.md) |
+| Configure or verify the MCP adapter | [MCP engineering reference](../engineering/mcp.md), [verification](../verification/windows-mcp.md) |
 | GUI | [Desktop contract](../specifications/15-user-interface.md), [design study](../design/workspace.md), [MIDI interactions](../design/interaction-model.md), [desktop architecture](../engineering/desktop-architecture.md) |
 | Architecture, completion and release | [Ownership](architecture.md), [workflow](workflow.md), [test levels](testing.md), [documentation policy](documentation-policy.md), [ADRs](../decisions/README.md) |

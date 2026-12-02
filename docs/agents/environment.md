@@ -27,3 +27,7 @@ ctest --preset desktop-release
 ```
 
 Keep a separate build directory from WinLibs. Running `kj-headless` or configuring a headless preset never downloads JUCE. The desktop target places the authorized synthetic MIDI fixture beside the executable.
+
+## Optional MCP service
+
+The Windows [MCP adapter](../engineering/mcp.md) runs in a Python 3.13 x64 virtual environment. Install the hash-locked dependencies from `services/mcp/requirements.lock`. CMake and the normal desktop and headless workflows do not require the service environment.

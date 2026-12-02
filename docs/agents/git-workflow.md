@@ -17,3 +17,5 @@ Before pushing, verify the destination, divergence and exact commits to publish.
 Review the diff, conflicts, tests, invariants, docs and acceptance before promotion. The project owner authorizes integration. Use PRs to integrate into `main`. Prefer a merge commit for a series of meaningful checkpoints so their SHAs remain traceable, and consider squash for a single logical change with incidental fixups. Keep settings changes subject to owner approval.
 
 After an authorized merge, verify the PR and integrated content, including squash cases. Fast-forward the local baseline when safe. Delete retired branches only with authorization and after checking for unique work and retained recovery references. Record the branch, PR, integrated baseline and next task in the handoff.
+
+At the next significant bootstrap, reconcile the handoff with the actual merged PRs and resolved `origin/main` before using its branch instructions. Record a completed integration in the next authorized documentation checkpoint. A stale draft reference does not authorize reopening or extending a merged PR.

@@ -1,0 +1,203 @@
+"""KJ MCP stdio service using the official SDK's protocol engine."""
+
+import json
+import logging
+import sys
+from typing import Annotated, Literal
+
+import anyio
+from mcp import types
+from mcp.server import Server
+from mcp.server.stdio import stdio_server
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from .client import LiveClient
+from .wire import ENDPOINT, MAX_BATCH, MAX_PAGE, OPAQUE_ID, LiveError
+
+MAX_MCP_LINE = 128 * 1024
+Revision = Annotated[str, Field(pattern=r"^(0|[1-9][0-9]{0,19})$")]
+Entity = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,15}$")]
+OperationName = Annotated[str, Field(pattern=r"^[a-z]+(?:[.-][a-z]+)+$", max_length=64)]
+FieldValue = int | Annotated[str, Field(max_length=160)] | Annotated[list[Entity], Field(max_length=1024)]
+
+
+class Args(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Connect(Args):
+    endpoint: Annotated[str, Field(pattern=f"^{ENDPOINT}$")]
+
+
+class Bound(Args):
+    session: Annotated[str, Field(pattern=f"^{OPAQUE_ID}$")]
+
+
+class Discovery(Bound):
+    operation: OperationName | None = None
+
+
+class Query(Bound):
+    kind: Literal["tracks", "clips", "notes", "selection"]
+    base: Revision | None = None
+    parent: Entity | None = None
+    offset: int = Field(default=0, ge=0, le=100_000)
+    limit: int = Field(default=MAX_PAGE, ge=1, le=MAX_PAGE)
+
+
+class History(Bound):
+    base: Revision
+
+
+class Operation(Args):
+    name: OperationName
+    fields: Annotated[dict[str, FieldValue], Field(min_length=1, max_length=8)]
+
+
+class Transaction(History):
+    operations: Annotated[list[Operation], Field(min_length=1, max_length=MAX_BATCH)]
+
+
+class Resolve(Bound):
+    action: Literal["retry", "discard"]
+
+
+def build_server(client: LiveClient) -> Server:
+    # Each entry declares the tool, input schema and direct adapter action.
+    # The musical field schemas come from api.discover, not this table.
+    tools = {
+        "kj_list_sessions": (Args, "List Windows KJ endpoints and PIDs. Select the intended PID explicitly.",
+                             True, lambda _: _list(client)),
+        "kj_connect": (Connect, "Request access to one explicit endpoint. The musician chooses Read Only, "
+                       "Read and Edit, or Deny in KJ. Then call kj_session_status.", False,
+                       lambda a: client.connect(a.endpoint)),
+        "kj_session_status": (Args, "Check approval, permissions, session identity and exact current revision. "
+                              "Reports dirty state, milli-BPM and shared history availability.", True,
+                              lambda _: client.status()),
+        "kj_discover_operations": (Discovery, "List operation names, or give one exact name for its fields, units "
+                                   "and bounds. Entity IDs are decimal strings, notes are clip-relative ticks and "
+                                   "clip starts are project ticks.", True,
+                                   lambda a: client.discover(a.session, a.operation)),
+        "kj_query": (Query, "Read tracks, clips or notes at one revision. Supply a track ID for clips and clip ID "
+                     "for notes. Follow nextOffset using the same base. For selection, supply only session and kind.",
+                     True, lambda a: client.query(**a.model_dump())),
+        "kj_preview_transaction": (Transaction, "Validate an ordered batch against the exact session and base "
+                                   "revision. Returns a receipt and provisional IDs without publishing. Editing "
+                                   "permission is required. Review this separately before any commit.",
+                                   True, lambda a: client.transaction(**a.model_dump(), commit=False)),
+        "kj_commit_transaction": (Transaction, "Publish one atomic, explicitly requested edit. Use the same session, "
+                                  "revision and operations as the reviewed preview. On conflict, read and plan again. "
+                                  "Use separate batches for steps that depend on newly created IDs.",
+                                  False, lambda a: client.transaction(**a.model_dump(), commit=True)),
+        "kj_undo": (History, "Undo one step of the musician's shared live history at the supplied base.",
+                    False, lambda a: client.history(a.session, a.base, redo=False)),
+        "kj_redo": (History, "Redo one step of the musician's shared live history at the supplied base.",
+                    False, lambda a: client.history(a.session, a.base, redo=True)),
+        "kj_resolve_write": (Resolve, "After an uncertain write, inspect session status and affected material first. "
+                             "Discard the pending receipt or explicitly retry the exact original payload and ID. "
+                             "Retry may apply the write if the desktop never admitted it.", False,
+                             lambda a: client.resolve(a.session, a.action)),
+        "kj_disconnect": (Args, "End this adapter's binding and revoke its grant where the desktop can acknowledge.",
+                          False, lambda _: client.disconnect()),
+    }
+    active = anyio.Lock()
+    descriptions = [
+        types.Tool(
+            name=name, description=description, inputSchema=model.model_json_schema(),
+            annotations=types.ToolAnnotations(readOnlyHint=read_only, openWorldHint=False),
+        )
+        for name, (model, description, read_only, _) in tools.items()
+    ]
+
+    async def list_tools(_ctx, _params):
+        return types.ListToolsResult(tools=descriptions)
+
+    async def call_tool(_ctx, params):
+        try:
+            if params.name not in tools:
+                raise LiveError("method")
+            model, _, _, action = tools[params.name]
+            args = model.model_validate(params.arguments or {})
+            try:
+                active.acquire_nowait()
+            except anyio.WouldBlock:
+                raise LiveError("busy") from None
+            try:
+                body = await action(args)
+            finally:
+                active.release()
+            return tool_result(body)
+        except ValidationError:
+            return tool_error(LiveError("arguments"))
+        except LiveError as error:
+            return tool_error(error)
+        except Exception:
+            return tool_error(LiveError("internal"))
+
+    return Server(
+        "kj", version="0.1.0", on_list_tools=list_tools, on_call_tool=call_tool,
+        instructions="Control an explicitly authorized local KJ workspace. Discover fields on demand. "
+        "Keep session IDs and revisions with material, preview edits first, and commit only changes requested "
+        "by the musician. Transport, audio render, filesystem and scripts are outside this tool surface.",
+    )
+
+
+async def _list(client):
+    return client.sessions()
+
+
+def tool_result(body: dict, error: bool = False):
+    return types.CallToolResult(
+        isError=error, structuredContent=body,
+        content=[types.TextContent(type="text", text=json.dumps(body, separators=(",", ":"), ensure_ascii=False))],
+    )
+
+
+def tool_error(error: LiveError):
+    return tool_result({"error": {"code": error.code, "message": str(error)}}, error=True)
+
+
+async def bounded_input():
+    # Keep SDK parsing/negotiation while bounding each peer frame before decode.
+    while True:
+        line = await anyio.to_thread.run_sync(sys.stdin.buffer.readline, MAX_MCP_LINE + 1, abandon_on_cancel=True)
+        if not line:
+            return
+        if len(line) > MAX_MCP_LINE:
+            print("KJ MCP: inbound frame limit exceeded.", file=sys.stderr)
+            return
+        try:
+            yield line.decode("utf-8")
+        except UnicodeError:
+            print("KJ MCP: invalid inbound UTF-8.", file=sys.stderr)
+            return
+
+
+async def serve():
+    client = LiveClient()
+    server = build_server(client)
+    try:
+        async with stdio_server(stdin=bounded_input()) as (incoming, outgoing):
+            await server.run(incoming, outgoing, server.create_initialization_options())
+    finally:
+        with anyio.move_on_after(1, shield=True):
+            await client.disconnect()
+
+
+def main():
+    if sys.platform != "win32":
+        print("KJ MCP requires Windows for local desktop access.", file=sys.stderr)
+        return 2
+    # SDK validation diagnostics can include raw input. The public tool errors
+    # above contain only stable codes and fixed guidance.
+    logging.getLogger("mcp").setLevel(logging.CRITICAL + 1)
+    try:
+        anyio.run(serve)
+    except Exception:
+        print("KJ MCP: stdio session ended with an application error.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

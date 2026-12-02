@@ -461,7 +461,7 @@ int Workspace::verify_device(const juce::File& folder) {
 }
 
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
-int Workspace::verify_live(const juce::File& folder) {
+int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
     using namespace std::chrono_literals;
     const auto report_file = folder.getChildFile("desktop-live.txt");
     try {
@@ -469,14 +469,17 @@ int Workspace::verify_live(const juce::File& folder) {
         const auto fixture = folder.getChildFile("fixture.kj");
         const auto saved = folder.getChildFile("saved.kj");
         const Note tone{{3}, {{0}, {7680}, 69, 100}};
-        const Project project{"Live Session Fixture", 120'000, 4,
-            {{{1}, "Instrument", {{{2}, "Reference", {0}, {7680}, {tone}}}}}};
         require(!fixture.exists() && !saved.exists(), "Use a fresh isolated live verification directory");
-        save_project(fixture.getFullPathName().toWideCharPointer(), project);
+        const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                                 .getSiblingFile("live-session.kj");
+        require(bundled.copyFileTo(fixture), "Cannot copy the bundled live fixture");
         setSize(1280, 800);
         require(load(fixture, true), "Cannot load the isolated live fixture");
         dispatch(add_track); // Deliberately unsaved workspace edit.
-        state.selection.choose({1}, {2}, false);
+        const auto agent = mode == "--verify-mcp-agent";
+        const auto initial = state.view.project;
+        const ClipId selected{agent ? 4u : 2u};
+        state.selection.choose({1}, selected, false);
         state.selection.piano = true;
         state.publish();
         dispatch(live_enable);
@@ -491,6 +494,37 @@ int Workspace::verify_live(const juce::File& folder) {
             }
             return false;
         };
+        if (agent) {
+            bool approved = false;
+            require(wait([&] {
+                if (!approved) {
+                    if (const auto pending = live.pending(); pending && pending->label == "KJ MCP adapter") {
+                        live.decide(pending->ticket, true, true);
+                        approved = true;
+                    }
+                }
+                return folder.getChildFile("agent.done").existsAsFile();
+            }, 180s), "The isolated agent run did not complete");
+            stop_live();
+            require(approved, "The agent did not request access through MCP");
+            const auto* source = locate(*state.view.project, selected).clip;
+            require(source && *source == *locate(*initial, selected).clip, "The agent altered the original chord");
+            bool variant = false;
+            for (const auto& track : state.view.project->tracks)
+                for (const auto& clip : track.clips)
+                    if (clip.id.value >= initial->next_id && !clip.notes.empty()) {
+                        variant = true;
+                        for (const auto& note : clip.notes)
+                            require(std::ranges::any_of(source->notes, [&](const Note& original) {
+                                return original.data.pitch == note.data.pitch;
+                            }), "The variation used a pitch absent from the source harmony");
+                    }
+            require(variant && state.dirty() && state.history_available(false), "No editable variation was committed");
+            state.save(saved.getFullPathName().toWideCharPointer());
+            report_file.replaceWithText("PASS: external agent created an editable variation using source pitches. "
+                                        "Original chord unchanged, shared revision and history advanced.");
+            return 0;
+        }
         const auto checkpoint = [&](const char* name, const auto& action) {
             require(wait([&] { return folder.getChildFile(juce::String(name) + ".request").existsAsFile(); }, 20s), name);
             action();
@@ -501,6 +535,11 @@ int Workspace::verify_live(const juce::File& folder) {
             require(pending.has_value(), "Expected an IPC pairing request");
             live.decide(pending->ticket, true, write);
         };
+        if (mode == "--verify-mcp") checkpoint("deny", [&] {
+            const auto pending = live.pending();
+            require(pending.has_value(), "Expected an IPC pairing request to deny");
+            live.decide(pending->ticket, false, false);
+        });
         checkpoint("read", [&] { approve(false); });
         checkpoint("write-a", [&] { approve(true); });
         checkpoint("write-b", [&] { approve(true); });

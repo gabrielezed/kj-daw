@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added the optional Windows MCP stdio adapter for authorized queries, preview, atomic MIDI writes and shared history in the open desktop session.
+
 - Added Windows local session access with explicit read or edit approval, revisioned queries, preview, atomic MIDI transactions and shared undo/redo.
 - Added repository Git governance and a pull request template for sequential engineering increments.
 

@@ -1,0 +1,10 @@
+KJ-PROJECT 1
+project "Live Session Fixture" 120000 8
+track 1 "Instrument"
+clip 2 "Reference tone" 0 7680
+note 3 0 7680 69 100
+clip 4 "Source chord" 11520 7680
+note 5 0 1920 60 82
+note 6 0 1920 64 92
+note 7 0 1920 67 86
+end

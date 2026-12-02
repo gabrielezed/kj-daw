@@ -54,6 +54,11 @@ if(BUILD_TESTING)
     set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
     if(WIN32)
         target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_LIVE_VERIFICATION=1)
+        configure_file("${PROJECT_SOURCE_DIR}/tests/fixtures/live-session.kj"
+                       "${CMAKE_BINARY_DIR}/live-session.kj" COPYONLY)
+        add_custom_command(TARGET kj-desktop POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/live-session.kj"
+                "$<TARGET_FILE_DIR:kj-desktop>/live-session.kj")
         find_program(KJ_PWSH pwsh)
         if(KJ_PWSH)
             add_test(NAME live-desktop-workflow
