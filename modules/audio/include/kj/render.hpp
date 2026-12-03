@@ -3,6 +3,8 @@
 #include <kj/project.hpp>
 
 #include <filesystem>
+#include <optional>
+#include <stop_token>
 
 namespace kj {
 
@@ -11,7 +13,38 @@ struct OfflineAudio {
     std::vector<std::int16_t> mono;
 };
 
+struct TickRange {
+    Tick start, end;
+};
+
+inline constexpr unsigned render_max_seconds = 120;
+inline constexpr std::uint64_t render_max_note_frames = 60'000'000;
+inline constexpr unsigned render_min_rate = 8'000;
+inline constexpr unsigned render_max_rate = 192'000;
+
+struct RenderConfig {
+    unsigned sample_rate{48'000};
+    std::optional<TickRange> range;
+};
+
+struct ReferenceSignal {
+    OfflineAudio audio;
+    TickRange ticks;
+    std::uint64_t start_frame;
+    std::uint64_t scheduled_note_frames;
+    std::uint64_t over_range_samples;
+};
+
+struct AudioCancelled {};
+
+std::uint64_t render_frame_budget(const RenderConfig& config, unsigned milli_bpm);
+// The cancellable entry point accepts a validated immutable project.
+ReferenceSignal render_signal(const Project& project, const RenderConfig& config, std::stop_token stop = {});
 OfflineAudio render_reference(const Project& project, unsigned sample_rate = 48'000);
 void save_wave(const std::filesystem::path& path, const OfflineAudio& audio);
+
+inline void check_audio_stop(const std::stop_token& stop) {
+    if (stop.stop_requested()) throw AudioCancelled{};
+}
 
 } // namespace kj

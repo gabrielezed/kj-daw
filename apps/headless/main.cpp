@@ -1,8 +1,10 @@
 #include <kj/api.hpp>
 #include <kj/persistence.hpp>
-#include <kj/render.hpp>
+#include <kj/analysis.hpp>
 
+#include <charconv>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 
 #ifdef _WIN32
@@ -20,7 +22,8 @@ constexpr auto usage =
     "kj-headless inspect PROJECT | validate PROJECT\n"
     "kj-headless preview PROJECT BATCH\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
-    "kj-headless render PROJECT WAVE\n";
+    "kj-headless render PROJECT WAVE\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK]\n";
 
 std::filesystem::path path(const std::string& value) {
     return std::filesystem::path(std::u8string(value.begin(), value.end()));
@@ -30,6 +33,38 @@ bool same_file(const std::filesystem::path& first, const std::filesystem::path& 
     std::error_code error;
     if (std::filesystem::equivalent(first, second, error)) return true;
     return std::filesystem::weakly_canonical(first) == std::filesystem::weakly_canonical(second);
+}
+
+kj::Tick tick(const std::string& value) {
+    kj::Tick result{};
+    const auto* end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, result.value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
+        throw kj::Error(kj::ErrorCode::invalid, "Invalid project tick");
+    return result;
+}
+
+void write_analysis(const kj::ReferenceSignal& signal) {
+    const auto stats = kj::analyze_signal(signal.audio);
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
+    const auto db = [](std::optional<double> value) {
+        if (value) std::cout << *value;
+        else std::cout << "null";
+    };
+    std::cout << "{\"renderer\":\"reference-sine\",\"rendererVersion\":1,"
+              << "\"algorithm\":\"pcm16-time-domain\",\"algorithmVersion\":1,"
+              << "\"sampleRateHz\":" << signal.audio.sample_rate << ",\"channels\":1,"
+              << "\"startTick\":" << signal.ticks.start.value << ",\"endTick\":" << signal.ticks.end.value
+              << ",\"absoluteStartFrame\":\"" << signal.start_frame
+              << "\",\"sampleCount\":\"" << stats.frames.end - stats.frames.start
+              << "\",\"wholeRenderPreClampOverRangeSamples\":\"" << signal.over_range_samples
+              << "\",\"postClampSaturationSamples\":\"" << stats.saturation_samples
+              << "\",\"peakLinear\":" << stats.peak << ",\"rmsLinear\":" << stats.rms
+              << ",\"silence\":" << (stats.peak == 0 ? "true" : "false") << ",\"peakDbfs\":";
+    db(stats.peak_dbfs);
+    std::cout << ",\"rmsDbfs\":";
+    db(stats.rms_dbfs);
+    std::cout << "}\n";
 }
 
 int run(const std::vector<std::string>& args) {
@@ -66,6 +101,10 @@ int run(const std::vector<std::string>& args) {
             }
             save_project(output, *session.commit(revision, commands).state.project);
         }
+    } else if ((size == 2 || size == 4) && op == "analyze") {
+        RenderConfig config;
+        if (size == 4) config.range = TickRange{tick(args[2]), tick(args[3])};
+        write_analysis(render_signal(load_project(path(args[1])), config));
     } else if (size == 3 && op == "render") {
         const auto input = path(args[1]);
         const auto output = path(args[2]);

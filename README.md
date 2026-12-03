@@ -45,3 +45,5 @@ Windows WinLibs users can follow the [environment setup](docs/agents/environment
 KJ is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (AGPL-3.0-only).
 
 [Product vision](PROJECT_VISION.md) · [Contributing](CONTRIBUTING.md) · [Specifications and traceability](docs/specifications/README.md) · [Dependencies and license status](THIRD_PARTY_NOTICES.md)
+
+On the authorized Windows session, API-004 supports temporary revision and candidate reference renders with peak, RMS, saturation and compact waveform analysis. See the [MCP workflow](docs/engineering/mcp.md) and [audio contract](docs/engineering/render-analysis.md). The headless equivalent for a saved project is `kj-headless analyze PROJECT [START_TICK END_TICK]`.

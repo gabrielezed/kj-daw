@@ -27,8 +27,9 @@ class Args(BaseModel):
 
 class Connect(Args):
     endpoint: Annotated[str, Field(pattern=f"^{ENDPOINT}$")]
-    scopes: Annotated[list[Literal["project.read", "project.write", "transport.read", "transport.control", "device.read"]],
-                      Field(min_length=1, max_length=5)] | None = None
+    scopes: Annotated[list[Literal["project.read", "project.write", "transport.read", "transport.control", "device.read",
+                                    "audio.render", "audio.analyze"]],
+                      Field(min_length=1, max_length=7)] | None = None
 
 
 class Bound(Args):
@@ -65,6 +66,39 @@ class Transaction(History):
     operations: Annotated[list[Operation], Field(min_length=1, max_length=MAX_BATCH)]
 
 
+OpaqueId = Annotated[str, Field(pattern=f"^{OPAQUE_ID}$")]
+ProjectTick = Annotated[int, Field(ge=0, le=1_000_000_000)]
+AudioFrame = Annotated[int, Field(ge=0, le=23_040_000)]
+
+
+class TickRange(Args):
+    start: ProjectTick
+    end: ProjectTick
+
+
+class FrameRange(Args):
+    start: AudioFrame
+    end: AudioFrame
+
+
+class RenderAudio(History):
+    sample_rate_hz: int = Field(default=48_000, ge=8_000, le=192_000)
+    tick_range: TickRange | None = None
+    operations: Annotated[list[Operation], Field(min_length=1, max_length=MAX_BATCH)] | None = None
+
+
+class AnalyzeAudio(Bound):
+    render_id: OpaqueId
+    frame_range: FrameRange | None = None
+    waveform_bins: int = Field(default=0, ge=0, le=256)
+
+
+class AudioJob(Bound):
+    kind: Literal["render", "analysis"]
+    action: Literal["list", "status", "result", "cancel", "release"]
+    job_id: OpaqueId | None = None
+
+
 class Resolve(Bound):
     action: Literal["retry", "discard"]
 
@@ -77,7 +111,7 @@ def build_server(client: LiveClient) -> Server:
                              True, lambda _: _list(client)),
         "kj_connect": (Connect, "Request access to one explicit endpoint. Omit scopes for the legacy project grant. "
                        "For scoped access the musician approves the full list or denies it. Include the corresponding "
-                       "read scope along with project.write or transport.control. Then call kj_session_status.", False,
+                       "read scope along with project.write, audio.render or transport.control. Then call kj_session_status.", False,
                        lambda a: client.connect(a.endpoint, a.scopes)),
         "kj_session_status": (Args, "Check approval, permissions, session identity and exact current revision. "
                               "Reports dirty state, milli-BPM and shared history availability.", True,
@@ -120,6 +154,18 @@ def build_server(client: LiveClient) -> Server:
                                  "Requires transport.control. Does not change the musical revision. Observe "
                                  "status after an uncertain result instead of retrying automatically.",
                                  False, lambda a: client.transport_control(**a.model_dump())),
+        "kj_audio_discover": (Bound, "Discover reference rendering, analysis, scopes and resource limits.",
+                              True, lambda a: client.audio_discover(a.session)),
+        "kj_render_audio": (RenderAudio, "Queue temporary mono sine rendering at an exact revision. Optional "
+                            "half-open project tick range. Adding operations renders an uncommitted candidate "
+                            "via canonical validation and requires project.write. Poll the returned job ID.",
+                            False, lambda a: client.render_audio(**a.model_dump())),
+        "kj_analyze_audio": (AnalyzeAudio, "Queue PCM16 peak, RMS, saturation and optional waveform analysis of "
+                             "your completed render. Range is half-open and relative to the render in frames.",
+                             False, lambda a: client.analyze_audio(**a.model_dump())),
+        "kj_audio_job": (AudioJob, "List your jobs, or supply a job ID to read status or result, cancel work or "
+                         "release a terminal job. Use list if a submission receipt is uncertain.",
+                         False, lambda a: client.audio_job(**a.model_dump())),
     }
     active = anyio.Lock()
     descriptions = [
@@ -159,7 +205,7 @@ def build_server(client: LiveClient) -> Server:
         "kj", version="0.1.0", on_list_tools=list_tools, on_call_tool=call_tool,
         instructions="Control an explicitly authorized local KJ workspace. Discover fields on demand. "
         "Keep session IDs and revisions with material, preview edits first, and commit only changes requested "
-        "by the musician. Transport, audio render, filesystem and scripts are outside this tool surface.",
+        "by the musician. Compare candidates with measured reference sine renders. Use explicit job control to cancel work.",
     )
 
 

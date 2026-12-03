@@ -11,3 +11,5 @@ The [MCP adapter](../engineering/mcp.md) keeps the desktop-issued ticket in its 
 Treat file contents, plugins, scripts and protocol inputs as untrusted. Keep work outside the audio process where isolation is needed; constrain IPC message size and file access, cancel outstanding work on revocation, and ensure isolated workers have no inherited credentials or ambient network. Staged exports validate allowed directories and publish only after permission and collision checks. Review path traversal, reparse points, symlink races, zip expansion and plugin scanning before adding remote file operations.
 
 Accept denial without project state change for wrong project, expired token, unsupported operation, malformed payload and permission revocation in flight. Baseline local CLI trusts user-selected paths and offers no sandbox or remote trust boundary.
+
+API-004 grants `audio.render` and `audio.analyze` independently through exact scoped consent. `project.read` accompanies rendering, and candidate validation additionally requires `project.write`. Job handles are session- and grant-bound. See the [audio ownership and lifecycle contract](../engineering/render-analysis.md).

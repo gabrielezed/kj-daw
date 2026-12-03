@@ -17,6 +17,8 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 | Transport and device observation | Desktop `Transport` and JUCE device lifecycle metadata | Windows L3 and L5 with `transport.read` or `device.read` respectively. |
 | Audition and configure an endpoint | Desktop `Transport` and JUCE device adapter | Desktop only. |
 | Selection, viewport, focus, properties visibility and theme | Workspace state | Windows L3 and L5 read-only selection query. Viewport, focus, properties and theme remain workspace-local. |
+| Revision or transaction-candidate rendering | Immutable project and canonical preview, reference audio worker | L1 C++, file-based L2 through headless render/analyze, scope-gated Windows L3/L5 with `audio.render` |
+| Signal measurements | Immutable PCM16 and time-domain DSP | L1 C++, L2 headless aggregates, Windows L3/L5 with `audio.analyze` |
 
 `kj-headless discover` emits ordered fields, units and bounds, permission labels, result and failure semantics for the 16 operations. Field lists in version 1 remain compatible. The batch adapter checks record size and note ID lists. The Session checks scoped IDs and musical bounds, rejects stale bases, and publishes successful batches atomically. No-op batches leave history and redo intact. Reads and offline export are separate CLI routes.
 

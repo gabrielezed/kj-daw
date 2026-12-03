@@ -56,4 +56,14 @@ IDs and revisions are exact decimal strings. Time uses 960 ticks per quarter not
 
 If no endpoint appears, enable local access in the intended desktop running under the same Windows account. If status stays `pending`, check the consent dialog within its 60-second pairing window. A denied, expired or revoked grant requires a new explicit request. Older desktops may report `unauthorized` for those outcomes. A replaced document returns `session` and requires a new binding even if musical IDs match. Grants expire after 30 minutes. An overlapping call gets `busy`. A dropped write response is `uncertain`. No new write will be sent until the caller has inspected status and explicitly resolved it. A cancelled call closes the pipe. A write already admitted by the desktop can still finish.
 
-This version exposes MIDI project queries and changes plus separately authorized transport and device observations. Audio render/export, analysis, event subscriptions, scripting and filesystem operations are outside the MCP surface.
+This version exposes MIDI project queries and changes, separately authorized runtime controls, and reference audio feedback. File export, event subscriptions, scripting and filesystem operations remain outside the MCP surface.
+
+## Compare a musical proposal with the active revision
+
+Enable local access in KJ's Session menu and pair with `project.read`, `project.write`, `audio.render` and `audio.analyze`. Review the exact scopes in the native dialog. Discover `kj_audio_discover` and read the selected MIDI clip, arrangement placement and current revision. Render the relevant project tick interval through `kj_render_audio`, poll its job, and submit `kj_analyze_audio` against the completed render. Ask for waveform bins only if useful to the comparison. Send the proposed velocity edits as `operations` in a second render request against the same base. Compare equivalent windows and refine the proposal against the numerical objective. Ask the musician to approve a separate commit. On conflict, refresh the material and re-evaluate. Release the render and analysis jobs and disconnect.
+
+Example request for Codex:
+
+> Inspect the selected MIDI clip and its arrangement placement. Render an appropriate interval with reference sine synthesis and measure peak and RMS. Propose a velocity transformation that reduces excessive signal peaks while preserving rhythm and harmony. Render and analyze the uncommitted proposal under identical parameters, and refine it if needed. Explain the measured differences and wait for my authorization before applying anything.
+
+Reference sine peak, RMS and waveform describe the measured output. Evaluation of production timbre, plugins, stereo imaging and perceived loudness requires other capabilities. See the [audio extension](render-analysis.md) for units, limits and failure handling.

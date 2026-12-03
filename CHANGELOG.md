@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added revision-pinned reference rendering and scoped signal analysis over Windows IPC and MCP, including uncommitted transaction candidates. Added headless time-domain analysis.
+
 - Added separately authorized live transport and device observation plus explicit play, pause, stop and seek through Windows IPC and MCP.
 
 - Added the optional Windows MCP stdio adapter for authorized queries, preview, atomic MIDI writes and shared history in the open desktop session.

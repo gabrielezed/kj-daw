@@ -9,7 +9,8 @@ from .registry import encode_batch, entity_id, registry
 from .wire import MAX_U64, OPAQUE_ID, LiveError, WindowsPipe, decode_result, request_frame
 
 LOSS = {"unauthorized", "denied", "expired", "revoked", "session"}
-SCOPES = {"project.read", "project.write", "transport.read", "transport.control", "device.read"}
+AUDIO_SCOPES = {"audio.render", "audio.analyze"}
+SCOPES = {"project.read", "project.write", "transport.read", "transport.control", "device.read"} | AUDIO_SCOPES
 
 
 def revision(value: str) -> str:
@@ -38,6 +39,7 @@ class Binding:
     schema: dict | None = None
     runtime: bool = False
     scoped: tuple = ()
+    audio: bool = False
 
 
 @dataclass
@@ -85,7 +87,8 @@ class LiveClient:
         if hello.get("endpoint") != endpoint or not isinstance(session, str) or not re.fullmatch(OPAQUE_ID, session):
             raise LiveError("response")
         runtime = hello.get("runtimeVersion") == 1
-        if scopes and not runtime:
+        audio = hello.get("audioVersion") == 1
+        if scopes and (not runtime or (AUDIO_SCOPES.intersection(scopes) and not audio)):
             raise LiveError("unsupported")
         method = "session.request-scopes" if scopes else "session.request"
         fields = '"KJ MCP adapter"' + (" " + ",".join(scopes) if scopes else "")
@@ -94,7 +97,7 @@ class LiveClient:
         seconds = result.get("approvalSeconds")
         if not isinstance(ticket, str) or not re.fullmatch(OPAQUE_ID, ticket) or seconds != 60:
             raise LiveError("response")
-        self.binding = Binding(endpoint, session, ticket, runtime=runtime, scoped=tuple(scopes or ()))
+        self.binding = Binding(endpoint, session, ticket, runtime=runtime, scoped=tuple(scopes or ()), audio=audio)
         self.uncertain = None
         return {"state": "pending", "endpoint": endpoint, "session": session, "approvalSeconds": seconds}
 
@@ -162,7 +165,8 @@ class LiveClient:
         binding.state = "authorized"
         if self.uncertain:
             self.uncertain.inspected = True
-        return {"state": binding.state, **context, **result, "uncertainWrite": bool(self.uncertain)}
+        return {"state": binding.state, **context, **result, "uncertainWrite": bool(self.uncertain),
+                "audioVersion": 1 if binding.audio else None}
 
     async def runtime(self, session: str, method: str) -> dict:
         if method not in ("runtime.discover", "transport.status", "device.status"):
@@ -171,6 +175,47 @@ class LiveClient:
         if not binding.runtime:
             raise LiveError("unsupported")
         return await self._bound_call(binding, method)
+
+    def _audio_bound(self, session: str) -> Binding:
+        binding = self._bound(session)
+        if not binding.audio:
+            raise LiveError("unsupported")
+        return binding
+
+    async def audio_discover(self, session: str) -> dict:
+        return await self._bound_call(self._audio_bound(session), "audio.discover")
+
+    async def render_audio(self, session: str, base: str, sample_rate_hz: int, tick_range, operations) -> dict:
+        binding = self._audio_bound(session)
+        kind = "revision"
+        records = ()
+        revision(base)
+        if operations is not None:
+            await self.discover(session, None)
+            records = encode_batch(binding.schema["operations"], operations)
+            kind = "candidate"
+        range_fields = f"ticks {tick_range['start']} {tick_range['end']}" if tick_range else "full"
+        return await self._submit_audio(binding, "render.submit", f"{kind} {base} {sample_rate_hz} {range_fields}", records)
+
+    async def analyze_audio(self, session: str, render_id: str, waveform_bins: int, frame_range) -> dict:
+        binding = self._audio_bound(session)
+        range_fields = f"frames {frame_range['start']} {frame_range['end']}" if frame_range else "full"
+        return await self._submit_audio(binding, "analysis.submit", f"{render_id} {waveform_bins} {range_fields}")
+
+    async def _submit_audio(self, binding: Binding, method: str, fields: str, records=()) -> dict:
+        try:
+            return await self._bound_call(binding, method, fields, records)
+        except LiveError as error:
+            if error.sent:
+                raise LiveError("audio_uncertain") from None
+            raise
+
+    async def audio_job(self, session: str, kind: str, action: str, job_id: str | None) -> dict:
+        binding = self._audio_bound(session)
+        if (action == "list") != (job_id is None):
+            raise LiveError("arguments")
+        suffix = "describe" if kind == "render" and action == "result" else action
+        return await self._bound_call(binding, f"{kind}.{suffix}", job_id or "")
 
     async def transport_control(self, session: str, action: str, position_ticks: int | None) -> dict:
         binding = self._bound(session)

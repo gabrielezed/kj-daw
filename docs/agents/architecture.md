@@ -10,7 +10,7 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | api | commands | Versioned discovery and text batch adapter |
 | platform | foundation, Windows security/I/O and Threads for desktop IPC | Same-directory staged publication and local named pipe |
 | persistence | project, platform | Project record codec and file loading/saving |
-| audio | project, platform | Offline MIDI synthesis and WAV sink |
+| audio | project, platform, Threads | Reference synthesis, signal analysis, bounded offline worker and WAV sink |
 | headless | api, persistence, audio | Process composition, arguments and exit status |
 | desktop (optional) | api, persistence, audio, JUCE GUI basics and audio devices, platform on Windows | Native lifecycle, workspace session host, authorization gateway and transport/device adapters |
 | MCP service (separate process) | Official Python MCP SDK, pywin32, live protocol 1 | stdio, musical and runtime schema translation, bounded pipe client, private grant and request lifecycle |

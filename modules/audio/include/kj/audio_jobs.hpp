@@ -1,0 +1,73 @@
+#pragma once
+
+#include <kj/analysis.hpp>
+
+#include <chrono>
+#include <memory>
+#include <string>
+
+namespace kj {
+
+struct RenderSource {
+    std::shared_ptr<const Project> project;
+    std::string session;
+    std::uint64_t base_revision;
+    std::string candidate; // Empty for a committed snapshot.
+};
+
+struct RenderDescription {
+    std::string session, candidate;
+    std::uint64_t base_revision;
+    TickRange ticks;
+    std::uint64_t start_frame, frames, scheduled_note_frames, over_range_samples;
+    unsigned sample_rate, milli_bpm;
+};
+
+enum class AudioJobKind { render, analysis };
+enum class AudioJobState { queued, running, completed, failed, cancelled, expired };
+
+struct AudioJobInfo {
+    std::string id;
+    AudioJobKind kind;
+    AudioJobState state{AudioJobState::queued};
+    std::string render_id;
+    std::optional<RenderDescription> render;
+    std::shared_ptr<const SignalAnalysis> analysis;
+    std::string error;
+    unsigned requested_bins{};
+    std::uint64_t queue_us{}, run_us{};
+};
+
+struct AudioBusy {};
+
+class AudioJobs {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr std::size_t active_limit = 4;
+    static constexpr std::size_t entry_limit = 12;
+    static constexpr std::uint64_t pcm_limit = 96 * 1024 * 1024;
+    static constexpr auto lifetime = std::chrono::minutes(2);
+    static constexpr auto expiry_notice = std::chrono::seconds(30);
+
+    AudioJobs();
+    ~AudioJobs();
+    AudioJobs(const AudioJobs&) = delete;
+    AudioJobs& operator=(const AudioJobs&) = delete;
+
+    void check_capacity() const;
+    AudioJobInfo submit_render(std::string owner, std::string id, RenderSource source, RenderConfig config);
+    AudioJobInfo submit_analysis(std::string owner, std::string id, std::string render_id, AnalysisConfig config);
+    AudioJobInfo status(const std::string& owner, const std::string& id, AudioJobKind kind) const;
+    std::vector<AudioJobInfo> list(const std::string& owner, AudioJobKind kind) const;
+    AudioJobInfo cancel(const std::string& owner, const std::string& id, AudioJobKind kind);
+    void release(const std::string& owner, const std::string& id, AudioJobKind kind);
+    void discard(const std::string& owner);
+    void clear();
+    void sweep(Clock::time_point now = Clock::now());
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace kj
