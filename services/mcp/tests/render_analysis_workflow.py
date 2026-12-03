@@ -29,8 +29,11 @@ SCOPES = ["project.read", "project.write", "transport.read", "transport.control"
 
 
 def peak_working_set(pid):
-    with OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid) as process:
+    process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid)
+    try:
         return GetProcessMemoryInfo(process)["PeakWorkingSetSize"]
+    finally:
+        process.Close()
 
 
 async def ipc(client, name, *, error=None, **args):
@@ -130,6 +133,7 @@ async def run_path(args, mcp):
             await submit(str(int(base) - 1), error="conflict")
             await submit(base, tick_range={"start": 0, "end": 1_000_000}, error="limit")
             if not mcp:
+                await raises_ipc(operator, session, "render.submit", "unauthorized", f"revision {base} 48000 full")
                 await raises_ipc(operator, session, "render.submit", "invalid", f"revision {base} 7999 full",
                                  operator.binding.ticket)
 
@@ -263,13 +267,15 @@ async def run_path(args, mcp):
                                                         0, None, OPEN_EXISTING, 0, None)
                         except OSError:
                             await anyio.sleep(0.01)
-                with pipe:
+                try:
                     win32file.WriteFile(pipe, struct.pack("<I", 64) + b"KJ")
                     started = time.perf_counter()
                     independent_result = await ready("render", independent)
                     assert time.perf_counter() - started > 1
                     assert independent_result["state"] == "completed"
                     assert int(independent_result["runMicros"]) < 1_000_000
+                finally:
+                    pipe.Close()
                 await job("render", "release", independent)
 
             pending = await submit(latest, sample_rate_hz=192000, operations=long_ops,
