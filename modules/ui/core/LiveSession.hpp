@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WorkspaceState.hpp"
+#include <kj/audio_jobs.hpp>
 #include <kj/local_pipe.hpp>
 #include <juce_core/juce_core.h>
 
@@ -52,6 +53,9 @@ private:
         std::uint64_t last_runtime{};
         std::string runtime_request;
         juce::var runtime_response;
+        std::uint64_t last_audio{};
+        std::string audio_request;
+        juce::var audio_response;
     };
     struct LostGrant { std::string ticket; const char* reason; };
 
@@ -65,7 +69,8 @@ private:
     std::deque<LostGrant> lost;
     std::mutex mailbox_lock;
     std::shared_ptr<Exchange> mailbox;
-    // Destroy the worker before the mailbox it can access.
+    AudioJobs audio;
+    // Destroy the pipe before the mailbox and job service it can access.
     std::unique_ptr<platform::LocalPipe> pipe;
 
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
@@ -77,6 +82,7 @@ private:
     void remember_loss(const std::string& ticket, const char* reason);
     std::string receive(std::string, std::uint32_t, const platform::LocalPipe::Cancelled&);
     juce::var dispatch(const Request&);
+    juce::var dispatch_audio(const Request&, Grant&);
 };
 
 } // namespace kj::ui

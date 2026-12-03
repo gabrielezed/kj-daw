@@ -19,3 +19,5 @@ Run `ctest --preset desktop-release -L live` with PowerShell 7 available at conf
 Use the [MCP verification commands](../verification/windows-mcp.md) to run the adapter contract, stdio negotiation and independent-desktop suites. Run the authenticated Codex workflow only on an isolated fixture and record it separately from owner acceptance.
 
 Use the [transport verification commands](../verification/windows-transport.md) for shared GUI/IPC/MCP behavior, persistent-state invariants and bounded callback timing.
+
+For API-004, run the audio CTest tier and the independent direct IPC/MCP [feedback workflow](../verification/windows-render-analysis.md). Report numerical parity, background device measurements and native owner acceptance separately.

@@ -8,7 +8,7 @@ This protocol binds a client to the open desktop workspace. The [Universal DAW A
 
 Enumerate local named pipes matching `kj-live-v1-<desktop PID>`. Connect to `\\.\pipe\<endpoint>` in duplex byte mode. Each connection carries one request. Send an unsigned 32-bit little-endian byte count followed by that many UTF-8 bytes, with no BOM or embedded NUL. Read the response with the same length prefix. Once you have received all response bytes, send one NUL byte or close. The server disconnects after the acknowledgement, disconnect or output deadline. Keep the connection open while waiting for the result.
 
-Requests have one bounded header record, followed by a batch only for preview or commit:
+Requests have one bounded header record, followed by a batch for preview, commit or candidate render:
 
 ```text
 KJ-LIVE 1 <requestId> <method> <sessionId> <ticket> [fields...]
@@ -58,3 +58,5 @@ Preview never advances revision or history. Successful no-ops report `changed: f
 ```
 
 Request IDs, revisions and entity IDs in JSON are decimal strings. The response ID is null if it could not be decoded. Accept responses by ID and code. Error messages are for display. Canonical codes include `format`, `version`, `invalid`, `missing`, `limit`, `conflict` and `history`. Gateway codes add `method`, `session`, `pending`, `unauthorized`, `permission`, `busy`, `duplicate_request`, `timeout` and `internal`. I/O failure or an incomplete frame may close the connection without a response.
+
+The additive [audio extension](render-analysis.md#live-methods) is advertised by `audioVersion: 1` in hello. It defines separate render/analysis permissions and asynchronous submission sequencing within the existing framing and mailbox.

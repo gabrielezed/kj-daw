@@ -16,3 +16,5 @@ midi.duplicate-notes 2 3,4
 ```
 
 **Coverage gate.** Maintain a manifest for every reachable native musical action that names its API operation, units, preconditions, result, errors, permission and history effects. Compare a GUI-triggered action and a direct API action on equal snapshots. Workspace navigation and transient meters are excluded from persistent mutation coverage. Structured discovery supplies fields, units, bounds and operation effects. Windows live access provides independent protocol negotiation and revision-bound pages. The event envelope, semantic diff transport and batch-local references are planned. [Coverage](../engineering/api-coverage.md) records access levels and evidence. Interface version and project format version evolve independently.
+
+The [audio extension](../engineering/render-analysis.md) exposes separately authorized and revision-pinned reference jobs in L3 and L5. It reuses canonical transaction preview for candidate sources. Core C++ jobs and file-based headless analysis are independent entry points.

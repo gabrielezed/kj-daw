@@ -42,7 +42,8 @@ public:
 
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
         if (args.size() == 2 && (args[0] == "--verify-live" || args[0] == "--verify-mcp" ||
-                                 args[0] == "--verify-mcp-agent" || args[0] == "--verify-transport")) {
+                                 args[0] == "--verify-mcp-agent" || args[0] == "--verify-transport" ||
+                                 args[0] == "--verify-render-analysis")) {
             kj::ui::Workspace isolated(nullptr, true);
             setApplicationReturnValue(isolated.verify_live(
                 juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args[0]));

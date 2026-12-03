@@ -77,6 +77,36 @@ class ReceiptTests(unittest.TestCase):
 
         anyio.run(run)
 
+    def test_audio_submission_does_not_retry_and_older_desktop_is_explicit(self):
+        class DroppedReply:
+            def __init__(self):
+                self.methods = []
+
+            async def exchange(self, endpoint, frame):
+                _, _, sequence, method, *_ = frame[4:].decode().split()
+                self.methods.append(method)
+                if method == "render.submit":
+                    raise LiveError("timeout", sent=True)
+                return json.dumps({"protocol": 1, "id": sequence, "ok": True, "result": {"jobs": []}}).encode()
+
+        async def run():
+            pipe = DroppedReply()
+            client = LiveClient(pipe)
+            session = "a" * 64
+            client.binding = Binding("kj-live-v1-123", session, "b" * 64, runtime=True)
+            with self.assertRaises(LiveError) as caught:
+                await client.audio_discover(session)
+            self.assertEqual(caught.exception.code, "unsupported")
+            self.assertEqual(pipe.methods, [])
+            client.binding.audio = True
+            with self.assertRaises(LiveError) as caught:
+                await client.render_audio(session, "1", 48000, None, None)
+            self.assertEqual(caught.exception.code, "audio_uncertain")
+            self.assertEqual(await client.audio_job(session, "render", "list", None), {"jobs": []})
+            self.assertEqual(pipe.methods, ["render.submit", "render.list"])
+
+        anyio.run(run)
+
     def test_uncertain_write_replays_original_id_and_payload_once(self):
         class LostReceiptPipe:
             def __init__(self):

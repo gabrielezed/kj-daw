@@ -1,0 +1,270 @@
+#include <kj/audio_jobs.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <thread>
+
+namespace kj {
+namespace {
+
+using Clock = AudioJobs::Clock;
+
+struct Reservation {
+    Reservation(std::atomic_uint64_t& total, std::uint64_t count) : total(total), bytes(count) { total += bytes; }
+    ~Reservation() { total -= bytes; }
+    void shrink(std::uint64_t count) {
+        total -= bytes - count;
+        bytes = count;
+    }
+
+    std::atomic_uint64_t& total;
+    std::uint64_t bytes;
+};
+
+struct JobWork {
+    std::function<void(JobWork&, std::stop_token)> process;
+    std::shared_ptr<Reservation> reservation;
+    std::shared_ptr<const ReferenceSignal> signal;
+    std::optional<RenderDescription> render;
+    std::shared_ptr<const SignalAnalysis> analysis;
+};
+
+struct Job {
+    std::string owner;
+    AudioJobInfo info;
+    std::stop_source stop;
+    Clock::time_point admitted{Clock::now()}, expires{admitted + AudioJobs::lifetime};
+    JobWork work;
+
+    void cancel() {
+        stop.request_stop();
+        work = {};
+        info.analysis.reset();
+        info.render.reset();
+    }
+};
+
+std::uint64_t elapsed(Clock::time_point begin, Clock::time_point end) {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count());
+}
+
+} // namespace
+
+struct AudioJobs::Impl {
+    using Jobs = std::vector<std::shared_ptr<Job>>;
+
+    mutable std::mutex mutex;
+    std::condition_variable ready;
+    std::atomic_uint64_t pcm{};
+    Jobs jobs;
+    bool running{}, closing{};
+    std::thread worker;
+
+    Impl() : worker([this] { run(); }) {}
+    ~Impl() {
+        {
+            std::scoped_lock lock(mutex);
+            closing = true;
+            for (const auto& job : jobs) job->cancel();
+        }
+        ready.notify_one();
+        worker.join();
+    }
+
+    Jobs::const_iterator queued() const {
+        return std::ranges::find_if(jobs, [](const auto& job) { return job->info.state == AudioJobState::queued; });
+    }
+
+    void check() const {
+        const auto count = std::ranges::count_if(jobs, [](const auto& job) {
+            return job->info.state == AudioJobState::queued;
+        });
+        if (jobs.size() >= entry_limit || static_cast<std::size_t>(count) + running >= active_limit)
+            throw AudioBusy{};
+    }
+
+    Jobs::iterator find(const std::string& owner, const std::string& id, AudioJobKind kind) {
+        const auto found = std::ranges::find_if(jobs, [&](const auto& job) {
+            return job->owner == owner && job->info.id == id && job->info.kind == kind;
+        });
+        if (found == jobs.end()) throw Error(ErrorCode::missing, "Audio job is unavailable");
+        return found;
+    }
+
+    static Job make_job(std::string owner, std::string id, AudioJobKind kind) {
+        Job job;
+        job.owner = std::move(owner);
+        job.info.id = std::move(id);
+        job.info.kind = kind;
+        return job;
+    }
+
+    AudioJobInfo enqueue(Job job) {
+        const auto info = job.info;
+        jobs.push_back(std::make_shared<Job>(std::move(job)));
+        ready.notify_one();
+        return info;
+    }
+
+    void run() {
+        for (;;) {
+            std::unique_lock lock(mutex);
+            ready.wait(lock, [&] { return closing || queued() != jobs.end(); });
+            if (closing) return;
+            auto job = *queued();
+            const auto start = Clock::now();
+            job->info.state = AudioJobState::running;
+            job->info.queue_us = elapsed(job->admitted, start);
+            running = true;
+            auto work = std::move(job->work);
+            const auto stop = job->stop.get_token();
+            lock.unlock();
+
+            auto outcome = AudioJobState::completed;
+            std::string_view error_code;
+            try {
+                check_audio_stop(stop);
+                work.process(work, stop);
+            } catch (const AudioCancelled&) {
+                outcome = AudioJobState::cancelled;
+            } catch (const Error& error) {
+                outcome = AudioJobState::failed;
+                error_code = code_name(error.code);
+            } catch (...) {
+                outcome = AudioJobState::failed;
+                error_code = "internal";
+            }
+            work.process = {}; // Drop snapshots and analysis input before publishing.
+            const auto end = Clock::now();
+            lock.lock();
+            const auto published = Clock::now();
+            if (!stop.stop_requested() && published >= job->expires) {
+                job->info.state = AudioJobState::expired;
+                job->expires = published + expiry_notice;
+            } else if (!stop.stop_requested()) {
+                job->info.state = outcome;
+                job->info.error = error_code;
+                job->info.run_us = elapsed(start, end);
+                if (outcome == AudioJobState::completed) {
+                    if (work.render) job->info.render = std::move(work.render);
+                    job->info.analysis = std::move(work.analysis);
+                    job->work.signal = std::move(work.signal);
+                    job->work.reservation = std::move(work.reservation);
+                }
+                job->expires = published + lifetime;
+            }
+            running = false;
+        }
+    }
+};
+
+AudioJobs::AudioJobs() : impl_(std::make_unique<Impl>()) {}
+AudioJobs::~AudioJobs() = default;
+
+void AudioJobs::check_capacity() const {
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check();
+}
+
+AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderSource source, RenderConfig config) {
+    if (!source.project) throw Error(ErrorCode::invalid, "Invalid render source");
+    const auto bytes = render_frame_budget(config, source.project->milli_bpm) * sizeof(std::int16_t);
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check();
+    if (bytes > pcm_limit - impl_->pcm.load()) throw Error(ErrorCode::limit, "Audio result memory budget exhausted");
+    auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::render);
+    job.work.reservation = std::make_shared<Reservation>(impl_->pcm, bytes);
+    job.work.process = [source = std::move(source), config](JobWork& work, std::stop_token stop) {
+        auto signal = std::make_shared<ReferenceSignal>(render_signal(*source.project, config, stop));
+        const auto frames = signal->audio.mono.size();
+        work.render = RenderDescription{source.session, source.candidate, source.base_revision,
+            signal->ticks, signal->start_frame, frames, signal->scheduled_note_frames, signal->over_range_samples,
+            signal->audio.sample_rate, source.project->milli_bpm};
+        work.reservation->shrink(frames * sizeof(std::int16_t));
+        work.signal = std::move(signal);
+    };
+    return impl_->enqueue(std::move(job));
+}
+
+AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::string render_id, AnalysisConfig config) {
+    std::scoped_lock lock(impl_->mutex);
+    const auto& input = **impl_->find(owner, render_id, AudioJobKind::render);
+    if (!input.work.signal) throw Error(ErrorCode::invalid, "Analysis requires a completed render");
+    (void) analysis_range(input.work.signal->audio.mono.size(), config);
+    impl_->check();
+    auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
+    job.info.render_id = std::move(render_id);
+    job.info.render = input.info.render;
+    job.info.requested_bins = config.bins;
+    job.work.process = [signal = input.work.signal, reservation = input.work.reservation, config](JobWork& work, std::stop_token stop) {
+        // The reservation accounts for this shared PCM even if the render handle is released.
+        (void) reservation;
+        work.analysis = std::make_shared<SignalAnalysis>(analyze_signal(signal->audio, config, stop));
+    };
+    return impl_->enqueue(std::move(job));
+}
+
+AudioJobInfo AudioJobs::status(const std::string& owner, const std::string& id, AudioJobKind kind) const {
+    std::scoped_lock lock(impl_->mutex);
+    return (*impl_->find(owner, id, kind))->info;
+}
+
+std::vector<AudioJobInfo> AudioJobs::list(const std::string& owner, AudioJobKind kind) const {
+    std::scoped_lock lock(impl_->mutex);
+    std::vector<AudioJobInfo> result;
+    for (const auto& job : impl_->jobs)
+        if (job->owner == owner && job->info.kind == kind) result.push_back(job->info);
+    return result;
+}
+
+AudioJobInfo AudioJobs::cancel(const std::string& owner, const std::string& id, AudioJobKind kind) {
+    std::scoped_lock lock(impl_->mutex);
+    auto& job = **impl_->find(owner, id, kind);
+    if (job.info.state == AudioJobState::queued || job.info.state == AudioJobState::running) {
+        job.cancel();
+        job.info.state = AudioJobState::cancelled;
+        job.expires = Clock::now() + lifetime;
+    }
+    return job.info;
+}
+
+void AudioJobs::release(const std::string& owner, const std::string& id, AudioJobKind kind) {
+    std::scoped_lock lock(impl_->mutex);
+    const auto found = impl_->find(owner, id, kind);
+    if ((*found)->info.state == AudioJobState::queued || (*found)->info.state == AudioJobState::running)
+        throw Error(ErrorCode::invalid, "Cancel pending work before release");
+    impl_->jobs.erase(found);
+}
+
+void AudioJobs::discard(const std::string& owner) {
+    std::scoped_lock lock(impl_->mutex);
+    std::erase_if(impl_->jobs, [&](const auto& job) {
+        if (job->owner != owner) return false;
+        job->cancel();
+        return true;
+    });
+}
+
+void AudioJobs::clear() {
+    std::scoped_lock lock(impl_->mutex);
+    for (const auto& job : impl_->jobs) job->cancel();
+    impl_->jobs.clear();
+}
+
+void AudioJobs::sweep(Clock::time_point now) {
+    std::scoped_lock lock(impl_->mutex);
+    std::erase_if(impl_->jobs, [&](const auto& job) {
+        if (now < job->expires) return false;
+        if (job->info.state == AudioJobState::expired) return true;
+        job->cancel();
+        job->info.state = AudioJobState::expired;
+        job->expires = now + expiry_notice;
+        return false;
+    });
+}
+
+} // namespace kj

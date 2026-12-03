@@ -71,11 +71,14 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, disconnect, tracks, clips, notes,
     selection, preview, commit, undo, redo, runtime_discover, transport_status, device_status,
-    transport_play, transport_pause, transport_stop, transport_seek
+    transport_play, transport_pause, transport_stop, transport_seek,
+    audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
+    analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
 
-constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read"};
-constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u;
+constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
+    "audio.render", "audio.analyze"};
+constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u, audio_render_scope = 32u;
 
 unsigned scope_for(std::string_view name) {
     const auto found = std::ranges::find(scope_names, name);
@@ -93,8 +96,9 @@ unsigned parse_scopes(std::string_view fields) {
         fields.remove_prefix(comma + 1);
     }
     if (((scopes & project_write) && !(scopes & project_read)) ||
-        ((scopes & transport_control) && !(scopes & transport_read)))
-        throw Error(ErrorCode::invalid, "Write and control permissions also require their corresponding read permission");
+        ((scopes & transport_control) && !(scopes & transport_read)) ||
+        ((scopes & audio_render_scope) && !(scopes & project_read)))
+        throw Error(ErrorCode::invalid, "Write and render require project.read, and transport control requires transport.read");
     return scopes;
 }
 
@@ -131,12 +135,27 @@ constexpr struct MethodInfo {
     {"transport.play", "transport.control", ""},
     {"transport.pause", "transport.control", ""},
     {"transport.stop", "transport.control", ""},
-    {"transport.seek", "transport.control", "positionTicks"}
+    {"transport.seek", "transport.control", "positionTicks"},
+    {"audio.discover", "authorized", ""},
+    {"render.submit", "audio.render", "revision|candidate baseRevision sampleRateHz full|ticks [startTick endTick] [+ KJ-EDIT batch for candidate]"},
+    {"render.list", "audio.render", ""},
+    {"render.status", "audio.render", "jobId"},
+    {"render.describe", "audio.render", "jobId"},
+    {"render.cancel", "audio.render", "jobId"},
+    {"render.release", "audio.render", "jobId"},
+    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames [startFrame endFrame]"},
+    {"analysis.list", "audio.analyze", ""},
+    {"analysis.status", "audio.analyze", "jobId"},
+    {"analysis.result", "audio.analyze", "jobId"},
+    {"analysis.cancel", "audio.analyze", "jobId"},
+    {"analysis.release", "audio.analyze", "jobId"}
 };
 
-var methods_for(unsigned scopes, std::size_t first) {
+static_assert(std::size(methods) == analysis_release + 1);
+
+var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(methods)) {
     juce::Array<var> live_methods;
-    for (const auto& method : std::span(methods).subspan(first)) {
+    for (const auto& method : std::span(methods).subspan(first, end - first)) {
         const auto bit = scope_for(method.permission);
         auto entry = object({{"name", method.name}, {"permission", method.permission},
             {"parameters", method.parameters}, {"granted", !bit || (scopes & bit) != 0}});
@@ -158,6 +177,54 @@ var discovery(unsigned scopes) {
                 {"pageLimit", page_limit},
                 {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
     return schema;
+}
+
+var describe_render(const RenderDescription& render) {
+    auto source = object({{"kind", render.candidate.empty() ? "revision" : "transaction-candidate"},
+        {"session", juce::String(render.session)}, {"baseRevision", number(render.base_revision)}});
+    if (render.candidate.empty()) source.getDynamicObject()->setProperty("revision", number(render.base_revision));
+    else source.getDynamicObject()->setProperty("candidateId", juce::String(render.candidate));
+    return object({{"source", source}, {"renderer", object({{"name", "reference-sine"}, {"version", 1}})},
+        {"format", object({{"sampleRateHz", int(render.sample_rate)}, {"channels", 1}, {"samples", "pcm16"}})},
+        {"range", object({{"startTick", tick_value(render.ticks.start)}, {"endTick", tick_value(render.ticks.end)},
+            {"absoluteStartFrame", number(render.start_frame)}, {"frameCount", number(render.frames)},
+            {"milliBpm", int(render.milli_bpm)}, {"ticksPerQuarter", int(ticks_per_quarter)},
+            {"durationSeconds", static_cast<double>(render.frames) / render.sample_rate}})},
+        {"scheduledNoteFrames", number(render.scheduled_note_frames)},
+        {"wholeRenderPreClampOverRangeSamples", number(render.over_range_samples)}});
+}
+
+var describe_job(const AudioJobInfo& job, bool include_result = false) {
+    constexpr std::array states{"queued", "running", "completed", "failed", "cancelled", "expired"};
+    auto result = object({{"jobId", juce::String(job.id)}, {"kind", job.kind == AudioJobKind::render ? "render" : "analysis"},
+        {"state", states[static_cast<std::size_t>(job.state)]}, {"queueMicros", number(job.queue_us)},
+        {"runMicros", number(job.run_us)}});
+    auto* out = result.getDynamicObject();
+    if (!job.error.empty()) out->setProperty("error", object({{"code", juce::String(job.error)}}));
+    if (!job.render_id.empty()) out->setProperty("renderId", juce::String(job.render_id));
+    if (!include_result || job.state != AudioJobState::completed) return result;
+    out->setProperty("render", describe_render(*job.render));
+    if (!job.analysis) return result;
+
+    const auto& a = *job.analysis;
+    const auto absolute = job.render->start_frame;
+    out->setProperty("algorithm", object({{"name", "pcm16-time-domain"}, {"version", 1}}));
+    out->setProperty("range", object({{"startFrame", number(a.frames.start)}, {"endFrame", number(a.frames.end)},
+        {"absoluteStartFrame", number(absolute + a.frames.start)}, {"absoluteEndFrame", number(absolute + a.frames.end)},
+        {"channel", 0}, {"sampleCount", number(a.frames.end - a.frames.start)}}));
+    out->setProperty("measurements", object({{"peakLinear", a.peak}, {"rmsLinear", a.rms},
+        {"peakDbfs", a.peak_dbfs ? var(*a.peak_dbfs) : var{}}, {"rmsDbfs", a.rms_dbfs ? var(*a.rms_dbfs) : var{}},
+        {"silence", a.peak == 0}, {"peakFrame", a.peak == 0 ? var{} : number(a.peak_frame)},
+        {"postClampSaturationSamples", number(a.saturation_samples)}}));
+    if (job.requested_bins) {
+        juce::Array<var> bins;
+        for (const auto& bin : a.waveform)
+            bins.add(object({{"startFrame", number(bin.frames.start)}, {"endFrame", number(bin.frames.end)},
+                {"min", bin.minimum}, {"max", bin.maximum}}));
+        out->setProperty("waveform", object({{"requestedBins", int(job.requested_bins)},
+            {"effectiveBins", bins.size()}, {"bins", bins}}));
+    }
+    return result;
 }
 
 var runtime_status(const Transport& transport, const Snapshot& snapshot, const std::string& session) {
@@ -184,6 +251,10 @@ struct LiveSession::Request {
     unsigned scopes{};
     Tick position{};
     std::vector<Command> commands;
+    bool candidate{};
+    RenderConfig render_config;
+    AnalysisConfig analysis_config;
+    std::string audio_id;
 
     bool writing() const { return method >= preview && method <= redo; }
     bool replayable() const { return method >= commit && method <= redo; }
@@ -221,8 +292,30 @@ struct LiveSession::Request {
         }
         if (writing()) base = header.integer<Revision>();
         if (method == transport_seek) position = {header.integer<std::int64_t>()};
+        if (method == render_submit) {
+            const auto source = header.word();
+            if (source != "revision" && source != "candidate") throw Error(ErrorCode::invalid, "Invalid render source");
+            candidate = source == "candidate";
+            base = header.integer<Revision>();
+            render_config.sample_rate = header.integer<unsigned>();
+            const auto range = header.word();
+            if (range == "ticks")
+                render_config.range = TickRange{{header.integer<std::int64_t>()}, {header.integer<std::int64_t>()}};
+            else if (range != "full") throw Error(ErrorCode::invalid, "Invalid render range type");
+        } else if (method == analysis_submit || (method >= render_status && method <= render_release) ||
+                   (method >= analysis_status && method <= analysis_release)) {
+            audio_id = header.word();
+            if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio job ID");
+            if (method == analysis_submit) {
+                analysis_config.bins = header.integer<unsigned>();
+                const auto range = header.word();
+                if (range == "frames")
+                    analysis_config.range = FrameRange{header.integer<std::uint64_t>(), header.integer<std::uint64_t>()};
+                else if (range != "full") throw Error(ErrorCode::invalid, "Invalid analysis range type");
+            }
+        }
         header.end();
-        if (method == preview || method == commit) {
+        if (method == preview || method == commit || (method == render_submit && candidate)) {
             commands = read_batch(input);
             if (commands.empty() || commands.size() > batch_limit)
                 throw Error(ErrorCode::limit, "Live batches require between 1 and 64 commands");
@@ -235,7 +328,8 @@ struct LiveSession::Request {
 juce::String LiveSession::Pairing::scope_description() const {
     constexpr std::array labels{"Read musical material", "Edit musical material and use shared undo",
         "Observe playback position and state", "Play, pause, stop and reposition playback",
-        "Observe audio output status"};
+        "Observe audio output status",
+        "Render temporary reference audio in memory", "Read signal measurements of temporary audio"};
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
         if (scopes & (1u << i)) requested_labels.add(labels[i]);
@@ -258,6 +352,7 @@ void LiveSession::start() {
 
 void LiveSession::stop() {
     pipe.reset();
+    audio.clear();
     grants.clear();
     pairing.reset();
     lost.clear();
@@ -269,6 +364,7 @@ void LiveSession::remember_loss(const std::string& ticket, const char* reason) {
 }
 
 void LiveSession::revoke() {
+    audio.clear();
     for (const auto& grant : grants) remember_loss(grant.client.ticket, "revoked");
     if (pairing) remember_loss(pairing->ticket, "revoked");
     grants.clear();
@@ -277,6 +373,7 @@ void LiveSession::revoke() {
 
 void LiveSession::synchronize() {
     if (generation != state.generation) {
+        audio.clear();
         grants.clear();
         pairing.reset();
         lost.clear();
@@ -290,9 +387,11 @@ void LiveSession::synchronize() {
     }
     std::erase_if(grants, [this, now](const Grant& grant) {
         if (grant.expires > now) return false;
+        audio.discard(grant.client.ticket);
         remember_loss(grant.client.ticket, "expired");
         return true;
     });
+    audio.sweep();
 }
 
 std::optional<LiveSession::Pairing> LiveSession::pending() const {
@@ -314,7 +413,7 @@ void LiveSession::decide(const std::string& ticket, bool allow, bool write) {
     auto client = std::move(*pairing);
     pairing.reset();
     const auto scopes = client.scopes ? client.scopes : (project_read | (write ? project_write : 0u));
-    if (allow) grants.push_back({std::move(client), grant_now() + 30min, scopes, 0, {}, {}, 0, {}, {}});
+    if (allow) grants.push_back({std::move(client), grant_now() + 30min, scopes, 0, {}, {}, 0, {}, {}, 0, {}, {}});
     else remember_loss(client.ticket, "denied");
 }
 
@@ -395,7 +494,7 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == hello) {
         return reply(object({{"protocol", int(protocol)}, {"apiVersion", int(api_version)},
             {"session", juce::String(session_id)}, {"endpoint", juce::String(platform::LocalPipe::endpoint())},
-            {"runtimeVersion", 1}}));
+            {"runtimeVersion", 1}, {"audioVersion", 1}}));
     }
     if (r.session != session_id) throw LiveError{"session", "The requested session is no longer open"};
     if (r.method == request_access || r.method == request_scopes) {
@@ -419,16 +518,18 @@ juce::var LiveSession::dispatch(const Request& r) {
     const auto required = scope_for(methods[r.method].permission);
     if (required && !(grant.scopes & required)) throw LiveError{"permission", "The required permission was not granted"};
     if (r.method == disconnect) {
+        audio.discard(grant.client.ticket);
         grants.erase(found);
         return reply(object({{"disconnected", true}}));
     }
+    if (r.method >= audio_discover) return dispatch_audio(r, grant);
     const auto& snapshot = state.view;
     const auto& project = *snapshot.project;
     if (r.method == permissions)
         return reply(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
             {"runtimeVersion", 1}, {"permissions", scope_list(grant.scopes)}}));
     if (r.method == runtime_discover)
-        return reply(object({{"runtimeVersion", 1}, {"methods", methods_for(grant.scopes, runtime_discover)}}));
+        return reply(object({{"runtimeVersion", 1}, {"methods", methods_for(grant.scopes, runtime_discover, audio_discover)}}));
     if (r.method == transport_status) return reply(runtime_status(transport, snapshot, session_id));
     if (r.method == device_status) {
         const auto device = transport.device_status();
@@ -535,6 +636,66 @@ juce::var LiveSession::dispatch(const Request& r) {
         return grant.last_response;
     }
     throw LiveError{"method", "Unknown live method"};
+}
+
+juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
+    const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
+    if (r.method == audio_discover)
+        return reply(object({{"audioVersion", 1}, {"methods", methods_for(grant.scopes, audio_discover)},
+            {"limits", object({{"workers", 1}, {"activeJobs", int(AudioJobs::active_limit)},
+                {"entries", int(AudioJobs::entry_limit)}, {"resultSeconds", int(AudioJobs::lifetime.count() * 60)},
+                {"pcmBytes", number(AudioJobs::pcm_limit)}, {"maxSeconds", int(render_max_seconds)},
+                {"minSampleRateHz", int(render_min_rate)}, {"maxSampleRateHz", int(render_max_rate)},
+                {"maxNoteFrames", number(render_max_note_frames)}, {"maxWaveformBins", int(max_waveform_bins)}})},
+            {"candidateRequires", scope_list(project_read | project_write | audio_render_scope)}}));
+
+    const auto& owner = grant.client.ticket;
+    const auto kind = r.method < analysis_submit ? AudioJobKind::render : AudioJobKind::analysis;
+    if (r.method == render_submit || r.method == analysis_submit) {
+        if (r.candidate && !(grant.scopes & project_write))
+            throw LiveError{"permission", "Candidate validation requires project.write"};
+        if (r.id == grant.last_audio && r.raw == grant.audio_request && !grant.audio_response.isVoid())
+            return grant.audio_response;
+        if (r.id <= grant.last_audio) throw LiveError{"duplicate_request", "Audio submission ID was already used"};
+        grant.audio_request = r.raw;
+        grant.audio_response = var{};
+        grant.last_audio = r.id;
+        try {
+            AudioJobInfo admitted;
+            if (r.method == render_submit) {
+                const auto& current = state.view;
+                if (r.base != current.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+                audio.check_capacity();
+                RenderSource source{current.project, session_id, r.base, {}};
+                if (r.candidate) {
+                    source.project = state.preview(r.commands, r.base, creation_limit).state.project;
+                    source.candidate = platform::LocalPipe::random_id();
+                }
+                admitted = audio.submit_render(owner, platform::LocalPipe::random_id(), std::move(source), r.render_config);
+            } else {
+                admitted = audio.submit_analysis(owner, platform::LocalPipe::random_id(), r.audio_id, r.analysis_config);
+            }
+            grant.audio_response = reply(describe_job(admitted));
+        } catch (const Error& error) {
+            grant.audio_response = failure(r.id, code_name(error.code), error.what());
+        } catch (const AudioBusy&) {
+            grant.audio_response = failure(r.id, "busy", "The audio job capacity is exhausted");
+        }
+        return grant.audio_response;
+    }
+    if (r.method == render_list || r.method == analysis_list) {
+        juce::Array<var> jobs;
+        for (const auto& job : audio.list(owner, kind)) jobs.add(describe_job(job));
+        return reply(object({{"jobs", jobs}}));
+    }
+    if (r.method == render_release || r.method == analysis_release) {
+        audio.release(owner, r.audio_id, kind);
+        return reply(object({{"released", true}}));
+    }
+    if (r.method == render_cancel || r.method == analysis_cancel)
+        return reply(describe_job(audio.cancel(owner, r.audio_id, kind)));
+    return reply(describe_job(audio.status(owner, r.audio_id, kind),
+        r.method == render_describe || r.method == analysis_result));
 }
 
 } // namespace kj::ui

@@ -544,6 +544,78 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             }
             juce::Thread::sleep(100);
         };
+        if (mode == "--verify-render-analysis") {
+            state.commit({SetTempo{125'000}});
+            state.history(false);
+            const auto baseline = state.view;
+            const auto original = fixture.loadFileAsString();
+            const auto selection = state.selection;
+            const auto undo_available = state.history_available(false);
+            const auto redo_available = state.history_available(true);
+            const auto undo = [&] {
+                require(keyPressed(juce::KeyPress('Z', juce::ModifierKeys::ctrlModifier, 'z')),
+                        "GUI undo did not reach the workspace");
+            };
+            checkpoint("audio-edit-only", [&] { approve(true); });
+            checkpoint("audio-render-only", [&] { approve(false); });
+            checkpoint("audio-operator", [&] { approve(false); });
+            checkpoint("audio-other", [&] { approve(false); });
+            checkpoint("audio-invariants", [&] {
+                require(state.view.project == baseline.project && state.view.revision == baseline.revision &&
+                        state.view.project->next_id == baseline.project->next_id && state.dirty() &&
+                        state.history_available(false) == undo_available && state.history_available(true) == redo_available &&
+                        fixture.loadFileAsString() == original &&
+                        state.selection.track == selection.track && state.selection.clip == selection.clip &&
+                        state.selection.clips == selection.clips && state.selection.notes == selection.notes &&
+                        !transport.running() && transport.position().value == 0 && !transport.device_status().attempted,
+                        "Candidate evaluation changed the workspace, transport, device or fixture");
+            });
+            checkpoint("audio-observe-commit", [&] {
+                const auto* clip = locate(*state.view.project, {2}).clip;
+                require(state.view.revision > baseline.revision && clip && clip->notes.front().data.velocity < tone.data.velocity,
+                        "The committed velocity did not reach the workspace");
+            });
+            checkpoint("audio-undo", [&] {
+                undo();
+                require(*state.view.project == *baseline.project && state.history_available(true),
+                        "GUI undo did not restore the source snapshot");
+            });
+            juce::String profile_before, profile_during;
+            bool hardware{};
+            checkpoint("audio-play", [&] {
+                hardware = transport.open();
+                if (hardware) {
+                    dispatch(play);
+                    require(wait([&] { return transport.position().value > 400; }, 2s), "Playback did not progress");
+                    profile_before = transport.profile();
+                }
+            });
+            checkpoint("audio-gui-edit", [&] { dispatch(add_track); });
+            checkpoint("audio-during-play", [&] {
+                if (hardware) {
+                    require(transport.running() && transport.position().value > 400,
+                            "Offline audio work interrupted live playback");
+                    profile_during = transport.profile();
+                    dispatch(stop);
+                }
+            });
+            checkpoint("audio-disconnected", [&] {
+                require(live.connections().size() == 3, "Adapter disconnect did not revoke its grant");
+            });
+            checkpoint("audio-revoke", [&] { dispatch(live_revoke); });
+            checkpoint("audio-reconnect", [&] { approve(false); });
+            checkpoint("audio-replace", [&] { require(load(fixture, true), "Cannot reopen audio fixture"); });
+            checkpoint("audio-expiring", [&] { approve(false); });
+            checkpoint("audio-expire", [&] { live.advance_grant_clock(31min); });
+            checkpoint("audio-closing", [&] { approve(false); });
+            checkpoint("audio-done", [&] { stop_live(); });
+            report_file.replaceWithText(
+                "PASS: workspace snapshot, allocator, dirty state, undo/redo, selection, transport, device and fixture invariants.\n" +
+                (hardware ? juce::String("PASS: live playback progressed with offline work. ") + transport.device_text() +
+                    "\nBefore (cumulative): " + profile_before + "\nDuring (cumulative): " + profile_during
+                    : juce::String("BLOCKED: hardware device unavailable.")));
+            return 0;
+        }
         if (mode == "--verify-transport") {
             state.commit({SetTempo{125'000}});
             state.history(false);
