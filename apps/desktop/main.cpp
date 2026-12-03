@@ -34,7 +34,7 @@ private:
 class KJApplication final : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return "KJ"; }
-    const juce::String getApplicationVersion() override { return "0.1.0-alpha.2"; }
+    const juce::String getApplicationVersion() override { return KJ_VERSION; }
 
     void initialise(const juce::String& command) override {
         auto args = juce::StringArray::fromTokens(command, true);
@@ -43,7 +43,7 @@ public:
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
         if (args.size() == 2 && (args[0] == "--verify-live" || args[0] == "--verify-mcp" ||
                                  args[0] == "--verify-mcp-agent" || args[0] == "--verify-transport" ||
-                                 args[0] == "--verify-render-analysis")) {
+                                 args[0] == "--verify-render-analysis" || args[0] == "--verify-patterns")) {
             kj::ui::Workspace isolated(nullptr, true);
             setApplicationReturnValue(isolated.verify_live(
                 juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args[0]));

@@ -1,7 +1,7 @@
 # Current engineering handoff
 
-The baseline for API-004 was `c412ea4a64ad401cf7cfcb05aa12e30ffcef8926`, the merge of [PR #3](https://github.com/gabrielezed/kj-daw/pull/3). API-004 is tracked by [PR #4](https://github.com/gabrielezed/kj-daw/pull/4) on `codex/render-analysis`. The verified candidate was built from clean `e99c93ca826a49dd3e396dc118267fab2a559452`. The transport branch is an ancestor and is retained pending owner authorization for retirement. The previous API-003 candidate is preserved.
+The integrated baseline is `0661b644cb3bed0deed52451970adc964816914e` on `origin/main` after [PR #4](https://github.com/gabrielezed/kj-daw/pull/4). The live-transport and render-analysis branch heads are ancestors and retained pending branch-retirement authorization. The API-004 verified artifact remains preserved with its [evidence](../verification/windows-render-analysis.md).
 
-1. Continue with the [active API-004 milestone](../roadmap/active-milestone.md), [audio contract](../engineering/render-analysis.md) and [candidate evidence](../verification/windows-render-analysis.md).
-2. The owner-mediated native consent and live candidate comparison passed. Keep the Codex host tool approval, owner publication and undo, multi-DPI dialog checks and all other independent [backlog gates](../roadmap/backlog.md) open.
-3. After review, start PERSIST-001 as the prerequisite for recoverable publication and linked musical sources. Test interrupted save and reopen against versioned fixtures before enabling coordinated publication.
+1. Review [draft PR #5](https://github.com/gabrielezed/kj-daw/pull/5) on `codex/pattern-composition`. PERSIST-001 passed the [Windows process gate](../verification/windows-project-recovery.md). The clean candidate at `75fe11fc513cb668aef33b723e1ee1b1d65c6be4` and its native, external and hardware [evidence](../verification/windows-pattern-composition.md) are ready for owner playtest.
+2. Obtain owner recovery and composition acceptance using the [walkthrough](../engineering/midi-patterns.md#desktop-walkthrough). Keep physical durability, native multi-DPI dialogs, MIDI acceptance and broader real-time gates separate.
+3. Keep the Codex host approval workflow and owner publication and undo open. The [active milestone](../roadmap/active-milestone.md) records the release boundary and recommended next musical increment.

@@ -96,7 +96,7 @@ try {
     Step-Kj 'write-b'
     $liveSchema = (Invoke-KjLive @writeA -Method 'api.discover').result
     $offlineSchema = & $Headless discover | ConvertFrom-Json
-    Assert-Kj ($LASTEXITCODE -eq 0 -and $liveSchema.commands.Count -eq 16 -and
+    Assert-Kj ($LASTEXITCODE -eq 0 -and $liveSchema.commands.Count -eq 29 -and
         ($liveSchema.commands | ConvertTo-Json -Depth 12 -Compress) -ceq
         ($offlineSchema.commands | ConvertTo-Json -Depth 12 -Compress)) 'Live and headless registries differ.'
     $trackPage = (Invoke-KjLive @read -Method 'tracks.list' -Fields "$($initial.revision) 0 1").result

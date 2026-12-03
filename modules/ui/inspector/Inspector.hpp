@@ -37,12 +37,12 @@ public:
         if (!force && std::ranges::any_of(fields, [](const auto& f) { return f.edit.hasKeyboardFocus(true); })) return;
         used = 0;
         const auto& project = *state.view.project;
-        const auto target = locate(project, state.selection.clip);
+        const auto target = state.selection.editing(project);
         const auto track = std::ranges::find(project.tracks, state.selection.track, &Track::id);
         title = "Project";
-        if (target.clip && state.selection.piano && state.selection.notes.size() == 1) {
-            const auto found = std::ranges::find(target.clip->notes, *state.selection.notes.begin(), &Note::id);
-            if (found != target.clip->notes.end()) {
+        if (target.source && state.selection.piano && state.selection.notes.size() == 1) {
+            const auto found = std::ranges::find(target.source->notes, *state.selection.notes.begin(), &Note::id);
+            if (found != target.source->notes.end()) {
                 const auto note = *found;
                 title = "MIDI Note";
                 add("Pitch (0-127)", juce::String(note.data.pitch), [this, note](auto value) {
@@ -70,7 +70,17 @@ public:
             add("Length (beats)", beats(target.clip->length), [this, clip](auto value) {
                 if (const auto tick = parse_tick(value)) dispatch(ResizeClip{clip, *tick});
             });
-            add("Notes", juce::String(target.clip->notes.size()), {});
+            add("Pattern", target.source->name, {});
+        }
+        if (used == 0 && target.source) {
+            const auto id = target.source->id;
+            title = "MIDI Pattern";
+            add("Name", target.source->name, [this, id](auto value) { dispatch(RenameSource{id, value.toStdString()}); });
+            add("Length (beats)", beats(target.source->length), [this, id](auto value) {
+                if (const auto tick = parse_tick(value)) dispatch(ResizeSource{id, *tick});
+            });
+            add("Placements", juce::String(state.uses(id)), {});
+            add("Notes", juce::String(target.source->notes.size()), {});
         }
         if (used == 0 && track != project.tracks.end()) {
             const auto id = track->id;

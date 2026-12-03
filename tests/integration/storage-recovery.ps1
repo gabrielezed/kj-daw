@@ -1,0 +1,217 @@
+param(
+    [Parameter(Mandatory)][string]$Headless,
+    [Parameter(Mandatory)][string]$Faults,
+    [Parameter(Mandatory)][string]$Fixture,
+    [Parameter(Mandatory)][string]$Work
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$root = Join-Path $Work "storage-$([Guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $root | Out-Null
+$goldenHash = (Get-FileHash -LiteralPath $Fixture).Hash
+$external = ('KJ-PROJECT 1', 'project "External" 120000 1', 'end' -join [Environment]::NewLine)
+
+function Assert($Condition, [string]$Message) {
+    if (!$Condition) { throw $Message }
+}
+
+function Run([string[]]$Arguments, [string]$Pattern = '', [int]$Exit = 0) {
+    $result = (& $Headless @Arguments 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne $Exit -or $result -notmatch $Pattern) {
+        throw "Unexpected exit or output for $Arguments ($LASTEXITCODE): $result"
+    }
+}
+
+function Fixture([string]$Name) {
+    $path = Join-Path $root "$Name.kj"
+    Copy-Item -LiteralPath $baseline -Destination $path
+    return $path
+}
+
+$baseline = Join-Path $root 'baseline-v2.kj'
+Run @('migrate', $Fixture, $baseline)
+$original = (Get-FileHash -LiteralPath $baseline).Hash
+Assert ((Get-FileHash -LiteralPath $Fixture).Hash -eq $goldenHash) 'Migration modified the golden original'
+
+function Original([string]$Path) {
+    Assert ((Get-FileHash -LiteralPath $Path).Hash -eq $original) "Original changed: $Path"
+}
+
+function Start-Checkpoint([string]$Mode, [string]$Path, [string]$Point) {
+    $signal = Join-Path $root "signal-$([Guid]::NewGuid().ToString('N'))"
+    $child = Start-Process -FilePath $Faults -ArgumentList ('{0} "{1}" {2} "{3}"' -f $Mode, $Path, $Point, $signal) -WindowStyle Hidden -PassThru -RedirectStandardError "$signal.stderr" -RedirectStandardOutput "$signal.stdout"
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            $child.Refresh()
+            if ($child.HasExited) { throw "Child exited at $($Point): $(Get-Content -Raw -LiteralPath "$signal.stderr")" }
+            if ((Test-Path -LiteralPath $signal) -and (Get-Content -Raw -LiteralPath $signal) -eq $Point) {
+                return @{ Process = $child; Signal = $signal }
+            }
+            Start-Sleep -Milliseconds 20
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Child did not reach $Point"
+    } catch {
+        if (!$child.HasExited) { $child.Kill(); $child.WaitForExit() }
+        throw
+    }
+}
+
+function Interrupt([string]$Mode, [string]$Path, [string]$Point) {
+    $child = (Start-Checkpoint $Mode $Path $Point).Process
+    $child.Kill()
+    $child.WaitForExit()
+    Assert ($child.ExitCode -ne 0) "Child exited normally at $Point"
+}
+
+foreach ($point in 'before-payload', 'partial-payload', 'payload-written', 'payload-validated', 'payload-flushed') {
+    $path = Fixture $point
+    Interrupt save $path $point
+    Original $path
+    Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=yes'
+    Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
+    Run @('validate', $path) '^valid'
+    Original $path
+}
+
+foreach ($point in 'ready', 'before-publication') {
+    $path = Fixture $point
+    Interrupt save $path $point
+    Original $path
+    Run @('recover', $path, 'status') 'saved=yes candidate=yes interrupted=yes'
+    Interrupt recover $path 'recovery-started'
+    Interrupt recover $path 'before-publication'
+    Run @('recover', $path, 'status') 'saved=yes candidate=yes interrupted=yes'
+    Original $path
+    Run @('recover', $path, 'publish')
+    Run @('inspect', $path) 'project "Newer" 137000 1'
+    Run @('recover', $path, 'publish') 'No validated candidate' 1
+}
+
+foreach ($point in 'after-publication', 'publication-confirmed', 'confirmation-cleanup') {
+    $path = Fixture $point
+    Interrupt save $path $point
+    Run @('inspect', $path) 'project "Newer" 137000 1'
+    Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
+    Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
+}
+
+$path = Join-Path $root 'first-save.kj'
+Interrupt save $path 'ready'
+Assert (!(Test-Path -LiteralPath $path)) 'An interrupted first save unexpectedly published the target'
+Run @('recover', $path, 'status') 'saved=no candidate=yes interrupted=yes'
+Run @('recover', $path, 'publish')
+Run @('inspect', $path) 'project "Newer" 137000 1'
+
+$path = Fixture 'preserve-both'
+Interrupt save $path 'ready'
+$copy = Join-Path $root 'recovered-copy.kj'
+Run @('recover', $path, 'copy', $copy)
+Run @('recover', $path, 'copy', $copy) 'Choose a new file' 1
+Run @('inspect', $copy) 'project "Newer" 137000 1'
+Original $path
+Interrupt discard $path 'recovery-discard'
+Run @('recover', $path, 'status') 'saved=yes candidate=no'
+Original $path
+
+$path = Fixture 'writer-conflict'
+$child = (Start-Checkpoint hold $path held).Process
+try {
+    Run @('new', $path, 'Conflicting') 'conflict: Another process' 1
+    $alias = Join-Path $root 'WRITER-CONFLICT.KJ'
+    Run @('new', $alias, 'Conflicting') 'conflict: Another process' 1
+    Run @('recover', $path, 'status') 'conflict: Another process' 1
+    Run @('inspect', $path) 'Evening Study'
+} finally {
+    $child.Kill()
+    $child.WaitForExit()
+}
+Original $path
+Run @('new', $path, 'Writer released')
+Run @('inspect', $path) 'Writer released'
+
+$path = Fixture 'read-only-target'
+[IO.File]::SetAttributes($path, [IO.FileAttributes]::ReadOnly)
+try {
+    Run @('new', $path, 'Denied') 'Save failed. The previous state and recovery candidate were kept' 1
+    Original $path
+    Run @('recover', $path, 'status') 'saved=yes candidate=yes'
+} finally {
+    [IO.File]::SetAttributes($path, [IO.FileAttributes]::Normal)
+}
+Run @('recover', $path, 'keep-saved')
+Original $path
+
+$path = Fixture 'hard-linked-project'
+$alias = Join-Path $root 'hard-link.kj'
+New-Item -ItemType HardLink -Path $alias -Target $path | Out-Null
+Run @('new', $alias, 'Denied') 'Publication requires a regular file with one name' 1
+Run @('inspect', $alias) 'Evening Study'
+Original $path
+
+$path = Fixture 'workspace-failure'
+$signal = Join-Path $root 'unused'
+$result = (& $Faults dirty $path storage-full $signal | Out-String)
+Assert ($LASTEXITCODE -eq 0 -and $result -match 'Workspace edits retained') 'Storage failure cleared the dirty workspace'
+Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=yes'
+Original $path
+
+$path = Fixture 'workspace-uncertain'
+$result = (& $Faults dirty $path confirmation-error $signal | Out-String)
+Assert ($LASTEXITCODE -eq 0 -and $result -match 'Workspace edits retained') 'Uncertain save cleared the dirty workspace'
+Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
+Run @('inspect', $path) 'track .* "Unsaved"'
+
+$path = Fixture 'external-edit'
+$checkpoint = Start-Checkpoint dirty $path 'dirty-ready'
+try {
+    [IO.File]::WriteAllText($path, $external)
+    New-Item -ItemType File -Path "$($checkpoint.Signal).resume" | Out-Null
+    Assert ($checkpoint.Process.WaitForExit(5000)) 'External edit test did not finish'
+    Assert ($checkpoint.Process.ExitCode -eq 0) 'External edit did not preserve the unsaved workspace'
+    Run @('inspect', $path) 'project "External"'
+} finally {
+    if (!$checkpoint.Process.HasExited) { $checkpoint.Process.Kill(); $checkpoint.Process.WaitForExit() }
+}
+
+$path = Fixture 'changed-base'
+Interrupt save $path 'ready'
+[IO.File]::WriteAllText($path, $external)
+Run @('recover', $path, 'publish') 'Recovery files disagree' 1
+Run @('inspect', $path) 'project "External"'
+
+foreach ($kind in 'intent', 'ready', 'candidate', 'unexpected') {
+    $path = Fixture "bad-$kind"
+    Interrupt save $path 'ready'
+    $file = Join-Path "$path.kj-recovery" $kind
+    [IO.File]::WriteAllText($file, 'invalid')
+    Run @('recover', $path, 'publish') '(format|version):' 1
+    Original $path
+    Assert (Test-Path -LiteralPath $file) "Evidence was removed: $file"
+}
+
+$path = Fixture 'foreign-metadata'
+$foreign = Fixture 'other-project'
+Interrupt save $path 'ready'
+Interrupt save $foreign 'ready'
+Copy-Item -Force -LiteralPath "$foreign.kj-recovery/intent" -Destination "$path.kj-recovery/intent"
+Copy-Item -Force -LiteralPath "$foreign.kj-recovery/ready" -Destination "$path.kj-recovery/ready"
+Run @('recover', $path, 'publish') 'Recovery files disagree' 1
+Original $path
+
+$path = Join-Path $root 'newer-format.kj'
+[IO.File]::WriteAllText($path, ('KJ-PROJECT 99', 'future' -join [Environment]::NewLine))
+$newer = (Get-FileHash -LiteralPath $path).Hash
+Run @('new', $path, 'Downgrade') 'version: Unsupported project format' 1
+Assert ((Get-FileHash -LiteralPath $path).Hash -eq $newer) 'Newer format was overwritten'
+foreach ($invalid in @{
+    'truncated' = ('KJ-PROJECT 1', 'project "Bad" 120000 1' -join [Environment]::NewLine)
+    'invalid-id' = ('KJ-PROJECT 1', 'project "Bad" 120000 1', 'track 0 "Invalid"', 'end' -join [Environment]::NewLine)
+}.GetEnumerator()) {
+    $path = Join-Path $root "$($invalid.Key).kj"
+    [IO.File]::WriteAllText($path, $invalid.Value)
+    Run @('validate', $path) '(format|invalid):' 1
+}
+Run @('inspect', $Fixture) 'project "Evening Study" 108000 17'
+Write-Output "Process recovery verified in $root"

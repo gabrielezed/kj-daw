@@ -20,6 +20,9 @@ constexpr auto usage =
     "kj-headless --version | discover\n"
     "kj-headless new OUTPUT NAME\n"
     "kj-headless inspect PROJECT | validate PROJECT\n"
+    "kj-headless recover PROJECT status|publish|keep-saved\n"
+    "kj-headless recover PROJECT copy NEW_OUTPUT\n"
+    "kj-headless migrate PROJECT NEW_OUTPUT\n"
     "kj-headless preview PROJECT BATCH\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE\n"
@@ -86,6 +89,28 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 2 && op == "validate") {
         load_project(path(args[1]));
         std::cout << "valid\n";
+    } else if (op == "recover" && (size == 3 || size == 4)) {
+        const auto& choice = args[2];
+        if (size == 3 && choice == "status") {
+            auto result = ProjectStorage(path(args[1])).open();
+            std::cout << "saved=" << (result.saved ? "yes" : "no")
+                      << " candidate=" << (result.candidate ? "yes" : "no")
+                      << " interrupted=" << (result.interrupted ? "yes" : "no") << '\n';
+        } else if (size == 3 && choice == "publish") {
+            (void)ProjectStorage(path(args[1])).publish_candidate();
+        } else if (size == 3 && choice == "keep-saved") {
+            (void)ProjectStorage(path(args[1])).keep_saved();
+        } else if (size == 4 && choice == "copy") {
+            ProjectStorage(path(args[1])).copy_candidate(path(args[3]));
+        } else {
+            throw Error(ErrorCode::invalid, "Invalid project recovery choice");
+        }
+    } else if (size == 3 && op == "migrate") {
+        auto project = load_project(path(args[1]));
+        ProjectStorage destination(path(args[2]));
+        if (destination.open().saved)
+            throw Error(ErrorCode::conflict, "Migration requires a new output file");
+        destination.save(project);
     } else if ((size == 3 && op == "preview") || (size == 4 && op == "apply")) {
         Session session(load_project(path(args[1])));
         std::ifstream batch(path(args[2]), std::ios::binary);
@@ -109,6 +134,14 @@ int run(const std::vector<std::string>& args) {
         const auto input = path(args[1]);
         const auto output = path(args[2]);
         if (same_file(input, output)) throw Error(ErrorCode::invalid, "Render requires a separate output file");
+        if (std::filesystem::exists(output)) {
+            std::ifstream existing(output, std::ios::binary);
+            if (!existing) throw Error(ErrorCode::io, "Cannot check render destination");
+            char signature[10]{};
+            existing.read(signature, sizeof(signature));
+            if (std::string_view(signature, sizeof(signature)) == "KJ-PROJECT")
+                throw Error(ErrorCode::invalid, "Render cannot replace a project document");
+        }
         save_wave(output, render_reference(load_project(input)));
     } else {
         std::cerr << usage;

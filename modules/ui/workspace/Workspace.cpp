@@ -177,13 +177,15 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
     for (juce::Component* component : std::initializer_list<juce::Component*>{
          &menu, &arrangement, &roll, &splitter, &play_button, &stop_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out,
-         &piano_button, &audio_button, &tempo, &snap, &tool, &lane_height, &position, &elapsed, &tempo_label, &meter, &arrange_scroll, &roll_scroll,
+         &piano_button, &patterns_button, &audio_button, &tempo, &snap, &tool, &lane_height, &position, &elapsed, &tempo_label, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
+    addChildComponent(patterns);
 
     play_button.onClick = [this] { dispatch(play); };
     stop_button.onClick = [this] { dispatch(stop); };
     add_button.onClick = [this] { dispatch(add_track); };
     piano_button.onClick = [this] { dispatch(piano_view); };
+    patterns_button.onClick = [this] { dispatch(pattern_library); };
     audio_button.onClick = [this] { dispatch(devices); };
     arrange_zoom_in.onClick = [this] { arrangement.timeline.zoom(1.3, 0); arrangement.repaint(); };
     arrange_zoom_out.onClick = [this] { arrangement.timeline.zoom(1 / 1.3, 0); arrangement.repaint(); };
@@ -254,6 +256,14 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
         show_piano = true;
         resized();
         roll.grabKeyboardFocus();
+    };
+    patterns.opened = [this](bool inspect, juce::Point<int> anchor) {
+        arrangement.pianoOpened();
+        if (inspect) show_properties(getLocalPoint(nullptr, anchor));
+    };
+    patterns.report = arrangement.report;
+    patterns.placement_tick = [this] {
+        return Tick{std::clamp(snap_to(transport.position().value, arrangement.snap), std::int64_t{}, max_tick)};
     };
     splitter.moved = [this](int dy) {
         lower_height = std::clamp(lower_height - dy, 202, std::max(202, getHeight() - 300));
@@ -329,8 +339,12 @@ void Workspace::resized() {
     place(add_button, arrange_bar, 104);
     place(lane_height, arrange_bar, 104);
     place(tool, arrange_bar, 96);
+    place(patterns_button, arrange_bar, 88);
     arrange_zoom_in.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
     arrange_zoom_out.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
+    patterns_button.setToggleState(show_patterns, juce::dontSendNotification);
+    patterns.setVisible(show_patterns);
+    if (show_patterns) patterns.setBounds(bounds.removeFromRight(230));
     if (show_piano) {
         auto lower = bounds.removeFromBottom(std::clamp(lower_height, 180, std::max(180, bounds.getHeight() - 130)));
         splitter.setBounds(bounds.removeFromBottom(6));
@@ -360,6 +374,7 @@ void Workspace::change_theme() {
     theme.apply(dark);
     tempo.applyColourToAllText(theme.colors.ink);
     inspector.apply_theme(theme.colors);
+    patterns.apply_theme();
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
     sendLookAndFeelChange();
     repaint();
@@ -381,8 +396,8 @@ void Workspace::refresh() {
     if (properties_popup && properties_popup->isVisible()) inspector.refresh();
     if (!tempo.hasKeyboardFocus(true))
         tempo.setText(juce::String(state.view.project->milli_bpm / 1000.0, 3), false);
-    const auto v = locate(*state.view.project, state.selection.clip);
-    clip_end = v.clip ? v.clip->length.value : bar;
+    const auto v = state.selection.editing(*state.view.project);
+    clip_end = v.source ? v.source->length.value : bar;
     if (layout_revision != state.view.revision) {
         layout_end = bar * 8;
         for (const auto& track : state.view.project->tracks)
@@ -392,10 +407,17 @@ void Workspace::refresh() {
     }
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
-    auto clip_label = v.clip ? juce::String(v.track->name) + "  /  " + juce::String(v.clip->name)
-                             : juce::String("No clip selected");
-    if (v.clip && v.clip->notes.empty()) clip_label += "  /  Click the grid to add a note";
+    juce::String clip_label = "No clip or pattern selected";
+    if (v.source) {
+        const auto count = state.uses(v.source->id);
+        clip_label = juce::String(v.source->name);
+        if (count > 1) clip_label += "  /  Shared by " + juce::String(count) + " placements";
+        else if (!v.clip) clip_label += count == 0 ? "  /  Unplaced pattern" : "  /  Pattern editor";
+        if (v.clip && v.clip->name != v.source->name) clip_label += "  /  " + juce::String(v.clip->name);
+        if (v.source->notes.empty()) clip_label += "  /  Click the grid to add a note";
+    }
     context.setText(clip_label, juce::dontSendNotification);
+    if (show_patterns) patterns.refresh();
     transport.update(state.view.project);
     update_title();
 }
@@ -403,7 +425,8 @@ void Workspace::refresh() {
 void Workspace::update_title() {
     if (title_changed) title_changed(juce::String(state.view.project->name) + (state.dirty() ? " *" : "") + " | KJ");
     auto text = message.isNotEmpty() ? message
-        : juce::String(state.view.project->name) + (state.dirty() ? "  /  Unsaved changes" : "  /  MIDI project");
+        : juce::String(state.view.project->name) +
+            (state.dirty() ? "  /  Unsaved changes" : state.read_only() ? "  /  Read-only file" : "  /  MIDI project");
 #ifdef _WIN32
     if (live_status.isNotEmpty()) text = live_status + "  /  " + text;
 #endif
@@ -471,7 +494,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     if (index == 0) {
         m.addItem(new_project, "New Project    Ctrl+N");
         m.addItem(open_project, "Open Project...    Ctrl+O");
+        m.addItem(recover_project, "Recover Project...");
         m.addItem(open_demo, "Open Evening Study");
+        m.addItem(open_pattern_demo, "Open Harbor Signals");
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
@@ -485,11 +510,14 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(copy_notes, "Copy Notes    Ctrl+C", state.selection.piano && !state.selection.notes.empty());
         m.addItem(paste_notes, "Paste Notes    Ctrl+V", state.selection.piano && !clipboard.empty());
         m.addItem(duplicate, "Duplicate    Ctrl+D");
+        m.addItem(duplicate_linked, "Duplicate Linked    Ctrl+Shift+D", !state.selection.clips.empty());
+        m.addItem(make_unique, "Make Unique", state.selection.clip.value != 0);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(delete_selection, "Delete    Del");
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
+        m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
         m.addItem(inspector_view, "Inspector...    I");
         m.addSeparator();
         m.addItem(dark_theme, "Dark Theme", true, dark);
@@ -540,7 +568,8 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
             case 'a': dispatch(select_all); return true;
             case 'c': dispatch(copy_notes); return true;
             case 'v': dispatch(paste_notes); return true;
-            case 'd': dispatch(duplicate); return true;
+            case 'd': dispatch(shift ? duplicate_linked : duplicate); return true;
+            case 'b': dispatch(pattern_library); return true;
             default: break;
         }
     }
@@ -574,12 +603,24 @@ void Workspace::dispatch(int action) {
                 state.replace(Project{"Untitled", 120'000, 1, {}});
                 report({}, false);
             });
-        } else if (action == open_project) {
-            request_close([this] {
+        } else if (action == open_project || action == recover_project) {
+            request_close([this, recovering = action == recover_project] {
                 const auto opened_from = state.view.revision;
                 const auto generation = state.generation;
-                file_dialog(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                            "Open KJ project", "*.kj", {}, [this, opened_from, generation](const auto& file) {
+                const auto mode = recovering ? juce::FileBrowserComponent::canSelectDirectories
+                                             : juce::FileBrowserComponent::canSelectFiles;
+                file_dialog(juce::FileBrowserComponent::openMode | mode,
+                            recovering ? "Select the project's .kj-recovery folder" : "Open KJ project",
+                            recovering ? "*" : "*.kj", {}, [this, opened_from, generation, recovering](auto file) {
+                    if (recovering) {
+                        const juce::String suffix = ".kj-recovery";
+                        auto name = file.getFileName();
+                        if (!name.endsWithIgnoreCase(suffix) || name.length() <= suffix.length()) {
+                            report("Choose the recovery folder beside your project.");
+                            return;
+                        }
+                        file = file.getSiblingFile(name.dropLastCharacters(suffix.length()));
+                    }
                     if (state.generation != generation || state.view.revision != opened_from)
                         request_close([this, file] { load(file); });
                     else load(file);
@@ -588,7 +629,11 @@ void Workspace::dispatch(int action) {
         } else if (action == about) {
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("About KJ")
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
-        } else if (action == open_demo) request_close([this] { load(demo_file(), true); });
+        } else if (action == open_demo || action == open_pattern_demo) {
+            request_close([this, action] {
+                load(action == open_demo ? demo_file() : demo_file().getSiblingFile("harbor-signals.kj"), true);
+            });
+        }
         else if (action == save || action == save_as) save_action(action == save_as);
         else if (action == export_wave && !export_busy) {
             file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
@@ -612,7 +657,14 @@ void Workspace::dispatch(int action) {
         else if (action == devices) audio_settings();
         else if (action == dark_theme) { dark = !dark; change_theme(); }
         else if (action == inspector_view) show_properties({146, menu.getBottom()});
-        else if (action == piano_view) {
+        else if (action == pattern_library) {
+            show_patterns = !show_patterns;
+            resized();
+            if (show_patterns) {
+                const auto* source = state.selection.editing(*state.view.project).source;
+                patterns.show(source ? source->id : SourceId{});
+            } else grabKeyboardFocus();
+        } else if (action == piano_view) {
             show_piano = !show_piano;
             if (!show_piano) { state.selection.piano = false; arrangement.grabKeyboardFocus(); }
             resized();
@@ -702,7 +754,10 @@ void Workspace::save_project_to(const std::filesystem::path& destination, std::f
 }
 
 void Workspace::save_action(bool choose, std::function<void()> continuation) {
-    if (!choose && !state.path.empty()) { save_project_to(state.path, std::move(continuation)); return; }
+    if (!choose && !state.path.empty() && !state.save_as_required()) {
+        save_project_to(state.path, std::move(continuation));
+        return;
+    }
     const auto generation = state.generation;
     file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                 juce::FileBrowserComponent::warnAboutOverwriting, "Save KJ project", "*.kj", juce_path(state.path),
@@ -716,14 +771,106 @@ void Workspace::save_action(bool choose, std::function<void()> continuation) {
 }
 
 bool Workspace::load(const juce::File& file, bool as_copy) {
+    const auto path = file_path(file);
     try {
-        auto path = file_path(file);
-        auto incoming = load_project(path);
-        state.replace(std::move(incoming), as_copy ? std::filesystem::path{} : std::move(path));
-        report(as_copy ? juce::String("Demo copy  /  Save As to keep your changes")
-                       : "Opened  /  " + file.getFileName(), false);
+        if (as_copy) {
+            state.replace(load_project(path));
+            report("Demo copy  /  Save As to keep your changes", false);
+            return true;
+        }
+        auto owner = state.refers_to(path) ? state.writer() : nullptr;
+        if (!owner) owner = std::make_shared<ProjectStorage>(path);
+        auto result = owner->open();
+        if (result.candidate) {
+            show_recovery(std::move(owner), result.saved.has_value());
+            return true;
+        }
+        if (!result.saved) throw Error(ErrorCode::missing, "The project file does not exist.");
+        const auto migrate = result.saved_format < project_format_version;
+        state.replace(std::move(*result.saved), owner->path(), owner, migrate);
+        if (result.interrupted) report("An incomplete save was set aside. The last saved version is open.", false);
+        else if (migrate) report("Opened an older project  /  Save As to keep the original", false);
+        else report("Opened  /  " + file.getFileName(), false);
         return true;
+    } catch (const Error& e) {
+        if (e.code == ErrorCode::conflict || e.code == ErrorCode::format || e.code == ErrorCode::io) {
+            try {
+                auto saved = load_project(path);
+                const auto reason = e.code == ErrorCode::conflict
+                    ? "This file is open for saving elsewhere or has changed on disk."
+                    : "KJ could not verify recovery or open this file for saving. Existing files were kept.";
+                show_read_only(path, std::move(saved), reason);
+                return true;
+            } catch (const std::exception&) {
+                // Report the original error when there is no readable saved project.
+            }
+        }
+        report(e.what());
+        return false;
     } catch (const std::exception& e) { report(e.what()); return false; }
+}
+
+void Workspace::show_read_only(const std::filesystem::path& path, Project saved, juce::String reason) {
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    const auto generation = state.generation;
+    const auto revision = state.view.revision;
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+        .withIconType(juce::MessageBoxIconType::WarningIcon).withTitle("Open read-only?")
+        .withMessage(reason + "\n\nYou can play the saved version and use Save As to keep a separate copy.")
+        .withButton("Open Read-Only").withButton("Cancel").withAssociatedComponent(this),
+        [guard, path, generation, revision, saved = std::move(saved)](int button) mutable {
+            if (!guard || button != 1) return;
+            if (guard->state.generation != generation || guard->state.view.revision != revision) {
+                guard->report("The current project changed. Open the file again.");
+                return;
+            }
+            guard->state.replace(std::move(saved), path);
+            guard->report("Opened read-only  /  Use Save As for a separate copy", false);
+        });
+}
+
+void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_saved) {
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    const auto generation = state.generation;
+    const auto revision = state.view.revision;
+    auto dialog = std::make_unique<juce::AlertWindow>("Recover an interrupted save?",
+        has_saved ? "KJ found a complete newer version. Recover it, keep the saved version and discard the newer one, "
+                    "or save the newer version to a separate file."
+                  : "KJ found a complete project from an interrupted first save.",
+        juce::MessageBoxIconType::WarningIcon, this);
+    dialog->addButton("Recover Newer Version", 1);
+    if (has_saved) {
+        dialog->addButton("Keep Saved Version", 2);
+        dialog->addButton("Preserve Both...", 3);
+    }
+    dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create(
+        [guard, owner = std::move(owner), generation, revision](int button) {
+            if (!guard || button == 0) return;
+            if (guard->state.generation != generation || guard->state.view.revision != revision) {
+                guard->report("The current project changed. Open the file again.");
+                return;
+            }
+            try {
+                if (button == 3) {
+                    guard->file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                        "Save recovered version as a new project", "*.kj", {},
+                        [guard, owner, generation, revision](const auto& file) {
+                            if (!guard || guard->state.generation != generation || guard->state.view.revision != revision)
+                                return;
+                            const auto path = file_path(output_file(file, "kj"));
+                            owner->copy_candidate(path);
+                            (void)owner->keep_saved();
+                            guard->load(juce_path(path));
+                        });
+                    return;
+                }
+                auto project = button == 1 ? owner->publish_candidate() : owner->keep_saved();
+                const auto migrate = owner->open().saved_format < project_format_version;
+                guard->state.replace(std::move(project), owner->path(), owner, migrate);
+                guard->report(button == 1 ? "Recovered the newer version" : "Opened the last saved version", false);
+            } catch (const std::exception& e) { guard->report(e.what()); }
+        }), true);
 }
 
 juce::File Workspace::demo_file() const {
@@ -784,10 +931,14 @@ void Workspace::audio_settings() {
 }
 
 void Workspace::edit_selection(int action) {
-    const auto view = locate(*state.view.project, state.selection.clip);
+    const auto view = state.selection.editing(*state.view.project);
     std::vector<Command> commands;
-    if (state.selection.piano && view.clip) {
-        const auto& clip = *view.clip;
+    if (action == make_unique) {
+        if (view.clip) state.commit({MakeUnique{view.clip->id}});
+        return;
+    }
+    if (state.selection.piano && view.source && action != duplicate_linked) {
+        const auto& clip = *view.source;
         if (action == select_all) {
             for (const auto& note : clip.notes) state.selection.notes.insert(note.id);
             state.publish();
@@ -803,17 +954,17 @@ void Workspace::edit_selection(int action) {
         if (action == paste_notes) {
             if (clipboard.empty()) return;
             const auto first = std::ranges::min(clipboard, {}, [](const auto& n) { return n.start.value; }).start.value;
-            const auto at = std::max(std::int64_t{}, transport.position().value - clip.start.value);
+            const auto at = view.clip ? std::max(std::int64_t{}, transport.position().value - view.clip->start.value) : 0;
             for (auto n : clipboard) {
                 n.start.value = n.start.value - first + snap_to(at, roll.snap);
-                commands.emplace_back(AddNote{clip.id, n});
+                commands.emplace_back(AddSourceNote{clip.id, n});
             }
         } else if (!state.selection.notes.empty()) {
             const std::vector<NoteId> notes(state.selection.notes.begin(), state.selection.notes.end());
-            if (action == duplicate) commands.emplace_back(DuplicateNotes{clip.id, notes});
+            if (action == duplicate) commands.emplace_back(DuplicateSourceNotes{clip.id, notes});
             if (action == quantize_notes) {
                 if (roll.snap == 0) { report("Choose a snap grid before quantizing."); return; }
-                commands.emplace_back(QuantizeNotes{clip.id, {roll.snap}, notes});
+                commands.emplace_back(QuantizeSourceNotes{clip.id, {roll.snap}, notes});
             }
             if (action == delete_selection)
                 for (auto id : notes) commands.emplace_back(RemoveNote{id});
@@ -836,6 +987,8 @@ void Workspace::edit_selection(int action) {
             const auto found = locate(*state.view.project, id);
             if (action == duplicate && found.clip)
                 commands.emplace_back(DuplicateClip{id, found.track->id, {found.clip->start.value + found.clip->length.value}});
+            else if (action == duplicate_linked && found.clip)
+                commands.emplace_back(DuplicateLinked{id, found.track->id, {found.clip->start.value + found.clip->length.value}});
             else if (action == delete_selection) commands.emplace_back(RemoveClip{id});
         }
         state.commit(commands, state.view.revision);
@@ -847,14 +1000,14 @@ bool Workspace::nudge(const juce::KeyPress& key) {
     const auto horizontal = (code == juce::KeyPress::rightKey) - (code == juce::KeyPress::leftKey);
     const auto vertical = (code == juce::KeyPress::upKey) - (code == juce::KeyPress::downKey);
     if (!horizontal && !vertical) return false;
-    const auto view = locate(*state.view.project, state.selection.clip);
-    if (!view.clip) return false;
+    const auto view = state.selection.editing(*state.view.project);
+    if (!view.source) return false;
     std::vector<Command> commands;
     if (state.selection.piano) {
         const auto dx = horizontal * std::max(std::int64_t{1}, roll.snap);
         const std::vector<NoteId> notes(state.selection.notes.begin(), state.selection.notes.end());
         if (!notes.empty())
-            commands.emplace_back(MoveNotes{view.clip->id, {dx},
+            commands.emplace_back(MoveSourceNotes{view.source->id, {dx},
                 vertical * (key.getModifiers().isShiftDown() ? 12 : 1), notes});
     } else if (horizontal != 0) {
         for (auto id : state.selection.clips) {

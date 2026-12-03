@@ -38,19 +38,19 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
         require(folder.createDirectory().wasOk(), "Cannot create screenshot directory");
         setSize(1280, 800);
         require(image(*this, folder.getChildFile("empty-light-1280x800.png"), 1), "Empty screenshot failed");
-        require(load(fixture), "Cannot load representative session");
+        require(load(fixture, true), "Cannot load representative session");
         const auto& track = state.view.project->tracks.front();
         state.selection.choose(track.id, track.clips.front().id, false);
         state.selection.piano = true;
-        state.selection.notes = {track.clips.front().notes.front().id, track.clips.front().notes[1].id};
+        state.selection.notes = {source_of(*state.view.project, track.clips.front()).notes.front().id, source_of(*state.view.project, track.clips.front()).notes[1].id};
         state.publish();
         require(image(*this, folder.getChildFile("workspace-light-1280x800.png"), 1), "Light screenshot failed");
-        state.selection.notes = {track.clips.front().notes.front().id};
+        state.selection.notes = {source_of(*state.view.project, track.clips.front()).notes.front().id};
         state.publish();
         show_properties({280, getHeight() / 2});
         require(image(*this, folder.getChildFile("note-inspector-150pct.png"), 1.5f), "Inspector screenshot failed");
         close_properties();
-        const auto y = roll.getHeight() - 5 - static_cast<int>(track.clips.front().notes.front().data.velocity) *
+        const auto y = roll.getHeight() - 5 - static_cast<int>(source_of(*state.view.project, track.clips.front()).notes.front().data.velocity) *
                        (velocity_height - 12) / 127;
         const juce::Point<int> down{keyboard_width + 1, y + 1};
         roll.mouseDown(mouse(roll, down));
@@ -117,8 +117,8 @@ bool Workspace::verify(const juce::File& folder) {
         const juce::Point<int> note{keyboard_width + 21, key.y};
         roll.mouseDown(mouse(roll, note));
         roll.mouseUp(mouse(roll, note));
-        require(state.view.project->tracks.front().clips.front().notes.size() == 1, "Note create failed");
-        const auto created = state.view.project->tracks.front().clips.front().notes.front();
+        require(state.view.project->sources.front().notes.size() == 1, "Note create failed");
+        const auto created = state.view.project->sources.front().notes.front();
         require(preview_pitch == created.data.pitch && state.view.revision == before_audition + 1,
                 "A single click did not commit and audition the inserted note");
         const auto pitch = std::to_string(created.data.pitch);
@@ -140,7 +140,7 @@ bool Workspace::verify(const juce::File& folder) {
         require(state.view.revision == base + 1, "Gesture was not a single commit");
 
         api("midi.move-notes 2 480 -1 3");
-        auto changed = state.view.project->tracks.front().clips.front().notes.front();
+        auto changed = state.view.project->sources.front().notes.front();
         require(changed.id == created.id && changed.data.pitch + 1 == created.data.pitch &&
                 changed.data.start.value > created.data.start.value, "Moved note identity or position is incorrect");
         const auto edge = juce::Point<int>{
@@ -150,7 +150,7 @@ bool Workspace::verify(const juce::File& folder) {
         roll.mouseDrag(mouse(roll, edge.translated(47, 0), 1, edge, true));
         roll.mouseUp(mouse(roll, edge.translated(47, 0), 1, edge, true));
         api("midi.edit-note 3 720 960 " + moved_pitch + " 96");
-        auto resized = state.view.project->tracks.front().clips.front().notes.front();
+        auto resized = state.view.project->sources.front().notes.front();
         require(resized.data.duration.value > changed.data.duration.value, "Note resize failed");
         const int velocity_y = roll.getHeight() - 5 - static_cast<int>(resized.data.velocity) *
                                (velocity_height - 12) / 127;
@@ -160,12 +160,12 @@ bool Workspace::verify(const juce::File& folder) {
         roll.mouseDrag(mouse(roll, velocity_point.translated(0, 12), 1, velocity_point, true));
         roll.mouseUp(mouse(roll, velocity_point.translated(0, 12), 1, velocity_point, true));
         api("midi.edit-note 3 720 960 " + moved_pitch + " 70");
-        auto edited = state.view.project->tracks.front().clips.front().notes.front();
+        auto edited = state.view.project->sources.front().notes.front();
         require(edited.data.velocity < resized.data.velocity, "Velocity drag failed");
 
         dispatch(duplicate);
         api("midi.duplicate-notes 2 3");
-        require(state.view.project->tracks.front().clips.front().notes.size() == 2, "Duplicate note failed");
+        require(state.view.project->sources.front().notes.size() == 2, "Duplicate note failed");
         dispatch(undo);
         const auto undone = mirror.undo(mirror.snapshot().revision);
         require(*undone.project == *state.view.project, "API/GUI undo mismatch");
@@ -184,7 +184,7 @@ bool Workspace::verify(const juce::File& folder) {
         roll.snap = 0;
         roll.mouseDown(mouse(roll, insert));
         roll.mouseUp(mouse(roll, insert));
-        const auto third = state.view.project->tracks.front().clips.front().notes.back();
+        const auto third = state.view.project->sources.front().notes.back();
         require(third.id.value == 7 && third.data.start.value % 240 != 0, "Off-grid insertion failed");
         api("midi.add-note 2 " + std::to_string(third.data.start.value) + " 480 " +
             std::to_string(third.data.pitch) + " 70");
@@ -240,7 +240,7 @@ bool Workspace::verify(const juce::File& folder) {
         const auto chord_point = selected.translated(0, roll.pitch_height * 2);
         roll.mouseDown(mouse(roll, chord_point));
         roll.mouseUp(mouse(roll, chord_point));
-        const auto chord = locate(*state.view.project, clip_id).clip->notes.back();
+        const auto chord = locate(*state.view.project, clip_id).source->notes.back();
         require(chord.data.start.value == 720 && chord.data.pitch != edited.data.pitch, "Chord insertion failed");
         api("midi.add-note 2 720 480 " + std::to_string(chord.data.pitch) + " 70");
         roll.mouseDown(mouse(roll, selected, 1, {}, false, juce::ModifierKeys::shiftModifier));
@@ -273,7 +273,7 @@ bool Workspace::verify(const juce::File& folder) {
             keyboard_width + static_cast<int>(roll.timeline.x(4799)), selected.y + roll.pitch_height * 4};
         roll.mouseDown(mouse(roll, boundary));
         roll.mouseUp(mouse(roll, boundary));
-        const auto last_note = locate(*state.view.project, clip_id).clip->notes.back();
+        const auto last_note = locate(*state.view.project, clip_id).source->notes.back();
         require(last_note.data.start.value == 4560 && last_note.data.duration.value == 240,
                 "Insertion at the clip boundary did not clamp duration");
         api("midi.add-note 2 4560 240 " + std::to_string(last_note.data.pitch) + " 70");
@@ -308,11 +308,14 @@ bool Workspace::verify(const juce::File& folder) {
         for (int i = 0; i < 32; ++i) {
             Track track{{stress.next_id++}, "MIDI " + std::to_string(i + 1), {}};
             for (int c = 0; c < 16; ++c) {
-                MidiClip clip{{stress.next_id++}, "Phrase", {c * bar}, {bar}, {}};
+                const SourceId id{stress.next_source_id++};
+                MidiClip clip{{stress.next_id++}, "Phrase", {c * bar}, {bar}, id};
+                MidiSource source{id, "Phrase", {bar}, {}};
                 for (int n = 0; n < 16; ++n) {
-                    clip.notes.push_back({{stress.next_id++}, {{n * 240}, {180}, static_cast<unsigned>(48 + n), 84}});
+                    source.notes.push_back({{stress.next_id++}, {{n * 240}, {180}, static_cast<unsigned>(48 + n), 84}});
                 }
                 track.clips.push_back(std::move(clip));
+                stress.sources.push_back(std::move(source));
             }
             stress.tracks.push_back(std::move(track));
         }
@@ -320,7 +323,78 @@ bool Workspace::verify(const juce::File& folder) {
         state.selection.choose(state.view.project->tracks.front().id, state.view.project->tracks.front().clips.front().id, false);
         state.publish();
         require(image(*this, run.getChildFile("large-project.png"), 1), "Stress project could not paint");
-        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; on-demand inspector, piano key audition, note and chord creation, group movement, overlap cycling, paste, delete, quantize, cross-track clip move, clip and note resize, note and velocity gestures, cancel, undo/redo, tempo, save/reopen, WAV and 8192-note workspace paint. Artifacts: " + run.getFileName());
+
+        state.replace(Project{"Pattern Parity", 120'000, 1, {}});
+        dispatch(add_track);
+        require(keyPressed(juce::KeyPress('B', juce::ModifierKeys::ctrlModifier, 0)) && patterns.isVisible(),
+                "Pattern library keyboard shortcut did not open the panel");
+        patterns.create.onClick();
+        require(state.selection.source == SourceId{1} && state.view.project->sources.front().length.value == 4 * bar,
+                "Pattern library did not create an unplaced four-bar source");
+        patterns.properties.onClick();
+        juce::TextEditor* name_edit = nullptr;
+        for (auto* child : inspector.getChildren())
+            if (auto* edit = dynamic_cast<juce::TextEditor*>(child); edit && edit->getText() == "MIDI Pattern")
+                name_edit = edit;
+        require(name_edit != nullptr, "Pattern properties did not display the name");
+        name_edit->setText("Beacon", false);
+        name_edit->onReturnKey();
+        close_properties();
+        roll.last_duration = 480;
+        roll.velocity = 96;
+        roll.snap = 240;
+        const juce::Point<int> source_grid{keyboard_width + 1, roll.y(69) + 3};
+        roll.mouseDown(mouse(roll, source_grid));
+        roll.mouseUp(mouse(roll, source_grid));
+        require(state.view.project->sources.front().notes.size() == 1, "Unplaced source note was not created");
+        require(state.view.project->sources.front().notes.front().data == NoteData{{0}, {480}, 69, 96},
+                "Pattern note did not match the test gesture");
+        patterns.place.onClick();
+        require(state.selection.clip == ClipId{3}, "Pattern placement did not select the new clip");
+        dispatch(duplicate_linked);
+        const auto choose = [&](ClipId id, bool piano) {
+            state.selection.choose({1}, id, false);
+            state.selection.piano = piano;
+            state.publish();
+        };
+        choose({4}, false);
+        dispatch(duplicate_linked);
+        choose({4}, true);
+        dispatch(select_all);
+        require(nudge(juce::KeyPress(juce::KeyPress::rightKey)), "Piano roll did not nudge the linked note");
+        require(state.uses({1}) == 3 && context.getText().contains("Shared by 3 placements") &&
+                locate(*state.view.project, {3}).source->notes.front().data.start.value == 240,
+                "Linked edit did not reach the other placements");
+        choose({5}, true);
+        dispatch(make_unique);
+        require(locate(*state.view.project, {5}).source->id == SourceId{2}, "Make Unique did not rebind the placement");
+        dispatch(undo);
+        require(locate(*state.view.project, {5}).source->id == SourceId{1}, "Undo did not restore the linked source");
+        dispatch(redo);
+        dispatch(select_all);
+        require(nudge(juce::KeyPress(juce::KeyPress::upKey)), "Piano roll did not transpose the detached note");
+        choose({5}, false);
+        dispatch(duplicate);
+        require(state.view.project->sources.size() == 3 &&
+                locate(*state.view.project, {7}).source->notes.front().data.pitch == 70 &&
+                locate(*state.view.project, {3}).source->notes.front().data.pitch == 69,
+                "Independent duplication or variation changed the shared source");
+        arrangement.timeline.zoom(0.10, 0);
+        choose({4}, true);
+        patterns.show({1});
+        require(image(*this, run.getChildFile("patterns-light.png"), 1), "Pattern light capture failed");
+        dark = true;
+        change_theme();
+        setSize(850, 600);
+        require(patterns.getWidth() > 200 && roll.getWidth() > 550 && !patterns.getBounds().intersects(roll.getBounds()),
+                "Pattern panel obscured the piano roll at minimum window size");
+        require(image(*this, run.getChildFile("patterns-dark-200pct.png"), 2), "Pattern dark capture failed");
+        const auto pattern_saved = run.getChildFile("pattern-gui.kj");
+        const auto pattern_snapshot = state.view.project;
+        state.save(pattern_saved.getFullPathName().toWideCharPointer());
+        dispatch(new_project);
+        require(load(pattern_saved) && *state.view.project == *pattern_snapshot, "Pattern project changed on reopen");
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Desktop workflow: " << e.what() << '\n';
@@ -358,6 +432,10 @@ int Workspace::verify_native(const juce::File& folder) {
             SendMessageW(window, WM_LBUTTONUP, 0, position);
         };
         dispatch(add_track);
+        click(patterns_button.getBounds().getCentre());
+        require(patterns.isVisible(), "Win32 click did not open the pattern library");
+        click(patterns_button.getBounds().getCentre());
+        require(!patterns.isVisible(), "Win32 click did not close the pattern library");
         const auto id = state.view.project->tracks.front().id;
         state.commit({AddClip{id, "Native empty clip", {0}, {bar}}});
         const auto lane = arrangement.getPosition().translated(header_width + 19, ruler_height + 12);
@@ -369,14 +447,14 @@ int Workspace::verify_native(const juce::File& folder) {
         const auto base = state.view.revision;
         click(grid);
         require(state.view.revision == base + 1 &&
-                locate(*state.view.project, state.selection.clip).clip->notes.size() == 1,
+                locate(*state.view.project, state.selection.clip).source->notes.size() == 1,
                 "Win32 down/up did not place a note in the selected clip");
         click(grid.translated(96, 25));
-        require(locate(*state.view.project, state.selection.clip).clip->notes.size() == 2,
+        require(locate(*state.view.project, state.selection.clip).source->notes.size() == 2,
                 "Win32 dispatch did not place a second note");
         const auto dpi = GetDpiForWindow(window);
         removeFromDesktop();
-        log.replaceWithText("PASS: Win32 mouse messages through the JUCE peer selected an empty clip and inserted two notes at DPI "
+        log.replaceWithText("PASS: Win32 mouse messages through the JUCE peer toggled Patterns, selected an empty clip and inserted two notes at DPI "
                            + juce::String(dpi) + ". Dedicated desktop, no physical pointer movement.");
         return 0;
     } catch (const std::exception& e) {
@@ -399,9 +477,10 @@ int Workspace::verify_device(const juce::File& folder) {
         return 2;
     }
     const Note tone{{3}, {{0}, {7680}, 69, 100}};
-    const MidiClip clip{{2}, "Reference", {0}, {7680}, {tone}};
+    const MidiClip clip{{2}, "Reference", {0}, {7680}, {1}};
     const Track track{{1}, "Instrument", {clip}};
-    auto project = std::make_shared<const Project>(Project{"Audio smoke", 120'000, 4, {track}});
+    auto project = std::make_shared<const Project>(
+        Project{"Audio smoke", 120'000, 4, {track}, {{{1}, "Reference", {7680}, {tone}}}, 2});
     const auto wait = [](const auto& predicate) {
         for (int attempt = 0; attempt < 200; ++attempt) {
             if (predicate()) return true;
@@ -475,7 +554,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         require(bundled.copyFileTo(fixture), "Cannot copy the bundled live fixture");
         setSize(1280, 800);
         require(load(fixture, true), "Cannot load the isolated live fixture");
-        dispatch(add_track); // Deliberately unsaved workspace edit.
+        if (mode == "--verify-patterns") state.replace(Project{"Pattern Parity", 120'000, 1, {}});
+        else dispatch(add_track); // Deliberately unsaved workspace edit.
         const auto agent = mode == "--verify-mcp-agent";
         const auto initial = state.view.project;
         const ClipId selected{agent ? 4u : 2u};
@@ -507,18 +587,20 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             }, 180s), "The isolated agent run did not complete");
             stop_live();
             require(approved, "The agent did not request access through MCP");
-            const auto* source = locate(*state.view.project, selected).clip;
-            require(source && *source == *locate(*initial, selected).clip, "The agent altered the original chord");
+            const auto* source = locate(*state.view.project, selected).source;
+            require(source && *source == *locate(*initial, selected).source, "The agent altered the original chord");
             bool variant = false;
             for (const auto& track : state.view.project->tracks)
-                for (const auto& clip : track.clips)
-                    if (clip.id.value >= initial->next_id && !clip.notes.empty()) {
+                for (const auto& clip : track.clips) {
+                    const auto& notes = source_of(*state.view.project, clip).notes;
+                    if (clip.id.value >= initial->next_id && !notes.empty()) {
                         variant = true;
-                        for (const auto& note : clip.notes)
+                        for (const auto& note : notes)
                             require(std::ranges::any_of(source->notes, [&](const Note& original) {
                                 return original.data.pitch == note.data.pitch;
                             }), "The variation used a pitch absent from the source harmony");
                     }
+                }
             require(variant && state.dirty() && state.history_available(false), "No editable variation was committed");
             state.save(saved.getFullPathName().toWideCharPointer());
             report_file.replaceWithText("PASS: external agent created an editable variation using source pitches. "
@@ -535,6 +617,30 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             require(pending.has_value(), "Expected an IPC pairing request");
             live.decide(pending->ticket, true, write);
         };
+        if (mode == "--verify-patterns") {
+            checkpoint("patterns-authorize", [&] { approve(false); });
+            bool playback_observed = false;
+            checkpoint("patterns-play", [&] {
+                transport.toggle(state.view.project);
+                playback_observed = wait([&] { return transport.observed_signal(); }, 2s);
+            });
+            checkpoint("patterns-edited-during-play", [&] {
+                if (playback_observed)
+                    require(transport.running() && transport.plan_ready(), "Linked edit interrupted the active plan");
+                transport.stop();
+            });
+            checkpoint("patterns-save", [&] {
+                const auto snapshot = state.view.project;
+                state.save(saved.getFullPathName().toWideCharPointer());
+                require(!state.dirty() && load(saved) && *state.view.project == *snapshot,
+                        "Externally composed patterns did not reopen unchanged");
+            });
+            checkpoint("patterns-done", [&] { stop_live(); });
+            report_file.replaceWithText("PASS: externally composed patterns saved and reopened through the desktop workspace.\n"
+                + juce::String(playback_observed ? "PASS: hardware reference playback stayed active through the linked source edit."
+                                                 : "BLOCKED: hardware playback was unavailable during the linked edit."));
+            return 0;
+        }
         const auto hold_dispatch = [&](const char* marker) {
             require(folder.getChildFile(juce::String(marker) + ".ready").create().wasOk(), "Cannot announce held dispatch");
             const auto deadline = std::chrono::steady_clock::now() + 3s;
@@ -571,8 +677,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                         "Candidate evaluation changed the workspace, transport, device or fixture");
             });
             checkpoint("audio-observe-commit", [&] {
-                const auto* clip = locate(*state.view.project, {2}).clip;
-                require(state.view.revision > baseline.revision && clip && clip->notes.front().data.velocity < tone.data.velocity,
+                const auto* source = locate(*state.view.project, {2}).source;
+                require(state.view.revision > baseline.revision && source && source->notes.front().data.velocity < tone.data.velocity,
                         "The committed velocity did not reach the workspace");
             });
             checkpoint("audio-undo", [&] {
@@ -662,7 +768,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 if (hardware()) dispatch(play);
             });
             checkpoint("transport-edit", [&] {
-                const auto& edited = locate(*state.view.project, {2}).clip->notes.front();
+                const auto& edited = locate(*state.view.project, {2}).source->notes.front();
                 require(edited.data.velocity == 25, "The external edit did not reach the workspace");
                 gui_seek(1920);
                 if (hardware()) {
@@ -745,7 +851,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 initial_peak = transport.observed_playback_peak();
             }
         });
-        const auto velocity = [&] { return locate(*state.view.project, {2}).clip->notes.front().data.velocity; };
+        const auto velocity = [&] { return locate(*state.view.project, {2}).source->notes.front().data.velocity; };
         checkpoint("observe", [&] {
             require(velocity() == 25 && state.dirty() && state.selection.clip == ClipId{2},
                     "External note edit did not reach the workspace view");
@@ -783,14 +889,14 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             }
         });
         checkpoint("silence", [&] {
-            require(locate(*state.view.project, {2}).clip->notes.empty() && state.selection.notes.empty(),
+            require(locate(*state.view.project, {2}).source->notes.empty() && state.selection.notes.empty(),
                     "External note removal did not reconcile the GUI selection");
             if (hardware)
                 require(wait([&] { return transport.observed_playback_peak() == 0; }, 2s),
                         "Removed IPC note remained audible");
         });
         checkpoint("insert", [&] {
-            require(locate(*state.view.project, {2}).clip->notes.size() == 1, "IPC insert did not reach the workspace");
+            require(locate(*state.view.project, {2}).source->notes.size() == 1, "IPC insert did not reach the workspace");
             if (hardware)
                 require(wait([&] { return transport.observed_playback_peak() > 0.01f; }, 2s),
                         "Inserted IPC note did not enter the callback plan");

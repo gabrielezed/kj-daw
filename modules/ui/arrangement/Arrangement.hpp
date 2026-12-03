@@ -103,7 +103,8 @@ public:
         const auto hit = hit_clip(e.x, e.y);
         hover = hit.clip ? hit.clip->id : ClipId{};
         bool edge = false;
-        if (hit.clip) edge = std::abs(e.x - header_width - timeline.x(hit.clip->start.value + hit.clip->length.value)) < 7;
+        if (hit.clip && state.uses(hit.clip->source) < 2)
+            edge = std::abs(e.x - header_width - timeline.x(hit.clip->start.value + hit.clip->length.value)) < 7;
         setMouseCursor(edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
         if (old != hover) repaint();
     }
@@ -141,12 +142,16 @@ public:
             if (toggle) return;
             const auto edge = header_width + timeline.x(hit.clip->start.value + hit.clip->length.value);
             const bool resize = std::abs(e.x - edge) <= 7 && state.selection.clips.size() == 1;
+            if (resize && state.uses(hit.clip->source) > 1) {
+                if (report) report("Make this clip unique or resize the pattern in its properties.");
+                return;
+            }
             Drag next{state.view.revision, state.generation, e.x, lane, hit.clip->start.value, resize, {}, false, 0, 0};
             for (int index = 0; index < static_cast<int>(tracks.size()); ++index) {
                 for (const auto& clip : tracks[static_cast<std::size_t>(index)].clips) {
                     if (state.selection.clips.contains(clip.id)) {
                         std::int64_t min_length = 1;
-                        for (const auto& note : clip.notes)
+                        for (const auto& note : source_of(*state.view.project, clip).notes)
                             min_length = std::max(min_length, note.data.start.value + note.data.duration.value);
                         next.items.push_back({clip.id, index, clip.start.value, clip.length.value, min_length});
                     }
@@ -253,7 +258,7 @@ private:
         for (auto it = track.clips.rbegin(); it != track.clips.rend(); ++it) {
             const auto left = header_width + timeline.x(it->start.value);
             const auto right = std::max(left + 3, header_width + timeline.x(it->start.value + it->length.value));
-            if (x >= left && x <= right) return {&track, &*it};
+            if (x >= left && x <= right) return {&track, &*it, find_source(*state.view.project, it->source)};
         }
         return {};
     }
@@ -276,11 +281,16 @@ private:
         g.drawRoundedRectangle(box, 3.0f, active ? 1.5f : 0.8f);
         juce::Graphics::ScopedSaveState guard(g);
         g.reduceClipRegion(box.getSmallestIntegerContainer().reduced(3));
-        if (width > 24) text(g, clip.name, {static_cast<int>(x + 8), static_cast<int>(y + 1),
+        const auto linked = state.uses(clip.source) > 1;
+        const auto label = linked ? juce::String("Linked  /  ") + juce::String(clip.name) : juce::String(clip.name);
+        if (width > 24) text(g, label, {static_cast<int>(x + 8), static_cast<int>(y + 1),
               static_cast<int>(std::min(width, 420.0f)) - 12, 17}, p.ink.withAlpha(opacity), 12, true);
         const auto notes_height = std::max(4.0f, h - 23);
         g.setColour(tint.interpolatedWith(p.ink, 0.3f).withAlpha(0.85f * opacity));
-        for (const auto& note : clip.notes) {
+        const auto& notes = source_of(*state.view.project, clip).notes;
+        const auto step = std::max(std::size_t{1}, (notes.size() + 255) / 256);
+        for (std::size_t i = 0; i < notes.size(); i += step) {
+            const auto& note = notes[i];
             auto nx = timeline.x(start + note.data.start.value);
             auto ex = timeline.x(start + note.data.start.value + note.data.duration.value);
             const float ny = y + 19 + (84.0f - std::clamp(static_cast<float>(note.data.pitch), 36.0f, 84.0f)) / 48.0f * notes_height;
@@ -297,7 +307,9 @@ private:
         if (clip.value != 0) {
             m.addItem(1, "Open Piano Roll");
             m.addItem(5, "Clip Properties...");
-            m.addItem(2, "Duplicate Clip");
+            m.addItem(2, "Duplicate Independently");
+            m.addItem(6, "Duplicate Linked");
+            m.addItem(7, "Make Unique");
             m.addItem(3, "Delete Clip");
         } else {
             m.addItem(5, "Track Properties...");
@@ -314,12 +326,18 @@ private:
                     w.selection.piano = true;
                     w.publish();
                     if (guard->pianoOpened) guard->pianoOpened();
-                } else if (result == 2) {
-                    if (const auto view = locate(*w.view.project, clip); view.clip)
-                        w.commit({DuplicateClip{clip, track, {view.clip->start.value + view.clip->length.value}}});
+                } else if (result == 2 || result == 6) {
+                    if (const auto view = locate(*w.view.project, clip); view.clip) {
+                        const Tick start{view.clip->start.value + view.clip->length.value};
+                        const auto ids = result == 2 ? w.commit({DuplicateClip{clip, track, start}})
+                                                     : w.commit({DuplicateLinked{clip, track, start}});
+                        w.selection.choose(track, {ids.front()}, false);
+                        w.publish();
+                    }
                 } else if (result == 3) w.commit({RemoveClip{clip}});
                 else if (result == 4) w.commit({RemoveTrack{track}});
                 else if (result == 5 && guard->properties) guard->properties(anchor);
+                else if (result == 7) w.commit({MakeUnique{clip}});
             });
         });
     }

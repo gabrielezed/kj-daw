@@ -1,6 +1,5 @@
 #include <kj/persistence.hpp>
 
-#include <kj/atomic_file.hpp>
 #include <kj/records.hpp>
 
 #include <fstream>
@@ -8,6 +7,9 @@
 #include <utility>
 
 namespace kj {
+#ifdef KJ_PERSISTENCE_TEST
+void storage_checkpoint(std::string_view);
+#endif
 namespace {
 
 Record next(std::istream& stream) {
@@ -18,20 +20,18 @@ Record next(std::istream& stream) {
 
 } // namespace
 
-Project read_project(std::istream& stream) {
-    auto header = next(stream);
-    if (header.word() != "KJ-PROJECT") throw Error(ErrorCode::format, "Unknown project signature");
-    if (header.integer<unsigned>() != project_format_version) {
-        throw Error(ErrorCode::version, "Unsupported project format version");
-    }
-    header.end();
+namespace {
+
+Project read_records(std::istream& stream, unsigned format) {
     auto metadata = next(stream);
     if (metadata.word() != "project") throw Error(ErrorCode::format, "Expected project metadata");
     Project project{metadata.name(), metadata.integer<unsigned>(), metadata.integer<std::uint64_t>(), {}};
+    if (format == 2) project.next_source_id = metadata.integer<std::uint64_t>();
     metadata.end();
 
     Track* track = nullptr;
-    MidiClip* clip = nullptr;
+    MidiSource* source = nullptr;
+    const auto record_limit = format == 1 ? max_entities : 2 * max_entities;
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -41,17 +41,28 @@ Project read_project(std::istream& stream) {
             if (read_record(stream, trailing)) throw Error(ErrorCode::format, "Data after project end");
             break;
         }
-        if (count == max_entities) throw Error(ErrorCode::limit, "Too many project records");
-        if (kind == "track") {
+        if (count == record_limit) throw Error(ErrorCode::limit, "Too many project records");
+        if (format == 2 && kind == "source" && !track) {
+            project.sources.push_back({{record.integer<std::uint64_t>()}, record.name(),
+                                       {record.integer<std::int64_t>()}, {}});
+            source = &project.sources.back();
+        } else if (kind == "track") {
             project.tracks.push_back({{record.integer<std::uint64_t>()}, record.name(), {}});
             track = &project.tracks.back();
-            clip = nullptr;
+            source = nullptr;
         } else if (kind == "clip" && track) {
-            track->clips.push_back({{record.integer<std::uint64_t>()}, record.name(),
-                                    {record.integer<std::int64_t>()}, {record.integer<std::int64_t>()}, {}});
-            clip = &track->clips.back();
-        } else if (kind == "note" && clip) {
-            clip->notes.push_back({{record.integer<std::uint64_t>()},
+            MidiClip clip{{record.integer<std::uint64_t>()}, record.name(),
+                          {record.integer<std::int64_t>()}, {record.integer<std::int64_t>()}, {}};
+            if (format == 1) {
+                clip.source = {project.next_source_id++};
+                project.sources.push_back({clip.source, clip.name, clip.length, {}});
+                source = &project.sources.back();
+            } else {
+                clip.source = {record.integer<std::uint64_t>()};
+            }
+            track->clips.push_back(std::move(clip));
+        } else if (kind == "note" && source) {
+            source->notes.push_back({{record.integer<std::uint64_t>()},
                                   {{record.integer<std::int64_t>()}, {record.integer<std::int64_t>()},
                                    record.integer<unsigned>(), record.integer<unsigned>()}});
         } else {
@@ -60,6 +71,20 @@ Project read_project(std::istream& stream) {
         record.end();
     }
     validate(project);
+    return project;
+}
+
+} // namespace
+
+Project read_project(std::istream& stream, unsigned* format) {
+    auto header = next(stream);
+    if (header.word() != "KJ-PROJECT") throw Error(ErrorCode::format, "Unknown project signature");
+    const auto version = header.integer<unsigned>();
+    header.end();
+    // Historical decoders map to the canonical model before a project can be used or saved.
+    if (version != 1 && version != 2) throw Error(ErrorCode::version, "Unsupported project format version");
+    auto project = read_records(stream, version);
+    if (format) *format = version;
     return project;
 }
 
@@ -75,21 +100,31 @@ void write_project(std::ostream& stream, const Project& project) {
     };
     emit([&](auto& line) {
         line << "KJ-PROJECT " << project_format_version << "\nproject "
-             << std::quoted(project.name) << ' ' << project.milli_bpm << ' ' << project.next_id << '\n';
+             << std::quoted(project.name) << ' ' << project.milli_bpm << ' ' << project.next_id
+             << ' ' << project.next_source_id << '\n';
     });
+#ifdef KJ_PERSISTENCE_TEST
+    stream.flush();
+    storage_checkpoint("partial-payload");
+#endif
+    for (const auto& source : project.sources) {
+        emit([&](auto& line) {
+            line << "source " << source.id.value << ' ' << std::quoted(source.name) << ' ' << source.length.value << '\n';
+        });
+        for (const auto& [id, data] : source.notes) {
+            emit([&](auto& line) {
+                line << "note " << id.value << ' ' << data.start.value << ' ' << data.duration.value
+                     << ' ' << data.pitch << ' ' << data.velocity << '\n';
+            });
+        }
+    }
     for (const auto& track : project.tracks) {
         emit([&](auto& line) { line << "track " << track.id.value << ' ' << std::quoted(track.name) << '\n'; });
         for (const auto& clip : track.clips) {
             emit([&](auto& line) {
                 line << "clip " << clip.id.value << ' ' << std::quoted(clip.name) << ' '
-                     << clip.start.value << ' ' << clip.length.value << '\n';
+                     << clip.start.value << ' ' << clip.length.value << ' ' << clip.source.value << '\n';
             });
-            for (const auto& [id, data] : clip.notes) {
-                emit([&](auto& line) {
-                    line << "note " << id.value << ' ' << data.start.value << ' ' << data.duration.value
-                         << ' ' << data.pitch << ' ' << data.velocity << '\n';
-                });
-            }
         }
     }
     stream.write("end\n", 4);
@@ -100,12 +135,6 @@ Project load_project(const std::filesystem::path& path) {
     std::ifstream stream(path, std::ios::binary);
     if (!stream) throw Error(ErrorCode::io, "Cannot open project");
     return read_project(stream);
-}
-
-void save_project(const std::filesystem::path& path, const Project& project) {
-    AtomicFile file(path);
-    write_project(file.stream(), project);
-    file.publish();
 }
 
 } // namespace kj

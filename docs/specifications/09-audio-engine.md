@@ -11,3 +11,6 @@ The [live transport contract](../engineering/live-transport.md) documents contex
 Measure p50/p99/max block time, missed deadlines, underruns, allocations, jitter, CPU, critical-path node time and long-run memory for defined sample rate, buffer sizes and fixture. For 48 kHz and 128 frames, the nominal deadline is about 2.67 ms; set shipping targets after instrumented device runs.
 
 The [offline job contract](../engineering/render-analysis.md) extends the same renderer to exact excerpts and immutable revision/candidate sources. The control thread admits jobs and the worker owns rendering and analysis. The device callback remains on its independent playback plan.
+## Reference MIDI occurrences
+
+Each arrangement placement resolves its canonical source during playback plan or offline render preparation. Its source-relative notes produce distinct runtime occurrences at the placement offset, including overlapping placements. Only the canonical source owns persistent note IDs. Expanded work is bounded separately from project size. Playback checks at most 262,144 expanded notes, 8,192 sounding occurrences and 64 simultaneous voices. Offline render checks at most 1,000,000 expanded notes from placements intersecting the window, and retains its separate sample and note-frame budgets. Plan preparation and immutable candidate evaluation stay outside the callback.

@@ -41,7 +41,7 @@ class Discovery(Bound):
 
 
 class Query(Bound):
-    kind: Literal["tracks", "clips", "notes", "selection"]
+    kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "selection"]
     base: Revision | None = None
     parent: Entity | None = None
     offset: int = Field(default=0, ge=0, le=100_000)
@@ -120,7 +120,8 @@ def build_server(client: LiveClient) -> Server:
                                    "and bounds. Entity IDs are decimal strings, notes are clip-relative ticks and "
                                    "clip starts are project ticks.", True,
                                    lambda a: client.discover(a.session, a.operation)),
-        "kj_query": (Query, "Read tracks, clips or notes at one revision. Supply a track ID for clips and clip ID "
+        "kj_query": (Query, "Read tracks, sources, clips, or notes at one revision. Supply a source ID for source_notes, "
+                            "a track ID for clips and a clip ID "
                      "for notes. Follow nextOffset using the same base. For selection, supply only session and kind.",
                      True, lambda a: client.query(**a.model_dump())),
         "kj_preview_transaction": (Transaction, "Validate an ordered batch against the exact session and base "

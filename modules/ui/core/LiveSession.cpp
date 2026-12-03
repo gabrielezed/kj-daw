@@ -50,10 +50,13 @@ var success(std::uint64_t id, var result) {
     return object({{"protocol", int(protocol)}, {"id", number(id)}, {"ok", true}, {"result", result}});
 }
 
-var serialize_ids(std::span<const std::uint64_t> ids) {
+var serialize_ids(const auto& ids) {
     juce::Array<var> values;
     values.ensureStorageAllocated(static_cast<int>(ids.size()));
-    for (const auto id : ids) values.add(number(id));
+    for (const auto id : ids) {
+        if constexpr (std::same_as<decltype(id), const SourceId>) values.add(number(id.value));
+        else values.add(number(id));
+    }
     return values;
 }
 
@@ -70,7 +73,7 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, disconnect, tracks, clips, notes,
-    selection, preview, commit, undo, redo, runtime_discover, transport_status, device_status,
+    sources, source_notes, selection, preview, commit, undo, redo, runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
     analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
@@ -124,6 +127,8 @@ constexpr struct MethodInfo {
     {"tracks.list", "project.read", "revision offset limit"},
     {"clips.list", "project.read", "revision trackId offset limit"},
     {"midi.notes.list", "project.read", "revision clipId offset limit"},
+    {"sources.list", "project.read", "revision offset limit"},
+    {"sources.notes.list", "project.read", "revision sourceId offset limit"},
     {"ui.selection.get", "project.read", ""},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
     {"transaction.commit", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -284,9 +289,9 @@ struct LiveSession::Request {
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
             if (method == request_scopes) scopes = parse_scopes(header.word());
         }
-        if (method >= tracks && method <= notes) {
+        if (method >= tracks && method <= source_notes) {
             base = header.integer<Revision>();
-            if (method != tracks) parent = header.integer<std::uint64_t>();
+            if (method != tracks && method != sources) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
         }
@@ -569,7 +574,8 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == describe) {
         return reply(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
             {"projectName", juce::String(project.name)}, {"revision", number(snapshot.revision)},
-            {"milliBpm", int(project.milli_bpm)}, {"trackCount", int(project.tracks.size())}, {"dirty", state.dirty()},
+            {"milliBpm", int(project.milli_bpm)}, {"trackCount", int(project.tracks.size())},
+            {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"permissions", scope_list(grant.scopes)}}));
     }
@@ -586,9 +592,10 @@ juce::var LiveSession::dispatch(const Request& r) {
         }
         return reply(object({{"revision", number(snapshot.revision)}, {"trackId", number(state.selection.track.value)},
             {"clipId", number(state.selection.clip.value)}, {"clipIds", clips_selected}, {"noteIds", notes_selected},
+            {"sourceId", number(state.selection.editing(project).source ? state.selection.editing(project).source->id.value : 0)},
             {"truncated", state.selection.notes.size() > page_limit || state.selection.clips.size() > page_limit}}));
     }
-    if (r.method >= tracks && r.method <= notes && r.base != snapshot.revision)
+    if (r.method >= tracks && r.method <= source_notes && r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
     if (r.method == tracks) {
         return reply(page(snapshot.revision, project.tracks, r.offset, r.count, [](const Track& track) {
@@ -600,13 +607,22 @@ juce::var LiveSession::dispatch(const Request& r) {
         if (track == project.tracks.end()) throw Error(ErrorCode::missing, "Track does not exist");
         return reply(page(snapshot.revision, track->clips, r.offset, r.count, [](const MidiClip& clip) {
             return object({{"id", number(clip.id.value)}, {"name", juce::String(clip.name)},
-                           {"start", tick_value(clip.start)}, {"length", tick_value(clip.length)}});
+                           {"start", tick_value(clip.start)}, {"length", tick_value(clip.length)},
+                           {"sourceId", number(clip.source.value)}});
         }));
     }
-    if (r.method == notes) {
-        const auto clip = locate(project, ClipId{r.parent}).clip;
-        if (!clip) throw Error(ErrorCode::missing, "Clip does not exist");
-        return reply(page(snapshot.revision, clip->notes, r.offset, r.count, [](const Note& note) {
+    if (r.method == sources) {
+        return reply(page(snapshot.revision, project.sources, r.offset, r.count, [&](const MidiSource& source) {
+            return object({{"id", number(source.id.value)}, {"name", juce::String(source.name)},
+                           {"length", tick_value(source.length)}, {"uses", int(state.uses(source.id))},
+                           {"noteCount", int(source.notes.size())}});
+        }));
+    }
+    if (r.method == notes || r.method == source_notes) {
+        const auto* source = r.method == notes ? locate(project, ClipId{r.parent}).source
+                                               : find_source(project, SourceId{r.parent});
+        if (!source) throw Error(ErrorCode::missing, "Clip or MIDI source does not exist");
+        return reply(page(snapshot.revision, source->notes, r.offset, r.count, [](const Note& note) {
             return object({{"id", number(note.id.value)}, {"start", tick_value(note.data.start)},
                 {"duration", tick_value(note.data.duration)}, {"pitch", int(note.data.pitch)}, {"velocity", int(note.data.velocity)}});
         }));
@@ -614,7 +630,8 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == preview) {
         const auto candidate = state.preview(r.commands, r.base, creation_limit);
         return reply(object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
-            {"changed", candidate.state.revision != snapshot.revision}, {"created", serialize_ids(candidate.created)}}));
+            {"changed", candidate.state.revision != snapshot.revision}, {"created", serialize_ids(candidate.created)},
+            {"createdSources", serialize_ids(candidate.created_sources)}}));
     }
     if (r.replayable()) {
         if (r.id == grant.last_write && r.raw == grant.last_request && !grant.last_response.isVoid())
@@ -625,11 +642,12 @@ juce::var LiveSession::dispatch(const Request& r) {
         grant.last_write = r.id;
         const auto previous = snapshot.revision;
         try {
-            std::vector<std::uint64_t> created;
-            if (r.method == commit) created = state.commit(r.commands, r.base, creation_limit);
+            EditResult edited{};
+            if (r.method == commit) edited = state.commit_result(r.commands, r.base, creation_limit);
             else state.history(r.method == redo, r.base);
             grant.last_response = reply(object({{"revision", number(snapshot.revision)},
-                {"changed", previous != snapshot.revision}, {"created", serialize_ids(created)}}));
+                {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},
+                {"createdSources", serialize_ids(edited.created_sources)}}));
         } catch (const Error& error) {
             grant.last_response = failure(r.id, code_name(error.code), error.what());
         }

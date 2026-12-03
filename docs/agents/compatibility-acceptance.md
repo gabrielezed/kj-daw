@@ -3,6 +3,7 @@
 | Contract to preserve | Required evidence before promotion |
 | --- | --- |
 | Project format 1 | Read known fixture and malformed examples, round-trip UTF-8, preserve IDs and allocator, reject unknown version |
+| Recoverable publication | [Process interruption suite](../verification/windows-project-recovery.md) for native writer coordination, both recoverable versions, failure preservation and idempotent cleanup |
 | Transaction | Same snapshot after failure, one success for two writers on one base, preview equality, undo/redo and ID non-reuse |
 | Headless route | Discovery declarations match supported command variants, preview/save/reopen parity and invalid output preservation |
 | Windows live route | Registry parity, revision-bound pages, read/write pairing, shared preview/commit/history, malicious or stale input rejection, project replacement, and an independent external client against the desktop |

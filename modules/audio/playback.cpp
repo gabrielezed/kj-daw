@@ -19,9 +19,14 @@ PlaybackPlan prepare_playback(const Project& project, unsigned rate) {
     validate(project);
     PlaybackPlan plan{rate, project.milli_bpm, playback_extent(project), 0, {}};
     const auto frame = [&](Tick tick) { return frame_at(tick, plan.tempo, rate).value; };
+    std::size_t occurrences = 0;
     for (const auto& track : project.tracks) {
         for (const auto& clip : track.clips) {
-            for (const auto& note : clip.notes) {
+            const auto& notes = source_of(project, clip).notes;
+            occurrences += notes.size();
+            if (occurrences > 262'144)
+                throw Error(ErrorCode::limit, "Playback expands more than 262144 MIDI note occurrences");
+            for (const auto& note : notes) {
                 const auto& data = note.data;
                 const auto begin = frame({clip.start.value + data.start.value});
                 const auto end = frame({clip.start.value + data.start.value + data.duration.value});

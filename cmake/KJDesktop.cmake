@@ -21,7 +21,7 @@ add_custom_target(kj-desktop-identity
 juce_add_gui_app(kj-desktop PRODUCT_NAME "KJ" COMPANY_NAME "KJ")
 add_dependencies(kj-desktop kj-desktop-identity)
 target_include_directories(kj-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_compile_definitions(kj-desktop PRIVATE KJ_BUILD_CONFIGURATION="$<CONFIG>")
+target_compile_definitions(kj-desktop PRIVATE KJ_BUILD_CONFIGURATION="$<CONFIG>" KJ_VERSION="${KJ_PRODUCT_VERSION}")
 target_compile_features(kj-desktop PRIVATE cxx_std_20)
 target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
 target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
@@ -46,7 +46,8 @@ endif()
 add_custom_command(TARGET kj-desktop POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${PROJECT_SOURCE_DIR}/tests/fixtures/evening-desktop.kj"
-            "$<TARGET_FILE_DIR:kj-desktop>/evening-desktop.kj"
+            "${PROJECT_SOURCE_DIR}/tests/fixtures/harbor-signals.kj"
+            "$<TARGET_FILE_DIR:kj-desktop>"
 )
 if(BUILD_TESTING)
     add_test(NAME desktop-workflow

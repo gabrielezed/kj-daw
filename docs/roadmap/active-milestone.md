@@ -1,7 +1,9 @@
-# AUDIO-FEEDBACK-01 Revision-pinned rendering and analysis
+# PATTERN-COMPOSITION Recoverable storage and reusable MIDI sources
 
-**Status: VERIFY.** API-004 adds bounded immutable reference rendering from an active revision or a candidate and separately scoped time-domain analysis over Windows IPC and MCP. See the [audio contract](../engineering/render-analysis.md) and [verification record](../verification/windows-render-analysis.md). The desktop and headless WAV paths retain PCM semantics. Headless file analysis uses the same DSP.
+**Status: VERIFY.** The increment on `codex/pattern-composition` is based on integrated [PR #4](https://github.com/gabrielezed/kj-daw/pull/4), with separate PERSIST-001 and ARR-001 checkpoints.
 
-The integrated baseline includes [PR #3](https://github.com/gabrielezed/kj-daw/pull/3). MIDI-001, MIDI-002, QA-001, API-001, API-002, MCP-001, API-003 and RT-001 keep their separate [acceptance gates](backlog.md). Owner authorization is required for integration. Owner-mediated native consent and live candidate comparison passed. The Codex host tool approvals, owner publication and undo, and multi-DPI dialog verification are separate gates.
+PERSIST-001 passed its [Windows process recovery gate](../verification/windows-project-recovery.md). Owner recovery, native dialog scaling, OS crash and physical power loss are separate. ARR-001 can now add independent source and placement lifetimes with a validated migration from format 1.
 
-Next, prioritize PERSIST-001 crash recovery for project saves. Define recoverable publication state and failure handling, verify crash points with synthetic versioned fixtures, and preserve the original project until recovery succeeds. This unlocks ARR-001 linked source and placement evolution and future durable export. Keep the system's in-memory signal feedback independent of these file guarantees.
+ARR-001 implements [reusable MIDI sources](../engineering/midi-patterns.md) and native, IPC and MCP editing. See the [verification record](../verification/windows-pattern-composition.md) and [owner walkthrough](../engineering/midi-patterns.md#desktop-walkthrough). Keep owner acceptance, native multi-DPI and the previous independent API-004 gates in the [backlog](backlog.md). Owner authorization is required for integration.
+
+The recommended next increment is TIME-001. A shared tempo and meter map gives musicians variable song timing and creates a testable sample-alignment baseline for later instrument lanes, step entry and recorded audio. Keep instrument, mix and asset work independently tracked.

@@ -57,12 +57,18 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
     const auto start = frame(ticks.start), end_frame = frame(ticks.end);
     if (end_frame - start > budget) throw Error(ErrorCode::limit, "Reference render exceeds 120 seconds");
     std::uint64_t work = 0;
+    std::size_t occurrences = 0;
     std::vector<Voice> voices;
     for (const auto& track : project.tracks) {
         check_audio_stop(stop);
         for (const auto& clip : track.clips) {
             check_audio_stop(stop);
-            for (const auto& note : clip.notes) {
+            if (clip.start >= ticks.end || clip.start.value + clip.length.value <= ticks.start.value) continue;
+            const auto& notes = source_of(project, clip).notes;
+            occurrences += notes.size();
+            if (occurrences > 1'000'000)
+                throw Error(ErrorCode::limit, "Reference render expands more than 1000000 MIDI note occurrences");
+            for (const auto& note : notes) {
                 check_audio_stop(stop);
                 const auto& data = note.data;
                 const Tick position{clip.start.value + data.start.value};

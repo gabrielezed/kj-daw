@@ -8,8 +8,8 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | project | foundation | Canonical value model, ownership and invariants |
 | commands | project, Threads | Serialized edits, base revisions, snapshots and bounded history |
 | api | commands | Versioned discovery and text batch adapter |
-| platform | foundation, Windows security/I/O and Threads for desktop IPC | Same-directory staged publication and local named pipe |
-| persistence | project, platform | Project record codec and file loading/saving |
+| platform | foundation, Windows security/I/O and Threads for desktop IPC | Native writer ownership, durability operations, staged replacement and local named pipe |
+| persistence | project, platform | Historical project decoders, file loading and recoverable publication |
 | audio | project, platform, Threads | Reference synthesis, signal analysis, bounded offline worker and WAV sink |
 | headless | api, persistence, audio | Process composition, arguments and exit status |
 | desktop (optional) | api, persistence, audio, JUCE GUI basics and audio devices, platform on Windows | Native lifecycle, workspace session host, authorization gateway and transport/device adapters |

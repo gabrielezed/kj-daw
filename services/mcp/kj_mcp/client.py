@@ -249,6 +249,7 @@ class LiveClient:
                     offset: int, limit: int) -> dict:
         binding = self._bound(session)
         method = {"tracks": "tracks.list", "clips": "clips.list", "notes": "midi.notes.list",
+                  "sources": "sources.list", "source_notes": "sources.notes.list",
                   "selection": "ui.selection.get"}[kind]
         if kind == "selection":
             if base is not None or parent is not None or offset != 0 or limit != 128:
@@ -256,6 +257,8 @@ class LiveClient:
             result = await self._bound_call(binding, method)
             for key in ("trackId", "clipId"):
                 decode_id(result.get(key), allow_empty=True)
+            if "sourceId" in result:
+                decode_id(result["sourceId"], allow_empty=True)
             for key in ("noteIds", "clipIds"):
                 if not isinstance(result.get(key), list) or len(result[key]) > 128:
                     raise LiveError("response")
@@ -263,9 +266,10 @@ class LiveClient:
                     decode_id(value)
             return result
         current = revision(base)
-        if kind == "tracks" and parent is not None:
+        needs_parent = kind in ("clips", "notes", "source_notes")
+        if not needs_parent and parent is not None:
             raise LiveError("arguments")
-        owner = " " + entity_id(parent) if kind != "tracks" else ""
+        owner = " " + entity_id(parent) if needs_parent else ""
         result = await self._bound_call(binding, method, f"{current}{owner} {offset} {limit}")
         if (result.get("revision") != current or not isinstance(result.get("items"), list)
                 or len(result["items"]) > limit):
@@ -274,6 +278,8 @@ class LiveClient:
             if not isinstance(item, dict):
                 raise LiveError("response")
             decode_id(item.get("id"))
+            if "sourceId" in item:
+                decode_id(item["sourceId"])
         return result
 
     async def transaction(self, session: str, base: str, operations: list[dict], commit: bool) -> dict:
@@ -309,8 +315,11 @@ class LiveClient:
                 raise LiveError("response", sent=True)
             try:
                 revision(result.get("revision"))
-                for created in result["created"]:
-                    entity_id(created)
+                for values in (result["created"], result.get("createdSources", [])):
+                    if not isinstance(values, list):
+                        raise LiveError("response")
+                    for created in values:
+                        entity_id(created)
             except LiveError:
                 raise LiveError("response", sent=True) from None
         except anyio.get_cancelled_exc_class():

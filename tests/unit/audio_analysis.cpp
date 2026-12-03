@@ -14,10 +14,11 @@ using namespace std::chrono_literals;
 using Catch::Matchers::WithinAbs;
 
 Project score() {
-    MidiClip clip{{2}, "Tone", {100}, {4000}, {
+    MidiClip clip{{2}, "Tone", {100}, {4000}, {1}};
+    MidiSource source{{1}, "Tone", {4000}, {
         {{3}, {{0}, {3000}, 69, 100}},
         {{4}, {{200}, {500}, 57, 78}}}};
-    return {"Tones", 120'000, 6, {{{1}, "Instrument", {std::move(clip)}}}};
+    return {"Tones", 120'000, 6, {{{1}, "Instrument", {std::move(clip)}}}, {std::move(source)}, 2};
 }
 
 AudioJobInfo finished(AudioJobs& jobs, const std::string& id, AudioJobKind kind) {
@@ -82,7 +83,7 @@ TEST_CASE("Known constant, calibrated sine and orthogonal tone mix have expected
 
 TEST_CASE("Reference excerpts preserve overlap, phase, envelopes and saturation", "[audio]") {
     auto project = score();
-    auto& notes = project.tracks.front().clips.front().notes;
+    auto& notes = project.sources.front().notes;
     for (std::uint64_t id = 6; id < 16; ++id) {
         auto tone = notes.front();
         tone.id = {id};
@@ -102,6 +103,7 @@ TEST_CASE("Reference excerpts preserve overlap, phase, envelopes and saturation"
     CHECK_THROWS_AS(render_signal(project, {48'000, TickRange{{4099}, {4101}}}), Error);
     auto long_score = score();
     long_score.tracks.front().clips.front().length = {kj::max_tick - 100};
+    long_score.sources.front().length = {kj::max_tick - 100};
     CHECK_THROWS_AS(render_signal(long_score, {}), Error);
     const auto silent_excerpt = render_signal(long_score, {48'000, TickRange{{kj::max_tick - 200}, {kj::max_tick}}});
     CHECK(analyze_signal(silent_excerpt.audio).peak == 0);
@@ -163,7 +165,8 @@ TEST_CASE("Audio worker enforces aggregate reservations and cancels queued or ru
     auto& clip = dense.tracks.front().clips.front();
     clip.start = {};
     clip.length = {230400};
-    clip.notes = {{{3}, {{0}, {230400}, 69, 120}}, {{4}, {{0}, {230400}, 57, 90}}};
+    dense.sources.front().length = clip.length;
+    dense.sources.front().notes = {{{3}, {{0}, {230400}, 69, 120}}, {{4}, {{0}, {230400}, 57, 90}}};
     const auto source = std::make_shared<const Project>(dense);
     const RenderSource pinned{source, "session", 1, {}};
     {

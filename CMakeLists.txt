@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(KJ VERSION 0.1.0 LANGUAGES CXX)
+set(KJ_PRODUCT_VERSION "${PROJECT_VERSION}-alpha.3")
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -49,8 +50,8 @@ kj_module(foundation modules/foundation/foundation.cpp modules/foundation/record
 kj_module(project modules/project/project.cpp)
 kj_module(commands modules/commands/session.cpp)
 kj_module(api modules/api/api.cpp)
-kj_module(platform modules/platform/atomic_file.cpp)
-kj_module(persistence modules/persistence/persistence.cpp)
+kj_module(platform modules/platform/atomic_file.cpp modules/platform/project_file.cpp)
+kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp)
 kj_module(audio modules/audio/render.cpp modules/audio/playback.cpp
     modules/audio/analysis.cpp modules/audio/audio_jobs.cpp)
 target_link_libraries(kj_project PUBLIC kj_foundation)
@@ -66,7 +67,7 @@ target_link_libraries(kj_audio PUBLIC kj_project PRIVATE kj_platform Threads::Th
 
 add_executable(kj-headless apps/headless/main.cpp)
 kj_configure(kj-headless)
-target_compile_definitions(kj-headless PRIVATE KJ_VERSION="${PROJECT_VERSION}-alpha.1")
+target_compile_definitions(kj-headless PRIVATE KJ_VERSION="${KJ_PRODUCT_VERSION}")
 target_link_libraries(kj-headless PRIVATE kj_api kj_persistence kj_audio)
 if(MINGW)
     target_link_options(kj-headless PRIVATE -municode)
