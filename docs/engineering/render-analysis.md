@@ -25,24 +25,24 @@ Spectral estimates, loudness, transients, stereo, asset analysis and live analys
 
 ## Admission, ownership and budgets
 
-The desktop control thread checks exact scopes, session, revision and canonical candidate validity. The single FIFO audio worker schedules, synthesizes and measures off the message and device threads. Submission returns a queued receipt, even when work completes before the next request. Any approved client can discover the extension. Rendering requires explicit `project.read` and `audio.render`; candidate rendering also requires `project.write`. Analysis requires `audio.analyze` and an already completed render owned by that same grant. Legacy grants remain project-only. A valid grant plus its original session is mandatory for each request. Job IDs are random, and the registry enforces owner and job kind. There is no sharing, raw PCM endpoint or remote file publication.
+The desktop control thread checks exact scopes, session, revision and canonical candidate validity. The single FIFO audio worker schedules, synthesizes and measures off the message and device threads. Submission returns a queued receipt, even when work completes before the next request. Any approved client can discover the extension. Rendering requires explicit `project.read` and `audio.render`. Candidate rendering also requires `project.write`. Analysis requires `audio.analyze` and an already completed render owned by that same grant. Legacy grants remain project-only. A valid grant plus its original session is mandatory for each request. Job IDs are random, and the registry enforces owner and job kind. There is no sharing, raw PCM endpoint or remote file publication.
 
 | Bound | Initial limit |
 | --- | --- |
 | Render output | Mono, 8,000–192,000 Hz, 120 s, up to 23,040,000 frames or 46,080,000 PCM bytes |
 | Synthesis work | 60,000,000 intersecting scheduled note-frames, conservatively including Nyquist-filtered voices |
 | Workers and active jobs | One worker, four active jobs total including up to three waiting behind a running worker |
-| Project references | Up to four active immutable sources, each bounded by the project model; candidates use live limits of 64 commands and 8,192 new IDs |
+| Project references | Up to four active immutable sources, each bounded by the project model. Candidates use live limits of 64 commands and 8,192 new IDs |
 | Retained entries | Twelve total, shared across grants, including queued jobs and terminal notices |
-| PCM reservations | 96 MiB aggregate, including queued, running, retained and analysis-pinned PCM; whole renders reserve the per-rate maximum until frame count is known |
+| PCM reservations | 96 MiB aggregate, including queued, running, retained and analysis-pinned PCM. Whole renders reserve the per-rate maximum until frame count is known |
 | Worker scratch | One float buffer up to 92,160,000 bytes plus one voice list bounded by the 100,000-entity project cap |
 | Analysis | One scan of at most 23,040,000 mono frames, at most 256 waveform bins |
-| Lifetime | Two minutes from admission to finish, then two minutes from result publication; expiry leaves a 30-second bounded notice |
-| Framing and rate | Existing one-slot mailbox polled at 30 Hz, 70 KiB request and 2 MiB response ceilings; lists contain at most 12 compact entries |
+| Lifetime | Two minutes from admission to finish, then two minutes from result publication. Expiry leaves a 30-second bounded notice |
+| Framing and rate | Existing one-slot mailbox polled at 30 Hz, 70 KiB request and 2 MiB response ceilings. Lists contain at most 12 compact entries |
 
 Duration and scheduled work are checked before allocating the sample mix. PCM reserved bytes shrink to the actual frame count on success. An admitted analysis can finish after explicit release of its source handle. Its immutable source and reservation remain pinned until the analysis finishes. Source expiry also permits already admitted analysis to finish subject to that analysis job's own deadline.
 
-Queued cancellation discards inputs without starting work. Running cancellation is cooperative during project scanning, voice scheduling, synthesis, conversion and analysis, normally checked within 4,096 samples. Bounded buffer allocation is synchronous within the worker. Cancellation and publication share a lock: a cancellation that acquires it first prevents publication; if completion won, cancel returns completed. Release accepts terminal jobs. Expiry clears retained outputs. Revocation, grant expiry, disconnect RPC, project replacement and stopping the gateway discard results and cancel pending work. Desktop destruction joins the worker. A dropped per-request connection or cancelled MCP tool call can leave admitted work running. Normal adapter exit sends disconnect; a killed adapter is bounded by the same expiry and resource limits.
+Queued cancellation discards inputs without starting work. Running cancellation is cooperative during project scanning, voice scheduling, synthesis, conversion and analysis, normally checked within 4,096 samples. Bounded buffer allocation is synchronous within the worker. Cancellation and publication share a lock. A cancellation that acquires it first prevents publication. If completion won, cancel returns completed. Release accepts terminal jobs. Expiry clears retained outputs. Revocation, grant expiry, disconnect RPC, project replacement and stopping the gateway discard results and cancel pending work. Desktop destruction joins the worker. A dropped per-request connection or cancelled MCP tool call can leave admitted work running. Normal adapter exit sends disconnect. A killed adapter is bounded by the same expiry and resource limits.
 
 ## Live methods
 
