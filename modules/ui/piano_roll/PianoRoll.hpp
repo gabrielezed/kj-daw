@@ -24,17 +24,19 @@ public:
     std::int64_t snap{ticks_per_quarter / 4};
 
     void changed_clip() {
-        if (shown_clip == state.selection.clip && shown_generation == state.generation) return;
+        const auto v = state.selection.editing(*state.view.project);
+        const auto source = v.source ? v.source->id : SourceId{};
+        if (shown_clip == state.selection.clip && shown_source == source && shown_generation == state.generation) return;
         shown_clip = state.selection.clip;
+        shown_source = source;
         shown_generation = state.generation;
         cancel();
         timeline.offset = 0;
-        const auto v = locate(*state.view.project, shown_clip);
         int middle = 64;
         int highest = 64;
-        if (v.clip && !v.clip->notes.empty()) {
+        if (v.source && !v.source->notes.empty()) {
             const auto pitch_of = [](const Note& n) { return n.data.pitch; };
-            const auto [low, high] = std::ranges::minmax_element(v.clip->notes, {}, pitch_of);
+            const auto [low, high] = std::ranges::minmax_element(v.source->notes, {}, pitch_of);
             middle = static_cast<int>((low->data.pitch + high->data.pitch) / 2);
             highest = static_cast<int>(high->data.pitch);
         }
@@ -51,13 +53,13 @@ public:
 
     void paint(juce::Graphics& g) override {
         const auto& p = theme.colors;
-        const auto v = locate(*state.view.project, state.selection.clip);
+        const auto v = state.selection.editing(*state.view.project);
         g.fillAll(p.well);
         g.setColour(p.panel);
         g.fillRect(0, 0, getWidth(), ruler_height);
         g.fillRect(0, 0, keyboard_width, getHeight());
-        if (!v.clip) {
-            text(g, "Select a MIDI clip to edit its notes", {14, 42, getWidth() - 28, 22}, p.muted);
+        if (!v.source) {
+            text(g, "Select a MIDI clip or pattern to edit its notes", {14, 42, getWidth() - 28, 22}, p.muted);
             return;
         }
         text(g, "PITCH", {11, 0, keyboard_width - 12, ruler_height}, p.muted, 11, true);
@@ -89,7 +91,7 @@ public:
         text(g, "127", {9, notes_bottom() + 21, keyboard_width - 12, 14}, p.muted, 10);
         text(g, "1", {9, getHeight() - 17, keyboard_width - 12, 13}, p.muted, 10);
 
-        const auto end = timeline.x(v.clip->length.value);
+        const auto end = timeline.x(v.source->length.value);
         {
             juce::Graphics::ScopedSaveState guard(g);
             g.reduceClipRegion(keyboard_width, 0, getWidth() - keyboard_width, getHeight());
@@ -98,19 +100,19 @@ public:
             const auto outside = std::clamp(static_cast<int>(end), 0, length);
             g.setColour(p.backdrop.withAlpha(0.7f));
             g.fillRect(outside, ruler_height, length - outside, getHeight() - ruler_height);
-            draw_grid(g, p, timeline, length, getHeight(), v.clip->length.value);
+            draw_grid(g, p, timeline, length, getHeight(), v.source->length.value);
             g.setColour(p.line);
             g.drawHorizontalLine(notes_bottom(), 0, static_cast<float>(length));
             g.drawVerticalLine(static_cast<int>(end), 0, static_cast<float>(getHeight()));
-            for (std::size_t index = 0; index < v.clip->notes.size(); ++index) {
-                const auto& note = v.clip->notes[index];
+            for (std::size_t index = 0; index < v.source->notes.size(); ++index) {
+                const auto& note = v.source->notes[index];
                 draw_velocity(g, p, note, state.selection.notes.contains(note.id),
                               handle_offset(index));
             }
             {
                 juce::Graphics::ScopedSaveState note_guard(g);
                 g.reduceClipRegion(0, ruler_height, length, notes_bottom() - ruler_height);
-                for (const auto& note : v.clip->notes) {
+                for (const auto& note : v.source->notes) {
                     const auto selected = state.selection.notes.contains(note.id);
                     draw_note(g, p, note.data, selected, selected && moving() ? 0.30f : 1.0f);
                 }
@@ -140,9 +142,11 @@ public:
                 g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(notes_bottom() + 4), 40.0f, 19.0f, 3.0f);
                 text(g, juce::String(value), {x + 5, notes_bottom() + 4, 38, 19}, p.accent, 12, true);
             }
-            const auto relative = playhead.value - v.clip->start.value;
-            if (relative >= 0 && relative <= v.clip->length.value)
-                draw_playhead(g, p, timeline.x(relative), getHeight());
+            if (v.clip) {
+                const auto relative = playhead.value - v.clip->start.value;
+                if (relative >= 0 && relative <= v.source->length.value)
+                    draw_playhead(g, p, timeline.x(relative), getHeight());
+            }
         }
         g.setColour(hasKeyboardFocus(false) ? p.focus : p.line);
         g.drawVerticalLine(keyboard_width - 1, 0, static_cast<float>(getHeight()));
@@ -151,16 +155,16 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
-        const auto v = locate(*state.view.project, state.selection.clip);
-        if (!v.clip) return;
+        const auto v = state.selection.editing(*state.view.project);
+        if (!v.source) return;
         if (e.x < keyboard_width) {
             if (!e.mods.isPopupMenu() && e.y >= ruler_height && e.y < notes_bottom()) play_key_at(e.y);
             return;
         }
-        const auto& clip = *v.clip;
+        const auto& clip = *v.source;
         const auto tick = timeline.tick(e.x - keyboard_width);
         if (e.y < ruler_height) {
-            if (seek) seek({clip.start.value + std::clamp(snap_to(tick, snap), std::int64_t{}, clip.length.value)});
+            if (seek && v.clip) seek({v.clip->start.value + std::clamp(snap_to(tick, snap), std::int64_t{}, clip.length.value)});
             return;
         }
         state.selection.piano = true;
@@ -219,10 +223,10 @@ public:
         }
         if (!gesture || gesture->generation != state.generation || gesture->base != state.view.revision) return;
         auto& d = *gesture;
-        const auto view = locate(*state.view.project, d.clip);
-        if (!view.clip) return;
+        const auto* source = find_source(*state.view.project, d.source);
+        if (!source) return;
         d.point = e.getPosition();
-        const auto& clip = *view.clip;
+        const auto& clip = *source;
         if (d.mode == Mode::box) {
             d.changed = e.getDistanceFromDragStart() > 2;
         } else if (d.mode == Mode::create) {
@@ -262,8 +266,8 @@ public:
         if (!d.changed) { cancel(); return; }
         try {
             if (d.mode == Mode::box) {
-                if (const auto v = locate(*state.view.project, d.clip); v.clip) {
-                    for (const auto& note : v.clip->notes) {
+                if (const auto* source = find_source(*state.view.project, d.source)) {
+                    for (const auto& note : source->notes) {
                         if (drag_box().intersects(note_box(note.data).translated(keyboard_width, 0).getSmallestIntegerContainer()))
                             state.selection.notes.insert(note.id);
                     }
@@ -271,7 +275,7 @@ public:
                 state.publish();
             } else if (d.mode == Mode::create) {
                 const auto created = d.created;
-                const std::array<Command, 1> commands{AddNote{d.clip, created}};
+                const std::array<Command, 1> commands{AddSourceNote{d.source, created}};
                 const auto ids = state.commit(commands, d.base);
                 state.selection.notes = {{ids.front()}};
                 last_duration = created.duration.value;
@@ -281,7 +285,7 @@ public:
                 std::vector<NoteId> ids;
                 ids.reserve(d.notes.size());
                 for (const auto& note : d.notes) ids.push_back(note.id);
-                const std::array<Command, 1> commands{MoveNotes{d.clip, {d.delta}, d.pitch_delta, std::move(ids)}};
+                const std::array<Command, 1> commands{MoveSourceNotes{d.source, {d.delta}, d.pitch_delta, std::move(ids)}};
                 state.commit(commands, d.base);
             } else {
                 std::vector<Command> commands;
@@ -300,12 +304,12 @@ public:
     }
 
     void mouseMove(const juce::MouseEvent& e) override {
-        const auto v = locate(*state.view.project, state.selection.clip);
-        const auto* hit = v.clip && e.y < notes_bottom() ? note_hit(e.getPosition(), *v.clip) : nullptr;
+        const auto v = state.selection.editing(*state.view.project);
+        const auto* hit = v.source && e.y < notes_bottom() ? note_hit(e.getPosition(), *v.source) : nullptr;
         const auto edge = hit && resize_edge(*hit, e.x);
         setMouseCursor(edge ? juce::MouseCursor::LeftRightResizeCursor
-            : v.clip && !hit && e.x >= keyboard_width && e.y >= ruler_height && e.y < notes_bottom() &&
-              timeline.tick_at(e.x - keyboard_width) < static_cast<double>(v.clip->length.value) ? juce::MouseCursor::CrosshairCursor
+            : v.source && !hit && e.x >= keyboard_width && e.y >= ruler_height && e.y < notes_bottom() &&
+              timeline.tick_at(e.x - keyboard_width) < static_cast<double>(v.source->length.value) ? juce::MouseCursor::CrosshairCursor
             : juce::MouseCursor::NormalCursor);
     }
 
@@ -342,6 +346,7 @@ private:
     WorkspaceState& state;
     Theme& theme;
     ClipId shown_clip;
+    SourceId shown_source;
     std::uint64_t shown_generation{};
     int top_pitch{75};
     int pitch_height{12};
@@ -353,7 +358,7 @@ private:
         Mode mode;
         Revision base;
         std::uint64_t generation;
-        ClipId clip;
+        SourceId source;
         juce::Point<int> origin, point;
         std::vector<Note> notes;
         NoteData created;
@@ -409,7 +414,7 @@ private:
         return x - keyboard_width >= box.getRight() - width;
     }
 
-    void cycle_note(juce::Point<int> point, const MidiClip& clip) {
+    void cycle_note(juce::Point<int> point, const MidiSource& clip) {
         const Note* first = nullptr;
         const Note* next = nullptr;
         bool passed_selected = false;
@@ -427,7 +432,7 @@ private:
         }
     }
 
-    const Note* note_hit(juce::Point<int> point, const MidiClip& clip) const {
+    const Note* note_hit(juce::Point<int> point, const MidiSource& clip) const {
         if (point.y < ruler_height || point.y >= notes_bottom()) return nullptr;
         const Note* top = nullptr;
         for (auto it = clip.notes.rbegin(); it != clip.notes.rend(); ++it) {
@@ -440,7 +445,7 @@ private:
     }
 
     int velocity_top(unsigned v) const { return getHeight() - 5 - static_cast<int>(v) * (velocity_height - 12) / 127; }
-    const Note* velocity_hit(juce::Point<int> point, const MidiClip& clip) const {
+    const Note* velocity_hit(juce::Point<int> point, const MidiSource& clip) const {
         const Note* result = nullptr;
         float minimum = 100.0f;
         for (std::size_t index = 0; index < clip.notes.size(); ++index) {

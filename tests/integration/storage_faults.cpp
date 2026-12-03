@@ -14,6 +14,8 @@ namespace kj {
 void storage_checkpoint(std::string_view name) {
     if (point == "storage-full" && name == "partial-payload")
         throw Error(ErrorCode::io, "Injected storage write failure");
+    if (point == "confirmation-error" && name == "after-publication")
+        throw Error(ErrorCode::io, "Injected failure after the native move");
     if (name != point) return;
     std::ofstream(checkpoint_file) << name;
     auto resume = checkpoint_file;

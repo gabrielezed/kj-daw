@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Join-Path $Work "storage-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $root | Out-Null
-$original = (Get-FileHash -LiteralPath $Fixture).Hash
+$goldenHash = (Get-FileHash -LiteralPath $Fixture).Hash
 $external = ('KJ-PROJECT 1', 'project "External" 120000 1', 'end' -join [Environment]::NewLine)
 
 function Assert($Condition, [string]$Message) {
@@ -25,9 +25,14 @@ function Run([string[]]$Arguments, [string]$Pattern = '', [int]$Exit = 0) {
 
 function Fixture([string]$Name) {
     $path = Join-Path $root "$Name.kj"
-    Copy-Item -LiteralPath $Fixture -Destination $path
+    Copy-Item -LiteralPath $baseline -Destination $path
     return $path
 }
+
+$baseline = Join-Path $root 'baseline-v2.kj'
+Run @('migrate', $Fixture, $baseline)
+$original = (Get-FileHash -LiteralPath $baseline).Hash
+Assert ((Get-FileHash -LiteralPath $Fixture).Hash -eq $goldenHash) 'Migration modified the golden original'
 
 function Original([string]$Path) {
     Assert ((Get-FileHash -LiteralPath $Path).Hash -eq $original) "Original changed: $Path"
@@ -129,7 +134,7 @@ Run @('inspect', $path) 'Writer released'
 $path = Fixture 'read-only-target'
 [IO.File]::SetAttributes($path, [IO.FileAttributes]::ReadOnly)
 try {
-    Run @('new', $path, 'Denied') 'Save could not be confirmed' 1
+    Run @('new', $path, 'Denied') 'Save failed. The previous state and recovery candidate were kept' 1
     Original $path
     Run @('recover', $path, 'status') 'saved=yes candidate=yes'
 } finally {
@@ -138,12 +143,25 @@ try {
 Run @('recover', $path, 'keep-saved')
 Original $path
 
+$path = Fixture 'hard-linked-project'
+$alias = Join-Path $root 'hard-link.kj'
+New-Item -ItemType HardLink -Path $alias -Target $path | Out-Null
+Run @('new', $alias, 'Denied') 'Publication requires a regular file with one name' 1
+Run @('inspect', $alias) 'Evening Study'
+Original $path
+
 $path = Fixture 'workspace-failure'
 $signal = Join-Path $root 'unused'
 $result = (& $Faults dirty $path storage-full $signal | Out-String)
 Assert ($LASTEXITCODE -eq 0 -and $result -match 'Workspace edits retained') 'Storage failure cleared the dirty workspace'
 Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=yes'
 Original $path
+
+$path = Fixture 'workspace-uncertain'
+$result = (& $Faults dirty $path confirmation-error $signal | Out-String)
+Assert ($LASTEXITCODE -eq 0 -and $result -match 'Workspace edits retained') 'Uncertain save cleared the dirty workspace'
+Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
+Run @('inspect', $path) 'track .* "Unsaved"'
 
 $path = Fixture 'external-edit'
 $checkpoint = Start-Checkpoint dirty $path 'dirty-ready'

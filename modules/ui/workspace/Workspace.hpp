@@ -3,6 +3,7 @@
 #include "../arrangement/Arrangement.hpp"
 #include "../inspector/Inspector.hpp"
 #include "../piano_roll/PianoRoll.hpp"
+#include "../patterns/PatternLibrary.hpp"
 #include "../transport/Transport.hpp"
 #ifdef _WIN32
 #include "../core/LiveSession.hpp"
@@ -15,7 +16,8 @@ enum Action {
     new_project = 1, open_project, open_demo, save, save_as, export_wave,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
-    live_enable, live_review, live_revoke, live_disable, recover_project
+    live_enable, live_review, live_revoke, live_disable, recover_project,
+    pattern_library, duplicate_linked, make_unique, open_pattern_demo
 };
 
 class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
@@ -92,13 +94,14 @@ private:
     Arrangement arrangement;
     PianoRoll roll;
     Inspector inspector;
+    PatternLibrary patterns{state, theme};
     std::unique_ptr<juce::CallOutBox> properties_popup;
     juce::MenuBarComponent menu;
     Splitter splitter;
     TimelineScroll arrange_scroll, roll_scroll;
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ MIDI Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
-        piano_button{"Piano Roll"}, audio_button{"Audio"};
+        piano_button{"Piano Roll"}, patterns_button{"Patterns"}, audio_button{"Audio"};
     juce::TextEditor tempo;
     juce::ComboBox snap, tool, lane_height;
     juce::Label position, elapsed, tempo_label, meter, arrange_title, context, status, device_label;
@@ -110,6 +113,7 @@ private:
     bool export_busy{};
     bool dark{};
     bool show_piano{true};
+    bool show_patterns{};
     int lower_height{330};
     std::uint64_t current_generation{};
     Revision layout_revision{~Revision{}};

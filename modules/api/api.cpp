@@ -80,6 +80,25 @@ constexpr std::array operations{
         "midi.quantize-notes", "clip:clipId step:tick notes:noteIds"),
     operation<[](Record& r) { return DuplicateNotes{entity<ClipId>(r), note_ids(r)}; }>(
         "midi.duplicate-notes", "clip:clipId notes:noteIds"),
+    operation<[](Record& r) { return AddSource{r.name(), tick(r)}; }>("sources.add", "name:string length:tick"),
+    operation<[](Record& r) { return RenameSource{entity<SourceId>(r), r.name()}; }>("sources.rename", "source:sourceId name:string"),
+    operation<[](Record& r) { return ResizeSource{entity<SourceId>(r), tick(r)}; }>("sources.resize", "source:sourceId length:tick"),
+    operation<[](Record& r) { return DuplicateSource{entity<SourceId>(r), r.name()}; }>("sources.duplicate", "source:sourceId name:string"),
+    operation<[](Record& r) { return RemoveSource{entity<SourceId>(r)}; }>("sources.remove", "source:sourceId"),
+    operation<[](Record& r) { return PlaceSource{entity<SourceId>(r), entity<TrackId>(r), r.name(), tick(r)}; }>(
+        "clips.place-source", "source:sourceId track:trackId name:string start:tick"),
+    operation<[](Record& r) { return DuplicateLinked{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>(
+        "clips.duplicate-linked", "clip:clipId track:trackId start:tick"),
+    operation<[](Record& r) { return MakeUnique{entity<ClipId>(r)}; }>("clips.make-unique", "clip:clipId"),
+    operation<[](Record& r) { return RebindClip{entity<ClipId>(r), entity<SourceId>(r)}; }>("clips.rebind-source", "clip:clipId source:sourceId"),
+    operation<[](Record& r) { return AddSourceNote{entity<SourceId>(r), note(r)}; }>(
+        "sources.add-note", "source:sourceId start:tick duration:tick pitch:u32 velocity:u32"),
+    operation<[](Record& r) { return MoveSourceNotes{entity<SourceId>(r), tick(r), r.integer<int>(), note_ids(r)}; }>(
+        "sources.move-notes", "source:sourceId offset:tick semitones:i32 notes:noteIds"),
+    operation<[](Record& r) { return QuantizeSourceNotes{entity<SourceId>(r), tick(r), note_ids(r)}; }>(
+        "sources.quantize-notes", "source:sourceId step:tick notes:noteIds"),
+    operation<[](Record& r) { return DuplicateSourceNotes{entity<SourceId>(r), note_ids(r)}; }>(
+        "sources.duplicate-notes", "source:sourceId notes:noteIds"),
 };
 static_assert([] {
     if (operations.size() != std::variant_size_v<Command>) return false;
@@ -102,7 +121,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         first = false;
         out << "{\"name\":\"" << key << "\",\"type\":\"" << type << "\",\"required\":true";
         if (type == "tick") {
-            const auto unit = key == "start" ? (operation_name.starts_with("midi.") ? "clip-tick" : "project-tick") : "tick";
+            const auto unit = key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
+                              operation_name.starts_with("midi.") ? "clip-tick" : "project-tick";
             out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" ? 0 : 1)
                 << ",\"maximum\":" << max_tick;
         } else if (key == "pitch" || key == "velocity" || key == "semitones") {
@@ -162,7 +182,7 @@ void write_discovery(std::ostream& stream) {
     stream << "\n],\"queries\":[\"project.snapshot\"],"
               "\"transactions\":[\"preview\",\"commit\",\"undo\",\"redo\"],"
               "\"access\":{\"liveSession\":false,\"scripting\":false,\"mcp\":false,"
-              "\"headless\":[\"new\",\"inspect\",\"validate\",\"preview\",\"apply\",\"render\"],"
+                  "\"headless\":[\"new\",\"inspect\",\"validate\",\"preview\",\"apply\",\"render\",\"recover\",\"migrate\"],"
               "\"history\":\"in-process\"}}\n";
 }
 

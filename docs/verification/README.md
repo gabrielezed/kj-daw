@@ -17,3 +17,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Windows render and analysis verification](windows-render-analysis.md) records numerical signal tests and the independent feedback workflow.
 
 [Windows project recovery verification](windows-project-recovery.md) records coordinated writes, interrupted publication and recovery evidence.
+
+[Windows pattern composition verification](windows-pattern-composition.md) records migration, playback and native and external composition parity.

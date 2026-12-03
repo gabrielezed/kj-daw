@@ -39,16 +39,18 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | Method | Header fields | Access and result |
 | --- | --- | --- |
 | `tracks.list` | `revision offset limit` | Read. Track `id` and `name`. |
-| `clips.list` | `revision trackId offset limit` | Read. Clip `id`, `name`, absolute `start` and `length`. |
-| `midi.notes.list` | `revision clipId offset limit` | Read. Note `id`, clip-relative `start`, `duration`, `pitch` and `velocity`. |
-| `ui.selection.get` | — | Read. `revision`, `trackId`, `clipId`, `clipIds`, `noteIds` and `truncated`. Each list is capped at 128 and zero means no primary track/clip. |
-| `transaction.preview` | `baseRevision` plus batch | Write. Returns observed `revision`, `candidateRevision`, `changed` and provisional `created` IDs. |
-| `transaction.commit` | `baseRevision` plus batch | Write. Returns resulting `revision`, `changed` and allocated `created` IDs, in allocation order. |
-| `history.undo`, `history.redo` | `baseRevision` | Write. Same receipt as commit with an empty `created` list. Shares history with the GUI. |
+| `clips.list` | `revision trackId offset limit` | Read. Clip `id`, `name`, absolute `start`, `length` and `sourceId`. |
+| `midi.notes.list` | `revision clipId offset limit` | Read. The clip's source note `id`, source-relative `start`, `duration`, `pitch` and `velocity`. |
+| `sources.list` | `revision offset limit` | Read. Source `id`, `name`, `length`, placement count `uses` and `noteCount`. |
+| `sources.notes.list` | `revision sourceId offset limit` | Read. Same source note records, including unplaced sources. |
+| `ui.selection.get` | — | Read. `revision`, `trackId`, `clipId`, `sourceId`, `clipIds`, `noteIds` and `truncated`. Lists are capped at 128. Zero means no primary track, clip or source. |
+| `transaction.preview` | `baseRevision` plus batch | Write. Returns observed `revision`, `candidateRevision`, `changed` and provisional `created` and `createdSources` IDs. |
+| `transaction.commit` | `baseRevision` plus batch | Write. Returns resulting `revision`, `changed`, and `created` and `createdSources` IDs in allocation order within each namespace. |
+| `history.undo`, `history.redo` | `baseRevision` | Write. Same receipt as commit with empty allocation lists. Shares history with the GUI. |
 
 Read pages return `revision`, `items`, `total` and `nextOffset`. Offsets use the order of the current immutable snapshot and begin at zero. `nextOffset` is null at the end. Use `session.describe` first and the same revision for every page. On `conflict`, discard mixed pages and refresh. Selection can change without revision movement. Poll `session.describe` on demand or at a modest rate such as 2 Hz to observe changes. `session` and `unauthorized` errors signal replacement or grant loss respectively. Durable history, files and event subscriptions remain outside this version.
 
-Preview never advances revision or history. Successful no-ops report `changed: false` and preserve revision and redo. All 16 operations are available through the canonical schema, subject to the live limits and base revision. Commit/undo/redo share a strictly increasing write request-ID sequence per grant. An exact byte-for-byte retry of the latest admitted write returns its retained receipt while the grant is valid. An older ID or a changed payload with the same ID returns `duplicate_request`. Aborted requests prior to admission and schema/authorization rejections do not consume write IDs. Other admitted write failures retain their receipt. There is no persisted replay ledger. On a lost response after revocation or restart, read the current session and decide what to submit.
+Preview never advances revision or history. Successful no-ops report `changed: false` and preserve revision and redo. All canonical operations are available through discovery, subject to the live limits and base revision. Commit/undo/redo share a strictly increasing write request-ID sequence per grant. An exact byte-for-byte retry of the latest admitted write returns its retained receipt while the grant is valid. An older ID or a changed payload with the same ID returns `duplicate_request`. Aborted requests prior to admission and schema/authorization rejections do not consume write IDs. Other admitted write failures retain their receipt. There is no persisted replay ledger. On a lost response after revocation or restart, read the current session and decide what to submit.
 
 ## Response envelope
 

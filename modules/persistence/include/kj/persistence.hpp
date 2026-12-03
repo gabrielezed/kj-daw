@@ -9,9 +9,9 @@
 
 namespace kj {
 
-inline constexpr unsigned project_format_version = 1;
+inline constexpr unsigned project_format_version = 2;
 
-Project read_project(std::istream& stream);
+Project read_project(std::istream& stream, unsigned* format = nullptr);
 void write_project(std::ostream& stream, const Project& project);
 Project load_project(const std::filesystem::path& path);
 void save_project(const std::filesystem::path& path, const Project& project);
@@ -20,6 +20,7 @@ struct ProjectRecovery {
     std::optional<Project> saved;
     std::optional<Project> candidate;
     bool interrupted{};
+    unsigned saved_format{};
 };
 
 // Holds publication ownership until closed. Uncoordinated reads can still use load_project.

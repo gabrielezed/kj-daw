@@ -25,6 +25,8 @@ Windows clients can observe or control the [shared transport](docs/engineering/l
 
 KJ saves projects with a single writer and can recover an interrupted save. Open the project for recovery choices, or use **File → Recover Project** and select its recovery folder if a first save was interrupted. The [project recovery guide](docs/engineering/project-recovery.md) also covers headless recovery.
 
+Use **Patterns** to build reusable single-lane MIDI phrases. **File → Open Harbor Signals** opens an editable 16-bar arrangement with linked repetitions and an independent variation. See the [desktop walkthrough](docs/engineering/midi-patterns.md#desktop-walkthrough) and [format migration](docs/engineering/project-formats.md).
+
 With a C++20 compiler, CMake 3.24 or newer and Ninja on PATH:
 
 ```powershell

@@ -105,6 +105,8 @@ async def run(args):
             assert first["total"] == 2 and second_page["nextOffset"] is None
             track = first["items"][0]["id"]
             clip, chord = [item["id"] for item in (await query("clips", base, parent=track))["items"]]
+            _, chord_source = (await query("sources", base))["items"]
+            source = chord_source["id"]
             note = (await query("notes", base, parent=clip))["items"][0]
             chord_notes = (await query("notes", base, parent=chord))["items"]
             offline = json.loads(subprocess.check_output([args.headless, "discover"], cwd=args.headless.parent))
@@ -123,6 +125,19 @@ async def run(args):
                 op("midi.move-notes", clip=chord, offset=240, semitones=2, notes=[chord_notes[0]["id"]]),
                 op("midi.quantize-notes", clip=chord, step=240, notes=[chord_notes[0]["id"]]),
                 op("midi.duplicate-notes", clip=chord, notes=[item["id"] for item in chord_notes]),
+                op("sources.add", name="Preview pattern", length=7680),
+                op("sources.rename", source=source, name="Preview source name"),
+                op("sources.resize", source=source, length=9600),
+                op("sources.duplicate", source=source, name="Independent pattern"),
+                op("sources.remove", source=source),
+                op("clips.place-source", source=source, track=track, name="Another placement", start=20000),
+                op("clips.duplicate-linked", clip=chord, track=track, start=20000),
+                op("clips.make-unique", clip=chord),
+                op("clips.rebind-source", clip=clip, source=source),
+                op("sources.add-note", source=source, start=1920, duration=480, pitch=65, velocity=76),
+                op("sources.move-notes", source=source, offset=240, semitones=2, notes=[chord_notes[0]["id"]]),
+                op("sources.quantize-notes", source=source, step=240, notes=[chord_notes[0]["id"]]),
+                op("sources.duplicate-notes", source=source, notes=[item["id"] for item in chord_notes]),
             ]
             assert sorted(edit["name"] for edit in samples) == sorted(catalog["operations"])
             for command, edit in zip(offline["commands"], samples):
@@ -131,7 +146,10 @@ async def run(args):
                 assert [(f["name"], f["type"]) for f in schema["fields"]] == [
                     (f["name"], f["type"]) for f in command["fields"]
                 ]
-                assert (await transaction(writer, base, [edit], preview=True))["revision"] == base
+                if command["name"] == "sources.remove":
+                    await transaction(writer, base, [edit], preview=True, error="invalid")
+                else:
+                    assert (await transaction(writer, base, [edit], preview=True))["revision"] == base
             assert (await status())["revision"] == base
             await transaction(writer, base, [op("midi.unknown", note="3")], error="method")
             await transaction(writer, base, [op("tracks.add", name="name\nmidi.remove-note 3")], error="arguments")
@@ -219,7 +237,7 @@ async def run(args):
             assert await anyio.to_thread.run_sync(app.wait, 5) == 0
             assert endpoint not in {item["endpoint"] for item in (await invoke(reader, "list_sessions"))["endpoints"]}
     print((directory / "desktop-live.txt").read_text(encoding="utf-8-sig"))
-    print("PASS: real desktops, separate MCP servers, all 16 registry operations previewed, shared history, grants, cancellation and shutdown")
+    print("PASS: real desktops, separate MCP servers, every registry operation exercised, shared history, grants, cancellation and shutdown")
     print(f"Evidence: {directory}")
 
 

@@ -18,7 +18,7 @@ static void storage_checkpoint(std::string_view) noexcept {}
 
 namespace {
 
-constexpr auto project_bytes = (max_entities + 3) * (max_record_bytes + 1);
+constexpr auto project_bytes = (2 * max_entities + 3) * (max_record_bytes + 1);
 constexpr std::size_t journal_bytes = 512;
 
 [[noreturn]] void inconsistent() {
@@ -52,6 +52,7 @@ std::string fingerprint(std::string_view bytes) {
 struct Document {
     Project project;
     std::string digest;
+    unsigned format;
 };
 
 std::optional<Document> document(const fs::path& path) {
@@ -59,7 +60,9 @@ std::optional<Document> document(const fs::path& path) {
     auto bytes = read_bytes(path, project_bytes);
     auto digest = fingerprint(bytes);
     std::istringstream input(std::move(bytes));
-    return Document{read_project(input), std::move(digest)};
+    unsigned format{};
+    auto project = read_project(input, &format);
+    return Document{std::move(project), std::move(digest), format};
 }
 
 std::string digest_of(const std::optional<Document>& value) {
@@ -246,8 +249,17 @@ struct ProjectStorage::Impl {
             if (!inspect().confirmed) inconsistent();
             storage_checkpoint("publication-confirmed");
         } catch (const std::exception& error) {
-            throw Error(ErrorCode::io, std::string("Save could not be confirmed. Reopen to check recovery. ") +
-                                      error.what());
+            bool prior_intact = false;
+            try {
+                const auto after_failure = inspect();
+                prior_intact = digest_of(after_failure.saved) == base &&
+                               digest_of(after_failure.candidate) == expected;
+            } catch (const std::exception&) {
+                // A failed observation leaves publication unconfirmed.
+            }
+            const auto message = prior_intact ? "Save failed. The previous state and recovery candidate were kept. "
+                                              : "Save could not be confirmed. Reopen to check recovery. ";
+            throw Error(ErrorCode::io, message + std::string(error.what()));
         }
         base = expected;
         proposed = "-";
@@ -262,14 +274,20 @@ struct ProjectStorage::Impl {
     bool interrupted{};
 };
 
-ProjectStorage::ProjectStorage(const fs::path& path) : impl_(std::make_unique<Impl>(path)) {}
+ProjectStorage::ProjectStorage(const fs::path& path) try : impl_(std::make_unique<Impl>(path)) {
+} catch (const fs::filesystem_error& error) {
+    throw Error(ErrorCode::io, "Cannot open project for saving: " + error.code().message());
+}
 ProjectStorage::~ProjectStorage() = default;
 const fs::path& ProjectStorage::path() const { return impl_->target; }
 
 ProjectRecovery ProjectStorage::open() const {
     auto current = impl_->unchanged();
     ProjectRecovery result{{}, {}, impl_->interrupted};
-    if (current.saved) result.saved = std::move(current.saved->project);
+    if (current.saved) {
+        result.saved_format = current.saved->format;
+        result.saved = std::move(current.saved->project);
+    }
     if (current.candidate) result.candidate = std::move(current.candidate->project);
     return result;
 }
@@ -278,6 +296,8 @@ void ProjectStorage::save(const Project& project) {
     auto& store = *impl_;
     validate(project);
     const auto current = store.unchanged();
+    if (current.saved && current.saved->format < project_format_version)
+        throw Error(ErrorCode::version, "Save to a new project file to preserve the original format");
     if (current.candidate || current.confirmed)
         throw Error(ErrorCode::conflict, "Resolve the interrupted save before saving to this project.");
     if (current.interrupted) store.clean();

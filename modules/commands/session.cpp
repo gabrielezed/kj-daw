@@ -30,11 +30,8 @@ auto& owner(std::vector<Parent>& parents, Key id, Children children) {
 }
 
 auto& notes(Project& project, NoteId id) {
-    for (auto& track : project.tracks) {
-        for (auto& clip : track.clips) {
-            if (find(clip.notes, id) != clip.notes.end()) return clip.notes;
-        }
-    }
+    for (auto& source : project.sources)
+        if (find(source.notes, id) != source.notes.end()) return source.notes;
     throw Error(ErrorCode::missing, "Note does not exist");
 }
 
@@ -45,7 +42,7 @@ void erase(std::vector<Entity>& entities, Key id) {
     entities.erase(result);
 }
 
-std::vector<std::size_t> note_indices(const MidiClip& clip, const std::vector<NoteId>& ids) {
+std::vector<std::size_t> note_indices(const MidiSource& clip, const std::vector<NoteId>& ids) {
     if (clip.length.value <= 0 || clip.length.value > max_tick)
         throw Error(ErrorCode::invalid, "Invalid clip length");
     if (ids.empty() || ids.size() > max_batch)
@@ -62,10 +59,16 @@ std::vector<std::size_t> note_indices(const MidiClip& clip, const std::vector<No
 struct Apply {
     Project& project;
     std::vector<std::uint64_t>& created;
+    std::vector<SourceId>& created_sources;
     std::size_t creation_limit;
 
+    void require_capacity() const {
+        if (created.size() + created_sources.size() >= creation_limit)
+            throw Error(ErrorCode::limit, "Transaction creation limit exceeded");
+    }
+
     std::uint64_t allocate() {
-        if (created.size() >= creation_limit) throw Error(ErrorCode::limit, "Transaction creation limit exceeded");
+        require_capacity();
         if (project.next_id > max_entity_id) throw Error(ErrorCode::limit, "Entity ID space exhausted");
         const auto id = project.next_id++;
         created.push_back(id);
@@ -73,12 +76,39 @@ struct Apply {
     }
 
     auto& clips(ClipId id) { return owner(project.tracks, id, &Track::clips); }
+    auto& placement(ClipId id) { return get(clips(id), id); }
+    MidiSource& source(SourceId id) {
+        if (auto* found = find_source(project, id)) return *found;
+        throw Error(ErrorCode::missing, "MIDI source does not exist");
+    }
+    MidiSource& source(ClipId id) { return source(placement(id).source); }
+
+    SourceId add_source(MidiSource value) {
+        require_capacity();
+        if (project.next_source_id > max_entity_id) throw Error(ErrorCode::limit, "Source ID space exhausted");
+        value.id = {project.next_source_id++};
+        const auto id = value.id;
+        project.sources.push_back(std::move(value));
+        created_sources.push_back(id);
+        return id;
+    }
+
+    SourceId clone_source(SourceId id, const std::string* name = nullptr) {
+        auto value = source(id);
+        if (name) value.name = *name;
+        for (auto& note : value.notes) note.id = {allocate()};
+        return add_source(std::move(value));
+    }
+
     void operator()(const SetTempo& cmd) { project.milli_bpm = cmd.milli_bpm; }
     void operator()(const AddTrack& cmd) { project.tracks.push_back({{allocate()}, cmd.name, {}}); }
     void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
     void operator()(const RemoveTrack& cmd) { erase(project.tracks, cmd.track); }
     void operator()(const AddClip& cmd) {
-        get(project.tracks, cmd.track).clips.push_back({{allocate()}, cmd.name, cmd.start, cmd.length, {}});
+        auto& target = get(project.tracks, cmd.track).clips;
+        const ClipId id{allocate()};
+        const auto source_id = add_source({{}, cmd.name, cmd.length, {}});
+        target.push_back({id, cmd.name, cmd.start, cmd.length, source_id});
     }
     void operator()(const MoveClip& cmd) {
         auto& current = clips(cmd.clip);
@@ -91,20 +121,69 @@ struct Apply {
         }
     }
     void operator()(const RenameClip& cmd) { get(clips(cmd.clip), cmd.clip).name = cmd.name; }
-    void operator()(const ResizeClip& cmd) { get(clips(cmd.clip), cmd.clip).length = cmd.length; }
+    void operator()(const ResizeClip& cmd) {
+        const auto& clip = placement(cmd.clip);
+        if (clip.length == cmd.length) return;
+        if (source_uses(project, clip.source) > 1)
+            throw Error(ErrorCode::invalid, "Make this placement unique or resize the shared source explicitly");
+        (*this)(ResizeSource{clip.source, cmd.length});
+    }
     void operator()(const DuplicateClip& cmd) {
-        auto copy = get(clips(cmd.clip), cmd.clip);
+        auto copy = placement(cmd.clip);
         copy.id = {allocate()};
         copy.start = cmd.start;
-        for (auto& note : copy.notes) note.id = {allocate()};
+        copy.source = clone_source(copy.source);
         get(project.tracks, cmd.track).clips.push_back(std::move(copy));
     }
-    void operator()(const RemoveClip& cmd) { erase(clips(cmd.clip), cmd.clip); }
-    void operator()(const AddNote& cmd) {
-        get(clips(cmd.clip), cmd.clip).notes.push_back({{allocate()}, cmd.note});
+    void operator()(const DuplicateLinked& cmd) {
+        auto copy = placement(cmd.clip);
+        copy.id = {allocate()};
+        copy.start = cmd.start;
+        get(project.tracks, cmd.track).clips.push_back(std::move(copy));
     }
-    void operator()(const MoveNotes& cmd) {
-        auto& clip = get(clips(cmd.clip), cmd.clip);
+    void operator()(const MakeUnique& cmd) {
+        auto& clip = placement(cmd.clip);
+        clip.source = clone_source(clip.source);
+    }
+    void operator()(const RebindClip& cmd) {
+        auto& clip = placement(cmd.clip);
+        clip.length = source(cmd.source).length;
+        clip.source = cmd.source;
+    }
+    void operator()(const AddSource& cmd) { add_source({{}, cmd.name, cmd.length, {}}); }
+    void operator()(const RenameSource& cmd) { source(cmd.source).name = cmd.name; }
+    void operator()(const ResizeSource& cmd) {
+        source(cmd.source).length = cmd.length;
+        for (auto& track : project.tracks)
+            for (auto& clip : track.clips)
+                if (clip.source == cmd.source) clip.length = cmd.length;
+    }
+    void operator()(const DuplicateSource& cmd) { clone_source(cmd.source, &cmd.name); }
+    void operator()(const RemoveSource& cmd) {
+        source(cmd.source);
+        const auto count = source_uses(project, cmd.source);
+        if (count != 0) {
+            std::string references;
+            std::size_t reported = 0;
+            for (const auto& track : project.tracks)
+                for (const auto& clip : track.clips)
+                    if (clip.source == cmd.source && reported++ < 8)
+                        references += " " + std::to_string(clip.id.value);
+            throw Error(ErrorCode::invalid, "MIDI source is used by " + std::to_string(count) +
+                                            " placement(s). Placement IDs:" + references);
+        }
+        erase(project.sources, cmd.source);
+    }
+    void operator()(const PlaceSource& cmd) {
+        const auto length = source(cmd.source).length;
+        get(project.tracks, cmd.track).clips.push_back({{allocate()}, cmd.name, cmd.start, length, cmd.source});
+    }
+    void operator()(const RemoveClip& cmd) { erase(clips(cmd.clip), cmd.clip); }
+    template<class Owner> void operator()(const InsertNote<Owner>& cmd) {
+        source(cmd.owner).notes.push_back({{allocate()}, cmd.note});
+    }
+    template<class Owner> void operator()(const ShiftNotes<Owner>& cmd) {
+        auto& clip = source(cmd.owner);
         if (cmd.offset.value < -max_tick || cmd.offset.value > max_tick ||
             cmd.semitones < -127 || cmd.semitones > 127)
             throw Error(ErrorCode::invalid, "Note movement is out of range");
@@ -120,8 +199,8 @@ struct Apply {
         }
     }
 
-    void operator()(const QuantizeNotes& cmd) {
-        auto& clip = get(clips(cmd.clip), cmd.clip);
+    template<class Owner> void operator()(const SnapNotes<Owner>& cmd) {
+        auto& clip = source(cmd.owner);
         const auto step = cmd.step.value;
         if (step <= 0 || step > max_tick) throw Error(ErrorCode::invalid, "Invalid quantization grid");
         for (auto index : note_indices(clip, cmd.notes)) {
@@ -135,8 +214,8 @@ struct Apply {
         }
     }
 
-    void operator()(const DuplicateNotes& cmd) {
-        auto& clip = get(clips(cmd.clip), cmd.clip);
+    template<class Owner> void operator()(const CopyNotes<Owner>& cmd) {
+        auto& clip = source(cmd.owner);
         const auto indices = note_indices(clip, cmd.notes);
         auto first = clip.length.value;
         std::int64_t last = 0;
@@ -198,10 +277,12 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     if (commands.empty() || commands.size() > max_batch) throw Error(ErrorCode::limit, "Invalid batch size");
     auto candidate = std::make_shared<Project>(*state_.project);
     std::vector<std::uint64_t> created;
-    for (const auto& command : commands) std::visit(Apply{*candidate, created, creation_limit}, command);
+    std::vector<SourceId> created_sources;
+    Apply apply{*candidate, created, created_sources, creation_limit};
+    for (const auto& command : commands) std::visit(apply, command);
     validate(*candidate);
     if (*candidate == *state_.project) return {state_, {}};
-    return {{state_.revision + 1, std::move(candidate)}, std::move(created)};
+    return {{state_.revision + 1, std::move(candidate)}, std::move(created), std::move(created_sources)};
 }
 
 EditResult Session::preview(Revision base, std::span<const Command> commands, std::size_t creation_limit) const {
@@ -226,6 +307,7 @@ Snapshot Session::restore(Revision base, History& source, History& destination) 
     if (source.empty()) throw Error(ErrorCode::history, "No history entry available");
     auto candidate = std::make_shared<Project>(*source.back());
     candidate->next_id = state_.project->next_id;
+    candidate->next_source_id = state_.project->next_source_id;
     remember(destination, state_.project);
     source.pop_back();
     state_ = {state_.revision + 1, std::move(candidate)};

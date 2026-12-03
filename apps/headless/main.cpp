@@ -22,6 +22,7 @@ constexpr auto usage =
     "kj-headless inspect PROJECT | validate PROJECT\n"
     "kj-headless recover PROJECT status|publish|keep-saved\n"
     "kj-headless recover PROJECT copy NEW_OUTPUT\n"
+    "kj-headless migrate PROJECT NEW_OUTPUT\n"
     "kj-headless preview PROJECT BATCH\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE\n"
@@ -104,6 +105,12 @@ int run(const std::vector<std::string>& args) {
         } else {
             throw Error(ErrorCode::invalid, "Invalid project recovery choice");
         }
+    } else if (size == 3 && op == "migrate") {
+        auto project = load_project(path(args[1]));
+        ProjectStorage destination(path(args[2]));
+        if (destination.open().saved)
+            throw Error(ErrorCode::conflict, "Migration requires a new output file");
+        destination.save(project);
     } else if ((size == 3 && op == "preview") || (size == 4 && op == "apply")) {
         Session session(load_project(path(args[1])));
         std::ifstream batch(path(args[2]), std::ios::binary);
@@ -129,6 +136,7 @@ int run(const std::vector<std::string>& args) {
         if (same_file(input, output)) throw Error(ErrorCode::invalid, "Render requires a separate output file");
         if (std::filesystem::exists(output)) {
             std::ifstream existing(output, std::ios::binary);
+            if (!existing) throw Error(ErrorCode::io, "Cannot check render destination");
             char signature[10]{};
             existing.read(signature, sizeof(signature));
             if (std::string_view(signature, sizeof(signature)) == "KJ-PROJECT")

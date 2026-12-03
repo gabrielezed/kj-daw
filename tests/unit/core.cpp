@@ -38,9 +38,9 @@ namespace {
 
 kj::Project project() {
     kj::Note note{{3}, {{240}, {480}, 69, 100}};
-    kj::MidiClip clip{{2}, "Study", {960}, {1920}, {note}};
+    kj::MidiClip clip{{2}, "Study", {960}, {1920}, {1}};
     kj::Track track{{1}, "Piano", {clip}};
-    return {"Counterpoint", 120'000, 4, {track}};
+    return {"Counterpoint", 120'000, 4, {track}, {{{1}, "Study", {1920}, {note}}}, 2};
 }
 
 } // namespace
@@ -81,7 +81,8 @@ TEST_CASE("Preview is isolated and committed IDs survive moves and history", "[c
     const auto edited = session.commit(0, batch);
     CHECK(*preview.state.project == *edited.state.project);
     CHECK(edited.state.project->tracks.front().clips.empty());
-    CHECK(edited.state.project->tracks.back().clips.front().notes.front().id.value == 3);
+    CHECK(kj::source_of(*edited.state.project, edited.state.project->tracks.back().clips.front())
+              .notes.front().id.value == 3);
     const auto old = session.undo(1);
     CHECK(old.project->tracks.front().clips.front().id.value == 2);
     CHECK(*session.redo(2).project == *edited.state.project);
@@ -131,7 +132,7 @@ TEST_CASE("Writers sharing a base cannot silently overwrite one another", "[cont
     CHECK(session.snapshot().revision == 1);
 }
 
-TEST_CASE("All discoverable batch operations resolve to their typed contract", "[contract]") {
+TEST_CASE("Legacy batch operations retain identities and ordering", "[contract]") {
     std::istringstream input(
         "KJ-EDIT 1\n"
         "project.set-tempo 132500\n"
@@ -152,7 +153,7 @@ TEST_CASE("All discoverable batch operations resolve to their typed contract", "
         "midi.quantize-notes 5 480 6\n"
         "midi.duplicate-notes 5 6\n");
     const auto commands = kj::read_batch(input);
-    REQUIRE(commands.size() == std::variant_size_v<kj::Command> + 1);
+    REQUIRE(commands.size() == 17);
     kj::Session session(project());
     const auto result = session.commit(0, commands);
     const auto& state = *result.state.project;
@@ -165,10 +166,11 @@ TEST_CASE("All discoverable batch operations resolve to their typed contract", "
     CHECK(clip.start.value == 3120);
     CHECK(clip.name == "Answer B");
     CHECK(clip.length.value == 1200);
-    REQUIRE(clip.notes.size() == 2);
-    CHECK(clip.notes.front().data == kj::NoteData{{480}, {360}, 76, 105});
-    CHECK(clip.notes.back().id.value == 9);
-    CHECK(clip.notes.back().data == kj::NoteData{{840}, {360}, 76, 105});
+    const auto& notes = kj::source_of(state, clip).notes;
+    REQUIRE(notes.size() == 2);
+    CHECK(notes.front().data == kj::NoteData{{480}, {360}, 76, 105});
+    CHECK(notes.back().id.value == 9);
+    CHECK(notes.back().data == kj::NoteData{{840}, {360}, 76, 105});
 }
 
 TEST_CASE("Persistence round trips names, ordering, scoped IDs and allocator", "[persistence]") {
@@ -187,7 +189,8 @@ TEST_CASE("Persistence round trips names, ordering, scoped IDs and allocator", "
 
 TEST_CASE("Malformed and unsupported project inputs fail closed", "[persistence]") {
     for (const auto* broken : {
-             "KJ-PROJECT 2\n",
+             "KJ-PROJECT 99\n",
+             "KJ-PROJECT 2\nproject \"x\" 120000 3 2\ntrack 1 \"T\"\nclip 2 \"C\" 0 1 1\nend\n",
              "KJ-PROJECT 1\nproject \"x\" 120000 3\ntrack 1 \"T\"\nclip 1 \"C\" 0 1\nend\n",
              "KJ-PROJECT 1\nproject \"x\" 120000 3\nclip 2 \"C\" 0 1\nend\n",
              "KJ-PROJECT 1\nproject \"x\" 120000 3\ntrack -1 \"T\"\nend\n",
@@ -213,13 +216,14 @@ TEST_CASE("The offline renderer aligns silence, notes and clip boundaries", "[au
     CHECK(kj::render_reference(source).mono == audio.mono);
     auto large = source;
     large.tracks.front().clips.front().length = {kj::max_tick - 960};
+    large.sources.front().length = {kj::max_tick - 960};
     CHECK_THROWS_AS(kj::render_reference(large), kj::Error);
 }
 
 TEST_CASE("Velocity affects signal amplitude and simultaneous voices mix", "[audio]") {
     auto source = project();
     const auto loud = kj::render_reference(source);
-    auto& notes = source.tracks.front().clips.front().notes;
+    auto& notes = source.sources.front().notes;
     notes.front().data.velocity = 50;
     const auto soft = kj::render_reference(source);
     source.next_id++;
@@ -240,8 +244,9 @@ TEST_CASE("Clip resize refuses note loss and duplication allocates fresh IDs", "
     REQUIRE(result.created == std::vector<std::uint64_t>{4, 5});
     const auto& clips = result.state.project->tracks.front().clips;
     REQUIRE(clips.size() == 2);
-    CHECK(clips.back().notes.front().id.value == 5);
-    CHECK(clips.back().notes.front().data == clips.front().notes.front().data);
+    const auto& copy = kj::source_of(*result.state.project, clips.back());
+    CHECK(copy.notes.front().id.value == 5);
+    CHECK(copy.notes.front().data == kj::source_of(*result.state.project, clips.front()).notes.front().data);
     CHECK(session.can_undo());
     session.undo(1);
     CHECK(session.can_redo());
@@ -249,7 +254,7 @@ TEST_CASE("Clip resize refuses note loss and duplication allocates fresh IDs", "
 
 TEST_CASE("Group MIDI edits preserve intervals and reject invalid batches atomically", "[contract]") {
     auto source = project();
-    source.tracks.front().clips.front().notes.push_back({{4}, {{365}, {240}, 74, 80}});
+    source.sources.front().notes.push_back({{4}, {{365}, {240}, 74, 80}});
     source.next_id = 5;
     kj::Session session(source);
     const std::array<kj::Command, 1> move{kj::MoveNotes{{2}, {240}, -2, {{3}, {4}}}};
@@ -257,7 +262,7 @@ TEST_CASE("Group MIDI edits preserve intervals and reject invalid batches atomic
     CHECK(session.snapshot().revision == 0);
     const auto changed = session.commit(0, move);
     CHECK(*changed.state.project == *preview.state.project);
-    const auto& notes = changed.state.project->tracks.front().clips.front().notes;
+    const auto& notes = changed.state.project->sources.front().notes;
     CHECK(notes[1].data.start.value - notes[0].data.start.value == 125);
     CHECK(notes[1].data.pitch - notes[0].data.pitch == 5);
     CHECK(notes[0].data.velocity == 100);
@@ -278,7 +283,119 @@ TEST_CASE("Group MIDI edits preserve intervals and reject invalid batches atomic
     CHECK(session.commit(undone.revision, no_op).state.project == undone.project);
     CHECK(session.snapshot().revision == undone.revision);
     CHECK(session.can_redo());
-    CHECK(session.redo(undone.revision).project->tracks.front().clips.front().notes.size() == 4);
+    CHECK(session.redo(undone.revision).project->sources.front().notes.size() == 4);
+}
+
+TEST_CASE("Linked placements share one source and Make Unique detaches its notes", "[contract][audio][persistence]") {
+    using namespace kj;
+    Session session(project());
+    const Command link[]{
+        DuplicateLinked{{2}, {1}, {2880}}, AddTrack{"Bass"},
+        DuplicateLinked{{2}, {5}, {960}}, MoveClip{{6}, {5}, {4800}}};
+    const auto linked = session.commit(0, link);
+    CHECK(linked.created == std::vector<std::uint64_t>{4, 5, 6});
+    CHECK(linked.created_sources.empty());
+    CHECK(linked.state.project->sources.size() == 1);
+    REQUIRE(prepare_playback(*linked.state.project, 48'000).voices.size() == 3);
+    const auto& original_notes = linked.state.project->sources.front().notes;
+    REQUIRE(original_notes.size() == 1);
+
+    const Command shared_edit[]{MoveNotes{{4}, {240}, 0, {{3}}}};
+    const auto shared = session.commit(1, shared_edit);
+    const auto placed = prepare_playback(*shared.state.project, 48'000);
+    REQUIRE(placed.voices.size() == 3);
+    CHECK(placed.voices[0].begin == frame_at({1440}, 120'000, 48'000).value);
+    CHECK(placed.voices[1].begin == frame_at({3360}, 120'000, 48'000).value);
+    CHECK(placed.voices[2].begin == frame_at({5280}, 120'000, 48'000).value);
+
+    const Command overlap[]{MoveClip{{4}, {1}, {960}}};
+    const auto overlapping = session.preview(2, overlap);
+    const auto plan = prepare_playback(*overlapping.state.project, 48'000);
+    CHECK(plan.voices[0].begin == plan.voices[1].begin);
+    CHECK(render_reference(*overlapping.state.project).mono != render_reference(*shared.state.project).mono);
+
+    const Command reject[]{ResizeClip{{4}, {3840}}};
+    CHECK_THROWS_AS(session.commit(2, reject), Error);
+    const Command blocked_remove[]{RemoveSource{{1}}};
+    CHECK_THROWS_AS(session.commit(2, blocked_remove), Error);
+    const Command bad_reference[]{AddSource{"Transient", {1920}}, RebindClip{{4}, {999}}};
+    CHECK_THROWS_AS(session.commit(2, bad_reference), Error);
+    CHECK(session.snapshot().project == shared.state.project);
+
+    const Command detach[]{MakeUnique{{6}}, EditNote{{7}, {{480}, {480}, 69, 25}}};
+    const auto candidate = session.preview(2, detach);
+    CHECK(session.snapshot().project == shared.state.project);
+    const auto edited = session.commit(2, detach);
+    CHECK(candidate.created_sources == std::vector<SourceId>{{2}});
+    CHECK(candidate.created == std::vector<std::uint64_t>{7});
+    CHECK(*candidate.state.project == *edited.state.project);
+    CHECK(render_reference(*candidate.state.project).mono == render_reference(*edited.state.project).mono);
+    const auto& clip = edited.state.project->tracks.back().clips.front();
+    CHECK(clip.id.value == 6);
+    CHECK(clip.start.value == 4800);
+    CHECK(source_of(*edited.state.project, clip).notes.front().data.velocity == 25);
+    CHECK(source_of(*edited.state.project, edited.state.project->tracks.front().clips.front())
+              .notes.front().data.velocity == 100);
+
+    const auto undone = session.undo(3);
+    CHECK(undone.project->next_source_id == 3);
+    CHECK(undone.project->tracks.back().clips.front().source == SourceId{1});
+    CHECK(*session.redo(4).project == *edited.state.project);
+    const Command remove_uses[]{RemoveClip{{4}}, RemoveTrack{{1}}, RemoveTrack{{5}}};
+    const auto unused = session.commit(5, remove_uses);
+    CHECK(unused.state.project->sources.size() == 2);
+    CHECK(source_uses(*unused.state.project, {1}) == 0);
+    const auto removed = session.commit(6, blocked_remove);
+    CHECK(removed.state.project->sources.size() == 1);
+    CHECK(session.undo(7).project->sources.size() == 2);
+    CHECK(session.undo(8).project->tracks.back().clips.front().source == SourceId{2});
+
+    std::ostringstream bytes;
+    write_project(bytes, *edited.state.project);
+    std::istringstream input(bytes.str());
+    CHECK(read_project(input) == *edited.state.project);
+}
+
+TEST_CASE("Repeated source notes are bounded as runtime work", "[audio]") {
+    using namespace kj;
+    auto score = project();
+    auto& clips = score.tracks.front().clips;
+    auto& source = score.sources.front();
+    clips.front().length = source.length = {1000};
+    clips.front().start = {};
+    source.notes.clear();
+    for (int i = 0; i < 1000; ++i) {
+        source.notes.push_back({{score.next_id++}, {{i}, {1}, 69, 80}});
+    }
+    for (int i = 0; i < 1000; ++i)
+        clips.push_back({{score.next_id++}, "Repeat", {1000}, {1000}, source.id});
+    validate(score);
+    CHECK_THROWS_AS(prepare_playback(score, 48'000), Error);
+    CHECK_THROWS_AS(render_reference(score), Error);
+    CHECK(render_signal(score, {48'000, TickRange{{0}, {1000}}}).scheduled_note_frames == 25'000);
+}
+
+TEST_CASE("Format 1 clips with identical content migrate independently", "[persistence]") {
+    using namespace kj;
+    std::istringstream input(
+        "KJ-PROJECT 1\nproject \"Legacy\" 120000 50\ntrack 1 \"T\"\n"
+        "clip 2 \"A\" 0 960\nnote 3 0 480 69 100\n"
+        "clip 4 \"B\" 960 960\nnote 5 0 480 69 100\nend\n");
+    const auto score = read_project(input);
+    CHECK(score.next_id == 50);
+    REQUIRE(score.sources.size() == 2);
+    CHECK(score.tracks.front().clips[0].source != score.tracks.front().clips[1].source);
+    CHECK(score.sources.front().notes.front().id.value == 3);
+    CHECK(score.sources.back().notes.front().id.value == 5);
+    auto corrupt = score;
+    corrupt.sources.back().id = corrupt.sources.front().id;
+    CHECK_THROWS_AS(validate(corrupt), Error);
+    corrupt = score;
+    corrupt.sources.back().notes.front().id = corrupt.sources.front().notes.front().id;
+    CHECK_THROWS_AS(validate(corrupt), Error);
+    corrupt = score;
+    corrupt.tracks.front().clips.back().length = {1000};
+    CHECK_THROWS_AS(validate(corrupt), Error);
 }
 
 TEST_CASE("MIDI viewport preserves time anchors and snaps signed deltas", "[unit]") {
@@ -297,8 +414,7 @@ TEST_CASE("MIDI viewport preserves time anchors and snaps signed deltas", "[unit
 
 TEST_CASE("Playback uses half-open timing and reconstructs phases after seek", "[audio]") {
     auto composition = project();
-    auto& clip = composition.tracks.front().clips.front();
-    clip.notes.push_back({{4}, {{240}, {480}, 72, 90}});
+    composition.sources.front().notes.push_back({{4}, {{240}, {480}, 72, 90}});
     composition.next_id = 5;
     const auto plan = kj::prepare_playback(composition, 48000);
     REQUIRE(plan.voices.size() == 2);

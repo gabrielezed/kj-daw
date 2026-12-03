@@ -2,6 +2,8 @@
 
 KJ opens an empty project. Use **File → Open Evening Study** for a six-track editable copy. Save As creates your own project file. The arrangement uses project time and the piano roll uses clip-relative time. Both use a shared tick/pixel transform at 960 ticks per quarter. Bar labels assume four quarter notes. The Snap menu offers binary and triplet subdivisions, bar snap and Off. The transport shows song position, elapsed time and global tempo.
 
+The docked **Patterns** library is optional and usable from the keyboard. It shows each pattern's name, length and use count. The arrangement marks shared patterns and the piano roll names the source and displays the linked use count. **Make Unique** is available from the clip context and Edit menus. [Pattern workflow](../engineering/midi-patterns.md#desktop-walkthrough)
+
 | Surface | Interaction |
 | --- | --- |
 | Track header | Click selects the track. Right-click and choose Track Properties to edit its name, then press Enter. Compact, Standard and Tall change the track lane height. |
@@ -16,6 +18,8 @@ KJ opens an empty project. Use **File → Open Evening Study** for a six-track e
 | --- | --- |
 | Ctrl+N, Ctrl+O | New, Open |
 | Ctrl+S, Ctrl+Shift+S | Save, Save As |
+| Ctrl+B | Toggle Patterns |
+| Ctrl+Shift+D | Duplicate selected placements linked |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, Redo |
 | Ctrl+A, Delete | Select all in active editor, delete. The note context menu also deletes the current selection. |
 | Ctrl+C, Ctrl+V | Copy/paste notes in the internal musical clipboard. Paste starts at the snapped clip-relative transport position and rejects the whole batch when it will overflow the clip. |

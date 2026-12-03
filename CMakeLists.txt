@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(KJ VERSION 0.1.0 LANGUAGES CXX)
+set(KJ_PRODUCT_VERSION "${PROJECT_VERSION}-alpha.3")
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -66,7 +67,7 @@ target_link_libraries(kj_audio PUBLIC kj_project PRIVATE kj_platform Threads::Th
 
 add_executable(kj-headless apps/headless/main.cpp)
 kj_configure(kj-headless)
-target_compile_definitions(kj-headless PRIVATE KJ_VERSION="${PROJECT_VERSION}-alpha.1")
+target_compile_definitions(kj-headless PRIVATE KJ_VERSION="${KJ_PRODUCT_VERSION}")
 target_link_libraries(kj-headless PRIVATE kj_api kj_persistence kj_audio)
 if(MINGW)
     target_link_options(kj-headless PRIVATE -municode)

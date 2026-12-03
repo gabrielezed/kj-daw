@@ -21,16 +21,35 @@ struct RemoveClip { ClipId clip; };
 struct RenameClip { ClipId clip; std::string name; };
 struct ResizeClip { ClipId clip; Tick length; };
 struct DuplicateClip { ClipId clip; TrackId track; Tick start; };
-struct AddNote { ClipId clip; NoteData note; };
+struct AddSource { std::string name; Tick length; };
+struct RenameSource { SourceId source; std::string name; };
+struct ResizeSource { SourceId source; Tick length; };
+struct DuplicateSource { SourceId source; std::string name; };
+struct RemoveSource { SourceId source; };
+struct PlaceSource { SourceId source; TrackId track; std::string name; Tick start; };
+struct DuplicateLinked { ClipId clip; TrackId track; Tick start; };
+struct MakeUnique { ClipId clip; };
+struct RebindClip { ClipId clip; SourceId source; };
+template<class Owner> struct InsertNote { Owner owner; NoteData note; };
+using AddNote = InsertNote<ClipId>;
+using AddSourceNote = InsertNote<SourceId>;
 struct EditNote { NoteId note; NoteData replacement; };
 struct RemoveNote { NoteId note; };
-struct MoveNotes { ClipId clip; Tick offset; int semitones; std::vector<NoteId> notes; };
-struct QuantizeNotes { ClipId clip; Tick step; std::vector<NoteId> notes; };
-struct DuplicateNotes { ClipId clip; std::vector<NoteId> notes; };
+template<class Owner> struct ShiftNotes { Owner owner; Tick offset; int semitones; std::vector<NoteId> notes; };
+template<class Owner> struct SnapNotes { Owner owner; Tick step; std::vector<NoteId> notes; };
+template<class Owner> struct CopyNotes { Owner owner; std::vector<NoteId> notes; };
+using MoveNotes = ShiftNotes<ClipId>;
+using QuantizeNotes = SnapNotes<ClipId>;
+using DuplicateNotes = CopyNotes<ClipId>;
+using MoveSourceNotes = ShiftNotes<SourceId>;
+using QuantizeSourceNotes = SnapNotes<SourceId>;
+using DuplicateSourceNotes = CopyNotes<SourceId>;
 
 using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddClip, MoveClip,
                              RemoveClip, AddNote, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip,
-                             MoveNotes, QuantizeNotes, DuplicateNotes>;
+                             MoveNotes, QuantizeNotes, DuplicateNotes, AddSource, RenameSource, ResizeSource,
+                             DuplicateSource, RemoveSource, PlaceSource, DuplicateLinked, MakeUnique, RebindClip,
+                             AddSourceNote, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
@@ -44,6 +63,7 @@ struct Snapshot {
 struct EditResult {
     Snapshot state;
     std::vector<std::uint64_t> created;
+    std::vector<SourceId> created_sources{};
 };
 
 class Session {
