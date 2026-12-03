@@ -35,6 +35,8 @@ An immutable segment index uses binary search by tick or by floored segment-star
 
 The meter index stores starting bar numbers alongside the points. Bars and beats are one-based. Tick within beat is zero-based. The current bar is half-open. Conversion supports position to and from bar/beat/tick, previous and next bar, and nearest bar snapping with ties upward. The last bar may extend beyond the legal tick range, with seek targets clamped to it. Quarter-note subdivisions use a fixed tick origin, independent of the meter beat lines. Binary snap includes 240, 480 and 960 ticks, and triplets include 160 and 320. Snap Off preserves the unsnapped tick.
 
+The transport's third musical position field shows which quarter of the meter-defined beat contains the playhead. Exact point editing and position queries expose project ticks.
+
 ## Desktop walkthrough
 
 1. Choose **File → Open Lantern Crossing** for an editable copy, or start a blank project and create a MIDI track and pattern. Use **Duplicate Linked** for repetitions.
