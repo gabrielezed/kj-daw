@@ -287,15 +287,13 @@ private:
                       TransportPosition position) noexcept {
         const auto request = position.generation;
         if (request != used_request || serial != used_plan) {
-            const auto tick = std::clamp(position.tick.value, std::int64_t{}, plan.length.value);
-            frame = static_cast<std::uint64_t>(tick) * 60'000 * plan.rate /
-                    (static_cast<std::uint64_t>(ticks_per_quarter) * plan.tempo);
+            frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
             used_request = request;
             used_plan = serial;
         }
         process_playback(plan, frame, output);
         frame = std::min(plan.frames, frame + output.size());
-        if (!cursor.publish(position, playback_tick(plan, frame), frame == plan.frames)) {
+        if (plan_id.load() != serial || !cursor.publish(position, playback_tick(plan, frame), frame == plan.frames)) {
             std::ranges::fill(output, 0.0f);
             return;
         }

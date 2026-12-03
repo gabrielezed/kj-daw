@@ -1,6 +1,6 @@
 # MIDI workspace interactions
 
-KJ opens an empty project. Use **File → Open Evening Study** for a six-track editable copy. Save As creates your own project file. The arrangement uses project time and the piano roll uses clip-relative time. Both use a shared tick/pixel transform at 960 ticks per quarter. Bar labels assume four quarter notes. The Snap menu offers binary and triplet subdivisions, bar snap and Off. The transport shows song position, elapsed time and global tempo.
+KJ opens an empty project. Use **File → Open Evening Study** for a six-track editable copy. Save As creates your own project file. The arrangement uses project time and meter-aware bars. The piano roll uses source-relative time and a local 4/4 grid. Both use 960 ticks per quarter. The Snap menu offers binary and triplet subdivisions, bar snap and Off. The transport shows musical position, elapsed time, editable initial BPM and the effective BPM and signature at the playhead.
 
 The docked **Patterns** library is optional and usable from the keyboard. It shows each pattern's name, length and use count. The arrangement marks shared patterns and the piano roll names the source and displays the linked use count. **Make Unique** is available from the clip context and Edit menus. [Pattern workflow](../engineering/midi-patterns.md#desktop-walkthrough)
 
@@ -8,6 +8,7 @@ The docked **Patterns** library is optional and usable from the keyboard. It sho
 | --- | --- |
 | Track header | Click selects the track. Right-click and choose Track Properties to edit its name, then press Enter. Compact, Standard and Tall change the track lane height. |
 | Arrangement | Double-click a lane to create a one-bar clip, or select Draw and click. Double-click a clip to focus the piano roll. Click or Shift-click/Control-click to select clips. Drag horizontally or to another track. Drag the right edge of a single clip to resize it. Clip Properties edits name, start and length. Clip overlap is allowed. Resize preserves notes and cannot trim through a note. |
+| Conductor | Toggle the Tempo and Meter lanes above tracks. Double-click to enter a point or edit its exact values. Right-click a marker to edit, move or remove it. Only the initial points' values can change. Edits share project Undo and Redo. |
 | Piano roll | Click inside the clip to add a note. Drag while creating to set duration. Drag existing notes to move time and pitch, or drag their right edge to resize. Shift-click or Control-click toggles selection. Shift-drag over empty space makes a rectangle selection. Click the piano keys to audition a pitch without editing the project. Group moves preserve off-grid timing and change the full selection by the same snapped offset. Alt-click cycles overlapping notes, and very short notes retain a move area. |
 | Velocity | Drag a handle vertically to adjust the note or the existing selection, preserving relative velocity up to MIDI limits. Nearby simultaneous notes have staggered handles. Select a note in the grid to target a handle when several values overlap, or enter its exact velocity in the inspector. |
 | Navigation | Use each horizontal scrollbar or Shift+wheel. Wheel scrolls tracks or pitches. Control+wheel zooms about the pointer. Alt+wheel changes pitch height. Click either ruler to seek. |
@@ -19,6 +20,8 @@ The docked **Patterns** library is optional and usable from the keyboard. It sho
 | Ctrl+N, Ctrl+O | New, Open |
 | Ctrl+S, Ctrl+Shift+S | Save, Save As |
 | Ctrl+B | Toggle Patterns |
+| Alt+T, Alt+M | Tempo or meter actions at the playhead |
+| Alt+Left/Right | Seek to the previous or next bar with the conductor visible and arrangement focused |
 | Ctrl+Shift+D | Duplicate selected placements linked |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, Redo |
 | Ctrl+A, Delete | Select all in active editor, delete. The note context menu also deletes the current selection. |

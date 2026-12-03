@@ -12,6 +12,14 @@
 namespace kj {
 
 struct SetTempo { unsigned milli_bpm; };
+struct AddTempoPoint { Tick start; unsigned milli_bpm; };
+struct EditTempoPoint { TempoPointId point; unsigned milli_bpm; };
+struct MoveTempoPoint { TempoPointId point; Tick start; };
+struct RemoveTempoPoint { TempoPointId point; };
+struct AddMeterPoint { Tick start; Meter meter; };
+struct EditMeterPoint { MeterPointId point; Meter meter; };
+struct MoveMeterPoint { MeterPointId point; Tick start; };
+struct RemoveMeterPoint { MeterPointId point; };
 struct AddTrack { std::string name; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
@@ -49,7 +57,9 @@ using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddCl
                              RemoveClip, AddNote, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip,
                              MoveNotes, QuantizeNotes, DuplicateNotes, AddSource, RenameSource, ResizeSource,
                              DuplicateSource, RemoveSource, PlaceSource, DuplicateLinked, MakeUnique, RebindClip,
-                             AddSourceNote, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes>;
+                             AddSourceNote, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes,
+                             AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint,
+                             AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
@@ -64,6 +74,7 @@ struct EditResult {
     Snapshot state;
     std::vector<std::uint64_t> created;
     std::vector<SourceId> created_sources{};
+    std::vector<std::uint64_t> created_timing{};
 };
 
 class Session {

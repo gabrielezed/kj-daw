@@ -17,7 +17,8 @@ enum Action {
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
     live_enable, live_review, live_revoke, live_disable, recover_project,
-    pattern_library, duplicate_linked, make_unique, open_pattern_demo
+    pattern_library, duplicate_linked, make_unique, open_pattern_demo,
+    conductor_view, tempo_at_playhead, meter_at_playhead, open_timing_demo
 };
 
 class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
@@ -36,6 +37,7 @@ public:
     int verify_native(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     int verify_live(const juce::File& folder, const juce::String& mode);
+    void verify_timeline_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
 #endif
     static juce::String build_details();
     static int verify_device(const juce::File& folder);
@@ -101,10 +103,10 @@ private:
     TimelineScroll arrange_scroll, roll_scroll;
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ MIDI Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
-        piano_button{"Piano Roll"}, patterns_button{"Patterns"}, audio_button{"Audio"};
+        piano_button{"Piano Roll"}, patterns_button{"Patterns"}, conductor_button{"Conductor"}, audio_button{"Audio"};
     juce::TextEditor tempo;
     juce::ComboBox snap, tool, lane_height;
-    juce::Label position, elapsed, tempo_label, meter, arrange_title, context, status, device_label;
+    juce::Label position, elapsed, tempo_label, effective_tempo, meter, arrange_title, context, status, device_label;
     std::unique_ptr<juce::FileChooser> chooser;
     std::jthread export_job;
     std::vector<NoteData> clipboard;
@@ -117,6 +119,7 @@ private:
     int lower_height{330};
     std::uint64_t current_generation{};
     Revision layout_revision{~Revision{}};
+    std::optional<Revision> tempo_edit_base;
     std::int64_t layout_end{bar * 8}, clip_end{bar};
 
     juce::StringArray getMenuBarNames() override;

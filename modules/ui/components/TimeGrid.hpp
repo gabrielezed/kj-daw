@@ -2,28 +2,48 @@
 
 #include "../navigation/Timeline.hpp"
 #include "../theme/Theme.hpp"
+#include <kj/timing.hpp>
 
 namespace kj::ui {
 
 inline void draw_grid(juce::Graphics& g, const Palette& p, const Timeline& t, int width, int height,
-                      std::int64_t length = max_tick) {
-    const auto subdivision = t.pixels_per_beat >= 88 ? ticks_per_quarter / 4
-        : t.pixels_per_beat >= 36 ? ticks_per_quarter : bar;
-    const auto first = (t.tick(0) / subdivision) * subdivision;
+                      const MeterIndex& meter, std::int64_t subdivision, std::int64_t length = max_tick) {
+    const auto first = t.tick(0);
     const auto last = std::min(length, t.tick(width));
-    const auto label_every = t.pixels_per_beat >= 25 ? 1 : 2;
-    for (auto tick = first; tick <= last; tick += subdivision) {
-        const float x = t.x(tick);
-        const bool major = tick % bar == 0;
-        g.setColour(major ? p.line : p.grid);
-        g.drawVerticalLine(static_cast<int>(x), major ? 0.0f : 13.0f, static_cast<float>(height));
-        if (major && (tick / bar) % label_every == 0) {
-            text(g, juce::String(tick / bar + 1), {static_cast<int>(x) + 5, 0, 40, ruler_height},
-                 p.muted, 12, true);
+    if (subdivision > 0 && static_cast<double>(subdivision) * t.pixels_per_tick() >= 9.0) {
+        g.setColour(p.grid.withMultipliedAlpha(0.65f));
+        for (auto tick = ((first + subdivision - 1) / subdivision) * subdivision; tick <= last; tick += subdivision)
+            g.drawVerticalLine(static_cast<int>(t.x(tick)), static_cast<float>(ruler_height), static_cast<float>(height));
+    }
+    float last_label = -60.0f;
+    for (auto start = meter.position({first}).bar_start.value; start <= last;) {
+        const auto location = meter.position({start});
+        const auto x = t.x(start);
+        const auto beat = location.meter.beat_ticks();
+        if (static_cast<double>(beat) * t.pixels_per_tick() >= 9.0) {
+            g.setColour(p.grid);
+            for (auto tick = start + beat; tick < location.bar_end.value && tick <= last; tick += beat)
+                if (tick >= first) g.drawVerticalLine(static_cast<int>(t.x(tick)), 13.0f, static_cast<float>(height));
         }
+        if (start >= first) {
+            g.setColour(p.line);
+            g.drawVerticalLine(static_cast<int>(x), 0.0f, static_cast<float>(height));
+            if (x >= last_label + 53.0f) {
+                text(g, juce::String(location.bar), {static_cast<int>(x) + 5, 0, 49, ruler_height}, p.muted, 12, true);
+                last_label = x;
+            }
+        }
+        start = location.bar_end.value;
     }
     g.setColour(p.line);
     g.drawHorizontalLine(ruler_height - 1, 0.0f, static_cast<float>(width));
+}
+
+inline void draw_grid(juce::Graphics& g, const Palette& p, const Timeline& t, int width, int height,
+                      std::int64_t length, std::int64_t subdivision) {
+    constexpr std::array<MeterPoint, 1> source_meter{{{{1}, {}, {}}}};
+    static const MeterIndex meter(source_meter);
+    draw_grid(g, p, t, width, height, meter, subdivision, length);
 }
 
 inline void draw_playhead(juce::Graphics& g, const Palette& p, float x, int height) {
@@ -34,11 +54,9 @@ inline void draw_playhead(juce::Graphics& g, const Palette& p, float x, int heig
     g.fillPath(marker);
 }
 
-inline juce::String musical_position(std::int64_t tick) {
-    const auto measure = tick / bar + 1;
-    const auto beat = (tick % bar) / ticks_per_quarter + 1;
-    const auto sub = ((tick % ticks_per_quarter) * 4) / ticks_per_quarter + 1;
-    return juce::String(measure) + "." + juce::String(beat) + "." + juce::String(sub);
+inline juce::String musical_position(const MusicalPosition& position) {
+    const auto sub = position.beat_tick * 4 / position.meter.beat_ticks() + 1;
+    return juce::String(position.bar) + "." + juce::String(position.beat) + "." + juce::String(sub);
 }
 
 inline juce::String pitch_name(int pitch) {

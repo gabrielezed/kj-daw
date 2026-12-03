@@ -90,11 +90,11 @@ public:
         }
         if (used == 0) {
             add("Name", project.name, {});
-            add("Tempo (BPM)", juce::String(project.milli_bpm / 1000.0, 3), [this](auto value) {
+            add("Initial tempo (BPM)", juce::String(project.initial_tempo() / 1000.0, 3), [this, id = project.tempos.front().id](auto value) {
                 const auto bpm = parse(value);
                 if (!bpm || *bpm < min_tempo / 1000.0 || *bpm > max_tempo / 1000.0)
                     error("Tempo must be between 10 and 999 BPM.");
-                else dispatch(SetTempo{static_cast<unsigned>(std::lround(*bpm * 1000))});
+                else dispatch(EditTempoPoint{id, static_cast<unsigned>(std::lround(*bpm * 1000))});
             });
             add("Tracks", juce::String(project.tracks.size()), {});
         }

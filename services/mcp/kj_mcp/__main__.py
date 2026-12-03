@@ -41,11 +41,13 @@ class Discovery(Bound):
 
 
 class Query(Bound):
-    kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "selection"]
+    kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "tempos", "meters", "timing", "selection"]
     base: Revision | None = None
     parent: Entity | None = None
     offset: int = Field(default=0, ge=0, le=100_000)
     limit: int = Field(default=MAX_PAGE, ge=1, le=MAX_PAGE)
+    tick: Annotated[int, Field(ge=0, le=1_000_000_000)] | None = None
+    sample_rate_hz: Annotated[int, Field(ge=8000, le=192000)] | None = None
 
 
 class History(Bound):
@@ -120,9 +122,10 @@ def build_server(client: LiveClient) -> Server:
                                    "and bounds. Entity IDs are decimal strings, notes are clip-relative ticks and "
                                    "clip starts are project ticks.", True,
                                    lambda a: client.discover(a.session, a.operation)),
-        "kj_query": (Query, "Read tracks, sources, clips, or notes at one revision. Supply a source ID for source_notes, "
+        "kj_query": (Query, "Read tracks, sources, clips, notes, tempos, or meters at one revision. Supply a source ID for source_notes, "
                             "a track ID for clips and a clip ID "
-                     "for notes. Follow nextOffset using the same base. For selection, supply only session and kind.",
+                     "for notes. Follow nextOffset using the same base. For timing, supply a base and project tick, "
+                     "and optionally a sample rate. For selection, supply only session and kind.",
                      True, lambda a: client.query(**a.model_dump())),
         "kj_preview_transaction": (Transaction, "Validate an ordered batch against the exact session and base "
                                    "revision. Returns a receipt and provisional IDs without publishing. Editing "

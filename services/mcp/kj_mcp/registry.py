@@ -5,7 +5,8 @@ import re
 from .wire import MAX_BATCH, MAX_RECORD, LiveError, quote_text
 
 ENTITY_MAX = 9_007_199_254_740_991
-FIELD_TYPES = {"trackId", "clipId", "sourceId", "noteId", "noteIds", "tick", "u32", "i32", "string"}
+ID_TYPES = {"trackId", "clipId", "sourceId", "noteId", "tempoPointId", "meterPointId"}
+FIELD_TYPES = ID_TYPES | {"noteIds", "tick", "u32", "i32", "string"}
 
 
 def entity_id(value: str, maximum: int = ENTITY_MAX) -> str:
@@ -68,7 +69,7 @@ def field_value(field: dict, value) -> str:
         if len(set(ids)) != len(ids):
             raise LiveError("arguments")
         return ",".join(ids)
-    if kind in ("trackId", "clipId", "sourceId", "noteId"):
+    if kind in ID_TYPES:
         return entity_id(value, field["maximum"])
     if type(value) is not int or not field["minimum"] <= value <= field["maximum"]:
         raise LiveError("arguments")

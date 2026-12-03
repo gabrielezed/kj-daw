@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(KJ VERSION 0.1.0 LANGUAGES CXX)
-set(KJ_PRODUCT_VERSION "${PROJECT_VERSION}-alpha.3")
+set(KJ_PRODUCT_VERSION "${PROJECT_VERSION}-alpha.4")
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -47,7 +47,7 @@ endfunction()
 
 find_package(Threads REQUIRED)
 kj_module(foundation modules/foundation/foundation.cpp modules/foundation/records.cpp)
-kj_module(project modules/project/project.cpp)
+kj_module(project modules/project/project.cpp modules/project/timing.cpp)
 kj_module(commands modules/commands/session.cpp)
 kj_module(api modules/api/api.cpp)
 kj_module(platform modules/platform/atomic_file.cpp modules/platform/project_file.cpp)

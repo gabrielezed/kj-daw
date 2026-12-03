@@ -37,7 +37,7 @@ struct ReferenceSignal {
 
 struct AudioCancelled {};
 
-std::uint64_t render_frame_budget(const RenderConfig& config, unsigned milli_bpm);
+std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& timing);
 // The cancellable entry point accepts a validated immutable project.
 ReferenceSignal render_signal(const Project& project, const RenderConfig& config, std::stop_token stop = {});
 OfflineAudio render_reference(const Project& project, unsigned sample_rate = 48'000);

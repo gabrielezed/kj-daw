@@ -112,8 +112,18 @@ async def run(args):
             offline = json.loads(subprocess.check_output([args.headless, "discover"], cwd=args.headless.parent))
             catalog = await invoke(writer, "discover_operations", session=session)
             assert catalog["operations"] == [command["name"] for command in offline["commands"]]
+            add_tempo = op("tempo.add-point", start=1920, milliBpm=132500)
+            add_meter = op("meter.add-point", start=3840, numerator=3, denominator=4)
+            initial_tempo, = (await query("tempos", base))["items"]
+            initial_meter, = (await query("meters", base))["items"]
+            tempo_point, = (await transaction(writer, base, [add_tempo], preview=True))["createdTiming"]
+            meter_point, = (await transaction(writer, base, [add_meter], preview=True))["createdTiming"]
             samples = [
                 tone_edit, op("tracks.add", name='Preview "track"'),
+                add_tempo, op("tempo.edit-point", point=initial_tempo["id"], milliBpm=133000),
+                op("tempo.move-point", point=tempo_point, start=2400), op("tempo.remove-point", point=tempo_point),
+                add_meter, op("meter.edit-point", point=initial_meter["id"], numerator=6, denominator=8),
+                op("meter.move-point", point=meter_point, start=7680), op("meter.remove-point", point=meter_point),
                 op("tracks.rename", track=track, name="New name"), op("tracks.remove", track=track),
                 op("clips.add", track=track, name="Preview clip", start=20000, length=3840),
                 op("clips.move", track=track, clip=clip, start=960), op("clips.remove", clip=chord),
@@ -140,7 +150,13 @@ async def run(args):
                 op("sources.duplicate-notes", source=source, notes=[item["id"] for item in chord_notes]),
             ]
             assert sorted(edit["name"] for edit in samples) == sorted(catalog["operations"])
-            for command, edit in zip(offline["commands"], samples):
+            by_name = {edit["name"]: edit for edit in samples}
+            prerequisites = {
+                "tempo.move-point": [add_tempo], "tempo.remove-point": [add_tempo],
+                "meter.move-point": [add_meter], "meter.remove-point": [add_meter],
+            }
+            for command in offline["commands"]:
+                edit = by_name[command["name"]]
                 schema = (await invoke(writer, "discover_operations", session=session, operation=command["name"]))["operations"][0]
                 assert schema["permission"] == command["permission"]
                 assert [(f["name"], f["type"]) for f in schema["fields"]] == [
@@ -149,7 +165,8 @@ async def run(args):
                 if command["name"] == "sources.remove":
                     await transaction(writer, base, [edit], preview=True, error="invalid")
                 else:
-                    assert (await transaction(writer, base, [edit], preview=True))["revision"] == base
+                    batch = [*prerequisites.get(command["name"], ()), edit]
+                    assert (await transaction(writer, base, batch, preview=True))["revision"] == base
             assert (await status())["revision"] == base
             await transaction(writer, base, [op("midi.unknown", note="3")], error="method")
             await transaction(writer, base, [op("tracks.add", name="name\nmidi.remove-note 3")], error="arguments")
@@ -163,7 +180,7 @@ async def run(args):
             await transaction(writer, base, [op("project.set-tempo", milliBpm=140000),
                                              op("midi.remove-note", note="9999")], error="missing")
             assert (await status())["revision"] == base and (await status())["milliBpm"] == 120000
-            transform = samples[8]
+            transform = by_name["midi.edit-note"]
             await step(directory, "gesture", app)
             receipt = await transaction(writer, base, [transform])
             await step(directory, "observe", app)

@@ -8,6 +8,8 @@ The batch starts with `KJ-EDIT 1`. Each subsequent line is an operation name fol
 
 The [pattern operations](../engineering/midi-patterns.md) preserve legacy clip command names and their ordered fields. Clip-scoped note edits resolve the source. Legacy `clips.duplicate` remains independent. `clips.resize` refuses a shared resize and `sources.resize` explicitly applies it to all references. `clips.list` exposes the placement's source ID. Source and source-note pages use the same revision check as track and clip pages. See the [transaction contract](06-command-and-transaction-model.md).
 
+The [timing operations](../engineering/timing-maps.md) add, edit, move and remove points with scoped stable IDs and dedicated allocation receipts. The legacy `project.set-tempo` is valid for a single-point map. Revision-bound timing pages and position queries use the same snapshot as the other project queries.
+
 This example assumes clip 2 references the source containing notes 3 and 4 and has room for the edits.
 
 ```text

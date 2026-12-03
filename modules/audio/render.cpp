@@ -27,15 +27,14 @@ void little(std::ostream& out, std::uint32_t value, unsigned bytes) {
 
 } // namespace
 
-std::uint64_t render_frame_budget(const RenderConfig& config, unsigned milli_bpm) {
+std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& timing) {
     const auto limit = static_cast<std::uint64_t>(config.sample_rate) * render_max_seconds;
-    const auto frame = [&](Tick tick) { return frame_at(tick, milli_bpm, config.sample_rate).value; };
-    if (!config.range) {
-        (void) frame({});
-        return limit;
-    }
-    const auto start = frame(config.range->start), end = frame(config.range->end);
-    if (config.range->start >= config.range->end || start == end)
+    if (!config.range) return limit;
+    if (config.range->start.value < 0 || config.range->end.value > max_tick ||
+        config.range->start >= config.range->end)
+        throw Error(ErrorCode::invalid, "Invalid tick range");
+    const auto start = timing.frame(config.range->start).value, end = timing.frame(config.range->end).value;
+    if (start == end)
         throw Error(ErrorCode::invalid, "Render range must contain at least one frame");
     if (end - start > limit) throw Error(ErrorCode::limit, "Reference render exceeds 120 seconds");
     return end - start;
@@ -43,8 +42,9 @@ std::uint64_t render_frame_budget(const RenderConfig& config, unsigned milli_bpm
 
 ReferenceSignal render_signal(const Project& project, const RenderConfig& config, std::stop_token stop) {
     const auto sample_rate = config.sample_rate;
-    const auto budget = render_frame_budget(config, project.milli_bpm);
-    const auto frame = [&](Tick tick) { return frame_at(tick, project.milli_bpm, sample_rate).value; };
+    const TempoIndex timing{project.tempos, sample_rate};
+    const auto budget = render_frame_budget(config, timing);
+    const auto frame = [&](Tick tick) { return timing.frame(tick).value; };
     Tick extent{};
     for (const auto& track : project.tracks) {
         for (const auto& clip : track.clips) {

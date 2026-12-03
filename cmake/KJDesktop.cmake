@@ -27,6 +27,7 @@ target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_W
 target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
 set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceVerification.cpp"
 )
@@ -47,6 +48,7 @@ add_custom_command(TARGET kj-desktop POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${PROJECT_SOURCE_DIR}/tests/fixtures/evening-desktop.kj"
             "${PROJECT_SOURCE_DIR}/tests/fixtures/harbor-signals.kj"
+            "${PROJECT_SOURCE_DIR}/tests/fixtures/lantern-crossing.kj"
             "$<TARGET_FILE_DIR:kj-desktop>"
 )
 if(BUILD_TESTING)
@@ -55,6 +57,9 @@ if(BUILD_TESTING)
     set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
     if(WIN32)
         target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_LIVE_VERIFICATION=1)
+        add_test(NAME timeline-desktop-workflow
+            COMMAND kj-desktop --verify-timeline-ui "${CMAKE_BINARY_DIR}/timeline-verification")
+        set_tests_properties(timeline-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
         configure_file("${PROJECT_SOURCE_DIR}/tests/fixtures/live-session.kj"
                        "${CMAKE_BINARY_DIR}/live-session.kj" COPYONLY)
         add_custom_command(TARGET kj-desktop POST_BUILD
