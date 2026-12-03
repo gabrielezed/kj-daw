@@ -4,7 +4,7 @@ See the [audio engineering contract](../engineering/render-analysis.md) and [nat
 
 ## Candidate and evidence
 
-KJ 0.1.0-alpha.2 was built from clean source revision `e99c93ca826a49dd3e396dc118267fab2a559452` in [draft PR #4](https://github.com/gabrielezed/kj-daw/pull/4), based on integrated main `c412ea4a64ad401cf7cfcb05aa12e30ffcef8926`. The candidate uses MSVC 19.44.35230 Release x64, Windows build 26200, SDK 10.0.26100.0, JUCE 8.0.13, CMake 4.4.4, Ninja 1.13.2 and the locked Python 3.13 adapter.
+KJ 0.1.0-alpha.2 was built from clean source revision `e99c93ca826a49dd3e396dc118267fab2a559452` in [PR #4](https://github.com/gabrielezed/kj-daw/pull/4), based on integrated main `c412ea4a64ad401cf7cfcb05aa12e30ffcef8926`. The candidate uses MSVC 19.44.35230 Release x64, Windows build 26200, SDK 10.0.26100.0, JUCE 8.0.13, CMake 4.4.4, Ninja 1.13.2 and the locked Python 3.13 adapter.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -27,8 +27,9 @@ Logs and provenance are under `.local/reports/render-analysis-e99c93c`. Feedback
 | Resource and authorization handling | PASS | Core queue and PCM budget exhaustion, queued/running cancellation, completion winning a late cancel, expiry and shutdown. Two-process checks covered missing scopes, unrelated grants, stale/invalid candidates, invalid ranges, oversized settings, grant loss, replacement, cancellation, and adapter disconnect. Direct IPC replay and a stalled partial frame were exercised. |
 | Adapter and previous runtime | PASS | Adapter unit tests 6/6, independent legacy and modern MCP negotiation, previous MIDI edit workflow and transport workflow through direct IPC and MCP. |
 | Playback under offline work | PASS | Small tracked fixture, actual USB Sound Device at 48 kHz, 480-frame blocks (10 ms nominal). Callback kernel during offline work: IPC n=71 with p50/p99/max 9/13/13 µs. MCP n=75 with 9/10/10 µs. Samples are cumulative from playback start. No measured callback kernel exceeded the nominal deadline. |
-| Interactive Codex and owner acceptance | BLOCKED | Interactive tool approvals and the musician's consent were unavailable. Independent SDK tests use synthetic workspace checkpoints and carry no owner-approval claim. |
-| Native scoped dialog and production runtime | NOT RUN | Native audio consent, multi-DPI dialog tests, audible reference review, dense playback, endpoint switching under load, endurance, scheduling jitter and underruns. Existing backlog gates remain open. |
+| Owner-mediated live feedback | PASS | On December 3, 2026 the musician approved the exact scopes in the native dialog for a real desktop session. Codex drove an independent MCP client to query the project, evaluate two clip candidates and refine the proposal against the measured peak. The refined candidate met the peak target. No edit was committed. The client confirmed the original revision, released all results and disconnected with revocation acknowledged. Private project details are omitted. |
+| Codex host integration and owner editing workflow | NOT RUN | The live acceptance used an independent SDK client. The Codex host's configured MCP tool approval flow and owner-mediated publication and undo were not exercised in that session. |
+| Native scoped dialog and production runtime | NOT RUN | Multi-DPI dialog tests, audible reference review, dense playback, endpoint switching under load, endurance, scheduling jitter and underruns. Existing backlog gates remain open. |
 | Final candidate failures | PASS | No failed check in the final suite above. Development failures were corrected and rerun. |
 
 ### Measured signal and job performance
