@@ -403,7 +403,8 @@ void Workspace::refresh() {
 void Workspace::update_title() {
     if (title_changed) title_changed(juce::String(state.view.project->name) + (state.dirty() ? " *" : "") + " | KJ");
     auto text = message.isNotEmpty() ? message
-        : juce::String(state.view.project->name) + (state.dirty() ? "  /  Unsaved changes" : "  /  MIDI project");
+        : juce::String(state.view.project->name) +
+            (state.dirty() ? "  /  Unsaved changes" : state.read_only() ? "  /  Read-only file" : "  /  MIDI project");
 #ifdef _WIN32
     if (live_status.isNotEmpty()) text = live_status + "  /  " + text;
 #endif
@@ -471,6 +472,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     if (index == 0) {
         m.addItem(new_project, "New Project    Ctrl+N");
         m.addItem(open_project, "Open Project...    Ctrl+O");
+        m.addItem(recover_project, "Recover Project...");
         m.addItem(open_demo, "Open Evening Study");
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
@@ -574,12 +576,24 @@ void Workspace::dispatch(int action) {
                 state.replace(Project{"Untitled", 120'000, 1, {}});
                 report({}, false);
             });
-        } else if (action == open_project) {
-            request_close([this] {
+        } else if (action == open_project || action == recover_project) {
+            request_close([this, recovering = action == recover_project] {
                 const auto opened_from = state.view.revision;
                 const auto generation = state.generation;
-                file_dialog(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                            "Open KJ project", "*.kj", {}, [this, opened_from, generation](const auto& file) {
+                const auto mode = recovering ? juce::FileBrowserComponent::canSelectDirectories
+                                             : juce::FileBrowserComponent::canSelectFiles;
+                file_dialog(juce::FileBrowserComponent::openMode | mode,
+                            recovering ? "Select the project's .kj-recovery folder" : "Open KJ project",
+                            recovering ? "*" : "*.kj", {}, [this, opened_from, generation, recovering](auto file) {
+                    if (recovering) {
+                        const juce::String suffix = ".kj-recovery";
+                        auto name = file.getFileName();
+                        if (!name.endsWithIgnoreCase(suffix) || name.length() <= suffix.length()) {
+                            report("Choose the recovery folder beside your project.");
+                            return;
+                        }
+                        file = file.getSiblingFile(name.dropLastCharacters(suffix.length()));
+                    }
                     if (state.generation != generation || state.view.revision != opened_from)
                         request_close([this, file] { load(file); });
                     else load(file);
@@ -702,7 +716,10 @@ void Workspace::save_project_to(const std::filesystem::path& destination, std::f
 }
 
 void Workspace::save_action(bool choose, std::function<void()> continuation) {
-    if (!choose && !state.path.empty()) { save_project_to(state.path, std::move(continuation)); return; }
+    if (!choose && !state.path.empty() && !state.read_only()) {
+        save_project_to(state.path, std::move(continuation));
+        return;
+    }
     const auto generation = state.generation;
     file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                 juce::FileBrowserComponent::warnAboutOverwriting, "Save KJ project", "*.kj", juce_path(state.path),
@@ -716,14 +733,103 @@ void Workspace::save_action(bool choose, std::function<void()> continuation) {
 }
 
 bool Workspace::load(const juce::File& file, bool as_copy) {
+    const auto path = file_path(file);
     try {
-        auto path = file_path(file);
-        auto incoming = load_project(path);
-        state.replace(std::move(incoming), as_copy ? std::filesystem::path{} : std::move(path));
-        report(as_copy ? juce::String("Demo copy  /  Save As to keep your changes")
-                       : "Opened  /  " + file.getFileName(), false);
+        if (as_copy) {
+            state.replace(load_project(path));
+            report("Demo copy  /  Save As to keep your changes", false);
+            return true;
+        }
+        auto owner = state.refers_to(path) ? state.writer() : nullptr;
+        if (!owner) owner = std::make_shared<ProjectStorage>(path);
+        auto result = owner->open();
+        if (result.candidate) {
+            show_recovery(std::move(owner), result.saved.has_value());
+            return true;
+        }
+        if (!result.saved) throw Error(ErrorCode::missing, "The project file does not exist.");
+        state.replace(std::move(*result.saved), owner->path(), owner);
+        report(result.interrupted ? "An incomplete save was set aside. The last saved version is open."
+                                  : "Opened  /  " + file.getFileName(), false);
         return true;
+    } catch (const Error& e) {
+        if (e.code == ErrorCode::conflict || e.code == ErrorCode::format || e.code == ErrorCode::io) {
+            try {
+                auto saved = load_project(path);
+                const auto reason = e.code == ErrorCode::conflict
+                    ? "This file is open for saving elsewhere or has changed on disk."
+                    : "KJ could not verify recovery or open this file for saving. Existing files were kept.";
+                show_read_only(path, std::move(saved), reason);
+                return true;
+            } catch (const std::exception&) {
+                // Report the original error when there is no readable saved project.
+            }
+        }
+        report(e.what());
+        return false;
     } catch (const std::exception& e) { report(e.what()); return false; }
+}
+
+void Workspace::show_read_only(const std::filesystem::path& path, Project saved, juce::String reason) {
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    const auto generation = state.generation;
+    const auto revision = state.view.revision;
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+        .withIconType(juce::MessageBoxIconType::WarningIcon).withTitle("Open read-only?")
+        .withMessage(reason + "\n\nYou can play the saved version and use Save As to keep a separate copy.")
+        .withButton("Open Read-Only").withButton("Cancel").withAssociatedComponent(this),
+        [guard, path, generation, revision, saved = std::move(saved)](int button) mutable {
+            if (!guard || button != 1) return;
+            if (guard->state.generation != generation || guard->state.view.revision != revision) {
+                guard->report("The current project changed. Open the file again.");
+                return;
+            }
+            guard->state.replace(std::move(saved), path);
+            guard->report("Opened read-only  /  Use Save As for a separate copy", false);
+        });
+}
+
+void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_saved) {
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    const auto generation = state.generation;
+    const auto revision = state.view.revision;
+    auto dialog = std::make_unique<juce::AlertWindow>("Recover an interrupted save?",
+        has_saved ? "KJ found a complete newer version. Recover it, keep the saved version and discard the newer one, "
+                    "or save the newer version to a separate file."
+                  : "KJ found a complete project from an interrupted first save.",
+        juce::MessageBoxIconType::WarningIcon, this);
+    dialog->addButton("Recover Newer Version", 1);
+    if (has_saved) {
+        dialog->addButton("Keep Saved Version", 2);
+        dialog->addButton("Preserve Both...", 3);
+    }
+    dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create(
+        [guard, owner = std::move(owner), generation, revision](int button) {
+            if (!guard || button == 0) return;
+            if (guard->state.generation != generation || guard->state.view.revision != revision) {
+                guard->report("The current project changed. Open the file again.");
+                return;
+            }
+            try {
+                if (button == 3) {
+                    guard->file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                        "Save recovered version as a new project", "*.kj", {},
+                        [guard, owner, generation, revision](const auto& file) {
+                            if (!guard || guard->state.generation != generation || guard->state.view.revision != revision)
+                                return;
+                            const auto path = file_path(output_file(file, "kj"));
+                            owner->copy_candidate(path);
+                            (void)owner->keep_saved();
+                            guard->load(juce_path(path));
+                        });
+                    return;
+                }
+                auto project = button == 1 ? owner->publish_candidate() : owner->keep_saved();
+                guard->state.replace(std::move(project), owner->path(), owner);
+                guard->report(button == 1 ? "Recovered the newer version" : "Opened the last saved version", false);
+            } catch (const std::exception& e) { guard->report(e.what()); }
+        }), true);
 }
 
 juce::File Workspace::demo_file() const {

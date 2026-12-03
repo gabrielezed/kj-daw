@@ -1,0 +1,67 @@
+#include "core/WorkspaceState.hpp"
+
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <thread>
+
+namespace {
+std::string_view point;
+std::filesystem::path checkpoint_file;
+}
+
+namespace kj {
+void storage_checkpoint(std::string_view name) {
+    if (point == "storage-full" && name == "partial-payload")
+        throw Error(ErrorCode::io, "Injected storage write failure");
+    if (name != point) return;
+    std::ofstream(checkpoint_file) << name;
+    auto resume = checkpoint_file;
+    resume += ".resume";
+    while (!std::filesystem::exists(resume))
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+}
+} // namespace kj
+
+int main(int argc, char** argv) {
+    if (argc != 5) return 2;
+    try {
+        const auto mode = std::string_view(argv[1]);
+        const auto path = std::filesystem::path(argv[2]);
+        point = argv[3];
+        checkpoint_file = argv[4];
+        auto owner = std::make_shared<kj::ProjectStorage>(path);
+        if (mode == "save") {
+            owner->save(kj::Project{"Newer", 137'000, 1, {}});
+        } else if (mode == "recover") {
+            (void)owner->publish_candidate();
+        } else if (mode == "discard") {
+            (void)owner->keep_saved();
+        } else if (mode == "hold") {
+            kj::storage_checkpoint("held");
+        } else if (mode == "dirty") {
+            auto opened = owner->open();
+            if (!opened.saved) return 2;
+            kj::ui::WorkspaceState workspace;
+            workspace.replace(std::move(*opened.saved), owner->path(), owner);
+            workspace.commit({kj::AddTrack{"Unsaved"}});
+            kj::storage_checkpoint("dirty-ready");
+            try {
+                workspace.save(path);
+                return 3;
+            } catch (const std::exception&) {
+                const auto& tracks = workspace.view.project->tracks;
+                if (!workspace.dirty() || tracks.empty() || tracks.back().name != "Unsaved") return 4;
+                std::cout << "Workspace edits retained\n";
+            }
+        } else {
+            return 2;
+        }
+    } catch (const kj::Error& error) {
+        std::cerr << kj::code_name(error.code) << ": " << error.what() << '\n';
+        return 1;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

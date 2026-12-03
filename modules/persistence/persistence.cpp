@@ -1,6 +1,5 @@
 #include <kj/persistence.hpp>
 
-#include <kj/atomic_file.hpp>
 #include <kj/records.hpp>
 
 #include <fstream>
@@ -8,6 +7,9 @@
 #include <utility>
 
 namespace kj {
+#ifdef KJ_PERSISTENCE_TEST
+void storage_checkpoint(std::string_view);
+#endif
 namespace {
 
 Record next(std::istream& stream) {
@@ -18,13 +20,9 @@ Record next(std::istream& stream) {
 
 } // namespace
 
-Project read_project(std::istream& stream) {
-    auto header = next(stream);
-    if (header.word() != "KJ-PROJECT") throw Error(ErrorCode::format, "Unknown project signature");
-    if (header.integer<unsigned>() != project_format_version) {
-        throw Error(ErrorCode::version, "Unsupported project format version");
-    }
-    header.end();
+namespace {
+
+Project read_format_1(std::istream& stream) {
     auto metadata = next(stream);
     if (metadata.word() != "project") throw Error(ErrorCode::format, "Expected project metadata");
     Project project{metadata.name(), metadata.integer<unsigned>(), metadata.integer<std::uint64_t>(), {}};
@@ -63,6 +61,18 @@ Project read_project(std::istream& stream) {
     return project;
 }
 
+} // namespace
+
+Project read_project(std::istream& stream) {
+    auto header = next(stream);
+    if (header.word() != "KJ-PROJECT") throw Error(ErrorCode::format, "Unknown project signature");
+    const auto version = header.integer<unsigned>();
+    header.end();
+    // Historical decoders map to the canonical model before a project can be used or saved.
+    if (version == 1) return read_format_1(stream);
+    throw Error(ErrorCode::version, "Unsupported project format version");
+}
+
 void write_project(std::ostream& stream, const Project& project) {
     validate(project);
     auto emit = [&](auto&& write) {
@@ -77,6 +87,10 @@ void write_project(std::ostream& stream, const Project& project) {
         line << "KJ-PROJECT " << project_format_version << "\nproject "
              << std::quoted(project.name) << ' ' << project.milli_bpm << ' ' << project.next_id << '\n';
     });
+#ifdef KJ_PERSISTENCE_TEST
+    stream.flush();
+    storage_checkpoint("partial-payload");
+#endif
     for (const auto& track : project.tracks) {
         emit([&](auto& line) { line << "track " << track.id.value << ' ' << std::quoted(track.name) << '\n'; });
         for (const auto& clip : track.clips) {
@@ -100,12 +114,6 @@ Project load_project(const std::filesystem::path& path) {
     std::ifstream stream(path, std::ios::binary);
     if (!stream) throw Error(ErrorCode::io, "Cannot open project");
     return read_project(stream);
-}
-
-void save_project(const std::filesystem::path& path, const Project& project) {
-    AtomicFile file(path);
-    write_project(file.stream(), project);
-    file.publish();
 }
 
 } // namespace kj

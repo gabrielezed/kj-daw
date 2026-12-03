@@ -49,8 +49,8 @@ kj_module(foundation modules/foundation/foundation.cpp modules/foundation/record
 kj_module(project modules/project/project.cpp)
 kj_module(commands modules/commands/session.cpp)
 kj_module(api modules/api/api.cpp)
-kj_module(platform modules/platform/atomic_file.cpp)
-kj_module(persistence modules/persistence/persistence.cpp)
+kj_module(platform modules/platform/atomic_file.cpp modules/platform/project_file.cpp)
+kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp)
 kj_module(audio modules/audio/render.cpp modules/audio/playback.cpp
     modules/audio/analysis.cpp modules/audio/audio_jobs.cpp)
 target_link_libraries(kj_project PUBLIC kj_foundation)

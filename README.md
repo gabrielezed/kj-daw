@@ -23,6 +23,8 @@ Windows clients can observe or control the [shared transport](docs/engineering/l
 
 ## Build and exercise the headless baseline
 
+KJ saves projects with a single writer and can recover an interrupted save. Open the project for recovery choices, or use **File → Recover Project** and select its recovery folder if a first save was interrupted. The [project recovery guide](docs/engineering/project-recovery.md) also covers headless recovery.
+
 With a C++20 compiler, CMake 3.24 or newer and Ninja on PATH:
 
 ```powershell

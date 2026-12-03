@@ -4,7 +4,7 @@ GUI and tests distinguish component, native and owner evidence. “Live” means
 
 | Requirement / capability | Core and command/query | Programmatic / headless | GUI | Persistence | Live | Automated / native / owner | Remaining |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| REQ-02/04 Project lifecycle and model | Project, Session, persistence | File create/inspect/validate/apply | New/open/save, guarded close | v1 | L3 and L5 session and revision queries with lifecycle binding; files remain local | PASS file/component and session replacement; owner pending | PERSIST-001 |
+| REQ-02/04 Project lifecycle and model | Project, Session, coordinated project storage | File create/inspect/validate/apply/recover | New/open/save, guarded close, recovery choices and read-only opening | v1 | L3 and L5 session and revision queries with lifecycle binding; files remain local | PASS [process recovery](../verification/windows-project-recovery.md), file/component and session replacement; owner pending | PERSIST-001 |
 | REQ-02 Musical time | Integer ticks, constant tempo | SetTempo and tick fields | 4/4 ruler, snap, seek | Tempo persisted | Windows L3 and L5 tempo read and write | PASS time, playback and MCP write; owner pending | Tempo and meter maps |
 | REQ-03 Tracks and arrangement | Typed track/clip operations | L2 via batch | Create/edit/move/duplicate | v1 | Windows L3 and L5 pages and mutations | PASS parity and MCP move; owner pending | ARR-001 |
 | REQ-01/03 Piano roll | Typed note and group edits | L2 via batch | Draw/move/resize/transpose/velocity/quantize | v1 | Windows L3 and L5 pages and mutations | PASS parity, native insert at 96 DPI, MCP edit with GUI and audio; owner pending | MIDI-001/002 |

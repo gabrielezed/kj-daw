@@ -22,3 +22,23 @@ add_test(NAME headless-workflow
         -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless.cmake"
 )
 set_tests_properties(headless-workflow PROPERTIES LABELS "integration;audio;contract")
+
+if(WIN32)
+    find_program(KJ_RECOVERY_PWSH pwsh)
+    if(KJ_RECOVERY_PWSH)
+        # Compile fault checkpoints into this process only. Shipping library entry points remain identical.
+        add_executable(kj-storage-faults integration/storage_faults.cpp
+            ../modules/persistence/persistence.cpp ../modules/persistence/project_storage.cpp)
+        kj_configure(kj-storage-faults)
+        target_compile_definitions(kj-storage-faults PRIVATE KJ_PERSISTENCE_TEST=1)
+        target_include_directories(kj-storage-faults PRIVATE
+            ../modules/persistence/include ../modules/ui)
+        target_link_libraries(kj-storage-faults PRIVATE kj_platform kj_commands)
+        add_test(NAME storage-process-recovery COMMAND "${KJ_RECOVERY_PWSH}" -NoProfile -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/storage-recovery.ps1"
+            -Headless "$<TARGET_FILE:kj-headless>" -Faults "$<TARGET_FILE:kj-storage-faults>"
+            -Fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/evening-study.kj"
+            -Work "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(storage-process-recovery PROPERTIES LABELS "integration;persistence" TIMEOUT 90)
+    endif()
+endif()

@@ -15,7 +15,7 @@ enum Action {
     new_project = 1, open_project, open_demo, save, save_as, export_wave,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
-    live_enable, live_review, live_revoke, live_disable
+    live_enable, live_review, live_revoke, live_disable, recover_project
 };
 
 class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
@@ -123,6 +123,8 @@ private:
     void refresh();
     void update_title();
     void report(juce::String text, bool error = true);
+    void show_recovery(std::shared_ptr<ProjectStorage>, bool has_saved);
+    void show_read_only(const std::filesystem::path&, Project, juce::String reason);
     void change_theme();
     void tempo_entered();
     void save_project_to(const std::filesystem::path&, std::function<void()> continuation = {});

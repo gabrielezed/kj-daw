@@ -13,6 +13,7 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 | Paste musical content | Ordered `midi.add-note` batch using a clip ID and explicit positions | Windows L3 and L5 for explicit insertions. Clipboard and paste position stay workspace-local. |
 | Snapshot and history | Revision-bound track, clip and note pages; `Session::preview/commit/undo/redo` | Windows L3 and L5, preview isolation, revision conflicts and shared undo/redo |
 | Open, save and export | Persistence and offline renderer | L2, GUI round-trip and headless checks |
+| Interrupted project recovery | [Project storage ownership and recovery](project-recovery.md) | Desktop and L2 headless. Local file authority stays outside session IPC and MCP. |
 | Seek, play, pause and stop | Shared typed runtime action in desktop `Transport` | Windows L3 and L5 with `transport.control`. No project revision or history effect. |
 | Transport and device observation | Desktop `Transport` and JUCE device lifecycle metadata | Windows L3 and L5 with `transport.read` or `device.read` respectively. |
 | Audition and configure an endpoint | Desktop `Transport` and JUCE device adapter | Desktop only. |

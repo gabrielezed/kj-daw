@@ -62,7 +62,8 @@ class WorkspaceState {
 public:
     WorkspaceState() { replace(Project{"Untitled", 120'000, 1, {}}); }
 
-    void replace(Project project, std::filesystem::path destination = {}) {
+    void replace(Project project, std::filesystem::path destination = {},
+                 std::shared_ptr<ProjectStorage> owner = {}) {
         auto updated = std::make_unique<Session>(std::move(project));
         auto initial = updated->snapshot();
         session = std::move(updated);
@@ -70,6 +71,7 @@ public:
         view = initial;
         saved = initial.project;
         path = std::move(destination);
+        storage = std::move(owner);
         selection = {};
         publish();
     }
@@ -79,11 +81,28 @@ public:
         const auto& b = *view.project;
         return saved != view.project && (a.name != b.name || a.milli_bpm != b.milli_bpm || a.tracks != b.tracks);
     }
-    void save(std::filesystem::path destination) {
-        save_project(destination, *view.project);
-        saved = view.project;
-        path = std::move(destination);
+    bool refers_to(const std::filesystem::path& destination) const {
+        if (path.empty()) return false;
+        std::error_code error;
+        return path == destination || std::filesystem::equivalent(path, destination, error);
     }
+    bool read_only() const { return !path.empty() && !storage; }
+    void save(const std::filesystem::path& destination) {
+        const auto snapshot = view.project;
+        auto owner = storage;
+        if (refers_to(destination)) {
+            if (!owner) throw Error(ErrorCode::conflict, "Choose a different file for this read-only project.");
+        } else {
+            owner = std::make_shared<ProjectStorage>(destination);
+        }
+        // Allocate the new path before publishing so workspace bookkeeping can finish without I/O.
+        auto published_path = owner->path();
+        owner->save(*snapshot);
+        saved = snapshot;
+        path = std::move(published_path);
+        storage = std::move(owner);
+    }
+    std::shared_ptr<ProjectStorage> writer() const { return storage; }
     std::vector<std::uint64_t> commit(std::span<const Command> commands, Revision base,
                                      std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) {
         if (commands.empty()) return {};
@@ -120,6 +139,7 @@ public:
 private:
     std::unique_ptr<Session> session;
     std::shared_ptr<const Project> saved;
+    std::shared_ptr<ProjectStorage> storage;
 };
 
 } // namespace kj::ui
