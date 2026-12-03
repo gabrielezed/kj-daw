@@ -27,6 +27,8 @@ KJ saves projects with a single writer and can recover an interrupted save. Open
 
 Use **Patterns** to build reusable single-lane MIDI phrases. **File → Open Harbor Signals** opens an editable 16-bar arrangement with linked repetitions and an independent variation. See the [desktop walkthrough](docs/engineering/midi-patterns.md#desktop-walkthrough) and [format migration](docs/engineering/project-formats.md).
 
+Use **Conductor** to edit tempo and meter points. **File → Open Lantern Crossing** opens a composition with stepped tempo, a 6/8 bridge, linked phrases and an independent reprise. Format 3 stores the maps and opens older projects through copy-based migration. See the [timing walkthrough](docs/engineering/timing-maps.md#desktop-walkthrough).
+
 With a C++20 compiler, CMake 3.24 or newer and Ninja on PATH:
 
 ```powershell

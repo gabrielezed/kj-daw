@@ -25,13 +25,21 @@ namespace {
 Project read_records(std::istream& stream, unsigned format) {
     auto metadata = next(stream);
     if (metadata.word() != "project") throw Error(ErrorCode::format, "Expected project metadata");
-    Project project{metadata.name(), metadata.integer<unsigned>(), metadata.integer<std::uint64_t>(), {}};
-    if (format == 2) project.next_source_id = metadata.integer<std::uint64_t>();
+    Project project;
+    project.name = metadata.name();
+    if (format < 3) project.tempos.front().milli_bpm = metadata.integer<unsigned>();
+    project.next_id = metadata.integer<std::uint64_t>();
+    if (format >= 2) project.next_source_id = metadata.integer<std::uint64_t>();
+    if (format == 3) {
+        project.next_timing_id = metadata.integer<std::uint64_t>();
+        project.tempos.clear();
+        project.meters.clear();
+    }
     metadata.end();
 
     Track* track = nullptr;
     MidiSource* source = nullptr;
-    const auto record_limit = format == 1 ? max_entities : 2 * max_entities;
+    const auto record_limit = format == 1 ? max_entities : 2 * max_entities + 2 * max_timing_points;
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -42,7 +50,15 @@ Project read_records(std::istream& stream, unsigned format) {
             break;
         }
         if (count == record_limit) throw Error(ErrorCode::limit, "Too many project records");
-        if (format == 2 && kind == "source" && !track) {
+        if (format == 3 && kind == "tempo" && project.meters.empty() && !source && !track) {
+            if (project.tempos.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many tempo points");
+            project.tempos.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
+                                      record.integer<unsigned>()});
+        } else if (format == 3 && kind == "meter" && !source && !track) {
+            if (project.meters.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many meter points");
+            project.meters.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
+                                      {record.integer<unsigned>(), record.integer<unsigned>()}});
+        } else if (format >= 2 && kind == "source" && !track) {
             project.sources.push_back({{record.integer<std::uint64_t>()}, record.name(),
                                        {record.integer<std::int64_t>()}, {}});
             source = &project.sources.back();
@@ -82,7 +98,8 @@ Project read_project(std::istream& stream, unsigned* format) {
     const auto version = header.integer<unsigned>();
     header.end();
     // Historical decoders map to the canonical model before a project can be used or saved.
-    if (version != 1 && version != 2) throw Error(ErrorCode::version, "Unsupported project format version");
+    if (version < 1 || version > project_format_version)
+        throw Error(ErrorCode::version, "Unsupported project format version");
     auto project = read_records(stream, version);
     if (format) *format = version;
     return project;
@@ -100,13 +117,22 @@ void write_project(std::ostream& stream, const Project& project) {
     };
     emit([&](auto& line) {
         line << "KJ-PROJECT " << project_format_version << "\nproject "
-             << std::quoted(project.name) << ' ' << project.milli_bpm << ' ' << project.next_id
-             << ' ' << project.next_source_id << '\n';
+             << std::quoted(project.name) << ' ' << project.next_id << ' ' << project.next_source_id
+             << ' ' << project.next_timing_id << '\n';
     });
 #ifdef KJ_PERSISTENCE_TEST
     stream.flush();
     storage_checkpoint("partial-payload");
 #endif
+    for (const auto& point : project.tempos)
+        emit([&](auto& line) {
+            line << "tempo " << point.id.value << ' ' << point.start.value << ' ' << point.milli_bpm << '\n';
+        });
+    for (const auto& point : project.meters)
+        emit([&](auto& line) {
+            line << "meter " << point.id.value << ' ' << point.start.value << ' ' << point.meter.numerator
+                 << ' ' << point.meter.denominator << '\n';
+        });
     for (const auto& source : project.sources) {
         emit([&](auto& line) {
             line << "source " << source.id.value << ' ' << std::quoted(source.name) << ' ' << source.length.value << '\n';

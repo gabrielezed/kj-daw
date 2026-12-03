@@ -222,17 +222,21 @@ async def run_path(args, mcp):
             await desktop_step("play")
             playback_before = await call(operator, "transport_status", session=session)
             long_ops = [op("clips.resize", clip=clip["id"], length=192000),
-                        edit_velocity(note["velocity"], duration=192000)]
+                        edit_velocity(note["velocity"], duration=192000),
+                        op("tempo.add-point", start=96000, milliBpm=100000)]
             process_before = peak_working_set(app.pid)
             submit_at = time.perf_counter()
             long_id = await submit(restored, sample_rate_hz=192000, operations=long_ops,
                                    tick_range={"start": 0, "end": 192000})
             submit_ms = (time.perf_counter() - submit_at) * 1000
             assert (await job("render", "status", long_id))["state"] in ("queued", "running")
-            # An unrelated GUI edit can advance the active revision while the render owns its prior source.
+            # Changing live tempo does not rebind the admitted candidate's timing map.
             await desktop_step("gui-edit")
             background = await ready("render", long_id)
             assert background["state"] == "completed" and background["render"]["source"]["baseRevision"] == restored
+            assert background["render"]["range"]["frameCount"] == "21120000"
+            assert background["render"]["range"]["initialMilliBpm"] == 120000
+            assert background["render"]["range"]["variableTempo"]
             assert (await status())["revision"] != restored
             background_stats = await analyze(long_id)
             process_during = peak_working_set(app.pid)

@@ -17,8 +17,8 @@ Tick playback_extent(const Project& project) noexcept {
 
 PlaybackPlan prepare_playback(const Project& project, unsigned rate) {
     validate(project);
-    PlaybackPlan plan{rate, project.milli_bpm, playback_extent(project), 0, {}};
-    const auto frame = [&](Tick tick) { return frame_at(tick, plan.tempo, rate).value; };
+    PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, playback_extent(project), 0, {}};
+    const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
     std::size_t occurrences = 0;
     for (const auto& track : project.tracks) {
         for (const auto& clip : track.clips) {
@@ -75,8 +75,7 @@ void process_playback(const PlaybackPlan& plan, std::uint64_t first, std::span<f
 
 Tick playback_tick(const PlaybackPlan& plan, std::uint64_t frame) noexcept {
     if (frame >= plan.frames) return plan.length;
-    return {static_cast<std::int64_t>(static_cast<double>(frame) * ticks_per_quarter * plan.tempo /
-                                    (60'000.0 * plan.rate))};
+    return std::min(plan.length, plan.timing.tick({frame}));
 }
 
 } // namespace kj

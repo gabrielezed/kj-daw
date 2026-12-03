@@ -172,7 +172,8 @@ void AudioJobs::check_capacity() const {
 
 AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderSource source, RenderConfig config) {
     if (!source.project) throw Error(ErrorCode::invalid, "Invalid render source");
-    const auto bytes = render_frame_budget(config, source.project->milli_bpm) * sizeof(std::int16_t);
+    const TempoIndex timing{source.project->tempos, config.sample_rate};
+    const auto bytes = render_frame_budget(config, timing) * sizeof(std::int16_t);
     std::scoped_lock lock(impl_->mutex);
     impl_->check();
     if (bytes > pcm_limit - impl_->pcm.load()) throw Error(ErrorCode::limit, "Audio result memory budget exhausted");
@@ -183,7 +184,8 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
         const auto frames = signal->audio.mono.size();
         work.render = RenderDescription{source.session, source.candidate, source.base_revision,
             signal->ticks, signal->start_frame, frames, signal->scheduled_note_frames, signal->over_range_samples,
-            signal->audio.sample_rate, source.project->milli_bpm};
+            signal->audio.sample_rate, tempo_at(source.project->tempos, signal->ticks.start),
+            source.project->initial_tempo(), source.project->tempos.size() > 1};
         work.reservation->shrink(frames * sizeof(std::int16_t));
         work.signal = std::move(signal);
     };

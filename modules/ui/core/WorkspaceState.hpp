@@ -7,6 +7,7 @@
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace kj::ui {
@@ -97,7 +98,7 @@ public:
     bool dirty() const {
         const auto& a = *saved;
         const auto& b = *view.project;
-        return saved != view.project && (a.name != b.name || a.milli_bpm != b.milli_bpm ||
+        return saved != view.project && (a.name != b.name || a.tempos != b.tempos || a.meters != b.meters ||
                                          a.tracks != b.tracks || a.sources != b.sources);
     }
     bool refers_to(const std::filesystem::path& destination) const {
@@ -152,6 +153,10 @@ public:
     bool history_available(bool redo) const { return redo ? session->can_redo() : session->can_undo(); }
     void publish() {
         if (indexed != view.project) {
+            if (!indexed || indexed->tempos != view.project->tempos)
+                elapsed_index = TempoIndex::milliseconds(view.project->tempos);
+            if (!indexed || indexed->meters != view.project->meters)
+                meter_index.emplace(view.project->meters);
             use_counts.clear();
             for (const auto& track : view.project->tracks)
                 for (const auto& clip : track.clips) ++use_counts[clip.source];
@@ -164,6 +169,8 @@ public:
         const auto count = use_counts.find(id);
         return count == use_counts.end() ? 0 : count->second;
     }
+    const TempoIndex& elapsed() const { return *elapsed_index; }
+    const MeterIndex& meter() const { return *meter_index; }
 
     Snapshot view{};
     Selection selection;
@@ -177,6 +184,8 @@ private:
     std::shared_ptr<ProjectStorage> storage;
     std::shared_ptr<const Project> indexed;
     std::map<SourceId, std::size_t> use_counts;
+    std::optional<TempoIndex> elapsed_index;
+    std::optional<MeterIndex> meter_index;
     bool needs_migration{};
 };
 

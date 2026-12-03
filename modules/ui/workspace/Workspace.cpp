@@ -177,7 +177,8 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
     for (juce::Component* component : std::initializer_list<juce::Component*>{
          &menu, &arrangement, &roll, &splitter, &play_button, &stop_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out,
-         &piano_button, &patterns_button, &audio_button, &tempo, &snap, &tool, &lane_height, &position, &elapsed, &tempo_label, &meter, &arrange_scroll, &roll_scroll,
+         &piano_button, &patterns_button, &conductor_button, &audio_button, &tempo, &snap, &tool, &lane_height,
+         &position, &elapsed, &tempo_label, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
     addChildComponent(patterns);
 
@@ -186,6 +187,7 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
     add_button.onClick = [this] { dispatch(add_track); };
     piano_button.onClick = [this] { dispatch(piano_view); };
     patterns_button.onClick = [this] { dispatch(pattern_library); };
+    conductor_button.onClick = [this] { dispatch(conductor_view); };
     audio_button.onClick = [this] { dispatch(devices); };
     arrange_zoom_in.onClick = [this] { arrangement.timeline.zoom(1.3, 0); arrangement.repaint(); };
     arrange_zoom_out.onClick = [this] { arrangement.timeline.zoom(1 / 1.3, 0); arrangement.repaint(); };
@@ -194,13 +196,15 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
 
     arrange_zoom_out.setTitle("Zoom arrangement out"); arrange_zoom_in.setTitle("Zoom arrangement in");
     roll_zoom_out.setTitle("Zoom piano roll out"); roll_zoom_in.setTitle("Zoom piano roll in");
-    tempo.setTitle("Tempo in BPM");
+    tempo.setTitle("Initial tempo in BPM");
     tempo.setInputRestrictions(8, "0123456789.");
     tempo.setJustification(juce::Justification::centred);
+    tempo.onTextChange = [this] { if (!tempo_edit_base) tempo_edit_base = state.view.revision; };
     tempo.onReturnKey = [this] { tempo_entered(); grabKeyboardFocus(); };
     tempo.onFocusLost = [this] { tempo_entered(); };
     tempo.onEscapeKey = [this] {
-        tempo.setText(juce::String(state.view.project->milli_bpm / 1000.0, 3), false);
+        tempo_edit_base.reset();
+        tempo.setText(juce::String(state.view.project->initial_tempo() / 1000.0, 3), false);
         grabKeyboardFocus();
     };
 
@@ -215,6 +219,9 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
                                                      ticks_per_quarter / 3};
         const auto id = std::clamp(snap.getSelectedId(), 1, static_cast<int>(choices.size()));
         arrangement.snap = roll.snap = choices[static_cast<std::size_t>(id - 1)];
+        arrangement.snap_bars = id == 4;
+        arrangement.repaint();
+        roll.repaint();
     };
     tool.setTitle("Arrangement tool");
     tool.addItem("Select", 1); tool.addItem("Draw", 2);
@@ -236,9 +243,11 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
     position.setTitle("Musical position");
     label(elapsed, "0:00.000", 12);
     elapsed.setTitle("Elapsed time");
-    label(tempo_label, "BPM", 10, true);
+    label(tempo_label, "Initial BPM", 10, true);
+    label(effective_tempo, "120 BPM", 12);
+    effective_tempo.setTitle("BPM at playhead");
     label(meter, "4/4", 14, true);
-    meter.setTitle("Meter, fixed at four-four");
+    meter.setTitle("Time signature at playhead");
     label(arrange_title, "Arrangement", 14, true);
     label(context, "", 12);
     label(status, "", 12);
@@ -263,14 +272,14 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
     };
     patterns.report = arrangement.report;
     patterns.placement_tick = [this] {
-        return Tick{std::clamp(snap_to(transport.position().value, arrangement.snap), std::int64_t{}, max_tick)};
+        return Tick{arrangement.snapped(transport.position().value)};
     };
     splitter.moved = [this](int dy) {
         lower_height = std::clamp(lower_height - dy, 202, std::max(202, getHeight() - 300));
         resized();
     };
     if (preferences) {
-        snap.setSelectedId(std::clamp(preferences->getIntValue("snap", 1), 1, 5), juce::dontSendNotification);
+        snap.setSelectedId(std::clamp(preferences->getIntValue("snap", 1), 1, 7), juce::dontSendNotification);
         tool.setSelectedId(std::clamp(preferences->getIntValue("tool", 1), 1, 2), juce::dontSendNotification);
         lane_height.setSelectedId(std::clamp(preferences->getIntValue("laneHeight", 2), 1, 3), juce::dontSendNotification);
         snap.onChange();
@@ -319,12 +328,12 @@ void Workspace::resized() {
     place(play_button, transport_row, 70);
     place(stop_button, transport_row, 58);
     transport_row.removeFromLeft(10);
-    place(position, transport_row, 77);
-    place(elapsed, transport_row, 76);
-    place(tempo_label, transport_row, 35);
+    place(position, transport_row, 94);
+    place(elapsed, transport_row, 92);
+    place(tempo_label, transport_row, 64);
     place(tempo, transport_row, 70);
-    transport_row.removeFromLeft(12);
-    place(meter, transport_row, 51);
+    place(effective_tempo, transport_row, 90);
+    place(meter, transport_row, 55);
     place(snap, transport_row, 116);
 
     audio_button.setBounds(transport_row.removeFromRight(75).reduced(2, 1));
@@ -340,6 +349,8 @@ void Workspace::resized() {
     place(lane_height, arrange_bar, 104);
     place(tool, arrange_bar, 96);
     place(patterns_button, arrange_bar, 88);
+    place(conductor_button, arrange_bar, 94);
+    conductor_button.setToggleState(arrangement.conductor, juce::dontSendNotification);
     arrange_zoom_in.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
     arrange_zoom_out.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
     patterns_button.setToggleState(show_patterns, juce::dontSendNotification);
@@ -385,6 +396,7 @@ void Workspace::refresh() {
         current_generation = state.generation;
         close_properties();
         layout_revision = ~Revision{};
+        tempo_edit_base.reset();
         arrangement.reset();
         transport.stop();
     }
@@ -394,15 +406,14 @@ void Workspace::refresh() {
     roll.changed_clip();
     roll.repaint();
     if (properties_popup && properties_popup->isVisible()) inspector.refresh();
-    if (!tempo.hasKeyboardFocus(true))
-        tempo.setText(juce::String(state.view.project->milli_bpm / 1000.0, 3), false);
+    if (!tempo_edit_base)
+        tempo.setText(juce::String(state.view.project->initial_tempo() / 1000.0, 3), false);
     const auto v = state.selection.editing(*state.view.project);
     clip_end = v.source ? v.source->length.value : bar;
     if (layout_revision != state.view.revision) {
-        layout_end = bar * 8;
-        for (const auto& track : state.view.project->tracks)
-            for (const auto& clip : track.clips)
-                layout_end = std::max(layout_end, clip.start.value + clip.length.value + bar);
+        const auto timing_end = std::max(state.view.project->tempos.back().start, state.view.project->meters.back().start);
+        const auto content_end = std::max(timing_end, playback_extent(*state.view.project));
+        layout_end = std::max(state.meter().tick(9, 1, 0).value, state.meter().next_bar(content_end).value);
         layout_revision = state.view.revision;
     }
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
@@ -457,8 +468,12 @@ void Workspace::timerCallback() {
     const auto now = transport.position();
     if (arrangement.playhead != now) { arrangement.playhead = now; arrangement.repaint(); }
     if (roll.playhead != now) { roll.playhead = now; if (show_piano) roll.repaint(); }
-    const auto milliseconds = now.value * 60'000'000 / (ticks_per_quarter * static_cast<std::int64_t>(state.view.project->milli_bpm));
-    position.setText(musical_position(now.value), juce::dontSendNotification);
+    const auto milliseconds = state.elapsed().frame(now).value;
+    const auto location = state.meter().position(now);
+    const auto bpm = state.elapsed().tempo_at(now);
+    position.setText(musical_position(location), juce::dontSendNotification);
+    effective_tempo.setText(juce::String(bpm / 1000.0, bpm % 1000 ? 3 : 0) + " BPM", juce::dontSendNotification);
+    meter.setText(juce::String(location.meter.numerator) + "/" + juce::String(location.meter.denominator), juce::dontSendNotification);
     elapsed.setText(juce::String(milliseconds / 60'000) + ":" +
                     juce::String((milliseconds / 1000) % 60).paddedLeft('0', 2) + "." +
                     juce::String(milliseconds % 1000).paddedLeft('0', 3), juce::dontSendNotification);
@@ -469,16 +484,18 @@ void Workspace::timerCallback() {
 }
 
 void Workspace::tempo_entered() {
+    const auto base = std::exchange(tempo_edit_base, std::nullopt);
     const auto result = Inspector::parse(tempo.getText());
     if (!result || *result < min_tempo / 1000.0 || *result > max_tempo / 1000.0) {
         report("Tempo must be between 10 and 999 BPM.");
     } else {
         const auto milli = static_cast<unsigned>(std::lround(*result * 1000));
-        if (milli != state.view.project->milli_bpm) {
-            try { state.commit({SetTempo{milli}}); } catch (const std::exception& e) { report(e.what()); }
+        if (milli != state.view.project->initial_tempo()) {
+            const std::array commands{Command{EditTempoPoint{state.view.project->tempos.front().id, milli}}};
+            try { state.commit(commands, base.value_or(state.view.revision)); } catch (const std::exception& e) { report(e.what()); }
         }
     }
-    tempo.setText(juce::String(state.view.project->milli_bpm / 1000.0, 3), false);
+    tempo.setText(juce::String(state.view.project->initial_tempo() / 1000.0, 3), false);
 }
 
 juce::StringArray Workspace::getMenuBarNames() {
@@ -497,6 +514,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(recover_project, "Recover Project...");
         m.addItem(open_demo, "Open Evening Study");
         m.addItem(open_pattern_demo, "Open Harbor Signals");
+        m.addItem(open_timing_demo, "Open Lantern Crossing");
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
@@ -518,6 +536,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
+        m.addItem(conductor_view, "Conductor", true, arrangement.conductor);
+        m.addItem(tempo_at_playhead, "Tempo at playhead…    Alt+T");
+        m.addItem(meter_at_playhead, "Meter at playhead…    Alt+M");
         m.addItem(inspector_view, "Inspector...    I");
         m.addSeparator();
         m.addItem(dark_theme, "Dark Theme", true, dark);
@@ -554,6 +575,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     const bool shift = key.getModifiers().isShiftDown();
     const bool ctrl = key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown();
     if (code == juce::KeyPress::escapeKey) return arrangement.cancel() || roll.cancel();
+    if (!ctrl && key.getModifiers().isAltDown()) {
+        if (code == 't' || code == 'T') { dispatch(tempo_at_playhead); return true; }
+        if (code == 'm' || code == 'M') { dispatch(meter_at_playhead); return true; }
+    }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 'i' || code == 'I')) {
         dispatch(inspector_view);
         return true;
@@ -629,9 +654,14 @@ void Workspace::dispatch(int action) {
         } else if (action == about) {
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("About KJ")
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
-        } else if (action == open_demo || action == open_pattern_demo) {
+        } else if (action == open_demo || action == open_pattern_demo || action == open_timing_demo) {
             request_close([this, action] {
-                load(action == open_demo ? demo_file() : demo_file().getSiblingFile("harbor-signals.kj"), true);
+                const auto file = action == open_demo ? demo_file() : demo_file().getSiblingFile(
+                    action == open_pattern_demo ? "harbor-signals.kj" : "lantern-crossing.kj");
+                if (load(file, true) && action == open_timing_demo) {
+                    arrangement.conductor = true;
+                    resized();
+                }
             });
         }
         else if (action == save || action == save_as) save_action(action == save_as);
@@ -657,6 +687,15 @@ void Workspace::dispatch(int action) {
         else if (action == devices) audio_settings();
         else if (action == dark_theme) { dark = !dark; change_theme(); }
         else if (action == inspector_view) show_properties({146, menu.getBottom()});
+        else if (action == conductor_view) {
+            arrangement.conductor = !arrangement.conductor;
+            resized();
+            arrangement.grabKeyboardFocus();
+        } else if (action == tempo_at_playhead || action == meter_at_playhead) {
+            arrangement.conductor = true;
+            resized();
+            arrangement.timing_at_playhead(action == tempo_at_playhead);
+        }
         else if (action == pattern_library) {
             show_patterns = !show_patterns;
             resized();
@@ -1009,11 +1048,14 @@ bool Workspace::nudge(const juce::KeyPress& key) {
         if (!notes.empty())
             commands.emplace_back(MoveSourceNotes{view.source->id, {dx},
                 vertical * (key.getModifiers().isShiftDown() ? 12 : 1), notes});
-    } else if (horizontal != 0) {
+    } else if (horizontal != 0 && view.clip) {
+        const auto anchor = view.clip->start;
+        const auto delta = arrangement.snap_bars ?
+            (horizontal > 0 ? state.meter().next_bar(anchor) : state.meter().previous_bar(anchor)).value - anchor.value :
+            horizontal * std::max(std::int64_t{1}, arrangement.snap);
         for (auto id : state.selection.clips) {
             const auto v = locate(*state.view.project, id);
-            if (v.clip) commands.emplace_back(MoveClip{id, v.track->id, {v.clip->start.value +
-                                               horizontal * std::max(std::int64_t{1}, arrangement.snap)}});
+            if (v.clip) commands.emplace_back(MoveClip{id, v.track->id, {v.clip->start.value + delta}});
         }
     }
     try { state.commit(commands, state.view.revision); } catch (const std::exception& e) { report(e.what()); }

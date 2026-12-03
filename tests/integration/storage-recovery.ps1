@@ -29,7 +29,7 @@ function Fixture([string]$Name) {
     return $path
 }
 
-$baseline = Join-Path $root 'baseline-v2.kj'
+$baseline = Join-Path $root 'baseline-v3.kj'
 Run @('migrate', $Fixture, $baseline)
 $original = (Get-FileHash -LiteralPath $baseline).Hash
 Assert ((Get-FileHash -LiteralPath $Fixture).Hash -eq $goldenHash) 'Migration modified the golden original'
@@ -85,14 +85,14 @@ foreach ($point in 'ready', 'before-publication') {
     Run @('recover', $path, 'status') 'saved=yes candidate=yes interrupted=yes'
     Original $path
     Run @('recover', $path, 'publish')
-    Run @('inspect', $path) 'project "Newer" 137000 1'
+    Run @('inspect', $path) '(?s)project "Newer" 1 1 5.*tempo 3 3840 158125.*meter 4 3840 6 8'
     Run @('recover', $path, 'publish') 'No validated candidate' 1
 }
 
 foreach ($point in 'after-publication', 'publication-confirmed', 'confirmation-cleanup') {
     $path = Fixture $point
     Interrupt save $path $point
-    Run @('inspect', $path) 'project "Newer" 137000 1'
+    Run @('inspect', $path) '(?s)project "Newer" 1 1 5.*tempo 3 3840 158125.*meter 4 3840 6 8'
     Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
     Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
 }
@@ -102,14 +102,14 @@ Interrupt save $path 'ready'
 Assert (!(Test-Path -LiteralPath $path)) 'An interrupted first save unexpectedly published the target'
 Run @('recover', $path, 'status') 'saved=no candidate=yes interrupted=yes'
 Run @('recover', $path, 'publish')
-Run @('inspect', $path) 'project "Newer" 137000 1'
+Run @('inspect', $path) '(?s)project "Newer" 1 1 5.*tempo 3 3840 158125.*meter 4 3840 6 8'
 
 $path = Fixture 'preserve-both'
 Interrupt save $path 'ready'
 $copy = Join-Path $root 'recovered-copy.kj'
 Run @('recover', $path, 'copy', $copy)
 Run @('recover', $path, 'copy', $copy) 'Choose a new file' 1
-Run @('inspect', $copy) 'project "Newer" 137000 1'
+Run @('inspect', $copy) '(?s)project "Newer" 1 1 5.*tempo 3 3840 158125.*meter 4 3840 6 8'
 Original $path
 Interrupt discard $path 'recovery-discard'
 Run @('recover', $path, 'status') 'saved=yes candidate=no'
@@ -213,5 +213,5 @@ foreach ($invalid in @{
     [IO.File]::WriteAllText($path, $invalid.Value)
     Run @('validate', $path) '(format|invalid):' 1
 }
-Run @('inspect', $Fixture) 'project "Evening Study" 108000 17'
+Run @('inspect', $Fixture) '(?s)project "Evening Study" 17 3 3.*tempo 1 0 108000'
 Write-Output "Process recovery verified in $root"

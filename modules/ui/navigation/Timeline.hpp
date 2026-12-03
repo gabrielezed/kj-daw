@@ -13,10 +13,6 @@ inline constexpr int header_width = 152;
 inline constexpr int keyboard_width = 78;
 inline constexpr int velocity_height = 70;
 
-inline std::int64_t snap_to(std::int64_t tick, std::int64_t step) {
-    return step > 0 ? ((tick >= 0 ? tick + step / 2 : tick - step / 2) / step) * step : tick;
-}
-
 struct Timeline {
     double offset{};
     double pixels_per_beat{56};

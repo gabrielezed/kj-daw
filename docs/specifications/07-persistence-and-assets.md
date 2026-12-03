@@ -1,9 +1,9 @@
 # Persistence and assets
 
-**Baseline contract for REQ-04.** KJ reads UTF-8 line-oriented formats 1 and 2, and writes format 2. Both begin with `KJ-PROJECT VERSION`, use decimal integers and quoted strings with backslash escaping, and end with `end`. Records are bounded at 1,024 bytes. Readers accept LF, CRLF and an EOF-terminated final record. Writers use LF without BOM. Unknown versions, malformed records and invalid object graphs fail before use.
+**Contract for REQ-04.** KJ reads UTF-8 line-oriented formats 1, 2 and 3, and writes format 3. Files begin with `KJ-PROJECT VERSION`, use decimal integers and quoted strings with backslash escaping, and end with `end`. Records are bounded at 1,024 bytes. Readers accept LF, CRLF and an EOF-terminated final record. Writers use LF without BOM. Unknown versions, malformed records and invalid object graphs fail before use.
 
 Project publication follows the [recovery state machine](../engineering/project-recovery.md). It requires exclusive writer ownership, a checked on-disk base and a flushed, re-read candidate before same-volume publication. Recovery uses persisted content identity and explicit owner choices when the published file and candidate coexist. Read-only clients can read the published snapshot. CLI apply requires a separate destination and refuses to replace a project it cannot validate.
 
-**Format evolution.** Historical decoders map to the validated canonical model. [Project format and migration](../engineering/project-formats.md) defines both representations, allocator compatibility and the safe desktop and headless routes.
+**Format evolution.** Historical decoders map to the validated canonical model. [Project format and migration](../engineering/project-formats.md) defines the representations, allocator compatibility and the safe desktop and headless routes.
 
 **Proposed assets.** Keep immutable binary assets keyed by digest with a separately versioned manifest describing logical names and source metadata. Verify digest and file bounds during import, treat external paths as references, resolve within an authorized root and expose missing assets explicitly.

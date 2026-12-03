@@ -62,6 +62,17 @@ consteval Operation operation(std::string_view name, std::string_view input) {
 
 constexpr std::array operations{
     operation<[](Record& r) { return SetTempo{r.integer<unsigned>()}; }>("project.set-tempo", "milliBpm:u32"),
+    operation<[](Record& r) { return AddTempoPoint{tick(r), r.integer<unsigned>()}; }>("tempo.add-point", "start:tick milliBpm:u32"),
+    operation<[](Record& r) { return EditTempoPoint{entity<TempoPointId>(r), r.integer<unsigned>()}; }>(
+        "tempo.edit-point", "point:tempoPointId milliBpm:u32"),
+    operation<[](Record& r) { return MoveTempoPoint{entity<TempoPointId>(r), tick(r)}; }>("tempo.move-point", "point:tempoPointId start:tick"),
+    operation<[](Record& r) { return RemoveTempoPoint{entity<TempoPointId>(r)}; }>("tempo.remove-point", "point:tempoPointId"),
+    operation<[](Record& r) { return AddMeterPoint{tick(r), {r.integer<unsigned>(), r.integer<unsigned>()}}; }>(
+        "meter.add-point", "start:tick numerator:u32 denominator:u32"),
+    operation<[](Record& r) { return EditMeterPoint{entity<MeterPointId>(r), {r.integer<unsigned>(), r.integer<unsigned>()}}; }>(
+        "meter.edit-point", "point:meterPointId numerator:u32 denominator:u32"),
+    operation<[](Record& r) { return MoveMeterPoint{entity<MeterPointId>(r), tick(r)}; }>("meter.move-point", "point:meterPointId start:tick"),
+    operation<[](Record& r) { return RemoveMeterPoint{entity<MeterPointId>(r)}; }>("meter.remove-point", "point:meterPointId"),
     operation<[](Record& r) { return AddTrack{r.name()}; }>("tracks.add", "name:string"),
     operation<[](Record& r) { return RenameTrack{entity<TrackId>(r), r.name()}; }>("tracks.rename", "track:trackId name:string"),
     operation<[](Record& r) { return RemoveTrack{entity<TrackId>(r)}; }>("tracks.remove", "track:trackId"),
@@ -130,6 +141,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << "\",\"minimum\":" << (key == "velocity" ? 1 : key == "semitones" ? -127 : 0) << ",\"maximum\":127";
         } else if (key == "milliBpm") {
             out << ",\"unit\":\"milli-BPM\",\"minimum\":" << min_tempo << ",\"maximum\":" << max_tempo;
+        } else if (key == "numerator" || key == "denominator") {
+            out << ",\"minimum\":1,\"maximum\":32";
         } else if (type == "noteIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "string") {
@@ -167,12 +180,14 @@ std::vector<Command> read_batch(std::istream& stream) {
     return commands;
 }
 
-void write_discovery(std::ostream& stream) {
+void write_discovery(std::ostream& stream, bool timing) {
     stream << "{\"apiVersion\":" << api_version << ",\"ticksPerQuarter\":" << ticks_per_quarter
            << ",\"maxBatch\":" << max_batch << ",\"maxRecordBytes\":" << max_record_bytes << ",\"commands\":[\n";
-    for (std::size_t index = 0; index < operations.size(); ++index) {
-        const auto& op = operations[index];
-        if (index != 0) stream << ",\n";
+    bool first = true;
+    for (const auto& op : operations) {
+        if (!timing && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;
+        if (!first) stream << ",\n";
+        first = false;
         stream << "  {\"name\":\"" << op.name << "\",\"input\":\"" << op.input
                << "\",\"permission\":\"project.write\",\"fields\":";
         write_fields(stream, op.input, op.name);

@@ -2,6 +2,8 @@
 
 The project library owns each MIDI source once. The arrangement owns named placements under tracks, each with a project start and one source reference. Initial placements cover the full source from offset zero. A source may be unplaced. Its editor uses source-relative time. On a placement, the piano roll maps the project playhead through the placement's start. In the library editor keyboard audition remains available and there is no arrangement playhead.
 
+Every source uses the same local 4/4 note editor in the library and on an arrangement placement. Changes in project tempo and meter change playback timing and arrangement bar context while retaining the source's note positions and quantization grid. [Timing maps](timing-maps.md)
+
 | Action | Command and effect |
 | --- | --- |
 | Create a clip | `clips.add` creates an independent source with the clip's initial name and length and places it on the track. Later source and clip names can differ. |

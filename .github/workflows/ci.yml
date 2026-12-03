@@ -89,6 +89,13 @@ jobs:
             --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
             --gui $gui.FullName `
             --reports ../../.local/reports/patterns
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $timingGui = Get-ChildItem ../../.local/build/msvc-debug/timeline-verification -Recurse -Filter timeline-gui.kj |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          python tests/timing_workflow.py `
+            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
+            --gui $timingGui.FullName `
+            --reports ../../.local/reports/timeline
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

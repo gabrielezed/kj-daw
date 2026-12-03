@@ -23,7 +23,13 @@ public:
     std::int64_t snap{ticks_per_quarter / 4};
     Tick playhead{};
     int lane_height{48};
+    bool snap_bars{};
+    bool conductor{};
     bool draw{};
+    std::int64_t snapped(std::int64_t tick) const {
+        return snap_bars ? state.meter().snap_bar({tick}).value : clamp_tick(snap_to(tick, snap));
+    }
+    void timing_at_playhead(bool tempo);
     bool cancel() {
         const bool in_progress = drag.has_value();
         drag.reset();
@@ -38,17 +44,17 @@ public:
         const auto& tracks = state.view.project->tracks;
         g.fillAll(p.well);
         g.setColour(p.panel);
-        g.fillRect(0, 0, getWidth(), ruler_height);
+        g.fillRect(0, 0, getWidth(), lane_top());
         g.fillRect(0, 0, header_width, getHeight());
         text(g, "TRACKS", {12, 0, header_width - 20, ruler_height}, p.muted, 11, true);
         for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
             const auto& track = tracks[static_cast<std::size_t>(i)];
             const auto y = row(i);
             g.setColour(i % 2 == 0 ? p.well : p.alternate);
-            g.fillRect(header_width, std::max(y, ruler_height), getWidth() - header_width, y + lane_height - std::max(y, ruler_height));
-            if (y + lane_height <= ruler_height) continue;
+            if (y + lane_height <= lane_top()) continue;
+            g.fillRect(header_width, std::max(y, lane_top()), getWidth() - header_width, y + lane_height - std::max(y, lane_top()));
             juce::Graphics::ScopedSaveState guard(g);
-            g.reduceClipRegion(0, ruler_height, getWidth(), getHeight() - ruler_height);
+            g.reduceClipRegion(0, lane_top(), getWidth(), getHeight() - lane_top());
             if (state.selection.track == track.id) {
                 g.setColour(p.accent.withAlpha(0.13f));
                 g.fillRect(0, y, header_width, lane_height);
@@ -65,11 +71,12 @@ public:
             juce::Graphics::ScopedSaveState guard(g);
             g.reduceClipRegion(header_width, 0, getWidth() - header_width, getHeight());
             g.setOrigin(header_width, 0);
-            draw_grid(g, p, timeline, getWidth() - header_width, getHeight());
+            draw_grid(g, p, timeline, getWidth() - header_width, getHeight(), state.meter(), snap_bars ? 0 : snap);
+            if (conductor) paint_timing(g, p);
             if (tracks.empty()) {
-                text(g, "Add a MIDI track to begin", {20, ruler_height + 12, 250, 22}, p.muted);
+                text(g, "Add a MIDI track to begin", {20, lane_top() + 12, 250, 22}, p.muted);
             }
-            g.reduceClipRegion(0, ruler_height, getWidth() - header_width, getHeight() - ruler_height);
+            g.reduceClipRegion(0, lane_top(), getWidth() - header_width, getHeight() - lane_top());
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
                 const auto& track = tracks[static_cast<std::size_t>(i)];
                 for (const auto& clip : track.clips) {
@@ -87,6 +94,10 @@ public:
                         item.length + (drag->resize ? drag->delta : 0), true, 0.83f);
                 }
             }
+        }
+        if (conductor) {
+            text(g, "TEMPO", {12, ruler_height, header_width - 20, timing_height}, p.muted, 11, true);
+            text(g, "METER", {12, ruler_height + timing_height, header_width - 20, timing_height}, p.muted, 11, true);
         }
         {
             juce::Graphics::ScopedSaveState guard(g);
@@ -113,10 +124,15 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
-        if (e.y < ruler_height && e.x >= header_width) {
-            if (seek) seek({clamp_tick(snap_to(timeline.tick(e.x - header_width), snap))});
+        if (conductor && e.y >= ruler_height && e.y < lane_top() && e.x >= header_width) {
+            timing_mouse(e);
             return;
         }
+        if (e.y < ruler_height && e.x >= header_width) {
+            if (seek) seek({snapped(timeline.tick(e.x - header_width))});
+            return;
+        }
+        if (e.y < lane_top()) return;
         const int lane = lane_at(e.y);
         const auto& tracks = state.view.project->tracks;
         if (lane < 0 || lane >= static_cast<int>(tracks.size())) return;
@@ -164,9 +180,10 @@ public:
         state.publish();
         if (e.mods.isPopupMenu()) { menu(track.id, {}, e.getPosition()); return; }
         if (e.x >= header_width && (draw || e.getNumberOfClicks() > 1)) {
-            const auto tick = std::clamp(snap_to(timeline.tick(e.x - header_width), snap), std::int64_t{}, max_tick - bar);
+            const auto tick = std::min(snapped(timeline.tick(e.x - header_width)), max_tick - 1);
+            const auto length = std::min(state.meter().position({tick}).meter.bar_ticks(), max_tick - tick);
             perform([&] {
-                const auto ids = state.commit({AddClip{track.id, "MIDI Clip", {tick}, {bar}}});
+                const auto ids = state.commit({AddClip{track.id, "MIDI Clip", {tick}, {length}}});
                 state.selection.choose(track.id, {ids.front()}, false);
                 state.publish();
             });
@@ -177,9 +194,9 @@ public:
         if (!drag || drag->generation != state.generation) return;
         auto& d = *drag;
         const auto dx = static_cast<std::int64_t>(std::llround((e.x - d.x) / timeline.pixels_per_tick()));
-        if (snap > 0) {
+        if (snap > 0 || snap_bars) {
             const auto origin = d.resize ? d.items.front().start + d.items.front().length : d.anchor;
-            d.delta = snap_to(origin + dx, snap) - origin;
+            d.delta = snapped(origin + dx) - origin;
         } else d.delta = dx;
         const auto size = static_cast<int>(state.view.project->tracks.size());
         d.lanes = d.resize ? 0 : lane_at(e.y) - d.lane;
@@ -217,6 +234,10 @@ public:
 
     bool keyPressed(const juce::KeyPress& key) override {
         if (key == juce::KeyPress::escapeKey) return cancel();
+        if (conductor && key.getModifiers().isAltDown() && seek) {
+            if (key.getKeyCode() == juce::KeyPress::leftKey) { seek(state.meter().previous_bar(playhead)); return true; }
+            if (key.getKeyCode() == juce::KeyPress::rightKey) { seek(state.meter().next_bar(playhead)); return true; }
+        }
         return false;
     }
 
@@ -240,17 +261,19 @@ private:
     };
     std::optional<Drag> drag;
 
-    int row(int index) const { return ruler_height + index * lane_height - scroll_y; }
+    static constexpr int timing_height = 22;
+    int lane_top() const { return ruler_height + (conductor ? 2 * timing_height : 0); }
+    int row(int index) const { return lane_top() + index * lane_height - scroll_y; }
     int first_visible() const { return scroll_y / lane_height; }
-    int lane_at(int y) const { return (std::max(y, ruler_height) - ruler_height + scroll_y) / lane_height; }
+    int lane_at(int y) const { return (std::max(y, lane_top()) - lane_top() + scroll_y) / lane_height; }
     void clamp_scroll() {
         const auto height = static_cast<int>(state.view.project->tracks.size()) * lane_height;
-        scroll_y = std::clamp(scroll_y, 0, std::max(0, height - getHeight() + ruler_height + lane_height));
+        scroll_y = std::clamp(scroll_y, 0, std::max(0, height - getHeight() + lane_top() + lane_height));
     }
     static std::int64_t clamp_tick(std::int64_t tick) { return std::clamp(tick, std::int64_t{}, max_tick); }
 
     ClipView hit_clip(int x, int y) const {
-        if (x < header_width || y < ruler_height) return {};
+        if (x < header_width || y < lane_top()) return {};
         const auto& tracks = state.view.project->tracks;
         const auto index = lane_at(y);
         if (index >= static_cast<int>(tracks.size())) return {};
@@ -262,6 +285,11 @@ private:
         }
         return {};
     }
+
+    void paint_timing(juce::Graphics&, const Palette&) const;
+    void timing_mouse(const juce::MouseEvent&);
+    void timing_menu(bool tempo, Tick, std::uint64_t id, juce::Point<int> screen);
+    void timing_dialog(bool tempo, Tick, std::uint64_t id, Revision, std::uint64_t generation);
 
     void paint_clip(juce::Graphics& g, const Palette& p, const Track& track, const MidiClip& clip,
                     int lane, std::int64_t start, std::int64_t length, bool active, float opacity) const {
