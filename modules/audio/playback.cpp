@@ -7,13 +7,20 @@
 
 namespace kj {
 
+Tick playback_extent(const Project& project) noexcept {
+    Tick extent{};
+    for (const auto& track : project.tracks)
+        for (const auto& clip : track.clips)
+            extent.value = std::max(extent.value, clip.start.value + clip.length.value);
+    return extent;
+}
+
 PlaybackPlan prepare_playback(const Project& project, unsigned rate) {
     validate(project);
-    PlaybackPlan plan{rate, project.milli_bpm, {}, 0, {}};
+    PlaybackPlan plan{rate, project.milli_bpm, playback_extent(project), 0, {}};
     const auto frame = [&](Tick tick) { return frame_at(tick, plan.tempo, rate).value; };
     for (const auto& track : project.tracks) {
         for (const auto& clip : track.clips) {
-            plan.length.value = std::max(plan.length.value, clip.start.value + clip.length.value);
             for (const auto& note : clip.notes) {
                 const auto& data = note.data;
                 const auto begin = frame({clip.start.value + data.start.value});

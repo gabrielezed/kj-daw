@@ -27,6 +27,8 @@ class Args(BaseModel):
 
 class Connect(Args):
     endpoint: Annotated[str, Field(pattern=f"^{ENDPOINT}$")]
+    scopes: Annotated[list[Literal["project.read", "project.write", "transport.read", "transport.control", "device.read"]],
+                      Field(min_length=1, max_length=5)] | None = None
 
 
 class Bound(Args):
@@ -49,6 +51,11 @@ class History(Bound):
     base: Revision
 
 
+class TransportControl(Bound):
+    action: Literal["play", "pause", "stop", "seek"]
+    position_ticks: Annotated[int, Field(ge=0, le=1_000_000_000)] | None = None
+
+
 class Operation(Args):
     name: OperationName
     fields: Annotated[dict[str, FieldValue], Field(min_length=1, max_length=8)]
@@ -68,9 +75,10 @@ def build_server(client: LiveClient) -> Server:
     tools = {
         "kj_list_sessions": (Args, "List Windows KJ endpoints and PIDs. Select the intended PID explicitly.",
                              True, lambda _: _list(client)),
-        "kj_connect": (Connect, "Request access to one explicit endpoint. The musician chooses Read Only, "
-                       "Read and Edit, or Deny in KJ. Then call kj_session_status.", False,
-                       lambda a: client.connect(a.endpoint)),
+        "kj_connect": (Connect, "Request access to one explicit endpoint. Omit scopes for the legacy project grant. "
+                       "For scoped access the musician approves the full list or denies it. Include the corresponding "
+                       "read scope along with project.write or transport.control. Then call kj_session_status.", False,
+                       lambda a: client.connect(a.endpoint, a.scopes)),
         "kj_session_status": (Args, "Check approval, permissions, session identity and exact current revision. "
                               "Reports dirty state, milli-BPM and shared history availability.", True,
                               lambda _: client.status()),
@@ -99,6 +107,19 @@ def build_server(client: LiveClient) -> Server:
                              lambda a: client.resolve(a.session, a.action)),
         "kj_disconnect": (Args, "End this adapter's binding and revoke its grant where the desktop can acknowledge.",
                           False, lambda _: client.disconnect()),
+        "kj_runtime_discover": (Bound, "List desktop runtime methods and whether this grant permits each one.",
+                                True, lambda a: client.runtime(a.session, "runtime.discover")),
+        "kj_transport_status": (Bound, "Observe the shared transport, project ticks and callback-processed or "
+                                "requested position. This is not audible position or audio analysis.",
+                                True, lambda a: client.runtime(a.session, "transport.status")),
+        "kj_device_status": (Bound, "Observe current output initialization, sample rate, block and channel count "
+                             "without opening a device. Requires device.read.",
+                             True, lambda a: client.runtime(a.session, "device.status")),
+        "kj_transport_control": (TransportControl, "Explicitly play, pause, stop or seek the shared transport on "
+                                 "the musician's request. Seek alone takes position_ticks in project ticks. "
+                                 "Requires transport.control. Does not change the musical revision. Observe "
+                                 "status after an uncertain result instead of retrying automatically.",
+                                 False, lambda a: client.transport_control(**a.model_dump())),
     }
     active = anyio.Lock()
     descriptions = [

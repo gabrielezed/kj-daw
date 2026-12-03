@@ -17,3 +17,5 @@ For the Windows desktop slice, run `ctest --preset desktop-release -L desktop` f
 Run `ctest --preset desktop-release -L live` with PowerShell 7 available at configure time. The Windows suite starts a separate KJ process over a synthetic project, exercises the actual named pipe, and records workspace and hardware outcomes separately. [Live verification](../verification/windows-live-session.md)
 
 Use the [MCP verification commands](../verification/windows-mcp.md) to run the adapter contract, stdio negotiation and independent-desktop suites. Run the authenticated Codex workflow only on an isolated fixture and record it separately from owner acceptance.
+
+Use the [transport verification commands](../verification/windows-transport.md) for shared GUI/IPC/MCP behavior, persistent-state invariants and bounded callback timing.

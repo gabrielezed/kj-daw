@@ -164,8 +164,8 @@ private:
 } // namespace
 
 Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
-    : preferences(settings), arrangement(state, theme), roll(state, theme), inspector(state, theme),
-      transport(silent_audio), menu(this),
+    : preferences(settings), transport(silent_audio), arrangement(state, theme), roll(state, theme),
+      inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
     if (preferences) {
         dark = preferences->getBoolValue("dark");
@@ -642,10 +642,14 @@ void Workspace::review_connection() {
     auto dialog = std::make_unique<juce::AlertWindow>("Allow local session access?",
         juce::String(request->label) + " (local process " + juce::String(request->pid) +
             ") requests access to " + juce::String(state.view.project->name) +
-            ". The client supplied its name. Edit access includes reading and undoing project changes.",
+            (request->scopes ? ". The client supplied its name.\n\n" + request->scope_description()
+                             : ". The client supplied its name. Edit access includes reading and undoing project changes."),
         juce::MessageBoxIconType::WarningIcon, this);
-    dialog->addButton("Read Only", 1);
-    dialog->addButton("Read and Edit", 2);
+    if (request->scopes) dialog->addButton("Allow Requested Access", 1);
+    else {
+        dialog->addButton("Read Only", 1);
+        dialog->addButton("Read and Edit", 2);
+    }
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, ticket = request->ticket](int button) {
             if (!guard) return;

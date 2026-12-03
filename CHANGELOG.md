@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added separately authorized live transport and device observation plus explicit play, pause, stop and seek through Windows IPC and MCP.
+
 - Added the optional Windows MCP stdio adapter for authorized queries, preview, atomic MIDI writes and shared history in the open desktop session.
 
 - Added Windows local session access with explicit read or edit approval, revisioned queries, preview, atomic MIDI transactions and shared undo/redo.

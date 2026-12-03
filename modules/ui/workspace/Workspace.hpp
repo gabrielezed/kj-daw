@@ -83,8 +83,9 @@ private:
     juce::PropertiesFile* preferences;
     Theme theme;
     WorkspaceState state;
+    Transport transport;
 #ifdef _WIN32
-    LiveSession live{state};
+    LiveSession live{state, transport};
     juce::String live_status;
     void review_connection();
 #endif
@@ -92,7 +93,6 @@ private:
     PianoRoll roll;
     Inspector inspector;
     std::unique_ptr<juce::CallOutBox> properties_popup;
-    Transport transport;
     juce::MenuBarComponent menu;
     Splitter splitter;
     TimelineScroll arrange_scroll, roll_scroll;

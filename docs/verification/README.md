@@ -11,3 +11,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Windows live session](windows-live-session.md) records external process access, shared desktop state, authorization and playback.
 
 [Windows MCP verification](windows-mcp.md) records independent protocol clients, desktop integration and the separate Codex workflow.
+
+[Windows live transport verification](windows-transport.md) records shared control, hardware observations and persistent-state invariants.

@@ -1,5 +1,7 @@
 # Connect an MCP client to the open KJ session
 
+The [runtime reference](live-transport.md) includes the scoped playback and combined edit/play walkthroughs. In `kj_connect`, pass `scopes` to request exact runtime permissions. Omit it for legacy project pairing. `kj_runtime_discover`, `kj_transport_status`, `kj_transport_control` and `kj_device_status` expose the desktop runtime. `kj_transport_control` takes an explicit `action` and, for seek, integer `position_ticks`.
+
 KJ exposes its Windows live MIDI surface through a local stdio server. An MCP host launches the adapter as a separate process. The adapter requests access to one explicitly chosen desktop endpoint and holds the ticket in memory. The desktop owns the project, authorization, history and playback. See [ADR-009](../decisions/0009-mcp-same-session-adapter.md) and [verification](../verification/windows-mcp.md).
 
 ## Install and launch
@@ -54,4 +56,4 @@ IDs and revisions are exact decimal strings. Time uses 960 ticks per quarter not
 
 If no endpoint appears, enable local access in the intended desktop running under the same Windows account. If status stays `pending`, check the consent dialog within its 60-second pairing window. A denied, expired or revoked grant requires a new explicit request. Older desktops may report `unauthorized` for those outcomes. A replaced document returns `session` and requires a new binding even if musical IDs match. Grants expire after 30 minutes. An overlapping call gets `busy`. A dropped write response is `uncertain`. No new write will be sent until the caller has inspected status and explicitly resolved it. A cancelled call closes the pipe. A write already admitted by the desktop can still finish.
 
-This version exposes MIDI project queries and changes. Transport, device queries, audio render/export, analysis, event subscriptions, scripting and filesystem operations are outside the MCP surface.
+This version exposes MIDI project queries and changes plus separately authorized transport and device observations. Audio render/export, analysis, event subscriptions, scripting and filesystem operations are outside the MCP surface.

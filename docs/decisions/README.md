@@ -11,5 +11,6 @@
 | [ADR-007](0007-desktop-workspace-and-playback.md) | JUCE workspace, transaction routing and playback bridge | Implemented for MIDI |
 | [ADR-008](0008-authorized-local-session-access.md) | Same-session control, Windows IPC and scoped grants | Implemented for Windows |
 | [ADR-009](0009-mcp-same-session-adapter.md) | Official MCP SDK, stdio and authorized live client | Implemented for Windows |
+| [ADR-010](0010-authorized-live-transport.md) | Shared runtime controller, separate scopes and callback publication | Implemented for Windows |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

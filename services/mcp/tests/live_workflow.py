@@ -16,9 +16,9 @@ from conformance import parameters
 
 
 @contextmanager
-def desktop(executable, directory):
+def desktop(executable, directory, mode="--verify-mcp"):
     child = subprocess.Popen(
-        [executable, "--verify-mcp", directory], cwd=executable.parent,
+        [executable, mode, directory], cwd=executable.parent,
         startupinfo=subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=0),
     )
     try:

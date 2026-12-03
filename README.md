@@ -19,6 +19,8 @@ The Windows Session menu allows a local client to read and edit the open project
 
 MCP-compatible agents can use the same authorized session through the separate [KJ MCP adapter](docs/engineering/mcp.md). The reference includes a Codex configuration and a disposable musical workflow.
 
+Windows clients can observe or control the [shared transport](docs/engineering/live-transport.md) with scopes approved independently of musical edits.
+
 ## Build and exercise the headless baseline
 
 With a C++20 compiler, CMake 3.24 or newer and Ninja on PATH:

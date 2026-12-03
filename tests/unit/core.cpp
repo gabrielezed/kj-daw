@@ -2,6 +2,7 @@
 #include <kj/persistence.hpp>
 #include <kj/render.hpp>
 #include <kj/playback.hpp>
+#include <kj/transport_state.hpp>
 #include <navigation/Timeline.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -12,6 +13,26 @@
 #include <cstdlib>
 #include <sstream>
 #include <thread>
+
+TEST_CASE("Stale callback publication cannot override seek, pause or stop", "[audio]") {
+    kj::TransportCursor cursor;
+    cursor.control([](auto& p) { p.mode = kj::TransportMode::playing; });
+    const auto first = cursor.read();
+    CHECK(cursor.publish(first, {120}, false));
+    const auto callback = cursor.read();
+    cursor.control([](auto& p) { p.tick = {480}; p.processed = false; });
+    CHECK_FALSE(cursor.publish(callback, {240}, true));
+    CHECK(cursor.read().tick.value == 480);
+    CHECK(cursor.read().mode == kj::TransportMode::playing);
+    const auto after_seek = cursor.read();
+    cursor.control([](auto& p) { p.mode = kj::TransportMode::paused; });
+    CHECK_FALSE(cursor.publish(after_seek, {600}, false));
+    const auto after_pause = cursor.read();
+    cursor.control([](auto& p) { p.mode = kj::TransportMode::stopped; p.tick = {}; });
+    CHECK_FALSE(cursor.publish(after_pause, {720}, true));
+    CHECK(cursor.read().tick.value == 0);
+    CHECK(cursor.read().mode == kj::TransportMode::stopped);
+}
 
 namespace {
 

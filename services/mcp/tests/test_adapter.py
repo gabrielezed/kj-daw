@@ -51,6 +51,32 @@ class WireTests(unittest.TestCase):
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_runtime_uncertainty_is_not_replayed_and_old_desktops_are_rejected(self):
+        class DroppedReply:
+            calls = 0
+
+            async def exchange(self, endpoint, frame):
+                self.calls += 1
+                raise LiveError("timeout", sent=True)
+
+        async def run():
+            pipe = DroppedReply()
+            client = LiveClient(pipe)
+            session = "a" * 64
+            client.binding = Binding("kj-live-v1-123", session, "b" * 64)
+            with self.assertRaises(LiveError) as caught:
+                await client.transport_control(session, "play", None)
+            self.assertEqual(caught.exception.code, "unsupported")
+            self.assertEqual(pipe.calls, 0)
+            client.binding.runtime = True
+            with self.assertRaises(LiveError) as caught:
+                await client.transport_control(session, "seek", 200)
+            self.assertEqual(caught.exception.code, "runtime_uncertain")
+            self.assertEqual(pipe.calls, 1)
+            self.assertIsNone(client.uncertain)
+
+        anyio.run(run)
+
     def test_uncertain_write_replays_original_id_and_payload_once(self):
         class LostReceiptPipe:
             def __init__(self):

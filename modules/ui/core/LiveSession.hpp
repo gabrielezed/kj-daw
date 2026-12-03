@@ -11,15 +11,19 @@
 
 namespace kj::ui {
 
+class Transport;
+
 // The GUI and this gateway share WorkspaceState on the JUCE message thread.
 class LiveSession {
 public:
     struct Pairing {
         std::string ticket, label;
         std::uint32_t pid;
+        unsigned scopes{};
+        juce::String scope_description() const;
     };
 
-    explicit LiveSession(WorkspaceState& workspace) : state(workspace) {}
+    LiveSession(WorkspaceState& workspace, Transport& controller) : state(workspace), transport(controller) {}
     void start();
     void stop();
     void tick();
@@ -41,14 +45,18 @@ private:
     struct Grant {
         Pairing client;
         Clock::time_point expires;
-        bool write;
+        unsigned scopes;
         std::uint64_t last_write{};
         std::string last_request;
         juce::var last_response;
+        std::uint64_t last_runtime{};
+        std::string runtime_request;
+        juce::var runtime_response;
     };
     struct LostGrant { std::string ticket; const char* reason; };
 
     WorkspaceState& state;
+    Transport& transport;
     std::uint64_t generation{};
     std::string session_id;
     std::optional<Pairing> pairing;

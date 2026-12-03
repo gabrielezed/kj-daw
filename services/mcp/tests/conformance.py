@@ -20,7 +20,7 @@ async def check():
         async with Client(parameters(), mode=mode) as client:
             listing = await client.list_tools()
             assert client.protocol_version.startswith("202")
-            assert len(listing.tools) == 11
+            assert len(listing.tools) == 15
             assert (await client.call_tool("kj_session_status")).structured_content == {"state": "disconnected"}
             invalid = await client.call_tool("kj_connect", {"endpoint": "remote", "ticket": "sensitive-marker"})
             assert invalid.is_error and invalid.structured_content["error"]["code"] == "arguments"

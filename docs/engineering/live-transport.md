@@ -1,0 +1,48 @@
+# Authorized live transport
+
+On Windows the arrangement ruler, Space, Play/Pause, Stop, live IPC and MCP control the same workspace transport. Requests execute on the desktop control thread. The callback consumes prepared playback plans and publishes state without accessing the project or IPC.
+
+## Permission and lifecycle
+
+Legacy `session.request` still offers **Read Only** and **Read and Edit**. For exact capabilities use `session.request-scopes "<client label>" <comma-separated-scopes>`. The new dialog lists each requested capability and lets the musician approve that list or deny it. `project.write` requires `project.read` and `transport.control` requires `transport.read`. `device.read` is independent. A runtime-only grant can read `session.permissions` and runtime discovery. Project names, notes, selection and history require project scope. Device names, paths, input routing and configuration are outside this API.
+
+The grant is tied to the open document. Revocation and expiry deny future operations. Playback already underway continues until the musician stops it, it reaches the end, or a device or document transition stops it. Local GUI controls always retain authority. Project replacement stops playback, resets the playhead to zero and rotates session identity. A device stop pauses active playback at the last accepted position. Restart enables a fresh explicit Play and does not resume automatically.
+
+## Methods
+
+All methods use the [live v1 envelope](live-protocol.md) and exact session ID. `session.hello` advertises `runtimeVersion: 1`. `runtime.discover` reports the methods, parameter schemas and granted scopes for any authorized client. A legacy desktop can still serve the original project tools. The MCP adapter returns `unsupported` for runtime calls and scoped pairing on such a desktop.
+
+| Live method | Fields | Scope | Result or effect |
+| --- | --- | --- | --- |
+| `session.permissions` | None | Any valid grant | Session, API/runtime versions and granted scope names. |
+| `runtime.discover` | None | Any valid grant | Runtime version and method descriptors. |
+| `transport.status` | None | `transport.read` | Current transport snapshot. |
+| `device.status` | None | `device.read` | Actual active output state, readiness, sample rate in Hz, block size in frames, output channel count and sanitized error. |
+| `transport.play` | None | `transport.control` | Starts or resumes. Rewinds from the end. Already playing is a no-op. |
+| `transport.pause` | None | `transport.control` | Keeps the accepted position. Already inactive is a no-op. |
+| `transport.stop` | None | `transport.control` | Stops and seeks to zero. Already stopped at zero is a no-op. |
+| `transport.seek` | Integer `positionTicks` | `transport.control` | Seeks within the inclusive project extent, preserving activity except at the end. An ended transport becomes paused when repositioned. |
+
+Successful controls return `accepted`, `changed` and a `transport` snapshot. Acceptance confirms control-thread execution. Use status to observe progress. Queries do not open a device, play sound or change the project. Unauthorized calls return `permission` or the normal session/grant error. Out-of-extent seeks return `invalid`. Playback from an empty project returns `empty` without attempting to open a device. Device and plan failures return `device` and `plan`. An active device can have no playable plan, and a clip extent containing no notes can play silence.
+
+The snapshot contains `session`, exact decimal-string musical `revision`, `state` (`stopped`, `playing`, `paused`, `ended`), decimal-string `generation`, `positionTicks`, `positionSource` (`requested` or `processed`), `elapsedMillis`, `milliBpm`, `ticksPerQuarter`, `extentTicks`, `planAvailable` and a nullable error. The generation is a wrapping 31-bit equality marker for control and plan changes. Natural progression and end are callback observations. Elapsed position is computed from the current constant tempo, and 960 ticks make a quarter note. Processed position is measured before device latency. Seek, pause and stop never change musical revision, allocator, dirty state, undo, redo or files.
+
+Device status reports `state` (`uninitialized`, `inactive`, `active`, `failed`), `available` (an open output), `sampleRateHz`, `blockFrames`, `outputChannels`, `playbackReady` and `error`. Inactive dimensions are zero. No query probes other hardware.
+
+Runtime side effects use a request sequence separate from musical writes. Per grant, the latest exact request ID and payload can return its retained receipt. Reusing the ID with different content or submitting an older ID returns `duplicate_request`. Reads do not consume this sequence. A cancellation observed before desktop admission removes the request. An admitted operation can finish despite a lost reply. The MCP adapter returns `runtime_uncertain` for uncertain delivery and never resends automatically. Observe the transport before deciding on a new operation.
+
+## Interactive playtest
+
+Launch the candidate with `KJ.exe --demo`, select one of the populated clips and enable **Session → Enable Local Access**. Use the existing [Codex configuration](mcp.md). Have the client request `project.read,transport.read,transport.control` and add `device.read` only if you want device status. Review the list in KJ, then select **Allow Requested Access**.
+
+> Inspect the selected MIDI clip and its arrangement placement. Seek to its beginning and start playback if the transport grant permits it. Report the observed position and pause when I ask. Keep the musical project intact.
+
+Press Space to pause external playback. Click the ruler and ask the agent to read the new position. Verify Stop returns to zero. Revoke access and verify that the agent's next control is rejected.
+
+> Propose a rhythmic variation in a separate clip. Preview it, wait for me to authorize the commit, and then play the variation.
+
+The editing workflow also needs `project.write`. Runtime status describes position and output setup. It makes no claim about how the mix sounds.
+
+## Next increment
+
+API-004 can render an immutable, revision-pinned snapshot into a bounded temporary result and compute signal statistics without a project path. Gate rendering and analysis separately. Semantic musical structure analysis uses project data and a different contract from audio statistics. Audible preview and live transport also have separate lifecycles. PERSIST-001 remains a dependency for durable export/recovery that needs crash-safe file publication, while bounded in-memory render and analysis can progress independently. Export still needs destination-specific file authority. API-005 continues to own bounded subscription delivery.
