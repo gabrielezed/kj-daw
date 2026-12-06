@@ -8,7 +8,7 @@
 | Transactions and undo | Implemented for the slice | Preview, stale-base rejection, atomic commit and in-memory undo/redo. Persistent revisions, diff and variants are specified. |
 | Project storage | Format 4 with format 1–3 migration | Coordinated publication and [copy-based migration](../engineering/project-formats.md) preserve timing and historical reference WAV. Owner recovery acceptance, physical power loss and asset storage remain open. |
 | Audio | Native instruments and serial stereo processing | Reference Sine and Poly Synth, track and master controls, stereo PCM16, scoped signal meters and [revision-pinned mono/stereo jobs](../engineering/render-analysis.md). |
-| Desktop | Windows MIDI production workspace | Arrangement, Conductor, Patterns, source-aware piano roll, track instrument editor and collapsible Mixer share the workspace and history. [Production workflow](../engineering/native-production.md#desktop-walkthrough) |
+| Desktop | Windows MIDI production workspace | Arrangement, Conductor, Patterns, source-aware piano roll, track instrument editor and collapsible Mixer share the workspace and history. [Production workflow](../engineering/native-production.md#desktop-walkthrough), [verification](../verification/windows-native-production.md) |
 | Agent integration | Authorized Windows L5 slice implemented | Separate MCP adapter exposes revisioned MIDI, runtime controls and scoped audio feedback. Scripting and the extension SDK remain planned. [Transport verification](../verification/windows-transport.md) |
 
 [Requirements and check mapping](../specifications/README.md) · [Milestones](../roadmap/README.md)
