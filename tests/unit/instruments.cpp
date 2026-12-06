@@ -146,6 +146,25 @@ TEST_CASE("Mix gestures preserve both channels until their ramp reaches its targ
     CHECK(r[240] == Catch::Approx(voice_sample(voice, 48'000, 1240, true)));
 }
 
+TEST_CASE("First pan edit on a legacy project ramps from its historical live level", "[audio]") {
+    using namespace kj;
+    auto project = test_project();
+    const auto plan = prepare_playback(project, 48'000);
+    const auto before = prepare_mix(project, plan, false);
+    project.tracks[0].mix.pan = -1000;
+    project.tracks[1].mix.mute = true;
+    const auto after = prepare_mix(project, plan, false);
+    MixScratch scratch;
+    std::array<float, playback_block> l{}, r{};
+    std::array<float, 1> legacy{};
+    process_playback(plan, 1000, legacy);
+    mix_stereo(plan, after, 1000, l, r, scratch, {}, {before.tracks, before.master, 0, 240});
+    CHECK(l[0] == Catch::Approx(legacy[0]));
+    CHECK(r[0] == Catch::Approx(legacy[0]));
+    CHECK(r[240] == 0.0f);
+    CHECK(l[240] == Catch::Approx(voice_sample(plan.voices.front(), 48'000, 1240, true)));
+}
+
 TEST_CASE("Production state is validated and its candidate renders equal the committed PCM", "[audio][persistence][contract]") {
     using namespace kj;
     Session session(test_project());

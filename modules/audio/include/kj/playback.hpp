@@ -35,7 +35,6 @@ struct StereoLevel { float left{}, right{}; };
 struct MixPlan {
     std::vector<StereoLevel> tracks;
     float master{};
-    bool production{};
 };
 
 struct MixScratch {

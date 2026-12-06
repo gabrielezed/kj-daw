@@ -1,6 +1,6 @@
 # INST-001 and MIX-001 Native instruments and stereo mixing
 
-**Baseline.** [PR #6](https://github.com/gabrielezed/kj-daw/pull/6) integrated TIME-001 at `96fd333c5428a7cd13a5818153e497524ade6b23`. The production increment uses `codex/native-instruments-mixer`.
+**Status: VERIFY.** [PR #6](https://github.com/gabrielezed/kj-daw/pull/6) integrated TIME-001 at `96fd333c5428a7cd13a5818153e497524ade6b23`. The production increment uses `codex/native-instruments-mixer` and [draft PR #7](https://github.com/gabrielezed/kj-daw/pull/7). [Windows candidate evidence](../verification/windows-native-production.md)
 
 INST-001 establishes typed instrument slots, Reference Sine compatibility and Poly Synth. MIX-001 adds stereo track processing, master gain, mixer and meters, WAV and per-channel audio feedback. [Production contracts](../engineering/native-production.md)
 

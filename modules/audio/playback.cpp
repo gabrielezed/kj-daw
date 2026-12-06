@@ -194,14 +194,18 @@ bool uses_production_mix(const Project& project) noexcept {
 }
 
 MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force_production) {
-    MixPlan mix{{}, linear_gain(project.master_gain), force_production || uses_production_mix(project)};
+    MixPlan mix{{}, linear_gain(project.master_gain)};
+    const auto production = force_production || uses_production_mix(project);
     mix.tracks.reserve(plan.tracks.size());
     const bool solo = std::ranges::any_of(project.tracks, [](const Track& track) { return track.mix.solo; });
     for (const auto& track : project.tracks) {
         if (mix.tracks.size() == plan.tracks.size()) break;
         if (track.id != plan.tracks[mix.tracks.size()]) continue;
-        if (!mix.production) {
-            mix.tracks.push_back({1, 1});
+        if (!production) {
+            // Express the historical live level in the same coefficient domain as production
+            // so the first mix edit can interpolate from the actual previous output.
+            constexpr auto legacy_scale = 13.0f / 18.0f;
+            mix.tracks.push_back({legacy_scale, legacy_scale});
             continue;
         }
         const auto gain = track.mix.mute || (solo && !track.mix.solo) ? 0.0f : linear_gain(track.mix.gain);
@@ -243,7 +247,7 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         for (auto index = work.first[channel]; index != none; index = work.next[index]) {
             const auto& voice = plan.voices[index];
             for (auto frame = std::max(first, voice.begin); frame < std::min(last, voice.tail_end); ++frame)
-                mono[static_cast<std::size_t>(frame - first)] += voice_sample(voice, plan.rate, frame, mix.production);
+                mono[static_cast<std::size_t>(frame - first)] += voice_sample(voice, plan.rate, frame, true);
         }
         StereoLevel peak;
         for (std::size_t j = 0; j < mono.size(); ++j) {

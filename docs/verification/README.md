@@ -21,3 +21,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Windows pattern composition verification](windows-pattern-composition.md) records migration, playback and native and external composition parity.
 
 [Windows musical timeline verification](windows-musical-timeline.md) records rational timing, format 3 recovery, conductor editing and external timing parity.
+
+[Windows native production verification](windows-native-production.md) records native instrument and stereo mixer verification, candidate feedback, mono compatibility and short dense callback observations.
