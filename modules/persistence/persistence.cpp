@@ -30,7 +30,7 @@ Project read_records(std::istream& stream, unsigned format) {
     if (format < 3) project.tempos.front().milli_bpm = metadata.integer<unsigned>();
     project.next_id = metadata.integer<std::uint64_t>();
     if (format >= 2) project.next_source_id = metadata.integer<std::uint64_t>();
-    if (format == 3) {
+    if (format >= 3) {
         project.next_timing_id = metadata.integer<std::uint64_t>();
         project.tempos.clear();
         project.meters.clear();
@@ -50,11 +50,11 @@ Project read_records(std::istream& stream, unsigned format) {
             break;
         }
         if (count == record_limit) throw Error(ErrorCode::limit, "Too many project records");
-        if (format == 3 && kind == "tempo" && project.meters.empty() && !source && !track) {
+        if (format >= 3 && kind == "tempo" && project.meters.empty() && !source && !track) {
             if (project.tempos.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many tempo points");
             project.tempos.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
                                       record.integer<unsigned>()});
-        } else if (format == 3 && kind == "meter" && !source && !track) {
+        } else if (format >= 3 && kind == "meter" && !source && !track) {
             if (project.meters.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many meter points");
             project.meters.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
                                       {record.integer<unsigned>(), record.integer<unsigned>()}});
@@ -65,6 +65,12 @@ Project read_records(std::istream& stream, unsigned format) {
         } else if (kind == "track") {
             project.tracks.push_back({{record.integer<std::uint64_t>()}, record.name(), {}});
             track = &project.tracks.back();
+            if (format >= 4) {
+                track->instrument.type = static_cast<InstrumentType>(record.integer<unsigned>());
+                if (track->instrument.type == InstrumentType::poly_synth)
+                    for (const auto& parameter : synth_parameters)
+                        track->instrument.synth.set(parameter.id, record.integer<int>());
+            }
             source = nullptr;
         } else if (kind == "clip" && track) {
             MidiClip clip{{record.integer<std::uint64_t>()}, record.name(),
@@ -145,7 +151,14 @@ void write_project(std::ostream& stream, const Project& project) {
         }
     }
     for (const auto& track : project.tracks) {
-        emit([&](auto& line) { line << "track " << track.id.value << ' ' << std::quoted(track.name) << '\n'; });
+        emit([&](auto& line) {
+            line << "track " << track.id.value << ' ' << std::quoted(track.name)
+                 << ' ' << static_cast<unsigned>(track.instrument.type);
+            if (track.instrument.type == InstrumentType::poly_synth)
+                for (const auto& parameter : synth_parameters)
+                    line << ' ' << track.instrument.synth.get(parameter.id);
+            line << '\n';
+        });
         for (const auto& clip : track.clips) {
             emit([&](auto& line) {
                 line << "clip " << clip.id.value << ' ' << std::quoted(clip.name) << ' '

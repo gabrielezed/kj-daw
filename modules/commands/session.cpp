@@ -153,6 +153,18 @@ struct Apply {
     }
     void operator()(const AddTrack& cmd) { project.tracks.push_back({{allocate()}, cmd.name, {}}); }
     void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
+    void operator()(const SetTrackInstrument& cmd) {
+        if (cmd.type != InstrumentType::reference_sine && cmd.type != InstrumentType::poly_synth)
+            throw Error(ErrorCode::invalid, "Unknown instrument type");
+        auto& instrument = get(project.tracks, cmd.track).instrument;
+        if (instrument.type != cmd.type) instrument = {cmd.type, {}};
+    }
+    void operator()(const SetSynthParameter& cmd) {
+        auto& instrument = get(project.tracks, cmd.track).instrument;
+        if (instrument.type != InstrumentType::poly_synth)
+            throw Error(ErrorCode::invalid, "Track does not have a poly synth");
+        instrument.synth.set(cmd.parameter, cmd.value);
+    }
     void operator()(const RemoveTrack& cmd) { erase(project.tracks, cmd.track); }
     void operator()(const AddClip& cmd) {
         auto& target = get(project.tracks, cmd.track).clips;

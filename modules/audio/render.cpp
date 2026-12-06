@@ -1,6 +1,7 @@
 #include <kj/render.hpp>
 
 #include <kj/atomic_file.hpp>
+#include <kj/playback.hpp>
 
 #include <algorithm>
 #include <array>
@@ -119,27 +120,68 @@ OfflineAudio render_reference(const Project& project, unsigned sample_rate) {
     return render_signal(project, {sample_rate, {}}).audio;
 }
 
+ReferenceSignal render_production_signal(const Project& project, const RenderConfig& config, std::stop_token stop) {
+    check_audio_stop(stop);
+    const auto plan = prepare_playback(project, config.sample_rate, true);
+    const auto budget = render_frame_budget(config, plan.timing);
+    const auto ticks = config.range.value_or(TickRange{{}, plan.length});
+    if (ticks.end > plan.length) throw Error(ErrorCode::invalid, "Render range exceeds the project extent");
+    const auto start = plan.timing.frame(ticks.start).value;
+    const auto end = config.range ? plan.timing.frame(ticks.end).value : plan.frames;
+    if (end - start > budget) throw Error(ErrorCode::limit, "Production render exceeds 120 seconds");
+    std::uint64_t work{};
+    for (const auto& voice : plan.voices) {
+        const auto first = std::max(start, voice.begin);
+        const auto last = std::min(end, voice.tail_end);
+        if (last > first) work += last - first;
+    }
+    if (work > render_max_note_frames) throw Error(ErrorCode::limit, "Production render work exceeds budget");
+    ReferenceSignal signal{{config.sample_rate, {}, {}, true}, ticks, start, work, 0};
+    signal.audio.stereo.reserve(static_cast<std::size_t>((end - start) * 2));
+    std::array<float, 1024> scratch{};
+    for (auto block = start; block < end;) {
+        check_audio_stop(stop);
+        const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(scratch.size(), end - block));
+        mix_playback(plan, block, std::span(scratch).first(frames));
+        for (const auto raw : std::span(scratch).first(frames)) {
+            const auto sample = raw * std::numbers::sqrt2_v<float> / 2;
+            signal.left_over_range += sample < -1.0f || sample > 1.0f;
+            const auto pcm = static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767));
+            signal.audio.stereo.push_back(pcm);
+            signal.audio.stereo.push_back(pcm);
+        }
+        block += frames;
+    }
+    signal.right_over_range = signal.left_over_range;
+    signal.over_range_samples = signal.left_over_range + signal.right_over_range;
+    return signal;
+}
+
 void save_wave(const std::filesystem::path& path, const OfflineAudio& audio) {
+    const auto& samples = audio.is_stereo ? audio.stereo : audio.mono;
     if (audio.sample_rate < render_min_rate || audio.sample_rate > render_max_rate ||
-        audio.mono.size() > static_cast<std::size_t>(audio.sample_rate) * render_max_seconds) {
+        audio.frame_count() > static_cast<std::size_t>(audio.sample_rate) * render_max_seconds ||
+        samples.size() % audio.channels() != 0 ||
+        (audio.is_stereo ? !audio.mono.empty() : !audio.stereo.empty())) {
         throw Error(ErrorCode::limit, "Invalid wave size or sample rate");
     }
     AtomicFile file(path);
     auto& out = file.stream();
-    const auto bytes = static_cast<std::uint32_t>(audio.mono.size() * 2);
+    const auto block = audio.channels() * 2;
+    const auto bytes = static_cast<std::uint32_t>(samples.size() * 2);
     out.write("RIFF", 4);
     little(out, 36 + bytes, 4);
     out.write("WAVEfmt ", 8);
     little(out, 16, 4);
     little(out, 1, 2);
-    little(out, 1, 2);
+    little(out, audio.channels(), 2);
     little(out, audio.sample_rate, 4);
-    little(out, audio.sample_rate * 2, 4);
-    little(out, 2, 2);
+    little(out, audio.sample_rate * block, 4);
+    little(out, block, 2);
     little(out, 16, 2);
     out.write("data", 4);
     little(out, bytes, 4);
-    for (const auto sample : audio.mono) little(out, static_cast<std::uint16_t>(sample), 2);
+    for (const auto sample : samples) little(out, static_cast<std::uint16_t>(sample), 2);
     file.publish();
 }
 

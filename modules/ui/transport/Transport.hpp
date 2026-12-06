@@ -94,13 +94,26 @@ public:
 
     void stop() {
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
+        cancel_audition();
     }
 
-    bool audition(unsigned pitch, unsigned velocity) {
+    bool audition(unsigned pitch, unsigned velocity, const Instrument& instrument = {}) {
         if (pitch > 127 || velocity == 0 || velocity > 127 || !open()) return false;
-        // A single short preview voice. Publish its generation and both MIDI values together.
-        preview_request.store((++preview_generation << 14) | (pitch << 7) | velocity);
+        const auto& synth = instrument.synth;
+        preview_serial.fetch_add(1);
+        preview_config.store(std::uint64_t(instrument.type) | (std::uint64_t(synth.waveform) << 1) |
+            (std::uint64_t(synth.level) << 3) | (std::uint64_t(synth.sustain) << 13) |
+            (std::uint64_t(synth.attack) << 23) | (std::uint64_t(synth.decay) << 34) |
+            (std::uint64_t(synth.release) << 45));
+        preview_note.store((pitch << 7) | velocity);
+        preview_serial.fetch_add(1);
         return true;
+    }
+
+    void cancel_audition() {
+        preview_serial.fetch_add(1);
+        preview_note.store(0);
+        preview_serial.fetch_add(1);
     }
 
     void seek(Tick position) {
@@ -179,11 +192,11 @@ private:
     std::uint64_t used_request{~std::uint64_t{}}, used_plan{~std::uint64_t{}}, frame{};
     bool attempted{}, device_failed{}, plan_failed{};
     juce::String last_error;
-    std::uint64_t preview_generation{};
-    std::atomic<std::uint64_t> preview_request{};
+    std::atomic<std::uint64_t> preview_serial{}, preview_config{};
+    std::atomic<unsigned> preview_note{};
     std::uint64_t used_preview{};
-    unsigned preview_frame{}, preview_length{}, preview_ramp{};
-    double preview_phase{}, preview_step{}, preview_level{};
+    std::uint64_t preview_frame{};
+    PlaybackVoice preview_voice{};
 
     bool has_output() const { return (device_info.load() >> 40) != 0; }
 
@@ -205,8 +218,8 @@ private:
             (std::uint64_t(device->getCurrentBufferSizeSamples()) << 20) | rate);
         used_request = ~std::uint64_t{};
         used_plan = ~std::uint64_t{};
-        used_preview = preview_request.load();
-        preview_length = 0;
+        used_preview = preview_serial.load();
+        preview_voice = {};
     }
 
     void audioDeviceStopped() override {
@@ -255,29 +268,30 @@ private:
     void render_audition(std::span<float> output) noexcept {
         const auto rate = device_rate.load();
         if (rate == 0) return;
-        const auto request = preview_request.load();
+        const auto request = preview_serial.load();
+        if ((request & 1u) != 0) return;
         if (request != used_preview) {
+            const auto fields = preview_config.load();
+            const auto note = preview_note.load();
+            if (request != preview_serial.load()) return;
             used_preview = request;
-            const auto pitch = static_cast<unsigned>((request >> 7) & 127);
-            const auto velocity = static_cast<unsigned>(request & 127);
-            const auto hz = 440.0 * std::exp2((static_cast<double>(pitch) - 69) / 12);
-            preview_length = hz < rate / 2.0 ? rate / 6 : 0;
-            preview_ramp = std::max(1u, rate / 125);
+            preview_voice = {};
             preview_frame = 0;
-            preview_phase = 0;
-            preview_step = 2 * std::numbers::pi * hz / rate;
-            preview_level = 0.15 * velocity / 127;
+            if (!note) return;
+            const Instrument instrument{static_cast<InstrumentType>(fields & 1u),
+                {static_cast<Waveform>((fields >> 1) & 3u), int((fields >> 3) & 1023u),
+                 int((fields >> 23) & 2047u), int((fields >> 34) & 2047u),
+                 int((fields >> 13) & 1023u), int((fields >> 45) & 2047u)}};
+            preview_voice = prepare_voice(instrument, rate, {{}, {}, note >> 7, note & 127u}, 0, rate / 6, false);
+            if (preview_voice.cycles_per_frame >= 0.5) preview_voice = {};
         }
-        if (preview_frame >= preview_length) return;
+        if (preview_frame >= preview_voice.tail_end) return;
         bool nonzero = false;
         for (auto& sample : output) {
-            if (preview_frame >= preview_length) break;
-            const auto ramp = std::min({preview_frame, preview_length - preview_frame - 1, preview_ramp});
-            const double level = preview_level * ramp / preview_ramp;
-            const auto tone = static_cast<float>(std::sin(preview_phase) * level);
+            if (preview_frame >= preview_voice.tail_end) break;
+            const auto tone = voice_sample(preview_voice, rate, preview_frame);
             sample = std::clamp(sample + tone, -1.0f, 1.0f);
             nonzero |= std::abs(tone) > 0.001f;
-            preview_phase += preview_step;
             ++preview_frame;
         }
         if (silent && nonzero) audition_seen.store(true);

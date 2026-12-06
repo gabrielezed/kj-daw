@@ -110,6 +110,10 @@ constexpr std::array operations{
         "sources.quantize-notes", "source:sourceId step:tick notes:noteIds"),
     operation<[](Record& r) { return DuplicateSourceNotes{entity<SourceId>(r), note_ids(r)}; }>(
         "sources.duplicate-notes", "source:sourceId notes:noteIds"),
+    operation<[](Record& r) { return SetTrackInstrument{entity<TrackId>(r), static_cast<InstrumentType>(r.integer<unsigned>())}; }>(
+        "tracks.set-instrument", "track:trackId instrument:u32"),
+    operation<[](Record& r) { return SetSynthParameter{entity<TrackId>(r), static_cast<SynthParameter>(r.integer<unsigned>()),
+            r.integer<int>()}; }>("instruments.set-parameter", "track:trackId parameter:u32 value:i32"),
 };
 static_assert([] {
     if (operations.size() != std::variant_size_v<Command>) return false;
@@ -147,6 +151,12 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "string") {
             out << ",\"maxUtf8Bytes\":160";
+        } else if (key == "instrument") {
+            out << ",\"minimum\":0,\"maximum\":1";
+        } else if (key == "parameter") {
+            out << ",\"minimum\":0,\"maximum\":" << std::size(synth_parameters) - 1;
+        } else if (key == "value") {
+            out << ",\"minimum\":0,\"maximum\":2000";
         } else {
             out << ",\"minimum\":1,\"maximum\":" << max_entity_id;
         }
@@ -180,12 +190,13 @@ std::vector<Command> read_batch(std::istream& stream) {
     return commands;
 }
 
-void write_discovery(std::ostream& stream, bool timing) {
+void write_discovery(std::ostream& stream, bool timing, bool production) {
     stream << "{\"apiVersion\":" << api_version << ",\"ticksPerQuarter\":" << ticks_per_quarter
            << ",\"maxBatch\":" << max_batch << ",\"maxRecordBytes\":" << max_record_bytes << ",\"commands\":[\n";
     bool first = true;
     for (const auto& op : operations) {
         if (!timing && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;
+        if (!production && (op.name == "tracks.set-instrument" || op.name.starts_with("instruments."))) continue;
         if (!first) stream << ",\n";
         first = false;
         stream << "  {\"name\":\"" << op.name << "\",\"input\":\"" << op.input
@@ -194,7 +205,24 @@ void write_discovery(std::ostream& stream, bool timing) {
         stream << ",\"output\":\"snapshot and created IDs\",\"history\":\"one step per changed batch\""
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
     }
-    stream << "\n],\"queries\":[\"project.snapshot\"],"
+    stream << "\n]";
+    if (production) {
+        stream << ",\"instrumentTypes\":[{\"id\":0,\"name\":\"reference-sine\",\"parameters\":[]},"
+                  "{\"id\":1,\"name\":\"poly-synth\",\"parameters\":[";
+        bool first_parameter = true;
+        for (const auto& parameter : synth_parameters) {
+            if (!first_parameter) stream << ',';
+            first_parameter = false;
+            stream << "{\"id\":" << static_cast<unsigned>(parameter.id) << ",\"name\":\"" << parameter.name
+                   << "\",\"unit\":\"" << parameter.unit << "\",\"minimum\":" << parameter.minimum
+                   << ",\"maximum\":" << parameter.maximum << ",\"default\":" << parameter.initial;
+            if (parameter.id == SynthParameter::waveform)
+                stream << ",\"choices\":[\"sine\",\"triangle\",\"saw\",\"square\"]";
+            stream << '}';
+        }
+        stream << "]}]";
+    }
+    stream << ",\"queries\":[\"project.snapshot\"],"
               "\"transactions\":[\"preview\",\"commit\",\"undo\",\"redo\"],"
               "\"access\":{\"liveSession\":false,\"scripting\":false,\"mcp\":false,"
                   "\"headless\":[\"new\",\"inspect\",\"validate\",\"preview\",\"apply\",\"render\",\"recover\",\"migrate\"],"

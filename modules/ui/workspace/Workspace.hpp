@@ -2,6 +2,7 @@
 
 #include "../arrangement/Arrangement.hpp"
 #include "../inspector/Inspector.hpp"
+#include "../inspector/InstrumentEditor.hpp"
 #include "../piano_roll/PianoRoll.hpp"
 #include "../patterns/PatternLibrary.hpp"
 #include "../transport/Transport.hpp"
@@ -18,7 +19,7 @@ enum Action {
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique, open_pattern_demo,
-    conductor_view, tempo_at_playhead, meter_at_playhead, open_timing_demo
+    conductor_view, tempo_at_playhead, meter_at_playhead, open_timing_demo, instrument_view
 };
 
 class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
@@ -96,6 +97,9 @@ private:
     Arrangement arrangement;
     PianoRoll roll;
     Inspector inspector;
+    InstrumentEditor instrument_editor{state, theme};
+    TrackId audition_track{};
+    Instrument audition_instrument{};
     PatternLibrary patterns{state, theme};
     std::unique_ptr<juce::CallOutBox> properties_popup;
     juce::MenuBarComponent menu;
@@ -142,6 +146,8 @@ private:
     void audio_settings();
     void show_properties(juce::Point<int> anchor);
     void close_properties();
+    void show_instrument(TrackId);
+    void audition_note(unsigned pitch, unsigned velocity, TrackId);
     void edit_selection(int action);
     bool nudge(const juce::KeyPress&);
     juce::File demo_file() const;

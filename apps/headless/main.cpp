@@ -17,7 +17,7 @@
 namespace {
 
 constexpr auto usage =
-    "kj-headless --version | discover\n"
+    "kj-headless --version | discover | discover-production\n"
     "kj-headless new OUTPUT NAME\n"
     "kj-headless inspect PROJECT | validate PROJECT\n"
     "kj-headless recover PROJECT status|publish|keep-saved\n"
@@ -80,8 +80,8 @@ int run(const std::vector<std::string>& args) {
     const auto& op = args[0];
     if (size == 1 && op == "--version") {
         std::cout << "kj-headless " KJ_VERSION "\n";
-    } else if (size == 1 && op == "discover") {
-        write_discovery(std::cout);
+    } else if (size == 1 && (op == "discover" || op == "discover-production")) {
+        write_discovery(std::cout, true, op == "discover-production");
     } else if (size == 3 && op == "new") {
         save_project(path(args[1]), Project{args[2], 120'000, 1, {}});
     } else if (size == 2 && op == "inspect") {

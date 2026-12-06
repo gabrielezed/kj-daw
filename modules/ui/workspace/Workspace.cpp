@@ -254,11 +254,14 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
     label(device_label, "Audio inactive", 12);
     state.changed = [this] { refresh(); };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
+    instrument_editor.report = arrangement.report;
+    instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
     roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
     roll.audition = [this](unsigned pitch, unsigned velocity) {
-        if (!transport.audition(pitch, velocity) && transport.error().isNotEmpty()) report(transport.error());
+        const auto target = state.selection.editing(*state.view.project);
+        audition_note(pitch, velocity, target.track ? target.track->id : TrackId{});
     };
     arrangement.seek = roll.seek = [this](Tick tick) { transport.seek(tick); timerCallback(); };
     arrangement.pianoOpened = [this] {
@@ -405,10 +408,22 @@ void Workspace::refresh() {
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
     roll.changed_clip();
     roll.repaint();
-    if (properties_popup && properties_popup->isVisible()) inspector.refresh();
+    if (properties_popup && properties_popup->isVisible()) {
+        if (instrument_editor.isShowing()) instrument_editor.refresh();
+        else inspector.refresh();
+    }
     if (!tempo_edit_base)
         tempo.setText(juce::String(state.view.project->initial_tempo() / 1000.0, 3), false);
     const auto v = state.selection.editing(*state.view.project);
+    if (audition_track.value != 0) {
+        const auto& tracks = state.view.project->tracks;
+        const auto found = std::ranges::find(tracks, audition_track, &Track::id);
+        if (found == tracks.end() || found->instrument != audition_instrument ||
+            (!instrument_editor.isShowing() && (!v.track || v.track->id != audition_track))) {
+            transport.cancel_audition();
+            audition_track = {};
+        }
+    }
     clip_end = v.source ? v.source->length.value : bar;
     if (layout_revision != state.view.revision) {
         const auto timing_end = std::max(state.view.project->tempos.back().start, state.view.project->meters.back().start);
@@ -425,6 +440,7 @@ void Workspace::refresh() {
         if (count > 1) clip_label += "  /  Shared by " + juce::String(count) + " placements";
         else if (!v.clip) clip_label += count == 0 ? "  /  Unplaced pattern" : "  /  Pattern editor";
         if (v.clip && v.clip->name != v.source->name) clip_label += "  /  " + juce::String(v.clip->name);
+        if (!v.track) clip_label += "  /  Audition: Reference Sine";
         if (v.source->notes.empty()) clip_label += "  /  Click the grid to add a note";
     }
     context.setText(clip_label, juce::dontSendNotification);
@@ -546,6 +562,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(zoom_out, "Zoom Out    -");
     } else if (index == 3) {
         m.addItem(add_track, "Add MIDI Track");
+        m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
     } else if (index == 4) {
         m.addItem(play, transport.running() ? "Pause    Space" : "Play    Space");
         m.addItem(stop, "Stop");
@@ -687,6 +704,7 @@ void Workspace::dispatch(int action) {
         else if (action == devices) audio_settings();
         else if (action == dark_theme) { dark = !dark; change_theme(); }
         else if (action == inspector_view) show_properties({146, menu.getBottom()});
+        else if (action == instrument_view) show_instrument(state.selection.track);
         else if (action == conductor_view) {
             arrangement.conductor = !arrangement.conductor;
             resized();
@@ -953,6 +971,29 @@ void Workspace::close_properties() {
     if (!properties_popup) return;
     properties_popup->exitModalState(0);
     properties_popup.reset();
+}
+
+void Workspace::show_instrument(TrackId track) {
+    if (track.value == 0) return;
+    close_properties();
+    arrangement.cancel();
+    roll.cancel();
+    transport.cancel_audition();
+    instrument_editor.setSize(340, 306);
+    instrument_editor.show(track);
+    properties_popup = std::make_unique<juce::CallOutBox>(instrument_editor,
+        juce::Rectangle<int>(226, menu.getBottom(), 1, 1), this);
+    properties_popup->setTitle("Track Instrument");
+    properties_popup->enterModalState(isShowing());
+}
+
+void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) {
+    const auto& tracks = state.view.project->tracks;
+    const auto found = std::ranges::find(tracks, track, &Track::id);
+    audition_track = track;
+    audition_instrument = found == tracks.end() ? Instrument{} : found->instrument;
+    if (!transport.audition(pitch, velocity, audition_instrument) && transport.error().isNotEmpty())
+        report(transport.error());
 }
 
 void Workspace::audio_settings() {

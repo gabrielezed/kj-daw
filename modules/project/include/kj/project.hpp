@@ -36,10 +36,44 @@ struct MidiSource {
     bool operator==(const MidiSource&) const = default;
 };
 
+enum class InstrumentType : unsigned { reference_sine = 0, poly_synth = 1 };
+enum class Waveform : unsigned { sine = 0, triangle = 1, saw = 2, square = 3 };
+enum class SynthParameter : unsigned { waveform = 0, level, attack, decay, sustain, release };
+
+struct SynthParameterInfo {
+    SynthParameter id;
+    std::string_view name, unit;
+    int minimum, maximum, initial;
+};
+
+inline constexpr SynthParameterInfo synth_parameters[]{
+    {SynthParameter::waveform, "waveform", "enum", 0, 3, 1},
+    {SynthParameter::level, "level", "permille", 0, 1000, 180},
+    {SynthParameter::attack, "attack", "ms", 0, 2000, 8},
+    {SynthParameter::decay, "decay", "ms", 0, 2000, 120},
+    {SynthParameter::sustain, "sustain", "permille", 0, 1000, 650},
+    {SynthParameter::release, "release", "ms", 0, 2000, 160},
+};
+
+struct SynthConfig {
+    Waveform waveform{Waveform::triangle};
+    int level{180}, attack{8}, decay{120}, sustain{650}, release{160};
+    int get(SynthParameter) const;
+    void set(SynthParameter, int);
+    bool operator==(const SynthConfig&) const = default;
+};
+
+struct Instrument {
+    InstrumentType type{InstrumentType::reference_sine};
+    SynthConfig synth{};
+    bool operator==(const Instrument&) const = default;
+};
+
 struct Track {
     TrackId id;
     std::string name;
     std::vector<MidiClip> clips;
+    Instrument instrument{};
     bool operator==(const Track&) const = default;
 };
 
