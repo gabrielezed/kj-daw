@@ -5,7 +5,7 @@ FetchContent_Declare(Catch2
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
 )
 FetchContent_MakeAvailable(Catch2)
-add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp)
+add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/timing.cpp)
 kj_configure(kj-tests)
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
 target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence Threads::Threads)
@@ -22,6 +22,16 @@ add_test(NAME headless-workflow
         -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless.cmake"
 )
 set_tests_properties(headless-workflow PROPERTIES LABELS "integration;audio;contract")
+
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_executable(kj-timing-probe integration/timing_probe.cpp)
+    kj_configure(kj-timing-probe)
+    target_link_libraries(kj-timing-probe PRIVATE kj_audio kj_persistence)
+    add_test(NAME timing-rational-oracle COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/timing_oracle.py" "$<TARGET_FILE:kj-timing-probe>")
+    set_tests_properties(timing-rational-oracle PROPERTIES LABELS "unit;audio" TIMEOUT 90)
+endif()
 
 if(WIN32)
     find_program(KJ_RECOVERY_PWSH pwsh)

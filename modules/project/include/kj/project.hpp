@@ -1,6 +1,6 @@
 #pragma once
 
-#include <kj/foundation.hpp>
+#include <kj/timing.hpp>
 #include <vector>
 
 namespace kj {
@@ -45,11 +45,19 @@ struct Track {
 
 struct Project {
     std::string name;
-    unsigned milli_bpm{120'000};
     std::uint64_t next_id{1};
     std::vector<Track> tracks;
     std::vector<MidiSource> sources{};
     std::uint64_t next_source_id{1};
+    std::vector<TempoPoint> tempos{{{1}, {}, 120'000}};
+    std::vector<MeterPoint> meters{{{2}, {}, {}}};
+    std::uint64_t next_timing_id{3};
+
+    Project() = default;
+    Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
+            std::vector<Track> tracks, std::vector<MidiSource> sources = {},
+            std::uint64_t next_source_id = 1);
+    unsigned initial_tempo() const noexcept { return tempos.front().milli_bpm; }
     bool operator==(const Project&) const = default;
 };
 

@@ -16,5 +16,6 @@
 | [ADR-011](0011-immutable-offline-audio-jobs.md) | Revision/candidate ownership, asynchronous rendering and analysis | Implemented for Windows live IPC and core |
 | [ADR-012](0012-recoverable-project-publication.md) | Project writer ownership and recoverable publication | Implemented for local project files |
 | [ADR-013](0013-midi-sources-and-placements.md) | Reusable MIDI sources, placement identity and format 2 | Implemented for single-lane MIDI |
+| [ADR-014](0014-project-timing-maps.md) | Project tempo and meter maps, exact endpoints and format 3 | Implemented for stepped MIDI timing |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

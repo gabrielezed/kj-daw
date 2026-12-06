@@ -41,9 +41,16 @@ public:
         for (auto& arg : args) arg = arg.unquoted();
 
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
+        if (args.size() == 2 && args[0] == "--verify-timeline-ui") {
+            timeline_verification = std::make_unique<kj::ui::Workspace>(nullptr, true);
+            timeline_verification->verify_timeline_ui(juce::File::getCurrentWorkingDirectory().getChildFile(args[1]),
+                [this](bool ok) { setApplicationReturnValue(ok ? 0 : 1); quit(); });
+            return;
+        }
         if (args.size() == 2 && (args[0] == "--verify-live" || args[0] == "--verify-mcp" ||
                                  args[0] == "--verify-mcp-agent" || args[0] == "--verify-transport" ||
-                                 args[0] == "--verify-render-analysis" || args[0] == "--verify-patterns")) {
+                                 args[0] == "--verify-render-analysis" || args[0] == "--verify-patterns" ||
+                                 args[0] == "--verify-timeline")) {
             kj::ui::Workspace isolated(nullptr, true);
             setApplicationReturnValue(isolated.verify_live(
                 juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args[0]));
@@ -95,6 +102,9 @@ public:
     }
 
     void shutdown() override {
+#ifdef KJ_ENABLE_LIVE_VERIFICATION
+        timeline_verification.reset();
+#endif
         window.reset();
         properties.saveIfNeeded();
     }
@@ -103,6 +113,9 @@ public:
 private:
     juce::ApplicationProperties properties;
     std::unique_ptr<Window> window;
+#ifdef KJ_ENABLE_LIVE_VERIFICATION
+    std::unique_ptr<kj::ui::Workspace> timeline_verification;
+#endif
 };
 } // namespace
 

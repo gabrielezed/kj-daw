@@ -50,7 +50,7 @@ function Invoke-KjLiveFrame {
 function Invoke-KjLive {
     param(
         [Parameter(Mandatory)][string]$Endpoint,
-        [Parameter(Mandatory)][ValidatePattern('^[a-z.]+$')][string]$Method,
+        [Parameter(Mandatory)][ValidatePattern('^[a-z]+([.-][a-z]+)+$')][string]$Method,
         [ValidatePattern('^(-|[0-9a-f]{64})$')][string]$Session = '-',
         [ValidatePattern('^(-|[0-9a-f]{64})$')][string]$Ticket = '-',
         [uint64]$Id = 1,

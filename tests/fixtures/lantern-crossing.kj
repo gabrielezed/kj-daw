@@ -1,0 +1,96 @@
+KJ-PROJECT 3
+project "Lantern Crossing" 77 11 8
+tempo 1 0 108000
+tempo 3 7680 132000
+tempo 4 15360 116000
+tempo 5 26880 108000
+meter 2 0 4 4
+meter 6 15360 6 8
+meter 7 26880 4 4
+source 1 "Lantern motif" 7680
+note 1 0 720 69 76
+note 2 960 660 72 81
+note 3 1920 930 76 88
+note 4 3120 480 74 73
+note 5 3840 720 72 79
+note 6 4800 630 69 68
+note 7 5760 940 67 74
+note 8 6960 660 64 69
+source 2 "Lantern reprise" 7680
+note 9 0 720 69 76
+note 10 960 660 72 81
+note 11 1920 930 76 88
+note 12 3120 480 74 73
+note 13 3840 720 72 79
+note 14 4800 630 76 73
+note 15 5760 840 74 78
+note 16 6720 960 69 82
+source 3 "A minor pulse" 3840
+note 17 0 820 45 74
+note 18 960 430 52 60
+note 19 1920 820 48 70
+note 20 2880 520 52 58
+note 21 3480 300 43 51
+source 4 "F major pulse" 3840
+note 22 0 820 41 71
+note 23 960 430 48 61
+note 24 1920 820 45 65
+note 25 2880 520 48 58
+note 26 3480 300 43 51
+source 5 "Crossing drone" 3840
+note 27 120 2880 57 51
+note 28 1440 1920 64 42
+note 29 1920 1740 72 36
+source 6 "Six-eighth lantern" 2880
+note 30 0 420 72 83
+note 31 480 350 76 62
+note 32 960 390 79 67
+note 33 1440 430 81 75
+note 34 1920 350 79 60
+note 35 2400 390 76 68
+source 7 "Six-eighth answer" 2880
+note 36 0 420 74 82
+note 37 480 350 77 65
+note 38 960 390 81 68
+note 39 1440 430 79 74
+note 40 1920 350 76 64
+note 41 2400 420 74 70
+source 8 "Compound bass" 2880
+note 42 0 1000 45 75
+note 43 1440 500 52 62
+note 44 2400 380 43 56
+source 9 "Compound bass variation" 2880
+note 45 0 1000 41 75
+note 46 1440 610 48 61
+note 47 2400 380 52 55
+source 10 "Closing harmony" 7680
+note 48 0 3500 53 49
+note 49 0 3500 60 44
+note 50 0 3500 64 41
+note 51 3840 3840 45 52
+note 52 3840 3840 57 48
+note 53 3840 3840 64 43
+track 54 "Lanterns"
+clip 55 "Lantern motif" 0 7680 1
+clip 56 "Lantern motif" 7680 7680 1
+clip 57 "Six-eighth lantern" 15360 2880 6
+clip 58 "Six-eighth answer" 18240 2880 7
+clip 59 "Six-eighth lantern" 21120 2880 6
+clip 60 "Six-eighth answer" 24000 2880 7
+clip 61 "Lantern reprise" 26880 7680 2
+track 62 "Foundation"
+clip 63 "A minor pulse" 0 3840 3
+clip 64 "F major pulse" 3840 3840 4
+clip 65 "A minor pulse" 7680 3840 3
+clip 66 "F major pulse" 11520 3840 4
+clip 67 "Compound bass" 15360 2880 8
+clip 68 "Compound bass variation" 18240 2880 9
+clip 69 "Compound bass" 21120 2880 8
+clip 70 "Compound bass variation" 24000 2880 9
+clip 71 "F major pulse" 26880 3840 4
+clip 72 "A minor pulse" 30720 3840 3
+track 73 "Crossing tones"
+clip 74 "Crossing drone" 5760 3840 5
+clip 75 "Crossing drone" 13440 3840 5
+clip 76 "Closing harmony" 26880 7680 10
+end

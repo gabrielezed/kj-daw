@@ -94,11 +94,16 @@ try {
     Step-Kj 'write-a'
     $writeB = Request-KjLiveAccess $endpoint 'KJ verification editor B'
     Step-Kj 'write-b'
-    $liveSchema = (Invoke-KjLive @writeA -Method 'api.discover').result
+    $legacySchema = (Invoke-KjLive @writeA -Method 'api.discover').result
+    $liveSchema = (Invoke-KjLive @writeA -Method 'api.discover-timing').result
     $offlineSchema = & $Headless discover | ConvertFrom-Json
-    Assert-Kj ($LASTEXITCODE -eq 0 -and $liveSchema.commands.Count -eq 29 -and
+    Assert-Kj ($LASTEXITCODE -eq 0 -and $liveSchema.commands.Count -eq 37 -and
         ($liveSchema.commands | ConvertTo-Json -Depth 12 -Compress) -ceq
         ($offlineSchema.commands | ConvertTo-Json -Depth 12 -Compress)) 'Live and headless registries differ.'
+    $legacyCommands = @($offlineSchema.commands | Where-Object name -NotMatch '^(tempo|meter)\.')
+    Assert-Kj ($legacySchema.live.timingVersion -eq 1 -and $legacySchema.commands.Count -eq 29 -and
+        ($legacySchema.commands | ConvertTo-Json -Depth 12 -Compress) -ceq
+        ($legacyCommands | ConvertTo-Json -Depth 12 -Compress)) 'Legacy negotiation changed the 29-operation registry.'
     $trackPage = (Invoke-KjLive @read -Method 'tracks.list' -Fields "$($initial.revision) 0 1").result
     Assert-Kj ($trackPage.total -eq 2 -and $trackPage.nextOffset -eq 1) 'Track pagination disagrees with active session.'
     $trackId = $trackPage.items[0].id

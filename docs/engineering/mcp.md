@@ -47,7 +47,7 @@ Use an interactive Codex session that can prompt you for approval of MCP tool ca
 | `kj_list_sessions`, `kj_connect` | List candidate pipe names and desktop PIDs. Explicitly select an endpoint and request musician consent. |
 | `kj_session_status`, `kj_disconnect` | Inspect the binding, revision, project name, dirty state, milli-BPM, grants and undo/redo availability, or end the binding. |
 | `kj_discover_operations` | List all operation names. Pass an operation name to retrieve its field schema, bounds, units, permission and errors. |
-| `kj_query` | Query `tracks`, `clips`, `notes` or `selection`. Use the same session and base for revisioned pages. Clips take a track ID and notes take a clip ID as `parent`. |
+| `kj_query` | Query `tracks`, `clips`, `notes`, `sources`, `source_notes`, `tempos`, `meters`, `timing` or `selection`. Use the same session and base for revisioned pages. Clips take a track ID, notes a clip ID, and source notes a source ID as `parent`. For `timing` pass an absolute `tick` and optional `sample_rate_hz` (defaults to 48,000). |
 | `kj_preview_transaction`, `kj_commit_transaction` | Submit a session, base revision, and ordered `{name, fields}` objects. Preview is isolated. Commit requires edit scope and publishes one atomic revision. |
 | `kj_undo`, `kj_redo` | Move one step in shared desktop history against the supplied session and base. |
 | `kj_resolve_write` | Inspect status and musical state first. Choose `discard` to clear a pending receipt, or explicitly `retry` the same payload and ID. A retry can apply an originally unadmitted write. |
@@ -57,6 +57,8 @@ IDs and revisions are exact decimal strings. Time uses 960 ticks per quarter not
 If no endpoint appears, enable local access in the intended desktop running under the same Windows account. If status stays `pending`, check the consent dialog within its 60-second pairing window. A denied, expired or revoked grant requires a new explicit request. Older desktops may report `unauthorized` for those outcomes. A replaced document returns `session` and requires a new binding even if musical IDs match. Grants expire after 30 minutes. An overlapping call gets `busy`. A dropped write response is `uncertain`. No new write will be sent until the caller has inspected status and explicitly resolved it. A cancelled call closes the pipe. A write already admitted by the desktop can still finish.
 
 This version exposes MIDI project queries and changes, separately authorized runtime controls, and reference audio feedback. File export, event subscriptions, scripting and filesystem operations remain outside the MCP surface.
+
+On TIME-001 desktops, operation discovery includes `tempo.*-point` and `meter.*-point`. Read the timing pages first and use their decimal-string point IDs for edits. Preview returns provisional `createdTiming` IDs. The `timing` query reports canonical bar/beat/tick, elapsed milliseconds and absolute sample frame. The adapter delegates conversion to KJ. See the [timing contract](timing-maps.md) for units and [transport status](live-transport.md#methods) for playhead tempo and meter.
 
 ## Compare a musical proposal with the active revision
 

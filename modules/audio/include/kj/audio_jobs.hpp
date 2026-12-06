@@ -20,7 +20,8 @@ struct RenderDescription {
     std::uint64_t base_revision;
     TickRange ticks;
     std::uint64_t start_frame, frames, scheduled_note_frames, over_range_samples;
-    unsigned sample_rate, milli_bpm;
+    unsigned sample_rate, milli_bpm, initial_milli_bpm;
+    bool variable_tempo;
 };
 
 enum class AudioJobKind { render, analysis };

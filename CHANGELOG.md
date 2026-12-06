@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added TIME-001 stepped tempo and meter maps, a collapsible arrangement conductor, meter-aware navigation, and integrated transport time, playback and export. Format 3 reads formats 1 and 2 through copy-based migration. Eight timing operations and revision-bound timing queries are available via the shared API, Windows IPC and MCP. Lantern Crossing demonstrates the feature in an editable arrangement.
+
 - Added reusable single-lane MIDI patterns, shared piano-roll editing, linked duplication, Make Unique, and an editable 16-bar example. Format 2 persists source relationships, with copy-based format 1 migration. Source operations and revision-bound pages are available over the existing Windows live API and MCP.
 
 - Added coordinated project saves, explicit recovery of interrupted publication, read-only opening when a writer is unavailable, and a headless recovery command.

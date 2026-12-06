@@ -25,7 +25,8 @@ The endpoint admits one connection at a time. Request reads and response writes 
 | `session.hello` | — | Public. Returns `protocol`, `apiVersion`, `session` and `endpoint`. |
 | `session.request` | Quoted client label | Public with the discovered session ID. Returns a random `ticket` and `approvalSeconds`. |
 | `session.describe` | — | Read. Returns session/API identity, `projectName`, `revision`, `milliBpm`, `trackCount`, `dirty`, `canUndo`, `canRedo` and `permissions`. |
-| `api.discover` | — | Read. Returns the canonical command schema plus `live` method, permission and limit descriptors. |
+| `api.discover` | — | Read. Returns the 29-operation legacy command schema plus `live` method, permission and limit descriptors. `live.timingVersion: 1` advertises the timing extension. |
+| `api.discover-timing` | — | Read. Returns the 37-operation command schema including the eight timing operations and their typed point IDs. |
 | `session.disconnect` | — | Any valid grant. Revokes the caller's grant and acknowledges with `disconnected`. |
 
 Enabling access is explicit and resets on process restart. The application allows one pending pairing for 60 seconds and up to four active grants. The musician approves in the Session menu. Until approval, an authenticated call with the pending ticket receives `pending`. After approval, the ticket is a bearer credential with `project.read` or both `project.read` and `project.write`. Grants expire after 30 minutes from approval. Denial, revocation, disabling and project replacement invalidate the ticket. New/Open and reopening the same file rotate the session ID. Save and Save As retain it. The project name is descriptive. Project records have scoped entity IDs and no separate persistent project UUID.
@@ -43,12 +44,17 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `midi.notes.list` | `revision clipId offset limit` | Read. The clip's source note `id`, source-relative `start`, `duration`, `pitch` and `velocity`. |
 | `sources.list` | `revision offset limit` | Read. Source `id`, `name`, `length`, placement count `uses` and `noteCount`. |
 | `sources.notes.list` | `revision sourceId offset limit` | Read. Same source note records, including unplaced sources. |
+| `tempo.list` | `revision offset limit` | Read. Tempo point `id`, absolute `start`, `milliBpm`. |
+| `meter.list` | `revision offset limit` | Read. Meter point `id`, absolute `start`, `numerator`, `denominator`. |
+| `timing.position` | `revision tick sampleRateHz` | Read. Echoes revision, tick and rate. Returns effective `milliBpm`, decimal strings `sampleFrame` and `elapsedMillis`, and `musicalPosition` with `bar`, `beat`, `beatTick`, `barStart`, `barEnd`, `numerator`, `denominator`. |
 | `ui.selection.get` | — | Read. `revision`, `trackId`, `clipId`, `sourceId`, `clipIds`, `noteIds` and `truncated`. Lists are capped at 128. Zero means no primary track, clip or source. |
-| `transaction.preview` | `baseRevision` plus batch | Write. Returns observed `revision`, `candidateRevision`, `changed` and provisional `created` and `createdSources` IDs. |
-| `transaction.commit` | `baseRevision` plus batch | Write. Returns resulting `revision`, `changed`, and `created` and `createdSources` IDs in allocation order within each namespace. |
+| `transaction.preview` | `baseRevision` plus batch | Write. Returns observed `revision`, `candidateRevision`, `changed` and provisional `created`, `createdSources` and `createdTiming` IDs. |
+| `transaction.commit` | `baseRevision` plus batch | Write. Returns resulting `revision`, `changed`, and `created`, `createdSources` and `createdTiming` IDs in allocation order within each namespace. |
 | `history.undo`, `history.redo` | `baseRevision` | Write. Same receipt as commit with empty allocation lists. Shares history with the GUI. |
 
 Read pages return `revision`, `items`, `total` and `nextOffset`. Offsets use the order of the current immutable snapshot and begin at zero. `nextOffset` is null at the end. Use `session.describe` first and the same revision for every page. On `conflict`, discard mixed pages and refresh. Selection can change without revision movement. Poll `session.describe` on demand or at a modest rate such as 2 Hz to observe changes. `session` and `unauthorized` errors signal replacement or grant loss respectively. Durable history, files and event subscriptions remain outside this version.
+
+`session.describe.milliBpm` continues to mean the initial project tempo, also exposed as `initialMilliBpm`. `variableTempo` indicates a map with additional points. Use `transport.status` for the effective tempo at the accepted playhead. Timing queries require `project.read` and mutations require `project.write`. Runtime and render scopes retain their separate requirements.
 
 Preview never advances revision or history. Successful no-ops report `changed: false` and preserve revision and redo. All canonical operations are available through discovery, subject to the live limits and base revision. Commit/undo/redo share a strictly increasing write request-ID sequence per grant. An exact byte-for-byte retry of the latest admitted write returns its retained receipt while the grant is valid. An older ID or a changed payload with the same ID returns `duplicate_request`. Aborted requests prior to admission and schema/authorization rejections do not consume write IDs. Other admitted write failures retain their receipt. There is no persisted replay ledger. On a lost response after revocation or restart, read the current session and decide what to submit.
 

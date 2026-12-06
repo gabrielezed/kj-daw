@@ -22,6 +22,14 @@ auto locate_source(auto& project, SourceId id) {
 
 } // namespace
 
+Project::Project(std::string project_name, unsigned initial_tempo, std::uint64_t next_entity,
+                 std::vector<Track> project_tracks, std::vector<MidiSource> project_sources,
+                 std::uint64_t next_source)
+    : name(std::move(project_name)), next_id(next_entity), tracks(std::move(project_tracks)),
+      sources(std::move(project_sources)), next_source_id(next_source) {
+    tempos.front().milli_bpm = initial_tempo;
+}
+
 const MidiSource* find_source(const Project& project, SourceId id) { return locate_source(project, id); }
 MidiSource* find_source(Project& project, SourceId id) { return locate_source(project, id); }
 
@@ -39,7 +47,18 @@ std::size_t source_uses(const Project& project, SourceId id) {
 
 void validate(const Project& project) {
     require(valid_name(project.name), "Invalid project name");
-    require(project.milli_bpm >= min_tempo && project.milli_bpm <= max_tempo, "Tempo out of range");
+    validate_tempo_map(project.tempos);
+    validate_meter_map(project.meters);
+    require(project.next_timing_id >= 3 && project.next_timing_id <= max_entity_id + 1,
+            "Invalid next timing point ID");
+    std::unordered_set<std::uint64_t> timing_ids;
+    const auto check_timing = [&](const auto& points) {
+        for (const auto& point : points)
+            require(point.id.value < project.next_timing_id && timing_ids.insert(point.id.value).second,
+                    "Duplicate timing point ID or ID outside allocator range");
+    };
+    check_timing(project.tempos);
+    check_timing(project.meters);
     require(project.next_id > 0 && project.next_id <= max_entity_id + 1, "Invalid next entity ID");
     require(project.next_source_id > 0 && project.next_source_id <= max_entity_id + 1,
             "Invalid next source ID");

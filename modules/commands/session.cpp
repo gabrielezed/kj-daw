@@ -60,10 +60,11 @@ struct Apply {
     Project& project;
     std::vector<std::uint64_t>& created;
     std::vector<SourceId>& created_sources;
+    std::vector<std::uint64_t>& created_timing;
     std::size_t creation_limit;
 
     void require_capacity() const {
-        if (created.size() + created_sources.size() >= creation_limit)
+        if (created.size() + created_sources.size() + created_timing.size() >= creation_limit)
             throw Error(ErrorCode::limit, "Transaction creation limit exceeded");
     }
 
@@ -100,7 +101,56 @@ struct Apply {
         return add_source(std::move(value));
     }
 
-    void operator()(const SetTempo& cmd) { project.milli_bpm = cmd.milli_bpm; }
+    std::uint64_t allocate_timing(std::size_t size) {
+        require_capacity();
+        if (size >= max_timing_points || project.next_timing_id > max_entity_id)
+            throw Error(ErrorCode::limit, "Timing point limit exceeded");
+        const auto id = project.next_timing_id++;
+        created_timing.push_back(id);
+        return id;
+    }
+
+    static void require_non_initial(Tick start) {
+        if (start.value == 0) throw Error(ErrorCode::invalid, "The initial timing point must remain at tick zero");
+    }
+
+    void operator()(const SetTempo& cmd) {
+        if (project.tempos.size() != 1)
+            throw Error(ErrorCode::invalid, "Variable tempo map: use tempo.edit-point for the intended point");
+        project.tempos.front().milli_bpm = cmd.milli_bpm;
+    }
+    void operator()(const AddTempoPoint& cmd) {
+        require_non_initial(cmd.start);
+        project.tempos.push_back({{allocate_timing(project.tempos.size())}, cmd.start, cmd.milli_bpm});
+    }
+    void operator()(const EditTempoPoint& cmd) { get(project.tempos, cmd.point).milli_bpm = cmd.milli_bpm; }
+    void operator()(const MoveTempoPoint& cmd) {
+        auto& point = get(project.tempos, cmd.point);
+        if (point.start == cmd.start) return;
+        require_non_initial(point.start);
+        require_non_initial(cmd.start);
+        point.start = cmd.start;
+    }
+    void operator()(const RemoveTempoPoint& cmd) {
+        require_non_initial(get(project.tempos, cmd.point).start);
+        erase(project.tempos, cmd.point);
+    }
+    void operator()(const AddMeterPoint& cmd) {
+        require_non_initial(cmd.start);
+        project.meters.push_back({{allocate_timing(project.meters.size())}, cmd.start, cmd.meter});
+    }
+    void operator()(const EditMeterPoint& cmd) { get(project.meters, cmd.point).meter = cmd.meter; }
+    void operator()(const MoveMeterPoint& cmd) {
+        auto& point = get(project.meters, cmd.point);
+        if (point.start == cmd.start) return;
+        require_non_initial(point.start);
+        require_non_initial(cmd.start);
+        point.start = cmd.start;
+    }
+    void operator()(const RemoveMeterPoint& cmd) {
+        require_non_initial(get(project.meters, cmd.point).start);
+        erase(project.meters, cmd.point);
+    }
     void operator()(const AddTrack& cmd) { project.tracks.push_back({{allocate()}, cmd.name, {}}); }
     void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
     void operator()(const RemoveTrack& cmd) { erase(project.tracks, cmd.track); }
@@ -278,11 +328,15 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     auto candidate = std::make_shared<Project>(*state_.project);
     std::vector<std::uint64_t> created;
     std::vector<SourceId> created_sources;
-    Apply apply{*candidate, created, created_sources, creation_limit};
+    std::vector<std::uint64_t> created_timing;
+    Apply apply{*candidate, created, created_sources, created_timing, creation_limit};
     for (const auto& command : commands) std::visit(apply, command);
+    std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
+    std::ranges::sort(candidate->meters, {}, &MeterPoint::start);
     validate(*candidate);
     if (*candidate == *state_.project) return {state_, {}};
-    return {{state_.revision + 1, std::move(candidate)}, std::move(created), std::move(created_sources)};
+    return {{state_.revision + 1, std::move(candidate)}, std::move(created),
+            std::move(created_sources), std::move(created_timing)};
 }
 
 EditResult Session::preview(Revision base, std::span<const Command> commands, std::size_t creation_limit) const {
@@ -308,6 +362,7 @@ Snapshot Session::restore(Revision base, History& source, History& destination) 
     auto candidate = std::make_shared<Project>(*source.back());
     candidate->next_id = state_.project->next_id;
     candidate->next_source_id = state_.project->next_source_id;
+    candidate->next_timing_id = state_.project->next_timing_id;
     remember(destination, state_.project);
     source.pop_back();
     state_ = {state_.revision + 1, std::move(candidate)};

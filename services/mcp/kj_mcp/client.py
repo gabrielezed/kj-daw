@@ -235,7 +235,10 @@ class LiveClient:
     async def discover(self, session: str, operation: str | None) -> dict:
         binding = self._bound(session)
         if binding.schema is None:
-            binding.schema = registry(await self._bound_call(binding, "api.discover"))
+            schema = await self._bound_call(binding, "api.discover")
+            if schema.get("live", {}).get("timingVersion") == 1:
+                schema = await self._bound_call(binding, "api.discover-timing")
+            binding.schema = registry(schema)
         data = binding.schema
         operations = data["operations"]
         if operation is not None and operation not in operations:
@@ -246,10 +249,23 @@ class LiveClient:
         }
 
     async def query(self, session: str, kind: str, base: str | None, parent: str | None,
-                    offset: int, limit: int) -> dict:
+                    offset: int, limit: int, tick: int | None = None, sample_rate_hz: int | None = None) -> dict:
         binding = self._bound(session)
+        if kind == "timing":
+            current = revision(base)
+            rate = 48_000 if sample_rate_hz is None else sample_rate_hz
+            if (parent is not None or offset != 0 or limit != 128 or type(tick) is not int
+                    or not 0 <= tick <= 1_000_000_000 or type(rate) is not int or not 8000 <= rate <= 192000):
+                raise LiveError("arguments")
+            result = await self._bound_call(binding, "timing.position", f"{current} {tick} {rate}")
+            if result.get("revision") != current or result.get("tick") != tick or result.get("sampleRateHz") != rate:
+                raise LiveError("response")
+            return result
+        if tick is not None or sample_rate_hz is not None:
+            raise LiveError("arguments")
         method = {"tracks": "tracks.list", "clips": "clips.list", "notes": "midi.notes.list",
                   "sources": "sources.list", "source_notes": "sources.notes.list",
+                  "tempos": "tempo.list", "meters": "meter.list",
                   "selection": "ui.selection.get"}[kind]
         if kind == "selection":
             if base is not None or parent is not None or offset != 0 or limit != 128:
@@ -315,7 +331,7 @@ class LiveClient:
                 raise LiveError("response", sent=True)
             try:
                 revision(result.get("revision"))
-                for values in (result["created"], result.get("createdSources", [])):
+                for values in (result["created"], result.get("createdSources", []), result.get("createdTiming", [])):
                     if not isinstance(values, list):
                         raise LiveError("response")
                     for created in values:

@@ -72,8 +72,9 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 }
 
 enum Method {
-    hello, request_access, request_scopes, permissions, describe, discover, disconnect, tracks, clips, notes,
-    sources, source_notes, selection, preview, commit, undo, redo, runtime_discover, transport_status, device_status,
+    hello, request_access, request_scopes, permissions, describe, discover, discover_timing, disconnect, tracks, clips, notes,
+    sources, source_notes, tempos, meters, timing_position, selection, preview, commit, undo, redo,
+    runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
     analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
@@ -123,12 +124,16 @@ constexpr struct MethodInfo {
     {"session.permissions", "authorized", ""},
     {"session.describe", "project.read", ""},
     {"api.discover", "project.read", ""},
+    {"api.discover-timing", "project.read", ""},
     {"session.disconnect", "authorized", ""},
     {"tracks.list", "project.read", "revision offset limit"},
     {"clips.list", "project.read", "revision trackId offset limit"},
     {"midi.notes.list", "project.read", "revision clipId offset limit"},
     {"sources.list", "project.read", "revision offset limit"},
     {"sources.notes.list", "project.read", "revision sourceId offset limit"},
+    {"tempo.list", "project.read", "revision offset limit"},
+    {"meter.list", "project.read", "revision offset limit"},
+    {"timing.position", "project.read", "revision tick sampleRateHz"},
     {"ui.selection.get", "project.read", ""},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
     {"transaction.commit", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -172,14 +177,14 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
     return live_methods;
 }
 
-var discovery(unsigned scopes) {
+var discovery(unsigned scopes, bool timing) {
     std::ostringstream stream;
-    write_discovery(stream);
+    write_discovery(stream, timing);
     auto schema = juce::JSON::parse(juce::String(stream.str()));
     schema["access"].getDynamicObject()->setProperty("liveSession", true);
     schema.getDynamicObject()->setProperty("live",
         object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
-                {"pageLimit", page_limit},
+                {"pageLimit", page_limit}, {"timingVersion", 1},
                 {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
     return schema;
 }
@@ -194,6 +199,7 @@ var describe_render(const RenderDescription& render) {
         {"range", object({{"startTick", tick_value(render.ticks.start)}, {"endTick", tick_value(render.ticks.end)},
             {"absoluteStartFrame", number(render.start_frame)}, {"frameCount", number(render.frames)},
             {"milliBpm", int(render.milli_bpm)}, {"ticksPerQuarter", int(ticks_per_quarter)},
+            {"initialMilliBpm", int(render.initial_milli_bpm)}, {"variableTempo", render.variable_tempo},
             {"durationSeconds", static_cast<double>(render.frames) / render.sample_rate}})},
         {"scheduledNoteFrames", number(render.scheduled_note_frames)},
         {"wholeRenderPreClampOverRangeSamples", number(render.over_range_samples)}});
@@ -232,16 +238,26 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
     return result;
 }
 
-var runtime_status(const Transport& transport, const Snapshot& snapshot, const std::string& session) {
+var musical_location(const MusicalPosition& location) {
+    return object({{"bar", tick_value({location.bar})}, {"beat", tick_value({location.beat})},
+        {"beatTick", tick_value({location.beat_tick})}, {"barStart", tick_value(location.bar_start)},
+        {"barEnd", tick_value(location.bar_end)}, {"numerator", int(location.meter.numerator)},
+        {"denominator", int(location.meter.denominator)}});
+}
+
+var runtime_status(const Transport& transport, const WorkspaceState& state, const std::string& session) {
+    const auto& snapshot = state.view;
     const auto position = transport.observation();
+    const auto effective = state.elapsed().tempo_at(position.tick);
     constexpr std::array modes{"stopped", "playing", "paused", "ended"};
     return object({{"session", juce::String(session)}, {"revision", number(snapshot.revision)},
         {"state", modes[static_cast<std::size_t>(position.mode)]}, {"generation", number(position.generation)},
         {"positionTicks", tick_value(position.tick)}, {"positionSource", position.processed ? "processed" : "requested"},
         {"ticksPerQuarter", int(ticks_per_quarter)}, {"extentTicks", tick_value(transport.project_extent())},
-        {"milliBpm", int(snapshot.project->milli_bpm)}, {"planAvailable", transport.plan_ready()},
-        {"elapsedMillis", static_cast<juce::int64>(position.tick.value * 60'000'000 /
-            (ticks_per_quarter * static_cast<std::int64_t>(snapshot.project->milli_bpm)))},
+        {"milliBpm", int(effective)}, {"effectiveMilliBpm", int(effective)},
+        {"initialMilliBpm", int(snapshot.project->initial_tempo())}, {"variableTempo", snapshot.project->tempos.size() > 1},
+        {"musicalPosition", musical_location(state.meter().position(position.tick))}, {"planAvailable", transport.plan_ready()},
+        {"elapsedMillis", static_cast<juce::int64>(state.elapsed().frame(position.tick).value)},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
 } // namespace
@@ -255,6 +271,7 @@ struct LiveSession::Request {
     Method method{};
     unsigned scopes{};
     Tick position{};
+    unsigned sample_rate{};
     std::vector<Command> commands;
     bool candidate{};
     RenderConfig render_config;
@@ -289,11 +306,16 @@ struct LiveSession::Request {
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
             if (method == request_scopes) scopes = parse_scopes(header.word());
         }
-        if (method >= tracks && method <= source_notes) {
+        if (method >= tracks && method <= meters) {
             base = header.integer<Revision>();
-            if (method != tracks && method != sources) parent = header.integer<std::uint64_t>();
+            if (method == clips || method == notes || method == source_notes) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
+        }
+        if (method == timing_position) {
+            base = header.integer<Revision>();
+            position = {header.integer<std::int64_t>()};
+            sample_rate = header.integer<unsigned>();
         }
         if (writing()) base = header.integer<Revision>();
         if (method == transport_seek) position = {header.integer<std::int64_t>()};
@@ -535,7 +557,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"runtimeVersion", 1}, {"permissions", scope_list(grant.scopes)}}));
     if (r.method == runtime_discover)
         return reply(object({{"runtimeVersion", 1}, {"methods", methods_for(grant.scopes, runtime_discover, audio_discover)}}));
-    if (r.method == transport_status) return reply(runtime_status(transport, snapshot, session_id));
+    if (r.method == transport_status) return reply(runtime_status(transport, state, session_id));
     if (r.method == device_status) {
         const auto device = transport.device_status();
         return reply(object({{"session", juce::String(session_id)},
@@ -567,19 +589,20 @@ juce::var LiveSession::dispatch(const Request& r) {
         case TransportError::none:
             grant.runtime_response = reply(object({{"accepted", true},
                 {"changed", before != transport.observation().generation},
-                {"transport", runtime_status(transport, snapshot, session_id)}})); break;
+                {"transport", runtime_status(transport, state, session_id)}})); break;
         }
         return grant.runtime_response;
     }
     if (r.method == describe) {
         return reply(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
             {"projectName", juce::String(project.name)}, {"revision", number(snapshot.revision)},
-            {"milliBpm", int(project.milli_bpm)}, {"trackCount", int(project.tracks.size())},
+            {"milliBpm", int(project.initial_tempo())}, {"initialMilliBpm", int(project.initial_tempo())},
+            {"variableTempo", project.tempos.size() > 1}, {"trackCount", int(project.tracks.size())},
             {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"permissions", scope_list(grant.scopes)}}));
     }
-    if (r.method == discover) return reply(discovery(grant.scopes));
+    if (r.method == discover || r.method == discover_timing) return reply(discovery(grant.scopes, r.method == discover_timing));
     if (r.method == selection) {
         juce::Array<var> notes_selected, clips_selected;
         for (const auto id : state.selection.notes) {
@@ -595,8 +618,28 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"sourceId", number(state.selection.editing(project).source ? state.selection.editing(project).source->id.value : 0)},
             {"truncated", state.selection.notes.size() > page_limit || state.selection.clips.size() > page_limit}}));
     }
-    if (r.method >= tracks && r.method <= source_notes && r.base != snapshot.revision)
+    if (r.method >= tracks && r.method <= timing_position && r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
+    if (r.method == tempos) {
+        return reply(page(snapshot.revision, project.tempos, r.offset, r.count, [](const TempoPoint& point) {
+            return object({{"id", number(point.id.value)}, {"start", tick_value(point.start)}, {"milliBpm", int(point.milli_bpm)}});
+        }));
+    }
+    if (r.method == meters) {
+        return reply(page(snapshot.revision, project.meters, r.offset, r.count, [](const MeterPoint& point) {
+            return object({{"id", number(point.id.value)}, {"start", tick_value(point.start)},
+                {"numerator", int(point.meter.numerator)}, {"denominator", int(point.meter.denominator)}});
+        }));
+    }
+    if (r.method == timing_position) {
+        if (r.position.value < 0 || r.position.value > max_tick)
+            throw Error(ErrorCode::invalid, "Position tick out of range");
+        const TempoIndex index(project.tempos, r.sample_rate);
+        return reply(object({{"revision", number(snapshot.revision)}, {"tick", tick_value(r.position)},
+            {"milliBpm", int(index.tempo_at(r.position))}, {"elapsedMillis", number(state.elapsed().frame(r.position).value)},
+            {"sampleRateHz", int(r.sample_rate)}, {"sampleFrame", number(index.frame(r.position).value)},
+            {"musicalPosition", musical_location(state.meter().position(r.position))}}));
+    }
     if (r.method == tracks) {
         return reply(page(snapshot.revision, project.tracks, r.offset, r.count, [](const Track& track) {
             return object({{"id", number(track.id.value)}, {"name", juce::String(track.name)}});
@@ -631,7 +674,7 @@ juce::var LiveSession::dispatch(const Request& r) {
         const auto candidate = state.preview(r.commands, r.base, creation_limit);
         return reply(object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
             {"changed", candidate.state.revision != snapshot.revision}, {"created", serialize_ids(candidate.created)},
-            {"createdSources", serialize_ids(candidate.created_sources)}}));
+            {"createdSources", serialize_ids(candidate.created_sources)}, {"createdTiming", serialize_ids(candidate.created_timing)}}));
     }
     if (r.replayable()) {
         if (r.id == grant.last_write && r.raw == grant.last_request && !grant.last_response.isVoid())
@@ -647,7 +690,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             else state.history(r.method == redo, r.base);
             grant.last_response = reply(object({{"revision", number(snapshot.revision)},
                 {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},
-                {"createdSources", serialize_ids(edited.created_sources)}}));
+                {"createdSources", serialize_ids(edited.created_sources)}, {"createdTiming", serialize_ids(edited.created_timing)}}));
         } catch (const Error& error) {
             grant.last_response = failure(r.id, code_name(error.code), error.what());
         }

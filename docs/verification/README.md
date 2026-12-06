@@ -19,3 +19,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Windows project recovery verification](windows-project-recovery.md) records coordinated writes, interrupted publication and recovery evidence.
 
 [Windows pattern composition verification](windows-pattern-composition.md) records migration, playback and native and external composition parity.
+
+[Windows musical timeline verification](windows-musical-timeline.md) records rational timing, format 3 recovery, conductor editing and external timing parity.

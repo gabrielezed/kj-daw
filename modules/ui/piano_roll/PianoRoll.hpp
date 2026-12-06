@@ -100,7 +100,7 @@ public:
             const auto outside = std::clamp(static_cast<int>(end), 0, length);
             g.setColour(p.backdrop.withAlpha(0.7f));
             g.fillRect(outside, ruler_height, length - outside, getHeight() - ruler_height);
-            draw_grid(g, p, timeline, length, getHeight(), v.source->length.value);
+            draw_grid(g, p, timeline, length, getHeight(), v.source->length.value, snap);
             g.setColour(p.line);
             g.drawHorizontalLine(notes_bottom(), 0, static_cast<float>(length));
             g.drawVerticalLine(static_cast<int>(end), 0, static_cast<float>(getHeight()));

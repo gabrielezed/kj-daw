@@ -226,7 +226,7 @@ bool Workspace::verify(const juce::File& folder) {
 
         tempo.setText("132.5", false);
         tempo_entered();
-        require(state.view.project->milli_bpm == 132'500, "Tempo entry failed");
+        require(state.view.project->initial_tempo() == 132'500, "Tempo entry failed");
         api("project.set-tempo 132500");
 
         require(image(*this, run.getChildFile("edited-arrangement.png"), 1), "Edited arrangement screenshot failed");
@@ -523,7 +523,7 @@ int Workspace::verify_device(const juce::File& folder) {
         juce::Thread::sleep(50);
         require(!output.running() && paused == output.position(), "Paused playhead advanced");
         auto changed = std::make_shared<Project>(*project);
-        changed->milli_bpm = 145'000;
+        changed->tempos.front().milli_bpm = 145'000;
         output.update(changed);
         output.toggle(changed);
         require(wait([&] { return output.position().value > paused.value + 60; }),
@@ -540,6 +540,81 @@ int Workspace::verify_device(const juce::File& folder) {
 }
 
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
+void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(bool)> done, int step) {
+    try {
+        if (step == 0) {
+            const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
+            require(run.createDirectory().wasOk(), "Cannot create timeline verification directory");
+            const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                                     .getSiblingFile("live-session.kj");
+            setSize(1280, 800);
+            require(load(fixture, true), "Cannot load timeline verification project");
+            dispatch(add_track);
+            conductor_button.onClick();
+            require(arrangement.conductor && conductor_button.getToggleState(), "Conductor did not open");
+            tempo.setText("112.500", false);
+            tempo.onTextChange();
+            tempo.onReturnKey();
+            verify_timeline_ui(run, std::move(done), 1);
+            return;
+        }
+        if (step <= 4) {
+            constexpr std::array ticks{1920, 5760, 3840, 5760};
+            const auto start = ticks[static_cast<std::size_t>(step - 1)];
+            const auto x = header_width + static_cast<int>(std::lround(arrangement.timeline.x(start)));
+            arrangement.mouseDown(mouse(arrangement, {x, ruler_height + (step == 3 ? 26 : 4)}, 2));
+            auto* form = dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
+            require(form != nullptr, "Timeline double click did not open exact editor");
+            const auto set = [&](const char* field, const char* value) {
+                auto* editor = form->getTextEditor(field);
+                require(editor != nullptr, "Missing timing editor field");
+                editor->setText(value, false);
+            };
+            if (step == 1) set("bpm", "156.250");
+            if (step == 2) set("bpm", "98.000");
+            if (step == 3) { set("numerator", "6"); set("denominator", "8"); }
+            if (step == 4) { set("tick", "6000"); set("bpm", "101.000"); }
+            form->exitModalState(1);
+            juce::MessageManager::callAsync([this, folder, done = std::move(done), step] {
+                verify_timeline_ui(folder, done, step + 1);
+            });
+            return;
+        }
+        const auto snapshot = state.view.project;
+        require(snapshot->initial_tempo() == 112'500 && snapshot->tempos.size() == 3 &&
+                snapshot->meters.size() == 2 && snapshot->tempos.back() == TempoPoint{{4}, {6000}, 101'000},
+                "Conductor edits did not publish the exact map");
+        dispatch(undo);
+        require(state.view.project->tempos.back().start == Tick{5760}, "Undo did not reverse timing point movement");
+        dispatch(redo);
+        require(*state.view.project == *snapshot, "Redo did not restore the timing map");
+        snap.setSelectedId(4, juce::dontSendNotification);
+        snap.onChange();
+        require(arrangement.snapped(5280) == 6720, "Arrangement bar snap did not follow 6/8");
+        transport.seek({1920});
+        timerCallback();
+        require(arrangement.keyPressed(juce::KeyPress(juce::KeyPress::rightKey, juce::ModifierKeys::altModifier, 0)) &&
+                transport.position() == Tick{3840}, "Bar navigation did not land on the meter change");
+        require(position.getText() == "2.1.1" && meter.getText() == "6/8" &&
+                effective_tempo.getText() == "156.250 BPM" && elapsed.getText() == "0:01.834",
+                "Transport is inconsistent with the timeline indexes");
+        require(image(*this, folder.getChildFile("timeline-light.png"), 1), "Timeline light capture failed");
+        dark = true;
+        change_theme();
+        setSize(850, 600);
+        require(image(*this, folder.getChildFile("timeline-dark-200pct.png"), 2), "Timeline dark capture failed");
+        const auto file = folder.getChildFile("timeline-gui.kj");
+        state.save(file.getFullPathName().toWideCharPointer());
+        require(load(file) && *state.view.project == *snapshot, "Timeline project changed after reopen");
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: tempo and meter exact editors, keyboard bar navigation, transport, snap, history and save/reopen.");
+        done(true);
+    } catch (const std::exception& e) {
+        std::cerr << "Timeline workspace: " << e.what() << '\n';
+        folder.getChildFile("workflow.txt").replaceWithText("FAIL: " + juce::String(e.what()));
+        done(false);
+    }
+}
+
 int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
     using namespace std::chrono_literals;
     const auto report_file = folder.getChildFile("desktop-live.txt");
@@ -617,6 +692,53 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             require(pending.has_value(), "Expected an IPC pairing request");
             live.decide(pending->ticket, true, write);
         };
+        if (mode == "--verify-timeline") {
+            checkpoint("timeline-read", [&] { approve(false); });
+            checkpoint("timeline-write", [&] { approve(false); });
+            arrangement.conductor = true;
+            resized();
+            bool hardware = false;
+            checkpoint("timeline-play", [&] {
+                hardware = transport.open();
+                if (hardware) {
+                    transport.seek({1650});
+                    dispatch(play);
+                    require(wait([&] { return transport.observed_signal(); }, 2s), "Timing callback did not produce audio");
+                }
+            });
+            checkpoint("timeline-observe", [&] {
+                require(state.dirty() && state.view.project->tempos.size() == 3 && state.view.project->meters.size() == 2,
+                        "Timing transaction did not reach the workspace");
+                if (hardware) require(transport.running() && transport.plan_ready() && transport.position().value >= 1650,
+                                      "Timing plan change lost the active musical position");
+                transport.pause();
+                transport.seek({3840});
+                if (hardware) {
+                    transport.manager.closeAudioDevice();
+                    transport.manager.restartLastAudioDevice();
+                    transport.update(state.view.project);
+                    require(transport.plan_ready() && !transport.running() && transport.position() == Tick{3840},
+                            "Device restart did not recover the paused musical position under the timing map");
+                }
+                timerCallback();
+                require(position.getText() == "2.1.1" && meter.getText() == "6/8" &&
+                        effective_tempo.getText() == "156.250 BPM" && elapsed.getText() == "0:01.834",
+                        "External timing map did not reach the transport labels");
+                require(image(*this, folder.getChildFile("external-timing.png"), 1), "Could not capture external timing edit");
+            });
+            const auto profile = transport.profile();
+            checkpoint("timeline-save", [&] {
+                const auto snapshot = state.view.project;
+                state.save(saved.getFullPathName().toWideCharPointer());
+                require(!state.dirty() && load(saved) && *state.view.project == *snapshot,
+                        "Externally edited timing map did not reopen unchanged");
+            });
+            checkpoint("timeline-done", [&] { stop_live(); });
+            report_file.replaceWithText("PASS: external timing edits reached the desktop and reopened unchanged.\n" +
+                (hardware ? "PASS: active timing plan publication on " + transport.device_text() + "\n" + profile :
+                            juce::String("BLOCKED: hardware device unavailable.")));
+            return 0;
+        }
         if (mode == "--verify-patterns") {
             checkpoint("patterns-authorize", [&] { approve(false); });
             bool playback_observed = false;
@@ -696,7 +818,13 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                     profile_before = transport.profile();
                 }
             });
-            checkpoint("audio-gui-edit", [&] { dispatch(add_track); });
+            checkpoint("audio-gui-edit", [&] {
+                dispatch(add_track);
+                tempo.setText("124.000", false);
+                tempo.onTextChange();
+                tempo.onReturnKey();
+                require(state.view.project->initial_tempo() == 124'000, "Live tempo edit was not published");
+            });
             checkpoint("audio-during-play", [&] {
                 if (hardware) {
                     require(transport.running() && transport.position().value > 400,

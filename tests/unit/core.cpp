@@ -157,7 +157,7 @@ TEST_CASE("Legacy batch operations retain identities and ordering", "[contract]"
     kj::Session session(project());
     const auto result = session.commit(0, commands);
     const auto& state = *result.state.project;
-    CHECK(state.milli_bpm == 132'500);
+    CHECK(state.initial_tempo() == 132'500);
     CHECK(result.created == std::vector<std::uint64_t>{4, 5, 6, 7, 8, 9});
     REQUIRE(state.tracks.size() == 1);
     REQUIRE(state.tracks.front().clips.size() == 1);
@@ -405,9 +405,9 @@ TEST_CASE("MIDI viewport preserves time anchors and snaps signed deltas", "[unit
     const auto at = t.tick(183);
     t.zoom(1.7, 183);
     CHECK(t.tick(183) == at);
-    CHECK(kj::ui::snap_to(239, 240) == 240);
-    CHECK(kj::ui::snap_to(-121, 240) == -240);
-    CHECK(kj::ui::snap_to(119, 0) == 119);
+    CHECK(kj::snap_to(239, 240) == 240);
+    CHECK(kj::snap_to(-121, 240) == -240);
+    CHECK(kj::snap_to(119, 0) == 119);
     CHECK(kj::ui::black_key(61));
     CHECK_FALSE(kj::ui::black_key(60));
 }

@@ -1,6 +1,6 @@
 # ADR-002 Canonical model, time, IDs and dependencies
 
-**Status.** Accepted for the baseline. Branch-safe identity and time maps are open.
+**Status.** Accepted for the baseline. [ADR-014](0014-project-timing-maps.md) implements time maps. Branch-safe identity is open.
 
 **Context and constraints.** A stable musical model must support temporal and identity semantics across storage, editing and future agents. The GUI and plugin stack must not own that model.
 

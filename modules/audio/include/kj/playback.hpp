@@ -12,7 +12,7 @@ struct PlaybackVoice {
 
 struct PlaybackPlan {
     unsigned rate;
-    unsigned tempo;
+    TempoIndex timing;
     Tick length;
     std::uint64_t frames;
     std::vector<PlaybackVoice> voices;
