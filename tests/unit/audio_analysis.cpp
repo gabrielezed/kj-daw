@@ -21,6 +21,28 @@ Project score() {
     return {"Tones", 120'000, 6, {{{1}, "Instrument", {std::move(clip)}}}, {std::move(source)}, 2};
 }
 
+TEST_CASE("Stereo PCM counts frames and measures independent aligned channels", "[audio]") {
+    const OfflineAudio audio{48'000, {}, {32767, 0, 0, -32768, 0, 0, 0, 0}, true};
+    REQUIRE(audio.frame_count() == 4);
+    const AnalysisConfig request{{}, 2};
+    const auto l = analyze_signal(audio, request, {}, 0);
+    const auto r = analyze_signal(audio, request, {}, 1);
+    CHECK(l.peak == 1);
+    CHECK(r.peak == 1);
+    CHECK(l.rms == 0.5);
+    CHECK(r.rms == 0.5);
+    CHECK(l.peak_frame == 0);
+    CHECK(r.peak_frame == 1);
+    CHECK(l.saturation_samples == 1);
+    CHECK(r.saturation_samples == 1);
+    REQUIRE(l.waveform.size() == 2);
+    REQUIRE(r.waveform.size() == 2);
+    CHECK(l.waveform[0].maximum == 1);
+    CHECK(r.waveform[0].minimum == -1);
+    CHECK(l.waveform[0].frames.end == r.waveform[0].frames.end);
+    CHECK_THROWS_AS(analyze_signal(audio, request, {}, 2), Error);
+}
+
 AudioJobInfo finished(AudioJobs& jobs, const std::string& id, AudioJobKind kind) {
     const auto deadline = AudioJobs::Clock::now() + 5s;
     while (AudioJobs::Clock::now() < deadline) {
@@ -169,6 +191,13 @@ TEST_CASE("Audio worker enforces aggregate reservations and cancels queued or ru
     dense.sources.front().notes = {{{3}, {{0}, {230400}, 69, 120}}, {{4}, {{0}, {230400}, 57, 90}}};
     const auto source = std::make_shared<const Project>(dense);
     const RenderSource pinned{source, "session", 1, {}};
+    {
+        AudioJobs stereo;
+        const RenderConfig full{192'000, {}, true};
+        stereo.submit_render("owner", "stereo", pinned, full);
+        CHECK_THROWS_AS(stereo.submit_render("owner", "cannot-fit", pinned, full), Error);
+        stereo.cancel("owner", "stereo", AudioJobKind::render);
+    }
     {
         AudioJobs jobs;
         jobs.submit_render("owner", "big", pinned, {192'000, {}});

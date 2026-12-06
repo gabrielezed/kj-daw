@@ -40,6 +40,8 @@ class Binding:
     runtime: bool = False
     scoped: tuple = ()
     audio: bool = False
+    production: bool = False
+    production_schema: dict | None = None
 
 
 @dataclass
@@ -185,15 +187,18 @@ class LiveClient:
     async def audio_discover(self, session: str) -> dict:
         return await self._bound_call(self._audio_bound(session), "audio.discover")
 
-    async def render_audio(self, session: str, base: str, sample_rate_hz: int, tick_range, operations) -> dict:
+    async def render_audio(self, session: str, base: str, sample_rate_hz: int, tick_range, operations,
+                           profile: str = "reference-mono") -> dict:
         binding = self._audio_bound(session)
         kind = "revision"
         records = ()
         revision(base)
         if operations is not None:
-            await self.discover(session, None)
-            records = encode_batch(binding.schema["operations"], operations)
+            records = await self._records(binding, operations)
             kind = "candidate"
+        if profile == "production-stereo":
+            await self.discover(session, None, production=True)
+            kind += "-stereo"
         range_fields = f"ticks {tick_range['start']} {tick_range['end']}" if tick_range else "full"
         return await self._submit_audio(binding, "render.submit", f"{kind} {base} {sample_rate_hz} {range_fields}", records)
 
@@ -232,14 +237,22 @@ class LiveClient:
                 raise LiveError("runtime_uncertain") from None
             raise
 
-    async def discover(self, session: str, operation: str | None) -> dict:
+    async def discover(self, session: str, operation: str | None, production: bool = False) -> dict:
         binding = self._bound(session)
         if binding.schema is None:
             schema = await self._bound_call(binding, "api.discover")
+            binding.production = schema.get("live", {}).get("productionVersion") == 1
             if schema.get("live", {}).get("timingVersion") == 1:
                 schema = await self._bound_call(binding, "api.discover-timing")
             binding.schema = registry(schema)
         data = binding.schema
+        if production or (operation is not None and operation not in data["operations"] and binding.production):
+            if not binding.production:
+                raise LiveError("unsupported")
+            if binding.production_schema is None:
+                schema = await self._bound_call(binding, "api.discover-production")
+                binding.production_schema = registry(schema)
+            data = binding.production_schema
         operations = data["operations"]
         if operation is not None and operation not in operations:
             raise LiveError("method")
@@ -265,7 +278,8 @@ class LiveClient:
             raise LiveError("arguments")
         method = {"tracks": "tracks.list", "clips": "clips.list", "notes": "midi.notes.list",
                   "sources": "sources.list", "source_notes": "sources.notes.list",
-                  "tempos": "tempo.list", "meters": "meter.list",
+                  "tempos": "tempo.list", "meters": "meter.list", "production": "production.tracks",
+                  "meters_live": "transport.meters",
                   "selection": "ui.selection.get"}[kind]
         if kind == "selection":
             if base is not None or parent is not None or offset != 0 or limit != 128:
@@ -301,11 +315,18 @@ class LiveClient:
     async def transaction(self, session: str, base: str, operations: list[dict], commit: bool) -> dict:
         binding = self._bound(session)
         revision(base)
-        await self.discover(session, None)
-        records = encode_batch(binding.schema["operations"], operations)
+        records = await self._records(binding, operations)
         if commit:
             return await self._write(binding, "transaction.commit", base, records)
         return await self._bound_call(binding, "transaction.preview", base, records)
+
+    async def _records(self, binding: Binding, operations: list[dict]) -> tuple[str, ...]:
+        await self.discover(binding.session, None)
+        catalog = binding.schema["operations"]
+        if binding.production and any(operation["name"] not in catalog for operation in operations):
+            await self.discover(binding.session, None, production=True)
+            catalog = binding.production_schema["operations"]
+        return encode_batch(catalog, operations)
 
     async def history(self, session: str, base: str, redo: bool) -> dict:
         return await self._write(self._bound(session), "history.redo" if redo else "history.undo", revision(base))

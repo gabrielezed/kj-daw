@@ -96,6 +96,11 @@ jobs:
             --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
             --gui $timingGui.FullName `
             --reports ../../.local/reports/timeline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/production_workflow.py `
+            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
+            --headless ../../.local/build/msvc-debug/bin/Debug/kj-headless.exe `
+            --reports ../../.local/reports/production
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

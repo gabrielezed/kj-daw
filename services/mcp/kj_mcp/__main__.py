@@ -38,10 +38,12 @@ class Bound(Args):
 
 class Discovery(Bound):
     operation: OperationName | None = None
+    production: bool = False
 
 
 class Query(Bound):
-    kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "tempos", "meters", "timing", "selection"]
+    kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "tempos", "meters", "timing", "selection",
+                  "production", "meters_live"]
     base: Revision | None = None
     parent: Entity | None = None
     offset: int = Field(default=0, ge=0, le=100_000)
@@ -87,6 +89,7 @@ class RenderAudio(History):
     sample_rate_hz: int = Field(default=48_000, ge=8_000, le=192_000)
     tick_range: TickRange | None = None
     operations: Annotated[list[Operation], Field(min_length=1, max_length=MAX_BATCH)] | None = None
+    profile: Literal["reference-mono", "production-stereo"] = "reference-mono"
 
 
 class AnalyzeAudio(Bound):
@@ -119,13 +122,15 @@ def build_server(client: LiveClient) -> Server:
                               "Reports dirty state, milli-BPM and shared history availability.", True,
                               lambda _: client.status()),
         "kj_discover_operations": (Discovery, "List operation names, or give one exact name for its fields, units "
-                                   "and bounds. Entity IDs are decimal strings, notes are clip-relative ticks and "
+                                   "and bounds. Set production for instrument and mixer operations and parameter descriptors. "
+                                   "Entity IDs are decimal strings, notes are clip-relative ticks and "
                                    "clip starts are project ticks.", True,
-                                   lambda a: client.discover(a.session, a.operation)),
+                                   lambda a: client.discover(a.session, a.operation, a.production)),
         "kj_query": (Query, "Read tracks, sources, clips, notes, tempos, or meters at one revision. Supply a source ID for source_notes, "
                             "a track ID for clips and a clip ID "
                      "for notes. Follow nextOffset using the same base. For timing, supply a base and project tick, "
-                     "and optionally a sample rate. For selection, supply only session and kind.",
+                     "and optionally a sample rate. For selection, supply only session and kind. "
+                     "Production lists instrument and mixer state. meters_live reports signal peaks with transport.read.",
                      True, lambda a: client.query(**a.model_dump())),
         "kj_preview_transaction": (Transaction, "Validate an ordered batch against the exact session and base "
                                    "revision. Returns a receipt and provisional IDs without publishing. Editing "
@@ -158,9 +163,9 @@ def build_server(client: LiveClient) -> Server:
                                  "Requires transport.control. Does not change the musical revision. Observe "
                                  "status after an uncertain result instead of retrying automatically.",
                                  False, lambda a: client.transport_control(**a.model_dump())),
-        "kj_audio_discover": (Bound, "Discover reference rendering, analysis, scopes and resource limits.",
+        "kj_audio_discover": (Bound, "Discover rendering profiles, analysis, scopes and resource limits.",
                               True, lambda a: client.audio_discover(a.session)),
-        "kj_render_audio": (RenderAudio, "Queue temporary mono sine rendering at an exact revision. Optional "
+        "kj_render_audio": (RenderAudio, "Queue temporary audio at an exact revision. Choose production-stereo for the mix. Optional "
                             "half-open project tick range. Adding operations renders an uncommitted candidate "
                             "via canonical validation and requires project.write. Poll the returned job ID.",
                             False, lambda a: client.render_audio(**a.model_dump())),

@@ -17,6 +17,7 @@ All methods use the [live v1 envelope](live-protocol.md) and exact session ID. `
 | `session.permissions` | None | Any valid grant | Session, API/runtime versions and granted scope names. |
 | `runtime.discover` | None | Any valid grant | Runtime version and method descriptors. |
 | `transport.status` | None | `transport.read` | Current transport snapshot. |
+| `transport.meters` | `revision offset limit` | `transport.read` and `project.read` | Page of track peaks, master peak and clipping at the observed transport generation. |
 | `device.status` | None | `device.read` | Actual active output state, readiness, sample rate in Hz, block size in frames, output channel count and sanitized error. |
 | `transport.play` | None | `transport.control` | Starts or resumes. Rewinds from the end. Already playing is a no-op. |
 | `transport.pause` | None | `transport.control` | Keeps the accepted position. Already inactive is a no-op. |
@@ -27,7 +28,7 @@ Successful controls return `accepted`, `changed` and a `transport` snapshot. Acc
 
 The snapshot contains `session`, exact decimal-string musical `revision`, `state` (`stopped`, `playing`, `paused`, `ended`), decimal-string `generation`, `positionTicks`, `positionSource` (`requested` or `processed`), integrated `elapsedMillis`, `ticksPerQuarter`, `extentTicks`, `planAvailable` and a nullable error. `milliBpm` is the effective tempo at the accepted tick and aliases `effectiveMilliBpm`. `initialMilliBpm` is the tempo at zero and `variableTempo` indicates a map with additional points. `musicalPosition` provides bar, beat, tick within beat, bar interval and active signature. The generation is a wrapping 31-bit equality marker for control and plan changes. Natural progression and end are callback observations. Processed position is measured before device latency. Seek, pause and stop never change musical revision, allocator, dirty state, undo, redo or files.
 
-Publishing a new plan preserves the accepted musical tick and marks it as requested until the new callback generation processes it. Seek, undo, redo, restart and replacement follow the [timing handoff contract](timing-maps.md#runtime-and-external-access).
+Publishing a new occurrence schedule preserves the accepted musical tick and marks it as requested until the new callback generation processes it. Mixer-only edits reuse the schedule and preserve the accepted frame under the new generation. Seek, undo, redo, restart and replacement follow the [timing handoff contract](timing-maps.md#runtime-and-external-access).
 
 Device status reports `state` (`uninitialized`, `inactive`, `active`, `failed`), `available` (an open output), `sampleRateHz`, `blockFrames`, `outputChannels`, `playbackReady` and `error`. Inactive dimensions are zero. No query probes other hardware.
 

@@ -69,11 +69,23 @@ struct Instrument {
     bool operator==(const Instrument&) const = default;
 };
 
+inline constexpr int silent_gain = -6001;
+inline constexpr int min_gain = -6000;
+inline constexpr int max_gain = 1200;
+inline constexpr int pan_limit = 1000;
+
+struct TrackMix {
+    int gain{}, pan{};
+    bool mute{}, solo{};
+    bool operator==(const TrackMix&) const = default;
+};
+
 struct Track {
     TrackId id;
     std::string name;
     std::vector<MidiClip> clips;
     Instrument instrument{};
+    TrackMix mix{};
     bool operator==(const Track&) const = default;
 };
 
@@ -86,6 +98,7 @@ struct Project {
     std::vector<TempoPoint> tempos{{{1}, {}, 120'000}};
     std::vector<MeterPoint> meters{{{2}, {}, {}}};
     std::uint64_t next_timing_id{3};
+    int master_gain{};
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,

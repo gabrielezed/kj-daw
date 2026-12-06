@@ -42,6 +42,7 @@ std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& 
 }
 
 ReferenceSignal render_signal(const Project& project, const RenderConfig& config, std::stop_token stop) {
+    if (config.production_stereo) return render_production_signal(project, config, stop);
     const auto sample_rate = config.sample_rate;
     const TempoIndex timing{project.tempos, sample_rate};
     const auto budget = render_frame_budget(config, timing);
@@ -122,7 +123,8 @@ OfflineAudio render_reference(const Project& project, unsigned sample_rate) {
 
 ReferenceSignal render_production_signal(const Project& project, const RenderConfig& config, std::stop_token stop) {
     check_audio_stop(stop);
-    const auto plan = prepare_playback(project, config.sample_rate, true);
+    const auto plan = prepare_playback(project, config.sample_rate, stop);
+    const auto mix = prepare_mix(project, plan, true);
     const auto budget = render_frame_budget(config, plan.timing);
     const auto ticks = config.range.value_or(TickRange{{}, plan.length});
     if (ticks.end > plan.length) throw Error(ErrorCode::invalid, "Render range exceeds the project extent");
@@ -138,21 +140,23 @@ ReferenceSignal render_production_signal(const Project& project, const RenderCon
     if (work > render_max_note_frames) throw Error(ErrorCode::limit, "Production render work exceeds budget");
     ReferenceSignal signal{{config.sample_rate, {}, {}, true}, ticks, start, work, 0};
     signal.audio.stereo.reserve(static_cast<std::size_t>((end - start) * 2));
-    std::array<float, 1024> scratch{};
+    MixScratch scratch;
+    std::array<float, playback_block> left{}, right{};
     for (auto block = start; block < end;) {
         check_audio_stop(stop);
-        const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(scratch.size(), end - block));
-        mix_playback(plan, block, std::span(scratch).first(frames));
-        for (const auto raw : std::span(scratch).first(frames)) {
-            const auto sample = raw * std::numbers::sqrt2_v<float> / 2;
-            signal.left_over_range += sample < -1.0f || sample > 1.0f;
-            const auto pcm = static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767));
-            signal.audio.stereo.push_back(pcm);
-            signal.audio.stereo.push_back(pcm);
+        const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(left.size(), end - block));
+        mix_stereo(plan, mix, block, std::span(left).first(frames), std::span(right).first(frames), scratch);
+        const auto append = [&](float sample, std::uint64_t& over) {
+            over += sample < -1.0f || sample > 1.0f;
+            signal.audio.stereo.push_back(
+                static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767)));
+        };
+        for (std::size_t i = 0; i < frames; ++i) {
+            append(left[i], signal.left_over_range);
+            append(right[i], signal.right_over_range);
         }
         block += frames;
     }
-    signal.right_over_range = signal.left_over_range;
     signal.over_range_samples = signal.left_over_range + signal.right_over_range;
     return signal;
 }

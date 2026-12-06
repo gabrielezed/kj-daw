@@ -40,6 +40,7 @@ public:
             const juce::String name(parameter.name.data());
             field.label.setText(name.substring(0, 1).toUpperCase() + name.substring(1), juce::dontSendNotification);
             field.control.setTitle(field.label.getText());
+            field.control.setWantsKeyboardFocus(true);
             field.control.setRange(parameter.minimum, parameter.maximum, 1);
             field.control.setTextValueSuffix(" " + juce::String(parameter.unit.data()));
             field.control.setTextBoxStyle(juce::Slider::TextBoxRight, false, 104, 24);

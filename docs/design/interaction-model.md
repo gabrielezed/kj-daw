@@ -9,6 +9,8 @@ The docked **Patterns** library is optional and usable from the keyboard. It sho
 | Track header | Click selects the track. Right-click and choose Track Properties to edit its name, then press Enter. Compact, Standard and Tall change the track lane height. |
 | Arrangement | Double-click a lane to create a one-bar clip, or select Draw and click. Double-click a clip to focus the piano roll. Click or Shift-click/Control-click to select clips. Drag horizontally or to another track. Drag the right edge of a single clip to resize it. Clip Properties edits name, start and length. Clip overlap is allowed. Resize preserves notes and cannot trim through a note. |
 | Conductor | Toggle the Tempo and Meter lanes above tracks. Double-click to enter a point or edit its exact values. Right-click a marker to edit, move or remove it. Only the initial points' values can change. Edits share project Undo and Redo. |
+| Track instrument | Select a track and use Track Instrument from the Track menu or its mixer strip. Select an instrument, shape the oscillator and envelope, and use Audition. The piano roll uses the placed track's instrument or Reference Sine in the pattern library. |
+| Mixer | Open View → Mixer. Scroll horizontally for more tracks. Edit gain or pan by slider or numeric field. Mute and Solo act on the routed signal. The master has its own gain, stereo meter and clipping indication. |
 | Piano roll | Click inside the clip to add a note. Drag while creating to set duration. Drag existing notes to move time and pitch, or drag their right edge to resize. Shift-click or Control-click toggles selection. Shift-drag over empty space makes a rectangle selection. Click the piano keys to audition a pitch without editing the project. Group moves preserve off-grid timing and change the full selection by the same snapped offset. Alt-click cycles overlapping notes, and very short notes retain a move area. |
 | Velocity | Drag a handle vertically to adjust the note or the existing selection, preserving relative velocity up to MIDI limits. Nearby simultaneous notes have staggered handles. Select a note in the grid to target a handle when several values overlap, or enter its exact velocity in the inspector. |
 | Navigation | Use each horizontal scrollbar or Shift+wheel. Wheel scrolls tracks or pitches. Control+wheel zooms about the pointer. Alt+wheel changes pitch height. Click either ruler to seek. |
@@ -20,6 +22,7 @@ The docked **Patterns** library is optional and usable from the keyboard. It sho
 | Ctrl+N, Ctrl+O | New, Open |
 | Ctrl+S, Ctrl+Shift+S | Save, Save As |
 | Ctrl+B | Toggle Patterns |
+| Ctrl+M | Toggle Mixer |
 | Alt+T, Alt+M | Tempo or meter actions at the playhead |
 | Alt+Left/Right | Seek to the previous or next bar with the conductor visible and arrangement focused |
 | Ctrl+Shift+D | Duplicate selected placements linked |

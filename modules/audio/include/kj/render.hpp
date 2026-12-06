@@ -30,6 +30,7 @@ inline constexpr unsigned render_max_rate = 192'000;
 struct RenderConfig {
     unsigned sample_rate{48'000};
     std::optional<TickRange> range;
+    bool production_stereo{};
 };
 
 struct ReferenceSignal {

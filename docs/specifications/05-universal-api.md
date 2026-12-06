@@ -10,6 +10,8 @@ The [pattern operations](../engineering/midi-patterns.md) preserve legacy clip c
 
 The [timing operations](../engineering/timing-maps.md) add, edit, move and remove points with scoped stable IDs and dedicated allocation receipts. The legacy `project.set-tempo` is valid for a single-point map. Revision-bound timing pages and position queries use the same snapshot as the other project queries.
 
+The [production operations](../engineering/native-production.md) add typed track instrument state, track mixer state and master gain to the same transaction path. Request `discover-production` in headless mode or `api.discover-production` in the live gateway to include all 44 operations and instrument descriptors. Earlier discovery variants retain their operation schemas.
+
 This example assumes clip 2 references the source containing notes 3 and 4 and has room for the edits.
 
 ```text

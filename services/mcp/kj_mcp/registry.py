@@ -40,6 +40,9 @@ def registry(result: dict) -> dict:
                     field.update(minimum=int(item["minimum"]), maximum=int(item["maximum"]))
                     if "unit" in item:
                         field["unit"] = item["unit"]
+                    for metadata in ("default", "silenceValue"):
+                        if metadata in item:
+                            field[metadata] = int(item[metadata])
                 fields[key] = field
             if not fields or operation["permission"] != "project.write":
                 raise ValueError()
@@ -53,6 +56,7 @@ def registry(result: dict) -> dict:
             "apiVersion": 1, "ticksPerQuarter": int(result["ticksPerQuarter"]),
             "maxBatch": MAX_BATCH, "maxCreated": int(result["live"]["maxCreated"]),
             "maxRecordBytes": MAX_RECORD, "operations": catalog,
+            **({"instrumentTypes": result["instrumentTypes"]} if "instrumentTypes" in result else {}),
         }
     except (ValueError, KeyError, TypeError):
         raise LiveError("response") from None

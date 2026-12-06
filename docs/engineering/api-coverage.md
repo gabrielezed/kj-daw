@@ -8,6 +8,9 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 | Conductor meter markers | `meter.add-point`, `meter.edit-point`, `meter.move-point`, `meter.remove-point` | L1–L3 and L5 with validated bar boundaries and atomic edits. |
 | Effective timing and navigation | Project tempo and meter indexes, `tempo.list`, `meter.list`, `timing.position` | L1, Windows L3/L5 revision-bound queries. Viewport and navigation stay workspace-local. |
 | Track add, rename and remove | `tracks.add`, `tracks.rename`, `tracks.remove` | Windows L3 and L5, registry parity and live previews. MCP reads unsaved GUI tracks. |
+| Track instrument and sound editing | `tracks.set-instrument`, `instruments.set-parameter`, `production.tracks` | L1–L3 and L5 through production discovery. The editor uses a checked commit per gesture and the same undo. |
+| Track and master mix | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `production.tracks` | L1–L3 and L5, persistent mix and revisioned settings. |
+| Live stereo peak readings | `transport.meters` | Windows L3 and L5 with `transport.read` and `project.read`. Runtime observation. |
 | Clip add, placement and cross-track drag | `clips.add`, `clips.move` | Windows L3 and L5, live previews and arrangement update after MCP move |
 | Clip properties, resize, duplicate and delete | `clips.rename`, `clips.resize`, `clips.duplicate`, `clips.remove`; multi-edit composes one batch | Windows L3 and L5, live previews and shared command tests |
 | Pattern library and source properties | `sources.add`, `sources.rename`, `sources.resize`, `sources.duplicate`, `sources.remove`, `sources.list` | L1–L3 and L5. List metadata includes length, placement count and note count. |
@@ -25,8 +28,11 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 | Selection, viewport, focus, properties visibility and theme | Workspace state | Windows L3 and L5 read-only selection query. Viewport, focus, properties and theme remain workspace-local. |
 | Revision or transaction-candidate rendering | Immutable project and canonical preview, reference audio worker | L1 C++, file-based L2 through headless render/analyze, scope-gated Windows L3/L5 with `audio.render` |
 | Signal measurements | Immutable PCM16 and time-domain DSP | L1 C++, L2 headless aggregates, Windows L3/L5 with `audio.analyze` |
+| Stereo export and analysis | Production render profile and PCM16 per-channel analysis | Desktop and L2 WAV. L3/L5 temporary render and analysis use existing scoped jobs and preserve provenance. |
 
 `kj-headless discover` emits ordered fields, units and bounds, permission labels, result and failure semantics for 37 operations. Existing field lists in version 1 remain compatible. The batch adapter checks record size and note ID lists. The Session checks scoped IDs and musical bounds, rejects stale bases, and publishes successful batches atomically. No-op batches leave history and redo intact. Reads and offline export are separate CLI routes.
+
+`kj-headless discover-production`, IPC `api.discover-production` and MCP production discovery list the 44-operation registry and instrument parameters. [Instrument and mixer semantics](native-production.md) define unit conversion, replacement and gesture boundaries.
 
 The [canonical registry](../../modules/api/api.cpp) defines each musical mutation. Mutations require `project.write` for preview and commit, share the checked base revision and failure-atomic `Session` transition, and return the [live receipt or structured errors](live-protocol.md#response-envelope). Read queries require `project.read`. The live session checks page revisions, entity references and bounds. Live bounds are 64 operations and 8,192 new IDs across all three namespaces per transaction. The live test checks all 37 entries against headless discovery and checks the legacy 29-entry response separately.
 

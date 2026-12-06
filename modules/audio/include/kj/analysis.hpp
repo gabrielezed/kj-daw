@@ -31,6 +31,6 @@ struct SignalAnalysis {
 FrameRange analysis_range(std::uint64_t frames, const AnalysisConfig& config);
 // Both signed PCM16 endpoints map to unit magnitude.
 SignalAnalysis analyze_signal(const OfflineAudio& audio, const AnalysisConfig& config = {},
-                              std::stop_token stop = {});
+                              std::stop_token stop = {}, unsigned channel = 0);
 
 } // namespace kj

@@ -6,6 +6,7 @@
 #include "../piano_roll/PianoRoll.hpp"
 #include "../patterns/PatternLibrary.hpp"
 #include "../transport/Transport.hpp"
+#include "Mixer.hpp"
 #ifdef _WIN32
 #include "../core/LiveSession.hpp"
 #endif
@@ -19,7 +20,8 @@ enum Action {
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique, open_pattern_demo,
-    conductor_view, tempo_at_playhead, meter_at_playhead, open_timing_demo, instrument_view
+    conductor_view, tempo_at_playhead, meter_at_playhead, open_timing_demo, instrument_view,
+    mixer_view, export_reference_wave, open_production_demo
 };
 
 class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
@@ -35,6 +37,7 @@ public:
     bool load(const juce::File& file, bool as_copy = false);
     bool capture(const juce::File& folder, const juce::File& fixture);
     bool verify(const juce::File& folder);
+    bool verify_production(const juce::File& folder);
     int verify_native(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     int verify_live(const juce::File& folder, const juce::String& mode);
@@ -42,6 +45,7 @@ public:
 #endif
     static juce::String build_details();
     static int verify_device(const juce::File& folder);
+    static int verify_production_device(const juce::File& folder);
 
     std::function<void(juce::String)> title_changed;
 
@@ -98,7 +102,8 @@ private:
     PianoRoll roll;
     Inspector inspector;
     InstrumentEditor instrument_editor{state, theme};
-    TrackId audition_track{};
+    Mixer mixer{state, theme};
+    std::optional<TrackId> audition_track;
     Instrument audition_instrument{};
     PatternLibrary patterns{state, theme};
     std::unique_ptr<juce::CallOutBox> properties_popup;
@@ -120,6 +125,7 @@ private:
     bool dark{};
     bool show_piano{true};
     bool show_patterns{};
+    bool show_mixer{};
     int lower_height{330};
     std::uint64_t current_generation{};
     Revision layout_revision{~Revision{}};
@@ -142,7 +148,7 @@ private:
     void save_action(bool choose, std::function<void()> continuation = {});
     void file_dialog(int flags, juce::String title, juce::String wildcard, juce::File location,
                      std::function<void(const juce::File&)> continuation);
-    void export_to(const juce::File&);
+    void export_to(const juce::File&, bool stereo = true);
     void audio_settings();
     void show_properties(juce::Point<int> anchor);
     void close_properties();

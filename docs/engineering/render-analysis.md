@@ -1,6 +1,14 @@
 # Revision-pinned rendering and analysis
 
-API-004 exposes offline signal feedback through C++, Windows live IPC and the independent MCP adapter. The file-based headless analyzer uses the same reference synthesizer and DSP. Existing GUI and headless WAV exports use the same synthesis kernel.
+API-004 exposes offline signal feedback through C++, Windows live IPC and the independent MCP adapter. Desktop and headless WAV export use the matching kernel for each supported profile.
+
+## Production stereo
+
+The default wire and headless profile remains reference mono. Use `revision-stereo` or `candidate-stereo` in the `render.submit` source field for production. The MCP adapter accepts `profile: production-stereo`. Headless `render` and `analyze` accept `--stereo`. The admitted project or candidate supplies its track instruments, mixer and master to the [shared production kernel](native-production.md).
+
+Production renderer identity is `native-stereo`, version 1. Each frame has two interleaved signed PCM16 samples in left, right order. A full production range includes release tails. Its end tick is the last arrangement tick and its frame count includes the extra tail frames. Explicit ranges preserve the note phase and envelope at the first requested frame. Time and scheduled work limits remain 120 seconds and 60 million occurrence-frames. Preparation also enforces production voice bounds. Worker scratch uses fixed-size 256-frame stereo blocks and bounded schedule and index allocations.
+
+Render descriptions include a layout name, frame and channel sample counts and `preClampOverRangeByChannel` over the entire admitted render. Analysis returns `channelMeasurements` in left/right order with a shared relative and absolute frame range. Peak, RMS, rail counts and up to 256 waveform bins are computed per channel. There is no aggregate stereo level. The aggregate pre-clamp count is the sum of over-range left and right samples. PCM reservation uses four bytes per stereo frame under the shared 96 MiB cap. Analysis retains the same immutable stereo allocation while reading it.
 
 ## Source and signal
 

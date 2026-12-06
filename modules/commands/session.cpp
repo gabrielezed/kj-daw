@@ -165,6 +165,11 @@ struct Apply {
             throw Error(ErrorCode::invalid, "Track does not have a poly synth");
         instrument.synth.set(cmd.parameter, cmd.value);
     }
+    void operator()(const SetTrackGain& cmd) { get(project.tracks, cmd.track).mix.gain = cmd.gain; }
+    void operator()(const SetTrackPan& cmd) { get(project.tracks, cmd.track).mix.pan = cmd.pan; }
+    void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
+    void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }
+    void operator()(const SetMasterGain& cmd) { project.master_gain = cmd.gain; }
     void operator()(const RemoveTrack& cmd) { erase(project.tracks, cmd.track); }
     void operator()(const AddClip& cmd) {
         auto& target = get(project.tracks, cmd.track).clips;

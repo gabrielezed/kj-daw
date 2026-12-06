@@ -50,7 +50,7 @@ public:
         if (args.size() == 2 && (args[0] == "--verify-live" || args[0] == "--verify-mcp" ||
                                  args[0] == "--verify-mcp-agent" || args[0] == "--verify-transport" ||
                                  args[0] == "--verify-render-analysis" || args[0] == "--verify-patterns" ||
-                                 args[0] == "--verify-timeline")) {
+                                 args[0] == "--verify-timeline" || args[0] == "--verify-production-live")) {
             kj::ui::Workspace isolated(nullptr, true);
             setApplicationReturnValue(isolated.verify_live(
                 juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args[0]));
@@ -59,8 +59,9 @@ public:
         }
 #endif
         if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
-                                 args[0] == "--verify-native" || args[0] == "--build-info")) {
-            kj::ui::Workspace isolated;
+                                 args[0] == "--verify-native" || args[0] == "--build-info" || args[0] == "--verify-production-device" ||
+                                 args[0] == "--verify-production-ui")) {
+            kj::ui::Workspace isolated(nullptr, args[0] == "--verify-production-ui");
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
             const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                                     .getSiblingFile("evening-desktop.kj");
@@ -81,7 +82,13 @@ public:
                 quit();
                 return;
             }
-            const auto ok = args[0] == "--capture" ? isolated.capture(directory, fixture) : isolated.verify(directory);
+            if (args[0] == "--verify-production-device") {
+                setApplicationReturnValue(kj::ui::Workspace::verify_production_device(directory));
+                quit();
+                return;
+            }
+            const auto ok = args[0] == "--capture" ? isolated.capture(directory, fixture) :
+                args[0] == "--verify-production-ui" ? isolated.verify_production(directory) : isolated.verify(directory);
             setApplicationReturnValue(ok ? 0 : 1);
             quit();
             return;

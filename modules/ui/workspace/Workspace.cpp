@@ -181,6 +181,7 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
          &position, &elapsed, &tempo_label, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
     addChildComponent(patterns);
+    addChildComponent(mixer);
 
     play_button.onClick = [this] { dispatch(play); };
     stop_button.onClick = [this] { dispatch(stop); };
@@ -256,6 +257,8 @@ Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
+    mixer.report = arrangement.report;
+    mixer.edit_instrument = [this](TrackId track) { show_instrument(track); };
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
     roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
@@ -343,6 +346,8 @@ void Workspace::resized() {
     auto footer = bounds.removeFromBottom(footer_size);
     device_label.setBounds(footer.removeFromRight(std::min(getWidth() / 2, 380)).reduced(10, 0));
     status.setBounds(footer.reduced(10, 0));
+    mixer.setVisible(show_mixer);
+    if (show_mixer) mixer.setBounds(bounds.removeFromBottom(205));
 
     piano_button.setToggleState(show_piano, juce::dontSendNotification);
 
@@ -402,6 +407,7 @@ void Workspace::refresh() {
         tempo_edit_base.reset();
         arrangement.reset();
         transport.stop();
+        audition_track.reset();
     }
     arrangement.viewport_changed();
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
@@ -415,13 +421,14 @@ void Workspace::refresh() {
     if (!tempo_edit_base)
         tempo.setText(juce::String(state.view.project->initial_tempo() / 1000.0, 3), false);
     const auto v = state.selection.editing(*state.view.project);
-    if (audition_track.value != 0) {
+    if (audition_track) {
         const auto& tracks = state.view.project->tracks;
-        const auto found = std::ranges::find(tracks, audition_track, &Track::id);
-        if (found == tracks.end() || found->instrument != audition_instrument ||
-            (!instrument_editor.isShowing() && (!v.track || v.track->id != audition_track))) {
+        const auto found = std::ranges::find(tracks, *audition_track, &Track::id);
+        const auto selected = v.track ? v.track->id : TrackId{};
+        if ((audition_track->value != 0 && (found == tracks.end() || found->instrument != audition_instrument)) ||
+            (!instrument_editor.isShowing() && selected != *audition_track)) {
             transport.cancel_audition();
-            audition_track = {};
+            audition_track.reset();
         }
     }
     clip_end = v.source ? v.source->length.value : bar;
@@ -445,6 +452,7 @@ void Workspace::refresh() {
     }
     context.setText(clip_label, juce::dontSendNotification);
     if (show_patterns) patterns.refresh();
+    if (show_mixer) mixer.refresh();
     transport.update(state.view.project);
     update_title();
 }
@@ -468,6 +476,7 @@ void Workspace::report(juce::String value, bool error) {
 }
 
 void Workspace::timerCallback() {
+    if (show_mixer) mixer.tick(transport);
 #ifdef _WIN32
     live.tick();
     const auto connection_status = live.status();
@@ -531,11 +540,13 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(open_demo, "Open Evening Study");
         m.addItem(open_pattern_demo, "Open Harbor Signals");
         m.addItem(open_timing_demo, "Open Lantern Crossing");
+        m.addItem(open_production_demo, "Open Copper Coast");
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
         m.addSeparator();
-        m.addItem(export_wave, "Export WAV...", !export_busy);
+        m.addItem(export_wave, "Export Stereo WAV...", !export_busy);
+        m.addItem(export_reference_wave, "Export Reference Mono WAV...", !export_busy);
     } else if (index == 1) {
         m.addItem(undo, "Undo    Ctrl+Z", state.history_available(false));
         m.addItem(redo, "Redo    Ctrl+Shift+Z", state.history_available(true));
@@ -553,6 +564,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
         m.addItem(conductor_view, "Conductor", true, arrangement.conductor);
+        m.addItem(mixer_view, "Mixer    Ctrl+M", true, show_mixer);
         m.addItem(tempo_at_playhead, "Tempo at playhead…    Alt+T");
         m.addItem(meter_at_playhead, "Meter at playhead…    Alt+M");
         m.addItem(inspector_view, "Inspector...    I");
@@ -612,6 +624,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
             case 'v': dispatch(paste_notes); return true;
             case 'd': dispatch(shift ? duplicate_linked : duplicate); return true;
             case 'b': dispatch(pattern_library); return true;
+            case 'm': dispatch(mixer_view); return true;
             default: break;
         }
     }
@@ -671,21 +684,27 @@ void Workspace::dispatch(int action) {
         } else if (action == about) {
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("About KJ")
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
-        } else if (action == open_demo || action == open_pattern_demo || action == open_timing_demo) {
+        } else if (action == open_demo || action == open_pattern_demo || action == open_timing_demo ||
+                   action == open_production_demo) {
             request_close([this, action] {
                 const auto file = action == open_demo ? demo_file() : demo_file().getSiblingFile(
-                    action == open_pattern_demo ? "harbor-signals.kj" : "lantern-crossing.kj");
-                if (load(file, true) && action == open_timing_demo) {
-                    arrangement.conductor = true;
+                    action == open_pattern_demo ? "harbor-signals.kj" :
+                    action == open_timing_demo ? "lantern-crossing.kj" : "copper-coast.kj");
+                if (load(file, true)) {
+                    if (action == open_timing_demo) arrangement.conductor = true;
+                    if (action == open_production_demo) show_mixer = true;
                     resized();
+                    refresh();
                 }
             });
         }
         else if (action == save || action == save_as) save_action(action == save_as);
-        else if (action == export_wave && !export_busy) {
+        else if ((action == export_wave || action == export_reference_wave) && !export_busy) {
+            const auto stereo = action == export_wave;
             file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                         juce::FileBrowserComponent::warnAboutOverwriting,
-                        "Export mono PCM16 WAV / 48 kHz", "*.wav", {}, [this](const auto& f) { export_to(output_file(f, "wav")); });
+                        stereo ? "Export stereo PCM16 WAV / 48 kHz" : "Export reference mono PCM16 WAV / 48 kHz",
+                        "*.wav", {}, [this, stereo](const auto& f) { export_to(output_file(f, "wav"), stereo); });
         } else if (action == undo || action == redo) {
             if (state.history_available(action == redo)) {
                 roll.cancel(); arrangement.cancel();
@@ -705,6 +724,11 @@ void Workspace::dispatch(int action) {
         else if (action == dark_theme) { dark = !dark; change_theme(); }
         else if (action == inspector_view) show_properties({146, menu.getBottom()});
         else if (action == instrument_view) show_instrument(state.selection.track);
+        else if (action == mixer_view) {
+            show_mixer = !show_mixer;
+            resized();
+            refresh();
+        }
         else if (action == conductor_view) {
             arrangement.conductor = !arrangement.conductor;
             resized();
@@ -935,18 +959,18 @@ juce::File Workspace::demo_file() const {
         .getSiblingFile("evening-desktop.kj");
 }
 
-void Workspace::export_to(const juce::File& file) {
+void Workspace::export_to(const juce::File& file, bool stereo) {
     if (export_busy) return;
     const auto snapshot = state.view.project;
     const auto output = file_path(file);
     const auto guard = juce::Component::SafePointer<Workspace>(this);
-    report("Rendering  /  PCM16 mono / 48 kHz", false);
+    report(stereo ? "Rendering  /  PCM16 stereo / 48 kHz" : "Rendering  /  PCM16 reference mono / 48 kHz", false);
     export_busy = true;
-    export_job = std::jthread([guard, snapshot, output] {
+    export_job = std::jthread([guard, snapshot, output, stereo] {
         juce::String result;
         bool failure = false;
         try {
-            save_wave(output, render_reference(*snapshot));
+            save_wave(output, render_signal(*snapshot, {48'000, {}, stereo}).audio);
             result = "Exported  /  " + juce_path(output).getFileName();
         } catch (const std::exception& e) { result = e.what(); failure = true; }
         juce::MessageManager::callAsync([guard, result, failure] {
@@ -983,6 +1007,7 @@ void Workspace::show_instrument(TrackId track) {
     instrument_editor.show(track);
     properties_popup = std::make_unique<juce::CallOutBox>(instrument_editor,
         juce::Rectangle<int>(226, menu.getBottom(), 1, 1), this);
+    instrument_editor.sendLookAndFeelChange();
     properties_popup->setTitle("Track Instrument");
     properties_popup->enterModalState(isShowing());
 }

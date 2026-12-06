@@ -20,8 +20,12 @@ FrameRange analysis_range(std::uint64_t frames, const AnalysisConfig& config) {
     return range;
 }
 
-SignalAnalysis analyze_signal(const OfflineAudio& audio, const AnalysisConfig& config, std::stop_token stop) {
-    const auto frames = analysis_range(audio.mono.size(), config);
+SignalAnalysis analyze_signal(const OfflineAudio& audio, const AnalysisConfig& config, std::stop_token stop, unsigned channel) {
+    const auto channels = audio.channels();
+    const auto& samples = audio.is_stereo ? audio.stereo : audio.mono;
+    if (channel >= channels || samples.size() % channels != 0)
+        throw Error(ErrorCode::invalid, "Invalid analysis channel or PCM layout");
+    const auto frames = analysis_range(audio.frame_count(), config);
     const auto length = frames.end - frames.start;
     const auto bins = std::min<std::uint64_t>(config.bins, length);
     const auto groups = std::max<std::uint64_t>(1, bins);
@@ -38,7 +42,7 @@ SignalAnalysis analyze_signal(const OfflineAudio& audio, const AnalysisConfig& c
         WaveformBin bin{{begin, end}, 1, -1};
         for (auto frame = begin; frame < end; ++frame) {
             if ((frame - begin) % 4096 == 0) check_audio_stop(stop);
-            const auto sample = audio.mono[static_cast<std::size_t>(frame)];
+            const auto sample = samples[static_cast<std::size_t>(frame * channels + channel)];
             const auto value = linear(sample);
             const auto magnitude = std::abs(value);
             if (magnitude > result.peak) {

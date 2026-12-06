@@ -30,6 +30,7 @@ struct JobWork {
     std::shared_ptr<const ReferenceSignal> signal;
     std::optional<RenderDescription> render;
     std::shared_ptr<const SignalAnalysis> analysis;
+    std::shared_ptr<const SignalAnalysis> right_analysis;
 };
 
 struct Job {
@@ -43,6 +44,7 @@ struct Job {
         stop.request_stop();
         work = {};
         info.analysis.reset();
+        info.right_analysis.reset();
         info.render.reset();
     }
 };
@@ -152,6 +154,7 @@ struct AudioJobs::Impl {
                 if (outcome == AudioJobState::completed) {
                     if (work.render) job->info.render = std::move(work.render);
                     job->info.analysis = std::move(work.analysis);
+                    job->info.right_analysis = std::move(work.right_analysis);
                     job->work.signal = std::move(work.signal);
                     job->work.reservation = std::move(work.reservation);
                 }
@@ -173,7 +176,8 @@ void AudioJobs::check_capacity() const {
 AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderSource source, RenderConfig config) {
     if (!source.project) throw Error(ErrorCode::invalid, "Invalid render source");
     const TempoIndex timing{source.project->tempos, config.sample_rate};
-    const auto bytes = render_frame_budget(config, timing) * sizeof(std::int16_t);
+    const auto bytes = render_frame_budget(config, timing) * sizeof(std::int16_t) *
+                       (config.production_stereo ? 2 : 1);
     std::scoped_lock lock(impl_->mutex);
     impl_->check();
     if (bytes > pcm_limit - impl_->pcm.load()) throw Error(ErrorCode::limit, "Audio result memory budget exhausted");
@@ -181,12 +185,14 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
     job.work.reservation = std::make_shared<Reservation>(impl_->pcm, bytes);
     job.work.process = [source = std::move(source), config](JobWork& work, std::stop_token stop) {
         auto signal = std::make_shared<ReferenceSignal>(render_signal(*source.project, config, stop));
-        const auto frames = signal->audio.mono.size();
+        const auto frames = signal->audio.frame_count();
+        const auto channels = signal->audio.channels();
         work.render = RenderDescription{source.session, source.candidate, source.base_revision,
             signal->ticks, signal->start_frame, frames, signal->scheduled_note_frames, signal->over_range_samples,
             signal->audio.sample_rate, tempo_at(source.project->tempos, signal->ticks.start),
-            source.project->initial_tempo(), source.project->tempos.size() > 1};
-        work.reservation->shrink(frames * sizeof(std::int16_t));
+            source.project->initial_tempo(), source.project->tempos.size() > 1,
+            channels, signal->left_over_range, signal->right_over_range};
+        work.reservation->shrink(frames * sizeof(std::int16_t) * channels);
         work.signal = std::move(signal);
     };
     return impl_->enqueue(std::move(job));
@@ -196,7 +202,7 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
     std::scoped_lock lock(impl_->mutex);
     const auto& input = **impl_->find(owner, render_id, AudioJobKind::render);
     if (!input.work.signal) throw Error(ErrorCode::invalid, "Analysis requires a completed render");
-    (void) analysis_range(input.work.signal->audio.mono.size(), config);
+    (void) analysis_range(input.work.signal->audio.frame_count(), config);
     impl_->check();
     auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
     job.info.render_id = std::move(render_id);
@@ -206,6 +212,8 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
         // The reservation accounts for this shared PCM even if the render handle is released.
         (void) reservation;
         work.analysis = std::make_shared<SignalAnalysis>(analyze_signal(signal->audio, config, stop));
+        if (signal->audio.is_stereo)
+            work.right_analysis = std::make_shared<SignalAnalysis>(analyze_signal(signal->audio, config, stop, 1));
     };
     return impl_->enqueue(std::move(job));
 }

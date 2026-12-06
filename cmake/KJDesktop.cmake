@@ -49,12 +49,16 @@ add_custom_command(TARGET kj-desktop POST_BUILD
             "${PROJECT_SOURCE_DIR}/tests/fixtures/evening-desktop.kj"
             "${PROJECT_SOURCE_DIR}/tests/fixtures/harbor-signals.kj"
             "${PROJECT_SOURCE_DIR}/tests/fixtures/lantern-crossing.kj"
+            "${PROJECT_SOURCE_DIR}/tests/fixtures/copper-coast.kj"
             "$<TARGET_FILE_DIR:kj-desktop>"
 )
 if(BUILD_TESTING)
     add_test(NAME desktop-workflow
         COMMAND kj-desktop --verify-ui "${CMAKE_BINARY_DIR}/desktop-verification")
     set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
+    add_test(NAME production-desktop-workflow
+        COMMAND kj-desktop --verify-production-ui "${CMAKE_BINARY_DIR}/production-verification")
+    set_tests_properties(production-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
     if(WIN32)
         target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_LIVE_VERIFICATION=1)
         add_test(NAME timeline-desktop-workflow

@@ -25,6 +25,11 @@ struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct SetTrackInstrument { TrackId track; InstrumentType type; };
 struct SetSynthParameter { TrackId track; SynthParameter parameter; int value; };
+struct SetTrackGain { TrackId track; int gain; };
+struct SetTrackPan { TrackId track; int pan; };
+struct SetTrackMute { TrackId track; bool mute; };
+struct SetTrackSolo { TrackId track; bool solo; };
+struct SetMasterGain { int gain; };
 struct AddClip { TrackId track; std::string name; Tick start; Tick length; };
 struct MoveClip { ClipId clip; TrackId track; Tick start; };
 struct RemoveClip { ClipId clip; };
@@ -62,7 +67,8 @@ using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddCl
                              AddSourceNote, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes,
                              AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint,
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
-                             SetTrackInstrument, SetSynthParameter>;
+                             SetTrackInstrument, SetSynthParameter, SetTrackGain, SetTrackPan,
+                             SetTrackMute, SetTrackSolo, SetMasterGain>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

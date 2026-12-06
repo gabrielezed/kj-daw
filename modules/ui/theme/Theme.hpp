@@ -56,6 +56,12 @@ public:
         setColour(juce::TextEditor::focusedOutlineColourId, colors.focus);
         setColour(juce::TextEditor::highlightColourId, colors.accent.withAlpha(0.35f));
         setColour(juce::Label::textColourId, colors.ink);
+        setColour(juce::Slider::trackColourId, colors.accent);
+        setColour(juce::Slider::thumbColourId, colors.accent);
+        setColour(juce::Slider::backgroundColourId, colors.grid);
+        setColour(juce::Slider::textBoxTextColourId, colors.ink);
+        setColour(juce::Slider::textBoxBackgroundColourId, colors.well);
+        setColour(juce::Slider::textBoxOutlineColourId, colors.line);
         setColour(juce::ScrollBar::thumbColourId, colors.muted.withAlpha(0.65f));
         setColour(juce::PopupMenu::backgroundColourId, colors.panel);
         setColour(juce::PopupMenu::textColourId, colors.ink);

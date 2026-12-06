@@ -18,6 +18,12 @@ Record next(std::istream& stream) {
     return Record(std::move(line));
 }
 
+bool flag(Record& record) {
+    const auto value = record.integer<unsigned>();
+    if (value > 1) throw Error(ErrorCode::format, "Expected a binary mixer flag");
+    return value == 1;
+}
+
 } // namespace
 
 namespace {
@@ -35,6 +41,7 @@ Project read_records(std::istream& stream, unsigned format) {
         project.tempos.clear();
         project.meters.clear();
     }
+    if (format >= 4) project.master_gain = metadata.integer<int>();
     metadata.end();
 
     Track* track = nullptr;
@@ -66,6 +73,7 @@ Project read_records(std::istream& stream, unsigned format) {
             project.tracks.push_back({{record.integer<std::uint64_t>()}, record.name(), {}});
             track = &project.tracks.back();
             if (format >= 4) {
+                track->mix = {record.integer<int>(), record.integer<int>(), flag(record), flag(record)};
                 track->instrument.type = static_cast<InstrumentType>(record.integer<unsigned>());
                 if (track->instrument.type == InstrumentType::poly_synth)
                     for (const auto& parameter : synth_parameters)
@@ -124,7 +132,7 @@ void write_project(std::ostream& stream, const Project& project) {
     emit([&](auto& line) {
         line << "KJ-PROJECT " << project_format_version << "\nproject "
              << std::quoted(project.name) << ' ' << project.next_id << ' ' << project.next_source_id
-             << ' ' << project.next_timing_id << '\n';
+             << ' ' << project.next_timing_id << ' ' << project.master_gain << '\n';
     });
 #ifdef KJ_PERSISTENCE_TEST
     stream.flush();
@@ -153,6 +161,7 @@ void write_project(std::ostream& stream, const Project& project) {
     for (const auto& track : project.tracks) {
         emit([&](auto& line) {
             line << "track " << track.id.value << ' ' << std::quoted(track.name)
+                 << ' ' << track.mix.gain << ' ' << track.mix.pan << ' ' << track.mix.mute << ' ' << track.mix.solo
                  << ' ' << static_cast<unsigned>(track.instrument.type);
             if (track.instrument.type == InstrumentType::poly_synth)
                 for (const auto& parameter : synth_parameters)
