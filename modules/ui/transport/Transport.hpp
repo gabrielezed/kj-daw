@@ -167,10 +167,11 @@ public:
         if ((stamp & 1u) || meter_plan.load() != plan_id.load() || meter_generation.load() != generation)
             return {};
         const auto packed = meters->values[index].load();
+        const auto master_clipped = master_clip.load();
         if (meter_serial.load() != stamp || cursor.read().generation != generation) return {};
         const StereoLevel peak{std::bit_cast<float>(static_cast<std::uint32_t>(packed)),
                                std::bit_cast<float>(static_cast<std::uint32_t>(packed >> 32))};
-        return {peak, peak.left > 1 || peak.right > 1};
+        return {peak, track.value == 0 ? master_clipped : peak.left > 1 || peak.right > 1};
     }
     juce::String profile() const {
         const auto count = profile_count.load();
@@ -213,7 +214,7 @@ private:
         std::array<StereoLevel, playback_max_voices + 1> peaks{};
         std::array<StereoLevel, playback_max_voices> from{}, target{};
         float master_from{}, master_target{};
-        unsigned ramp_elapsed{}, ramp_frames{};
+        unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
     };
     struct MeterStorage {
         std::array<std::atomic<std::uint64_t>, playback_max_voices + 1> values{};
@@ -224,6 +225,7 @@ private:
     std::unique_ptr<MixerRuntime> mixer = std::make_unique<MixerRuntime>();
     std::unique_ptr<MeterStorage> meters = std::make_unique<MeterStorage>();
     std::atomic<std::uint64_t> meter_serial{}, meter_generation{~std::uint64_t{}}, meter_plan{~std::uint64_t{}};
+    std::atomic<bool> master_clip{};
     std::shared_ptr<const Project> prepared, observed_project;
     Tick extent{};
     unsigned prepared_rate{};
@@ -404,8 +406,13 @@ private:
         }
         frame = next_frame;
         meter_serial.fetch_add(1);
-        const auto decay = meter_plan.load() == serial && meter_generation.load() == request ?
+        const auto same_reading = meter_plan.load() == serial && meter_generation.load() == request;
+        const auto decay = same_reading ?
             std::exp(-static_cast<float>(output.size()) / (0.25f * static_cast<float>(plan.rate))) : 0.0f;
+        if (!same_reading) work.clip_frames = 0;
+        if (peaks.back().left > 1.0f || peaks.back().right > 1.0f) work.clip_frames = plan.rate;
+        else work.clip_frames -= static_cast<unsigned>(std::min<std::size_t>(work.clip_frames, output.size()));
+        master_clip.store(work.clip_frames != 0, std::memory_order_relaxed);
         for (std::size_t i = 0; i < peaks.size(); ++i) {
             const auto prior = meters->values[i].load(std::memory_order_relaxed);
             const auto envelope = [decay](float peak, std::uint32_t bits) {
