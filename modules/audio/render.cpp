@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <numbers>
 
 namespace kj {
 namespace {
@@ -41,8 +40,11 @@ std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& 
     return end - start;
 }
 
-ReferenceSignal render_signal(const Project& project, const RenderConfig& config, std::stop_token stop) {
-    if (config.production_stereo) return render_production_signal(project, config, stop);
+ReferenceSignal render_signal(const Project& project, const RenderConfig& config, const DeviceCatalog& devices,
+                              std::stop_token stop) {
+    if (config.production_stereo) return render_production_signal(project, config, devices, stop);
+    const auto prepare = devices.historical().mono_note;
+    if (!prepare) throw Error(ErrorCode::missing, "The historical mono instrument is unavailable");
     const auto sample_rate = config.sample_rate;
     const TempoIndex timing{project.tempos, sample_rate};
     const auto budget = render_frame_budget(config, timing);
@@ -87,22 +89,17 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
     }
 
     std::vector<float> mix(static_cast<std::size_t>(end_frame - start), 0.0f);
-    const auto fade = std::max(1u, sample_rate / 200);
     for (const auto& voice : voices) {
         check_audio_stop(stop);
-        const auto length = voice.end - voice.begin;
-        const double frequency = 440.0 * std::exp2((static_cast<double>(voice.pitch) - 69) / 12);
-        if (frequency >= sample_rate / 2.0) continue;
-        const double angular = 2 * std::numbers::pi * frequency / sample_rate;
-        const double level = 0.18 * voice.velocity / 127;
+        const auto note = prepare({sample_rate, voice.pitch, voice.velocity, voice.end - voice.begin});
         const auto first = std::max(start, voice.begin) - voice.begin;
         const auto last = std::min(end_frame, voice.end) - voice.begin;
-        for (auto offset = first; offset < last; ++offset) {
-            if ((offset - first) % 4096 == 0) check_audio_stop(stop);
-            const auto ramp = std::min<std::uint64_t>({offset, length - offset - 1, fade});
-            const double envelope = static_cast<double>(ramp) / fade;
-            mix[static_cast<std::size_t>(voice.begin + offset - start)] +=
-                static_cast<float>(std::sin(angular * static_cast<double>(offset)) * level * envelope);
+        for (auto offset = first; offset < std::min(last, note.frames);) {
+            check_audio_stop(stop);
+            const auto count = std::min<std::uint64_t>(4096, std::min(last, note.frames) - offset);
+            note.add(offset, std::span(mix).subspan(static_cast<std::size_t>(voice.begin + offset - start),
+                                                   static_cast<std::size_t>(count)));
+            offset += count;
         }
     }
     ReferenceSignal result{{sample_rate, {}}, ticks, start, work, 0};
@@ -116,14 +113,18 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
     return result;
 }
 
-OfflineAudio render_reference(const Project& project, unsigned sample_rate) {
+OfflineAudio render_reference(const Project& project, const DeviceCatalog& devices, unsigned sample_rate) {
     validate(project);
-    return render_signal(project, {sample_rate, {}}).audio;
+    return render_signal(project, {sample_rate, {}}, devices).audio;
 }
 
-ReferenceSignal render_production_signal(const Project& project, const RenderConfig& config, std::stop_token stop) {
+ReferenceSignal render_production_signal(const Project& project, const RenderConfig& config,
+                                         const DeviceCatalog& devices, std::stop_token stop) {
     check_audio_stop(stop);
-    const auto plan = prepare_playback(project, config.sample_rate, stop);
+    const auto plan = prepare_playback(project, config.sample_rate, devices, stop);
+    if (!plan.unavailable.empty())
+        throw Error(ErrorCode::missing, "Production render requires unavailable instruments on " +
+                    std::to_string(plan.unavailable.size()) + " arranged track(s)");
     const auto mix = prepare_mix(project, plan, true);
     const auto budget = render_frame_budget(config, plan.timing);
     const auto ticks = config.range.value_or(TickRange{{}, plan.length});

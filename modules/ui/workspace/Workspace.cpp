@@ -163,8 +163,10 @@ private:
 };
 } // namespace
 
-Workspace::Workspace(juce::PropertiesFile* settings, bool silent_audio)
-    : preferences(settings), transport(silent_audio), arrangement(state, theme), roll(state, theme),
+Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* settings, bool silent_audio,
+                     std::span<const ExampleProject> bundled_examples)
+    : preferences(settings), examples(bundled_examples), state(catalog), transport(catalog, silent_audio),
+      arrangement(state, theme), roll(state, theme),
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
     if (preferences) {
@@ -447,7 +449,7 @@ void Workspace::refresh() {
         if (count > 1) clip_label += "  /  Shared by " + juce::String(count) + " placements";
         else if (!v.clip) clip_label += count == 0 ? "  /  Unplaced pattern" : "  /  Pattern editor";
         if (v.clip && v.clip->name != v.source->name) clip_label += "  /  " + juce::String(v.clip->name);
-        if (!v.track) clip_label += "  /  Audition: Reference Sine";
+        if (!v.track) clip_label += "  /  Audition: " + juce::String(kj::device_label(state.devices, {}));
         if (v.source->notes.empty()) clip_label += "  /  Click the grid to add a note";
     }
     context.setText(clip_label, juce::dontSendNotification);
@@ -465,6 +467,11 @@ void Workspace::update_title() {
 #ifdef _WIN32
     if (live_status.isNotEmpty()) text = live_status + "  /  " + text;
 #endif
+    const auto unavailable = std::ranges::count_if(state.view.project->tracks, [this](const Track& track) {
+        return !state.devices.resolve(track.instrument);
+    });
+    if (unavailable != 0)
+        text = juce::String(static_cast<int>(unavailable)) + " unavailable instrument track(s)  /  " + text;
     status.setText(text, juce::dontSendNotification);
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
 }
@@ -537,10 +544,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(new_project, "New Project    Ctrl+N");
         m.addItem(open_project, "Open Project...    Ctrl+O");
         m.addItem(recover_project, "Recover Project...");
-        m.addItem(open_demo, "Open Evening Study");
-        m.addItem(open_pattern_demo, "Open Harbor Signals");
-        m.addItem(open_timing_demo, "Open Lantern Crossing");
-        m.addItem(open_production_demo, "Open Copper Coast");
+        for (std::size_t example = 0; example < examples.size(); ++example)
+            m.addItem(example_action + static_cast<int>(example), "Open " + juce::String(examples[example].name));
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
@@ -684,15 +689,12 @@ void Workspace::dispatch(int action) {
         } else if (action == about) {
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("About KJ")
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
-        } else if (action == open_demo || action == open_pattern_demo || action == open_timing_demo ||
-                   action == open_production_demo) {
-            request_close([this, action] {
-                const auto file = action == open_demo ? demo_file() : demo_file().getSiblingFile(
-                    action == open_pattern_demo ? "harbor-signals.kj" :
-                    action == open_timing_demo ? "lantern-crossing.kj" : "copper-coast.kj");
+        } else if (action >= example_action && static_cast<std::size_t>(action - example_action) < examples.size()) {
+            request_close([this, example = examples[static_cast<std::size_t>(action - example_action)]] {
+                const auto file = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile(example.file);
                 if (load(file, true)) {
-                    if (action == open_timing_demo) arrangement.conductor = true;
-                    if (action == open_production_demo) show_mixer = true;
+                    if (example.conductor) arrangement.conductor = true;
+                    if (example.mixer) show_mixer = true;
                     resized();
                     refresh();
                 }
@@ -954,11 +956,6 @@ void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_sa
         }), true);
 }
 
-juce::File Workspace::demo_file() const {
-    return juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-        .getSiblingFile("evening-desktop.kj");
-}
-
 void Workspace::export_to(const juce::File& file, bool stereo) {
     if (export_busy) return;
     const auto snapshot = state.view.project;
@@ -966,11 +963,11 @@ void Workspace::export_to(const juce::File& file, bool stereo) {
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     report(stereo ? "Rendering  /  PCM16 stereo / 48 kHz" : "Rendering  /  PCM16 reference mono / 48 kHz", false);
     export_busy = true;
-    export_job = std::jthread([guard, snapshot, output, stereo] {
+    export_job = std::jthread([guard, snapshot, output, stereo, devices = &state.devices] {
         juce::String result;
         bool failure = false;
         try {
-            save_wave(output, render_signal(*snapshot, {48'000, {}, stereo}).audio);
+            save_wave(output, render_signal(*snapshot, {48'000, {}, stereo}, *devices).audio);
             result = "Exported  /  " + juce_path(output).getFileName();
         } catch (const std::exception& e) { result = e.what(); failure = true; }
         juce::MessageManager::callAsync([guard, result, failure] {
@@ -1016,7 +1013,7 @@ void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) 
     const auto& tracks = state.view.project->tracks;
     const auto found = std::ranges::find(tracks, track, &Track::id);
     audition_track = track;
-    audition_instrument = found == tracks.end() ? Instrument{} : found->instrument;
+    audition_instrument = found == tracks.end() ? DeviceState{} : found->instrument;
     if (!transport.audition(pitch, velocity, audition_instrument) && transport.error().isNotEmpty())
         report(transport.error());
 }

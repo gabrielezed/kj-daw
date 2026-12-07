@@ -39,11 +39,12 @@ class Bound(Args):
 class Discovery(Bound):
     operation: OperationName | None = None
     production: bool = False
+    devices: bool = False
 
 
 class Query(Bound):
     kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "tempos", "meters", "timing", "selection",
-                  "production", "meters_live"]
+                  "production", "meters_live", "devices"]
     base: Revision | None = None
     parent: Entity | None = None
     offset: int = Field(default=0, ge=0, le=100_000)
@@ -122,15 +123,16 @@ def build_server(client: LiveClient) -> Server:
                               "Reports dirty state, milli-BPM and shared history availability.", True,
                               lambda _: client.status()),
         "kj_discover_operations": (Discovery, "List operation names, or give one exact name for its fields, units "
-                                   "and bounds. Set production for instrument and mixer operations and parameter descriptors. "
+                                   "and bounds. Set devices for stable device and parameter IDs and installed descriptors. "
+                                   "Production selects the earlier numeric profile. "
                                    "Entity IDs are decimal strings, notes are clip-relative ticks and "
                                    "clip starts are project ticks.", True,
-                                   lambda a: client.discover(a.session, a.operation, a.production)),
+                                   lambda a: client.discover(a.session, a.operation, a.production, a.devices)),
         "kj_query": (Query, "Read tracks, sources, clips, notes, tempos, or meters at one revision. Supply a source ID for source_notes, "
                             "a track ID for clips and a clip ID "
                      "for notes. Follow nextOffset using the same base. For timing, supply a base and project tick, "
                      "and optionally a sample rate. For selection, supply only session and kind. "
-                     "Production lists instrument and mixer state. meters_live reports signal peaks with transport.read.",
+                     "Devices lists instrument and mixer state using stable IDs. meters_live reports signal peaks with transport.read.",
                      True, lambda a: client.query(**a.model_dump())),
         "kj_preview_transaction": (Transaction, "Validate an ordered batch against the exact session and base "
                                    "revision. Returns a receipt and provisional IDs without publishing. Editing "

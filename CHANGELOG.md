@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Corrected instrument ownership in ARCH-001. Native providers are catalog-registered, playback dispatches prepared provider blocks, the editor uses descriptors, and format 5 retains unavailable device state. Numeric instrument operations and the historical project readers remain available.
+
 - Added INST-001 Poly Synth and Reference Sine slots, track-context audition, and a native instrument editor. Project format 4 preserves typed instruments and mixer state and migrates older formats by copy.
 - Added MIX-001 stereo track gain, pan, mute and solo, master gain, signal meters, stereo WAV export and candidate/committed stereo analysis. Legacy mono reference rendering remains available. Copper Coast demonstrates the mixer and native instruments in an editable arrangement.
 

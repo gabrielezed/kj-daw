@@ -58,6 +58,7 @@ std::vector<std::size_t> note_indices(const MidiSource& clip, const std::vector<
 
 struct Apply {
     Project& project;
+    const DeviceCatalog& devices;
     std::vector<std::uint64_t>& created;
     std::vector<SourceId>& created_sources;
     std::vector<std::uint64_t>& created_timing;
@@ -151,19 +152,32 @@ struct Apply {
         require_non_initial(get(project.meters, cmd.point).start);
         erase(project.meters, cmd.point);
     }
-    void operator()(const AddTrack& cmd) { project.tracks.push_back({{allocate()}, cmd.name, {}}); }
-    void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
-    void operator()(const SetTrackInstrument& cmd) {
-        if (cmd.type != InstrumentType::reference_sine && cmd.type != InstrumentType::poly_synth)
-            throw Error(ErrorCode::invalid, "Unknown instrument type");
-        auto& instrument = get(project.tracks, cmd.track).instrument;
-        if (instrument.type != cmd.type) instrument = {cmd.type, {}};
+    void operator()(const AddTrack& cmd) {
+        auto instrument = devices.default_type().empty() ? DeviceState{} : devices.defaults(devices.default_type());
+        project.tracks.push_back({{allocate()}, cmd.name, {}, std::move(instrument)});
     }
-    void operator()(const SetSynthParameter& cmd) {
+    void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
+    void operator()(const AssignInstrument& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
-        if (instrument.type != InstrumentType::poly_synth)
-            throw Error(ErrorCode::invalid, "Track does not have a poly synth");
-        instrument.synth.set(cmd.parameter, cmd.value);
+        const auto replacement = devices.defaults(cmd.type);
+        if (instrument.type != cmd.type || !devices.resolve(instrument)) instrument = replacement;
+    }
+    void operator()(const SetDeviceParameter& cmd) {
+        auto& instrument = get(project.tracks, cmd.track).instrument;
+        auto candidate = devices.effective(instrument);
+        if (!cmd.expected_type.empty() && candidate.type != cmd.expected_type)
+            throw Error(ErrorCode::invalid, "Track has a different instrument type");
+        validate_parameter(devices.parameter(candidate, cmd.parameter), cmd.value);
+        std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id)->value = cmd.value;
+        instrument = devices.effective(candidate);
+    }
+    void operator()(const ResetDeviceParameters& cmd) {
+        auto& instrument = get(project.tracks, cmd.track).instrument;
+        const auto* provider = devices.resolve(instrument);
+        if (!provider) throw Error(ErrorCode::missing, "Instrument provider or state schema is unavailable");
+        auto candidate = devices.effective(instrument);
+        candidate.parameters = devices.defaults(provider->id).parameters;
+        instrument = devices.effective(candidate);
     }
     void operator()(const SetTrackGain& cmd) { get(project.tracks, cmd.track).mix.gain = cmd.gain; }
     void operator()(const SetTrackPan& cmd) { get(project.tracks, cmd.track).mix.pan = cmd.pan; }
@@ -315,7 +329,7 @@ void remember(History& history, const std::shared_ptr<const Project>& project) {
 
 } // namespace
 
-Session::Session(Project project) {
+Session::Session(Project project, const DeviceCatalog& devices) : devices_(devices) {
     validate(project);
     state_ = {0, std::make_shared<const Project>(std::move(project))};
 }
@@ -346,7 +360,7 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     std::vector<std::uint64_t> created;
     std::vector<SourceId> created_sources;
     std::vector<std::uint64_t> created_timing;
-    Apply apply{*candidate, created, created_sources, created_timing, creation_limit};
+    Apply apply{*candidate, devices_, created, created_sources, created_timing, creation_limit};
     for (const auto& command : commands) std::visit(apply, command);
     std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
     std::ranges::sort(candidate->meters, {}, &MeterPoint::start);

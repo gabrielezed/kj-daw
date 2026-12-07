@@ -1,6 +1,7 @@
 #include <kj/api.hpp>
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
+#include <kj/composition.hpp>
 
 #include <charconv>
 #include <fstream>
@@ -17,7 +18,7 @@
 namespace {
 
 constexpr auto usage =
-    "kj-headless --version | discover | discover-production\n"
+    "kj-headless --version | discover | discover-production | discover-devices\n"
     "kj-headless new OUTPUT NAME\n"
     "kj-headless inspect PROJECT | validate PROJECT\n"
     "kj-headless recover PROJECT status|publish|keep-saved\n"
@@ -91,6 +92,7 @@ void write_stereo_analysis(const kj::ReferenceSignal& signal) {
 
 int run(const std::vector<std::string>& args) {
     using namespace kj;
+    const auto devices = make_application_devices();
     const auto size = args.size();
     if (size == 0 || (size == 1 && args[0] == "--help")) {
         std::cout << usage;
@@ -99,8 +101,9 @@ int run(const std::vector<std::string>& args) {
     const auto& op = args[0];
     if (size == 1 && op == "--version") {
         std::cout << "kj-headless " KJ_VERSION "\n";
-    } else if (size == 1 && (op == "discover" || op == "discover-production")) {
-        write_discovery(std::cout, true, op == "discover-production");
+    } else if (size == 1 && (op == "discover" || op == "discover-production" || op == "discover-devices")) {
+        write_discovery(std::cout, devices, op == "discover-devices" ? Discovery::devices :
+            op == "discover-production" ? Discovery::production : Discovery::timing);
     } else if (size == 3 && op == "new") {
         save_project(path(args[1]), Project{args[2], 120'000, 1, {}});
     } else if (size == 2 && op == "inspect") {
@@ -131,7 +134,7 @@ int run(const std::vector<std::string>& args) {
             throw Error(ErrorCode::conflict, "Migration requires a new output file");
         destination.save(project);
     } else if ((size == 3 && op == "preview") || (size == 4 && op == "apply")) {
-        Session session(load_project(path(args[1])));
+        Session session(load_project(path(args[1])), devices);
         std::ifstream batch(path(args[2]), std::ios::binary);
         if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
         const auto commands = read_batch(batch);
@@ -150,7 +153,7 @@ int run(const std::vector<std::string>& args) {
         RenderConfig config;
         config.production_stereo = args.back() == "--stereo";
         if (size >= 4) config.range = TickRange{tick(args[2]), tick(args[3])};
-        const auto signal = render_signal(load_project(path(args[1])), config);
+        const auto signal = render_signal(load_project(path(args[1])), config, devices);
         if (config.production_stereo) write_stereo_analysis(signal);
         else write_analysis(signal);
     } else if (op == "render" && (size == 3 || (size == 4 && args[3] == "--stereo"))) {
@@ -165,7 +168,7 @@ int run(const std::vector<std::string>& args) {
             if (std::string_view(signature, sizeof(signature)) == "KJ-PROJECT")
                 throw Error(ErrorCode::invalid, "Render cannot replace a project document");
         }
-        save_wave(output, render_signal(load_project(input), {48'000, {}, size == 4}).audio);
+        save_wave(output, render_signal(load_project(input), {48'000, {}, size == 4}, devices).audio);
     } else {
         std::cerr << usage;
         return 2;

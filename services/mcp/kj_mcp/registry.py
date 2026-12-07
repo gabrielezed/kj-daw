@@ -34,6 +34,8 @@ def registry(result: dict) -> dict:
                 field = {"name": key, "type": kind, "required": True}
                 if kind == "string":
                     field["maxUtf8Bytes"] = int(item["maxUtf8Bytes"])
+                    if "encoding" in item:
+                        field["encoding"] = item["encoding"]
                 elif kind == "noteIds":
                     field.update(minItems=int(item["minItems"]), maxItems=int(item["maxItems"]))
                 else:

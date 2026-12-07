@@ -78,11 +78,13 @@ struct Selection {
 
 class WorkspaceState {
 public:
-    WorkspaceState() { replace(Project{"Untitled", 120'000, 1, {}}); }
+    explicit WorkspaceState(const DeviceCatalog& catalog = empty_device_catalog) : devices(catalog) {
+        replace(Project{"Untitled", 120'000, 1, {}});
+    }
 
     void replace(Project project, std::filesystem::path destination = {},
                  std::shared_ptr<ProjectStorage> owner = {}, bool migrate = false) {
-        auto updated = std::make_unique<Session>(std::move(project));
+        auto updated = std::make_unique<Session>(std::move(project), devices);
         auto initial = updated->snapshot();
         session = std::move(updated);
         ++generation;
@@ -172,6 +174,7 @@ public:
     const TempoIndex& elapsed() const { return *elapsed_index; }
     const MeterIndex& meter() const { return *meter_index; }
 
+    const DeviceCatalog& devices;
     Snapshot view{};
     Selection selection;
     std::filesystem::path path;

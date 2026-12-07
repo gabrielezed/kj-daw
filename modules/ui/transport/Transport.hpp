@@ -19,7 +19,8 @@ public:
         bool failed{};
     };
 
-    explicit Transport(bool verify_silently = false) : silent(verify_silently) { manager.addAudioCallback(this); }
+    explicit Transport(const DeviceCatalog& catalog, bool verify_silently = false)
+        : devices(catalog), silent(verify_silently) { manager.addAudioCallback(this); }
     ~Transport() override { manager.removeAudioCallback(this); }
 
     bool open() {
@@ -51,7 +52,7 @@ public:
                     return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips;
                 }) && prepared->tempos == project->tempos && prepared->sources == project->sources;
             auto schedule = reuse ? current->schedule :
-                std::make_shared<const PlaybackPlan>(prepare_playback(*project, rate));
+                std::make_shared<const PlaybackPlan>(prepare_playback(*project, rate, devices));
             auto mix = prepare_mix(*project, *schedule, false);
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
                 reuse ? current->schedule_id : ++schedule_generation});
@@ -105,24 +106,27 @@ public:
         cancel_audition();
     }
 
-    bool audition(unsigned pitch, unsigned velocity, const Instrument& instrument = {}) {
+    bool audition(unsigned pitch, unsigned velocity, const DeviceState& instrument = {}) {
         if (pitch > 127 || velocity == 0 || velocity > 127 || !open()) return false;
-        const auto& synth = instrument.synth;
-        preview_serial.fetch_add(1);
-        preview_config.store(std::uint64_t(instrument.type) | (std::uint64_t(synth.waveform) << 1) |
-            (std::uint64_t(synth.level) << 3) | (std::uint64_t(synth.sustain) << 13) |
-            (std::uint64_t(synth.attack) << 23) | (std::uint64_t(synth.decay) << 34) |
-            (std::uint64_t(synth.release) << 45));
-        preview_note.store((pitch << 7) | velocity);
-        preview_serial.fetch_add(1);
-        return true;
+        try {
+            const auto rate = device_rate.load();
+            auto note = prepare_audition(devices, instrument, rate, pitch, velocity);
+            if (!note.frames) {
+                last_error = "No playable audition for this instrument and note.";
+                cancel_audition();
+                return false;
+            }
+            publish_preview(std::make_unique<Audition>(Audition{std::move(note), rate}));
+            last_error.clear();
+            return true;
+        } catch (const std::exception& e) {
+            cancel_audition();
+            last_error = e.what();
+            return false;
+        }
     }
 
-    void cancel_audition() {
-        preview_serial.fetch_add(1);
-        preview_note.store(0);
-        preview_serial.fetch_add(1);
-    }
+    void cancel_audition() { publish_preview({}); }
 
     void seek(Tick position) {
         const auto target = Tick{std::clamp(position.value, std::int64_t{}, extent.value)};
@@ -142,6 +146,9 @@ public:
         return current && current->schedule->frames != 0 && current->schedule->rate == device_rate.load() && has_output();
     }
     bool playback_failed() const { return plan_failed; }
+    std::size_t unavailable_tracks() const {
+        return current ? current->schedule->unavailable.size() : 0;
+    }
     DeviceStatus device_status() const {
         const auto info = device_info.load();
         const auto rate = static_cast<unsigned>(info & 0xfffffu);
@@ -199,6 +206,10 @@ public:
         std::erase_if(retired, [protected_plan](const auto& candidate) {
             return candidate.get() != protected_plan;
         });
+        const auto* protected_audition = preview_hazard.load();
+        std::erase_if(retired_previews, [protected_audition](const auto& candidate) {
+            return candidate.get() != protected_audition;
+        });
     }
 
     juce::AudioDeviceManager manager;
@@ -209,6 +220,7 @@ private:
         MixPlan mix;
         std::uint64_t schedule_id;
     };
+    struct Audition { PreparedNote note; unsigned rate; };
     struct MixerRuntime {
         MixScratch scratch;
         std::array<StereoLevel, playback_max_voices + 1> peaks{};
@@ -220,6 +232,7 @@ private:
         std::array<std::atomic<std::uint64_t>, playback_max_voices + 1> values{};
     };
     static_assert(std::atomic<const LivePlan*>::is_always_lock_free);
+    static_assert(std::atomic<const Audition*>::is_always_lock_free);
     static_assert(std::atomic<std::int64_t>::is_always_lock_free);
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     std::unique_ptr<MixerRuntime> mixer = std::make_unique<MixerRuntime>();
@@ -236,6 +249,7 @@ private:
     std::atomic<bool> signal_seen{}, audition_seen{};
     std::atomic<std::uint64_t> device_info{};
     std::atomic<float> playback_peak{};
+    const DeviceCatalog& devices;
     const bool silent;
     std::array<std::uint64_t, 512> durations{};
     std::atomic<unsigned> profile_count{}, profile_late{};
@@ -244,13 +258,23 @@ private:
     std::uint64_t used_request{~std::uint64_t{}}, used_plan{~std::uint64_t{}}, used_schedule{}, schedule_generation{}, frame{};
     bool attempted{}, device_failed{}, plan_failed{};
     juce::String last_error;
-    std::atomic<std::uint64_t> preview_serial{}, preview_config{};
-    std::atomic<unsigned> preview_note{};
-    std::uint64_t used_preview{};
+    std::unique_ptr<Audition> current_preview;
+    std::vector<std::unique_ptr<Audition>> retired_previews;
+    std::atomic<const Audition*> offered_preview{}, preview_hazard{};
+    std::atomic<std::uint64_t> preview_serial{};
+    std::uint64_t used_preview{}, discarded_preview{};
     std::uint64_t preview_frame{};
-    PlaybackVoice preview_voice{};
 
     bool has_output() const { return (device_info.load() >> 40) != 0; }
+
+    void publish_preview(std::unique_ptr<Audition> preview) {
+        if (current_preview) retired_previews.push_back(std::move(current_preview));
+        current_preview = std::move(preview);
+        preview_serial.fetch_add(1);
+        offered_preview.store(current_preview.get());
+        preview_serial.fetch_add(1);
+        collect();
+    }
 
     void publish(std::unique_ptr<LivePlan> plan, bool reuse = false) {
         // Reserve before transferring ownership. Publication and reclamation run on the message thread.
@@ -271,8 +295,7 @@ private:
         used_request = ~std::uint64_t{};
         used_plan = ~std::uint64_t{};
         used_schedule = 0;
-        used_preview = preview_serial.load();
-        preview_voice = {};
+        discarded_preview = preview_serial.load();
     }
 
     void audioDeviceStopped() override {
@@ -324,32 +347,36 @@ private:
         const auto rate = device_rate.load();
         if (rate == 0) return;
         const auto request = preview_serial.load();
-        if ((request & 1u) != 0) return;
+        if ((request & 1u) != 0 || request == discarded_preview) return;
+        const auto* preview = offered_preview.load();
+        if (!preview) return;
+        preview_hazard.store(preview);
+        if (offered_preview.load() != preview || preview_serial.load() != request || preview->rate != rate) {
+            preview_hazard.store(nullptr);
+            return;
+        }
         if (request != used_preview) {
-            const auto fields = preview_config.load();
-            const auto note = preview_note.load();
-            if (request != preview_serial.load()) return;
             used_preview = request;
-            preview_voice = {};
             preview_frame = 0;
-            if (!note) return;
-            const Instrument instrument{static_cast<InstrumentType>(fields & 1u),
-                {static_cast<Waveform>((fields >> 1) & 3u), int((fields >> 3) & 1023u),
-                 int((fields >> 23) & 2047u), int((fields >> 34) & 2047u),
-                 int((fields >> 13) & 1023u), int((fields >> 45) & 2047u)}};
-            preview_voice = prepare_voice(instrument, rate, {{}, {}, note >> 7, note & 127u}, 0, rate / 6);
-            if (preview_voice.cycles_per_frame >= 0.5) preview_voice = {};
         }
-        if (preview_frame >= preview_voice.tail_end) return;
         bool nonzero = false;
-        for (std::size_t i = 0; i < output.size(); ++i) {
-            if (preview_frame >= preview_voice.tail_end) break;
-            const auto tone = voice_sample(preview_voice, rate, preview_frame);
-            output[i] += tone;
-            if (!right.empty()) right[i] += tone;
-            nonzero |= std::abs(tone) > 0.001f;
-            ++preview_frame;
+        std::array<float, playback_block> scratch;
+        for (std::size_t offset = 0; offset < output.size() && preview_frame < preview->note.frames;) {
+            const auto count = std::min({output.size() - offset, scratch.size(),
+                                         static_cast<std::size_t>(preview->note.frames - preview_frame)});
+            auto block = std::span(scratch).first(count);
+            std::ranges::fill(block, 0.0f);
+            preview->note.add(preview_frame, block);
+            if (preview_serial.load() != request) break;
+            for (std::size_t i = 0; i < count; ++i) {
+                output[offset + i] += block[i];
+                if (!right.empty()) right[offset + i] += block[i];
+                nonzero |= std::abs(block[i]) > 0.001f;
+            }
+            preview_frame += count;
+            offset += count;
         }
+        preview_hazard.store(nullptr);
         if (silent && nonzero) audition_seen.store(true);
     }
 

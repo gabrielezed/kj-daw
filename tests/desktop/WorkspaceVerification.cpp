@@ -1,4 +1,4 @@
-#include "Workspace.hpp"
+#include "workspace/Workspace.hpp"
 
 #include <iostream>
 #include <sstream>
@@ -90,7 +90,7 @@ bool Workspace::verify_production(const juce::File& folder) {
     try {
         require(run.createDirectory().wasOk(), "Cannot create production verification directory");
         setSize(1280, 800);
-        const auto fixture = demo_file().getSiblingFile("copper-coast.kj");
+        const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("copper-coast.kj");
         require(load(fixture, true), "Cannot load Copper Coast");
         const auto before = state.view.project;
         const auto track = before->tracks.front().id;
@@ -102,17 +102,22 @@ bool Workspace::verify_production(const juce::File& folder) {
         require(state.selection.track == track, "Strip selection did not reach the workspace");
         dispatch(instrument_view);
         auto* type = control<juce::ComboBox>(instrument_editor, "Instrument type");
+        require(type && properties_popup && control<juce::ComboBox>(instrument_editor, "Oscillator waveform") &&
+                control<juce::Slider>(instrument_editor, "Release"), "The instrument editor controls are missing");
+        type->setSelectedId(1, juce::sendNotificationSync);
+        require(state.view.project->tracks.front().instrument.type == "kj.reference-sine",
+                "Instrument selection did not reach the project");
+        require(!control<juce::ComboBox>(instrument_editor, "Oscillator waveform"),
+                "The previous provider's editor controls survived replacement");
+        type->setSelectedId(2, juce::sendNotificationSync);
         auto* wave = control<juce::ComboBox>(instrument_editor, "Oscillator waveform");
         auto* release = control<juce::Slider>(instrument_editor, "Release");
-        require(type && wave && release && properties_popup, "The instrument editor controls are missing");
-        type->setSelectedId(1, juce::sendNotificationSync);
-        require(state.view.project->tracks.front().instrument.type == InstrumentType::reference_sine,
-                "Instrument selection did not reach the project");
-        type->setSelectedId(2, juce::sendNotificationSync);
+        require(wave && release, "The editor did not rebuild the reselected provider's controls");
         wave->setSelectedId(4, juce::sendNotificationSync);
         release->setValue(295, juce::sendNotificationSync);
-        require(state.view.project->tracks.front().instrument.synth.waveform == Waveform::square &&
-                state.view.project->tracks.front().instrument.synth.release == 295,
+        const auto& instrument = state.view.project->tracks.front().instrument;
+        require(device_value(instrument, "waveform") && *device_value(instrument, "waveform") == ParameterValue{std::int32_t{3}} &&
+                device_value(instrument, "release") && *device_value(instrument, "release") == ParameterValue{std::int32_t{295}},
                 "Waveform or envelope edit did not commit");
         require(image(*this, run.getChildFile("instrument-light.png"), 1), "Instrument capture failed");
         close_properties();
@@ -150,7 +155,7 @@ bool Workspace::verify_production(const juce::File& folder) {
         dispatch(undo);
         dispatch(undo);
         const auto expected = state.view.project;
-        Session parity(*before);
+        Session parity(*before, state.devices);
         std::istringstream edit("KJ-EDIT 1\ntracks.set-instrument " + std::to_string(track.value) + " 0\n" +
             "tracks.set-instrument " + std::to_string(track.value) + " 1\n" +
             "instruments.set-parameter " + std::to_string(track.value) + " 0 3\n" +
@@ -207,7 +212,7 @@ bool Workspace::verify(const juce::File& folder) {
         require(run.createDirectory().wasOk(), "Cannot create verification directory");
         setSize(1280, 800);
         dispatch(new_project);
-        Session mirror(Project{"Untitled", 120'000, 1, {}});
+        Session mirror(Project{"Untitled", 120'000, 1, {}}, state.devices);
         const auto api = [&](const std::string& line) {
             std::istringstream input("KJ-EDIT 1\n" + line + "\n");
             const auto result = mirror.commit(mirror.snapshot().revision, read_batch(input));
@@ -605,7 +610,7 @@ int Workspace::verify_production_device(const juce::File& folder) {
     juce::String evidence;
     try {
         for (const auto tracks : {1u, 8u, 16u}) {
-            Transport output(true);
+            Transport output(state.devices, true);
             if (!output.open()) {
                 report.replaceWithText(evidence + "BLOCKED: " + output.error());
                 return 2;
@@ -620,27 +625,28 @@ int Workspace::verify_production_device(const juce::File& folder) {
             for (unsigned i = 0; i < tracks; ++i) {
                 Track track{{fixture.next_id++}, "Synth " + std::to_string(i + 1), {}};
                 track.clips.push_back({{fixture.next_id++}, "Linked tones", {}, source.length, source.id});
-                track.instrument = {InstrumentType::poly_synth,
-                    {static_cast<Waveform>(i % 4), 120, 10, 160, 720, 175}};
+                track.instrument = {"kj.poly-synth", 1, {{"attack", std::int32_t{10}}, {"decay", std::int32_t{160}},
+                    {"level", std::int32_t{120}}, {"release", std::int32_t{175}}, {"sustain", std::int32_t{720}},
+                    {"waveform", static_cast<std::int32_t>(i % 4)}}};
                 track.mix = {-900, static_cast<int>(i % 7) * 200 - 600, false, false};
                 fixture.tracks.push_back(std::move(track));
             }
             fixture.master_gain = -600;
-            Session session(std::move(fixture));
+            Session session(std::move(fixture), state.devices);
             const auto initial = session.snapshot();
             require(output.control({TransportAction::play}, initial.project) == TransportError::none, "Cannot start production playback");
             const auto device = output.device_status();
-            AudioJobs jobs;
+            AudioJobs jobs(state.devices);
             if (tracks == 16)
                 jobs.submit_render("probe", "overlap", {initial.project, "probe", initial.revision, {}},
                     {192'000, TickRange{{}, {4320}}, true});
             const auto begin = std::chrono::steady_clock::now();
             const auto duration = tracks == 16 ? 2400ms : 900ms;
-            auto state = initial;
+            auto snapshot = initial;
             int step = 0;
             const auto edit = [&](std::span<const Command> batch) {
-                state = session.commit(state.revision, batch).state;
-                output.update(state.project);
+                snapshot = session.commit(snapshot.revision, batch).state;
+                output.update(snapshot.project);
             };
             while (std::chrono::steady_clock::now() - begin < duration) {
                 const std::array<Command, 3> changes{SetTrackGain{first_track, -1200 + (step % 8) * 100},
@@ -649,7 +655,7 @@ int Workspace::verify_production_device(const juce::File& folder) {
                 edit(changes);
                 if (step == 10) {
                     const std::array<Command, 3> structural{SetTrackSolo{first_track, true},
-                        SetSynthParameter{first_track, SynthParameter::waveform, 2}, SetTempo{126'000}};
+                        SetDeviceParameter{first_track, "waveform", std::int32_t{2}}, SetTempo{126'000}};
                     edit(structural);
                     output.seek({7680});
                 }
@@ -665,8 +671,8 @@ int Workspace::verify_production_device(const juce::File& folder) {
                 using enum AudioJobState;
                 const auto deadline = AudioJobs::Clock::now() + 8s;
                 while (AudioJobs::Clock::now() < deadline) {
-                    const auto status = jobs.status("probe", "overlap", AudioJobKind::render).state;
-                    if (status != queued && status != running) break;
+                    const auto job_state = jobs.status("probe", "overlap", AudioJobKind::render).state;
+                    if (job_state != queued && job_state != running) break;
                     juce::Thread::sleep(10);
                 }
                 require(jobs.status("probe", "overlap", AudioJobKind::render).state == completed,
@@ -680,7 +686,7 @@ int Workspace::verify_production_device(const juce::File& folder) {
             output.manager.closeAudioDevice();
             require(output.device_status().rate == 0, "Closed device retained its sample rate");
             output.manager.restartLastAudioDevice();
-            require(output.control({TransportAction::play}, state.project) == TransportError::none,
+            require(output.control({TransportAction::play}, snapshot.project) == TransportError::none,
                     "Device restart did not resume the prepared project");
             output.stop();
         }
@@ -696,7 +702,7 @@ int Workspace::verify_production_device(const juce::File& folder) {
 int Workspace::verify_device(const juce::File& folder) {
     if (!folder.createDirectory().wasOk()) return 1;
     auto log = folder.getChildFile("device.txt");
-    Transport output(true);
+    Transport output(state.devices, true);
     if (!output.open()) {
         log.replaceWithText("BLOCKED: " + output.error());
         return 2;
@@ -721,7 +727,7 @@ int Workspace::verify_device(const juce::File& folder) {
         output.toggle(project);
         require(wait([&] { return output.observed_signal() && output.position().value > 70; }),
                 "Device callback did not advance and synthesize signal");
-        Session edits(*project);
+        Session edits(*project, state.devices);
         const auto initial_peak = output.observed_playback_peak();
         require(initial_peak > 0.01f, "Reference signal peak was too low");
         auto reduced = tone.data;

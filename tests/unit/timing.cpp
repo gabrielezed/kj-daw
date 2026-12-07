@@ -1,3 +1,4 @@
+#include "../test_devices.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <kj/api.hpp>
 #include <kj/persistence.hpp>
@@ -102,7 +103,7 @@ TEST_CASE("Playback and reference excerpts align across a tempo boundary", "[aud
                                   {{5}, {{960}, {480}, 72, 81}}}}}, 2};
     project.tempos.push_back({{3}, {960}, 60'000});
     project.next_timing_id = 4;
-    const auto live = prepare_playback(project, 48'000);
+    const auto live = prepare_playback(project, 48'000, kj::test::devices());
     REQUIRE(live.voices.size() == 4);
     CHECK(live.voices[0].begin == 12'000);
     CHECK(live.voices[0].end == 48'000);
@@ -111,15 +112,15 @@ TEST_CASE("Playback and reference excerpts align across a tempo boundary", "[aud
     CHECK(playback_tick(live, 24'000) == Tick{960});
     CHECK(playback_tick(live, 36'000) == Tick{1200});
     CHECK(playback_tick(live, live.frames) == Tick{3840});
-    const auto full = render_signal(project, {});
+    const auto full = render_signal(project, {}, kj::test::devices());
     REQUIRE(full.audio.mono.size() == live.frames);
-    const auto excerpt = render_signal(project, {48'000, TickRange{{720}, {1200}}});
+    const auto excerpt = render_signal(project, {48'000, TickRange{{720}, {1200}}}, kj::test::devices());
     CHECK(excerpt.start_frame == 18'000);
     REQUIRE(excerpt.audio.mono.size() == 18'000);
     CHECK(std::ranges::equal(excerpt.audio.mono, std::span(full.audio.mono).subspan(18'000, 18'000)));
     project.meters.push_back({{4}, {3840}, {6, 8}});
     project.next_timing_id = 5;
-    CHECK(render_reference(project).mono == full.audio.mono);
+    CHECK(render_reference(project, kj::test::devices()).mono == full.audio.mono);
 }
 
 TEST_CASE("Sample inverse selects the greatest tick at a shared quantized frame", "[unit]") {

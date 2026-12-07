@@ -1,0 +1,28 @@
+# Device providers
+
+[ADR-016](../decisions/0016-device-provider-boundaries.md) establishes the extension boundary. The [dependency graph](../agents/architecture.md) and its CMake checks govern target direction.
+
+## Identity, state and availability
+
+A track ID addresses its instrument slot independently of MIDI sources, placements and notes. Type IDs use a stable provider namespace and device key, such as a package-owned qualified identifier. Display labels and selector positions have no persistence meaning. Schema versions belong to the provider.
+
+A slot has at most 64 sorted, uniquely addressed parameters with boolean, signed 32-bit integer or finite double values. Choice descriptors constrain integer values to explicitly declared options. The opaque byte payload is limited to 8,192 bytes per slot. The document admits 16 MiB of logical device state across all slots, charged by type and parameter ID bytes, fixed per-entry weight and opaque bytes. Format 5 uses [bounded records](project-formats.md). A slot with empty type and schema zero is unassigned and uses the composition default when present. New tracks in the desktop and headless compositions acquire that default's explicit type.
+
+Structural validation is independent of installed implementations. The catalog resolves the type and schema, fills newly added defaults, invokes any registered schema migration and validates values and cross-field or opaque state before processing or provider-backed mutations. Reads and saves preserve the admitted raw state; compatibility conversion or an explicit edit can produce a new provider schema. Gain, pan, routing context and MIDI edits remain available when a provider is absent. The generic editor and mixer identify the unavailable type. Playback preserves the arrangement timeline and produces silence for unavailable tracks. Production stereo render fails with a missing-device result for an arranged track it cannot process. Historical mono render plays the MIDI through its explicitly installed compatibility processor.
+
+## Control and audio lifecycle
+
+The desktop and CLI pass an immutable catalog by reference from their composition roots. Registry descriptors and their choices have static lifetime. No project file, transaction, API tool or device ID installs code. Providers are trusted native C++ modules.
+
+The engine resolves and prepares instruments outside the callback. A provider receives sample rate, pitch, velocity and held frames and returns a prepared operation with a declared total frame count. The host supplies the exact TIME-001 note start and end and limits release to 2 seconds, covers at most 8,192 sounding notes and admits at most 64 concurrent occurrences. Cancellation remains checked around offline preparation and blocks. The mixer invokes a provider operation once per intersecting voice and block, with blocks bounded to 256 frames in the production path. Providers add to the supplied mono span at an absolute occurrence offset. They may keep immutable prepared resources and bounded working state inside a block. Seek, replacement and excerpts reconstruct from that offset. A future retained track processor must define preparation, reset, reconstruction and independently owned mutable runtime state before joining this path.
+
+Arrangement plans and preview notes are published with generation and hazard checks. The application thread prepares and retires them. Stop, device restart and project or context changes invalidate the old preview. Session snapshots and provider descriptors are immutable across offline jobs. Device meters remain ephemeral, while mixer coefficient changes reuse the existing schedule.
+
+## Add a provider
+
+1. Add a module under `providers/` and link its target to `kj_device_contracts`. Declare a stable qualified type ID, schema version, parameter IDs and descriptor table in the module.
+2. Implement preparation, an offset-aware bounded block processor, and any needed validation or state migration. Add provider tests for defaults, invalid states, peak levels, release and excerpt equivalence.
+3. Register the static descriptor in `apps/composition/devices.cpp` and link its target to `kj_application_devices`. Extend a test composition separately for a test-only device.
+4. Run CTest labels `architecture`, `contract`, `persistence`, `audio` and `desktop`, then the scoped SDK client. The generic project, commands, format writer, API, audio host, transport, editor, mixer and MCP adapter require no provider-specific changes.
+
+The third-provider proof adds `tests/providers/test_provider.hpp`, `tests/providers/test_provider.cpp`, `tests/providers/provider_tests.cpp`, `tests/providers/desktop.cpp` and `services/mcp/tests/provider_workflow.py`. Registration and execution use `tests/CMakeLists.txt`, `cmake/KJDesktop.cmake` and `.github/workflows/ci.yml`. The test catalog includes a boolean, a continuous amplitude and a sparse choice with values 7, 32 and −4. The normal application catalog ships only the explicitly composed production providers.

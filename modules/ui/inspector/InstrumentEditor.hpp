@@ -10,61 +10,22 @@ public:
     InstrumentEditor(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
         setTitle("Track instrument");
         addAndMakeVisible(type);
-        addAndMakeVisible(wave);
+        addAndMakeVisible(scroll);
         addAndMakeVisible(reset);
         addAndMakeVisible(preview);
+        scroll.setViewedComponent(&rows, false);
+        scroll.setScrollBarsShown(true, false);
         type.setTitle("Instrument type");
-        type.addItem("Reference Sine", 1);
-        type.addItem("Poly Synth", 2);
-        wave.setTitle("Oscillator waveform");
-        wave.addItem("Sine", 1);
-        wave.addItem("Triangle", 2);
-        wave.addItem("Saw", 3);
-        wave.addItem("Square", 4);
-        type.onChange = [this] {
-            if (const auto id = type.getSelectedId()) apply(SetTrackInstrument{track, static_cast<InstrumentType>(id - 1)});
-        };
-        wave.onChange = [this] {
-            if (const auto id = wave.getSelectedId()) apply(SetSynthParameter{track, SynthParameter::waveform, id - 1});
-        };
-        reset.onClick = [this] {
-            std::vector<Command> commands;
-            for (const auto& parameter : synth_parameters)
-                commands.emplace_back(SetSynthParameter{track, parameter.id, parameter.initial});
-            commit(commands, state.view.revision);
-        };
-        preview.onClick = [this] { if (audition) audition(track); };
-        for (std::size_t i = 0; i < knobs.size(); ++i) {
-            auto& field = knobs[i];
-            const auto& parameter = synth_parameters[i + 1];
-            const juce::String name(parameter.name.data());
-            field.label.setText(name.substring(0, 1).toUpperCase() + name.substring(1), juce::dontSendNotification);
-            field.control.setTitle(field.label.getText());
-            field.control.setWantsKeyboardFocus(true);
-            field.control.setRange(parameter.minimum, parameter.maximum, 1);
-            field.control.setTextValueSuffix(" " + juce::String(parameter.unit.data()));
-            field.control.setTextBoxStyle(juce::Slider::TextBoxRight, false, 104, 24);
-            field.control.setDoubleClickReturnValue(true, parameter.initial);
-            field.control.onDragStart = [this, &field] {
-                field.gesture = state.view.revision;
-                field.target = track;
-            };
-            const auto write = [this, &field, id = parameter.id](TrackId target, Revision base) {
-                const std::array<Command, 1> commands{SetSynthParameter{target, id, int(field.control.getValue())}};
-                commit(commands, base);
-            };
-            field.control.onValueChange = [this, &field, write] {
-                if (!field.gesture) write(track, state.view.revision);
-            };
-            field.control.onDragEnd = [&field, write] {
-                if (!field.gesture) return;
-                const auto base = *field.gesture;
-                field.gesture.reset();
-                write(field.target, base);
-            };
-            addAndMakeVisible(field.label);
-            addAndMakeVisible(field.control);
+        for (const auto* provider : state.devices.instruments()) {
+            available.push_back(provider);
+            type.addItem(juce::String(std::string(provider->name)), static_cast<int>(available.size()));
         }
+        type.onChange = [this] {
+            if (const auto id = type.getSelectedId())
+                apply(AssignInstrument{track, std::string(available[static_cast<std::size_t>(id - 1)]->id)});
+        };
+        reset.onClick = [this] { apply(ResetDeviceParameters{track}); };
+        preview.onClick = [this] { if (audition) audition(track); };
     }
 
     void show(TrackId id) {
@@ -75,22 +36,30 @@ public:
     void refresh() {
         const auto& tracks = state.view.project->tracks;
         const auto found = std::ranges::find(tracks, track, &Track::id);
-        const bool available = found != tracks.end();
-        const bool synth = available && found->instrument.type == InstrumentType::poly_synth;
-        title = available ? juce::String(found->name) : "Track unavailable";
-        type.setEnabled(available);
-        type.setSelectedId(available ? int(found->instrument.type) + 1 : 0, juce::dontSendNotification);
-        preview.setEnabled(available);
-        wave.setVisible(synth);
-        reset.setVisible(synth);
-        if (synth) wave.setSelectedId(int(found->instrument.synth.waveform) + 1, juce::dontSendNotification);
-        for (std::size_t i = 0; i < knobs.size(); ++i) {
-            auto& field = knobs[i];
-            field.label.setVisible(synth);
-            field.control.setVisible(synth);
-            if (synth && !field.gesture)
-                field.control.setValue(found->instrument.synth.get(synth_parameters[i + 1].id), juce::dontSendNotification);
+        title = found != tracks.end() ? juce::String(found->name) : "Track unavailable";
+        const InstrumentProvider* provider = nullptr;
+        DeviceState effective;
+        if (found != tracks.end()) {
+            provider = state.devices.resolve(found->instrument);
+            if (provider) {
+                try { effective = state.devices.effective(found->instrument); }
+                catch (const Error&) { provider = nullptr; }
+            }
         }
+        type.setEnabled(found != tracks.end() && !available.empty());
+        if (provider) {
+            const auto selected = std::ranges::find(available, provider);
+            type.setSelectedId(static_cast<int>(selected - available.begin()) + 1, juce::dontSendNotification);
+        } else {
+            type.setSelectedId(0, juce::dontSendNotification);
+            if (found != tracks.end())
+                type.setText(found->instrument.type.empty() ? "No instrument available" :
+                    "Unavailable: " + juce::String(found->instrument.type), juce::dontSendNotification);
+        }
+        if (provider != showing) rebuild(provider);
+        preview.setEnabled(provider != nullptr);
+        reset.setVisible(provider && !provider->parameters.empty());
+        for (auto& field : fields) field->update(*device_value(effective, field->descriptor.id));
         resized();
         repaint();
     }
@@ -100,15 +69,21 @@ public:
         bounds.removeFromTop(30);
         type.setBounds(bounds.removeFromTop(28));
         bounds.removeFromTop(6);
-        wave.setBounds(bounds.removeFromTop(28));
-        for (auto& field : knobs) {
-            auto row = bounds.removeFromTop(32);
-            field.label.setBounds(row.removeFromLeft(60));
-            field.control.setBounds(row);
-        }
-        auto footer = getLocalBounds().reduced(12).removeFromBottom(28);
+        auto footer = bounds.removeFromBottom(28);
         preview.setBounds(footer.removeFromRight(92));
         reset.setBounds(footer.removeFromLeft(112));
+        bounds.removeFromBottom(4);
+        scroll.setBounds(bounds);
+        const auto height = static_cast<int>(fields.size()) * row_height;
+        const auto width = std::max(0, bounds.getWidth() - (height > bounds.getHeight() ? scroll.getScrollBarThickness() : 0));
+        rows.setSize(width, height);
+        auto area = rows.getLocalBounds();
+        for (auto& field : fields) {
+            auto row = area.removeFromTop(row_height).reduced(0, 3);
+            if (field->descriptor.kind == ParameterKind::choice) field->label.setBounds(row.removeFromLeft(118));
+            else field->label.setBounds(row.removeFromLeft(82));
+            field->control->setBounds(row);
+        }
     }
 
     void paint(juce::Graphics& g) override {
@@ -120,19 +95,99 @@ public:
     std::function<void(const juce::String&)> report;
 
 private:
+    struct Gesture { TrackId target; Revision base; std::uint64_t generation; };
     struct Field {
+        explicit Field(const ParameterDescriptor& metadata) : descriptor(metadata) {}
+        const ParameterDescriptor& descriptor;
         juce::Label label;
-        juce::Slider control{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
-        std::optional<Revision> gesture;
-        TrackId target{};
+        std::unique_ptr<juce::Component> control;
+        std::function<void(const ParameterValue&)> update;
+        std::optional<Gesture> gesture;
     };
+    static constexpr int row_height = 30;
     WorkspaceState& state;
     Theme& theme;
     TrackId track{};
     juce::String title;
-    juce::ComboBox type, wave;
+    juce::ComboBox type;
     juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
-    std::array<Field, 5> knobs;
+    juce::Component rows;
+    juce::Viewport scroll;
+    const InstrumentProvider* showing{};
+    std::vector<const InstrumentProvider*> available;
+    std::vector<std::unique_ptr<Field>> fields;
+
+    void rebuild(const InstrumentProvider* provider) {
+        fields.clear();
+        showing = provider;
+        scroll.setViewPosition(0, 0);
+        if (!provider) return;
+        for (const auto& descriptor : provider->parameters) add_field(descriptor, provider->id);
+    }
+
+    void add_field(const ParameterDescriptor& descriptor, std::string_view type_id) {
+        auto& field = *fields.emplace_back(std::make_unique<Field>(descriptor));
+        const auto label = juce::String(std::string(descriptor.label));
+        field.label.setText(label, juce::dontSendNotification);
+        const auto write = [this, parameter = std::string(descriptor.id), expected = std::string(type_id)]
+                           (ParameterValue value, std::optional<Gesture> gesture = {}) {
+            if (gesture && gesture->generation != state.generation) return;
+            const std::array<Command, 1> commands{SetDeviceParameter{gesture ? gesture->target : track,
+                parameter, value, expected}};
+            commit(commands, gesture ? gesture->base : state.view.revision);
+        };
+        if (descriptor.kind == ParameterKind::choice) {
+            auto box = std::make_unique<juce::ComboBox>();
+            auto* control = box.get();
+            const auto choices = descriptor.choices;
+            for (std::size_t i = 0; i < choices.size(); ++i)
+                control->addItem(juce::String(std::string(choices[i].label)), static_cast<int>(i + 1));
+            control->onChange = [control, choices, write] {
+                if (const auto id = control->getSelectedId()) write(choices[static_cast<std::size_t>(id - 1)].value);
+            };
+            field.update = [control, choices](const ParameterValue& value) {
+                const auto chosen = std::ranges::find(choices, std::get<std::int32_t>(value), &ParameterChoice::value);
+                control->setSelectedId(chosen == choices.end() ? 0 : static_cast<int>(chosen - choices.begin()) + 1,
+                                       juce::dontSendNotification);
+            };
+            field.control = std::move(box);
+        } else if (descriptor.kind == ParameterKind::boolean) {
+            auto button = std::make_unique<juce::ToggleButton>();
+            auto* control = button.get();
+            control->onClick = [control, write] { write(control->getToggleState()); };
+            field.update = [control](const ParameterValue& value) {
+                control->setToggleState(std::get<bool>(value), juce::dontSendNotification);
+            };
+            field.control = std::move(button);
+        } else {
+            auto slider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+            auto* control = slider.get();
+            const bool integral = descriptor.kind == ParameterKind::integer;
+            control->setWantsKeyboardFocus(true);
+            control->setRange(descriptor.minimum, descriptor.maximum, descriptor.step);
+            if (!descriptor.unit.empty()) control->setTextValueSuffix(" " + juce::String(std::string(descriptor.unit)));
+            control->setTextBoxStyle(juce::Slider::TextBoxRight, false, 104, 24);
+            control->setDoubleClickReturnValue(true, std::visit([](auto value) { return double(value); }, descriptor.initial));
+            control->onDragStart = [this, &field] { field.gesture = Gesture{track, state.view.revision, state.generation}; };
+            const auto value = [control, integral]() -> ParameterValue {
+                if (integral) return static_cast<std::int32_t>(control->getValue());
+                return control->getValue();
+            };
+            control->onValueChange = [&field, write, value] { if (!field.gesture) write(value()); };
+            control->onDragEnd = [&field, write, value] {
+                if (const auto gesture = std::exchange(field.gesture, std::nullopt)) write(value(), gesture);
+            };
+            field.update = [control, &field](const ParameterValue& current) {
+                if (!field.gesture)
+                    control->setValue(std::visit([](auto item) { return double(item); }, current), juce::dontSendNotification);
+            };
+            field.control = std::move(slider);
+        }
+        field.control->setTitle(label);
+        rows.addAndMakeVisible(field.label);
+        rows.addAndMakeVisible(*field.control);
+        field.control->sendLookAndFeelChange();
+    }
 
     void apply(Command command) {
         const std::array commands{std::move(command)};

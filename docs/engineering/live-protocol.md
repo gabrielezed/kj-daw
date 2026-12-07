@@ -28,7 +28,9 @@ The endpoint admits one connection at a time. Request reads and response writes 
 | `api.discover` | — | Read. Returns the 29-operation legacy command schema plus `live` method, permission and limit descriptors. `live.timingVersion: 1` advertises the timing extension. |
 | `api.discover-timing` | — | Read. Returns the 37-operation command schema including the eight timing operations and their typed point IDs. |
 | `api.discover-production` | — | Read. Returns 44 operations and typed instrument parameter descriptors. Negotiated by `live.productionVersion` equal to 1. |
+| `api.discover-devices` | — | Read. Returns 45 canonical operations and installed descriptors keyed by qualified type and stable parameter IDs. Negotiated by `live.deviceVersion` equal to 1. |
 | `production.tracks` | `revision offset limit` | Read. Returns a page with instrument `type`, named parameter values and each track's mixer state, plus `master.gain` and the available instrument descriptors at the requested revision. |
+| `devices.tracks` | `revision offset limit` | Read. Returns a page of canonical slot state, including the string type, schema, availability, typed values and opaque byte count, along with mixer state and installed descriptors. |
 | `transport.meters` | `revision offset limit` | Requires `transport.read` and `project.read`. Returns a page of addressed stereo peaks and clipping flags, master readings and the transport generation. |
 | `session.disconnect` | — | Any valid grant. Revokes the caller's grant and acknowledges with `disconnected`. |
 
@@ -56,6 +58,8 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `history.undo`, `history.redo` | `baseRevision` | Write. Same receipt as commit with empty allocation lists. Shares history with the GUI. |
 
 Read pages return `revision`, `items`, `total` and `nextOffset`. Offsets use the order of the current immutable snapshot and begin at zero. `nextOffset` is null at the end. Use `session.describe` first and the same revision for every page. On `conflict`, discard mixed pages and refresh. Selection can change without revision movement. Poll `session.describe` on demand or at a modest rate such as 2 Hz to observe changes. `session` and `unauthorized` errors signal replacement or grant loss respectively. Durable history, files and event subscriptions remain outside this version.
+
+The canonical device mutations use the existing `KJ-EDIT 1` framing. For example, `devices.assign-instrument 1 "vendor.instrument"`, `devices.set-parameter 1 "level" "f:0.5"` and `devices.reset-parameters 1`. Parameter values carry explicit tags `b:`, `i:` or `f:`. Integer choices use their descriptor values. Legacy numeric `tracks.set-instrument` and `instruments.set-parameter` translate into the same canonical commands. Legacy query pages report a null numeric type for a device outside that profile and include its stable `deviceType`.
 
 `session.describe.milliBpm` continues to mean the initial project tempo, also exposed as `initialMilliBpm`. `variableTempo` indicates a map with additional points. Use `transport.status` for the effective tempo at the accepted playhead. Timing queries require `project.read` and mutations require `project.write`. Runtime and render scopes retain their separate requirements.
 

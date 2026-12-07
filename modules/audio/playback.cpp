@@ -8,88 +8,6 @@
 #include <queue>
 
 namespace kj {
-namespace {
-
-double poly_blep(double phase, double step) noexcept {
-    if (phase < step) {
-        const auto x = phase / step;
-        return x + x - x * x - 1.0;
-    }
-    if (phase > 1.0 - step) {
-        const auto x = (phase - 1.0) / step;
-        return x * x + x + x + 1.0;
-    }
-    return 0.0;
-}
-
-double triangle_corner(double distance, double step) noexcept {
-    const auto weight = std::max(0.0, 1.0 - distance / step);
-    return step * (4.0 / 3.0) * weight * weight * weight;
-}
-
-double oscillator(Waveform waveform, double cycles, double step) noexcept {
-    const auto phase = cycles - std::floor(cycles);
-    switch (waveform) {
-    case Waveform::sine: return std::sin(2 * std::numbers::pi * phase);
-    case Waveform::triangle:
-        return 4.0 * std::abs(phase - 0.5) - 1.0
-            - triangle_corner(std::min(phase, 1.0 - phase), step)
-            + triangle_corner(std::abs(phase - 0.5), step);
-    case Waveform::saw: return 2.0 * phase - 1.0 - poly_blep(phase, step);
-    case Waveform::square:
-        return (phase < 0.5 ? 1.0 : -1.0) + poly_blep(phase, step)
-            - poly_blep(phase < 0.5 ? phase + 0.5 : phase - 0.5, step);
-    }
-    return 0.0;
-}
-
-double held_level(const PlaybackVoice& voice, std::uint64_t age) noexcept {
-    if (age < voice.attack) return static_cast<double>(age) / voice.attack;
-    const auto decay_age = age - voice.attack;
-    if (decay_age < voice.decay)
-        return std::lerp(1.0, voice.sustain, static_cast<double>(decay_age) / voice.decay);
-    return voice.sustain;
-}
-
-} // namespace
-
-PlaybackVoice prepare_voice(const Instrument& instrument, unsigned rate, const NoteData& note,
-                            std::uint64_t begin, std::uint64_t end) noexcept {
-    const auto hz = 440.0 * std::exp2((static_cast<double>(note.pitch) - 69) / 12);
-    const auto velocity = static_cast<double>(note.velocity) / 127;
-    PlaybackVoice voice{begin, end, end, hz / rate, 2 * std::numbers::pi * hz / rate,
-                        0.13 * note.velocity / 127, 0.18 * note.velocity / 127};
-    if (instrument.type == InstrumentType::poly_synth) {
-        const auto& synth = instrument.synth;
-        const auto frames = [rate](int ms) { return static_cast<unsigned>(ms) * rate / 1000; };
-        voice.tail_end += frames(synth.release);
-        voice.level = synth.level * velocity / 1000;
-        voice.waveform = synth.waveform;
-        voice.attack = frames(synth.attack);
-        voice.decay = frames(synth.decay);
-        voice.sustain = synth.sustain / 1000.0;
-        voice.reference = false;
-    }
-    return voice;
-}
-
-float voice_sample(const PlaybackVoice& voice, unsigned rate, std::uint64_t frame, bool production) noexcept {
-    const auto age = frame - voice.begin;
-    const auto cycles = voice.cycles_per_frame * static_cast<double>(age);
-    if (voice.reference) {
-        const auto fade = std::max(1u, rate / 200);
-        const auto ramp = std::min<std::uint64_t>({age, voice.end - frame - 1, fade});
-        const auto level = production ? voice.production_level : voice.level;
-        return static_cast<float>(std::sin(voice.radians_per_frame * static_cast<double>(age)) * level
-                                  * (static_cast<double>(ramp) / fade));
-    }
-    const auto envelope = frame < voice.end ? held_level(voice, age) :
-        held_level(voice, voice.end - voice.begin) *
-        (static_cast<double>(voice.tail_end - frame) / static_cast<double>(voice.tail_end - voice.end));
-    return static_cast<float>(oscillator(voice.waveform, cycles, voice.cycles_per_frame)
-                              * voice.level * envelope);
-}
-
 Tick playback_extent(const Project& project) noexcept {
     Tick extent{};
     for (const auto& track : project.tracks)
@@ -98,14 +16,24 @@ Tick playback_extent(const Project& project) noexcept {
     return extent;
 }
 
-PlaybackPlan prepare_playback(const Project& project, unsigned rate, std::stop_token stop) {
+PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices, std::stop_token stop) {
     validate(project);
     PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, playback_extent(project), 0, {}, {}, {}};
+    plan.historical_type = devices.historical().type;
+    plan.default_type = devices.default_type();
+    plan.historical_scale = devices.historical().live_scale;
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
     plan.frames = frame(plan.length);
     std::size_t occurrences = 0;
     for (const auto& track : project.tracks) {
         check_audio_stop(stop);
+        if (track.clips.empty()) continue;
+        const auto* provider = devices.resolve(track.instrument);
+        if (!provider) {
+            plan.unavailable.push_back(track.id);
+            continue;
+        }
+        const auto instrument = provider->prepare(devices.effective(track.instrument), rate);
         const auto initial = plan.voices.size();
         for (const auto& clip : track.clips) {
             check_audio_stop(stop);
@@ -118,13 +46,18 @@ PlaybackPlan prepare_playback(const Project& project, unsigned rate, std::stop_t
                 const auto& data = note.data;
                 const auto begin = frame({clip.start.value + data.start.value});
                 const auto end = frame({clip.start.value + data.start.value + data.duration.value});
-                auto voice = prepare_voice(track.instrument, rate, data, begin, end);
-                if (begin == end || voice.cycles_per_frame >= 0.5) continue;
+                if (begin == end) continue;
+                auto prepared = instrument.note({rate, data.pitch, data.velocity, end - begin});
+                if (!prepared.frames) continue;
+                if (prepared.frames > end - begin + std::uint64_t(rate) * 2)
+                    throw Error(ErrorCode::limit, "Instrument release exceeds the prepared note budget");
                 if (plan.voices.size() == playback_max_voices)
                     throw Error(ErrorCode::limit, "Playback supports up to 8192 sounding notes");
-                voice.channel = static_cast<std::uint16_t>(plan.tracks.size());
-                plan.frames = std::max(plan.frames, voice.tail_end);
-                plan.voices.push_back(voice);
+                const auto tail = begin + prepared.frames;
+                plan.frames = std::max(plan.frames, tail);
+                const auto mono_scale = provider->id == plan.historical_type ? plan.historical_scale : 1.0f;
+                plan.voices.push_back({begin, end, tail, std::move(prepared),
+                    static_cast<std::uint16_t>(plan.tracks.size()), mono_scale});
             }
         }
         if (plan.voices.size() != initial) plan.tracks.push_back(track.id);
@@ -145,6 +78,19 @@ PlaybackPlan prepare_playback(const Project& project, unsigned rate, std::stop_t
     for (auto node = leaf - 1; node > 0; --node)
         plan.subtree_end[node] = std::max(plan.subtree_end[node * 2], plan.subtree_end[node * 2 + 1]);
     return plan;
+}
+
+PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& state,
+                              unsigned rate, unsigned pitch, unsigned velocity) {
+    const auto* provider = devices.resolve(state);
+    if (!provider || rate == 0) return {};
+    const NoteRequest request{rate, pitch, velocity, rate / 6};
+    const auto& historical = devices.historical();
+    if (provider->id == historical.type && historical.audition_note) return historical.audition_note(request);
+    auto note = provider->prepare(devices.effective(state), rate).note(request);
+    if (note.frames > request.held_frames + std::uint64_t(rate) * 2)
+        throw Error(ErrorCode::limit, "Instrument audition exceeds its frame budget");
+    return note;
 }
 
 namespace {
@@ -177,8 +123,22 @@ void process_playback(const PlaybackPlan& plan, std::uint64_t first, std::span<f
     const auto last = first + std::min<std::uint64_t>(output.size(), plan.frames - first);
     visit_voices(plan, first, last, false, [&](std::size_t index) {
         const auto& voice = plan.voices[index];
-        for (auto frame = std::max(first, voice.begin); frame < std::min(last, voice.tail_end); ++frame)
-            output[static_cast<std::size_t>(frame - first)] += voice_sample(voice, plan.rate, frame);
+        const auto start = std::max(first, voice.begin);
+        const auto finish = std::min(last, voice.tail_end);
+        auto samples = output.subspan(static_cast<std::size_t>(start - first), static_cast<std::size_t>(finish - start));
+        if (voice.mono_scale == 1) {
+            voice.note.add(start - voice.begin, samples);
+            return;
+        }
+        std::array<float, playback_block> scratch;
+        for (std::size_t offset = 0; offset < samples.size();) {
+            const auto count = std::min(scratch.size(), samples.size() - offset);
+            auto block = std::span(scratch).first(count);
+            std::ranges::fill(block, 0.0f);
+            voice.note.add(start - voice.begin + offset, block);
+            for (std::size_t i = 0; i < count; ++i) samples[offset + i] += block[i] * voice.mono_scale;
+            offset += count;
+        }
     });
     for (auto& sample : output) sample = std::clamp(sample, -1.0f, 1.0f);
 }
@@ -187,15 +147,13 @@ float linear_gain(int gain) noexcept {
     return gain == silent_gain ? 0.0f : std::pow(10.0f, static_cast<float>(gain) / 2000.0f);
 }
 
-bool uses_production_mix(const Project& project) noexcept {
-    return project.master_gain != 0 || std::ranges::any_of(project.tracks, [](const Track& track) {
-        return track.mix != TrackMix{} || track.instrument.type != InstrumentType::reference_sine;
-    });
-}
-
 MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force_production) {
     MixPlan mix{{}, linear_gain(project.master_gain)};
-    const auto production = force_production || uses_production_mix(project);
+    const auto production = force_production || plan.historical_type.empty() || project.master_gain != 0 ||
+        std::ranges::any_of(project.tracks, [&plan](const Track& track) {
+            const auto& type = track.instrument.type.empty() ? plan.default_type : track.instrument.type;
+            return track.mix != TrackMix{} || type != plan.historical_type;
+        });
     mix.tracks.reserve(plan.tracks.size());
     const bool solo = std::ranges::any_of(project.tracks, [](const Track& track) { return track.mix.solo; });
     for (const auto& track : project.tracks) {
@@ -204,8 +162,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         if (!production) {
             // Express the historical live level in the same coefficient domain as production
             // so the first mix edit can interpolate from the actual previous output.
-            constexpr auto legacy_scale = 13.0f / 18.0f;
-            mix.tracks.push_back({legacy_scale, legacy_scale});
+            mix.tracks.push_back({plan.historical_scale, plan.historical_scale});
             continue;
         }
         const auto gain = track.mix.mute || (solo && !track.mix.solo) ? 0.0f : linear_gain(track.mix.gain);
@@ -246,8 +203,10 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         std::ranges::fill(mono, 0.0f);
         for (auto index = work.first[channel]; index != none; index = work.next[index]) {
             const auto& voice = plan.voices[index];
-            for (auto frame = std::max(first, voice.begin); frame < std::min(last, voice.tail_end); ++frame)
-                mono[static_cast<std::size_t>(frame - first)] += voice_sample(voice, plan.rate, frame, true);
+            const auto start = std::max(first, voice.begin);
+            const auto finish = std::min(last, voice.tail_end);
+            voice.note.add(start - voice.begin, mono.subspan(static_cast<std::size_t>(start - first),
+                           static_cast<std::size_t>(finish - start)));
         }
         StereoLevel peak;
         for (std::size_t j = 0; j < mono.size(); ++j) {

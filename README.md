@@ -29,7 +29,7 @@ KJ saves projects with a single writer and can recover an interrupted save. Open
 
 Use **Patterns** to build reusable single-lane MIDI phrases. **File → Open Harbor Signals** opens an editable 16-bar arrangement with linked repetitions and an independent variation. See the [desktop walkthrough](docs/engineering/midi-patterns.md#desktop-walkthrough) and [format migration](docs/engineering/project-formats.md).
 
-Use **Conductor** to edit tempo and meter points. **File → Open Lantern Crossing** opens a composition with stepped tempo, a 6/8 bridge, linked phrases and an independent reprise. Format 4 stores the maps, instruments and mix and opens formats 1–3 through copy-based migration. See the [timing walkthrough](docs/engineering/timing-maps.md#desktop-walkthrough).
+Use **Conductor** to edit tempo and meter points. **File → Open Lantern Crossing** opens a composition with stepped tempo, a 6/8 bridge, linked phrases and an independent reprise. Format 5 stores the maps, provider state and mix and opens formats 1–4 through copy-based migration. See the [timing walkthrough](docs/engineering/timing-maps.md#desktop-walkthrough) and [device provider contract](docs/engineering/device-providers.md).
 
 With a C++20 compiler, CMake 3.24 or newer and Ninja on PATH:
 
@@ -45,6 +45,7 @@ $kj = ".local/build/debug/bin/kj-headless.exe"
 & $kj validate .local/variation.kj
 & $kj render .local/variation.kj .local/variation.wav
 & $kj discover-production
+& $kj discover-devices
 & $kj render tests/fixtures/copper-coast.kj .local/copper-coast.wav --stereo
 ```
 

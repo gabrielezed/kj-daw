@@ -22,33 +22,6 @@ auto locate_source(auto& project, SourceId id) {
 
 } // namespace
 
-int SynthConfig::get(SynthParameter parameter) const {
-    switch (parameter) {
-    case SynthParameter::waveform: return static_cast<int>(waveform);
-    case SynthParameter::level: return level;
-    case SynthParameter::attack: return attack;
-    case SynthParameter::decay: return decay;
-    case SynthParameter::sustain: return sustain;
-    case SynthParameter::release: return release;
-    }
-    throw Error(ErrorCode::invalid, "Unknown synthesizer parameter");
-}
-
-void SynthConfig::set(SynthParameter parameter, int value) {
-    const auto index = static_cast<unsigned>(parameter);
-    require(index < std::size(synth_parameters), "Unknown synthesizer parameter");
-    const auto& info = synth_parameters[index];
-    require(value >= info.minimum && value <= info.maximum, "Synthesizer parameter outside its range");
-    switch (parameter) {
-    case SynthParameter::waveform: waveform = static_cast<Waveform>(value); break;
-    case SynthParameter::level: level = value; break;
-    case SynthParameter::attack: attack = value; break;
-    case SynthParameter::decay: decay = value; break;
-    case SynthParameter::sustain: sustain = value; break;
-    case SynthParameter::release: release = value; break;
-    }
-}
-
 Project::Project(std::string project_name, unsigned initial_tempo, std::uint64_t next_entity,
                  std::vector<Track> project_tracks, std::vector<MidiSource> project_sources,
                  std::uint64_t next_source)
@@ -112,20 +85,17 @@ void validate(const Project& project) {
                     note.data.velocity <= 127, "Invalid MIDI pitch or velocity");
         }
     }
+    std::size_t device_bytes{};
     for (const auto& track : project.tracks) {
         check_id(track.id);
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
                 track.mix.pan >= -pan_limit && track.mix.pan <= pan_limit, "Invalid track gain or pan");
-        const auto& instrument = track.instrument;
-        require(instrument.type == InstrumentType::reference_sine ||
-                instrument.type == InstrumentType::poly_synth, "Unknown instrument type");
-        require(instrument.type != InstrumentType::reference_sine || instrument.synth == SynthConfig{},
-                "Reference sine has no editable parameters");
-        for (const auto& info : synth_parameters) {
-            const auto value = instrument.synth.get(info.id);
-            require(value >= info.minimum && value <= info.maximum, "Invalid instrument parameter");
-        }
+        validate_device_state(track.instrument);
+        device_bytes += track.instrument.type.size() + track.instrument.opaque.size() +
+            track.instrument.parameters.size() * device_parameter_weight;
+        for (const auto& entry : track.instrument.parameters) device_bytes += entry.id.size();
+        if (device_bytes > max_project_device_bytes) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
         for (const auto& clip : track.clips) {
             check_id(clip.id);
             require(valid_name(clip.name), "Invalid clip name");

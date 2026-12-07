@@ -1,5 +1,13 @@
 # Instructions for KJ coding agents
 
+## Extension boundaries
+
+Generic infrastructure must depend on stable extension contracts, registered descriptors and capability discovery. The project model, commands, queries, storage, audio host, transport, mixer, generic editors and MCP adapter must not embed concrete identities, enumerations, parameters, factories, algorithms, editor layouts or feature inventories for extensible capabilities.
+
+Own concrete instruments, samplers, effects, plugin adapters, generators, presets, scripts, demonstration content and analysis extensions in independent modules or packages. Keep provider implementations, DSP, defaults and optional dedicated editors in those modules. Keep fixtures and experiments isolated, including temporary milestone work. Explicit registration belongs at a composition root. Historical concrete mappings belong in a narrow, versioned compatibility adapter.
+
+Adding a provider to an existing category must require only provider, verification and explicit registration changes. Justify and document genuine contract evolution separately. Verify dependency direction, ownership and extensibility before calling an extension complete. See [ownership and dependencies](docs/agents/architecture.md).
+
 Check the branch, working tree and relevant artifact. Read [current state](docs/agents/current-state.md), [handoff](docs/agents/handoff.md), [active milestone](docs/roadmap/active-milestone.md) and the assigned rows of the [backlog](docs/roadmap/backlog.md). Read the [Project Vision](PROJECT_VISION.md) before designing a feature, then use the [task index](docs/agents/README.md) to select contracts and checks. Owner direction and approved specifications take precedence over ADRs and milestones. Treat implementation and test results as evidence.
 
 - Inspect branch, changes and local artifacts before editing. Preserve owner projects and locally approved artifacts. Read [workspace hygiene](docs/agents/workspace-hygiene.md) before cleanup or fixture runs.

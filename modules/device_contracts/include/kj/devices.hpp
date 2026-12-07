@@ -1,0 +1,133 @@
+#pragma once
+
+#include <kj/foundation.hpp>
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <span>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
+namespace kj {
+
+using ParameterValue = std::variant<bool, std::int32_t, double>;
+struct DeviceParameter {
+    std::string id;
+    ParameterValue value;
+    bool operator==(const DeviceParameter&) const = default;
+};
+struct DeviceState {
+    std::string type; // Fully qualified provider/device identifier. Empty selects the composition default.
+    unsigned schema{};
+    std::vector<DeviceParameter> parameters{};
+    std::vector<std::uint8_t> opaque{};
+    bool operator==(const DeviceState&) const = default;
+};
+
+inline constexpr std::size_t device_max_parameters = 64;
+inline constexpr std::size_t device_max_opaque = 8192;
+inline constexpr std::size_t device_parameter_weight = 16;
+bool valid_device_id(std::string_view) noexcept;
+void validate_device_state(const DeviceState&);
+std::string encode_parameter(const ParameterValue&);
+ParameterValue decode_parameter(std::string_view);
+
+enum class ParameterKind { boolean, integer, continuous, choice };
+struct ParameterChoice { std::int32_t value; std::string_view label; };
+struct ParameterDescriptor {
+    std::string_view id, label, unit;
+    ParameterKind kind;
+    double minimum, maximum, step;
+    ParameterValue initial;
+    std::span<const ParameterChoice> choices{};
+};
+void validate_parameter(const ParameterDescriptor&, const ParameterValue&);
+
+// Each operation adds its block at the supplied absolute offset from note-on.
+// A provider reconstructs at any offset with bounded work and owns its immutable resources.
+// Per-invocation mutable DSP state is permitted; shared resources are read-only.
+struct PreparedNote {
+    std::uint64_t frames{};
+    std::shared_ptr<const void> resource{};
+
+    template<class Payload, void (*Add)(const Payload&, const void*, std::uint64_t, std::span<float>) noexcept>
+    static PreparedNote make(std::uint64_t frames, const Payload& payload, std::shared_ptr<const void> resource = {}) {
+        static_assert(std::is_trivially_copyable_v<Payload> && sizeof(Payload) <= 64);
+        PreparedNote note;
+        note.frames = frames;
+        note.resource = std::move(resource);
+        std::memcpy(note.data_.data(), &payload, sizeof payload);
+        note.add_ = [](const PreparedNote& prepared, std::uint64_t offset, std::span<float> output) noexcept {
+            Payload local{};
+            std::memcpy(&local, prepared.data_.data(), sizeof local);
+            Add(local, prepared.resource.get(), offset, output);
+        };
+        return note;
+    }
+
+    void add(std::uint64_t offset, std::span<float> output) const noexcept {
+        if (add_ && offset < frames)
+            add_(*this, offset, output.first(std::min<std::uint64_t>(output.size(), frames - offset)));
+    }
+
+private:
+    std::array<std::byte, 64> data_{};
+    void (*add_)(const PreparedNote&, std::uint64_t, std::span<float>) noexcept{};
+};
+
+struct NoteRequest { unsigned rate, pitch, velocity; std::uint64_t held_frames; };
+struct PreparedInstrument {
+    std::shared_ptr<const void> state;
+    PreparedNote (*prepare_note)(const void*, NoteRequest);
+    PreparedNote note(NoteRequest request) const { return prepare_note(state.get(), request); }
+};
+
+// The registered category in this slice consumes MIDI note occurrences and produces mono float audio.
+struct InstrumentProvider {
+    std::string_view id, name;
+    unsigned schema;
+    std::span<const ParameterDescriptor> parameters;
+    PreparedInstrument (*prepare)(const DeviceState&, unsigned);
+    void (*validate)(const DeviceState&){};
+    DeviceState (*migrate)(const DeviceState&){};
+};
+
+// Explicit compatibility capability. Only the composition root installs one.
+struct HistoricalInstrument {
+    std::string_view type;
+    float live_scale{1};
+    PreparedNote (*mono_note)(NoteRequest){};
+    PreparedNote (*audition_note)(NoteRequest){};
+};
+
+class DeviceCatalog {
+public:
+    DeviceCatalog() = default;
+    DeviceCatalog(std::initializer_list<const InstrumentProvider*> instruments, std::string_view default_type,
+                  HistoricalInstrument historical = {})
+        : DeviceCatalog(std::span(instruments.begin(), instruments.size()), default_type, historical) {}
+    DeviceCatalog(std::span<const InstrumentProvider* const> instruments, std::string_view default_type,
+                  HistoricalInstrument historical = {});
+    std::span<const InstrumentProvider* const> instruments() const noexcept { return instruments_; }
+    const InstrumentProvider* find(std::string_view type) const noexcept;
+    const InstrumentProvider* resolve(const DeviceState&) const noexcept;
+    DeviceState defaults(std::string_view type) const;
+    DeviceState effective(const DeviceState&) const;
+    const ParameterDescriptor& parameter(const DeviceState&, std::string_view id) const;
+    const HistoricalInstrument& historical() const noexcept { return historical_; }
+    std::string_view default_type() const noexcept { return default_; }
+
+private:
+    std::vector<const InstrumentProvider*> instruments_;
+    std::string default_;
+    HistoricalInstrument historical_;
+};
+
+inline const DeviceCatalog empty_device_catalog;
+const ParameterValue* device_value(const DeviceState&, std::string_view) noexcept;
+std::string device_label(const DeviceCatalog&, const DeviceState&);
+
+} // namespace kj

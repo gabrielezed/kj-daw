@@ -1,6 +1,6 @@
 # Persistence and assets
 
-**Contract for REQ-04.** KJ reads UTF-8 line-oriented formats 1–4 and writes format 4. Files begin with `KJ-PROJECT VERSION`, use decimal integers and quoted strings with backslash escaping, and end with `end`. Records are bounded at 1,024 bytes. Readers accept LF, CRLF and an EOF-terminated final record. Writers use LF without BOM. Unknown versions, malformed records and invalid object graphs fail before use.
+**Contract for REQ-04.** KJ reads UTF-8 line-oriented formats 1–5 and writes format 5. Files begin with `KJ-PROJECT VERSION`, use decimal integers and quoted strings with backslash escaping, and end with `end`. Records are bounded at 1,024 bytes. Readers accept LF, CRLF and an EOF-terminated final record. Writers use LF without BOM. Unknown file versions, malformed records and invalid object graphs fail before use. Structurally valid device state remains readable when its provider is unavailable.
 
 Project publication follows the [recovery state machine](../engineering/project-recovery.md). It requires exclusive writer ownership, a checked on-disk base and a flushed, re-read candidate before same-volume publication. Recovery uses persisted content identity and explicit owner choices when the published file and candidate coexist. Read-only clients can read the published snapshot. CLI apply requires a separate destination and refuses to replace a project it cannot validate.
 

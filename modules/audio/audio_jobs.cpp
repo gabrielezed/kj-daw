@@ -165,7 +165,7 @@ struct AudioJobs::Impl {
     }
 };
 
-AudioJobs::AudioJobs() : impl_(std::make_unique<Impl>()) {}
+AudioJobs::AudioJobs(const DeviceCatalog& devices) : devices_(devices), impl_(std::make_unique<Impl>()) {}
 AudioJobs::~AudioJobs() = default;
 
 void AudioJobs::check_capacity() const {
@@ -175,6 +175,10 @@ void AudioJobs::check_capacity() const {
 
 AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderSource source, RenderConfig config) {
     if (!source.project) throw Error(ErrorCode::invalid, "Invalid render source");
+    if (config.production_stereo &&
+        std::ranges::any_of(source.project->tracks, [this](const Track& track) {
+            return !track.clips.empty() && !devices_.resolve(track.instrument);
+        })) throw Error(ErrorCode::missing, "Production render requires an unavailable instrument");
     const TempoIndex timing{source.project->tempos, config.sample_rate};
     const auto bytes = render_frame_budget(config, timing) * sizeof(std::int16_t) *
                        (config.production_stereo ? 2 : 1);
@@ -183,8 +187,8 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
     if (bytes > pcm_limit - impl_->pcm.load()) throw Error(ErrorCode::limit, "Audio result memory budget exhausted");
     auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::render);
     job.work.reservation = std::make_shared<Reservation>(impl_->pcm, bytes);
-    job.work.process = [source = std::move(source), config](JobWork& work, std::stop_token stop) {
-        auto signal = std::make_shared<ReferenceSignal>(render_signal(*source.project, config, stop));
+    job.work.process = [source = std::move(source), config, devices = &devices_](JobWork& work, std::stop_token stop) {
+        auto signal = std::make_shared<ReferenceSignal>(render_signal(*source.project, config, *devices, stop));
         const auto frames = signal->audio.frame_count();
         const auto channels = signal->audio.channels();
         work.render = RenderDescription{source.session, source.candidate, source.base_revision,

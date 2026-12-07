@@ -1,3 +1,4 @@
+#include "../test_devices.hpp"
 #include <kj/playback.hpp>
 #include <kj/persistence.hpp>
 
@@ -19,7 +20,7 @@ int main() {
         const auto start = Clock::now();
         const TempoIndex timing(project.tempos, rate);
         const auto prepared = Clock::now();
-        const auto plan = prepare_playback(project, rate);
+        const auto plan = prepare_playback(project, rate, kj::test::devices());
         const auto planned = Clock::now();
         std::uint32_t random = 1;
         std::uint64_t total_frames = 0, total_ticks = 0;

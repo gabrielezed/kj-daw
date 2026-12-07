@@ -1,10 +1,12 @@
 #include <kj/api.hpp>
 #include <kj/records.hpp>
+#include "legacy_device_api.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <type_traits>
+#include <iomanip>
 
 namespace kj {
 namespace {
@@ -116,10 +118,6 @@ constexpr std::array operations{
         "sources.quantize-notes", "source:sourceId step:tick notes:noteIds"),
     operation<[](Record& r) { return DuplicateSourceNotes{entity<SourceId>(r), note_ids(r)}; }>(
         "sources.duplicate-notes", "source:sourceId notes:noteIds"),
-    operation<[](Record& r) { return SetTrackInstrument{entity<TrackId>(r), static_cast<InstrumentType>(r.integer<unsigned>())}; }>(
-        "tracks.set-instrument", "track:trackId instrument:u32"),
-    operation<[](Record& r) { return SetSynthParameter{entity<TrackId>(r), static_cast<SynthParameter>(r.integer<unsigned>()),
-            r.integer<int>()}; }>("instruments.set-parameter", "track:trackId parameter:u32 value:i32"),
     operation<[](Record& r) { return SetTrackGain{entity<TrackId>(r), r.integer<int>()}; }>(
         "tracks.set-gain", "track:trackId gain:i32"),
     operation<[](Record& r) { return SetTrackPan{entity<TrackId>(r), r.integer<int>()}; }>(
@@ -129,6 +127,12 @@ constexpr std::array operations{
     operation<[](Record& r) { return SetTrackSolo{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-solo", "track:trackId solo:u32"),
     operation<[](Record& r) { return SetMasterGain{r.integer<int>()}; }>("master.set-gain", "gain:i32"),
+    operation<[](Record& r) { return AssignInstrument{entity<TrackId>(r), r.name()}; }>(
+        "devices.assign-instrument", "track:trackId type:string"),
+    operation<[](Record& r) { return SetDeviceParameter{entity<TrackId>(r), r.name(), decode_parameter(r.name())}; }>(
+        "devices.set-parameter", "track:trackId parameter:string value:string"),
+    operation<[](Record& r) { return ResetDeviceParameters{entity<TrackId>(r)}; }>(
+        "devices.reset-parameters", "track:trackId"),
 };
 static_assert([] {
     if (operations.size() != std::variant_size_v<Command>) return false;
@@ -165,13 +169,9 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (type == "noteIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "string") {
-            out << ",\"maxUtf8Bytes\":160";
-        } else if (key == "instrument") {
-            out << ",\"minimum\":0,\"maximum\":1";
-        } else if (key == "parameter") {
-            out << ",\"minimum\":0,\"maximum\":" << std::size(synth_parameters) - 1;
-        } else if (key == "value") {
-            out << ",\"minimum\":0,\"maximum\":2000";
+            out << ",\"maxUtf8Bytes\":" << (operation_name.starts_with("devices.") ? 96 : 160);
+            if (operation_name == "devices.set-parameter" && key == "value")
+                out << ",\"encoding\":\"b:0|b:1|i:<integer>|f:<decimal>\"";
         } else if (key == "gain") {
             out << ",\"unit\":\"centi-dB\",\"minimum\":" << silent_gain << ",\"maximum\":" << max_gain
                 << ",\"default\":0,\"silenceValue\":" << silent_gain;
@@ -205,33 +205,46 @@ std::vector<Command> read_batch(std::istream& stream) {
         Record record(line);
         const auto name = record.word();
         const auto op = std::ranges::find(operations, name, &Operation::name);
-        if (op == operations.end()) throw Error(ErrorCode::format, "Unknown command");
-        commands.push_back(op->parse(record));
+        if (op != operations.end()) commands.push_back(op->parse(record));
+        else {
+            const auto aliases = legacy::device_operations();
+            const auto alias = std::ranges::find(aliases, name, &legacy::Operation::name);
+            if (alias == aliases.end()) throw Error(ErrorCode::format, "Unknown command");
+            commands.push_back(alias->read(record));
+        }
         record.end();
     }
     return commands;
 }
 
-void write_discovery(std::ostream& stream, bool timing, bool production) {
+void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discovery profile) {
     stream << "{\"apiVersion\":" << api_version << ",\"ticksPerQuarter\":" << ticks_per_quarter
            << ",\"maxBatch\":" << max_batch << ",\"maxRecordBytes\":" << max_record_bytes << ",\"commands\":[\n";
     bool first = true;
-    for (const auto& op : operations) {
-        if (!timing && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;
-        if (!production && op.kind >= command_index<SetTrackInstrument>(
-            std::make_index_sequence<std::variant_size_v<Command>>{})) continue;
+    const auto emit = [&](std::string_view name, std::string_view input, auto fields) {
         if (!first) stream << ",\n";
         first = false;
-        stream << "  {\"name\":\"" << op.name << "\",\"input\":\"" << op.input
+        stream << "  {\"name\":\"" << name << "\",\"input\":\"" << input
                << "\",\"permission\":\"project.write\",\"fields\":";
-        write_fields(stream, op.input, op.name);
+        fields();
         stream << ",\"output\":\"snapshot and created IDs\",\"history\":\"one step per changed batch\""
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
+    };
+    for (const auto& op : operations) {
+        if (profile == Discovery::legacy && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;
+        if (op.name == "tracks.set-gain") {
+            if (profile == Discovery::legacy || profile == Discovery::timing) break;
+            if (profile == Discovery::production)
+                for (const auto& alias : legacy::device_operations())
+                    emit(alias.name, alias.fields, [&] { legacy::write_device_fields(stream, alias.name); });
+        }
+        if (op.name.starts_with("devices.") && profile != Discovery::devices) continue;
+        emit(op.name, op.input, [&] { write_fields(stream, op.input, op.name); });
     }
     stream << "\n]";
-    if (production) {
+    if (profile == Discovery::production || profile == Discovery::devices) {
         stream << ",\"instrumentTypes\":";
-        write_instrument_types(stream);
+        write_instrument_types(stream, devices, profile == Discovery::production);
     }
     stream << ",\"queries\":[\"project.snapshot\"],"
               "\"transactions\":[\"preview\",\"commit\",\"undo\",\"redo\"],"
@@ -240,21 +253,73 @@ void write_discovery(std::ostream& stream, bool timing, bool production) {
               "\"history\":\"in-process\"}}\n";
 }
 
-void write_instrument_types(std::ostream& stream) {
-    stream << "[{\"id\":0,\"name\":\"reference-sine\",\"parameters\":[]},"
-              "{\"id\":1,\"name\":\"poly-synth\",\"parameters\":[";
+namespace {
+void write_value(std::ostream& stream, const ParameterValue& value) {
+    if (const auto* boolean = std::get_if<bool>(&value)) stream << (*boolean ? "true" : "false");
+    else stream << encode_parameter(value).substr(2);
+}
+}
+
+void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, bool historical) {
+    if (historical) {
+        legacy::write_instruments(stream, devices);
+        return;
+    }
+    stream << '[';
+    bool first_type = true;
+    for (const auto* provider : devices.instruments()) {
+        if (!first_type) stream << ',';
+        first_type = false;
+        stream << "{\"id\":" << std::quoted(provider->id) << ",\"name\":" << std::quoted(provider->name)
+            << ",\"schema\":" << provider->schema << ",\"category\":\"instrument\",\"events\":\"midi-notes\","
+               "\"outputs\":1,\"available\":true,\"parameters\":[";
+        bool first = true;
+        for (const auto& parameter : provider->parameters) {
+            if (!first) stream << ',';
+            first = false;
+            constexpr std::string_view kinds[]{"boolean", "integer", "continuous", "choice"};
+            stream << "{\"id\":" << std::quoted(parameter.id) << ",\"label\":" << std::quoted(parameter.label)
+                << ",\"type\":" << std::quoted(kinds[static_cast<std::size_t>(parameter.kind)])
+                << ",\"unit\":" << std::quoted(parameter.unit) << ",\"minimum\":" << parameter.minimum
+                << ",\"maximum\":" << parameter.maximum << ",\"step\":" << parameter.step << ",\"default\":";
+            write_value(stream, parameter.initial);
+            stream << ",\"choices\":[";
+            bool first_choice = true;
+            for (const auto& choice : parameter.choices) {
+                if (!first_choice) stream << ',';
+                first_choice = false;
+                stream << "{\"value\":" << choice.value << ",\"label\":" << std::quoted(choice.label) << '}';
+            }
+            stream << "]}";
+        }
+        stream << "]}";
+    }
+    stream << ']';
+}
+
+void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, const DeviceState& original, bool historical) {
+    const auto available = catalog.resolve(original) != nullptr;
+    auto state = original;
+    bool usable = available;
+    if (available) {
+        try { state = catalog.effective(original); }
+        catch (const Error&) { usable = false; }
+    }
+    stream << "{\"type\":";
+    if (!historical) stream << std::quoted(state.type);
+    else if (const auto ordinal = legacy::legacy_type(catalog, state)) stream << *ordinal;
+    else stream << "null";
+    stream << ",\"deviceType\":" << std::quoted(state.type) << ",\"schema\":" << state.schema
+           << ",\"available\":" << (usable ? "true" : "false")
+           << ",\"opaqueBytes\":" << state.opaque.size() << ",\"parameters\":{";
     bool first = true;
-    for (const auto& parameter : synth_parameters) {
+    for (const auto& parameter : state.parameters) {
         if (!first) stream << ',';
         first = false;
-        stream << "{\"id\":" << static_cast<unsigned>(parameter.id) << ",\"name\":\"" << parameter.name
-               << "\",\"type\":\"integer\",\"unit\":\"" << parameter.unit << "\",\"minimum\":" << parameter.minimum
-               << ",\"maximum\":" << parameter.maximum << ",\"default\":" << parameter.initial;
-        if (parameter.id == SynthParameter::waveform)
-            stream << ",\"choices\":[\"sine\",\"triangle\",\"saw\",\"square\"]";
-        stream << '}';
+        stream << std::quoted(parameter.id) << ':';
+        write_value(stream, parameter.value);
     }
-    stream << "]}]";
+    stream << "}}";
 }
 
 } // namespace kj

@@ -5,16 +5,22 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | Target | Direct dependencies | Owns |
 | --- | --- | --- |
 | foundation | C++ standard library | Units, typed IDs, error codes, bounded record parsing |
-| project | foundation | Canonical value model, ownership and invariants |
+| device_contracts | foundation | Bounded device values, descriptors, catalog and prepared note interface |
+| compatibility | device_contracts | Frozen numeric identities and historical format 1–4 mappings |
+| project | device_contracts | Canonical value model, ownership and structural invariants |
 | commands | project, Threads | Serialized edits, base revisions, snapshots and bounded history |
-| api | commands | Versioned discovery and text batch adapter |
+| api | commands, compatibility | Descriptor-backed discovery and versioned text batch and legacy alias adapters |
 | platform | foundation, Windows security/I/O and Threads for desktop IPC | Native writer ownership, durability operations, staged replacement and local named pipe |
-| persistence | project, platform | Historical project decoders, file loading and recoverable publication |
-| audio | project, platform, Threads | Reference synthesis, signal analysis, bounded offline worker and WAV sink |
-| headless | api, persistence, audio | Process composition, arguments and exit status |
-| desktop (optional) | api, persistence, audio, JUCE GUI basics and audio devices, platform on Windows | Native lifecycle, workspace session host, authorization gateway and transport/device adapters |
+| persistence | project, platform, compatibility | Versioned device state, historical project decoders and recoverable publication |
+| audio | project, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
+| reference_sine, poly_synth | device_contracts | Independent production instrument descriptions, validation and processing |
+| application_devices | device_contracts, reference_sine, poly_synth | Explicit static product catalog |
+| headless | api, persistence, audio, application_devices | Process composition, arguments and exit status |
+| desktop (optional) | api, persistence, audio, application_devices, JUCE GUI basics and audio devices, platform on Windows | Native lifecycle, examples menu, workspace session host, authorization gateway and transport/device adapters |
 | MCP service (separate process) | Official Python MCP SDK, pywin32, live protocol 1 | stdio, musical and runtime schema translation, bounded pipe client, private grant and request lifecycle |
 
 The control domain owns snapshots and commands. An offline renderer reads an immutable snapshot. The desktop control thread prepares a reference plan and publishes to the audio block boundary. The future graph bridge extends this boundary with prepared graph resources. Desktop and MCP are clients of the same operations. Keep DSP, graph, history, assets, transport, plugin hosting and scripting contracts in the relevant specifications until each has a substantive implementation. Split modules further when their required dependency or lifecycle differs.
 
 Extend CMake with narrow direct dependencies. A model or command target may not import a GUI, device, scripting engine or plugin ABI. [System contract](../specifications/02-system-architecture.md)
+
+Generic infrastructure depends on extension contracts. Provider libraries depend on the same contracts, with inverse assembly at a composition root. The [provider guide](../engineering/device-providers.md) owns state, descriptor, runtime and registration details. CMake validates direct core links. CTest audits sensitive source boundaries and links and runs a separate provider-free core. The two legacy mapping files are explicit exceptions for historical schemas and wire aliases. Demo names and file selection live at the desktop composition root. Desktop verification code and the third provider compile only for test compositions.

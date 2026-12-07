@@ -29,13 +29,12 @@ set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
-    "${PROJECT_SOURCE_DIR}/modules/ui/workspace/WorkspaceVerification.cpp"
 )
 target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
 if(MSVC)
     set_source_files_properties(${KJ_DESKTOP_SOURCES} PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
 endif()
-target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_audio
+target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_audio kj_application_devices
     juce::juce_gui_basics juce::juce_audio_devices
 )
 if(WIN32)
@@ -53,6 +52,12 @@ add_custom_command(TARGET kj-desktop POST_BUILD
             "$<TARGET_FILE_DIR:kj-desktop>"
 )
 if(BUILD_TESTING)
+    target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
+    set(verification_source "${PROJECT_SOURCE_DIR}/tests/desktop/WorkspaceVerification.cpp")
+    target_sources(kj-desktop PRIVATE "${verification_source}")
+    if(MSVC)
+        set_source_files_properties("${verification_source}" PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
+    endif()
     add_test(NAME desktop-workflow
         COMMAND kj-desktop --verify-ui "${CMAKE_BINARY_DIR}/desktop-verification")
     set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
@@ -61,6 +66,20 @@ if(BUILD_TESTING)
     set_tests_properties(production-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
     if(WIN32)
         target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_LIVE_VERIFICATION=1)
+        juce_add_gui_app(kj-provider-test-desktop PRODUCT_NAME "KJ Provider Verification" COMPANY_NAME "KJ")
+        target_compile_features(kj-provider-test-desktop PRIVATE cxx_std_20)
+        set_source_files_properties("${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
+            PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
+        target_sources(kj-provider-test-desktop PRIVATE
+            "${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
+        target_include_directories(kj-provider-test-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
+        target_compile_definitions(kj-provider-test-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+        target_link_libraries(kj-provider-test-desktop PRIVATE kj_api kj_platform kj_persistence kj_audio
+            kj_application_devices kj_test_provider juce::juce_gui_basics juce::juce_audio_devices)
+        add_test(NAME device-provider-editor COMMAND kj-provider-test-desktop
+            --verify-ui "${CMAKE_BINARY_DIR}/provider-editor-verification")
+        set_tests_properties(device-provider-editor PROPERTIES LABELS "desktop;architecture" TIMEOUT 20)
         add_test(NAME timeline-desktop-workflow
             COMMAND kj-desktop --verify-timeline-ui "${CMAKE_BINARY_DIR}/timeline-verification")
         set_tests_properties(timeline-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)

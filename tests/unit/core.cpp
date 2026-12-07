@@ -1,3 +1,4 @@
+#include "../test_devices.hpp"
 #include <kj/api.hpp>
 #include <kj/persistence.hpp>
 #include <kj/render.hpp>
@@ -208,27 +209,27 @@ TEST_CASE("Malformed and unsupported project inputs fail closed", "[persistence]
 
 TEST_CASE("The offline renderer aligns silence, notes and clip boundaries", "[audio]") {
     const auto source = project();
-    const auto audio = kj::render_reference(source);
+    const auto audio = kj::render_reference(source, kj::test::devices());
     REQUIRE(audio.mono.size() == 72'000);
     CHECK(std::ranges::all_of(audio.mono.begin(), audio.mono.begin() + 30'000, [](auto s) { return s == 0; }));
     CHECK(std::ranges::any_of(audio.mono.begin() + 30'000, audio.mono.begin() + 42'000, [](auto s) { return s > 1'000; }));
     CHECK(std::ranges::all_of(audio.mono.begin() + 42'000, audio.mono.end(), [](auto s) { return s == 0; }));
-    CHECK(kj::render_reference(source).mono == audio.mono);
+    CHECK(kj::render_reference(source, kj::test::devices()).mono == audio.mono);
     auto large = source;
     large.tracks.front().clips.front().length = {kj::max_tick - 960};
     large.sources.front().length = {kj::max_tick - 960};
-    CHECK_THROWS_AS(kj::render_reference(large), kj::Error);
+    CHECK_THROWS_AS(kj::render_reference(large, kj::test::devices()), kj::Error);
 }
 
 TEST_CASE("Velocity affects signal amplitude and simultaneous voices mix", "[audio]") {
     auto source = project();
-    const auto loud = kj::render_reference(source);
+    const auto loud = kj::render_reference(source, kj::test::devices());
     auto& notes = source.sources.front().notes;
     notes.front().data.velocity = 50;
-    const auto soft = kj::render_reference(source);
+    const auto soft = kj::render_reference(source, kj::test::devices());
     source.next_id++;
     notes.push_back({{4}, notes.front().data});
-    const auto doubled = kj::render_reference(source);
+    const auto doubled = kj::render_reference(source, kj::test::devices());
     const auto peak = [](const kj::OfflineAudio& audio) { return std::ranges::max(audio.mono); };
     CHECK(std::abs(peak(soft) * 2 - peak(loud)) <= 1);
     CHECK(doubled.mono == loud.mono);
@@ -296,13 +297,13 @@ TEST_CASE("Linked placements share one source and Make Unique detaches its notes
     CHECK(linked.created == std::vector<std::uint64_t>{4, 5, 6});
     CHECK(linked.created_sources.empty());
     CHECK(linked.state.project->sources.size() == 1);
-    REQUIRE(prepare_playback(*linked.state.project, 48'000).voices.size() == 3);
+    REQUIRE(prepare_playback(*linked.state.project, 48'000, kj::test::devices()).voices.size() == 3);
     const auto& original_notes = linked.state.project->sources.front().notes;
     REQUIRE(original_notes.size() == 1);
 
     const Command shared_edit[]{MoveNotes{{4}, {240}, 0, {{3}}}};
     const auto shared = session.commit(1, shared_edit);
-    const auto placed = prepare_playback(*shared.state.project, 48'000);
+    const auto placed = prepare_playback(*shared.state.project, 48'000, kj::test::devices());
     REQUIRE(placed.voices.size() == 3);
     CHECK(placed.voices[0].begin == frame_at({1440}, 120'000, 48'000).value);
     CHECK(placed.voices[1].begin == frame_at({3360}, 120'000, 48'000).value);
@@ -310,9 +311,9 @@ TEST_CASE("Linked placements share one source and Make Unique detaches its notes
 
     const Command overlap[]{MoveClip{{4}, {1}, {960}}};
     const auto overlapping = session.preview(2, overlap);
-    const auto plan = prepare_playback(*overlapping.state.project, 48'000);
+    const auto plan = prepare_playback(*overlapping.state.project, 48'000, kj::test::devices());
     CHECK(plan.voices[0].begin == plan.voices[1].begin);
-    CHECK(render_reference(*overlapping.state.project).mono != render_reference(*shared.state.project).mono);
+    CHECK(render_reference(*overlapping.state.project, kj::test::devices()).mono != render_reference(*shared.state.project, kj::test::devices()).mono);
 
     const Command reject[]{ResizeClip{{4}, {3840}}};
     CHECK_THROWS_AS(session.commit(2, reject), Error);
@@ -329,7 +330,7 @@ TEST_CASE("Linked placements share one source and Make Unique detaches its notes
     CHECK(candidate.created_sources == std::vector<SourceId>{{2}});
     CHECK(candidate.created == std::vector<std::uint64_t>{7});
     CHECK(*candidate.state.project == *edited.state.project);
-    CHECK(render_reference(*candidate.state.project).mono == render_reference(*edited.state.project).mono);
+    CHECK(render_reference(*candidate.state.project, kj::test::devices()).mono == render_reference(*edited.state.project, kj::test::devices()).mono);
     const auto& clip = edited.state.project->tracks.back().clips.front();
     CHECK(clip.id.value == 6);
     CHECK(clip.start.value == 4800);
@@ -370,9 +371,9 @@ TEST_CASE("Repeated source notes are bounded as runtime work", "[audio]") {
     for (int i = 0; i < 1000; ++i)
         clips.push_back({{score.next_id++}, "Repeat", {1000}, {1000}, source.id});
     validate(score);
-    CHECK_THROWS_AS(prepare_playback(score, 48'000), Error);
-    CHECK_THROWS_AS(render_reference(score), Error);
-    CHECK(render_signal(score, {48'000, TickRange{{0}, {1000}}}).scheduled_note_frames == 25'000);
+    CHECK_THROWS_AS(prepare_playback(score, 48'000, kj::test::devices()), Error);
+    CHECK_THROWS_AS(render_reference(score, kj::test::devices()), Error);
+    CHECK(render_signal(score, {48'000, TickRange{{0}, {1000}}}, kj::test::devices()).scheduled_note_frames == 25'000);
 }
 
 TEST_CASE("Format 1 clips with identical content migrate independently", "[persistence]") {
@@ -416,7 +417,7 @@ TEST_CASE("Playback uses half-open timing and reconstructs phases after seek", "
     auto composition = project();
     composition.sources.front().notes.push_back({{4}, {{240}, {480}, 72, 90}});
     composition.next_id = 5;
-    const auto plan = kj::prepare_playback(composition, 48000);
+    const auto plan = kj::prepare_playback(composition, 48000, kj::test::devices());
     REQUIRE(plan.voices.size() == 2);
     REQUIRE(plan.voices[0].begin == 30000);
     REQUIRE(plan.voices[0].end == 42000);
@@ -430,5 +431,5 @@ TEST_CASE("Playback uses half-open timing and reconstructs phases after seek", "
     kj::process_playback(plan, 42000, after_seek);
     CHECK(std::ranges::all_of(after_seek, [](float s) { return s == 0; }));
     CHECK(kj::playback_tick(plan, 42000).value == 1680);
-    CHECK_THROWS_AS(kj::prepare_playback(composition, 441), kj::Error);
+    CHECK_THROWS_AS(kj::prepare_playback(composition, 441, kj::test::devices()), kj::Error);
 }

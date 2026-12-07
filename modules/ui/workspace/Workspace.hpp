@@ -15,18 +15,21 @@
 namespace kj::ui {
 
 enum Action {
-    new_project = 1, open_project, open_demo, save, save_as, export_wave,
+    new_project = 1, open_project, save, save_as, export_wave,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
     live_enable, live_review, live_revoke, live_disable, recover_project,
-    pattern_library, duplicate_linked, make_unique, open_pattern_demo,
-    conductor_view, tempo_at_playhead, meter_at_playhead, open_timing_demo, instrument_view,
-    mixer_view, export_reference_wave, open_production_demo
+    pattern_library, duplicate_linked, make_unique,
+    conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
+    mixer_view, export_reference_wave, example_action = 1000
 };
+
+struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
 
 class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
 public:
-    explicit Workspace(juce::PropertiesFile* preferences = nullptr, bool silent_audio = false);
+    explicit Workspace(const DeviceCatalog&, juce::PropertiesFile* preferences = nullptr, bool silent_audio = false,
+                       std::span<const ExampleProject> examples = {});
     ~Workspace() override;
     void resized() override;
     void paint(juce::Graphics&) override;
@@ -35,6 +38,7 @@ public:
     void request_close(std::function<void()> continuation);
     void stop_live();
     bool load(const juce::File& file, bool as_copy = false);
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     bool capture(const juce::File& folder, const juce::File& fixture);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);
@@ -43,9 +47,10 @@ public:
     int verify_live(const juce::File& folder, const juce::String& mode);
     void verify_timeline_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
 #endif
+    int verify_device(const juce::File& folder);
+    int verify_production_device(const juce::File& folder);
+#endif
     static juce::String build_details();
-    static int verify_device(const juce::File& folder);
-    static int verify_production_device(const juce::File& folder);
 
     std::function<void(juce::String)> title_changed;
 
@@ -90,6 +95,7 @@ private:
     };
 
     juce::PropertiesFile* preferences;
+    std::span<const ExampleProject> examples;
     Theme theme;
     WorkspaceState state;
     Transport transport;
@@ -104,7 +110,7 @@ private:
     InstrumentEditor instrument_editor{state, theme};
     Mixer mixer{state, theme};
     std::optional<TrackId> audition_track;
-    Instrument audition_instrument{};
+    DeviceState audition_instrument{};
     PatternLibrary patterns{state, theme};
     std::unique_ptr<juce::CallOutBox> properties_popup;
     juce::MenuBarComponent menu;
@@ -156,7 +162,6 @@ private:
     void audition_note(unsigned pitch, unsigned velocity, TrackId);
     void edit_selection(int action);
     bool nudge(const juce::KeyPress&);
-    juce::File demo_file() const;
 };
 
 } // namespace kj::ui

@@ -53,7 +53,7 @@ public:
     static constexpr auto lifetime = std::chrono::minutes(2);
     static constexpr auto expiry_notice = std::chrono::seconds(30);
 
-    AudioJobs();
+    explicit AudioJobs(const DeviceCatalog&);
     ~AudioJobs();
     AudioJobs(const AudioJobs&) = delete;
     AudioJobs& operator=(const AudioJobs&) = delete;
@@ -71,6 +71,7 @@ public:
 
 private:
     struct Impl;
+    const DeviceCatalog& devices_;
     std::unique_ptr<Impl> impl_;
 };
 

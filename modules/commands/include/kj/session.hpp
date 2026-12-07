@@ -23,8 +23,9 @@ struct RemoveMeterPoint { MeterPointId point; };
 struct AddTrack { std::string name; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
-struct SetTrackInstrument { TrackId track; InstrumentType type; };
-struct SetSynthParameter { TrackId track; SynthParameter parameter; int value; };
+struct AssignInstrument { TrackId track; std::string type; };
+struct SetDeviceParameter { TrackId track; std::string parameter; ParameterValue value; std::string expected_type{}; };
+struct ResetDeviceParameters { TrackId track; };
 struct SetTrackGain { TrackId track; int gain; };
 struct SetTrackPan { TrackId track; int pan; };
 struct SetTrackMute { TrackId track; bool mute; };
@@ -67,8 +68,8 @@ using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddCl
                              AddSourceNote, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes,
                              AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint,
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
-                             SetTrackInstrument, SetSynthParameter, SetTrackGain, SetTrackPan,
-                             SetTrackMute, SetTrackSolo, SetMasterGain>;
+                             AssignInstrument, SetDeviceParameter, SetTrackGain, SetTrackPan,
+                             SetTrackMute, SetTrackSolo, SetMasterGain, ResetDeviceParameters>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
@@ -88,7 +89,7 @@ struct EditResult {
 
 class Session {
 public:
-    explicit Session(Project project);
+    explicit Session(Project project, const DeviceCatalog& devices = empty_device_catalog);
     Snapshot snapshot() const;
     bool can_undo() const;
     bool can_redo() const;
@@ -105,6 +106,7 @@ private:
     Snapshot restore(Revision base, std::deque<std::shared_ptr<const Project>>& source,
                      std::deque<std::shared_ptr<const Project>>& destination);
 
+    const DeviceCatalog& devices_;
     mutable std::mutex mutex_;
     Snapshot state_;
     std::deque<std::shared_ptr<const Project>> undo_;

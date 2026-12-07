@@ -1,14 +1,16 @@
 #include "workspace/Workspace.hpp"
+#include "examples.hpp"
+#include <kj/composition.hpp>
 
 namespace {
 class Window final : public juce::DocumentWindow {
 public:
-    explicit Window(juce::PropertiesFile* prefs)
+    Window(const kj::DeviceCatalog& devices, juce::PropertiesFile* prefs)
         : DocumentWindow("Untitled | KJ", juce::Colours::white, allButtons), preferences(prefs) {
         setUsingNativeTitleBar(true);
         setResizable(true, true);
         setResizeLimits(850, 600, 8192, 8192);
-        auto workspace = std::make_unique<kj::ui::Workspace>(preferences);
+        auto workspace = std::make_unique<kj::ui::Workspace>(devices, preferences, false, kj::desktop::examples);
         body = workspace.get();
         setContentOwned(workspace.release(), true);
         body->title_changed = [this](juce::String title) { setName(title); };
@@ -42,7 +44,7 @@ public:
 
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
         if (args.size() == 2 && args[0] == "--verify-timeline-ui") {
-            timeline_verification = std::make_unique<kj::ui::Workspace>(nullptr, true);
+            timeline_verification = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
             timeline_verification->verify_timeline_ui(juce::File::getCurrentWorkingDirectory().getChildFile(args[1]),
                 [this](bool ok) { setApplicationReturnValue(ok ? 0 : 1); quit(); });
             return;
@@ -51,39 +53,41 @@ public:
                                  args[0] == "--verify-mcp-agent" || args[0] == "--verify-transport" ||
                                  args[0] == "--verify-render-analysis" || args[0] == "--verify-patterns" ||
                                  args[0] == "--verify-timeline" || args[0] == "--verify-production-live")) {
-            kj::ui::Workspace isolated(nullptr, true);
+            kj::ui::Workspace isolated(devices, nullptr, true);
             setApplicationReturnValue(isolated.verify_live(
                 juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args[0]));
             quit();
             return;
         }
 #endif
+        if (args.size() == 2 && args[0] == "--build-info") {
+            const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
+            const auto ok = directory.createDirectory().wasOk() &&
+                directory.getChildFile("build-info.txt").replaceWithText(kj::ui::Workspace::build_details());
+            setApplicationReturnValue(ok ? 0 : 1);
+            quit();
+            return;
+        }
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
         if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
-                                 args[0] == "--verify-native" || args[0] == "--build-info" || args[0] == "--verify-production-device" ||
+                                 args[0] == "--verify-native" || args[0] == "--verify-production-device" ||
                                  args[0] == "--verify-production-ui")) {
-            kj::ui::Workspace isolated(nullptr, args[0] == "--verify-production-ui");
+            kj::ui::Workspace isolated(devices, nullptr, args[0] == "--verify-production-ui");
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
             const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                    .getSiblingFile("evening-desktop.kj");
-            if (args[0] == "--build-info") {
-                const auto ok = directory.createDirectory().wasOk() &&
-                    directory.getChildFile("build-info.txt").replaceWithText(kj::ui::Workspace::build_details());
-                setApplicationReturnValue(ok ? 0 : 1);
-                quit();
-                return;
-            }
+                                    .getSiblingFile(kj::desktop::examples[0].file);
             if (args[0] == "--verify-native") {
                 setApplicationReturnValue(isolated.verify_native(directory));
                 quit();
                 return;
             }
             if (args[0] == "--verify-device") {
-                setApplicationReturnValue(kj::ui::Workspace::verify_device(directory));
+                setApplicationReturnValue(isolated.verify_device(directory));
                 quit();
                 return;
             }
             if (args[0] == "--verify-production-device") {
-                setApplicationReturnValue(kj::ui::Workspace::verify_production_device(directory));
+                setApplicationReturnValue(isolated.verify_production_device(directory));
                 quit();
                 return;
             }
@@ -93,16 +97,17 @@ public:
             quit();
             return;
         }
+#endif
         juce::PropertiesFile::Options options;
         options.applicationName = "KJ Desktop";
         options.filenameSuffix = "settings";
         options.folderName = "KJ Desktop";
         options.osxLibrarySubFolder = "Application Support";
         properties.setStorageParameters(options);
-        window = std::make_unique<Window>(properties.getUserSettings());
+        window = std::make_unique<Window>(devices, properties.getUserSettings());
         if (args.size() == 1) {
             const auto file = args[0] == "--demo" ? juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                                    .getSiblingFile("evening-desktop.kj")
+                                                .getSiblingFile(kj::desktop::examples[0].file)
                                                 : juce::File::getCurrentWorkingDirectory().getChildFile(args[0]);
             window->workspace().load(file, args[0] == "--demo");
         }
@@ -118,6 +123,7 @@ public:
     void systemRequestedQuit() override { if (window) window->close(); else quit(); }
 
 private:
+    const kj::DeviceCatalog devices = kj::make_application_devices();
     juce::ApplicationProperties properties;
     std::unique_ptr<Window> window;
 #ifdef KJ_ENABLE_LIVE_VERIFICATION

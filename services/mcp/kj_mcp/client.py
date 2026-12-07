@@ -42,6 +42,8 @@ class Binding:
     audio: bool = False
     production: bool = False
     production_schema: dict | None = None
+    devices: bool = False
+    device_schema: dict | None = None
 
 
 @dataclass
@@ -237,11 +239,13 @@ class LiveClient:
                 raise LiveError("runtime_uncertain") from None
             raise
 
-    async def discover(self, session: str, operation: str | None, production: bool = False) -> dict:
+    async def discover(self, session: str, operation: str | None, production: bool = False,
+                       devices: bool = False) -> dict:
         binding = self._bound(session)
         if binding.schema is None:
             schema = await self._bound_call(binding, "api.discover")
             binding.production = schema.get("live", {}).get("productionVersion") == 1
+            binding.devices = schema.get("live", {}).get("deviceVersion") == 1
             if schema.get("live", {}).get("timingVersion") == 1:
                 schema = await self._bound_call(binding, "api.discover-timing")
             binding.schema = registry(schema)
@@ -253,6 +257,13 @@ class LiveClient:
                 schema = await self._bound_call(binding, "api.discover-production")
                 binding.production_schema = registry(schema)
             data = binding.production_schema
+        if devices or (operation is not None and operation not in data["operations"] and binding.devices):
+            if not binding.devices:
+                raise LiveError("unsupported")
+            if binding.device_schema is None:
+                schema = await self._bound_call(binding, "api.discover-devices")
+                binding.device_schema = registry(schema)
+            data = binding.device_schema
         operations = data["operations"]
         if operation is not None and operation not in operations:
             raise LiveError("method")
@@ -279,7 +290,7 @@ class LiveClient:
         method = {"tracks": "tracks.list", "clips": "clips.list", "notes": "midi.notes.list",
                   "sources": "sources.list", "source_notes": "sources.notes.list",
                   "tempos": "tempo.list", "meters": "meter.list", "production": "production.tracks",
-                  "meters_live": "transport.meters",
+                  "meters_live": "transport.meters", "devices": "devices.tracks",
                   "selection": "ui.selection.get"}[kind]
         if kind == "selection":
             if base is not None or parent is not None or offset != 0 or limit != 128:
@@ -326,6 +337,9 @@ class LiveClient:
         if binding.production and any(operation["name"] not in catalog for operation in operations):
             await self.discover(binding.session, None, production=True)
             catalog = binding.production_schema["operations"]
+        if binding.devices and any(operation["name"] not in catalog for operation in operations):
+            await self.discover(binding.session, None, devices=True)
+            catalog = catalog | binding.device_schema["operations"]
         return encode_batch(catalog, operations)
 
     async def history(self, session: str, base: str, redo: bool) -> dict:

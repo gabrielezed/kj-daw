@@ -72,8 +72,8 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 }
 
 enum Method {
-    hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production,
-    disconnect, tracks, clips, notes, sources, source_notes, tempos, meters, production_tracks,
+    hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
+    disconnect, tracks, clips, notes, sources, source_notes, tempos, meters, production_tracks, device_tracks,
     timing_position, selection, preview, commit, undo, redo,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_meters,
@@ -127,6 +127,7 @@ constexpr struct MethodInfo {
     {"api.discover", "project.read", ""},
     {"api.discover-timing", "project.read", ""},
     {"api.discover-production", "project.read", ""},
+    {"api.discover-devices", "project.read", ""},
     {"session.disconnect", "authorized", ""},
     {"tracks.list", "project.read", "revision offset limit"},
     {"clips.list", "project.read", "revision trackId offset limit"},
@@ -136,6 +137,7 @@ constexpr struct MethodInfo {
     {"tempo.list", "project.read", "revision offset limit"},
     {"meter.list", "project.read", "revision offset limit"},
     {"production.tracks", "project.read", "revision offset limit"},
+    {"devices.tracks", "project.read", "revision offset limit"},
     {"timing.position", "project.read", "revision tick sampleRateHz"},
     {"ui.selection.get", "project.read", ""},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -181,14 +183,14 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
     return live_methods;
 }
 
-var discovery(unsigned scopes, bool timing, bool production) {
+var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) {
     std::ostringstream stream;
-    write_discovery(stream, timing, production);
+    write_discovery(stream, devices, profile);
     auto schema = juce::JSON::parse(juce::String(stream.str()));
     schema["access"].getDynamicObject()->setProperty("liveSession", true);
     schema.getDynamicObject()->setProperty("live",
         object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
-                {"pageLimit", page_limit}, {"timingVersion", 1}, {"productionVersion", 1},
+                {"pageLimit", page_limit}, {"timingVersion", 1}, {"productionVersion", 1}, {"deviceVersion", 1},
                 {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
     return schema;
 }
@@ -285,6 +287,7 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
         {"milliBpm", int(effective)}, {"effectiveMilliBpm", int(effective)},
         {"initialMilliBpm", int(snapshot.project->initial_tempo())}, {"variableTempo", snapshot.project->tempos.size() > 1},
         {"musicalPosition", musical_location(state.meter().position(position.tick))}, {"planAvailable", transport.plan_ready()},
+        {"unavailableInstrumentTracks", static_cast<int>(transport.unavailable_tracks())},
         {"elapsedMillis", static_cast<juce::int64>(state.elapsed().frame(position.tick).value)},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
@@ -334,7 +337,7 @@ struct LiveSession::Request {
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
             if (method == request_scopes) scopes = parse_scopes(header.word());
         }
-        if ((method >= tracks && method <= production_tracks) || method == transport_meters) {
+        if ((method >= tracks && method <= device_tracks) || method == transport_meters) {
             base = header.integer<Revision>();
             if (method == clips || method == notes || method == source_notes) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
@@ -633,8 +636,10 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"permissions", scope_list(grant.scopes)}}));
     }
-    if (r.method == discover || r.method == discover_timing || r.method == discover_production)
-        return reply(discovery(grant.scopes, r.method != discover, r.method == discover_production));
+    if (r.method >= discover && r.method <= discover_devices) {
+        constexpr std::array profiles{Discovery::legacy, Discovery::timing, Discovery::production, Discovery::devices};
+        return reply(discovery(grant.scopes, state.devices, profiles[r.method - discover]));
+    }
     if (r.method == selection) {
         juce::Array<var> notes_selected, clips_selected;
         for (const auto id : state.selection.notes) {
@@ -653,21 +658,19 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (((r.method >= tracks && r.method <= timing_position) || r.method == transport_meters) &&
         r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
-    if (r.method == production_tracks) {
-        auto result = page(snapshot.revision, project.tracks, r.offset, r.count, [](const Track& track) {
-            const auto& instrument = track.instrument;
-            auto parameters = object({});
-            if (instrument.type == InstrumentType::poly_synth)
-                for (const auto& param : synth_parameters)
-                    parameters.getDynamicObject()->setProperty(juce::Identifier(param.name.data()), instrument.synth.get(param.id));
+    if (r.method == production_tracks || r.method == device_tracks) {
+        const auto historical = r.method == production_tracks;
+        auto result = page(snapshot.revision, project.tracks, r.offset, r.count, [&](const Track& track) {
+            std::ostringstream data;
+            write_instrument_state(data, state.devices, track.instrument, historical);
             return object({{"id", number(track.id.value)}, {"name", juce::String(track.name)},
-                {"instrument", object({{"type", int(instrument.type)}, {"parameters", parameters}})},
+                {"instrument", juce::JSON::parse(juce::String(data.str()))},
                 {"mixer", object({{"gain", track.mix.gain}, {"pan", track.mix.pan},
                     {"mute", track.mix.mute}, {"solo", track.mix.solo}})}});
         });
         result.getDynamicObject()->setProperty("master", object({{"gain", project.master_gain}}));
         std::ostringstream descriptors;
-        write_instrument_types(descriptors);
+        write_instrument_types(descriptors, state.devices, historical);
         result.getDynamicObject()->setProperty("instrumentTypes", juce::JSON::parse(juce::String(descriptors.str())));
         return reply(result);
     }

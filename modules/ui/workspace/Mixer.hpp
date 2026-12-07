@@ -62,7 +62,7 @@ class Mixer final : public juce::Component {
             if (!gain_gesture)
                 gain.setValue((track ? track->mix.gain : master_gain) / 100.0, juce::dontSendNotification);
             if (track) {
-                instrument.setButtonText(track->instrument.type == InstrumentType::poly_synth ? "Poly Synth" : "Reference Sine");
+                instrument.setButtonText(juce::String(device_label(mixer.state.devices, track->instrument)));
                 if (!pan_gesture) pan.setValue(track->mix.pan / 10.0, juce::dontSendNotification);
                 mute.setToggleState(track->mix.mute, juce::dontSendNotification);
                 solo.setToggleState(track->mix.solo, juce::dontSendNotification);

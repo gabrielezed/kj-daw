@@ -1,19 +1,19 @@
 # Track instruments and stereo mixing
 
-[ADR-015](../decisions/0015-native-track-processing.md) records slot ownership, oscillator and plan decisions. [Project format](project-formats.md) defines persistence. [Audio jobs](render-analysis.md#production-stereo) defines external results and resource limits.
+[ADR-015](../decisions/0015-native-track-processing.md) records the first production signal path. [ADR-016](../decisions/0016-device-provider-boundaries.md) establishes the current provider ownership, editor and preparation boundaries. [Project format](project-formats.md) defines persistence. [Audio jobs](render-analysis.md#production-stereo) defines external results and resource limits.
 
 ## Instruments
 
-Each track has one instrument slot identified by its track ID. The slot is independent of the source library and placement IDs. Instrument replacements are reversible project edits. Reference Sine (0) has no editable parameters. Poly Synth (1) retriggers each occurrence from phase zero and uses linear attack, decay and release. A note-off affects only its own occurrence. Note-on velocity is multiplied by the instrument output level. Envelope and oscillator phase can be evaluated at any frame, including a seek or a render excerpt that begins mid-note.
+Each track has one instrument slot identified by its track ID. The slot is independent of the source library and placement IDs. Instrument replacements are reversible project edits. Reference Sine (`kj.reference-sine`) has no editable parameters. Poly Synth (`kj.poly-synth`) retriggers each occurrence from phase zero and uses linear attack, decay and release. A note-off affects only its own occurrence. Note-on velocity is multiplied by the instrument output level. Envelope and oscillator phase can be evaluated at any frame, including a seek or a render excerpt that begins mid-note.
 
-| Parameter ID | Name | Unit | Range | Default |
-| --- | --- | --- | --- | --- |
-| 0 | Waveform | Enum | 0 sine, 1 triangle, 2 saw, 3 square | Triangle |
-| 1 | Level | Linear permille | 0–1,000 | 180 |
-| 2 | Attack | Milliseconds | 0–2,000 | 8 |
-| 3 | Decay | Milliseconds | 0–2,000 | 120 |
-| 4 | Sustain | Linear permille | 0–1,000 | 650 |
-| 5 | Release | Milliseconds | 0–2,000 | 160 |
+| Stable parameter ID | Numeric alias | Name | Unit | Range | Default |
+| --- | --- | --- | --- | --- | --- |
+| `waveform` | 0 | Waveform | Enum | 0 sine, 1 triangle, 2 saw, 3 square | Triangle |
+| `level` | 1 | Level | Linear permille | 0–1,000 | 180 |
+| `attack` | 2 | Attack | Milliseconds | 0–2,000 | 8 |
+| `decay` | 3 | Decay | Milliseconds | 0–2,000 | 120 |
+| `sustain` | 4 | Sustain | Linear permille | 0–1,000 | 650 |
+| `release` | 5 | Release | Milliseconds | 0–2,000 | 160 |
 
 Schedule limits include release. Whole production renders and the transport process the last admitted release even after the arrangement cursor reaches its last tick. An explicit excerpt is a half-open interval within the arrangement. It evaluates intersecting releases from earlier notes and emits exactly that interval. Stop and seek reset the transport coordinate. Instrument, tempo and device-rate changes replace the schedule and reconstruct at the last accepted arrangement tick. Poly Synth uses the same fixed-cost sample kernel for auditions, live playback and production render.
 
