@@ -71,7 +71,7 @@ target_link_libraries(kj_media PUBLIC kj_project PRIVATE kj_platform Threads::Th
 target_link_libraries(kj_persistence PUBLIC kj_project PRIVATE kj_media kj_platform kj_compatibility)
 target_link_libraries(kj_audio PUBLIC kj_project PRIVATE kj_platform Threads::Threads)
 
-foreach(provider reference_sine poly_synth)
+foreach(provider reference_sine poly_synth sampler)
     add_library(kj_${provider} STATIC providers/native/${provider}/${provider}.cpp)
     target_include_directories(kj_${provider} PUBLIC providers/native/${provider}/include)
     target_link_libraries(kj_${provider} PUBLIC kj_device_contracts)
@@ -79,7 +79,7 @@ foreach(provider reference_sine poly_synth)
 endforeach()
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
-target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth)
+target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler)
 kj_configure(kj_application_devices)
 
 add_executable(kj-headless apps/headless/main.cpp)
