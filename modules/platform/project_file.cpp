@@ -149,8 +149,8 @@ void validate_recovery_directory(const fs::path& path) {
 }
 
 std::vector<std::uint8_t> read_local_file(const fs::path& path, std::size_t limit) {
-    const auto full = fs::absolute(path);
-    for (const auto& part : full.relative_path()) {
+    // Validate before absolute() so platform path normalization cannot hide a redirect component.
+    for (const auto& part : path.relative_path()) {
         if (part == "." || part == ".." || part.empty())
             throw Error(ErrorCode::io, "Media path uses an unsupported path component");
 #ifdef _WIN32
@@ -159,6 +159,7 @@ std::vector<std::uint8_t> read_local_file(const fs::path& path, std::size_t limi
             throw Error(ErrorCode::io, "Media path uses an unsupported Windows name");
 #endif
     }
+    const auto full = fs::absolute(path);
 #ifdef _WIN32
     if (full.root_name().native().size() != 2 || full.root_name().native()[1] != L':')
         throw Error(ErrorCode::io, "Media must be on a local drive");
