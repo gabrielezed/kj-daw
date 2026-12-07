@@ -23,3 +23,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Windows musical timeline verification](windows-musical-timeline.md) records rational timing, format 3 recovery, conductor editing and external timing parity.
 
 [Windows native production verification](windows-native-production.md) records native instrument and stereo mixer verification, candidate feedback, mono compatibility and short dense callback observations.
+
+[Windows device provider verification](windows-device-providers.md) records the ARCH-001 candidate, provider boundaries and extensibility, previous adapter compatibility, exact WAV comparisons and the paired callback probe.

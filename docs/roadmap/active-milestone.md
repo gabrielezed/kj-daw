@@ -4,7 +4,7 @@
 
 INST-001 establishes typed instrument slots, Reference Sine compatibility and Poly Synth. MIX-001 adds stereo track processing, master gain, mixer and meters, WAV and per-channel audio feedback. [Production contracts](../engineering/native-production.md)
 
-ARCH-001 is the owner-required device provider correction in the same PR. Integration depends on provider-free core and third-provider verification, exact compatibility checks and owner authorization. [Provider contract](../engineering/device-providers.md)
+ARCH-001 is the owner-required device provider correction in the same PR. The provider-free core, third provider and exact compatibility checks passed locally. Integration remains subject to review and owner authorization. [Provider contract](../engineering/device-providers.md), [corrected Windows candidate](../verification/windows-device-providers.md)
 
 RT-001 remains partial. This milestone bounds occurrence traversal, shares the production kernel and reuses the schedule for lightweight mixer changes. Keep owner approvals, audible checks, multi-DPI and sustained hardware verification separately tracked in the [backlog](backlog.md).
 
