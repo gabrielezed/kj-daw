@@ -2,6 +2,7 @@
 
 #include <kj/timing.hpp>
 #include <kj/devices.hpp>
+#include <kj/assets.hpp>
 #include <vector>
 
 namespace kj {
@@ -67,6 +68,8 @@ struct Project {
     std::vector<MeterPoint> meters{{{2}, {}, {}}};
     std::uint64_t next_timing_id{3};
     int master_gain{};
+    std::vector<AudioAsset> assets{};
+    std::uint64_t next_asset_id{1};
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -79,6 +82,7 @@ struct Project {
 inline constexpr std::size_t max_entities = 100'000;
 inline constexpr std::size_t max_project_device_bytes = 16 * 1024 * 1024;
 void validate(const Project& project);
+const AudioAsset* find_asset(const Project&, AudioAssetId);
 const MidiSource* find_source(const Project&, SourceId);
 MidiSource* find_source(Project&, SourceId);
 const MidiSource& source_of(const Project&, const MidiClip&);

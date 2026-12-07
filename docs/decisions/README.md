@@ -19,5 +19,6 @@
 | [ADR-014](0014-project-timing-maps.md) | Project tempo and meter maps, exact endpoints and format 3 | Implemented for stepped MIDI timing |
 | [ADR-015](0015-native-track-processing.md) | Typed instruments, serial track processing and reference compatibility | Implemented for native MIDI production |
 | [ADR-016](0016-device-provider-boundaries.md) | Explicit provider composition, generic device state and block dispatch | Supersedes concrete device ownership in ADR-015 |
+| [ADR-017](0017-immutable-audio-assets.md) | Typed audio manifest and immutable companion store | Implemented for the local asset storage checkpoint |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

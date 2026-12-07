@@ -11,7 +11,8 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | commands | project, Threads | Serialized edits, base revisions, snapshots and bounded history |
 | api | commands, compatibility | Descriptor-backed discovery and versioned text batch and legacy alias adapters |
 | platform | foundation, Windows security/I/O and Threads for desktop IPC | Native writer ownership, durability operations, staged replacement and local named pipe |
-| persistence | project, platform, compatibility | Versioned device state, historical project decoders and recoverable publication |
+| media | project, platform, Threads | Bounded local PCM decoding, digest verification and shared immutable audio backing |
+| persistence | project, media, platform, compatibility | Versioned project state, managed asset publication, historical project decoders and recoverable publication |
 | audio | project, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
 | reference_sine, poly_synth | device_contracts | Independent production instrument descriptions, validation and processing |
 | application_devices | device_contracts, reference_sine, poly_synth | Explicit static product catalog |

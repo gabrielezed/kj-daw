@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace kj {
 
@@ -10,6 +13,9 @@ namespace kj {
 std::filesystem::path project_target(const std::filesystem::path& path);
 bool regular_file_exists(const std::filesystem::path& path);
 void validate_recovery_directory(const std::filesystem::path& path);
+std::vector<std::uint8_t> read_local_file(const std::filesystem::path&, std::size_t limit);
+void write_new_local_file(const std::filesystem::path&, std::span<const std::uint8_t>);
+void reject_managed_output(const std::filesystem::path&);
 
 class ProjectWriterLock {
 public:

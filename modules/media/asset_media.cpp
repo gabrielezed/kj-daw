@@ -1,0 +1,147 @@
+#include <kj/asset_media.hpp>
+#include <kj/project_file.hpp>
+
+#include <algorithm>
+#include <array>
+#include <map>
+#include <mutex>
+#include <ranges>
+
+namespace kj {
+namespace {
+
+using Bytes = std::span<const std::uint8_t>;
+
+std::uint32_t little(Bytes bytes) {
+    std::uint32_t result{};
+    for (const auto byte : std::views::reverse(bytes)) result = (result << 8) | byte;
+    return result;
+}
+
+bool tag(Bytes bytes, std::string_view name) {
+    return std::ranges::equal(bytes.first(4), name);
+}
+
+struct Wave {
+    unsigned rate, channels, width;
+    Bytes data;
+};
+
+Wave inspect(Bytes bytes) {
+    if (bytes.size() < 12 || !tag(bytes, "RIFF") || !tag(bytes.subspan(8), "WAVE"))
+        throw Error(ErrorCode::format, "Expected a little-endian RIFF/WAVE PCM file");
+    if (little(bytes.subspan(4, 4)) != bytes.size() - 8)
+        throw Error(ErrorCode::format, "WAV container length does not match the file");
+    Bytes format, samples;
+    for (auto remaining = bytes.subspan(12); !remaining.empty();) {
+        if (remaining.size() < 8) throw Error(ErrorCode::format, "Truncated WAV chunk header");
+        const auto size = little(remaining.subspan(4, 4));
+        if (size > remaining.size() - 8 || remaining.size() - 8 - size < (size & 1u))
+            throw Error(ErrorCode::format, "Truncated WAV chunk");
+        const auto data = remaining.subspan(8, size);
+        if (tag(remaining, "fmt ")) {
+            if (!format.empty() || size < 16) throw Error(ErrorCode::format, "Invalid WAV format chunk");
+            format = data;
+        } else if (tag(remaining, "data")) {
+            if (!samples.empty() || size == 0) throw Error(ErrorCode::format, "Invalid WAV data chunk");
+            samples = data;
+        }
+        remaining = remaining.subspan(8 + size + (size & 1u));
+    }
+    if (format.empty() || samples.empty()) throw Error(ErrorCode::format, "Missing WAV format or sample data");
+
+    const auto encoding = little(format.first(2));
+    const auto channels = little(format.subspan(2, 2));
+    const auto rate = little(format.subspan(4, 4));
+    const auto bytes_per_second = little(format.subspan(8, 4));
+    const auto alignment = little(format.subspan(12, 2));
+    const auto bits = little(format.subspan(14, 2));
+    if (encoding == 0xfffe) {
+        constexpr std::array<std::uint8_t, 16> pcm{
+            1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
+        };
+        if (format.size() != 40 || little(format.subspan(16, 2)) != 22 ||
+            little(format.subspan(18, 2)) != bits || !std::ranges::equal(format.subspan(24), pcm))
+            throw Error(ErrorCode::format, "Unsupported extensible WAV encoding");
+        const auto mask = little(format.subspan(20, 4));
+        if (mask != 0 && !((channels == 1 && mask == 4) || (channels == 2 && mask == 3)))
+            throw Error(ErrorCode::format, "Unsupported WAV channel layout");
+    } else if (encoding != 1 || (format.size() != 16 &&
+               (format.size() != 18 || little(format.subspan(16, 2)) != 0))) {
+        throw Error(ErrorCode::format, "Unsupported WAV encoding. Select integer PCM.");
+    }
+    if (bits != 8 && bits != 16 && bits != 24 && bits != 32)
+        throw Error(ErrorCode::format, "Unsupported PCM sample width");
+    if (rate < min_audio_asset_rate || rate > max_audio_asset_rate ||
+        channels == 0 || channels > max_audio_asset_channels)
+        throw Error(ErrorCode::limit, "WAV channel count or sample rate exceeds its limits");
+    const auto width = bits / 8;
+    if (alignment != channels * width || bytes_per_second != rate * alignment ||
+        samples.size() % alignment != 0)
+        throw Error(ErrorCode::format, "Inconsistent WAV frame sizes");
+    return {rate, channels, width, samples};
+}
+
+std::vector<float> decode(const Wave& wave) {
+    std::vector<float> result(wave.data.size() / wave.width);
+    const auto half = std::uint64_t{1} << (8 * wave.width - 1);
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const auto word = little(wave.data.subspan(i * wave.width, wave.width));
+        const auto sample = wave.width == 1
+            ? static_cast<std::int64_t>(word) - 128
+            : static_cast<std::int64_t>(word) - (word >= half ? static_cast<std::int64_t>(2 * half) : 0);
+        result[i] = static_cast<float>(static_cast<double>(sample) / static_cast<double>(half));
+    }
+    return result;
+}
+
+std::mutex media_mutex;
+std::map<std::string, std::weak_ptr<const AudioAssetContent>> retained;
+
+} // namespace
+
+std::shared_ptr<const AudioAssetContent> AssetMedia::import(const std::filesystem::path& file) {
+    return read(file, nullptr);
+}
+
+std::shared_ptr<const AudioAssetContent> AssetMedia::load(const std::filesystem::path& file,
+                                                          const AudioAssetMetadata& expected) {
+    return read(file, &expected);
+}
+
+std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem::path& file,
+                                                          const AudioAssetMetadata* expected) try {
+    std::unique_lock lock(media_mutex, std::defer_lock);
+    if (expected) lock.lock();
+    else if (!lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
+    auto bytes = read_local_file(file, max_audio_asset_bytes);
+    const auto wave = inspect(bytes);
+    AudioAssetMetadata metadata{sha256(bytes), "audio/wav", bytes.size(), wave.rate, wave.channels,
+                               wave.data.size() / (wave.width * wave.channels)};
+    validate_audio_asset_metadata(metadata);
+    if (expected && metadata != *expected)
+        throw Error(ErrorCode::format, "Media does not match the expected immutable audio object");
+    if (const auto found = retained.find(metadata.digest); found != retained.end())
+        if (auto content = found->second.lock()) return content;
+
+    std::size_t total = bytes.size() + wave.data.size() / wave.width * sizeof(float);
+    for (auto entry = retained.begin(); entry != retained.end();) {
+        if (const auto content = entry->second.lock()) {
+            total += content->encoded().size() + content->samples().size_bytes();
+            ++entry;
+        } else {
+            entry = retained.erase(entry);
+        }
+    }
+    if (total > retained_audio_asset_bytes) throw Error(ErrorCode::limit, "Retained audio media budget exhausted");
+    auto samples = decode(wave);
+    const auto digest = metadata.digest;
+    auto content = std::shared_ptr<const AudioAssetContent>(
+        new AudioAssetContent(std::move(metadata), std::move(bytes), std::move(samples)));
+    retained[digest] = content;
+    return content;
+} catch (const std::filesystem::filesystem_error& error) {
+    throw Error(ErrorCode::io, "Cannot access audio media: " + error.code().message());
+}
+
+} // namespace kj

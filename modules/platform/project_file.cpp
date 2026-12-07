@@ -1,6 +1,7 @@
 #include <kj/project_file.hpp>
 #include <kj/foundation.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 
@@ -88,11 +89,24 @@ bool regular_file_exists(const fs::path& path) {
 #endif
 }
 
+void reject_managed_output(const fs::path& path) {
+    auto directory = fs::weakly_canonical(fs::absolute(path).parent_path());
+    while (directory != directory.root_path()) {
+        auto extension = directory.extension().u8string();
+        for (auto& ch : extension)
+            if (ch >= u8'A' && ch <= u8'Z') ch = static_cast<char8_t>(ch + (u8'a' - u8'A'));
+        if (extension == u8".kj-assets" || extension == u8".kj-recovery")
+            throw Error(ErrorCode::io, "Select a destination outside managed project storage");
+        directory = directory.parent_path();
+    }
+}
+
 fs::path project_target(const fs::path& path) {
     auto name = path.filename();
     if (name.empty() || name == "." || name == "..")
         throw Error(ErrorCode::io, "Project destination must name a file");
     auto target = fs::canonical(fs::absolute(path).parent_path()) / name;
+    reject_managed_output(target);
 #ifdef _WIN32
     const auto& native = name.native();
     if (native.find(L':') != std::wstring::npos || native.back() == L'.' || native.back() == L' ')
@@ -113,8 +127,8 @@ fs::path project_target(const fs::path& path) {
     for (auto& ch : extension) {
         if (ch >= u8'A' && ch <= u8'Z') ch = static_cast<char8_t>(ch + (u8'a' - u8'A'));
     }
-    if (extension == u8".kj-recovery")
-        throw Error(ErrorCode::io, "This name is reserved for project recovery");
+    if (extension == u8".kj-recovery" || extension == u8".kj-assets")
+        throw Error(ErrorCode::io, "This name is reserved for managed project storage");
     return target;
 }
 
@@ -128,6 +142,133 @@ void validate_recovery_directory(const fs::path& path) {
     if (lstat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode))
 #endif
         throw Error(ErrorCode::io, "Project recovery requires a local directory without redirects");
+}
+
+std::vector<std::uint8_t> read_local_file(const fs::path& path, std::size_t limit) {
+    const auto full = fs::absolute(path);
+    for (const auto& part : full.relative_path()) {
+        if (part == "." || part == ".." || part.empty())
+            throw Error(ErrorCode::io, "Media path uses an unsupported path component");
+#ifdef _WIN32
+        const auto& name = part.native();
+        if (name.find(L':') != name.npos || name.back() == L'.' || name.back() == L' ')
+            throw Error(ErrorCode::io, "Media path uses an unsupported Windows name");
+#endif
+    }
+#ifdef _WIN32
+    if (full.root_name().native().size() != 2 || full.root_name().native()[1] != L':')
+        throw Error(ErrorCode::io, "Media must be on a local drive");
+    const auto drive = GetDriveTypeW(full.root_path().c_str());
+    if (drive == DRIVE_REMOTE || drive == DRIVE_UNKNOWN || drive == DRIVE_NO_ROOT_DIR)
+        throw Error(ErrorCode::io, "Media must be on a local drive");
+    // Keep parent directories open without delete sharing while reading.
+    std::vector<std::unique_ptr<NativeFile>> parents;
+    auto directory = full.root_path();
+    const auto relative_parent = full.parent_path().relative_path();
+    for (const auto& part : relative_parent) {
+        directory /= part;
+        auto opened = std::make_unique<NativeFile>(INVALID_HANDLE_VALUE);
+        opened->value = CreateFileW(directory.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (opened->value == INVALID_HANDLE_VALUE) {
+            const auto error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                throw Error(ErrorCode::missing, "Media directory is missing");
+            io_failure("Cannot open media directory", static_cast<int>(error));
+        }
+        FILE_ATTRIBUTE_TAG_INFO info{};
+        if (!GetFileInformationByHandleEx(opened->value, FileAttributeTagInfo, &info, sizeof info) ||
+            !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            throw Error(ErrorCode::io, "Media directory is redirected");
+        parents.push_back(std::move(opened));
+    }
+    NativeFile file{CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    if (file.value == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            throw Error(ErrorCode::missing, "Media file is missing");
+        io_failure("Cannot open media file", static_cast<int>(error));
+    }
+    const auto info = file_info(file.value);
+    const auto size = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+#else
+    NativeFile directory{open(full.root_path().c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY)};
+    if (directory.value < 0) io_failure("Cannot open media root", errno);
+    const auto relative_parent = full.parent_path().relative_path();
+    for (const auto& part : relative_parent) {
+        const auto next = openat(directory.value, part.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+        if (next < 0) {
+            if (errno == ENOENT) throw Error(ErrorCode::missing, "Media directory is missing");
+            io_failure("Cannot open media directory", errno);
+        }
+        close(directory.value);
+        directory.value = next;
+    }
+    NativeFile file{openat(directory.value, full.filename().c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    if (file.value < 0) {
+        if (errno == ENOENT) throw Error(ErrorCode::missing, "Media file is missing");
+        io_failure("Cannot open media file", errno);
+    }
+    const auto size = static_cast<std::uint64_t>(file_info(file.value).st_size);
+#endif
+    if (size > limit) throw Error(ErrorCode::limit, "Media file exceeds the encoded byte limit");
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    std::size_t offset = 0;
+    while (offset < bytes.size()) {
+        const auto chunk = std::min<std::size_t>(bytes.size() - offset, 64 * 1024);
+#ifdef _WIN32
+        DWORD count{};
+        if (!ReadFile(file.value, bytes.data() + offset, static_cast<DWORD>(chunk), &count, nullptr))
+            io_failure("Cannot read media file", static_cast<int>(GetLastError()));
+#else
+        const auto count = read(file.value, bytes.data() + offset, chunk);
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) io_failure("Cannot read media file", errno);
+#endif
+        if (count == 0) throw Error(ErrorCode::format, "Media file ended during import");
+        offset += static_cast<std::size_t>(count);
+    }
+    std::uint8_t extra{};
+#ifdef _WIN32
+    DWORD count{};
+    if (!ReadFile(file.value, &extra, 1, &count, nullptr))
+        io_failure("Cannot confirm media file length", static_cast<int>(GetLastError()));
+#else
+    ssize_t count;
+    do { count = read(file.value, &extra, 1); } while (count < 0 && errno == EINTR);
+    if (count < 0) io_failure("Cannot confirm media file length", errno);
+#endif
+    if (count != 0) throw Error(ErrorCode::format, "Media file length changed during import");
+    return bytes;
+}
+
+void write_new_local_file(const fs::path& path, std::span<const std::uint8_t> bytes) {
+#ifdef _WIN32
+    NativeFile file{CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+    if (file.value == INVALID_HANDLE_VALUE)
+        io_failure("Cannot reserve staged audio object", static_cast<int>(GetLastError()));
+#else
+    NativeFile file{open(path.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL, 0600)};
+    if (file.value < 0) io_failure("Cannot reserve staged audio object", errno);
+#endif
+    while (!bytes.empty()) {
+        const auto chunk = std::min<std::size_t>(bytes.size(), 64 * 1024);
+#ifdef _WIN32
+        DWORD count{};
+        if (!WriteFile(file.value, bytes.data(), static_cast<DWORD>(chunk), &count, nullptr))
+            io_failure("Cannot write staged audio object", static_cast<int>(GetLastError()));
+#else
+        const auto count = write(file.value, bytes.data(), chunk);
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) io_failure("Cannot write staged audio object", errno);
+#endif
+        if (count == 0) throw Error(ErrorCode::io, "Incomplete staged audio write");
+        bytes = bytes.subspan(static_cast<std::size_t>(count));
+    }
 }
 
 struct ProjectWriterLock::Impl {
