@@ -28,6 +28,16 @@ void validate_audio_asset_metadata(const AudioAssetMetadata& value) {
 
 AudioAssetContent::AudioAssetContent(AudioAssetMetadata metadata, std::vector<std::uint8_t> encoded,
                                      std::vector<float> samples)
-    : metadata_(std::move(metadata)), encoded_(std::move(encoded)), samples_(std::move(samples)) {}
+    : metadata_(std::move(metadata)), encoded_(std::move(encoded)), samples_(std::move(samples)) {
+    const auto frames = static_cast<std::size_t>(metadata_.frames);
+    for (std::size_t i = 0; i < waveform_.size(); ++i) {
+        const auto first = i * frames / waveform_.size();
+        const auto last = std::max(first + 1, (i + 1) * frames / waveform_.size());
+        const auto from = samples_.begin() + static_cast<std::ptrdiff_t>(first * metadata_.channels);
+        const auto to = samples_.begin() + static_cast<std::ptrdiff_t>(last * metadata_.channels);
+        const auto bounds = std::minmax_element(from, to);
+        waveform_[i] = {*bounds.first, *bounds.second};
+    }
+}
 
 } // namespace kj

@@ -39,6 +39,13 @@ const AudioAsset* find_asset(const Project& project, AudioAssetId id) {
     return found == project.assets.end() || found->id != id ? nullptr : &*found;
 }
 
+bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
+    return std::ranges::any_of(project.tracks, [&](const Track& track) {
+        return std::ranges::find(track.instrument.audio_bindings, id, &DeviceAudioBinding::asset) !=
+            track.instrument.audio_bindings.end();
+    });
+}
+
 const MidiSource& source_of(const Project& project, const MidiClip& clip) {
     if (const auto* source = find_source(project, clip.source)) return *source;
     throw Error(ErrorCode::missing, "MIDI placement references a missing source");

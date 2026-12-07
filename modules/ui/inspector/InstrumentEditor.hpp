@@ -57,7 +57,25 @@ public:
                     "Unavailable: " + juce::String(found->instrument.type), juce::dontSendNotification);
         }
         if (provider != showing) rebuild(provider);
-        preview.setEnabled(provider != nullptr);
+        bool playable = provider != nullptr;
+        if (bound_project != state.view.project) {
+            const auto prior = std::exchange(bound_project, state.view.project);
+            if (!prior || !std::ranges::equal(prior->assets, bound_project->assets, [](const AudioAsset& a, const AudioAsset& b) {
+                    return a.id == b.id && a.name == b.name && a.availability() == b.availability();
+                })) {
+                for (auto& field : bindings) update_assets(*field);
+            }
+        }
+        for (auto& field : bindings) {
+            const auto id = bound_audio_asset(effective, field->descriptor.id);
+            const auto it = std::ranges::find(field->choices, id);
+            field->control.setSelectedId(it == field->choices.end() ? 1 :
+                static_cast<int>(it - field->choices.begin()) + 2, juce::dontSendNotification);
+            const auto* asset = find_asset(*state.view.project, id);
+            if ((field->descriptor.required || id.value != 0) && (!asset || !asset->content))
+                playable = false;
+        }
+        preview.setEnabled(playable);
         reset.setVisible(provider && !provider->parameters.empty());
         for (auto& field : fields) field->update(*device_value(effective, field->descriptor.id));
         resized();
@@ -74,10 +92,15 @@ public:
         reset.setBounds(footer.removeFromLeft(112));
         bounds.removeFromBottom(4);
         scroll.setBounds(bounds);
-        const auto height = static_cast<int>(fields.size()) * row_height;
+        const auto height = static_cast<int>(fields.size() + bindings.size()) * row_height;
         const auto width = std::max(0, bounds.getWidth() - (height > bounds.getHeight() ? scroll.getScrollBarThickness() : 0));
         rows.setSize(width, height);
         auto area = rows.getLocalBounds();
+        for (auto& field : bindings) {
+            auto row = area.removeFromTop(row_height).reduced(0, 3);
+            field->label.setBounds(row.removeFromLeft(82));
+            field->control.setBounds(row);
+        }
         for (auto& field : fields) {
             auto row = area.removeFromTop(row_height).reduced(0, 3);
             if (field->descriptor.kind == ParameterKind::choice) field->label.setBounds(row.removeFromLeft(118));
@@ -104,6 +127,13 @@ private:
         std::function<void(const ParameterValue&)> update;
         std::optional<Gesture> gesture;
     };
+    struct BindingField {
+        explicit BindingField(const AudioBindingDescriptor& metadata) : descriptor(metadata) {}
+        const AudioBindingDescriptor& descriptor;
+        juce::Label label;
+        juce::ComboBox control;
+        std::vector<AudioAssetId> choices;
+    };
     static constexpr int row_height = 30;
     WorkspaceState& state;
     Theme& theme;
@@ -116,13 +146,43 @@ private:
     const InstrumentProvider* showing{};
     std::vector<const InstrumentProvider*> available;
     std::vector<std::unique_ptr<Field>> fields;
+    std::vector<std::unique_ptr<BindingField>> bindings;
+    std::shared_ptr<const Project> bound_project;
 
     void rebuild(const InstrumentProvider* provider) {
         fields.clear();
+        bindings.clear();
+        bound_project.reset();
         showing = provider;
         scroll.setViewPosition(0, 0);
         if (!provider) return;
+        for (const auto& descriptor : provider->audio_bindings) {
+            auto& field = *bindings.emplace_back(std::make_unique<BindingField>(descriptor));
+            const auto label = juce::String(std::string(descriptor.label));
+            field.label.setText(label, juce::dontSendNotification);
+            field.control.setTitle(label);
+            field.control.onChange = [this, &field] {
+                const auto choice = field.control.getSelectedId();
+                if (choice > 0) apply(BindDeviceAudio{track, std::string(field.descriptor.id),
+                    choice == 1 ? AudioAssetId{} : field.choices[static_cast<std::size_t>(choice - 2)]});
+            };
+            rows.addAndMakeVisible(field.label);
+            rows.addAndMakeVisible(field.control);
+        }
         for (const auto& descriptor : provider->parameters) add_field(descriptor, provider->id);
+    }
+
+    void update_assets(BindingField& field) {
+        field.choices.clear();
+        field.control.clear(juce::dontSendNotification);
+        field.control.addItem(field.descriptor.required ? "Choose an audio asset..." : "Unassigned", 1);
+        for (const auto& asset : state.view.project->assets) {
+            if (asset.metadata.channels > field.descriptor.max_channels) continue;
+            field.choices.push_back(asset.id);
+            auto label = juce::String(asset.name);
+            if (!asset.content) label += " (Unavailable)";
+            field.control.addItem(label, static_cast<int>(field.choices.size()) + 1);
+        }
     }
 
     void add_field(const ParameterDescriptor& descriptor, std::string_view type_id) {

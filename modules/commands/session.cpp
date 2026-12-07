@@ -196,6 +196,13 @@ struct Apply {
     }
     void operator()(const RenameAudioAsset& cmd) { get(project.assets, cmd.asset).name = cmd.name; }
     void operator()(const RemoveAudioAsset& cmd) { erase(project.assets, cmd.asset); }
+    void operator()(const ReattachAudioAsset& cmd) {
+        const auto& original = get(project.assets, cmd.asset).metadata;
+        if (!cmd.content || cmd.content->metadata() != original)
+            throw Error(ErrorCode::invalid, "Select a copy of the exact original audio file");
+        for (auto& asset : project.assets)
+            if (asset.metadata == original) asset.content = cmd.content;
+    }
     void operator()(const BindDeviceAudio& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
         auto candidate = devices.effective(instrument);
@@ -397,7 +404,8 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
     std::ranges::sort(candidate->meters, {}, &MeterPoint::start);
     validate(*candidate);
-    if (*candidate == *state_.project) return {state_, {}};
+    if (*candidate == *state_.project && std::ranges::equal(candidate->assets, state_.project->assets,
+        {}, &AudioAsset::content, &AudioAsset::content)) return {state_, {}};
     return {{state_.revision + 1, std::move(candidate)}, std::move(created),
             std::move(created_sources), std::move(created_timing), std::move(created_assets)};
 }

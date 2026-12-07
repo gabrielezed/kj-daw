@@ -83,6 +83,7 @@ inline constexpr std::size_t max_entities = 100'000;
 inline constexpr std::size_t max_project_device_bytes = 16 * 1024 * 1024;
 void validate(const Project& project);
 const AudioAsset* find_asset(const Project&, AudioAssetId);
+bool uses_audio_asset(const Project&, AudioAssetId) noexcept;
 const MidiSource* find_source(const Project&, SourceId);
 MidiSource* find_source(Project&, SourceId);
 const MidiSource& source_of(const Project&, const MidiClip&);

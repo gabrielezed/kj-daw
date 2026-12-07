@@ -7,6 +7,7 @@
 
 #include <array>
 #include <fstream>
+#include <future>
 #include <random>
 #include <sstream>
 
@@ -87,6 +88,73 @@ TEST_CASE("PCM decoding and SHA-256 are checked against known values", "[unit][a
     } catch (const Error& error) {
         CHECK(error.code == ErrorCode::limit);
     }
+}
+
+TEST_CASE("PCM widths and the extensible stereo layout preserve source samples", "[unit][assets]") {
+    TestDirectory dir;
+    const auto source = dir.path / "input.wav";
+    for (const auto width : {1u, 2u, 3u, 4u}) {
+        std::vector<std::uint8_t> bytes(wave.begin(), wave.begin() + 44);
+        bytes.resize(44 + width * 2);
+        bytes[4] = static_cast<std::uint8_t>(bytes.size() - 8);
+        bytes[28] = static_cast<std::uint8_t>(8000 * width);
+        bytes[29] = static_cast<std::uint8_t>(8000 * width >> 8);
+        bytes[32] = static_cast<std::uint8_t>(width);
+        bytes[34] = static_cast<std::uint8_t>(width * 8);
+        bytes[40] = static_cast<std::uint8_t>(width * 2);
+        bytes[43 + width] = width == 1 ? 0 : 128;
+        bytes[43 + 2 * width] = width == 1 ? 192 : 64;
+        put(source, bytes);
+        const auto imported = AssetMedia::import(source);
+        REQUIRE(imported->samples().size() == 2);
+        CHECK(imported->samples()[0] == -1.0f);
+        CHECK(imported->samples()[1] == 0.5f);
+    }
+    std::vector<std::uint8_t> extended(wave.begin(), wave.begin() + 36);
+    extended[4] = 64;
+    extended[16] = 40;
+    extended[20] = 0xfe;
+    extended[21] = 0xff;
+    extended[22] = 2;
+    extended[28] = 0;
+    extended[29] = 125;
+    extended[32] = 4;
+    constexpr std::array<std::uint8_t, 24> pcm_stereo{
+        22, 0, 16, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113,
+    };
+    extended.insert(extended.end(), pcm_stereo.begin(), pcm_stereo.end());
+    extended.insert(extended.end(), wave.begin() + 36, wave.end());
+    put(source, extended);
+    const auto stereo = AssetMedia::import(source);
+    CHECK(stereo->metadata().channels == 2);
+    CHECK(stereo->metadata().frames == 1);
+    CHECK(stereo->samples()[0] == -1.0f);
+    CHECK(stereo->samples()[1] == 0.5f);
+}
+
+TEST_CASE("Concurrent imports either share verified backing or return a bounded busy error", "[unit][assets]") {
+    TestDirectory dir;
+    const auto source = dir.path / "input.wav";
+    put(source, wave);
+    std::promise<void> start;
+    auto ready = start.get_future().share();
+    const auto load = [&] {
+        ready.wait();
+        try {
+            return AssetMedia::import(source);
+        } catch (const Error& error) {
+            if (error.code != ErrorCode::conflict) throw;
+            return std::shared_ptr<const AudioAssetContent>{};
+        }
+    };
+    auto first = std::async(std::launch::async, load);
+    auto second = std::async(std::launch::async, load);
+    start.set_value();
+    const auto a = first.get();
+    const auto b = second.get();
+    REQUIRE((a || b));
+    if (a && b) CHECK(a == b);
+    CHECK((a ? a : b)->metadata().digest == sha256(wave));
 }
 
 TEST_CASE("Asset snapshots survive undo, duplicate names, first save and portable copy", "[persistence][assets]") {

@@ -4,6 +4,7 @@
 #include <sstream>
 #include <kj/api.hpp>
 #include <kj/audio_jobs.hpp>
+#include <kj/analysis.hpp>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -82,6 +83,135 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
     } catch (const std::exception& e) {
         folder.getChildFile("capture.txt").replaceWithText("FAIL: " + juce::String(e.what()));
         return false;
+    }
+}
+
+void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bool)> done, int step) {
+    try {
+        const auto source = folder.getChildFile("local-source.wav");
+        const auto saved = folder.getChildFile("asset-workspace.kj");
+        const auto copied = folder.getChildFile("asset-copy.kj");
+        if (step == 0) {
+            require(folder.createDirectory().wasOk(), "Cannot create the verification folder");
+            const auto objects = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                .getSiblingFile("after-hours.kj.kj-assets").findChildFiles(juce::File::findFiles, false);
+            require(objects.size() == 4 && objects[0].copyFileTo(source), "Cannot stage original WAV input");
+            setSize(1280, 800);
+            dispatch(assets_view);
+            import_assets({source}, {}, state.generation, state.view.revision);
+        }
+        if (asset_busy) {
+            require(step < 500, "Desktop import did not complete");
+            juce::Timer::callAfterDelay(20, [this, folder, done = std::move(done), step] {
+                verify_assets_ui(folder, done, step + 1);
+            });
+            return;
+        }
+        require(state.view.project->assets.size() == 1, "The selected WAV was not admitted");
+        const auto id = state.view.project->assets.front().id;
+        const auto* asset = find_asset(*state.view.project, id);
+        require(asset && asset->content && !asset->content->waveform().empty(), "Missing decoded asset waveform");
+        auto* library = control<juce::ListBox>(assets, "Project audio assets");
+        auto* filter = control<juce::TextEditor>(assets, "Search audio assets");
+        require(library && filter, "Missing asset search and list controls");
+        filter->setText("no match", false);
+        filter->onTextChange();
+        require(library->getListBoxModel()->getNumRows() == 0, "Library filter did not apply");
+        filter->setText("local", false);
+        filter->onTextChange();
+        require(library->getListBoxModel()->getNumRows() == 1, "Library did not find the imported asset");
+        filter->clear();
+        filter->onTextChange();
+        assets.select(id);
+        auto* rename = control<juce::TextEditor>(assets, "Asset name. Press Enter to rename.");
+        require(rename != nullptr, "Missing asset name editor");
+        rename->setText("Imported Pulse", false);
+        rename->onReturnKey();
+        require(state.view.project->assets.front().name == "Imported Pulse", "Asset rename did not reach Session");
+        auto* audition = control<juce::TextButton>(assets, "Audition");
+        require(audition && audition->isEnabled(), "Missing asset audition");
+        audition->onClick();
+        require(!transport.running(), "Audition started the arrangement");
+        dispatch(add_track);
+        const auto track = state.selection.track;
+        show_instrument(track);
+        auto* type = control<juce::ComboBox>(instrument_editor, "Instrument type");
+        require(type != nullptr, "Missing instrument type selector");
+        int sampler_id = 0;
+        for (int i = 0; i < type->getNumItems(); ++i)
+            if (type->getItemText(i) == "Sampler") sampler_id = type->getItemId(i);
+        require(sampler_id != 0, "Sampler absent from the instrument catalog");
+        type->setSelectedId(sampler_id, juce::sendNotificationSync);
+        auto* binding = control<juce::ComboBox>(instrument_editor, "Sample");
+        require(binding && binding->getNumItems() == 2, "Audio binding selector has no imported audio");
+        binding->setSelectedId(2, juce::sendNotificationSync);
+        require(bound_audio_asset(state.view.project->tracks.front().instrument, "sample") == id,
+            "The resource selector did not commit the binding");
+        require(image(*this, folder.getChildFile("asset-instrument.png"), 1), "Could not capture the instrument editor");
+        close_properties();
+        const auto clip = state.commit({AddClip{track, "Pulse", {}, {bar}}}).front();
+        state.selection.choose(track, {clip}, false);
+        state.selection.piano = true;
+        state.publish();
+        const juce::Point<int> note{keyboard_width + 16, ruler_height + 48};
+        roll.mouseDown(mouse(roll, note));
+        roll.mouseUp(mouse(roll, note));
+        require(!state.view.project->sources.front().notes.empty(), "Piano roll did not insert a note");
+        const auto score = state.view.project;
+        const auto render = render_production_signal(*score, {}, state.devices);
+        require(analyze_signal(render.audio).peak > 0.02, "Imported sample was absent from the production render");
+        dispatch(mixer_view);
+        assets.select(id);
+        require(image(*this, folder.getChildFile("asset-library.png"), 1), "Could not capture the asset library");
+        dispatch(dark_theme);
+        require(image(*this, folder.getChildFile("asset-library-dark.png"), 1.5f), "Could not capture dark assets at 150%");
+        dispatch(dark_theme);
+        save_project_to(std::filesystem::path(saved.getFullPathName().toWideCharPointer()));
+        require(saved.existsAsFile() && source.deleteFile(), "Could not remove the disposable original WAV");
+        require(load(saved, true), "Cannot reopen the managed project");
+        require(render_production_signal(*state.view.project, {}, state.devices).audio.stereo == render.audio.stereo,
+            "Reopen changed the rendered samples");
+        save_project_to(std::filesystem::path(copied.getFullPathName().toWideCharPointer()));
+        require(copied.existsAsFile() && load(copied, true), "Cannot reopen Save As");
+        export_to(folder.getChildFile("asset-export.wav"));
+        if (export_job.joinable()) export_job.join();
+        require(folder.getChildFile("asset-export.wav").getSize() > 44, "Sample export failed");
+        const bool audio = transport.open();
+        juce::String profile;
+        if (audio) {
+            dispatch(play);
+            juce::Thread::sleep(400);
+            dispatch(stop);
+            require(transport.observed_signal(), "The device callback did not observe sample playback");
+            profile = "Single track. " + transport.profile();
+            transport.manager.closeAudioDevice();
+            const auto demo = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                .getSiblingFile("after-hours.kj");
+            require(load(demo, true), "Cannot load the five-track callback fixture");
+            const auto demo_score = state.view.project;
+            Transport mixed(state.devices, true);
+            require(mixed.control({TransportAction::play}, demo_score) == TransportError::none,
+                "The callback could not start the sample production fixture");
+            const auto start = std::chrono::steady_clock::now();
+            const auto full = render_production_signal(*demo_score, {}, state.devices);
+            const auto export_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start).count();
+            require(analyze_signal(full.audio).peak > 0.1, "The five-track render had no musical signal");
+            juce::Thread::sleep(900);
+            mixed.stop();
+            require(mixed.observed_signal(), "No device signal while mixing five tracks");
+            profile += "\nPASS: four sample tracks and Poly Synth with concurrent offline rendering ("
+                + juce::String(export_ms) + " ms). " + mixed.profile();
+        }
+        require(folder.getChildFile("asset-desktop.txt").replaceWithText(
+            "PASS: local WAV import, waveform, search, rename, resource control, piano-roll note, stereo render, Save As and export.\n"
+            + (audio ? "PASS: device callback observed playback. " + profile :
+                       juce::String("BLOCKED: no audio output for the hardware callback."))), "Cannot record results");
+        done(true);
+    } catch (const std::exception& error) {
+        folder.getChildFile("asset-desktop.txt").replaceWithText("FAIL: " + juce::String(error.what()));
+        std::cerr << error.what() << '\n';
+        done(false);
     }
 }
 
@@ -856,13 +986,18 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const Note tone{{3}, {{0}, {7680}, 69, 100}};
         require(!fixture.exists() && !saved.exists(), "Use a fresh isolated live verification directory");
         const auto production = mode == "--verify-production-live";
+        const auto asset_workflow = mode == "--verify-assets-live";
         const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                 .getSiblingFile(production ? "copper-coast.kj" : "live-session.kj");
+                                 .getSiblingFile(asset_workflow ? "after-hours.kj" :
+                                     production ? "copper-coast.kj" : "live-session.kj");
         require(bundled.copyFileTo(fixture), "Cannot copy the bundled live fixture");
+        if (asset_workflow)
+            require(bundled.getSiblingFile("after-hours.kj.kj-assets").copyDirectoryTo(folder.getChildFile("fixture.kj.kj-assets")),
+                    "Cannot copy the bundled audio objects");
         setSize(1280, 800);
         require(load(fixture, true), "Cannot load the isolated live fixture");
         if (mode == "--verify-patterns") state.replace(Project{"Pattern Parity", 120'000, 1, {}});
-        else if (!production) dispatch(add_track); // Deliberately unsaved workspace edit.
+        else if (!production && !asset_workflow) dispatch(add_track); // Deliberately unsaved workspace edit.
         const auto agent = mode == "--verify-mcp-agent";
         const auto initial = state.view.project;
         const ClipId selected{agent ? 4u : 2u};
@@ -924,6 +1059,26 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             require(pending.has_value(), "Expected an IPC pairing request");
             live.decide(pending->ticket, true, write);
         };
+        if (asset_workflow) {
+            require(initial->assets.size() == 4 && initial->assets.front().content, "Fixture audio was unavailable");
+            state.selection.choose(initial->tracks.front().id, initial->tracks.front().clips.front().id, false);
+            dispatch(assets_view);
+            dispatch(mixer_view);
+            checkpoint("assets-approve", [&] { approve(false); });
+            checkpoint("assets-observe", [&] {
+                auto* pan = control<juce::Slider>(mixer, "Track pan");
+                require(pan && pan->getValue() == -35 && state.view.project->tracks.size() == initial->tracks.size() + 1,
+                    "The external edit did not reach the workspace or mixer control");
+                require(image(*this, folder.getChildFile("mcp-assets.png"), 1), "Could not capture the live asset workspace");
+            });
+            checkpoint("assets-undone", [&] {
+                require(state.view.project->tracks == initial->tracks && state.view.project->sources == initial->sources &&
+                        state.view.project->assets == initial->assets, "External undo did not restore the asset project");
+            });
+            stop_live();
+            report_file.replaceWithText("PASS: resource-aware MCP edits updated the desktop workspace and shared undo.");
+            return 0;
+        }
         if (production) {
             const auto track = initial->tracks.front().id;
             state.selection.choose(track, initial->tracks.front().clips.front().id, false);

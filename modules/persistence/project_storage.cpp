@@ -147,10 +147,14 @@ void resolve_assets(Project& project, const fs::path& target) {
     }
 }
 
-void verify_object(const fs::path& path, const AudioAssetMetadata& media) {
-    const auto bytes = read_local_file(path, max_audio_asset_bytes);
+void verify_object(const fs::path& path, const AudioAssetMetadata& media) try {
+    const auto bytes = read_local_file(path, static_cast<std::size_t>(media.bytes));
     if (bytes.size() != media.bytes || sha256(bytes) != media.digest)
         throw Error(ErrorCode::format, "Managed audio object failed digest verification");
+} catch (const Error& error) {
+    if (error.code == ErrorCode::limit)
+        throw Error(ErrorCode::format, "Managed audio object has an unexpected length");
+    throw;
 }
 
 } // namespace
@@ -281,6 +285,8 @@ struct ProjectStorage::Impl {
         if (exists) {
             try {
                 verify_object(object, media);
+                flush_project_file(object);
+                flush_project_directory(directory);
                 return;
             } catch (const Error& error) {
                 if (!restore || error.code != ErrorCode::format) throw;
@@ -317,7 +323,11 @@ struct ProjectStorage::Impl {
             if (stage_content && asset->content) {
                 publish_object(asset->metadata, *asset->content, false);
             } else if (const auto found = prior.find(digest); found == prior.end() || *found->second != asset->metadata) {
-                verify_object(asset_directory(target) / asset->metadata.digest, asset->metadata);
+                const auto directory = asset_directory(target);
+                const auto object = directory / asset->metadata.digest;
+                verify_object(object, asset->metadata);
+                flush_project_file(object);
+                flush_project_directory(directory);
             }
         }
     }
@@ -441,12 +451,13 @@ void ProjectStorage::copy_candidate(const fs::path& destination) {
 
 void ProjectStorage::restore_asset(AudioAssetId id, const std::shared_ptr<const AudioAssetContent>& source) {
     const auto current = impl_->unchanged();
-    const auto* asset = current.saved ? find_asset(current.saved->project, id) : nullptr;
-    if (!asset && current.candidate) asset = find_asset(current.candidate->project, id);
-    if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist in this project");
-    if (!source || asset->metadata != source->metadata())
+    const auto* saved = current.saved ? find_asset(current.saved->project, id) : nullptr;
+    const auto* candidate = current.candidate ? find_asset(current.candidate->project, id) : nullptr;
+    if (!saved && !candidate) throw Error(ErrorCode::missing, "Audio asset does not exist in this project");
+    if (!source || ((!saved || saved->metadata != source->metadata()) &&
+                    (!candidate || candidate->metadata != source->metadata())))
         throw Error(ErrorCode::invalid, "Select a copy of the exact original audio file");
-    impl_->publish_object(asset->metadata, *source, true);
+    impl_->publish_object(source->metadata(), *source, true);
 }
 
 Project load_project(const fs::path& path) {

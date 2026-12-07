@@ -114,7 +114,17 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem:
     std::unique_lock lock(media_mutex, std::defer_lock);
     if (expected) lock.lock();
     else if (!lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
-    auto bytes = read_local_file(file, max_audio_asset_bytes);
+    auto bytes = [&] {
+        try {
+            return read_local_file(file, expected ? static_cast<std::size_t>(expected->bytes) : max_audio_asset_bytes);
+        } catch (const Error& error) {
+            if (expected && error.code == ErrorCode::limit)
+                throw Error(ErrorCode::format, "Managed audio object has an unexpected length");
+            throw;
+        }
+    }();
+    if (expected && bytes.size() != expected->bytes)
+        throw Error(ErrorCode::format, "Managed audio object has an unexpected length");
     const auto wave = inspect(bytes);
     AudioAssetMetadata metadata{sha256(bytes), "audio/wav", bytes.size(), wave.rate, wave.channels,
                                wave.data.size() / (wave.width * wave.channels)};
@@ -124,10 +134,10 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem:
     if (const auto found = retained.find(metadata.digest); found != retained.end())
         if (auto content = found->second.lock()) return content;
 
-    std::size_t total = bytes.size() + wave.data.size() / wave.width * sizeof(float);
+    std::size_t total = bytes.size() + wave.data.size() / wave.width * sizeof(float) + sizeof(AudioAssetContent);
     for (auto entry = retained.begin(); entry != retained.end();) {
         if (const auto content = entry->second.lock()) {
-            total += content->encoded().size() + content->samples().size_bytes();
+            total += content->encoded().size() + content->samples().size_bytes() + sizeof(AudioAssetContent);
             ++entry;
         } else {
             entry = retained.erase(entry);

@@ -9,6 +9,8 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 | Effective timing and navigation | Project tempo and meter indexes, `tempo.list`, `meter.list`, `timing.position` | L1, Windows L3/L5 revision-bound queries. Viewport and navigation stay workspace-local. |
 | Track add, rename and remove | `tracks.add`, `tracks.rename`, `tracks.remove` | Windows L3 and L5, registry parity and live previews. MCP reads unsaved GUI tracks. |
 | Track instrument and sound editing | `devices.assign-instrument`, `devices.set-parameter`, `devices.reset-parameters`, `devices.tracks` | L1–L3 and L5 through device discovery. The descriptor-driven editor uses a checked commit per gesture and the same undo. Numeric production aliases remain available through their legacy profile. |
+| Immutable audio library | `assets.list`, `assets.rename`, `assets.remove` | L1–L3 and L5, revision-bound enumeration and shared edits. File admission and restore use local verified handles through the desktop and L2. Approved remote file selection remains open. |
+| Device audio binding | `devices.bind-audio`, `resources.tracks` | L1–L3 and L5. Resource-aware discovery advertises requiredness, channel compatibility and cardinality. The editor and batch route use the same command and undo. |
 | Track and master mix | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `production.tracks` | L1–L3 and L5, persistent mix and revisioned settings. |
 | Live stereo peak readings | `transport.meters` | Windows L3 and L5 with `transport.read` and `project.read`. Runtime observation. |
 | Clip add, placement and cross-track drag | `clips.add`, `clips.move` | Windows L3 and L5, live previews and arrangement update after MCP move |

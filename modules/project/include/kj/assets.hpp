@@ -2,6 +2,7 @@
 
 #include <kj/foundation.hpp>
 
+#include <array>
 #include <memory>
 #include <span>
 #include <vector>
@@ -13,6 +14,8 @@ inline constexpr std::size_t max_audio_asset_bytes = 16 * 1024 * 1024;
 inline constexpr std::size_t max_audio_asset_samples = 8 * 1024 * 1024;
 inline constexpr unsigned min_audio_asset_rate = 8000, max_audio_asset_rate = 192000;
 inline constexpr unsigned max_audio_asset_seconds = 120, max_audio_asset_channels = 2;
+inline constexpr std::size_t asset_waveform_bins = 128;
+struct AssetWaveformBin { float low{}, high{}; };
 
 struct AudioAssetMetadata {
     std::string digest;
@@ -33,6 +36,7 @@ public:
     const AudioAssetMetadata& metadata() const noexcept { return metadata_; }
     std::span<const std::uint8_t> encoded() const noexcept { return encoded_; }
     std::span<const float> samples() const noexcept { return samples_; }
+    std::span<const AssetWaveformBin> waveform() const noexcept { return waveform_; }
 
     AudioAssetContent(const AudioAssetContent&) = delete;
     AudioAssetContent& operator=(const AudioAssetContent&) = delete;
@@ -43,6 +47,7 @@ private:
     AudioAssetMetadata metadata_;
     std::vector<std::uint8_t> encoded_;
     std::vector<float> samples_;
+    std::array<AssetWaveformBin, asset_waveform_bins> waveform_{};
 };
 
 enum class AssetAvailability { available, missing, corrupt, resource_limit };

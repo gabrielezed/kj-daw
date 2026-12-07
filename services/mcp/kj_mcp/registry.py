@@ -76,7 +76,7 @@ def field_value(field: dict, value) -> str:
             raise LiveError("arguments")
         return ",".join(ids)
     if kind in ID_TYPES:
-        if field["minimum"] == 0 and value == "0":
+        if field.get("minimum", 1) == 0 and value == "0":
             return value
         return entity_id(value, field["maximum"])
     if type(value) is not int or not field["minimum"] <= value <= field["maximum"]:

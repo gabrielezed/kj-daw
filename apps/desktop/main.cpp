@@ -52,7 +52,8 @@ public:
         if (args.size() == 2 && (args[0] == "--verify-live" || args[0] == "--verify-mcp" ||
                                  args[0] == "--verify-mcp-agent" || args[0] == "--verify-transport" ||
                                  args[0] == "--verify-render-analysis" || args[0] == "--verify-patterns" ||
-                                 args[0] == "--verify-timeline" || args[0] == "--verify-production-live")) {
+                                 args[0] == "--verify-timeline" || args[0] == "--verify-production-live" ||
+                                 args[0] == "--verify-assets-live")) {
             kj::ui::Workspace isolated(devices, nullptr, true);
             setApplicationReturnValue(isolated.verify_live(
                 juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args[0]));
@@ -69,6 +70,14 @@ public:
             return;
         }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        if (args.size() == 2 && args[0] == "--verify-assets-ui") {
+            asset_verification = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1])
+                .getNonexistentChildFile("asset-workspace", "");
+            asset_verification->verify_assets_ui(directory,
+                [this](bool ok) { setApplicationReturnValue(ok ? 0 : 1); quit(); });
+            return;
+        }
         if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
                                  args[0] == "--verify-native" || args[0] == "--verify-production-device" ||
                                  args[0] == "--verify-production-ui")) {
@@ -114,6 +123,9 @@ public:
     }
 
     void shutdown() override {
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        asset_verification.reset();
+#endif
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
         timeline_verification.reset();
 #endif
@@ -123,6 +135,9 @@ public:
     void systemRequestedQuit() override { if (window) window->close(); else quit(); }
 
 private:
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    std::unique_ptr<kj::ui::Workspace> asset_verification;
+#endif
     const kj::DeviceCatalog devices = kj::make_application_devices();
     juce::ApplicationProperties properties;
     std::unique_ptr<Window> window;

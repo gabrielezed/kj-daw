@@ -141,11 +141,12 @@ constexpr std::array operations{
         "devices.bind-audio", "track:trackId binding:string asset:audioAssetId"),
 };
 static_assert([] {
-    // Admission requires a locally obtained verified media handle and has no wire decoder.
-    if (operations.size() + 1 != std::variant_size_v<Command>) return false;
+    // Admission and reattachment require locally obtained media handles and have no wire decoders.
+    if (operations.size() + 2 != std::variant_size_v<Command>) return false;
     constexpr auto local = command_index<AdmitAudioAsset>(std::make_index_sequence<std::variant_size_v<Command>>{});
+    constexpr auto reattach = command_index<ReattachAudioAsset>(std::make_index_sequence<std::variant_size_v<Command>>{});
     for (std::size_t i = 0; i < operations.size(); ++i)
-        if (operations[i].kind == local) return false;
+        if (operations[i].kind == local || operations[i].kind == reattach) return false;
     for (std::size_t i = 0; i < operations.size(); ++i)
         for (std::size_t j = i + 1; j < operations.size(); ++j)
             if (operations[i].name == operations[j].name || operations[i].kind == operations[j].kind) return false;
@@ -260,7 +261,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         write_instrument_types(stream, devices, profile == Discovery::production, profile == Discovery::assets);
     }
     stream << ",\"queries\":[\"project.snapshot\"";
-    if (profile == Discovery::assets) stream << ",\"project.assets\"";
+    if (profile == Discovery::assets) stream << ",\"assets.list\",\"resources.tracks\"";
     stream << "],"
               "\"transactions\":[\"preview\",\"commit\",\"undo\",\"redo\"],"
               "\"access\":{\"liveSession\":false,\"scripting\":false,\"mcp\":false,"

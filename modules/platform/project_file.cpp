@@ -15,6 +15,10 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace kj {
@@ -351,8 +355,17 @@ void publish_project_file(const fs::path& staged, const fs::path& target, bool r
     if (!MoveFileExW(staged.c_str(), target.c_str(), flags))
         io_failure("Cannot publish project file", static_cast<int>(GetLastError()));
 #else
+#ifdef __linux__
+    if (!replace) {
+        if (syscall(SYS_renameat2, AT_FDCWD, staged.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) == 0)
+            return;
+        if (errno == EEXIST) throw Error(ErrorCode::conflict, "Project destination appeared during publication");
+        io_failure("Cannot publish project file", errno);
+    }
+#else
     if (!replace && regular_file_exists(target))
         throw Error(ErrorCode::conflict, "Project destination appeared during publication");
+#endif
     fs::rename(staged, target);
 #endif
 }

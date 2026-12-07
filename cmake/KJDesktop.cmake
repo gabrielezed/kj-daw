@@ -34,7 +34,7 @@ target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
 if(MSVC)
     set_source_files_properties(${KJ_DESKTOP_SOURCES} PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
 endif()
-target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_audio kj_application_devices
+target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio kj_application_devices
     juce::juce_gui_basics juce::juce_audio_devices
 )
 if(WIN32)
@@ -49,7 +49,11 @@ add_custom_command(TARGET kj-desktop POST_BUILD
             "${PROJECT_SOURCE_DIR}/tests/fixtures/harbor-signals.kj"
             "${PROJECT_SOURCE_DIR}/tests/fixtures/lantern-crossing.kj"
             "${PROJECT_SOURCE_DIR}/tests/fixtures/copper-coast.kj"
+            "${PROJECT_SOURCE_DIR}/tests/fixtures/after-hours/after-hours.kj"
             "$<TARGET_FILE_DIR:kj-desktop>"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${PROJECT_SOURCE_DIR}/tests/fixtures/after-hours/after-hours.kj.kj-assets"
+            "$<TARGET_FILE_DIR:kj-desktop>/after-hours.kj.kj-assets"
 )
 if(BUILD_TESTING)
     target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
@@ -64,6 +68,9 @@ if(BUILD_TESTING)
     add_test(NAME production-desktop-workflow
         COMMAND kj-desktop --verify-production-ui "${CMAKE_BINARY_DIR}/production-verification")
     set_tests_properties(production-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
+    add_test(NAME asset-desktop-workflow
+        COMMAND kj-desktop --verify-assets-ui "${CMAKE_BINARY_DIR}/asset-desktop-verification")
+    set_tests_properties(asset-desktop-workflow PROPERTIES LABELS "desktop;integration;assets" TIMEOUT 45)
     if(WIN32)
         target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_LIVE_VERIFICATION=1)
         juce_add_gui_app(kj-provider-test-desktop PRODUCT_NAME "KJ Provider Verification" COMPANY_NAME "KJ")

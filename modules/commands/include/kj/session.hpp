@@ -32,6 +32,7 @@ struct SetTrackMute { TrackId track; bool mute; };
 struct SetTrackSolo { TrackId track; bool solo; };
 struct SetMasterGain { int gain; };
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
+struct ReattachAudioAsset { AudioAssetId asset; std::shared_ptr<const AudioAssetContent> content; };
 struct RenameAudioAsset { AudioAssetId asset; std::string name; };
 struct RemoveAudioAsset { AudioAssetId asset; };
 struct BindDeviceAudio { TrackId track; std::string binding; AudioAssetId asset; };
@@ -74,7 +75,7 @@ using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddCl
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
                              AssignInstrument, SetDeviceParameter, SetTrackGain, SetTrackPan,
                              SetTrackMute, SetTrackSolo, SetMasterGain, ResetDeviceParameters,
-                             AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset, BindDeviceAudio>;
+                             AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

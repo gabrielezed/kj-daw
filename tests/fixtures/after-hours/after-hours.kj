@@ -1,0 +1,159 @@
+KJ-PROJECT 6
+project "After Hours" 105 11 4 -200
+assets 1 5 4
+audio-asset 1 "Kick" cd2e5a33296d6363e2a24fce8a72b8b595466c7ddfc5d35113b8d3c144f1c75c audio/wav 13484 24000 1 6720
+audio-asset 2 "Snare" de45d1d0a1b3dca432ea9ba6623becd23182dfd270b8f35a586fd6ee9c4aa81d audio/wav 10604 24000 1 5280
+audio-asset 3 "Closed Hat" 05711925e8a9a59f115505f505f9b85037f427d675270e131af57a9e0a642bd3 audio/wav 3644 24000 1 1800
+audio-asset 4 "Open Hat" aefde5d78f0bc5c6b12efbc440d33e64f8b47584842a4769f149ff89236abf2d audio/wav 16364 24000 1 8160
+tempo 1 0 104000
+tempo 3 15360 108000
+meter 2 0 4 4
+source 1 "Kick Main" 7680
+note 6 0 120 60 119
+note 8 1680 120 60 90
+note 10 2400 120 60 110
+note 12 3840 120 60 117
+note 14 5280 120 60 92
+note 16 6480 120 60 111
+source 2 "Kick Turn" 7680
+note 7 0 120 60 119
+note 9 1680 120 60 90
+note 11 2400 120 60 110
+note 13 3840 120 60 117
+note 15 5280 120 60 92
+note 17 6480 120 60 111
+note 18 7440 120 60 79
+source 3 "Snare Main" 7680
+note 23 960 120 60 111
+note 25 2880 120 60 121
+note 27 4560 120 60 51
+note 29 4800 120 60 112
+note 31 6720 120 60 121
+source 4 "Snare Turn" 7680
+note 24 960 120 60 111
+note 26 2880 120 60 121
+note 28 4560 120 60 51
+note 30 4800 120 60 112
+note 32 6720 120 60 121
+note 33 7440 120 60 79
+source 5 "Closed Hat Main" 7680
+note 38 0 90 60 56
+note 40 480 90 60 87
+note 42 960 90 60 56
+note 44 1440 90 60 87
+note 46 1920 90 60 56
+note 48 2400 90 60 87
+note 50 2880 90 60 56
+note 52 3840 90 60 56
+note 54 4320 90 60 87
+note 56 4800 90 60 56
+note 58 5280 90 60 87
+note 60 5760 90 60 56
+note 62 6240 90 60 87
+note 64 6720 90 60 56
+source 6 "Closed Hat Turn" 7680
+note 39 0 90 60 56
+note 41 480 90 60 87
+note 43 960 90 60 56
+note 45 1440 90 60 87
+note 47 1920 90 60 56
+note 49 2400 90 60 87
+note 51 2880 90 60 56
+note 53 3840 90 60 56
+note 55 4320 90 60 87
+note 57 4800 90 60 56
+note 59 5280 90 60 87
+note 61 5760 90 60 56
+note 63 6240 90 60 87
+note 65 6720 90 60 56
+note 66 7440 120 60 79
+source 7 "Open Hat Main" 7680
+note 71 1440 160 60 79
+note 73 3360 160 60 88
+note 75 5280 160 60 76
+note 77 7200 160 60 94
+source 8 "Open Hat Turn" 7680
+note 72 1440 160 60 79
+note 74 3360 160 60 88
+note 76 5280 160 60 76
+note 78 7200 160 60 94
+note 79 7440 120 60 79
+source 9 "Bass Main" 7680
+note 84 0 490 36 91
+note 86 1200 340 36 91
+note 88 1920 405 39 91
+note 90 2880 560 43 91
+note 92 3840 500 41 91
+note 94 5040 410 41 91
+note 96 5760 610 34 91
+note 98 6720 430 31 91
+source 10 "Bass Turn" 7680
+note 85 0 490 36 91
+note 87 1200 340 36 91
+note 89 1920 405 39 91
+note 91 2880 560 43 91
+note 93 3840 500 41 91
+note 95 5040 410 41 91
+note 97 5760 610 34 91
+note 99 6720 430 31 91
+note 100 7440 120 43 79
+track 1 "Kick" -100 0 0 0 "kj.sampler" 1 6 0
+parameter end i:1000
+parameter level f:-6
+parameter mode i:0
+parameter release i:30
+parameter root i:60
+parameter start i:0
+audio-binding sample 1
+clip 19 "Kick" 0 7680 1
+clip 20 "Kick" 7680 7680 1
+clip 21 "Kick" 15360 7680 1
+clip 22 "Kick" 23040 7680 2
+track 2 "Snare" -90 20 0 0 "kj.sampler" 1 6 0
+parameter end i:1000
+parameter level f:-6
+parameter mode i:0
+parameter release i:30
+parameter root i:60
+parameter start i:0
+audio-binding sample 2
+clip 34 "Snare" 0 7680 3
+clip 35 "Snare" 7680 7680 3
+clip 36 "Snare" 15360 7680 3
+clip 37 "Snare" 23040 7680 4
+track 3 "Closed Hat" -500 -360 0 0 "kj.sampler" 1 6 0
+parameter end i:1000
+parameter level f:-6
+parameter mode i:0
+parameter release i:30
+parameter root i:60
+parameter start i:0
+audio-binding sample 3
+clip 67 "Closed Hat" 0 7680 5
+clip 68 "Closed Hat" 7680 7680 5
+clip 69 "Closed Hat" 15360 7680 5
+clip 70 "Closed Hat" 23040 7680 6
+track 4 "Open Hat" -480 370 0 0 "kj.sampler" 1 6 0
+parameter end i:1000
+parameter level f:-6
+parameter mode i:0
+parameter release i:30
+parameter root i:60
+parameter start i:0
+audio-binding sample 4
+clip 80 "Open Hat" 0 7680 7
+clip 81 "Open Hat" 7680 7680 7
+clip 82 "Open Hat" 15360 7680 7
+clip 83 "Open Hat" 23040 7680 8
+track 5 "Bass" -500 0 0 0 "kj.poly-synth" 1 6 0
+parameter attack i:8
+parameter decay i:120
+parameter level i:180
+parameter release i:160
+parameter sustain i:650
+parameter waveform i:1
+clip 101 "Bass" 0 7680 9
+clip 102 "Bass" 7680 7680 9
+clip 103 "Bass" 15360 7680 9
+clip 104 "Bass" 23040 7680 10
+end
