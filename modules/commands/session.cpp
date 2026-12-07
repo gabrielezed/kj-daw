@@ -62,10 +62,11 @@ struct Apply {
     std::vector<std::uint64_t>& created;
     std::vector<SourceId>& created_sources;
     std::vector<std::uint64_t>& created_timing;
+    std::vector<AudioAssetId>& created_assets;
     std::size_t creation_limit;
 
     void require_capacity() const {
-        if (created.size() + created_sources.size() + created_timing.size() >= creation_limit)
+        if (created.size() + created_sources.size() + created_timing.size() + created_assets.size() >= creation_limit)
             throw Error(ErrorCode::limit, "Transaction creation limit exceeded");
     }
 
@@ -184,6 +185,43 @@ struct Apply {
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
     void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }
     void operator()(const SetMasterGain& cmd) { project.master_gain = cmd.gain; }
+    void operator()(const AdmitAudioAsset& cmd) {
+        require_capacity();
+        if (!cmd.content) throw Error(ErrorCode::invalid, "Import requires validated audio content");
+        if (project.assets.size() >= max_audio_assets || project.next_asset_id > max_entity_id)
+            throw Error(ErrorCode::limit, "Audio asset identity limit exceeded");
+        const AudioAssetId id{project.next_asset_id++};
+        project.assets.push_back({id, cmd.name, cmd.content->metadata(), cmd.content});
+        created_assets.push_back(id);
+    }
+    void operator()(const RenameAudioAsset& cmd) { get(project.assets, cmd.asset).name = cmd.name; }
+    void operator()(const RemoveAudioAsset& cmd) { erase(project.assets, cmd.asset); }
+    void operator()(const ReattachAudioAsset& cmd) {
+        const auto& original = get(project.assets, cmd.asset).metadata;
+        if (!cmd.content || cmd.content->metadata() != original)
+            throw Error(ErrorCode::invalid, "Select a copy of the exact original audio file");
+        for (auto& asset : project.assets)
+            if (asset.metadata == original) asset.content = cmd.content;
+    }
+    void operator()(const BindDeviceAudio& cmd) {
+        auto& instrument = get(project.tracks, cmd.track).instrument;
+        auto candidate = devices.effective(instrument);
+        const auto& descriptor = devices.audio_binding(candidate, cmd.binding);
+        auto& bindings = candidate.audio_bindings;
+        const auto position = std::ranges::lower_bound(bindings, cmd.binding, {}, &DeviceAudioBinding::id);
+        const bool present = position != bindings.end() && position->id == cmd.binding;
+        if (cmd.asset.value == 0) {
+            if (present) bindings.erase(position);
+        } else {
+            const auto* asset = find_asset(project, cmd.asset);
+            if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist");
+            if (asset->metadata.channels > descriptor.max_channels)
+                throw Error(ErrorCode::invalid, "Audio asset channel layout is incompatible with the binding");
+            if (present) position->asset = cmd.asset;
+            else bindings.insert(position, {cmd.binding, cmd.asset});
+        }
+        instrument = devices.effective(candidate);
+    }
     void operator()(const RemoveTrack& cmd) { erase(project.tracks, cmd.track); }
     void operator()(const AddClip& cmd) {
         auto& target = get(project.tracks, cmd.track).clips;
@@ -360,14 +398,16 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     std::vector<std::uint64_t> created;
     std::vector<SourceId> created_sources;
     std::vector<std::uint64_t> created_timing;
-    Apply apply{*candidate, devices_, created, created_sources, created_timing, creation_limit};
+    std::vector<AudioAssetId> created_assets;
+    Apply apply{*candidate, devices_, created, created_sources, created_timing, created_assets, creation_limit};
     for (const auto& command : commands) std::visit(apply, command);
     std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
     std::ranges::sort(candidate->meters, {}, &MeterPoint::start);
     validate(*candidate);
-    if (*candidate == *state_.project) return {state_, {}};
+    if (*candidate == *state_.project && std::ranges::equal(candidate->assets, state_.project->assets,
+        {}, &AudioAsset::content, &AudioAsset::content)) return {state_, {}};
     return {{state_.revision + 1, std::move(candidate)}, std::move(created),
-            std::move(created_sources), std::move(created_timing)};
+            std::move(created_sources), std::move(created_timing), std::move(created_assets)};
 }
 
 EditResult Session::preview(Revision base, std::span<const Command> commands, std::size_t creation_limit) const {
@@ -394,6 +434,7 @@ Snapshot Session::restore(Revision base, History& source, History& destination) 
     candidate->next_id = state_.project->next_id;
     candidate->next_source_id = state_.project->next_source_id;
     candidate->next_timing_id = state_.project->next_timing_id;
+    candidate->next_asset_id = state_.project->next_asset_id;
     remember(destination, state_.project);
     source.pop_back();
     state_ = {state_.revision + 1, std::move(candidate)};

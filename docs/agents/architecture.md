@@ -11,12 +11,13 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | commands | project, Threads | Serialized edits, base revisions, snapshots and bounded history |
 | api | commands, compatibility | Descriptor-backed discovery and versioned text batch and legacy alias adapters |
 | platform | foundation, Windows security/I/O and Threads for desktop IPC | Native writer ownership, durability operations, staged replacement and local named pipe |
-| persistence | project, platform, compatibility | Versioned device state, historical project decoders and recoverable publication |
+| media | project, platform, Threads | Bounded local PCM decoding, digest verification and shared immutable audio backing |
+| persistence | project, media, platform, compatibility | Versioned project state, managed asset publication, historical project decoders and recoverable publication |
 | audio | project, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
-| reference_sine, poly_synth | device_contracts | Independent production instrument descriptions, validation and processing |
-| application_devices | device_contracts, reference_sine, poly_synth | Explicit static product catalog |
-| headless | api, persistence, audio, application_devices | Process composition, arguments and exit status |
-| desktop (optional) | api, persistence, audio, application_devices, JUCE GUI basics and audio devices, platform on Windows | Native lifecycle, examples menu, workspace session host, authorization gateway and transport/device adapters |
+| reference_sine, poly_synth, sampler | device_contracts | Independent production instrument descriptions, validation and processing |
+| application_devices | device_contracts, reference_sine, poly_synth, sampler | Explicit static product catalog |
+| headless | api, persistence, media, audio, application_devices | Process composition, arguments and exit status |
+| desktop (optional) | api, persistence, media, audio, application_devices, JUCE GUI basics and audio devices, platform on Windows | Native lifecycle, examples menu, workspace session host, authorization gateway and transport/device adapters |
 | MCP service (separate process) | Official Python MCP SDK, pywin32, live protocol 1 | stdio, musical and runtime schema translation, bounded pipe client, private grant and request lifecycle |
 
 The control domain owns snapshots and commands. An offline renderer reads an immutable snapshot. The desktop control thread prepares a reference plan and publishes to the audio block boundary. The future graph bridge extends this boundary with prepared graph resources. Desktop and MCP are clients of the same operations. Keep DSP, graph, history, assets, transport, plugin hosting and scripting contracts in the relevant specifications until each has a substantive implementation. Split modules further when their required dependency or lifecycle differs.

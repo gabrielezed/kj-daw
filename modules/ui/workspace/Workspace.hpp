@@ -7,6 +7,7 @@
 #include "../patterns/PatternLibrary.hpp"
 #include "../transport/Transport.hpp"
 #include "Mixer.hpp"
+#include "AssetLibrary.hpp"
 #ifdef _WIN32
 #include "../core/LiveSession.hpp"
 #endif
@@ -21,7 +22,7 @@ enum Action {
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, example_action = 1000
+    mixer_view, export_reference_wave, assets_view, import_audio, example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
@@ -42,6 +43,7 @@ public:
     bool capture(const juce::File& folder, const juce::File& fixture);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);
+    void verify_assets_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
     int verify_native(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     int verify_live(const juce::File& folder, const juce::String& mode);
@@ -112,25 +114,30 @@ private:
     std::optional<TrackId> audition_track;
     DeviceState audition_instrument{};
     PatternLibrary patterns{state, theme};
+    AssetLibrary assets{state, theme};
     std::unique_ptr<juce::CallOutBox> properties_popup;
     juce::MenuBarComponent menu;
     Splitter splitter;
     TimelineScroll arrange_scroll, roll_scroll;
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ MIDI Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
-        piano_button{"Piano Roll"}, patterns_button{"Patterns"}, conductor_button{"Conductor"}, audio_button{"Audio"};
+        piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
+        conductor_button{"Conductor"}, audio_button{"Audio"};
     juce::TextEditor tempo;
     juce::ComboBox snap, tool, lane_height;
     juce::Label position, elapsed, tempo_label, effective_tempo, meter, arrange_title, context, status, device_label;
     std::unique_ptr<juce::FileChooser> chooser;
     std::jthread export_job;
+    std::jthread asset_job;
     std::vector<NoteData> clipboard;
     juce::String message;
     bool warning{};
     bool export_busy{};
+    bool asset_busy{};
     bool dark{};
     bool show_piano{true};
     bool show_patterns{};
+    bool show_assets{};
     bool show_mixer{};
     int lower_height{330};
     std::uint64_t current_generation{};
@@ -155,6 +162,8 @@ private:
     void file_dialog(int flags, juce::String title, juce::String wildcard, juce::File location,
                      std::function<void(const juce::File&)> continuation);
     void export_to(const juce::File&, bool stereo = true);
+    void choose_assets(AudioAssetId restore = {});
+    void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base);
     void audio_settings();
     void show_properties(juce::Point<int> anchor);
     void close_properties();

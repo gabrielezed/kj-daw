@@ -5,10 +5,12 @@ FetchContent_Declare(Catch2
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
 )
 FetchContent_MakeAvailable(Catch2)
-add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/timing.cpp unit/instruments.cpp)
+add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp
+    unit/sampler.cpp)
 kj_configure(kj-tests)
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
-target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_application_devices Threads::Threads)
+target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_media
+    kj_application_devices kj_sampler Threads::Threads)
 foreach(tier unit contract persistence audio)
     add_test(NAME ${tier} COMMAND kj-tests "[${tier}]")
     set_tests_properties(${tier} PROPERTIES LABELS "${tier}")
@@ -57,7 +59,7 @@ if(WIN32)
         target_compile_definitions(kj-storage-faults PRIVATE KJ_PERSISTENCE_TEST=1)
         target_include_directories(kj-storage-faults PRIVATE
             ../modules/persistence/include ../modules/ui)
-        target_link_libraries(kj-storage-faults PRIVATE kj_platform kj_commands kj_compatibility kj_application_devices)
+        target_link_libraries(kj-storage-faults PRIVATE kj_platform kj_media kj_commands kj_compatibility kj_application_devices)
         add_test(NAME storage-process-recovery COMMAND "${KJ_RECOVERY_PWSH}" -NoProfile -File
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/storage-recovery.ps1"
             -Headless "$<TARGET_FILE:kj-headless>" -Faults "$<TARGET_FILE:kj-storage-faults>"

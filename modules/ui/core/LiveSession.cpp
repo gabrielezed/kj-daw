@@ -73,7 +73,8 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
-    disconnect, tracks, clips, notes, sources, source_notes, tempos, meters, production_tracks, device_tracks,
+    discover_assets, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters, production_tracks, device_tracks,
+    asset_list, resource_tracks,
     timing_position, selection, preview, commit, undo, redo,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_meters,
@@ -128,6 +129,7 @@ constexpr struct MethodInfo {
     {"api.discover-timing", "project.read", ""},
     {"api.discover-production", "project.read", ""},
     {"api.discover-devices", "project.read", ""},
+    {"api.discover-assets", "project.read", ""},
     {"session.disconnect", "authorized", ""},
     {"tracks.list", "project.read", "revision offset limit"},
     {"clips.list", "project.read", "revision trackId offset limit"},
@@ -138,6 +140,8 @@ constexpr struct MethodInfo {
     {"meter.list", "project.read", "revision offset limit"},
     {"production.tracks", "project.read", "revision offset limit"},
     {"devices.tracks", "project.read", "revision offset limit"},
+    {"assets.list", "project.read", "revision offset limit"},
+    {"resources.tracks", "project.read", "revision offset limit"},
     {"timing.position", "project.read", "revision tick sampleRateHz"},
     {"ui.selection.get", "project.read", ""},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -191,6 +195,7 @@ var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) 
     schema.getDynamicObject()->setProperty("live",
         object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
                 {"pageLimit", page_limit}, {"timingVersion", 1}, {"productionVersion", 1}, {"deviceVersion", 1},
+                {"assetVersion", 1},
                 {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
     return schema;
 }
@@ -337,7 +342,7 @@ struct LiveSession::Request {
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
             if (method == request_scopes) scopes = parse_scopes(header.word());
         }
-        if ((method >= tracks && method <= device_tracks) || method == transport_meters) {
+        if ((method >= tracks && method <= resource_tracks) || method == transport_meters) {
             base = header.integer<Revision>();
             if (method == clips || method == notes || method == source_notes) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
@@ -636,8 +641,8 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"permissions", scope_list(grant.scopes)}}));
     }
-    if (r.method >= discover && r.method <= discover_devices) {
-        constexpr std::array profiles{Discovery::legacy, Discovery::timing, Discovery::production, Discovery::devices};
+    if (r.method >= discover && r.method <= discover_assets) {
+        constexpr std::array profiles{Discovery::legacy, Discovery::timing, Discovery::production, Discovery::devices, Discovery::assets};
         return reply(discovery(grant.scopes, state.devices, profiles[r.method - discover]));
     }
     if (r.method == selection) {
@@ -658,11 +663,19 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (((r.method >= tracks && r.method <= timing_position) || r.method == transport_meters) &&
         r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
-    if (r.method == production_tracks || r.method == device_tracks) {
+    if (r.method == asset_list) {
+        return reply(page(snapshot.revision, project.assets, r.offset, r.count, [](const AudioAsset& asset) {
+            std::ostringstream data;
+            write_audio_asset(data, asset);
+            return juce::JSON::parse(juce::String(data.str()));
+        }));
+    }
+    if (r.method == production_tracks || r.method == device_tracks || r.method == resource_tracks) {
         const auto historical = r.method == production_tracks;
+        const auto include_audio = r.method == resource_tracks;
         auto result = page(snapshot.revision, project.tracks, r.offset, r.count, [&](const Track& track) {
             std::ostringstream data;
-            write_instrument_state(data, state.devices, track.instrument, historical);
+            write_instrument_state(data, state.devices, track.instrument, historical, include_audio);
             return object({{"id", number(track.id.value)}, {"name", juce::String(track.name)},
                 {"instrument", juce::JSON::parse(juce::String(data.str()))},
                 {"mixer", object({{"gain", track.mix.gain}, {"pan", track.mix.pan},
@@ -670,7 +683,7 @@ juce::var LiveSession::dispatch(const Request& r) {
         });
         result.getDynamicObject()->setProperty("master", object({{"gain", project.master_gain}}));
         std::ostringstream descriptors;
-        write_instrument_types(descriptors, state.devices, historical);
+        write_instrument_types(descriptors, state.devices, historical, include_audio);
         result.getDynamicObject()->setProperty("instrumentTypes", juce::JSON::parse(juce::String(descriptors.str())));
         return reply(result);
     }

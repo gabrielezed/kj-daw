@@ -7,5 +7,6 @@ inline constexpr ui::ExampleProject examples[]{
     {"Harbor Signals", "harbor-signals.kj"},
     {"Lantern Crossing", "lantern-crossing.kj", true},
     {"Copper Coast", "copper-coast.kj", false, true},
+    {"After Hours", "after-hours.kj", false, true},
 };
 }

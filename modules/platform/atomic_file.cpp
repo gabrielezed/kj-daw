@@ -1,5 +1,6 @@
 #include <kj/atomic_file.hpp>
 #include <kj/foundation.hpp>
+#include <kj/project_file.hpp>
 
 #include <random>
 
@@ -38,6 +39,7 @@ fs::path reserve(const fs::path& parent) {
 
 AtomicFile::AtomicFile(const fs::path& target) : target_(fs::absolute(target)) {
     if (target.filename().empty()) throw Error(ErrorCode::io, "Output must name a file");
+    reject_managed_output(target_);
     staging_ = reserve(target_.parent_path());
     try {
         payload_ = staging_ / "payload";

@@ -6,6 +6,7 @@
 | Project formats 2 and 3 | Read the format 2 linked-source fixture and migrate by copy with identical reference WAV. Round-trip format 3 maps, IDs and allocators. Reject missing, duplicate or invalid timing records. |
 | Project format 4 | Migrate formats 1–3 by copy with identical mono WAV. Reject invalid instrument types and parameters, mixer and master values. Verify new state against the process-interruption suite and shared history. |
 | Project format 5 and device providers | Preserve formats 1–4, compare historical mono and Copper Coast stereo PCM against the verified pre-provider build. Exercise missing and restored providers and opaque state, typed transactions, a test-only device in the real descriptor editor and independent SDK, and a core link without production providers. |
+| Project format 6 and immutable audio | Preserve the format 5 golden file and WAV. Verify content digests, missing and corrupt states, independent aliases, lossless managed storage, portable Save As, process interruption, resource binding with a test provider and exact candidate parity. |
 | Timing maps | Independent rational endpoint oracle, meter grid and bar snap, GUI/IPC/MCP saved project parity, candidate/committed render parity and accepted tick preservation during active edits. [Verification](../verification/windows-musical-timeline.md) |
 | Recoverable publication | [Process interruption suite](../verification/windows-project-recovery.md) for native writer coordination, both recoverable versions, failure preservation and idempotent cleanup |
 | Transaction | Same snapshot after failure, one success for two writers on one base, preview equality, undo/redo and ID non-reuse |
@@ -15,6 +16,6 @@
 | Desktop actions | [Interaction inventory](../design/interaction-model.md), [shared API](../specifications/05-universal-api.md) and desktop workflow check for supported edits. Preserve command parity and document each action in the [coverage matrix](../engineering/api-coverage.md). Record component, OS-routed and owner interaction evidence separately. |
 | Plugin/session compatibility | Verify format/OS combinations individually and include missing-plugin reopen and restored state |
 
-The active project format is version 5. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
+The active project format is version 6. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
 
 API-004 keeps project and operation versions at 1. The additive [audio extension](../engineering/render-analysis.md) uses exact audio scopes and immutable sources. Existing WAV output, older desktop negotiation and legacy pairing remain covered by [Windows verification](../verification/windows-render-analysis.md).

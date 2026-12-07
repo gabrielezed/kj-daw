@@ -3,6 +3,7 @@
 
 #include <charconv>
 #include <kj/render.hpp>
+#include <kj/asset_media.hpp>
 #include <fstream>
 
 namespace kj::ui {
@@ -179,10 +180,11 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     for (juce::Component* component : std::initializer_list<juce::Component*>{
          &menu, &arrangement, &roll, &splitter, &play_button, &stop_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out,
-         &piano_button, &patterns_button, &conductor_button, &audio_button, &tempo, &snap, &tool, &lane_height,
+         &piano_button, &patterns_button, &assets_button, &conductor_button, &audio_button, &tempo, &snap, &tool, &lane_height,
          &position, &elapsed, &tempo_label, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
     addChildComponent(patterns);
+    addChildComponent(assets);
     addChildComponent(mixer);
 
     play_button.onClick = [this] { dispatch(play); };
@@ -190,6 +192,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     add_button.onClick = [this] { dispatch(add_track); };
     piano_button.onClick = [this] { dispatch(piano_view); };
     patterns_button.onClick = [this] { dispatch(pattern_library); };
+    assets_button.onClick = [this] { dispatch(assets_view); };
     conductor_button.onClick = [this] { dispatch(conductor_view); };
     audio_button.onClick = [this] { dispatch(devices); };
     arrange_zoom_in.onClick = [this] { arrangement.timeline.zoom(1.3, 0); arrangement.repaint(); };
@@ -279,6 +282,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         if (inspect) show_properties(getLocalPoint(nullptr, anchor));
     };
     patterns.report = arrangement.report;
+    assets.report = arrangement.report;
+    assets.choose_files = [this](AudioAssetId restore) { choose_assets(restore); };
+    assets.preview_audio = [this](const AudioAsset& asset) {
+        audition_track.reset();
+        if (!transport.audition_asset(asset) && transport.error().isNotEmpty()) report(transport.error());
+    };
     patterns.placement_tick = [this] {
         return Tick{arrangement.snapped(transport.position().value)};
     };
@@ -312,6 +321,8 @@ Workspace::~Workspace() {
         preferences->saveIfNeeded();
     }
     if (export_job.joinable()) export_job.join();
+    asset_job.request_stop();
+    if (asset_job.joinable()) asset_job.join();
     menu.setModel(nullptr);
     setLookAndFeel(nullptr);
 }
@@ -359,6 +370,7 @@ void Workspace::resized() {
     place(lane_height, arrange_bar, 104);
     place(tool, arrange_bar, 96);
     place(patterns_button, arrange_bar, 88);
+    place(assets_button, arrange_bar, 76);
     place(conductor_button, arrange_bar, 94);
     conductor_button.setToggleState(arrangement.conductor, juce::dontSendNotification);
     arrange_zoom_in.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
@@ -366,6 +378,9 @@ void Workspace::resized() {
     patterns_button.setToggleState(show_patterns, juce::dontSendNotification);
     patterns.setVisible(show_patterns);
     if (show_patterns) patterns.setBounds(bounds.removeFromRight(230));
+    assets_button.setToggleState(show_assets, juce::dontSendNotification);
+    assets.setVisible(show_assets);
+    if (show_assets) assets.setBounds(bounds.removeFromRight(248));
     if (show_piano) {
         auto lower = bounds.removeFromBottom(std::clamp(lower_height, 180, std::max(180, bounds.getHeight() - 130)));
         splitter.setBounds(bounds.removeFromBottom(6));
@@ -396,6 +411,7 @@ void Workspace::change_theme() {
     tempo.applyColourToAllText(theme.colors.ink);
     inspector.apply_theme(theme.colors);
     patterns.apply_theme();
+    assets.apply_theme();
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
     sendLookAndFeelChange();
     repaint();
@@ -454,6 +470,7 @@ void Workspace::refresh() {
     }
     context.setText(clip_label, juce::dontSendNotification);
     if (show_patterns) patterns.refresh();
+    if (show_assets) assets.refresh();
     if (show_mixer) mixer.refresh();
     transport.update(state.view.project);
     update_title();
@@ -472,6 +489,10 @@ void Workspace::update_title() {
     });
     if (unavailable != 0)
         text = juce::String(static_cast<int>(unavailable)) + " unavailable instrument track(s)  /  " + text;
+    const auto unavailable_assets = std::ranges::count_if(state.view.project->assets,
+        [](const AudioAsset& asset) { return !asset.content; });
+    if (unavailable_assets != 0)
+        text = juce::String(static_cast<int>(unavailable_assets)) + " unavailable audio asset(s)  /  Open Assets  /  " + text;
     status.setText(text, juce::dontSendNotification);
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
 }
@@ -550,6 +571,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
         m.addSeparator();
+        m.addItem(import_audio, "Import Audio Assets...", !asset_busy);
         m.addItem(export_wave, "Export Stereo WAV...", !export_busy);
         m.addItem(export_reference_wave, "Export Reference Mono WAV...", !export_busy);
     } else if (index == 1) {
@@ -568,6 +590,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
+        m.addItem(assets_view, "Audio Assets", true, show_assets);
         m.addItem(conductor_view, "Conductor", true, arrangement.conductor);
         m.addItem(mixer_view, "Mixer    Ctrl+M", true, show_mixer);
         m.addItem(tempo_at_playhead, "Tempo at playhead…    Alt+T");
@@ -701,6 +724,13 @@ void Workspace::dispatch(int action) {
             });
         }
         else if (action == save || action == save_as) save_action(action == save_as);
+        else if (action == import_audio) {
+            show_assets = true;
+            show_patterns = false;
+            resized();
+            assets.refresh();
+            choose_assets();
+        }
         else if ((action == export_wave || action == export_reference_wave) && !export_busy) {
             const auto stereo = action == export_wave;
             file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
@@ -742,11 +772,18 @@ void Workspace::dispatch(int action) {
         }
         else if (action == pattern_library) {
             show_patterns = !show_patterns;
+            if (show_patterns) show_assets = false;
             resized();
             if (show_patterns) {
                 const auto* source = state.selection.editing(*state.view.project).source;
                 patterns.show(source ? source->id : SourceId{});
             } else grabKeyboardFocus();
+        } else if (action == assets_view) {
+            show_assets = !show_assets;
+            if (show_assets) show_patterns = false;
+            else transport.cancel_audition();
+            resized();
+            assets.refresh();
         } else if (action == piano_view) {
             show_piano = !show_piano;
             if (!show_piano) { state.selection.piano = false; arrangement.grabKeyboardFocus(); }
@@ -1000,7 +1037,7 @@ void Workspace::show_instrument(TrackId track) {
     arrangement.cancel();
     roll.cancel();
     transport.cancel_audition();
-    instrument_editor.setSize(340, 306);
+    instrument_editor.setSize(360, 340);
     instrument_editor.show(track);
     properties_popup = std::make_unique<juce::CallOutBox>(instrument_editor,
         juce::Rectangle<int>(226, menu.getBottom(), 1, 1), this);
@@ -1014,8 +1051,83 @@ void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) 
     const auto found = std::ranges::find(tracks, track, &Track::id);
     audition_track = track;
     audition_instrument = found == tracks.end() ? DeviceState{} : found->instrument;
-    if (!transport.audition(pitch, velocity, audition_instrument) && transport.error().isNotEmpty())
+    if (!transport.audition(pitch, velocity, audition_instrument, state.view.project.get()) && transport.error().isNotEmpty())
         report(transport.error());
+}
+
+void Workspace::choose_assets(AudioAssetId restore) {
+    if (chooser || asset_busy) return;
+    using Browser = juce::FileBrowserComponent;
+    const int file_flags = Browser::openMode | Browser::canSelectFiles |
+        (restore.value ? 0 : Browser::canSelectMultipleItems);
+    chooser = std::make_unique<juce::FileChooser>(restore.value ? "Locate the original audio file" : "Import WAV Audio",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.wav");
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    const auto generation = state.generation;
+    const auto base = state.view.revision;
+    chooser->launchAsync(file_flags, [guard, restore, generation, base](const auto& dialog) {
+        if (!guard) return;
+        auto files = dialog.getResults();
+        juce::MessageManager::callAsync([guard, restore, generation, base, files = std::move(files)]() mutable {
+            if (!guard) return;
+            guard->chooser.reset();
+            if (files.isEmpty()) return;
+            try { guard->import_assets(std::move(files), restore, generation, base); }
+            catch (const std::exception& e) { guard->report(e.what()); }
+        });
+    });
+}
+
+void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restore, std::uint64_t generation, Revision base) {
+    if (asset_busy) return;
+    if (files.isEmpty() || files.size() > 16 || (restore.value != 0 && files.size() != 1))
+        throw Error(ErrorCode::limit, "Select up to 16 WAV files per import or one original file to restore");
+    if (asset_job.joinable()) asset_job.join();
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    asset_job = std::jthread([guard, files = std::move(files), restore, generation, base](std::stop_token stop) {
+        std::vector<Command> changes;
+        juce::String failure, importing;
+        try {
+            for (const auto& file : files) {
+                if (stop.stop_requested()) return;
+                importing = file.getFileName();
+                auto content = AssetMedia::import(file_path(file));
+                if (restore.value) {
+                    changes.emplace_back(ReattachAudioAsset{restore, std::move(content)});
+                } else {
+                    auto name = file.getFileNameWithoutExtension().toStdString();
+                    if (!valid_name(name)) name = "Audio Asset";
+                    changes.emplace_back(AdmitAudioAsset{std::move(name), std::move(content)});
+                }
+            }
+        } catch (const std::exception& e) {
+            failure = importing + "  /  " + juce::String(e.what());
+        }
+        juce::MessageManager::callAsync([guard, changes = std::move(changes), failure, restore, generation, base] {
+            if (!guard) return;
+            guard->asset_busy = false;
+            guard->assets.set_busy(false);
+            if (guard->state.generation != generation || guard->state.view.revision != base) {
+                guard->report("The project changed during import. Select the audio files again.");
+                return;
+            }
+            if (failure.isNotEmpty()) { guard->report(failure); return; }
+            try {
+                if (restore.value) {
+                    const auto content = std::get<ReattachAudioAsset>(changes.front()).content;
+                    guard->state.preview(changes, base, 1);
+                    if (const auto writer = guard->state.writer()) writer->restore_asset(restore, content);
+                }
+                const auto edit = guard->state.commit_result(changes, base);
+                guard->assets.select(restore.value ? restore : edit.created_assets.front());
+                guard->report(restore.value ? "Audio asset restored" :
+                    "Imported " + juce::String(static_cast<int>(edit.created_assets.size())) + " audio asset(s)", false);
+            } catch (const std::exception& e) { guard->report(e.what()); }
+        });
+    });
+    asset_busy = true;
+    assets.set_busy(true);
+    report(restore.value ? "Verifying original audio..." : "Importing audio...", false);
 }
 
 void Workspace::audio_settings() {

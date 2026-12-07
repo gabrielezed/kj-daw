@@ -2,6 +2,7 @@
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
 #include <kj/composition.hpp>
+#include <kj/asset_media.hpp>
 
 #include <charconv>
 #include <fstream>
@@ -18,12 +19,15 @@
 namespace {
 
 constexpr auto usage =
-    "kj-headless --version | discover | discover-production | discover-devices\n"
+    "kj-headless --version | discover | discover-production | discover-devices | discover-assets\n"
     "kj-headless new OUTPUT NAME\n"
     "kj-headless inspect PROJECT | validate PROJECT\n"
     "kj-headless recover PROJECT status|publish|keep-saved\n"
     "kj-headless recover PROJECT copy NEW_OUTPUT\n"
     "kj-headless migrate PROJECT NEW_OUTPUT\n"
+    "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
+    "kj-headless import-audio PROJECT WAV NAME\n"
+    "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless preview PROJECT BATCH\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo]\n"
@@ -45,6 +49,15 @@ kj::Tick tick(const std::string& value) {
     const auto parsed = std::from_chars(value.data(), end, result.value);
     if (parsed.ec != std::errc{} || parsed.ptr != end)
         throw kj::Error(kj::ErrorCode::invalid, "Invalid project tick");
+    return result;
+}
+
+std::uint64_t number(const std::string& value) {
+    std::uint64_t result{};
+    const auto* end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, result);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
+        throw kj::Error(kj::ErrorCode::invalid, "Expected an unsigned decimal number");
     return result;
 }
 
@@ -101,9 +114,11 @@ int run(const std::vector<std::string>& args) {
     const auto& op = args[0];
     if (size == 1 && op == "--version") {
         std::cout << "kj-headless " KJ_VERSION "\n";
-    } else if (size == 1 && (op == "discover" || op == "discover-production" || op == "discover-devices")) {
+    } else if (size == 1 && (op == "discover" || op == "discover-production" ||
+               op == "discover-devices" || op == "discover-assets")) {
         write_discovery(std::cout, devices, op == "discover-devices" ? Discovery::devices :
-            op == "discover-production" ? Discovery::production : Discovery::timing);
+            op == "discover-production" ? Discovery::production :
+            op == "discover-assets" ? Discovery::assets : Discovery::timing);
     } else if (size == 3 && op == "new") {
         save_project(path(args[1]), Project{args[2], 120'000, 1, {}});
     } else if (size == 2 && op == "inspect") {
@@ -111,6 +126,26 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 2 && op == "validate") {
         load_project(path(args[1]));
         std::cout << "valid\n";
+    } else if (op == "list-assets" && (size == 2 || size == 4)) {
+        const auto limit = size == 4 ? number(args[3]) : 100;
+        if (limit > 100) throw Error(ErrorCode::limit, "Asset page limit is 100");
+        const auto project = std::make_shared<const Project>(load_project(path(args[1])));
+        write_asset_page(std::cout, {0, project}, {size == 4 ? number(args[2]) : 0},
+                         static_cast<std::size_t>(limit));
+        std::cout << '\n';
+    } else if (size == 4 && op == "import-audio") {
+        ProjectStorage project(path(args[1]));
+        auto current = project.open();
+        if (!current.saved) throw Error(ErrorCode::missing, "Create the destination project before importing");
+        if (current.candidate) throw Error(ErrorCode::conflict, "Resolve the interrupted project save first");
+        const Command command = AdmitAudioAsset{args[3], AssetMedia::import(path(args[2]))};
+        Session session(std::move(*current.saved), devices);
+        const auto edit = session.commit(0, std::span{&command, 1u});
+        project.save(*edit.state.project);
+        std::cout << edit.created_assets.front().value << '\n';
+    } else if (size == 4 && op == "restore-audio") {
+        ProjectStorage project(path(args[1]));
+        project.restore_asset({number(args[2])}, AssetMedia::import(path(args[3])));
     } else if (op == "recover" && (size == 3 || size == 4)) {
         const auto& choice = args[2];
         if (size == 3 && choice == "status") {

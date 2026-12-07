@@ -8,6 +8,39 @@
 #include <queue>
 
 namespace kj {
+namespace {
+
+PreparedInstrument prepare_instrument(const InstrumentProvider& provider, const DeviceState& state,
+                                      unsigned rate, const Project* project) {
+    if (provider.prepare) return provider.prepare(state, rate);
+    std::array<ResolvedAudioAsset, device_max_audio_bindings> resources{};
+    std::size_t count = 0;
+    for (const auto& descriptor : provider.audio_bindings) {
+        const auto id = bound_audio_asset(state, descriptor.id);
+        if (id.value == 0 && !descriptor.required) continue;
+        const auto* asset = project ? find_asset(*project, id) : nullptr;
+        if (!asset || !asset->content || asset->metadata.channels > descriptor.max_channels)
+            throw Error(ErrorCode::missing, "Assign or restore audio for " + std::string(descriptor.label));
+        resources[count++] = {descriptor.id, asset->metadata.rate, asset->metadata.channels,
+                               asset->content->samples(), asset->content};
+    }
+    return provider.prepare_with_audio(state, rate, std::span(resources).first(count));
+}
+
+} // namespace
+
+bool same_audio_bindings(const Project& earlier, const Project& current) noexcept {
+    // Called after comparing device states at the same track identities.
+    for (const auto& track : current.tracks) {
+        for (const auto& binding : track.instrument.audio_bindings) {
+            const auto* prior = find_asset(earlier, binding.asset);
+            const auto* now = find_asset(current, binding.asset);
+            if (!prior || !now || prior->content != now->content) return false;
+        }
+    }
+    return true;
+}
+
 Tick playback_extent(const Project& project) noexcept {
     Tick extent{};
     for (const auto& track : project.tracks)
@@ -33,7 +66,14 @@ PlaybackPlan prepare_playback(const Project& project, unsigned rate, const Devic
             plan.unavailable.push_back(track.id);
             continue;
         }
-        const auto instrument = provider->prepare(devices.effective(track.instrument), rate);
+        PreparedInstrument instrument{};
+        try {
+            instrument = prepare_instrument(*provider, devices.effective(track.instrument), rate, &project);
+        } catch (const Error& error) {
+            if (error.code != ErrorCode::missing) throw;
+            plan.unavailable.push_back(track.id);
+            continue;
+        }
         const auto initial = plan.voices.size();
         for (const auto& clip : track.clips) {
             check_audio_stop(stop);
@@ -49,8 +89,8 @@ PlaybackPlan prepare_playback(const Project& project, unsigned rate, const Devic
                 if (begin == end) continue;
                 auto prepared = instrument.note({rate, data.pitch, data.velocity, end - begin});
                 if (!prepared.frames) continue;
-                if (prepared.frames > end - begin + std::uint64_t(rate) * 2)
-                    throw Error(ErrorCode::limit, "Instrument release exceeds the prepared note budget");
+                if (prepared.frames > end - begin + std::uint64_t(rate) * provider->post_note_seconds)
+                    throw Error(ErrorCode::limit, "Instrument tail exceeds its prepared note budget");
                 if (plan.voices.size() == playback_max_voices)
                     throw Error(ErrorCode::limit, "Playback supports up to 8192 sounding notes");
                 const auto tail = begin + prepared.frames;
@@ -81,16 +121,46 @@ PlaybackPlan prepare_playback(const Project& project, unsigned rate, const Devic
 }
 
 PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& state,
-                              unsigned rate, unsigned pitch, unsigned velocity) {
+                              unsigned rate, unsigned pitch, unsigned velocity, const Project* project) {
     const auto* provider = devices.resolve(state);
     if (!provider || rate == 0) return {};
     const NoteRequest request{rate, pitch, velocity, rate / 6};
     const auto& historical = devices.historical();
     if (provider->id == historical.type && historical.audition_note) return historical.audition_note(request);
-    auto note = provider->prepare(devices.effective(state), rate).note(request);
-    if (note.frames > request.held_frames + std::uint64_t(rate) * 2)
+    auto note = prepare_instrument(*provider, devices.effective(state), rate, project).note(request);
+    if (note.frames > request.held_frames + std::uint64_t(rate) * provider->post_note_seconds)
         throw Error(ErrorCode::limit, "Instrument audition exceeds its frame budget");
     return note;
+}
+
+PreparedNote prepare_asset_audition(const AudioAsset& asset, unsigned rate) {
+    if (!asset.content) throw Error(ErrorCode::missing, "Restore the audio asset before auditioning");
+    if (rate == 0) return {};
+    struct Preview {
+        double step;
+        unsigned channels;
+        std::uint64_t frames;
+    };
+    const auto add = [](const Preview& preview, const void* owner, std::uint64_t offset,
+                        std::span<float> output) noexcept {
+        const auto samples = static_cast<const AudioAssetContent*>(owner)->samples();
+        const auto mono = [&](std::uint64_t index) {
+            const auto base = static_cast<std::size_t>(index) * preview.channels;
+            return preview.channels == 1 ? samples[base] : (samples[base] + samples[base + 1]) * 0.5f;
+        };
+        for (std::size_t i = 0; i < output.size(); ++i) {
+            const auto position = static_cast<double>(offset + i) * preview.step;
+            if (position >= static_cast<double>(preview.frames)) break;
+            const auto first = static_cast<std::uint64_t>(position);
+            const auto second = std::min(first + 1, preview.frames - 1);
+            output[i] += std::lerp(mono(first), mono(second),
+                                   static_cast<float>(position - static_cast<double>(first)));
+        }
+    };
+    const auto& media = asset.metadata;
+    const auto frames = (media.frames * rate + media.rate - 1) / media.rate;
+    return PreparedNote::make<Preview, +add>(frames,
+        {static_cast<double>(media.rate) / rate, media.channels, media.frames}, asset.content);
 }
 
 namespace {

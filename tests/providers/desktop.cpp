@@ -40,7 +40,8 @@ void verify_editor(WorkspaceState& state, const juce::File& destination) {
     editor.setSize(340, 306);
     editor.show({1});
     auto* selector = control<juce::ComboBox>(editor, "Instrument type");
-    require(selector && selector->getNumItems() == 3, "The test provider did not enter the generic selector");
+    require(selector && selector->getNumItems() == static_cast<int>(state.devices.instruments().size()),
+            "The generic selector differs from the composed catalog");
     selector->setText("Test Pulse", juce::sendNotificationSync);
     auto* width = control<juce::ComboBox>(editor, "Pulse width");
     auto* amplitude = control<juce::Slider>(editor, "Amplitude");

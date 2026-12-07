@@ -123,7 +123,7 @@ ReferenceSignal render_production_signal(const Project& project, const RenderCon
     check_audio_stop(stop);
     const auto plan = prepare_playback(project, config.sample_rate, devices, stop);
     if (!plan.unavailable.empty())
-        throw Error(ErrorCode::missing, "Production render requires unavailable instruments on " +
+        throw Error(ErrorCode::missing, "Production render requires unavailable instruments or audio assets on " +
                     std::to_string(plan.unavailable.size()) + " arranged track(s)");
     const auto mix = prepare_mix(project, plan, true);
     const auto budget = render_frame_budget(config, plan.timing);

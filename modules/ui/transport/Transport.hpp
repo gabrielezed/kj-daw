@@ -50,7 +50,8 @@ public:
             const auto reuse = current && rate == prepared_rate && prepared &&
                 std::ranges::equal(prepared->tracks, project->tracks, [](const Track& a, const Track& b) {
                     return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips;
-                }) && prepared->tempos == project->tempos && prepared->sources == project->sources;
+                }) && prepared->tempos == project->tempos && prepared->sources == project->sources &&
+                same_audio_bindings(*prepared, *project);
             auto schedule = reuse ? current->schedule :
                 std::make_shared<const PlaybackPlan>(prepare_playback(*project, rate, devices));
             auto mix = prepare_mix(*project, *schedule, false);
@@ -106,16 +107,32 @@ public:
         cancel_audition();
     }
 
-    bool audition(unsigned pitch, unsigned velocity, const DeviceState& instrument = {}) {
+    bool audition(unsigned pitch, unsigned velocity, const DeviceState& instrument = {}, const Project* project = nullptr) {
         if (pitch > 127 || velocity == 0 || velocity > 127 || !open()) return false;
         try {
             const auto rate = device_rate.load();
-            auto note = prepare_audition(devices, instrument, rate, pitch, velocity);
+            auto note = prepare_audition(devices, instrument, rate, pitch, velocity, project);
             if (!note.frames) {
                 last_error = "No playable audition for this instrument and note.";
                 cancel_audition();
                 return false;
             }
+            publish_preview(std::make_unique<Audition>(Audition{std::move(note), rate}));
+            last_error.clear();
+            return true;
+        } catch (const std::exception& e) {
+            cancel_audition();
+            last_error = e.what();
+            return false;
+        }
+    }
+
+    bool audition_asset(const AudioAsset& asset) {
+        if (!open()) return false;
+        try {
+            const auto rate = device_rate.load();
+            auto note = prepare_asset_audition(asset, rate);
+            if (note.frames == 0) return false;
             publish_preview(std::make_unique<Audition>(Audition{std::move(note), rate}));
             last_error.clear();
             return true;

@@ -1,11 +1,13 @@
 #include <kj/persistence.hpp>
 
+#include <kj/asset_media.hpp>
 #include <kj/project_file.hpp>
 #include <kj/records.hpp>
 
 #include <array>
 #include <charconv>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 namespace kj {
@@ -18,7 +20,8 @@ static void storage_checkpoint(std::string_view) noexcept {}
 
 namespace {
 
-constexpr auto project_bytes = (2 * max_entities + 3) * (max_record_bytes + 1);
+constexpr auto project_bytes = (2 * max_entities + 2 * max_timing_points + max_audio_assets + 4)
+    * (max_record_bytes + 1);
 constexpr std::size_t journal_bytes = 512;
 
 [[noreturn]] void inconsistent() {
@@ -119,19 +122,55 @@ std::string get_record(const fs::path& file) {
     return bytes;
 }
 
+fs::path asset_directory(fs::path project) {
+    project += ".kj-assets";
+    return project;
+}
+
+void resolve_assets(Project& project, const fs::path& target) {
+    const auto directory = asset_directory(target);
+    std::map<std::string_view, std::pair<std::shared_ptr<const AudioAssetContent>, AssetAvailability>> results;
+    for (auto& asset : project.assets) {
+        const auto [entry, first] = results.try_emplace(asset.metadata.digest);
+        auto& [content, issue] = entry->second;
+        if (first) {
+            try {
+                content = AssetMedia::load(directory / asset.metadata.digest, asset.metadata);
+                issue = AssetAvailability::available;
+            } catch (const Error& error) {
+                issue = error.code == ErrorCode::missing ? AssetAvailability::missing :
+                        error.code == ErrorCode::limit ? AssetAvailability::resource_limit : AssetAvailability::corrupt;
+            }
+        }
+        asset.content = content;
+        asset.issue = issue;
+    }
+}
+
+void verify_object(const fs::path& path, const AudioAssetMetadata& media) try {
+    const auto bytes = read_local_file(path, static_cast<std::size_t>(media.bytes));
+    if (bytes.size() != media.bytes || sha256(bytes) != media.digest)
+        throw Error(ErrorCode::format, "Managed audio object failed digest verification");
+} catch (const Error& error) {
+    if (error.code == ErrorCode::limit)
+        throw Error(ErrorCode::format, "Managed audio object has an unexpected length");
+    throw;
+}
+
 } // namespace
 
 struct ProjectStorage::Impl {
     explicit Impl(const fs::path& path)
         : target(project_target(path)), folder(recovery_directory(target)), lock(folder / "writer"),
           intent(folder / "intent"), ready(folder / "ready"), pending(folder / "record.tmp"),
-          candidate(folder / "candidate") {
+          candidate(folder / "candidate"), media_stage(folder / "asset.tmp") {
         auto current = inspect();
         base = digest_of(current.saved);
         proposed = digest_of(current.candidate);
         interrupted = current.interrupted;
         if (current.confirmed) clean_confirmed();
         else if (interrupted && !current.candidate) clean();
+        remove_record(media_stage);
     }
 
     struct State {
@@ -146,7 +185,8 @@ struct ProjectStorage::Impl {
         for (const auto& entry : fs::directory_iterator(folder)) {
             const auto name = entry.path().filename();
             if (name != "writer" && name != intent.filename() && name != ready.filename() &&
-                name != pending.filename() && name != candidate.filename()) inconsistent();
+                name != pending.filename() && name != candidate.filename() && name != media_stage.filename())
+                inconsistent();
         }
         State result{document(target), {}, false, false};
         const bool has_intent = regular_file_exists(intent);
@@ -236,11 +276,68 @@ struct ProjectStorage::Impl {
         interrupted = false;
     }
 
+    void publish_object(const AudioAssetMetadata& media, const AudioAssetContent& content, bool restore) const {
+        const auto directory = asset_directory(target);
+        fs::create_directory(directory);
+        validate_recovery_directory(directory);
+        const auto object = directory / media.digest;
+        const auto exists = regular_file_exists(object);
+        if (exists) {
+            try {
+                verify_object(object, media);
+                flush_project_file(object);
+                flush_project_directory(directory);
+                return;
+            } catch (const Error& error) {
+                if (!restore || error.code != ErrorCode::format) throw;
+            }
+        }
+        remove_record(media_stage);
+        try {
+            write_new_local_file(media_stage, content.encoded());
+            storage_checkpoint("asset-staged");
+            verify_object(media_stage, media);
+            flush_project_file(media_stage);
+            publish_project_file(media_stage, object, exists);
+            flush_project_directory(folder);
+            flush_project_directory(directory);
+            flush_project_directory(target.parent_path());
+            verify_object(object, media);
+            storage_checkpoint("asset-published");
+        } catch (...) {
+            remove_record(media_stage);
+            throw;
+        }
+    }
+
+    void ensure_assets(const Project& project, const std::optional<Document>& saved, bool stage_content) const {
+        std::map<std::string_view, const AudioAssetMetadata*> prior;
+        std::map<std::string_view, const AudioAsset*> unique;
+        if (saved)
+            for (const auto& asset : saved->project.assets) prior.emplace(asset.metadata.digest, &asset.metadata);
+        for (const auto& asset : project.assets) {
+            const auto [entry, first] = unique.try_emplace(asset.metadata.digest, &asset);
+            if (!first && asset.content) entry->second = &asset;
+        }
+        for (const auto& [digest, asset] : unique) {
+            if (stage_content && asset->content) {
+                publish_object(asset->metadata, *asset->content, false);
+            } else if (const auto found = prior.find(digest); found == prior.end() || *found->second != asset->metadata) {
+                const auto directory = asset_directory(target);
+                const auto object = directory / asset->metadata.digest;
+                verify_object(object, asset->metadata);
+                flush_project_file(object);
+                flush_project_directory(directory);
+            }
+        }
+    }
+
     void publish(const std::string& expected) {
         storage_checkpoint("before-publication");
         const auto current = inspect();
         if (digest_of(current.saved) != base || digest_of(current.candidate) != expected)
             throw Error(ErrorCode::conflict, "Publication inputs changed. Recovery files were preserved.");
+        ensure_assets(current.candidate->project, current.saved, false);
         try {
             publish_project_file(candidate, target, base != "-");
             storage_checkpoint("after-publication");
@@ -269,7 +366,7 @@ struct ProjectStorage::Impl {
 
     fs::path target, folder;
     ProjectWriterLock lock;
-    fs::path intent, ready, pending, candidate;
+    fs::path intent, ready, pending, candidate, media_stage;
     std::string base, proposed;
     bool interrupted{};
 };
@@ -287,8 +384,12 @@ ProjectRecovery ProjectStorage::open() const {
     if (current.saved) {
         result.saved_format = current.saved->format;
         result.saved = std::move(current.saved->project);
+        resolve_assets(*result.saved, impl_->target);
     }
-    if (current.candidate) result.candidate = std::move(current.candidate->project);
+    if (current.candidate) {
+        result.candidate = std::move(current.candidate->project);
+        resolve_assets(*result.candidate, impl_->target);
+    }
     return result;
 }
 
@@ -301,6 +402,7 @@ void ProjectStorage::save(const Project& project) {
     if (current.candidate || current.confirmed)
         throw Error(ErrorCode::conflict, "Resolve the interrupted save before saving to this project.");
     if (current.interrupted) store.clean();
+    store.ensure_assets(project, current.saved, true);
 
     const auto prepare = store.intent_data(store.base);
     flush_project_directory(store.target.parent_path());
@@ -325,6 +427,7 @@ Project ProjectStorage::publish_candidate() {
     if (!current.candidate) throw Error(ErrorCode::conflict, "No validated candidate to recover");
     storage_checkpoint("recovery-started");
     impl_->publish(current.candidate->digest);
+    resolve_assets(current.candidate->project, impl_->target);
     return std::move(current.candidate->project);
 }
 
@@ -333,6 +436,7 @@ Project ProjectStorage::keep_saved() {
     if (!current.saved || !current.candidate)
         throw Error(ErrorCode::conflict, "No saved project and candidate to choose between");
     impl_->discard();
+    resolve_assets(current.saved->project, impl_->target);
     return std::move(current.saved->project);
 }
 
@@ -341,7 +445,27 @@ void ProjectStorage::copy_candidate(const fs::path& destination) {
     if (!current.candidate) throw Error(ErrorCode::conflict, "No validated candidate to copy");
     ProjectStorage copy(destination);
     if (copy.open().saved) throw Error(ErrorCode::conflict, "Choose a new file to preserve the recovered copy");
+    resolve_assets(current.candidate->project, impl_->target);
     copy.save(current.candidate->project);
+}
+
+void ProjectStorage::restore_asset(AudioAssetId id, const std::shared_ptr<const AudioAssetContent>& source) {
+    const auto current = impl_->unchanged();
+    const auto* saved = current.saved ? find_asset(current.saved->project, id) : nullptr;
+    const auto* candidate = current.candidate ? find_asset(current.candidate->project, id) : nullptr;
+    if (!saved && !candidate) throw Error(ErrorCode::missing, "Audio asset does not exist in this project");
+    if (!source || ((!saved || saved->metadata != source->metadata()) &&
+                    (!candidate || candidate->metadata != source->metadata())))
+        throw Error(ErrorCode::invalid, "Select a copy of the exact original audio file");
+    impl_->publish_object(source->metadata(), *source, true);
+}
+
+Project load_project(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw Error(ErrorCode::io, "Cannot open project");
+    auto project = read_project(input);
+    if (!project.assets.empty()) resolve_assets(project, project_target(path));
+    return project;
 }
 
 void save_project(const fs::path& path, const Project& project) {

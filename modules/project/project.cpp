@@ -1,6 +1,7 @@
 #include <kj/project.hpp>
 
 #include <algorithm>
+#include <map>
 #include <unordered_set>
 
 namespace kj {
@@ -33,6 +34,18 @@ Project::Project(std::string project_name, unsigned initial_tempo, std::uint64_t
 const MidiSource* find_source(const Project& project, SourceId id) { return locate_source(project, id); }
 MidiSource* find_source(Project& project, SourceId id) { return locate_source(project, id); }
 
+const AudioAsset* find_asset(const Project& project, AudioAssetId id) {
+    const auto found = std::ranges::lower_bound(project.assets, id, {}, &AudioAsset::id);
+    return found == project.assets.end() || found->id != id ? nullptr : &*found;
+}
+
+bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
+    return std::ranges::any_of(project.tracks, [&](const Track& track) {
+        return std::ranges::find(track.instrument.audio_bindings, id, &DeviceAudioBinding::asset) !=
+            track.instrument.audio_bindings.end();
+    });
+}
+
 const MidiSource& source_of(const Project& project, const MidiClip& clip) {
     if (const auto* source = find_source(project, clip.source)) return *source;
     throw Error(ErrorCode::missing, "MIDI placement references a missing source");
@@ -63,6 +76,22 @@ void validate(const Project& project) {
     require(project.next_id > 0 && project.next_id <= max_entity_id + 1, "Invalid next entity ID");
     require(project.next_source_id > 0 && project.next_source_id <= max_entity_id + 1,
             "Invalid next source ID");
+    require(project.next_asset_id > 0 && project.next_asset_id <= max_entity_id + 1,
+            "Invalid next audio asset ID");
+    if (project.assets.size() > max_audio_assets) throw Error(ErrorCode::limit, "Too many audio assets");
+    AudioAssetId prior_asset{};
+    std::map<std::string_view, const AudioAssetMetadata*> contents;
+    for (const auto& asset : project.assets) {
+        require(asset.id > prior_asset && asset.id.value < project.next_asset_id,
+                "Asset IDs must be unique, ordered and below the asset allocator");
+        prior_asset = asset.id;
+        require(valid_name(asset.name), "Invalid audio asset name");
+        validate_audio_asset_metadata(asset.metadata);
+        const auto [entry, added] = contents.emplace(asset.metadata.digest, &asset.metadata);
+        require(added || *entry->second == asset.metadata, "Conflicting metadata for the same asset content");
+        require(!asset.content || asset.content->metadata() == asset.metadata,
+                "Verified audio content does not match the manifest");
+    }
     if (project.sources.size() > max_entities) throw Error(ErrorCode::limit, "Project entity limit exceeded");
     std::unordered_set<std::uint64_t> ids;
     const auto check_id = [&](auto id) {
@@ -95,6 +124,10 @@ void validate(const Project& project) {
         device_bytes += track.instrument.type.size() + track.instrument.opaque.size() +
             track.instrument.parameters.size() * device_parameter_weight;
         for (const auto& entry : track.instrument.parameters) device_bytes += entry.id.size();
+        for (const auto& entry : track.instrument.audio_bindings) {
+            device_bytes += entry.id.size() + device_parameter_weight;
+            require(find_asset(project, entry.asset) != nullptr, "Device references an absent audio asset");
+        }
         if (device_bytes > max_project_device_bytes) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
         for (const auto& clip : track.clips) {
             check_id(clip.id);

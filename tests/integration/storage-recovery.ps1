@@ -214,4 +214,39 @@ foreach ($invalid in @{
     Run @('validate', $path) '(format|invalid):' 1
 }
 Run @('inspect', $Fixture) '(?s)project "Evening Study" 17 3 3.*tempo 1 0 108000'
+
+$audio = Join-Path $root 'asset-input.wav'
+[IO.File]::WriteAllBytes($audio, [Convert]::FromHexString(
+    '524946462800000057415645666D74201000000001000100401F0000803E000002001000646174610400000000800040'))
+$digest = (Get-FileHash -LiteralPath $audio).Hash.ToLowerInvariant()
+$path = Fixture 'asset-before-publish'
+Interrupt asset-save $path 'asset-staged'
+Original $path
+Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
+Assert (!(Test-Path -LiteralPath "$path.kj-assets/$digest")) 'Partial audio was published'
+
+$path = Fixture 'asset-after-publish'
+Interrupt asset-save $path 'asset-published'
+Original $path
+Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
+Assert ((Get-FileHash -LiteralPath "$path.kj-assets/$digest").Hash.ToLowerInvariant() -eq $digest) 'Published object changed'
+
+$path = Join-Path $root 'asset-first-save.kj'
+Interrupt asset-save $path 'ready'
+Assert (!(Test-Path -LiteralPath $path)) 'First asset save published the project early'
+$object = "$path.kj-assets/$digest"
+Remove-Item -LiteralPath $object
+Run @('recover', $path, 'publish') 'missing:' 1
+Run @('restore-audio', $path, '1', $audio)
+Remove-Item -LiteralPath $audio
+Run @('recover', $path, 'publish')
+Run @('list-assets', $path) '"availability":"available"'
+$copy = Join-Path $root 'asset-copy.kj'
+Run @('migrate', $path, $copy)
+Assert ((Get-FileHash -LiteralPath "$copy.kj-assets/$digest").Hash.ToLowerInvariant() -eq $digest) 'Save As lost the object'
+Run @('list-assets', $copy) '"availability":"available"'
+New-Item -ItemType HardLink -Path $audio -Target $object | Out-Null
+Run @('import-audio', $copy, $audio, 'Alias') 'regular file with one name' 1
+Remove-Item -LiteralPath $audio
+Run @('import-audio', $copy, (Join-Path $root './asset-input.wav'), 'Traversal') 'unsupported path component' 1
 Write-Output "Process recovery verified in $root"

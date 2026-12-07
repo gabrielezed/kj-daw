@@ -81,6 +81,26 @@ Project read_records(std::istream& stream, unsigned format) {
     }
     if (format >= 4) project.master_gain = metadata.integer<int>();
     metadata.end();
+    if (format >= 6) {
+        auto manifest = next(stream);
+        if (manifest.word() != "assets") throw Error(ErrorCode::format, "Expected an asset manifest");
+        if (manifest.integer<unsigned>() != 1) throw Error(ErrorCode::version, "Unsupported asset manifest");
+        project.next_asset_id = manifest.integer<std::uint64_t>();
+        const auto count = manifest.integer<std::size_t>();
+        manifest.end();
+        if (count > max_audio_assets) throw Error(ErrorCode::limit, "Too many audio assets");
+        project.assets.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            auto asset = next(stream);
+            if (asset.word() != "audio-asset") throw Error(ErrorCode::format, "Expected an audio asset");
+            project.assets.push_back({
+                {asset.integer<std::uint64_t>()}, asset.name(),
+                {asset.word(), asset.word(), asset.integer<std::uint64_t>(), asset.integer<unsigned>(),
+                 asset.integer<unsigned>(), asset.integer<std::uint64_t>()},
+            });
+            asset.end();
+        }
+    }
 
     Track* track = nullptr;
     MidiSource* source = nullptr;
@@ -118,6 +138,15 @@ Project read_records(std::istream& stream, unsigned format) {
             else if (format == 4) track->instrument = legacy::read_instrument(record);
             else track->instrument = {std::string(legacy::instrument_id(0)), 1};
             source = nullptr;
+        } else if (format >= 6 && kind == "audio-binding" && track && track->clips.empty()) {
+            auto& bindings = track->instrument.audio_bindings;
+            if (bindings.size() == device_max_audio_bindings)
+                throw Error(ErrorCode::limit, "Too many audio bindings on one device");
+            auto id = record.word();
+            device_bytes += id.size() + device_parameter_weight;
+            if (device_bytes > max_project_device_bytes)
+                throw Error(ErrorCode::limit, "Project device state exceeds its limit");
+            bindings.push_back({std::move(id), {record.integer<std::uint64_t>()}});
         } else if (kind == "clip" && track) {
             MidiClip clip{{record.integer<std::uint64_t>()}, record.name(),
                           {record.integer<std::int64_t>()}, {record.integer<std::int64_t>()}, {}};
@@ -176,6 +205,17 @@ void write_project(std::ostream& stream, const Project& project) {
     stream.flush();
     storage_checkpoint("partial-payload");
 #endif
+    emit([&](auto& line) {
+        line << "assets 1 " << project.next_asset_id << ' ' << project.assets.size() << '\n';
+    });
+    for (const auto& asset : project.assets) {
+        const auto& media = asset.metadata;
+        emit([&](auto& line) {
+            line << "audio-asset " << asset.id.value << ' ' << std::quoted(asset.name) << ' '
+                 << media.digest << ' ' << media.media_type << ' ' << media.bytes << ' '
+                 << media.rate << ' ' << media.channels << ' ' << media.frames << '\n';
+        });
+    }
     for (const auto& point : project.tempos)
         emit([&](auto& line) {
             line << "tempo " << point.id.value << ' ' << point.start.value << ' ' << point.milli_bpm << '\n';
@@ -213,6 +253,8 @@ void write_project(std::ostream& stream, const Project& project) {
                     line << hex[byte >> 4] << hex[byte & 15];
                 line << '\n';
             });
+        for (const auto& binding : device.audio_bindings)
+            emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
         for (const auto& clip : track.clips) {
             emit([&](auto& line) {
                 line << "clip " << clip.id.value << ' ' << std::quoted(clip.name) << ' '
@@ -222,12 +264,6 @@ void write_project(std::ostream& stream, const Project& project) {
     }
     stream.write("end\n", 4);
     if (!stream) throw Error(ErrorCode::io, "Project write failed");
-}
-
-Project load_project(const std::filesystem::path& path) {
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) throw Error(ErrorCode::io, "Cannot open project");
-    return read_project(stream);
 }
 
 } // namespace kj
