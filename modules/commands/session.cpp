@@ -196,6 +196,25 @@ struct Apply {
     }
     void operator()(const RenameAudioAsset& cmd) { get(project.assets, cmd.asset).name = cmd.name; }
     void operator()(const RemoveAudioAsset& cmd) { erase(project.assets, cmd.asset); }
+    void operator()(const BindDeviceAudio& cmd) {
+        auto& instrument = get(project.tracks, cmd.track).instrument;
+        auto candidate = devices.effective(instrument);
+        const auto& descriptor = devices.audio_binding(candidate, cmd.binding);
+        auto& bindings = candidate.audio_bindings;
+        const auto position = std::ranges::lower_bound(bindings, cmd.binding, {}, &DeviceAudioBinding::id);
+        const bool present = position != bindings.end() && position->id == cmd.binding;
+        if (cmd.asset.value == 0) {
+            if (present) bindings.erase(position);
+        } else {
+            const auto* asset = find_asset(project, cmd.asset);
+            if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist");
+            if (asset->metadata.channels > descriptor.max_channels)
+                throw Error(ErrorCode::invalid, "Audio asset channel layout is incompatible with the binding");
+            if (present) position->asset = cmd.asset;
+            else bindings.insert(position, {cmd.binding, cmd.asset});
+        }
+        instrument = devices.effective(candidate);
+    }
     void operator()(const RemoveTrack& cmd) { erase(project.tracks, cmd.track); }
     void operator()(const AddClip& cmd) {
         auto& target = get(project.tracks, cmd.track).clips;

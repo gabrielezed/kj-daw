@@ -50,7 +50,10 @@ struct MixRamp {
 
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
                               std::stop_token = {});
-PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity);
+PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
+                              const Project* = nullptr);
+PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);
+bool same_audio_bindings(const Project&, const Project&) noexcept;
 MixPlan prepare_mix(const Project&, const PlaybackPlan&, bool force_production);
 float linear_gain(int gain) noexcept;
 Tick playback_extent(const Project&) noexcept;

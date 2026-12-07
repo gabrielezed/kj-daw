@@ -27,6 +27,7 @@ using TrackId = Id<struct TrackTag>;
 using ClipId = Id<struct ClipTag>;
 using NoteId = Id<struct NoteTag>;
 using SourceId = Id<struct SourceTag>;
+using AudioAssetId = Id<struct AudioAssetTag>;
 
 struct Tick {
     std::int64_t value{};

@@ -138,6 +138,15 @@ Project read_records(std::istream& stream, unsigned format) {
             else if (format == 4) track->instrument = legacy::read_instrument(record);
             else track->instrument = {std::string(legacy::instrument_id(0)), 1};
             source = nullptr;
+        } else if (format >= 6 && kind == "audio-binding" && track && track->clips.empty()) {
+            auto& bindings = track->instrument.audio_bindings;
+            if (bindings.size() == device_max_audio_bindings)
+                throw Error(ErrorCode::limit, "Too many audio bindings on one device");
+            auto id = record.word();
+            device_bytes += id.size() + device_parameter_weight;
+            if (device_bytes > max_project_device_bytes)
+                throw Error(ErrorCode::limit, "Project device state exceeds its limit");
+            bindings.push_back({std::move(id), {record.integer<std::uint64_t>()}});
         } else if (kind == "clip" && track) {
             MidiClip clip{{record.integer<std::uint64_t>()}, record.name(),
                           {record.integer<std::int64_t>()}, {record.integer<std::int64_t>()}, {}};
@@ -244,6 +253,8 @@ void write_project(std::ostream& stream, const Project& project) {
                     line << hex[byte >> 4] << hex[byte & 15];
                 line << '\n';
             });
+        for (const auto& binding : device.audio_bindings)
+            emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
         for (const auto& clip : track.clips) {
             emit([&](auto& line) {
                 line << "clip " << clip.id.value << ' ' << std::quoted(clip.name) << ' '

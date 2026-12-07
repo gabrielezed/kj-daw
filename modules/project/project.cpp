@@ -117,6 +117,10 @@ void validate(const Project& project) {
         device_bytes += track.instrument.type.size() + track.instrument.opaque.size() +
             track.instrument.parameters.size() * device_parameter_weight;
         for (const auto& entry : track.instrument.parameters) device_bytes += entry.id.size();
+        for (const auto& entry : track.instrument.audio_bindings) {
+            device_bytes += entry.id.size() + device_parameter_weight;
+            require(find_asset(project, entry.asset) != nullptr, "Device references an absent audio asset");
+        }
         if (device_bytes > max_project_device_bytes) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
         for (const auto& clip : track.clips) {
             check_id(clip.id);

@@ -20,5 +20,6 @@
 | [ADR-015](0015-native-track-processing.md) | Typed instruments, serial track processing and reference compatibility | Implemented for native MIDI production |
 | [ADR-016](0016-device-provider-boundaries.md) | Explicit provider composition, generic device state and block dispatch | Supersedes concrete device ownership in ADR-015 |
 | [ADR-017](0017-immutable-audio-assets.md) | Typed audio manifest and immutable companion store | Implemented for the local asset storage checkpoint |
+| [ADR-018](0018-device-audio-resources.md) | Declared immutable audio resource bindings and preparation | Implemented as a provider-independent contract |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

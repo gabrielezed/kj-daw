@@ -19,16 +19,25 @@ struct DeviceParameter {
     ParameterValue value;
     bool operator==(const DeviceParameter&) const = default;
 };
+struct DeviceAudioBinding {
+    std::string id;
+    AudioAssetId asset;
+    bool operator==(const DeviceAudioBinding&) const = default;
+};
 struct DeviceState {
     std::string type; // Fully qualified provider/device identifier. Empty selects the composition default.
     unsigned schema{};
     std::vector<DeviceParameter> parameters{};
     std::vector<std::uint8_t> opaque{};
+    std::vector<DeviceAudioBinding> audio_bindings{};
     bool operator==(const DeviceState&) const = default;
 };
 
 inline constexpr std::size_t device_max_parameters = 64;
 inline constexpr std::size_t device_max_opaque = 8192;
+inline constexpr std::size_t device_max_audio_bindings = 8;
+inline constexpr unsigned device_max_tail_seconds = 120;
+inline constexpr unsigned device_default_tail_seconds = 2;
 inline constexpr std::size_t device_parameter_weight = 16;
 bool valid_device_id(std::string_view) noexcept;
 void validate_device_state(const DeviceState&);
@@ -85,6 +94,19 @@ struct PreparedInstrument {
     PreparedNote note(NoteRequest request) const { return prepare_note(state.get(), request); }
 };
 
+struct AudioBindingDescriptor {
+    std::string_view id, label;
+    bool required{};
+    unsigned max_channels{2};
+};
+
+struct ResolvedAudioAsset {
+    std::string_view binding;
+    unsigned rate, channels;
+    std::span<const float> samples; // Interleaved native-rate samples.
+    std::shared_ptr<const void> owner;
+};
+
 // The registered category in this slice consumes MIDI note occurrences and produces mono float audio.
 struct InstrumentProvider {
     std::string_view id, name;
@@ -93,6 +115,9 @@ struct InstrumentProvider {
     PreparedInstrument (*prepare)(const DeviceState&, unsigned);
     void (*validate)(const DeviceState&){};
     DeviceState (*migrate)(const DeviceState&){};
+    std::span<const AudioBindingDescriptor> audio_bindings{};
+    PreparedInstrument (*prepare_with_audio)(const DeviceState&, unsigned, std::span<const ResolvedAudioAsset>){};
+    unsigned post_note_seconds{device_default_tail_seconds};
 };
 
 // Explicit compatibility capability. Only the composition root installs one.
@@ -117,6 +142,7 @@ public:
     DeviceState defaults(std::string_view type) const;
     DeviceState effective(const DeviceState&) const;
     const ParameterDescriptor& parameter(const DeviceState&, std::string_view id) const;
+    const AudioBindingDescriptor& audio_binding(const DeviceState&, std::string_view id) const;
     const HistoricalInstrument& historical() const noexcept { return historical_; }
     std::string_view default_type() const noexcept { return default_; }
 
@@ -128,6 +154,7 @@ private:
 
 inline const DeviceCatalog empty_device_catalog;
 const ParameterValue* device_value(const DeviceState&, std::string_view) noexcept;
+AudioAssetId bound_audio_asset(const DeviceState&, std::string_view) noexcept;
 std::string device_label(const DeviceCatalog&, const DeviceState&);
 
 } // namespace kj

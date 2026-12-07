@@ -34,6 +34,7 @@ struct SetMasterGain { int gain; };
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
 struct RenameAudioAsset { AudioAssetId asset; std::string name; };
 struct RemoveAudioAsset { AudioAssetId asset; };
+struct BindDeviceAudio { TrackId track; std::string binding; AudioAssetId asset; };
 struct AddClip { TrackId track; std::string name; Tick start; Tick length; };
 struct MoveClip { ClipId clip; TrackId track; Tick start; };
 struct RemoveClip { ClipId clip; };
@@ -73,7 +74,7 @@ using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddCl
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
                              AssignInstrument, SetDeviceParameter, SetTrackGain, SetTrackPan,
                              SetTrackMute, SetTrackSolo, SetMasterGain, ResetDeviceParameters,
-                             AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset>;
+                             AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset, BindDeviceAudio>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

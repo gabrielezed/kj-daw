@@ -26,16 +26,25 @@ bool valid_device_id(std::string_view id) noexcept {
 }
 
 void validate_device_state(const DeviceState& state) {
-    if (state.type.empty() && state.schema == 0 && state.parameters.empty() && state.opaque.empty()) return;
+    if (state.type.empty() && state.schema == 0 && state.parameters.empty() &&
+        state.opaque.empty() && state.audio_bindings.empty()) return;
     if (!valid_device_id(state.type) || state.type.find('.') == std::string::npos || state.schema == 0)
         throw Error(ErrorCode::invalid, "Invalid device type or schema");
-    if (state.parameters.size() > device_max_parameters || state.opaque.size() > device_max_opaque)
+    if (state.parameters.size() > device_max_parameters || state.opaque.size() > device_max_opaque ||
+        state.audio_bindings.size() > device_max_audio_bindings)
         throw Error(ErrorCode::limit, "Device state exceeds its limit");
     std::string_view previous;
     for (const auto& entry : state.parameters) {
         const auto* real = std::get_if<double>(&entry.value);
         if (!valid_device_id(entry.id) || previous >= entry.id || (real && !std::isfinite(*real)))
             throw Error(ErrorCode::invalid, "Invalid, duplicate or unordered device parameter");
+        previous = entry.id;
+    }
+    previous = {};
+    for (const auto& entry : state.audio_bindings) {
+        if (!valid_device_id(entry.id) || previous >= entry.id || entry.asset.value == 0 ||
+            entry.asset.value > max_entity_id)
+            throw Error(ErrorCode::invalid, "Invalid, duplicate or unordered device audio binding");
         previous = entry.id;
     }
 }
@@ -78,7 +87,11 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
     if (std::ranges::find(instruments_, nullptr) != instruments_.end())
         throw Error(ErrorCode::invalid, "Invalid instrument registration");
     for (const auto* instrument : instruments_) {
-        if (!valid_device_id(instrument->id) || !valid_name(instrument->name) || !instrument->prepare ||
+        if (!valid_device_id(instrument->id) || !valid_name(instrument->name) ||
+            (instrument->prepare == nullptr) == (instrument->prepare_with_audio == nullptr) ||
+            (instrument->audio_bindings.empty() != (instrument->prepare_with_audio == nullptr)) ||
+            instrument->audio_bindings.size() > device_max_audio_bindings ||
+            instrument->post_note_seconds > device_max_tail_seconds ||
             !instrument->schema || instrument->parameters.size() > device_max_parameters ||
             std::ranges::count(instruments_, instrument->id, &InstrumentProvider::id) != 1)
             throw Error(ErrorCode::invalid, "Invalid instrument registration");
@@ -90,6 +103,11 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
                 std::ranges::any_of(parameter.choices, [](const auto& choice) { return !valid_name(choice.label); }))
                 throw Error(ErrorCode::invalid, "Invalid parameter descriptor");
             validate_parameter(parameter, parameter.initial);
+        }
+        for (const auto& binding : instrument->audio_bindings) {
+            if (!valid_device_id(binding.id) || !valid_name(binding.label) || binding.max_channels == 0 ||
+                std::ranges::count(instrument->audio_bindings, binding.id, &AudioBindingDescriptor::id) != 1)
+                throw Error(ErrorCode::invalid, "Invalid instrument audio binding descriptor");
         }
         validate_device_state(defaults(instrument->id));
     }
@@ -131,6 +149,7 @@ DeviceState DeviceCatalog::effective(const DeviceState& original) const {
     if (state.type != provider->id || state.schema != provider->schema)
         throw Error(ErrorCode::invalid, "Invalid migrated device identity");
     for (const auto& entry : state.parameters) validate_parameter(parameter(state, entry.id), entry.value);
+    for (const auto& entry : state.audio_bindings) audio_binding(state, entry.id);
     for (const auto& descriptor : provider->parameters)
         if (!device_value(state, descriptor.id)) {
             const auto position = std::ranges::lower_bound(state.parameters, descriptor.id, {}, &DeviceParameter::id);
@@ -146,6 +165,19 @@ const ParameterDescriptor& DeviceCatalog::parameter(const DeviceState& state, st
     const auto found = std::ranges::find(provider->parameters, id, &ParameterDescriptor::id);
     if (found == provider->parameters.end()) throw Error(ErrorCode::invalid, "Unknown instrument parameter");
     return *found;
+}
+
+const AudioBindingDescriptor& DeviceCatalog::audio_binding(const DeviceState& state, std::string_view id) const {
+    const auto* provider = resolve(state);
+    if (!provider) throw Error(ErrorCode::missing, "Instrument provider or state schema is unavailable");
+    const auto found = std::ranges::find(provider->audio_bindings, id, &AudioBindingDescriptor::id);
+    if (found == provider->audio_bindings.end()) throw Error(ErrorCode::invalid, "Unknown instrument audio binding");
+    return *found;
+}
+
+AudioAssetId bound_audio_asset(const DeviceState& state, std::string_view id) noexcept {
+    const auto found = std::ranges::lower_bound(state.audio_bindings, id, {}, &DeviceAudioBinding::id);
+    return found == state.audio_bindings.end() || found->id != id ? AudioAssetId{} : found->asset;
 }
 
 const ParameterValue* device_value(const DeviceState& state, std::string_view id) noexcept {

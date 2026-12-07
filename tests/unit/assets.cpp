@@ -1,6 +1,7 @@
 #include <kj/api.hpp>
 #include <kj/asset_media.hpp>
 #include <kj/persistence.hpp>
+#include <kj/playback.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -142,5 +143,46 @@ TEST_CASE("Asset snapshots survive undo, duplicate names, first save and portabl
     std::ostringstream page;
     write_asset_page(page, committed.state, {}, 1);
     CHECK(page.str().find("\"nextAfter\":1") != std::string::npos);
+}
+
+void add_resource_probe(const float& value, const void*, std::uint64_t, std::span<float> output) noexcept {
+    for (auto& sample : output) sample += value;
+}
+
+PreparedInstrument prepare_resource_probe(const DeviceState&, unsigned, std::span<const ResolvedAudioAsset> inputs) {
+    return {std::make_shared<const float>(inputs.front().samples.front()), [](const void* input, NoteRequest request) {
+        return PreparedNote::make<float, add_resource_probe>(request.held_frames, *static_cast<const float*>(input));
+    }};
+}
+
+TEST_CASE("An independent provider receives only its declared immutable resources", "[architecture][audio][assets]") {
+    TestDirectory dir;
+    const auto source = dir.path / "input.wav";
+    put(source, wave);
+    constexpr std::array bindings{AudioBindingDescriptor{"in", "Input", true, 1}};
+    const InstrumentProvider probe{"test.asset-probe", "Asset Probe", 1, {}, nullptr, nullptr, nullptr,
+                                   bindings, prepare_resource_probe};
+    const DeviceCatalog catalog{{&probe}, probe.id};
+    Session session(Project{"Bindings", 120'000, 1, {}}, catalog);
+    const Command setup[]{AdmitAudioAsset{"PCM", AssetMedia::import(source)}, AddTrack{"Track"},
+                          BindDeviceAudio{{1}, "in", {1}}, AddClip{{1}, "Pattern", {}, {960}},
+                          AddNote{{2}, {{}, {960}, 60, 127}}};
+    const auto project = session.commit(0, setup).state.project;
+    auto plan = prepare_playback(*project, 8000, catalog);
+    REQUIRE(plan.voices.size() == 1);
+    std::array<float, 2> block{};
+    process_playback(plan, 3, block);
+    CHECK(block[0] == -1.0f);
+    const Command remove = RemoveAudioAsset{{1}};
+    CHECK_THROWS_AS(session.commit(1, std::span{&remove, 1u}), Error);
+    CHECK(session.snapshot().project == project);
+    std::stringstream wire;
+    write_project(wire, *project);
+    const auto restored = read_project(wire);
+    CHECK(restored == *project);
+    CHECK(prepare_playback(restored, 8000, catalog).unavailable == std::vector<TrackId>{{1}});
+    CHECK(prepare_playback(restored, 8000, empty_device_catalog).unavailable == std::vector<TrackId>{{1}});
+    const Command clear[]{BindDeviceAudio{{1}, "in", {}}, remove};
+    CHECK(session.commit(1, clear).state.project->assets.empty());
 }
 } // namespace

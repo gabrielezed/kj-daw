@@ -8,7 +8,6 @@
 
 namespace kj {
 
-using AudioAssetId = Id<struct AudioAssetTag>;
 inline constexpr std::size_t max_audio_assets = 1024;
 inline constexpr std::size_t max_audio_asset_bytes = 16 * 1024 * 1024;
 inline constexpr std::size_t max_audio_asset_samples = 8 * 1024 * 1024;

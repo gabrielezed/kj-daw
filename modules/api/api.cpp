@@ -137,6 +137,8 @@ constexpr std::array operations{
         "assets.rename", "asset:audioAssetId name:string"),
     operation<[](Record& r) { return RemoveAudioAsset{entity<AudioAssetId>(r)}; }>(
         "assets.remove", "asset:audioAssetId"),
+    operation<[](Record& r) { return BindDeviceAudio{entity<TrackId>(r), r.name(), entity<AudioAssetId>(r)}; }>(
+        "devices.bind-audio", "track:trackId binding:string asset:audioAssetId"),
 };
 static_assert([] {
     // Admission requires a locally obtained verified media handle and has no wire decoder.
@@ -188,7 +190,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (key == "mute" || key == "solo") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
         } else {
-            out << ",\"minimum\":1,\"maximum\":" << max_entity_id;
+            out << ",\"minimum\":" << (operation_name == "devices.bind-audio" && key == "asset" ? 0 : 1)
+                << ",\"maximum\":" << max_entity_id;
         }
         out << '}';
         if (end == std::string_view::npos) break;
@@ -248,12 +251,13 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         }
         if (op.name.starts_with("devices.") && profile != Discovery::devices && profile != Discovery::assets) continue;
         if (op.name.starts_with("assets.") && profile != Discovery::assets) continue;
+        if (op.name == "devices.bind-audio" && profile != Discovery::assets) continue;
         emit(op.name, op.input, [&] { write_fields(stream, op.input, op.name); });
     }
     stream << "\n]";
     if (profile == Discovery::production || profile == Discovery::devices || profile == Discovery::assets) {
         stream << ",\"instrumentTypes\":";
-        write_instrument_types(stream, devices, profile == Discovery::production);
+        write_instrument_types(stream, devices, profile == Discovery::production, profile == Discovery::assets);
     }
     stream << ",\"queries\":[\"project.snapshot\"";
     if (profile == Discovery::assets) stream << ",\"project.assets\"";
@@ -273,18 +277,22 @@ void write_asset_page(std::ostream& out, const Snapshot& snapshot, AudioAssetId 
     for (std::size_t i = 0; i < limit && it != assets.end(); ++i, ++it) {
         if (i != 0) out << ',';
         last = it->id;
-        const auto& media = it->metadata;
-        constexpr std::string_view statuses[]{"available", "missing", "corrupt", "resource-limit"};
-        out << "{\"id\":" << last.value << ",\"name\":" << std::quoted(it->name)
-            << ",\"digest\":" << std::quoted(media.digest) << ",\"mediaType\":" << std::quoted(media.media_type)
-            << ",\"bytes\":" << media.bytes << ",\"sampleRateHz\":" << media.rate << ",\"channels\":" << media.channels
-            << ",\"frames\":" << media.frames << ",\"availability\":"
-            << std::quoted(statuses[static_cast<std::size_t>(it->availability())]) << '}';
+        write_audio_asset(out, *it);
     }
     out << "],\"nextAfter\":";
     if (it != assets.end()) out << last.value;
     else out << "null";
     out << '}';
+}
+
+void write_audio_asset(std::ostream& out, const AudioAsset& asset) {
+    const auto& media = asset.metadata;
+    constexpr std::string_view statuses[]{"available", "missing", "corrupt", "resource-limit"};
+    out << "{\"id\":\"" << asset.id.value << "\",\"name\":" << std::quoted(asset.name)
+        << ",\"digest\":" << std::quoted(media.digest) << ",\"mediaType\":" << std::quoted(media.media_type)
+        << ",\"bytes\":" << media.bytes << ",\"sampleRateHz\":" << media.rate << ",\"channels\":" << media.channels
+        << ",\"frames\":" << media.frames << ",\"availability\":"
+        << std::quoted(statuses[static_cast<std::size_t>(asset.availability())]) << '}';
 }
 
 namespace {
@@ -294,7 +302,7 @@ void write_value(std::ostream& stream, const ParameterValue& value) {
 }
 }
 
-void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, bool historical) {
+void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, bool historical, bool include_audio) {
     if (historical) {
         legacy::write_instruments(stream, devices);
         return;
@@ -302,6 +310,7 @@ void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, 
     stream << '[';
     bool first_type = true;
     for (const auto* provider : devices.instruments()) {
+        if (!include_audio && !provider->audio_bindings.empty()) continue;
         if (!first_type) stream << ',';
         first_type = false;
         stream << "{\"id\":" << std::quoted(provider->id) << ",\"name\":" << std::quoted(provider->name)
@@ -326,12 +335,26 @@ void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, 
             }
             stream << "]}";
         }
-        stream << "]}";
+        stream << ']';
+        if (include_audio) {
+            stream << ",\"postNoteSeconds\":" << provider->post_note_seconds << ",\"audioBindings\":[";
+            bool first_binding = true;
+            for (const auto& binding : provider->audio_bindings) {
+                if (!first_binding) stream << ',';
+                first_binding = false;
+                stream << "{\"id\":" << std::quoted(binding.id) << ",\"label\":" << std::quoted(binding.label)
+                    << ",\"category\":\"audio-asset\",\"required\":" << (binding.required ? "true" : "false")
+                    << ",\"maxChannels\":" << binding.max_channels << ",\"maxItems\":1}";
+            }
+            stream << ']';
+        }
+        stream << '}';
     }
     stream << ']';
 }
 
-void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, const DeviceState& original, bool historical) {
+void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, const DeviceState& original,
+                            bool historical, bool include_audio) {
     const auto available = catalog.resolve(original) != nullptr;
     auto state = original;
     bool usable = available;
@@ -353,7 +376,18 @@ void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, 
         stream << std::quoted(parameter.id) << ':';
         write_value(stream, parameter.value);
     }
-    stream << "}}";
+    stream << '}';
+    if (include_audio) {
+        stream << ",\"audioBindings\":{";
+        bool first_binding = true;
+        for (const auto& binding : state.audio_bindings) {
+            if (!first_binding) stream << ',';
+            first_binding = false;
+            stream << std::quoted(binding.id) << ":\"" << binding.asset.value << '"';
+        }
+        stream << '}';
+    }
+    stream << '}';
 }
 
 } // namespace kj
