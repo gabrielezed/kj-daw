@@ -10,6 +10,8 @@ The [pattern operations](../engineering/midi-patterns.md) preserve legacy clip c
 
 The [timing operations](../engineering/timing-maps.md) add, edit, move and remove points with scoped stable IDs and dedicated allocation receipts. The legacy `project.set-tempo` is valid for a single-point map. Revision-bound timing pages and position queries use the same snapshot as the other project queries.
 
+The [device operations](../engineering/device-providers.md) use stable device and parameter IDs and typed values in the same revision-checked transaction path as the mixer. Request `discover-devices` in headless mode or `api.discover-devices` in the live gateway for the 45 canonical operations and installed descriptors. Existing 29-, 37- and 44-operation discovery variants retain their operation schemas, including the earlier numeric production aliases.
+
 This example assumes clip 2 references the source containing notes 3 and 4 and has room for the edits.
 
 ```text

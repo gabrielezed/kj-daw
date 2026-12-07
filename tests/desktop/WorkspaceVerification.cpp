@@ -1,8 +1,9 @@
-#include "Workspace.hpp"
+#include "workspace/Workspace.hpp"
 
 #include <iostream>
 #include <sstream>
 #include <kj/api.hpp>
+#include <kj/audio_jobs.hpp>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -30,6 +31,19 @@ bool image(juce::Component& workspace, const juce::File& destination, float scal
 
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+template<class Type>
+Type* control(juce::Component& parent, const juce::String& name) {
+    for (auto* child : parent.getChildren()) {
+        if (auto* candidate = dynamic_cast<Type*>(child)) {
+            if (candidate->getTitle() == name) return candidate;
+            if constexpr (std::is_base_of_v<juce::Button, Type>)
+                if (candidate->getButtonText() == name) return candidate;
+        }
+        if (auto* found = control<Type>(*child, name)) return found;
+    }
+    return nullptr;
 }
 } // namespace
 
@@ -71,13 +85,134 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
     }
 }
 
+bool Workspace::verify_production(const juce::File& folder) {
+    const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
+    try {
+        require(run.createDirectory().wasOk(), "Cannot create production verification directory");
+        setSize(1280, 800);
+        const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("copper-coast.kj");
+        require(load(fixture, true), "Cannot load Copper Coast");
+        const auto before = state.view.project;
+        const auto track = before->tracks.front().id;
+        require(keyPressed(juce::KeyPress('m', juce::ModifierKeys::ctrlModifier, 0)) && mixer.isVisible(),
+                "Mixer shortcut did not open the panel");
+        auto* select = control<juce::TextButton>(mixer, "Bass");
+        require(select && select->onClick, "No Bass selection control");
+        select->onClick();
+        require(state.selection.track == track, "Strip selection did not reach the workspace");
+        dispatch(instrument_view);
+        auto* type = control<juce::ComboBox>(instrument_editor, "Instrument type");
+        require(type && properties_popup && control<juce::ComboBox>(instrument_editor, "Oscillator waveform") &&
+                control<juce::Slider>(instrument_editor, "Release"), "The instrument editor controls are missing");
+        type->setSelectedId(1, juce::sendNotificationSync);
+        require(state.view.project->tracks.front().instrument.type == "kj.reference-sine",
+                "Instrument selection did not reach the project");
+        require(!control<juce::ComboBox>(instrument_editor, "Oscillator waveform"),
+                "The previous provider's editor controls survived replacement");
+        type->setSelectedId(2, juce::sendNotificationSync);
+        auto* wave = control<juce::ComboBox>(instrument_editor, "Oscillator waveform");
+        auto* release = control<juce::Slider>(instrument_editor, "Release");
+        require(wave && release, "The editor did not rebuild the reselected provider's controls");
+        wave->setSelectedId(4, juce::sendNotificationSync);
+        release->setValue(295, juce::sendNotificationSync);
+        const auto& instrument = state.view.project->tracks.front().instrument;
+        require(device_value(instrument, "waveform") && *device_value(instrument, "waveform") == ParameterValue{std::int32_t{3}} &&
+                device_value(instrument, "release") && *device_value(instrument, "release") == ParameterValue{std::int32_t{295}},
+                "Waveform or envelope edit did not commit");
+        require(image(*this, run.getChildFile("instrument-light.png"), 1), "Instrument capture failed");
+        close_properties();
+        auto* gain = control<juce::Slider>(mixer, "Track gain");
+        auto* pan = control<juce::Slider>(mixer, "Track pan");
+        auto* master = control<juce::Slider>(mixer, "Master gain");
+        auto* mute = control<juce::TextButton>(mixer, "Mute");
+        auto* solo = control<juce::TextButton>(mixer, "Solo");
+        require(gain && pan && master && mute && solo, "Mixer controls are missing");
+        const auto base = state.view.revision;
+        gain->onDragStart();
+        gain->setValue(-10, juce::sendNotificationSync);
+        gain->setValue(-8, juce::sendNotificationSync);
+        gain->setValue(-6, juce::sendNotificationSync);
+        require(state.view.revision == base, "Fader drag published intermediate edits");
+        gain->onDragEnd();
+        require(state.view.revision == base + 1 && state.view.project->tracks.front().mix.gain == -600,
+                "Fader drag did not produce one transaction");
+        dispatch(undo);
+        require(state.view.project->tracks.front().mix.gain == before->tracks.front().mix.gain &&
+                std::abs(gain->getValue() + 1.8) < 0.001, "Undo did not update the fader");
+        dispatch(redo);
+        require(gain->keyPressed(juce::KeyPress(juce::KeyPress::upKey)) &&
+                state.view.project->tracks.front().mix.gain == -599, "Fader keyboard step did not commit");
+        dispatch(undo);
+        pan->setValue(-100, juce::sendNotificationSync);
+        master->setValue(-3, juce::sendNotificationSync);
+        mute->setToggleState(true, juce::dontSendNotification);
+        mute->onClick();
+        solo->setToggleState(true, juce::dontSendNotification);
+        solo->onClick();
+        const auto mix = state.view.project->tracks.front().mix;
+        require(mix == TrackMix{-600, -1000, true, true} && state.view.project->master_gain == -300 && state.dirty(),
+                "Mixer controls did not publish the expected state");
+        dispatch(undo);
+        dispatch(undo);
+        const auto expected = state.view.project;
+        Session parity(*before, state.devices);
+        std::istringstream edit("KJ-EDIT 1\ntracks.set-instrument " + std::to_string(track.value) + " 0\n" +
+            "tracks.set-instrument " + std::to_string(track.value) + " 1\n" +
+            "instruments.set-parameter " + std::to_string(track.value) + " 0 3\n" +
+            "instruments.set-parameter " + std::to_string(track.value) + " 5 295\n" +
+            "tracks.set-gain " + std::to_string(track.value) + " -600\n" +
+            "tracks.set-pan " + std::to_string(track.value) + " -1000\nmaster.set-gain -300\n");
+        require(*parity.commit(0, read_batch(edit)).state.project == *expected, "GUI and API production settings disagree");
+        state.selection.choose(track, expected->tracks.front().clips.front().id, false);
+        state.publish();
+        juce::String hardware = "NOT RUN: no usable isolated device";
+        const auto playback = transport.control({TransportAction::play}, state.view.project);
+        if (playback == TransportError::none) {
+            for (int i = 0; i < 80 && transport.meter(track).peak.left == 0; ++i) juce::Thread::sleep(5);
+            const auto peak = transport.meter(track).peak;
+            require(peak.left > 0 && peak.right == 0, "Hard-left track meter did not observe the routed signal");
+            hardware = "PASS: actual hard-left device callback meter. " + transport.profile();
+            timerCallback();
+        }
+        require(image(*this, run.getChildFile("mixer-light.png"), 1), "Mixer capture failed");
+        transport.stop();
+        timerCallback();
+        dark = true;
+        change_theme();
+        setSize(850, 600);
+        require(image(*this, run.getChildFile("mixer-dark-200pct.png"), 2), "Compact mixer capture failed");
+        const auto saved = run.getChildFile("production-gui.kj");
+        state.save(saved.getFullPathName().toWideCharPointer());
+        require(load(saved) && *state.view.project == *expected, "Production settings changed after reopen");
+        const auto wave_file = run.getChildFile("production.wav");
+        export_to(wave_file);
+        if (export_job.joinable()) export_job.join();
+        juce::MemoryBlock wav;
+        require(wave_file.loadFileAsData(wav) && wav.getSize() > 44 &&
+                juce::ByteOrder::littleEndianShort(static_cast<const char*>(wav.getData()) + 22) == 2,
+                "Desktop export did not create stereo WAV");
+        for (int i = 0; i < 10; ++i) dispatch(add_track);
+        auto* viewport = control<juce::Viewport>(mixer, "Mixer tracks");
+        require(viewport && viewport->getHorizontalScrollBar().isVisible(), "Mixer channels cannot scroll horizontally");
+        viewport->setViewPosition(300, 0);
+        require(viewport->getViewPositionX() == 300, "Track mixer could not navigate to later channels");
+        run.getChildFile("workflow.txt").replaceWithText(
+            "PASS: instruments, fader drag, pan, mute, solo, master, GUI/API parity, undo/redo, save/reopen, stereo export.\n" + hardware);
+        return true;
+    } catch (const std::exception& e) {
+        std::cerr << "Production workspace: " << e.what() << '\n';
+        run.getChildFile("workflow.txt").replaceWithText("FAIL: " + juce::String(e.what()));
+        return false;
+    }
+}
+
 bool Workspace::verify(const juce::File& folder) {
     try {
         const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
         require(run.createDirectory().wasOk(), "Cannot create verification directory");
         setSize(1280, 800);
         dispatch(new_project);
-        Session mirror(Project{"Untitled", 120'000, 1, {}});
+        Session mirror(Project{"Untitled", 120'000, 1, {}}, state.devices);
         const auto api = [&](const std::string& line) {
             std::istringstream input("KJ-EDIT 1\n" + line + "\n");
             const auto result = mirror.commit(mirror.snapshot().revision, read_batch(input));
@@ -468,10 +603,106 @@ int Workspace::verify_native(const juce::File& folder) {
 #endif
 }
 
+int Workspace::verify_production_device(const juce::File& folder) {
+    using namespace std::chrono_literals;
+    if (!folder.createDirectory().wasOk()) return 1;
+    const auto report = folder.getChildFile("production-device.txt");
+    juce::String evidence;
+    try {
+        for (const auto tracks : {1u, 8u, 16u}) {
+            Transport output(state.devices, true);
+            if (!output.open()) {
+                report.replaceWithText(evidence + "BLOCKED: " + output.error());
+                return 2;
+            }
+            Project fixture{"Production Device Probe", 120'000, 1, {}};
+            MidiSource source{{1}, "Sustained tones", {61'440}, {}};
+            fixture.next_source_id = 2;
+            for (const auto pitch : {45u, 52u, 57u, 60u})
+                source.notes.push_back({{fixture.next_id++}, {{}, source.length, pitch, 91}});
+            fixture.sources.push_back(source);
+            const auto first_track = TrackId{fixture.next_id};
+            for (unsigned i = 0; i < tracks; ++i) {
+                Track track{{fixture.next_id++}, "Synth " + std::to_string(i + 1), {}};
+                track.clips.push_back({{fixture.next_id++}, "Linked tones", {}, source.length, source.id});
+                track.instrument = {"kj.poly-synth", 1, {{"attack", std::int32_t{10}}, {"decay", std::int32_t{160}},
+                    {"level", std::int32_t{120}}, {"release", std::int32_t{175}}, {"sustain", std::int32_t{720}},
+                    {"waveform", static_cast<std::int32_t>(i % 4)}}};
+                track.mix = {-900, static_cast<int>(i % 7) * 200 - 600, false, false};
+                fixture.tracks.push_back(std::move(track));
+            }
+            fixture.master_gain = -600;
+            Session session(std::move(fixture), state.devices);
+            const auto initial = session.snapshot();
+            require(output.control({TransportAction::play}, initial.project) == TransportError::none, "Cannot start production playback");
+            const auto device = output.device_status();
+            AudioJobs jobs(state.devices);
+            if (tracks == 16)
+                jobs.submit_render("probe", "overlap", {initial.project, "probe", initial.revision, {}},
+                    {192'000, TickRange{{}, {4320}}, true});
+            const auto begin = std::chrono::steady_clock::now();
+            const auto duration = tracks == 16 ? 2400ms : 900ms;
+            auto snapshot = initial;
+            int step = 0;
+            const auto edit = [&](std::span<const Command> batch) {
+                snapshot = session.commit(snapshot.revision, batch).state;
+                output.update(snapshot.project);
+            };
+            while (std::chrono::steady_clock::now() - begin < duration) {
+                const std::array<Command, 3> changes{SetTrackGain{first_track, -1200 + (step % 8) * 100},
+                    SetTrackPan{first_track, -1000 + (step % 11) * 200},
+                    SetTrackMute{first_track, step % 9 == 4}};
+                edit(changes);
+                if (step == 10) {
+                    const std::array<Command, 3> structural{SetTrackSolo{first_track, true},
+                        SetDeviceParameter{first_track, "waveform", std::int32_t{2}}, SetTempo{126'000}};
+                    edit(structural);
+                    output.seek({7680});
+                }
+                if (step == 14) {
+                    const std::array<Command, 1> clear{SetTrackSolo{first_track, false}};
+                    edit(clear);
+                }
+                ++step;
+                juce::Thread::sleep(24);
+            }
+            require(output.observed_signal() && output.running(), "Production playback did not keep running");
+            if (tracks == 16) {
+                using enum AudioJobState;
+                const auto deadline = AudioJobs::Clock::now() + 8s;
+                while (AudioJobs::Clock::now() < deadline) {
+                    const auto job_state = jobs.status("probe", "overlap", AudioJobKind::render).state;
+                    if (job_state != queued && job_state != running) break;
+                    juce::Thread::sleep(10);
+                }
+                require(jobs.status("probe", "overlap", AudioJobKind::render).state == completed,
+                        "Concurrent production render did not complete");
+            }
+            evidence += juce::String(tracks) + " tracks, " + juce::String(tracks * 4) + " voices, " +
+                juce::String(device.rate) + " Hz, " + juce::String(device.block) + " frames, " +
+                juce::String(device.outputs) + " channels. Deadline " +
+                juce::String(1e6 * device.block / device.rate, 1) + " us. Edit window " +
+                juce::String(static_cast<juce::int64>(duration.count())) + " ms. " + output.profile() + "\n";
+            output.manager.closeAudioDevice();
+            require(output.device_status().rate == 0, "Closed device retained its sample rate");
+            output.manager.restartLastAudioDevice();
+            require(output.control({TransportAction::play}, snapshot.project) == TransportError::none,
+                    "Device restart did not resume the prepared project");
+            output.stop();
+        }
+        report.replaceWithText("PASS: dense playback, gain/pan/mute/solo, waveform/tempo, seek, offline coexistence, and restart.\n" +
+            evidence + "NOT RUN: endurance, audible transitions, OS jitter, hardware underruns, memory residency, cross-endpoint stress.");
+        return 0;
+    } catch (const std::exception& e) {
+        report.replaceWithText("FAIL: " + juce::String(e.what()) + "\n" + evidence);
+        return 1;
+    }
+}
+
 int Workspace::verify_device(const juce::File& folder) {
     if (!folder.createDirectory().wasOk()) return 1;
     auto log = folder.getChildFile("device.txt");
-    Transport output(true);
+    Transport output(state.devices, true);
     if (!output.open()) {
         log.replaceWithText("BLOCKED: " + output.error());
         return 2;
@@ -496,7 +727,7 @@ int Workspace::verify_device(const juce::File& folder) {
         output.toggle(project);
         require(wait([&] { return output.observed_signal() && output.position().value > 70; }),
                 "Device callback did not advance and synthesize signal");
-        Session edits(*project);
+        Session edits(*project, state.devices);
         const auto initial_peak = output.observed_playback_peak();
         require(initial_peak > 0.01f, "Reference signal peak was too low");
         auto reduced = tone.data;
@@ -624,13 +855,14 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const auto saved = folder.getChildFile("saved.kj");
         const Note tone{{3}, {{0}, {7680}, 69, 100}};
         require(!fixture.exists() && !saved.exists(), "Use a fresh isolated live verification directory");
+        const auto production = mode == "--verify-production-live";
         const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                 .getSiblingFile("live-session.kj");
+                                 .getSiblingFile(production ? "copper-coast.kj" : "live-session.kj");
         require(bundled.copyFileTo(fixture), "Cannot copy the bundled live fixture");
         setSize(1280, 800);
         require(load(fixture, true), "Cannot load the isolated live fixture");
         if (mode == "--verify-patterns") state.replace(Project{"Pattern Parity", 120'000, 1, {}});
-        else dispatch(add_track); // Deliberately unsaved workspace edit.
+        else if (!production) dispatch(add_track); // Deliberately unsaved workspace edit.
         const auto agent = mode == "--verify-mcp-agent";
         const auto initial = state.view.project;
         const ClipId selected{agent ? 4u : 2u};
@@ -692,6 +924,32 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             require(pending.has_value(), "Expected an IPC pairing request");
             live.decide(pending->ticket, true, write);
         };
+        if (production) {
+            const auto track = initial->tracks.front().id;
+            state.selection.choose(track, initial->tracks.front().clips.front().id, false);
+            dispatch(mixer_view);
+            checkpoint("production-read", [&] { approve(false); });
+            checkpoint("production-write", [&] { approve(false); });
+            checkpoint("production-observe", [&] {
+                auto* pan = control<juce::Slider>(mixer, "Track pan");
+                auto* gain = control<juce::Slider>(mixer, "Track gain");
+                require(pan && gain && pan->getValue() == -100 && gain->getValue() == -6,
+                        "External commit did not update the actual mixer controls");
+                require(image(*this, folder.getChildFile("mcp-mixer.png"), 1), "MCP mixer capture failed");
+            });
+            checkpoint("production-undo", [&] {
+                dispatch(undo);
+                auto* pan = control<juce::Slider>(mixer, "Track pan");
+                require(pan && pan->getValue() == -18 && state.view.project->tracks.front().mix == initial->tracks.front().mix,
+                        "GUI undo did not restore the external mix");
+                transport.stop();
+                state.save(saved.getFullPathName().toWideCharPointer());
+            });
+            checkpoint("production-done", [] {});
+            stop_live();
+            report_file.replaceWithText("PASS: authorized isolated production session, mixer reflected external commit and GUI undo.");
+            return 0;
+        }
         if (mode == "--verify-timeline") {
             checkpoint("timeline-read", [&] { approve(false); });
             checkpoint("timeline-write", [&] { approve(false); });

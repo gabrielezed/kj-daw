@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/timing.hpp>
+#include <kj/devices.hpp>
 #include <vector>
 
 namespace kj {
@@ -36,10 +37,23 @@ struct MidiSource {
     bool operator==(const MidiSource&) const = default;
 };
 
+inline constexpr int silent_gain = -6001;
+inline constexpr int min_gain = -6000;
+inline constexpr int max_gain = 1200;
+inline constexpr int pan_limit = 1000;
+
+struct TrackMix {
+    int gain{}, pan{};
+    bool mute{}, solo{};
+    bool operator==(const TrackMix&) const = default;
+};
+
 struct Track {
     TrackId id;
     std::string name;
     std::vector<MidiClip> clips;
+    DeviceState instrument{};
+    TrackMix mix{};
     bool operator==(const Track&) const = default;
 };
 
@@ -52,6 +66,7 @@ struct Project {
     std::vector<TempoPoint> tempos{{{1}, {}, 120'000}};
     std::vector<MeterPoint> meters{{{2}, {}, {}}};
     std::uint64_t next_timing_id{3};
+    int master_gain{};
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -62,6 +77,7 @@ struct Project {
 };
 
 inline constexpr std::size_t max_entities = 100'000;
+inline constexpr std::size_t max_project_device_bytes = 16 * 1024 * 1024;
 void validate(const Project& project);
 const MidiSource* find_source(const Project&, SourceId);
 MidiSource* find_source(Project&, SourceId);

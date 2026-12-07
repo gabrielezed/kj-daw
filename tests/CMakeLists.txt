@@ -5,14 +5,28 @@ FetchContent_Declare(Catch2
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
 )
 FetchContent_MakeAvailable(Catch2)
-add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/timing.cpp)
+add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/timing.cpp unit/instruments.cpp)
 kj_configure(kj-tests)
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
-target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence Threads::Threads)
+target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_application_devices Threads::Threads)
 foreach(tier unit contract persistence audio)
     add_test(NAME ${tier} COMMAND kj-tests "[${tier}]")
     set_tests_properties(${tier} PROPERTIES LABELS "${tier}")
 endforeach()
+
+add_library(kj_test_provider STATIC providers/test_provider.cpp)
+target_include_directories(kj_test_provider PUBLIC providers)
+target_link_libraries(kj_test_provider PUBLIC kj_device_contracts)
+kj_configure(kj_test_provider)
+target_sources(kj-tests PRIVATE providers/provider_tests.cpp)
+target_link_libraries(kj-tests PRIVATE kj_test_provider)
+
+add_executable(kj-core-without-providers providers/core_without_providers.cpp)
+kj_configure(kj-core-without-providers)
+target_link_libraries(kj-core-without-providers PRIVATE kj_api kj_audio kj_persistence)
+add_test(NAME core-without-providers COMMAND kj-core-without-providers)
+add_test(NAME device-provider-extensibility COMMAND kj-tests "[architecture]")
+set_tests_properties(core-without-providers device-provider-extensibility PROPERTIES LABELS "architecture;contract")
 
 add_test(NAME headless-workflow
     COMMAND "${CMAKE_COMMAND}"
@@ -27,7 +41,7 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_executable(kj-timing-probe integration/timing_probe.cpp)
     kj_configure(kj-timing-probe)
-    target_link_libraries(kj-timing-probe PRIVATE kj_audio kj_persistence)
+    target_link_libraries(kj-timing-probe PRIVATE kj_audio kj_persistence kj_application_devices)
     add_test(NAME timing-rational-oracle COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/timing_oracle.py" "$<TARGET_FILE:kj-timing-probe>")
     set_tests_properties(timing-rational-oracle PROPERTIES LABELS "unit;audio" TIMEOUT 90)
@@ -43,7 +57,7 @@ if(WIN32)
         target_compile_definitions(kj-storage-faults PRIVATE KJ_PERSISTENCE_TEST=1)
         target_include_directories(kj-storage-faults PRIVATE
             ../modules/persistence/include ../modules/ui)
-        target_link_libraries(kj-storage-faults PRIVATE kj_platform kj_commands)
+        target_link_libraries(kj-storage-faults PRIVATE kj_platform kj_commands kj_compatibility kj_application_devices)
         add_test(NAME storage-process-recovery COMMAND "${KJ_RECOVERY_PWSH}" -NoProfile -File
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/storage-recovery.ps1"
             -Headless "$<TARGET_FILE:kj-headless>" -Faults "$<TARGET_FILE:kj-storage-faults>"

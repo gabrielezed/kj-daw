@@ -1,3 +1,4 @@
+#include "../test_devices.hpp"
 #include <kj/api.hpp>
 #include <kj/audio_jobs.hpp>
 
@@ -19,6 +20,28 @@ Project score() {
         {{3}, {{0}, {3000}, 69, 100}},
         {{4}, {{200}, {500}, 57, 78}}}};
     return {"Tones", 120'000, 6, {{{1}, "Instrument", {std::move(clip)}}}, {std::move(source)}, 2};
+}
+
+TEST_CASE("Stereo PCM counts frames and measures independent aligned channels", "[audio]") {
+    const OfflineAudio audio{48'000, {}, {32767, 0, 0, -32768, 0, 0, 0, 0}, true};
+    REQUIRE(audio.frame_count() == 4);
+    const AnalysisConfig request{{}, 2};
+    const auto l = analyze_signal(audio, request, {}, 0);
+    const auto r = analyze_signal(audio, request, {}, 1);
+    CHECK(l.peak == 1);
+    CHECK(r.peak == 1);
+    CHECK(l.rms == 0.5);
+    CHECK(r.rms == 0.5);
+    CHECK(l.peak_frame == 0);
+    CHECK(r.peak_frame == 1);
+    CHECK(l.saturation_samples == 1);
+    CHECK(r.saturation_samples == 1);
+    REQUIRE(l.waveform.size() == 2);
+    REQUIRE(r.waveform.size() == 2);
+    CHECK(l.waveform[0].maximum == 1);
+    CHECK(r.waveform[0].minimum == -1);
+    CHECK(l.waveform[0].frames.end == r.waveform[0].frames.end);
+    CHECK_THROWS_AS(analyze_signal(audio, request, {}, 2), Error);
 }
 
 AudioJobInfo finished(AudioJobs& jobs, const std::string& id, AudioJobKind kind) {
@@ -91,8 +114,8 @@ TEST_CASE("Reference excerpts preserve overlap, phase, envelopes and saturation"
     }
     project.next_id = 16;
     validate(project);
-    const auto full = render_signal(project, {});
-    const auto cut = render_signal(project, {48'000, TickRange{{310}, {850}}});
+    const auto full = render_signal(project, {}, kj::test::devices());
+    const auto cut = render_signal(project, {48'000, TickRange{{310}, {850}}}, kj::test::devices());
     REQUIRE(cut.start_frame + cut.audio.mono.size() < full.audio.mono.size());
     CHECK(std::ranges::equal(cut.audio.mono,
         std::span(full.audio.mono).subspan(cut.start_frame, cut.audio.mono.size())));
@@ -100,16 +123,16 @@ TEST_CASE("Reference excerpts preserve overlap, phase, envelopes and saturation"
     CHECK(cut.over_range_samples > 0);
     CHECK(analyze_signal(cut.audio).saturation_samples >= cut.over_range_samples);
     CHECK(analyze_signal({48'000, {-32767, 32767}}).saturation_samples == 2);
-    CHECK_THROWS_AS(render_signal(project, {48'000, TickRange{{4099}, {4101}}}), Error);
+    CHECK_THROWS_AS(render_signal(project, {48'000, TickRange{{4099}, {4101}}}, kj::test::devices()), Error);
     auto long_score = score();
     long_score.tracks.front().clips.front().length = {kj::max_tick - 100};
     long_score.sources.front().length = {kj::max_tick - 100};
-    CHECK_THROWS_AS(render_signal(long_score, {}), Error);
-    const auto silent_excerpt = render_signal(long_score, {48'000, TickRange{{kj::max_tick - 200}, {kj::max_tick}}});
+    CHECK_THROWS_AS(render_signal(long_score, {}, kj::test::devices()), Error);
+    const auto silent_excerpt = render_signal(long_score, {48'000, TickRange{{kj::max_tick - 200}, {kj::max_tick}}}, kj::test::devices());
     CHECK(analyze_signal(silent_excerpt.audio).peak == 0);
     std::stop_source stop;
     stop.request_stop();
-    CHECK_THROWS_AS(render_signal(project, {}, stop.get_token()), AudioCancelled);
+    CHECK_THROWS_AS(render_signal(project, {}, kj::test::devices(), stop.get_token()), AudioCancelled);
     CHECK_THROWS_AS(analyze_signal(full.audio, {}, stop.get_token()), AudioCancelled);
 }
 
@@ -123,7 +146,7 @@ TEST_CASE("Pinned jobs retain a candidate and the original source through a comm
     CHECK_FALSE(session.can_undo());
     CHECK_FALSE(session.can_redo());
 
-    AudioJobs jobs;
+    AudioJobs jobs(kj::test::devices());
     const RenderConfig range{48'000, TickRange{{100}, {300}}};
     jobs.submit_render("owner", "baseline", {base.project, "session", base.revision, {}}, range);
     jobs.submit_render("owner", "candidate", {candidate.state.project, "session", base.revision, "proposal"}, range);
@@ -170,7 +193,14 @@ TEST_CASE("Audio worker enforces aggregate reservations and cancels queued or ru
     const auto source = std::make_shared<const Project>(dense);
     const RenderSource pinned{source, "session", 1, {}};
     {
-        AudioJobs jobs;
+        AudioJobs stereo(kj::test::devices());
+        const RenderConfig full{192'000, {}, true};
+        stereo.submit_render("owner", "stereo", pinned, full);
+        CHECK_THROWS_AS(stereo.submit_render("owner", "cannot-fit", pinned, full), Error);
+        stereo.cancel("owner", "stereo", AudioJobKind::render);
+    }
+    {
+        AudioJobs jobs(kj::test::devices());
         jobs.submit_render("owner", "big", pinned, {192'000, {}});
         jobs.submit_render("owner", "second", pinned, {192'000, {}});
         CHECK_THROWS_AS(jobs.submit_render("owner", "memory", pinned, {192'000, {}}), Error);

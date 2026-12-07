@@ -72,10 +72,11 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 }
 
 enum Method {
-    hello, request_access, request_scopes, permissions, describe, discover, discover_timing, disconnect, tracks, clips, notes,
-    sources, source_notes, tempos, meters, timing_position, selection, preview, commit, undo, redo,
+    hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
+    disconnect, tracks, clips, notes, sources, source_notes, tempos, meters, production_tracks, device_tracks,
+    timing_position, selection, preview, commit, undo, redo,
     runtime_discover, transport_status, device_status,
-    transport_play, transport_pause, transport_stop, transport_seek,
+    transport_play, transport_pause, transport_stop, transport_seek, transport_meters,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
     analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
@@ -125,6 +126,8 @@ constexpr struct MethodInfo {
     {"session.describe", "project.read", ""},
     {"api.discover", "project.read", ""},
     {"api.discover-timing", "project.read", ""},
+    {"api.discover-production", "project.read", ""},
+    {"api.discover-devices", "project.read", ""},
     {"session.disconnect", "authorized", ""},
     {"tracks.list", "project.read", "revision offset limit"},
     {"clips.list", "project.read", "revision trackId offset limit"},
@@ -133,6 +136,8 @@ constexpr struct MethodInfo {
     {"sources.notes.list", "project.read", "revision sourceId offset limit"},
     {"tempo.list", "project.read", "revision offset limit"},
     {"meter.list", "project.read", "revision offset limit"},
+    {"production.tracks", "project.read", "revision offset limit"},
+    {"devices.tracks", "project.read", "revision offset limit"},
     {"timing.position", "project.read", "revision tick sampleRateHz"},
     {"ui.selection.get", "project.read", ""},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -146,8 +151,9 @@ constexpr struct MethodInfo {
     {"transport.pause", "transport.control", ""},
     {"transport.stop", "transport.control", ""},
     {"transport.seek", "transport.control", "positionTicks"},
+    {"transport.meters", "transport.read", "revision offset limit"},
     {"audio.discover", "authorized", ""},
-    {"render.submit", "audio.render", "revision|candidate baseRevision sampleRateHz full|ticks [startTick endTick] [+ KJ-EDIT batch for candidate]"},
+    {"render.submit", "audio.render", "revision|candidate|revision-stereo|candidate-stereo baseRevision sampleRateHz full|ticks [startTick endTick] [+ KJ-EDIT batch for candidate]"},
     {"render.list", "audio.render", ""},
     {"render.status", "audio.render", "jobId"},
     {"render.describe", "audio.render", "jobId"},
@@ -177,14 +183,14 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
     return live_methods;
 }
 
-var discovery(unsigned scopes, bool timing) {
+var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) {
     std::ostringstream stream;
-    write_discovery(stream, timing);
+    write_discovery(stream, devices, profile);
     auto schema = juce::JSON::parse(juce::String(stream.str()));
     schema["access"].getDynamicObject()->setProperty("liveSession", true);
     schema.getDynamicObject()->setProperty("live",
         object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
-                {"pageLimit", page_limit}, {"timingVersion", 1},
+                {"pageLimit", page_limit}, {"timingVersion", 1}, {"productionVersion", 1}, {"deviceVersion", 1},
                 {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
     return schema;
 }
@@ -194,8 +200,9 @@ var describe_render(const RenderDescription& render) {
         {"session", juce::String(render.session)}, {"baseRevision", number(render.base_revision)}});
     if (render.candidate.empty()) source.getDynamicObject()->setProperty("revision", number(render.base_revision));
     else source.getDynamicObject()->setProperty("candidateId", juce::String(render.candidate));
-    return object({{"source", source}, {"renderer", object({{"name", "reference-sine"}, {"version", 1}})},
-        {"format", object({{"sampleRateHz", int(render.sample_rate)}, {"channels", 1}, {"samples", "pcm16"}})},
+    const auto stereo = render.channels == 2;
+    auto result = object({{"source", source}, {"renderer", object({{"name", stereo ? "native-stereo" : "reference-sine"}, {"version", 1}})},
+        {"format", object({{"sampleRateHz", int(render.sample_rate)}, {"channels", int(render.channels)}, {"samples", "pcm16"}})},
         {"range", object({{"startTick", tick_value(render.ticks.start)}, {"endTick", tick_value(render.ticks.end)},
             {"absoluteStartFrame", number(render.start_frame)}, {"frameCount", number(render.frames)},
             {"milliBpm", int(render.milli_bpm)}, {"ticksPerQuarter", int(ticks_per_quarter)},
@@ -203,6 +210,28 @@ var describe_render(const RenderDescription& render) {
             {"durationSeconds", static_cast<double>(render.frames) / render.sample_rate}})},
         {"scheduledNoteFrames", number(render.scheduled_note_frames)},
         {"wholeRenderPreClampOverRangeSamples", number(render.over_range_samples)}});
+    if (stereo) {
+        result["format"].getDynamicObject()->setProperty("layout", "left-right-interleaved");
+        result.getDynamicObject()->setProperty("sampleCount", number(render.frames * render.channels));
+        result.getDynamicObject()->setProperty("preClampOverRangeByChannel",
+            object({{"left", number(render.left_over_range)}, {"right", number(render.right_over_range)}}));
+    }
+    return result;
+}
+
+void describe_channel(juce::DynamicObject& out, const SignalAnalysis& a, unsigned requested_bins) {
+    out.setProperty("measurements", object({{"peakLinear", a.peak}, {"rmsLinear", a.rms},
+        {"peakDbfs", a.peak_dbfs ? var(*a.peak_dbfs) : var{}}, {"rmsDbfs", a.rms_dbfs ? var(*a.rms_dbfs) : var{}},
+        {"silence", a.peak == 0}, {"peakFrame", a.peak == 0 ? var{} : number(a.peak_frame)},
+        {"postClampSaturationSamples", number(a.saturation_samples)}}));
+    if (requested_bins) {
+        juce::Array<var> bins;
+        for (const auto& bin : a.waveform)
+            bins.add(object({{"startFrame", number(bin.frames.start)}, {"endFrame", number(bin.frames.end)},
+                {"min", bin.minimum}, {"max", bin.maximum}}));
+        out.setProperty("waveform", object({{"requestedBins", int(requested_bins)},
+            {"effectiveBins", bins.size()}, {"bins", bins}}));
+    }
 }
 
 var describe_job(const AudioJobInfo& job, bool include_result = false) {
@@ -220,21 +249,22 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
     const auto& a = *job.analysis;
     const auto absolute = job.render->start_frame;
     out->setProperty("algorithm", object({{"name", "pcm16-time-domain"}, {"version", 1}}));
-    out->setProperty("range", object({{"startFrame", number(a.frames.start)}, {"endFrame", number(a.frames.end)},
+    const auto frame_count = a.frames.end - a.frames.start;
+    auto range = object({{"startFrame", number(a.frames.start)}, {"endFrame", number(a.frames.end)},
         {"absoluteStartFrame", number(absolute + a.frames.start)}, {"absoluteEndFrame", number(absolute + a.frames.end)},
-        {"channel", 0}, {"sampleCount", number(a.frames.end - a.frames.start)}}));
-    out->setProperty("measurements", object({{"peakLinear", a.peak}, {"rmsLinear", a.rms},
-        {"peakDbfs", a.peak_dbfs ? var(*a.peak_dbfs) : var{}}, {"rmsDbfs", a.rms_dbfs ? var(*a.rms_dbfs) : var{}},
-        {"silence", a.peak == 0}, {"peakFrame", a.peak == 0 ? var{} : number(a.peak_frame)},
-        {"postClampSaturationSamples", number(a.saturation_samples)}}));
-    if (job.requested_bins) {
-        juce::Array<var> bins;
-        for (const auto& bin : a.waveform)
-            bins.add(object({{"startFrame", number(bin.frames.start)}, {"endFrame", number(bin.frames.end)},
-                {"min", bin.minimum}, {"max", bin.maximum}}));
-        out->setProperty("waveform", object({{"requestedBins", int(job.requested_bins)},
-            {"effectiveBins", bins.size()}, {"bins", bins}}));
+        {"sampleCount", number(frame_count * job.render->channels)}});
+    if (job.right_analysis) {
+        range.getDynamicObject()->setProperty("frameCount", number(frame_count));
+        auto left = object({{"channel", 0}, {"label", "left"}});
+        auto right = object({{"channel", 1}, {"label", "right"}});
+        describe_channel(*left.getDynamicObject(), a, job.requested_bins);
+        describe_channel(*right.getDynamicObject(), *job.right_analysis, job.requested_bins);
+        out->setProperty("channelMeasurements", juce::Array<var>{left, right});
+    } else {
+        range.getDynamicObject()->setProperty("channel", 0);
+        describe_channel(*out, a, job.requested_bins);
     }
+    out->setProperty("range", range);
     return result;
 }
 
@@ -257,6 +287,7 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
         {"milliBpm", int(effective)}, {"effectiveMilliBpm", int(effective)},
         {"initialMilliBpm", int(snapshot.project->initial_tempo())}, {"variableTempo", snapshot.project->tempos.size() > 1},
         {"musicalPosition", musical_location(state.meter().position(position.tick))}, {"planAvailable", transport.plan_ready()},
+        {"unavailableInstrumentTracks", static_cast<int>(transport.unavailable_tracks())},
         {"elapsedMillis", static_cast<juce::int64>(state.elapsed().frame(position.tick).value)},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
@@ -306,7 +337,7 @@ struct LiveSession::Request {
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
             if (method == request_scopes) scopes = parse_scopes(header.word());
         }
-        if (method >= tracks && method <= meters) {
+        if ((method >= tracks && method <= device_tracks) || method == transport_meters) {
             base = header.integer<Revision>();
             if (method == clips || method == notes || method == source_notes) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
@@ -321,8 +352,10 @@ struct LiveSession::Request {
         if (method == transport_seek) position = {header.integer<std::int64_t>()};
         if (method == render_submit) {
             const auto source = header.word();
-            if (source != "revision" && source != "candidate") throw Error(ErrorCode::invalid, "Invalid render source");
-            candidate = source == "candidate";
+            if (source != "revision" && source != "candidate" && source != "revision-stereo" && source != "candidate-stereo")
+                throw Error(ErrorCode::invalid, "Invalid render source");
+            candidate = source == "candidate" || source == "candidate-stereo";
+            render_config.production_stereo = source.ends_with("-stereo");
             base = header.integer<Revision>();
             render_config.sample_rate = header.integer<unsigned>();
             const auto range = header.word();
@@ -356,7 +389,7 @@ juce::String LiveSession::Pairing::scope_description() const {
     constexpr std::array labels{"Read musical material", "Edit musical material and use shared undo",
         "Observe playback position and state", "Play, pause, stop and reposition playback",
         "Observe audio output status",
-        "Render temporary reference audio in memory", "Read signal measurements of temporary audio"};
+        "Render temporary audio in memory", "Read signal measurements of temporary audio"};
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
         if (scopes & (1u << i)) requested_labels.add(labels[i]);
@@ -566,7 +599,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"outputChannels", int(device.outputs)}, {"playbackReady", device.ready},
             {"error", device.failed ? var("device") : var{}}}));
     }
-    if (r.method >= transport_play) {
+    if (r.method >= transport_play && r.method <= transport_seek) {
         if (r.id == grant.last_runtime && r.raw == grant.runtime_request && !grant.runtime_response.isVoid())
             return grant.runtime_response;
         if (r.id <= grant.last_runtime) throw LiveError{"duplicate_request", "Runtime request ID was already used"};
@@ -575,6 +608,7 @@ juce::var LiveSession::dispatch(const Request& r) {
         grant.last_runtime = r.id;
         constexpr std::array actions{TransportAction::play, TransportAction::pause,
             TransportAction::stop, TransportAction::seek};
+        static_assert(actions.size() == transport_seek - transport_play + 1);
         const auto before = transport.observation().generation;
         const auto result = transport.control({actions[r.method - transport_play], r.position}, snapshot.project);
         switch (result) {
@@ -602,7 +636,10 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"permissions", scope_list(grant.scopes)}}));
     }
-    if (r.method == discover || r.method == discover_timing) return reply(discovery(grant.scopes, r.method == discover_timing));
+    if (r.method >= discover && r.method <= discover_devices) {
+        constexpr std::array profiles{Discovery::legacy, Discovery::timing, Discovery::production, Discovery::devices};
+        return reply(discovery(grant.scopes, state.devices, profiles[r.method - discover]));
+    }
     if (r.method == selection) {
         juce::Array<var> notes_selected, clips_selected;
         for (const auto id : state.selection.notes) {
@@ -618,8 +655,40 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"sourceId", number(state.selection.editing(project).source ? state.selection.editing(project).source->id.value : 0)},
             {"truncated", state.selection.notes.size() > page_limit || state.selection.clips.size() > page_limit}}));
     }
-    if (r.method >= tracks && r.method <= timing_position && r.base != snapshot.revision)
+    if (((r.method >= tracks && r.method <= timing_position) || r.method == transport_meters) &&
+        r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
+    if (r.method == production_tracks || r.method == device_tracks) {
+        const auto historical = r.method == production_tracks;
+        auto result = page(snapshot.revision, project.tracks, r.offset, r.count, [&](const Track& track) {
+            std::ostringstream data;
+            write_instrument_state(data, state.devices, track.instrument, historical);
+            return object({{"id", number(track.id.value)}, {"name", juce::String(track.name)},
+                {"instrument", juce::JSON::parse(juce::String(data.str()))},
+                {"mixer", object({{"gain", track.mix.gain}, {"pan", track.mix.pan},
+                    {"mute", track.mix.mute}, {"solo", track.mix.solo}})}});
+        });
+        result.getDynamicObject()->setProperty("master", object({{"gain", project.master_gain}}));
+        std::ostringstream descriptors;
+        write_instrument_types(descriptors, state.devices, historical);
+        result.getDynamicObject()->setProperty("instrumentTypes", juce::JSON::parse(juce::String(descriptors.str())));
+        return reply(result);
+    }
+    if (r.method == transport_meters) {
+        if (!(grant.scopes & project_read)) throw LiveError{"permission", "Track meter addresses require project.read"};
+        const auto readings = [](const Transport::MeterReading& meter) {
+            return object({{"leftPeakLinear", meter.peak.left}, {"rightPeakLinear", meter.peak.right},
+                           {"clipping", meter.clipping}});
+        };
+        auto result = page(snapshot.revision, project.tracks, r.offset, r.count, [&](const Track& track) {
+            auto entry = readings(transport.meter(track.id));
+            entry.getDynamicObject()->setProperty("id", number(track.id.value));
+            return entry;
+        });
+        result.getDynamicObject()->setProperty("master", readings(transport.meter()));
+        result.getDynamicObject()->setProperty("generation", number(transport.observation().generation));
+        return reply(result);
+    }
     if (r.method == tempos) {
         return reply(page(snapshot.revision, project.tempos, r.offset, r.count, [](const TempoPoint& point) {
             return object({{"id", number(point.id.value)}, {"start", tick_value(point.start)}, {"milliBpm", int(point.milli_bpm)}});
@@ -703,6 +772,7 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
     const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
     if (r.method == audio_discover)
         return reply(object({{"audioVersion", 1}, {"methods", methods_for(grant.scopes, audio_discover)},
+            {"renderProfiles", juce::Array<var>{"reference-mono", "production-stereo"}},
             {"limits", object({{"workers", 1}, {"activeJobs", int(AudioJobs::active_limit)},
                 {"entries", int(AudioJobs::entry_limit)}, {"resultSeconds", int(AudioJobs::lifetime.count() * 60)},
                 {"pcmBytes", number(AudioJobs::pcm_limit)}, {"maxSeconds", int(render_max_seconds)},

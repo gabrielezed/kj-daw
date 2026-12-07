@@ -5,3 +5,5 @@
 Return aggregate summaries or bounded pages instead of implicitly sending full audio. Respect audio export and external sharing permissions. Keep native processing and job scheduling outside the real-time thread. Accept known-value impulses, calibrated tones, silence, stereo polarity and alignment across requested excerpts. Define normative loudness references before advertising compliance.
 
 **Implemented reference time-domain slice.** [API-004](../engineering/render-analysis.md) defines signed PCM16 normalization, sampled peak and RMS, silence, rail counts, half-open frame intervals and bounded min/max bins with revision provenance. Analysis runs in the offline job domain.
+
+Production stereo analysis uses aligned half-open frame intervals and independent left and right measurements and waveform bins. The retained PCM is interleaved left/right. Pre-clamp counts describe floating-point samples over full scale, and post-clamp saturation counts describe PCM rails. [Stereo job schema](../engineering/render-analysis.md#production-stereo)

@@ -47,6 +47,7 @@ std::size_t source_uses(const Project& project, SourceId id) {
 
 void validate(const Project& project) {
     require(valid_name(project.name), "Invalid project name");
+    require(project.master_gain >= silent_gain && project.master_gain <= max_gain, "Invalid master gain");
     validate_tempo_map(project.tempos);
     validate_meter_map(project.meters);
     require(project.next_timing_id >= 3 && project.next_timing_id <= max_entity_id + 1,
@@ -84,9 +85,17 @@ void validate(const Project& project) {
                     note.data.velocity <= 127, "Invalid MIDI pitch or velocity");
         }
     }
+    std::size_t device_bytes{};
     for (const auto& track : project.tracks) {
         check_id(track.id);
         require(valid_name(track.name), "Invalid track name");
+        require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
+                track.mix.pan >= -pan_limit && track.mix.pan <= pan_limit, "Invalid track gain or pan");
+        validate_device_state(track.instrument);
+        device_bytes += track.instrument.type.size() + track.instrument.opaque.size() +
+            track.instrument.parameters.size() * device_parameter_weight;
+        for (const auto& entry : track.instrument.parameters) device_bytes += entry.id.size();
+        if (device_bytes > max_project_device_bytes) throw Error(ErrorCode::limit, "Project device state exceeds its limit");
         for (const auto& clip : track.clips) {
             check_id(clip.id);
             require(valid_name(clip.name), "Invalid clip name");

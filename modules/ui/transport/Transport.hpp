@@ -19,7 +19,8 @@ public:
         bool failed{};
     };
 
-    explicit Transport(bool verify_silently = false) : silent(verify_silently) { manager.addAudioCallback(this); }
+    explicit Transport(const DeviceCatalog& catalog, bool verify_silently = false)
+        : devices(catalog), silent(verify_silently) { manager.addAudioCallback(this); }
     ~Transport() override { manager.removeAudioCallback(this); }
 
     bool open() {
@@ -46,8 +47,16 @@ public:
         const auto rate = device_rate.load();
         if (rate == 0 || (prepared == project && prepared_rate == rate)) return;
         try {
-            auto next = std::make_unique<PlaybackPlan>(prepare_playback(*project, rate));
-            publish(std::move(next));
+            const auto reuse = current && rate == prepared_rate && prepared &&
+                std::ranges::equal(prepared->tracks, project->tracks, [](const Track& a, const Track& b) {
+                    return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips;
+                }) && prepared->tempos == project->tempos && prepared->sources == project->sources;
+            auto schedule = reuse ? current->schedule :
+                std::make_shared<const PlaybackPlan>(prepare_playback(*project, rate, devices));
+            auto mix = prepare_mix(*project, *schedule, false);
+            auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
+                reuse ? current->schedule_id : ++schedule_generation});
+            publish(std::move(next), reuse);
             last_error.clear();
             plan_failed = false;
         } catch (const std::exception& e) {
@@ -94,14 +103,30 @@ public:
 
     void stop() {
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
+        cancel_audition();
     }
 
-    bool audition(unsigned pitch, unsigned velocity) {
+    bool audition(unsigned pitch, unsigned velocity, const DeviceState& instrument = {}) {
         if (pitch > 127 || velocity == 0 || velocity > 127 || !open()) return false;
-        // A single short preview voice. Publish its generation and both MIDI values together.
-        preview_request.store((++preview_generation << 14) | (pitch << 7) | velocity);
-        return true;
+        try {
+            const auto rate = device_rate.load();
+            auto note = prepare_audition(devices, instrument, rate, pitch, velocity);
+            if (!note.frames) {
+                last_error = "No playable audition for this instrument and note.";
+                cancel_audition();
+                return false;
+            }
+            publish_preview(std::make_unique<Audition>(Audition{std::move(note), rate}));
+            last_error.clear();
+            return true;
+        } catch (const std::exception& e) {
+            cancel_audition();
+            last_error = e.what();
+            return false;
+        }
     }
+
+    void cancel_audition() { publish_preview({}); }
 
     void seek(Tick position) {
         const auto target = Tick{std::clamp(position.value, std::int64_t{}, extent.value)};
@@ -117,8 +142,13 @@ public:
     Tick position() const { return observation().tick; }
     TransportPosition observation() const { return cursor.read(); }
     Tick project_extent() const { return extent; }
-    bool plan_ready() const { return current && current->frames != 0 && current->rate == device_rate.load() && has_output(); }
+    bool plan_ready() const {
+        return current && current->schedule->frames != 0 && current->schedule->rate == device_rate.load() && has_output();
+    }
     bool playback_failed() const { return plan_failed; }
+    std::size_t unavailable_tracks() const {
+        return current ? current->schedule->unavailable.size() : 0;
+    }
     DeviceStatus device_status() const {
         const auto info = device_info.load();
         const auto rate = static_cast<unsigned>(info & 0xfffffu);
@@ -128,6 +158,28 @@ public:
     bool observed_signal() const { return signal_seen.load(); }
     float observed_playback_peak() const { return playback_peak.load(); }
     bool observed_audition() const { return audition_seen.load(); }
+    struct MeterReading { StereoLevel peak; bool clipping{}; };
+
+    MeterReading meter(TrackId track = {}) const {
+        if (!current || !running()) return {};
+        auto index = current->schedule->tracks.size();
+        if (track.value != 0) {
+            const auto& tracks = current->schedule->tracks;
+            const auto found = std::ranges::find(tracks, track);
+            if (found == tracks.end()) return {};
+            index = static_cast<std::size_t>(found - tracks.begin());
+        }
+        const auto generation = cursor.read().generation;
+        const auto stamp = meter_serial.load();
+        if ((stamp & 1u) || meter_plan.load() != plan_id.load() || meter_generation.load() != generation)
+            return {};
+        const auto packed = meters->values[index].load();
+        const auto master_clipped = master_clip.load();
+        if (meter_serial.load() != stamp || cursor.read().generation != generation) return {};
+        const StereoLevel peak{std::bit_cast<float>(static_cast<std::uint32_t>(packed)),
+                               std::bit_cast<float>(static_cast<std::uint32_t>(packed >> 32))};
+        return {peak, track.value == 0 ? master_clipped : peak.left > 1 || peak.right > 1};
+    }
     juce::String profile() const {
         const auto count = profile_count.load();
         if (!count) return {};
@@ -154,46 +206,83 @@ public:
         std::erase_if(retired, [protected_plan](const auto& candidate) {
             return candidate.get() != protected_plan;
         });
+        const auto* protected_audition = preview_hazard.load();
+        std::erase_if(retired_previews, [protected_audition](const auto& candidate) {
+            return candidate.get() != protected_audition;
+        });
     }
 
     juce::AudioDeviceManager manager;
 
 private:
-    static_assert(std::atomic<const PlaybackPlan*>::is_always_lock_free);
+    struct LivePlan {
+        std::shared_ptr<const PlaybackPlan> schedule;
+        MixPlan mix;
+        std::uint64_t schedule_id;
+    };
+    struct Audition { PreparedNote note; unsigned rate; };
+    struct MixerRuntime {
+        MixScratch scratch;
+        std::array<StereoLevel, playback_max_voices + 1> peaks{};
+        std::array<StereoLevel, playback_max_voices> from{}, target{};
+        float master_from{}, master_target{};
+        unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
+    };
+    struct MeterStorage {
+        std::array<std::atomic<std::uint64_t>, playback_max_voices + 1> values{};
+    };
+    static_assert(std::atomic<const LivePlan*>::is_always_lock_free);
+    static_assert(std::atomic<const Audition*>::is_always_lock_free);
     static_assert(std::atomic<std::int64_t>::is_always_lock_free);
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    std::unique_ptr<MixerRuntime> mixer = std::make_unique<MixerRuntime>();
+    std::unique_ptr<MeterStorage> meters = std::make_unique<MeterStorage>();
+    std::atomic<std::uint64_t> meter_serial{}, meter_generation{~std::uint64_t{}}, meter_plan{~std::uint64_t{}};
+    std::atomic<bool> master_clip{};
     std::shared_ptr<const Project> prepared, observed_project;
     Tick extent{};
     unsigned prepared_rate{};
-    std::unique_ptr<PlaybackPlan> current;
-    std::vector<std::unique_ptr<PlaybackPlan>> retired;
-    std::atomic<const PlaybackPlan*> offered{nullptr}, hazard{nullptr};
+    std::unique_ptr<LivePlan> current;
+    std::vector<std::unique_ptr<LivePlan>> retired;
+    std::atomic<const LivePlan*> offered{nullptr}, hazard{nullptr};
     std::atomic<unsigned> device_rate{};
     std::atomic<bool> signal_seen{}, audition_seen{};
     std::atomic<std::uint64_t> device_info{};
     std::atomic<float> playback_peak{};
+    const DeviceCatalog& devices;
     const bool silent;
     std::array<std::uint64_t, 512> durations{};
     std::atomic<unsigned> profile_count{}, profile_late{};
     TransportCursor cursor;
     std::atomic<std::uint64_t> plan_id{};
-    std::uint64_t used_request{~std::uint64_t{}}, used_plan{~std::uint64_t{}}, frame{};
+    std::uint64_t used_request{~std::uint64_t{}}, used_plan{~std::uint64_t{}}, used_schedule{}, schedule_generation{}, frame{};
     bool attempted{}, device_failed{}, plan_failed{};
     juce::String last_error;
-    std::uint64_t preview_generation{};
-    std::atomic<std::uint64_t> preview_request{};
-    std::uint64_t used_preview{};
-    unsigned preview_frame{}, preview_length{}, preview_ramp{};
-    double preview_phase{}, preview_step{}, preview_level{};
+    std::unique_ptr<Audition> current_preview;
+    std::vector<std::unique_ptr<Audition>> retired_previews;
+    std::atomic<const Audition*> offered_preview{}, preview_hazard{};
+    std::atomic<std::uint64_t> preview_serial{};
+    std::uint64_t used_preview{}, discarded_preview{};
+    std::uint64_t preview_frame{};
 
     bool has_output() const { return (device_info.load() >> 40) != 0; }
 
-    void publish(std::unique_ptr<PlaybackPlan> plan) {
+    void publish_preview(std::unique_ptr<Audition> preview) {
+        if (current_preview) retired_previews.push_back(std::move(current_preview));
+        current_preview = std::move(preview);
+        preview_serial.fetch_add(1);
+        offered_preview.store(current_preview.get());
+        preview_serial.fetch_add(1);
+        collect();
+    }
+
+    void publish(std::unique_ptr<LivePlan> plan, bool reuse = false) {
         // Reserve before transferring ownership. Publication and reclamation run on the message thread.
         if (current) retired.push_back(std::move(current));
         current = std::move(plan);
         plan_id.fetch_add(1);
         offered.store(current.get());
-        cursor.control([](auto& p) { ++p.generation; p.processed = false; });
+        cursor.control([reuse](auto& p) { ++p.generation; if (!reuse) p.processed = false; });
         plan_id.fetch_add(1);
         collect();
     }
@@ -205,8 +294,8 @@ private:
             (std::uint64_t(device->getCurrentBufferSizeSamples()) << 20) | rate);
         used_request = ~std::uint64_t{};
         used_plan = ~std::uint64_t{};
-        used_preview = preview_request.load();
-        preview_length = 0;
+        used_schedule = 0;
+        discarded_preview = preview_serial.load();
     }
 
     void audioDeviceStopped() override {
@@ -225,21 +314,23 @@ private:
         while (first < channels && outputs[first] == nullptr) ++first;
         if (first == channels) return;
         std::span<float> output{outputs[first], static_cast<std::size_t>(count)};
+        int second = first + 1;
+        while (second < channels && outputs[second] == nullptr) ++second;
+        std::span<float> right = second < channels ? std::span(outputs[second], output.size()) : std::span<float>{};
         const auto position = cursor.read();
         if (position.mode == TransportMode::playing) {
             const auto serial = plan_id.load();
             if ((serial & 1u) == 0) {
                 const auto* plan = offered.load();
                 hazard.store(plan);
-                if (plan && offered.load() == plan && plan_id.load() == serial && plan->rate == device_rate.load())
-                    render_block(*plan, output, serial, position);
+                if (plan && offered.load() == plan && plan_id.load() == serial && plan->schedule->rate == device_rate.load())
+                    render_block(*plan, output, right, serial, position);
                 hazard.store(nullptr);
             }
         }
-        render_audition(output);
-        if (silent) std::ranges::fill(output, 0.0f);
-        for (int i = first + 1; i < channels; ++i)
-            if (outputs[i]) std::ranges::copy(output, outputs[i]);
+        render_audition(output, right);
+        for (auto channel : {output, right})
+            for (auto& sample : channel) sample = silent ? 0.0f : std::clamp(sample, -1.0f, 1.0f);
         if (silent && position.mode == TransportMode::playing) {
             const auto used = profile_count.load();
             if (used < durations.size()) {
@@ -252,54 +343,119 @@ private:
         }
     }
 
-    void render_audition(std::span<float> output) noexcept {
+    void render_audition(std::span<float> output, std::span<float> right) noexcept {
         const auto rate = device_rate.load();
         if (rate == 0) return;
-        const auto request = preview_request.load();
+        const auto request = preview_serial.load();
+        if ((request & 1u) != 0 || request == discarded_preview) return;
+        const auto* preview = offered_preview.load();
+        if (!preview) return;
+        preview_hazard.store(preview);
+        if (offered_preview.load() != preview || preview_serial.load() != request || preview->rate != rate) {
+            preview_hazard.store(nullptr);
+            return;
+        }
         if (request != used_preview) {
             used_preview = request;
-            const auto pitch = static_cast<unsigned>((request >> 7) & 127);
-            const auto velocity = static_cast<unsigned>(request & 127);
-            const auto hz = 440.0 * std::exp2((static_cast<double>(pitch) - 69) / 12);
-            preview_length = hz < rate / 2.0 ? rate / 6 : 0;
-            preview_ramp = std::max(1u, rate / 125);
             preview_frame = 0;
-            preview_phase = 0;
-            preview_step = 2 * std::numbers::pi * hz / rate;
-            preview_level = 0.15 * velocity / 127;
         }
-        if (preview_frame >= preview_length) return;
         bool nonzero = false;
-        for (auto& sample : output) {
-            if (preview_frame >= preview_length) break;
-            const auto ramp = std::min({preview_frame, preview_length - preview_frame - 1, preview_ramp});
-            const double level = preview_level * ramp / preview_ramp;
-            const auto tone = static_cast<float>(std::sin(preview_phase) * level);
-            sample = std::clamp(sample + tone, -1.0f, 1.0f);
-            nonzero |= std::abs(tone) > 0.001f;
-            preview_phase += preview_step;
-            ++preview_frame;
+        std::array<float, playback_block> scratch;
+        for (std::size_t offset = 0; offset < output.size() && preview_frame < preview->note.frames;) {
+            const auto count = std::min({output.size() - offset, scratch.size(),
+                                         static_cast<std::size_t>(preview->note.frames - preview_frame)});
+            auto block = std::span(scratch).first(count);
+            std::ranges::fill(block, 0.0f);
+            preview->note.add(preview_frame, block);
+            if (preview_serial.load() != request) break;
+            for (std::size_t i = 0; i < count; ++i) {
+                output[offset + i] += block[i];
+                if (!right.empty()) right[offset + i] += block[i];
+                nonzero |= std::abs(block[i]) > 0.001f;
+            }
+            preview_frame += count;
+            offset += count;
         }
+        preview_hazard.store(nullptr);
         if (silent && nonzero) audition_seen.store(true);
     }
 
-    void render_block(const PlaybackPlan& plan, std::span<float> output, std::uint64_t serial,
+    void render_block(const LivePlan& live, std::span<float> output, std::span<float> right, std::uint64_t serial,
                       TransportPosition position) noexcept {
+        const auto& plan = *live.schedule;
+        const auto channels = plan.tracks.size();
+        auto& work = *mixer;
         const auto request = position.generation;
+        const auto same_schedule = used_schedule == live.schedule_id;
         if (request != used_request || serial != used_plan) {
-            frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
+            if (!same_schedule || !position.processed)
+                frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
             used_request = request;
-            used_plan = serial;
         }
-        process_playback(plan, frame, output);
-        frame = std::min(plan.frames, frame + output.size());
-        if (plan_id.load() != serial || !cursor.publish(position, playback_tick(plan, frame), frame == plan.frames)) {
+        if (serial != used_plan) {
+            const auto t = work.ramp_frames != 0
+                ? static_cast<float>(work.ramp_elapsed) / static_cast<float>(work.ramp_frames) : 1.0f;
+            for (std::size_t i = 0; i < channels; ++i) {
+                work.from[i] = same_schedule ?
+                    StereoLevel{std::lerp(work.from[i].left, work.target[i].left, t),
+                                std::lerp(work.from[i].right, work.target[i].right, t)} : live.mix.tracks[i];
+                work.target[i] = live.mix.tracks[i];
+            }
+            work.master_from = same_schedule ? std::lerp(work.master_from, work.master_target, t) : live.mix.master;
+            work.master_target = live.mix.master;
+            work.ramp_frames = same_schedule ? std::max(1u, plan.rate / 200) : 0;
+            work.ramp_elapsed = 0;
+            used_plan = serial;
+            used_schedule = live.schedule_id;
+        }
+        auto peaks = std::span(work.peaks).first(channels + 1);
+        std::ranges::fill(peaks, StereoLevel{});
+        std::array<float, playback_block> mono_right{};
+        for (std::size_t offset = 0; offset < output.size();) {
+            const auto count = std::min(playback_block, output.size() - offset);
+            auto l = output.subspan(offset, count);
+            auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
+            mix_stereo(plan, live.mix, frame + offset, l, r, work.scratch, peaks,
+                {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames});
+            work.ramp_elapsed = std::min(work.ramp_frames, work.ramp_elapsed + static_cast<unsigned>(count));
+            for (std::size_t i = 0; i < count; ++i) {
+                peaks.back().left = std::max(peaks.back().left, std::abs(l[i]));
+                peaks.back().right = std::max(peaks.back().right, std::abs(r[i]));
+                if (right.empty()) l[i] = (l[i] + r[i]) * 0.5f;
+            }
+            offset += count;
+        }
+        const auto next_frame = std::min(plan.frames, frame + output.size());
+        if (plan_id.load() != serial || !cursor.publish(position, playback_tick(plan, next_frame), next_frame == plan.frames)) {
             std::ranges::fill(output, 0.0f);
+            std::ranges::fill(right, 0.0f);
             return;
         }
+        frame = next_frame;
+        meter_serial.fetch_add(1);
+        const auto same_reading = meter_plan.load() == serial && meter_generation.load() == request;
+        const auto decay = same_reading ?
+            std::exp(-static_cast<float>(output.size()) / (0.25f * static_cast<float>(plan.rate))) : 0.0f;
+        if (!same_reading) work.clip_frames = 0;
+        if (peaks.back().left > 1.0f || peaks.back().right > 1.0f) work.clip_frames = plan.rate;
+        else work.clip_frames -= static_cast<unsigned>(std::min<std::size_t>(work.clip_frames, output.size()));
+        master_clip.store(work.clip_frames != 0, std::memory_order_relaxed);
+        for (std::size_t i = 0; i < peaks.size(); ++i) {
+            const auto prior = meters->values[i].load(std::memory_order_relaxed);
+            const auto envelope = [decay](float peak, std::uint32_t bits) {
+                const auto falling = decay * std::bit_cast<float>(bits);
+                return std::max(peak, falling >= 0.001f ? falling : 0.0f);
+            };
+            const auto l = envelope(peaks[i].left, static_cast<std::uint32_t>(prior));
+            const auto r = envelope(peaks[i].right, static_cast<std::uint32_t>(prior >> 32));
+            meters->values[i].store(std::bit_cast<std::uint32_t>(l) |
+                (std::uint64_t(std::bit_cast<std::uint32_t>(r)) << 32), std::memory_order_relaxed);
+        }
+        meter_plan.store(serial);
+        meter_generation.store(request);
+        meter_serial.fetch_add(1);
         if (silent) {
-            float peak = 0;
-            for (float sample : output) peak = std::max(peak, std::abs(sample));
+            const auto peak = std::min(1.0f, std::max(peaks.back().left, peaks.back().right));
             playback_peak.store(peak);
             if (peak > 0.001f) signal_seen.store(true);
         }

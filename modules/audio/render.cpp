@@ -1,11 +1,11 @@
 #include <kj/render.hpp>
 
 #include <kj/atomic_file.hpp>
+#include <kj/playback.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <numbers>
 
 namespace kj {
 namespace {
@@ -40,7 +40,11 @@ std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& 
     return end - start;
 }
 
-ReferenceSignal render_signal(const Project& project, const RenderConfig& config, std::stop_token stop) {
+ReferenceSignal render_signal(const Project& project, const RenderConfig& config, const DeviceCatalog& devices,
+                              std::stop_token stop) {
+    if (config.production_stereo) return render_production_signal(project, config, devices, stop);
+    const auto prepare = devices.historical().mono_note;
+    if (!prepare) throw Error(ErrorCode::missing, "The historical mono instrument is unavailable");
     const auto sample_rate = config.sample_rate;
     const TempoIndex timing{project.tempos, sample_rate};
     const auto budget = render_frame_budget(config, timing);
@@ -85,22 +89,17 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
     }
 
     std::vector<float> mix(static_cast<std::size_t>(end_frame - start), 0.0f);
-    const auto fade = std::max(1u, sample_rate / 200);
     for (const auto& voice : voices) {
         check_audio_stop(stop);
-        const auto length = voice.end - voice.begin;
-        const double frequency = 440.0 * std::exp2((static_cast<double>(voice.pitch) - 69) / 12);
-        if (frequency >= sample_rate / 2.0) continue;
-        const double angular = 2 * std::numbers::pi * frequency / sample_rate;
-        const double level = 0.18 * voice.velocity / 127;
+        const auto note = prepare({sample_rate, voice.pitch, voice.velocity, voice.end - voice.begin});
         const auto first = std::max(start, voice.begin) - voice.begin;
         const auto last = std::min(end_frame, voice.end) - voice.begin;
-        for (auto offset = first; offset < last; ++offset) {
-            if ((offset - first) % 4096 == 0) check_audio_stop(stop);
-            const auto ramp = std::min<std::uint64_t>({offset, length - offset - 1, fade});
-            const double envelope = static_cast<double>(ramp) / fade;
-            mix[static_cast<std::size_t>(voice.begin + offset - start)] +=
-                static_cast<float>(std::sin(angular * static_cast<double>(offset)) * level * envelope);
+        for (auto offset = first; offset < std::min(last, note.frames);) {
+            check_audio_stop(stop);
+            const auto count = std::min<std::uint64_t>(4096, std::min(last, note.frames) - offset);
+            note.add(offset, std::span(mix).subspan(static_cast<std::size_t>(voice.begin + offset - start),
+                                                   static_cast<std::size_t>(count)));
+            offset += count;
         }
     }
     ReferenceSignal result{{sample_rate, {}}, ticks, start, work, 0};
@@ -114,32 +113,80 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
     return result;
 }
 
-OfflineAudio render_reference(const Project& project, unsigned sample_rate) {
+OfflineAudio render_reference(const Project& project, const DeviceCatalog& devices, unsigned sample_rate) {
     validate(project);
-    return render_signal(project, {sample_rate, {}}).audio;
+    return render_signal(project, {sample_rate, {}}, devices).audio;
+}
+
+ReferenceSignal render_production_signal(const Project& project, const RenderConfig& config,
+                                         const DeviceCatalog& devices, std::stop_token stop) {
+    check_audio_stop(stop);
+    const auto plan = prepare_playback(project, config.sample_rate, devices, stop);
+    if (!plan.unavailable.empty())
+        throw Error(ErrorCode::missing, "Production render requires unavailable instruments on " +
+                    std::to_string(plan.unavailable.size()) + " arranged track(s)");
+    const auto mix = prepare_mix(project, plan, true);
+    const auto budget = render_frame_budget(config, plan.timing);
+    const auto ticks = config.range.value_or(TickRange{{}, plan.length});
+    if (ticks.end > plan.length) throw Error(ErrorCode::invalid, "Render range exceeds the project extent");
+    const auto start = plan.timing.frame(ticks.start).value;
+    const auto end = config.range ? plan.timing.frame(ticks.end).value : plan.frames;
+    if (end - start > budget) throw Error(ErrorCode::limit, "Production render exceeds 120 seconds");
+    std::uint64_t work{};
+    for (const auto& voice : plan.voices) {
+        const auto first = std::max(start, voice.begin);
+        const auto last = std::min(end, voice.tail_end);
+        if (last > first) work += last - first;
+    }
+    if (work > render_max_note_frames) throw Error(ErrorCode::limit, "Production render work exceeds budget");
+    ReferenceSignal signal{{config.sample_rate, {}, {}, true}, ticks, start, work, 0};
+    signal.audio.stereo.reserve(static_cast<std::size_t>((end - start) * 2));
+    MixScratch scratch;
+    std::array<float, playback_block> left{}, right{};
+    for (auto block = start; block < end;) {
+        check_audio_stop(stop);
+        const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(left.size(), end - block));
+        mix_stereo(plan, mix, block, std::span(left).first(frames), std::span(right).first(frames), scratch);
+        const auto append = [&](float sample, std::uint64_t& over) {
+            over += sample < -1.0f || sample > 1.0f;
+            signal.audio.stereo.push_back(
+                static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767)));
+        };
+        for (std::size_t i = 0; i < frames; ++i) {
+            append(left[i], signal.left_over_range);
+            append(right[i], signal.right_over_range);
+        }
+        block += frames;
+    }
+    signal.over_range_samples = signal.left_over_range + signal.right_over_range;
+    return signal;
 }
 
 void save_wave(const std::filesystem::path& path, const OfflineAudio& audio) {
+    const auto& samples = audio.is_stereo ? audio.stereo : audio.mono;
     if (audio.sample_rate < render_min_rate || audio.sample_rate > render_max_rate ||
-        audio.mono.size() > static_cast<std::size_t>(audio.sample_rate) * render_max_seconds) {
+        audio.frame_count() > static_cast<std::size_t>(audio.sample_rate) * render_max_seconds ||
+        samples.size() % audio.channels() != 0 ||
+        (audio.is_stereo ? !audio.mono.empty() : !audio.stereo.empty())) {
         throw Error(ErrorCode::limit, "Invalid wave size or sample rate");
     }
     AtomicFile file(path);
     auto& out = file.stream();
-    const auto bytes = static_cast<std::uint32_t>(audio.mono.size() * 2);
+    const auto block = audio.channels() * 2;
+    const auto bytes = static_cast<std::uint32_t>(samples.size() * 2);
     out.write("RIFF", 4);
     little(out, 36 + bytes, 4);
     out.write("WAVEfmt ", 8);
     little(out, 16, 4);
     little(out, 1, 2);
-    little(out, 1, 2);
+    little(out, audio.channels(), 2);
     little(out, audio.sample_rate, 4);
-    little(out, audio.sample_rate * 2, 4);
-    little(out, 2, 2);
+    little(out, audio.sample_rate * block, 4);
+    little(out, block, 2);
     little(out, 16, 2);
     out.write("data", 4);
     little(out, bytes, 4);
-    for (const auto sample : audio.mono) little(out, static_cast<std::uint16_t>(sample), 2);
+    for (const auto sample : samples) little(out, static_cast<std::uint16_t>(sample), 2);
     file.publish();
 }
 

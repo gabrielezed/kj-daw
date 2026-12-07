@@ -17,5 +17,7 @@
 | [ADR-012](0012-recoverable-project-publication.md) | Project writer ownership and recoverable publication | Implemented for local project files |
 | [ADR-013](0013-midi-sources-and-placements.md) | Reusable MIDI sources, placement identity and format 2 | Implemented for single-lane MIDI |
 | [ADR-014](0014-project-timing-maps.md) | Project tempo and meter maps, exact endpoints and format 3 | Implemented for stepped MIDI timing |
+| [ADR-015](0015-native-track-processing.md) | Typed instruments, serial track processing and reference compatibility | Implemented for native MIDI production |
+| [ADR-016](0016-device-provider-boundaries.md) | Explicit provider composition, generic device state and block dispatch | Supersedes concrete device ownership in ADR-015 |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

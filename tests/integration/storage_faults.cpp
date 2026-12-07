@@ -1,4 +1,5 @@
 #include "core/WorkspaceState.hpp"
+#include "../test_devices.hpp"
 
 #include <chrono>
 #include <fstream>
@@ -34,8 +35,11 @@ int main(int argc, char** argv) {
         checkpoint_file = argv[4];
         auto owner = std::make_shared<kj::ProjectStorage>(path);
         if (mode == "save") {
-            kj::Session session(kj::Project{"Newer", 137'000, 1, {}});
-            const kj::Command changes[]{kj::AddTempoPoint{{3840}, 158'125}, kj::AddMeterPoint{{3840}, {6, 8}}};
+            kj::Session session(kj::Project{"Newer", 137'000, 1, {}}, kj::test::devices());
+            const kj::Command changes[]{kj::AddTempoPoint{{3840}, 158'125}, kj::AddMeterPoint{{3840}, {6, 8}},
+                kj::AddTrack{"Recoverable Synth"}, kj::AssignInstrument{{1}, "kj.poly-synth"},
+                kj::SetDeviceParameter{{1}, "waveform", std::int32_t{2}}, kj::SetTrackPan{{1}, 500},
+                kj::SetMasterGain{-300}};
             owner->save(*session.commit(0, changes).state.project);
         } else if (mode == "recover") {
             (void)owner->publish_candidate();

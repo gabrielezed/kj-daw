@@ -46,6 +46,8 @@ public:
         setColour(juce::TextButton::buttonOnColourId, colors.accent);
         setColour(juce::TextButton::textColourOffId, colors.ink);
         setColour(juce::TextButton::textColourOnId, colors.well);
+        setColour(juce::ToggleButton::tickColourId, colors.accent);
+        setColour(juce::ToggleButton::tickDisabledColourId, colors.muted);
         setColour(juce::ComboBox::backgroundColourId, colors.well);
         setColour(juce::ComboBox::outlineColourId, colors.line);
         setColour(juce::ComboBox::textColourId, colors.ink);
@@ -56,6 +58,12 @@ public:
         setColour(juce::TextEditor::focusedOutlineColourId, colors.focus);
         setColour(juce::TextEditor::highlightColourId, colors.accent.withAlpha(0.35f));
         setColour(juce::Label::textColourId, colors.ink);
+        setColour(juce::Slider::trackColourId, colors.accent);
+        setColour(juce::Slider::thumbColourId, colors.accent);
+        setColour(juce::Slider::backgroundColourId, colors.grid);
+        setColour(juce::Slider::textBoxTextColourId, colors.ink);
+        setColour(juce::Slider::textBoxBackgroundColourId, colors.well);
+        setColour(juce::Slider::textBoxOutlineColourId, colors.line);
         setColour(juce::ScrollBar::thumbColourId, colors.muted.withAlpha(0.65f));
         setColour(juce::PopupMenu::backgroundColourId, colors.panel);
         setColour(juce::PopupMenu::textColourId, colors.ink);

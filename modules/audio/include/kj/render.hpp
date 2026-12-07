@@ -11,6 +11,11 @@ namespace kj {
 struct OfflineAudio {
     unsigned sample_rate;
     std::vector<std::int16_t> mono;
+    std::vector<std::int16_t> stereo{};
+    bool is_stereo{};
+
+    unsigned channels() const noexcept { return is_stereo ? 2 : 1; }
+    std::uint64_t frame_count() const noexcept { return is_stereo ? stereo.size() / 2 : mono.size(); }
 };
 
 struct TickRange {
@@ -25,6 +30,7 @@ inline constexpr unsigned render_max_rate = 192'000;
 struct RenderConfig {
     unsigned sample_rate{48'000};
     std::optional<TickRange> range;
+    bool production_stereo{};
 };
 
 struct ReferenceSignal {
@@ -33,14 +39,18 @@ struct ReferenceSignal {
     std::uint64_t start_frame;
     std::uint64_t scheduled_note_frames;
     std::uint64_t over_range_samples;
+    std::uint64_t left_over_range{}, right_over_range{};
 };
 
 struct AudioCancelled {};
 
 std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& timing);
 // The cancellable entry point accepts a validated immutable project.
-ReferenceSignal render_signal(const Project& project, const RenderConfig& config, std::stop_token stop = {});
-OfflineAudio render_reference(const Project& project, unsigned sample_rate = 48'000);
+ReferenceSignal render_signal(const Project& project, const RenderConfig& config,
+                              const DeviceCatalog&, std::stop_token stop = {});
+ReferenceSignal render_production_signal(const Project& project, const RenderConfig& config,
+                                         const DeviceCatalog&, std::stop_token stop = {});
+OfflineAudio render_reference(const Project& project, const DeviceCatalog&, unsigned sample_rate = 48'000);
 void save_wave(const std::filesystem::path& path, const OfflineAudio& audio);
 
 inline void check_audio_stop(const std::stop_token& stop) {

@@ -1,0 +1,160 @@
+#include <kj/devices.hpp>
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <limits>
+
+namespace kj {
+namespace {
+template<class T>
+T number(std::string_view text) {
+    T value{};
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+        throw Error(ErrorCode::format, "Invalid device parameter encoding");
+    return value;
+}
+}
+
+bool valid_device_id(std::string_view id) noexcept {
+    const auto letter_or_digit = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+    return !id.empty() && id.size() <= 96 && letter_or_digit(id.front()) && letter_or_digit(id.back()) &&
+        id.find("..") == std::string_view::npos && std::ranges::all_of(id, [&](char c) {
+            return letter_or_digit(c) || c == '-' || c == '.' || c == '_';
+        });
+}
+
+void validate_device_state(const DeviceState& state) {
+    if (state.type.empty() && state.schema == 0 && state.parameters.empty() && state.opaque.empty()) return;
+    if (!valid_device_id(state.type) || state.type.find('.') == std::string::npos || state.schema == 0)
+        throw Error(ErrorCode::invalid, "Invalid device type or schema");
+    if (state.parameters.size() > device_max_parameters || state.opaque.size() > device_max_opaque)
+        throw Error(ErrorCode::limit, "Device state exceeds its limit");
+    std::string_view previous;
+    for (const auto& entry : state.parameters) {
+        const auto* real = std::get_if<double>(&entry.value);
+        if (!valid_device_id(entry.id) || previous >= entry.id || (real && !std::isfinite(*real)))
+            throw Error(ErrorCode::invalid, "Invalid, duplicate or unordered device parameter");
+        previous = entry.id;
+    }
+}
+
+std::string encode_parameter(const ParameterValue& value) {
+    if (const auto* boolean = std::get_if<bool>(&value)) return *boolean ? "b:1" : "b:0";
+    if (const auto* integer = std::get_if<std::int32_t>(&value)) return "i:" + std::to_string(*integer);
+    char buffer[64];
+    const auto encoded = std::to_chars(buffer, buffer + sizeof buffer, std::get<double>(value));
+    if (encoded.ec != std::errc{}) throw Error(ErrorCode::format, "Could not encode device parameter");
+    return "f:" + std::string(buffer, encoded.ptr);
+}
+
+ParameterValue decode_parameter(std::string_view text) {
+    if (text == "b:0") return false;
+    if (text == "b:1") return true;
+    if (text.starts_with("i:")) return number<std::int32_t>(text.substr(2));
+    if (text.starts_with("f:")) {
+        const auto value = number<double>(text.substr(2));
+        if (std::isfinite(value)) return value;
+    }
+    throw Error(ErrorCode::format, "Invalid device parameter encoding");
+}
+
+void validate_parameter(const ParameterDescriptor& descriptor, const ParameterValue& value) {
+    const bool type_matches = descriptor.kind == ParameterKind::boolean ? std::holds_alternative<bool>(value)
+        : descriptor.kind == ParameterKind::continuous ? std::holds_alternative<double>(value)
+        : std::holds_alternative<std::int32_t>(value);
+    const auto number = std::visit([](auto item) { return static_cast<double>(item); }, value);
+    if (!type_matches || !std::isfinite(number) || number < descriptor.minimum || number > descriptor.maximum)
+        throw Error(ErrorCode::invalid, "Device parameter has an invalid type or value");
+    if (descriptor.kind == ParameterKind::choice &&
+        std::ranges::find(descriptor.choices, std::get<std::int32_t>(value), &ParameterChoice::value) == descriptor.choices.end())
+        throw Error(ErrorCode::invalid, "Unknown device parameter option");
+}
+
+DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instruments, std::string_view default_type,
+                             HistoricalInstrument historical)
+    : instruments_(instruments.begin(), instruments.end()), default_(default_type), historical_(historical) {
+    if (std::ranges::find(instruments_, nullptr) != instruments_.end())
+        throw Error(ErrorCode::invalid, "Invalid instrument registration");
+    for (const auto* instrument : instruments_) {
+        if (!valid_device_id(instrument->id) || !valid_name(instrument->name) || !instrument->prepare ||
+            !instrument->schema || instrument->parameters.size() > device_max_parameters ||
+            std::ranges::count(instruments_, instrument->id, &InstrumentProvider::id) != 1)
+            throw Error(ErrorCode::invalid, "Invalid instrument registration");
+        for (const auto& parameter : instrument->parameters) {
+            if (parameter.kind > ParameterKind::choice ||
+                !valid_name(parameter.label) || (!parameter.unit.empty() && !valid_name(parameter.unit)) ||
+                !std::isfinite(parameter.minimum) || !std::isfinite(parameter.maximum) ||
+                !std::isfinite(parameter.step) || parameter.step < 0 ||
+                std::ranges::any_of(parameter.choices, [](const auto& choice) { return !valid_name(choice.label); }))
+                throw Error(ErrorCode::invalid, "Invalid parameter descriptor");
+            validate_parameter(parameter, parameter.initial);
+        }
+        validate_device_state(defaults(instrument->id));
+    }
+    if (!default_.empty() && !find(default_)) throw Error(ErrorCode::invalid, "Default instrument is unavailable");
+    if (!historical_.type.empty()) {
+        const auto* provider = find(historical_.type);
+        if (!provider || !std::isfinite(historical_.live_scale) || historical_.live_scale < 0)
+            throw Error(ErrorCode::invalid, "Invalid historical instrument capability");
+        historical_.type = provider->id;
+    }
+}
+
+const InstrumentProvider* DeviceCatalog::find(std::string_view type) const noexcept {
+    const auto found = std::ranges::find(instruments_, type, &InstrumentProvider::id);
+    return found == instruments_.end() ? nullptr : *found;
+}
+
+const InstrumentProvider* DeviceCatalog::resolve(const DeviceState& state) const noexcept {
+    const auto* provider = find(state.type.empty() ? std::string_view(default_) : std::string_view(state.type));
+    return provider && (state.type.empty() || provider->schema == state.schema || provider->migrate) ? provider : nullptr;
+}
+
+DeviceState DeviceCatalog::defaults(std::string_view type) const {
+    const auto* provider = find(type);
+    if (!provider) throw Error(ErrorCode::missing, "Instrument provider is unavailable");
+    DeviceState state{std::string(type), provider->schema};
+    for (const auto& descriptor : provider->parameters)
+        state.parameters.push_back({std::string(descriptor.id), descriptor.initial});
+    std::ranges::sort(state.parameters, {}, &DeviceParameter::id);
+    return state;
+}
+
+DeviceState DeviceCatalog::effective(const DeviceState& original) const {
+    const auto* provider = resolve(original);
+    if (!provider) throw Error(ErrorCode::missing, "Instrument provider or state schema is unavailable: " + original.type);
+    auto state = original.type.empty() ? defaults(provider->id) :
+        original.schema == provider->schema ? original : provider->migrate(original);
+    validate_device_state(state);
+    if (state.type != provider->id || state.schema != provider->schema)
+        throw Error(ErrorCode::invalid, "Invalid migrated device identity");
+    for (const auto& entry : state.parameters) validate_parameter(parameter(state, entry.id), entry.value);
+    for (const auto& descriptor : provider->parameters)
+        if (!device_value(state, descriptor.id)) {
+            const auto position = std::ranges::lower_bound(state.parameters, descriptor.id, {}, &DeviceParameter::id);
+            state.parameters.insert(position, {std::string(descriptor.id), descriptor.initial});
+        }
+    if (provider->validate) provider->validate(state);
+    return state;
+}
+
+const ParameterDescriptor& DeviceCatalog::parameter(const DeviceState& state, std::string_view id) const {
+    const auto* provider = resolve(state);
+    if (!provider) throw Error(ErrorCode::missing, "Instrument provider or state schema is unavailable");
+    const auto found = std::ranges::find(provider->parameters, id, &ParameterDescriptor::id);
+    if (found == provider->parameters.end()) throw Error(ErrorCode::invalid, "Unknown instrument parameter");
+    return *found;
+}
+
+const ParameterValue* device_value(const DeviceState& state, std::string_view id) noexcept {
+    const auto found = std::ranges::lower_bound(state.parameters, id, {}, &DeviceParameter::id);
+    return found == state.parameters.end() || found->id != id ? nullptr : &found->value;
+}
+
+std::string device_label(const DeviceCatalog& catalog, const DeviceState& state) {
+    if (const auto* provider = catalog.resolve(state)) return std::string(provider->name);
+    return state.type.empty() ? "No instrument available" : "Unavailable: " + state.type;
+}
+}

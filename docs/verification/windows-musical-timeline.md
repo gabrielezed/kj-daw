@@ -1,6 +1,6 @@
 # Windows musical timeline verification
 
-The [timing contract](../engineering/timing-maps.md) defines acceptance criteria and an owner walkthrough. TIME-001 is in [draft PR #6](https://github.com/gabrielezed/kj-daw/pull/6) on integrated PR #5 at `c94744403e8fa7231e6a3eba515b1956ac18c672`. The timing candidate uses new build directories and retains prior accepted executables and fixtures.
+The [timing contract](../engineering/timing-maps.md) defines acceptance criteria and an owner walkthrough. [PR #6](https://github.com/gabrielezed/kj-daw/pull/6) integrated TIME-001 at `96fd333c5428a7cd13a5818153e497524ade6b23`. The evidence below covers the pre-integration candidate and retains prior accepted executables and fixtures.
 
 ## Candidate
 

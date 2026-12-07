@@ -24,7 +24,8 @@ public:
         juce::String scope_description() const;
     };
 
-    LiveSession(WorkspaceState& workspace, Transport& controller) : state(workspace), transport(controller) {}
+    LiveSession(WorkspaceState& workspace, Transport& controller)
+        : state(workspace), transport(controller), audio(workspace.devices) {}
     void start();
     void stop();
     void tick();

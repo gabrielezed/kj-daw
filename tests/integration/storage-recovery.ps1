@@ -85,14 +85,14 @@ foreach ($point in 'ready', 'before-publication') {
     Run @('recover', $path, 'status') 'saved=yes candidate=yes interrupted=yes'
     Original $path
     Run @('recover', $path, 'publish')
-    Run @('inspect', $path) '(?s)project "Newer" 1 1 5.*tempo 3 3840 158125.*meter 4 3840 6 8'
+    Run @('inspect', $path) '(?s)project "Newer" 2 1 5 -300.*tempo 3 3840 158125.*meter 4 3840 6 8.*track 1 "Recoverable Synth" 0 500 0 0 "kj\.poly-synth" 1 6 0.*parameter waveform i:2'
     Run @('recover', $path, 'publish') 'No validated candidate' 1
 }
 
 foreach ($point in 'after-publication', 'publication-confirmed', 'confirmation-cleanup') {
     $path = Fixture $point
     Interrupt save $path $point
-    Run @('inspect', $path) '(?s)project "Newer" 1 1 5.*tempo 3 3840 158125.*meter 4 3840 6 8'
+    Run @('inspect', $path) '(?s)project "Newer" 2 1 5 -300.*tempo 3 3840 158125.*meter 4 3840 6 8.*track 1 "Recoverable Synth" 0 500 0 0 "kj\.poly-synth" 1 6 0.*parameter waveform i:2'
     Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
     Run @('recover', $path, 'status') 'saved=yes candidate=no interrupted=no'
 }
@@ -102,14 +102,14 @@ Interrupt save $path 'ready'
 Assert (!(Test-Path -LiteralPath $path)) 'An interrupted first save unexpectedly published the target'
 Run @('recover', $path, 'status') 'saved=no candidate=yes interrupted=yes'
 Run @('recover', $path, 'publish')
-Run @('inspect', $path) '(?s)project "Newer" 1 1 5.*tempo 3 3840 158125.*meter 4 3840 6 8'
+Run @('inspect', $path) '(?s)project "Newer" 2 1 5 -300.*tempo 3 3840 158125.*meter 4 3840 6 8.*track 1 "Recoverable Synth" 0 500 0 0 "kj\.poly-synth" 1 6 0.*parameter waveform i:2'
 
 $path = Fixture 'preserve-both'
 Interrupt save $path 'ready'
 $copy = Join-Path $root 'recovered-copy.kj'
 Run @('recover', $path, 'copy', $copy)
 Run @('recover', $path, 'copy', $copy) 'Choose a new file' 1
-Run @('inspect', $copy) '(?s)project "Newer" 1 1 5.*tempo 3 3840 158125.*meter 4 3840 6 8'
+Run @('inspect', $copy) '(?s)project "Newer" 2 1 5 -300.*tempo 3 3840 158125.*meter 4 3840 6 8.*track 1 "Recoverable Synth" 0 500 0 0 "kj\.poly-synth" 1 6 0.*parameter waveform i:2'
 Original $path
 Interrupt discard $path 'recovery-discard'
 Run @('recover', $path, 'status') 'saved=yes candidate=no'

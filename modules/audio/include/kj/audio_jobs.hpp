@@ -22,6 +22,8 @@ struct RenderDescription {
     std::uint64_t start_frame, frames, scheduled_note_frames, over_range_samples;
     unsigned sample_rate, milli_bpm, initial_milli_bpm;
     bool variable_tempo;
+    unsigned channels{1};
+    std::uint64_t left_over_range{}, right_over_range{};
 };
 
 enum class AudioJobKind { render, analysis };
@@ -34,6 +36,7 @@ struct AudioJobInfo {
     std::string render_id;
     std::optional<RenderDescription> render;
     std::shared_ptr<const SignalAnalysis> analysis;
+    std::shared_ptr<const SignalAnalysis> right_analysis{};
     std::string error;
     unsigned requested_bins{};
     std::uint64_t queue_us{}, run_us{};
@@ -50,7 +53,7 @@ public:
     static constexpr auto lifetime = std::chrono::minutes(2);
     static constexpr auto expiry_notice = std::chrono::seconds(30);
 
-    AudioJobs();
+    explicit AudioJobs(const DeviceCatalog&);
     ~AudioJobs();
     AudioJobs(const AudioJobs&) = delete;
     AudioJobs& operator=(const AudioJobs&) = delete;
@@ -68,6 +71,7 @@ public:
 
 private:
     struct Impl;
+    const DeviceCatalog& devices_;
     std::unique_ptr<Impl> impl_;
 };
 
