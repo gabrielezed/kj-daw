@@ -59,6 +59,10 @@ public:
 
     void apply_theme() {
         list.setColour(juce::ListBox::backgroundColourId, theme.colors.panel);
+        for (auto* editor : {&search, &name}) {
+            editor->setColour(juce::TextEditor::textColourId, theme.colors.ink);
+            editor->applyColourToAllText(theme.colors.ink);
+        }
         search.setTextToShowWhenEmpty("Search assets", theme.colors.muted);
         name.setTextToShowWhenEmpty("Rename and press Enter", theme.colors.muted);
         repaint();
