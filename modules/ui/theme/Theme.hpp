@@ -46,6 +46,8 @@ public:
         setColour(juce::TextButton::buttonOnColourId, colors.accent);
         setColour(juce::TextButton::textColourOffId, colors.ink);
         setColour(juce::TextButton::textColourOnId, colors.well);
+        setColour(juce::ToggleButton::tickColourId, colors.accent);
+        setColour(juce::ToggleButton::tickDisabledColourId, colors.muted);
         setColour(juce::ComboBox::backgroundColourId, colors.well);
         setColour(juce::ComboBox::outlineColourId, colors.line);
         setColour(juce::ComboBox::textColourId, colors.ink);
