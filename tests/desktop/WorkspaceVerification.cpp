@@ -717,9 +717,22 @@ int Workspace::verify_native(const juce::File& folder) {
         click(grid.translated(96, 25));
         require(locate(*state.view.project, state.selection.clip).source->notes.size() == 2,
                 "Win32 dispatch did not place a second note");
+        const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+            .getSiblingFile("after-hours.kj");
+        require(load(bundled, true), "Cannot load native asset fixture");
+        click(assets_button.getBounds().getCentre());
+        require(assets.isVisible(), "Win32 click did not open the asset library");
+        auto* list = control<juce::ListBox>(assets, "Project audio assets");
+        require(list && list->getListBoxModel()->getNumRows() == 4, "The native asset library did not expose its rows");
+        click(getLocalPoint(list, list->getRowPosition(1, true).getCentre()));
+        require(list->getSelectedRow() == 1, "Win32 click did not select a sample");
+        auto* audition = control<juce::TextButton>(assets, "Audition");
+        require(audition && audition->isEnabled(), "The native selection did not enable sample audition");
+        click(assets_button.getBounds().getCentre());
+        require(!assets.isVisible(), "Win32 click did not close the asset library");
         const auto dpi = GetDpiForWindow(window);
         removeFromDesktop();
-        log.replaceWithText("PASS: Win32 mouse messages through the JUCE peer toggled Patterns, selected an empty clip and inserted two notes at DPI "
+        log.replaceWithText("PASS: Win32 mouse messages through the JUCE peer toggled Patterns and Assets, selected a sample and inserted two notes at DPI "
                            + juce::String(dpi) + ". Dedicated desktop, no physical pointer movement.");
         return 0;
     } catch (const std::exception& e) {
