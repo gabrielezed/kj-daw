@@ -27,3 +27,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Windows device provider verification](windows-device-providers.md) records the ARCH-001 candidate, provider boundaries and extensibility, previous adapter compatibility, exact WAV comparisons and the paired callback probe.
 
 [Windows asset and sampler verification](windows-audio-assets-sampler.md) records the format 6 and production sample candidate, managed storage and recovery, independent MCP access, native asset selection and device playback.
+
+[Black Voltage listening failure](black-voltage-listening-failure.md) records the owner's rejected composition, reproducible MIDI overlaps and proposed MCP tools for harmonic inspection and audition.
