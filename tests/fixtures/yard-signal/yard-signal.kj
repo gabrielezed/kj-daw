@@ -1,0 +1,148 @@
+KJ-PROJECT 7
+project "Yard Signal" 100 13 4 -370
+assets 1 4 3
+audio-asset 1 "Kick" cd2e5a33296d6363e2a24fce8a72b8b595466c7ddfc5d35113b8d3c144f1c75c audio/wav 13484 24000 1 6720
+audio-asset 2 "Snare" de45d1d0a1b3dca432ea9ba6623becd23182dfd270b8f35a586fd6ee9c4aa81d audio/wav 10604 24000 1 5280
+audio-asset 3 "Closed Hat" 05711925e8a9a59f115505f505f9b85037f427d675270e131af57a9e0a642bd3 audio/wav 3644 24000 1 1800
+tempo 1 0 112000
+tempo 3 30720 116000
+meter 2 0 4 4
+source 1 "Kick" 3840
+note 15 0 100 60 115
+note 16 1200 120 60 84
+note 17 1920 100 60 108
+note 18 3120 90 60 107
+source 2 "Kick" 3840
+note 37 0 100 60 115
+note 38 1200 120 60 84
+note 39 1920 100 60 108
+note 40 3120 90 60 107
+source 3 "Snare" 3840
+note 19 960 120 60 112
+note 20 2390 100 60 48
+note 21 2880 120 60 106
+source 4 "Snare" 3840
+note 41 960 120 60 112
+note 42 2390 100 60 48
+note 43 2880 120 60 106
+source 5 "Hat" 3840
+note 22 0 100 60 52
+note 23 480 100 60 72
+note 24 960 100 60 52
+note 25 1440 100 60 72
+note 26 1920 100 60 52
+note 27 2400 100 60 72
+note 28 2880 100 60 52
+note 29 3360 100 60 72
+note 30 3600 100 60 52
+source 6 "Hat" 3840
+note 44 0 100 60 52
+note 45 480 100 60 72
+note 46 960 100 60 52
+note 47 1440 100 60 72
+note 48 1920 100 60 52
+note 49 2400 100 60 72
+note 50 2880 100 60 52
+note 51 3360 100 60 72
+note 52 3600 100 60 52
+source 7 "Bass" 3840
+note 31 0 470 38 101
+note 32 720 210 38 74
+note 33 1200 580 41 98
+note 34 1920 440 43 102
+note 35 2880 380 36 90
+note 36 3355 460 36 81
+source 8 "Bass" 3840
+note 53 0 690 34 96
+note 54 960 420 41 89
+note 55 1920 660 36 102
+note 56 2640 210 43 92
+note 57 3120 580 38 98
+source 9 "Kick" 3840
+note 72 0 100 60 115
+note 73 1200 120 60 84
+note 74 1920 100 60 108
+note 75 3120 90 60 107
+source 10 "Snare" 3840
+note 77 960 120 60 112
+note 78 2390 100 60 48
+note 79 2880 120 60 106
+note 97 3240 80 60 94
+note 98 3480 80 60 84
+note 99 3720 100 60 103
+source 11 "Hat" 3840
+note 81 0 100 60 52
+note 82 480 100 60 72
+note 83 960 100 60 52
+note 84 1440 100 60 72
+note 85 1920 100 60 52
+note 86 2400 100 60 72
+note 87 2880 100 60 52
+note 88 3360 100 60 72
+note 89 3600 100 60 52
+source 12 "Bass" 3840
+note 91 0 470 38 101
+note 92 720 210 38 74
+note 93 1200 580 41 98
+note 94 1920 440 43 102
+note 95 2880 380 36 90
+note 96 3355 460 36 81
+track 1 "Kick" -200 0 0 0 "kj.sampler" 1 6 0
+parameter end i:1000
+parameter level f:-6
+parameter mode i:0
+parameter release i:30
+parameter root i:60
+parameter start i:0
+audio-binding sample 1
+track 2 "Snare" -280 -180 0 0 "kj.sampler" 1 6 0
+parameter end i:1000
+parameter level f:-6
+parameter mode i:0
+parameter release i:30
+parameter root i:60
+parameter start i:0
+audio-binding sample 2
+track 3 "Hat" -540 400 0 0 "kj.sampler" 1 6 0
+parameter end i:1000
+parameter level f:-6
+parameter mode i:0
+parameter release i:30
+parameter root i:60
+parameter start i:0
+audio-binding sample 3
+track 4 "Bass" -670 0 0 0 "kj.poly-synth" 1 6 0
+parameter attack i:8
+parameter decay i:120
+parameter level i:180
+parameter release i:160
+parameter sustain i:650
+parameter waveform i:1
+pattern 5 "Main Signal" 3840
+pattern-lane 7 "Kick" 1 1
+pattern-lane 9 "Snare" 2 3
+pattern-lane 11 "Hat" 3 5
+pattern-lane 13 "Bass" 4 7
+pattern 6 "Answer" 3840
+pattern-lane 8 "Kick" 1 2
+pattern-lane 10 "Snare" 2 4
+pattern-lane 12 "Hat" 3 6
+pattern-lane 14 "Bass" 4 8
+pattern 70 "Turnaround" 3840
+pattern-lane 71 "Kick" 1 9
+pattern-lane 76 "Snare" 2 10
+pattern-lane 80 "Hat" 3 11
+pattern-lane 90 "Bass" 4 12
+pattern-placement 58 5 0
+pattern-placement 59 5 3840
+pattern-placement 60 5 7680
+pattern-placement 61 5 11520
+pattern-placement 62 5 15360
+pattern-placement 63 5 19200
+pattern-placement 64 5 23040
+pattern-placement 65 70 26880
+pattern-placement 66 6 30720
+pattern-placement 67 6 34560
+pattern-placement 68 6 38400
+pattern-placement 69 6 42240
+end

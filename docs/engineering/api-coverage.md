@@ -17,6 +17,10 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 | Clip properties, resize, duplicate and delete | `clips.rename`, `clips.resize`, `clips.duplicate`, `clips.remove`; multi-edit composes one batch | Windows L3 and L5, live previews and shared command tests |
 | Pattern library and source properties | `sources.add`, `sources.rename`, `sources.resize`, `sources.duplicate`, `sources.remove`, `sources.list` | L1–L3 and L5. List metadata includes length, placement count and note count. |
 | Reuse and variation | `clips.place-source`, `clips.duplicate-linked`, `clips.make-unique`, `clips.rebind-source`, `clips.list` | L1–L3 and L5. Rebind is programmatic. Clip pages expose source relationships. |
+| Multi-instrument pattern and lane lifecycle | `patterns.add/rename/resize/duplicate/remove`, `pattern-lanes.add/rename/bind-track/reorder/remove` and revision-bound pattern and lane pages | L1–L3 and L5 via pattern discovery. New Instrument Track composes track, instrument and lane in one desktop transaction. |
+| Whole-pattern arrangement | `pattern-placements.add/move/duplicate/make-unique/remove`, `pattern-placements.list`, `clips.list-ordinary` | L1–L3 and L5 via pattern discovery. Ordinary and multi-instrument placements share the arrangement. |
+| Channel Rack notes and velocity | Ordered `sources.add-note`, `midi.edit-note` and `midi.remove-note` commands | Same canonical edit paths as Piano Roll, version 1. Grid, pitch selection and paint previews are workspace-local. |
+| Pattern loop | `transport.loop-pattern` and existing transport status, seek, pause and stop | L1, Windows L3/L5 with `transport.control`. Transient, with the actual track instruments and mixer. |
 | Source piano roll | `sources.add-note`, `sources.move-notes`, `sources.quantize-notes`, `sources.duplicate-notes`, `sources.notes.list`; direct note edit/remove use the note ID | L1–L3 and L5. Clip-scoped note queries and editing also resolve the canonical source. |
 | Note creation, resize, velocity and delete | `midi.add-note`, `midi.edit-note`, `midi.remove-note`; polyphony and multi-selection supported | Windows L3 and L5, MCP edit, add and removal with desktop/audio checks |
 | Move, transpose, quantize and duplicate notes | `midi.move-notes`, `midi.quantize-notes`, `midi.duplicate-notes` | Windows L3 and L5, live previews and shared command tests |
@@ -37,6 +41,8 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 `kj-headless discover-production`, IPC `api.discover-production` and MCP production discovery list the 44-operation registry and instrument parameters. [Instrument and mixer semantics](native-production.md) define unit conversion, replacement and gesture boundaries.
 
 `kj-headless discover-devices`, IPC `api.discover-devices` and MCP device discovery expose 45 canonical operations, stable descriptor IDs and typed values. [Device state and commands](device-providers.md) apply equally to a separately registered test or production provider.
+
+`kj-headless discover-patterns`, IPC `api.discover-patterns` and MCP discovery with `patterns: true` expose 63 operations, preserving earlier profiles. Complete arrangement clients read `clips.list-ordinary` and `pattern-placements.list`. See [Channel Rack](channel-rack.md#programmatic-access).
 
 The [canonical registry](../../modules/api/api.cpp) defines each musical mutation. Mutations require `project.write` for preview and commit, share the checked base revision and failure-atomic `Session` transition, and return the [live receipt or structured errors](live-protocol.md#response-envelope). Read queries require `project.read`. The live session checks page revisions, entity references and bounds. Live bounds are 64 operations and 8,192 new IDs across all three namespaces per transaction. The live test checks all 37 entries against headless discovery and checks the legacy 29-entry response separately.
 

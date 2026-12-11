@@ -55,7 +55,14 @@ std::size_t source_uses(const Project& project, SourceId id) {
     std::size_t uses = 0;
     for (const auto& track : project.tracks)
         uses += static_cast<std::size_t>(std::ranges::count(track.clips, id, &MidiClip::source));
+    for (const auto& pattern : project.patterns)
+        uses += static_cast<std::size_t>(std::ranges::count(pattern.lanes, id, &PatternLane::source));
     return uses;
+}
+
+const Pattern* find_pattern(const Project& project, PatternId id) {
+    const auto found = std::ranges::lower_bound(project.patterns, id, {}, &Pattern::id);
+    return found == project.patterns.end() || found->id != id ? nullptr : &*found;
 }
 
 void validate(const Project& project) {
@@ -115,8 +122,10 @@ void validate(const Project& project) {
         }
     }
     std::size_t device_bytes{};
+    std::unordered_set<std::uint64_t> track_ids;
     for (const auto& track : project.tracks) {
         check_id(track.id);
+        track_ids.insert(track.id.value);
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
                 track.mix.pan >= -pan_limit && track.mix.pan <= pan_limit, "Invalid track gain or pan");
@@ -137,6 +146,27 @@ void validate(const Project& project) {
             require(source != nullptr, "MIDI placement references a missing source");
             require(clip.length == source->length, "MIDI placement must cover its complete source");
         }
+    }
+    PatternId prior_pattern{};
+    for (const auto& pattern : project.patterns) {
+        check_id(pattern.id);
+        require(pattern.id > prior_pattern, "Pattern IDs must be ordered");
+        prior_pattern = pattern.id;
+        require(valid_name(pattern.name), "Invalid pattern name");
+        require(valid_range({}, pattern.length, max_tick), "Invalid pattern length");
+        for (const auto& lane : pattern.lanes) {
+            check_id(lane.id);
+            require(valid_name(lane.name), "Invalid pattern lane name");
+            require(track_ids.contains(lane.track.value), "Pattern lane references a missing track");
+            const auto* source = find_source(project, lane.source);
+            require(source && source->length == pattern.length, "Pattern lane requires a source of the pattern length");
+        }
+    }
+    for (const auto& placement : project.pattern_placements) {
+        check_id(placement.id);
+        const auto* pattern = find_pattern(project, placement.pattern);
+        require(pattern != nullptr, "Pattern placement references a missing pattern");
+        require(valid_range(placement.start, pattern->length, max_tick), "Invalid pattern placement range");
     }
 }
 

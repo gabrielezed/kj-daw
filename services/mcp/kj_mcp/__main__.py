@@ -41,11 +41,13 @@ class Discovery(Bound):
     production: bool = False
     devices: bool = False
     assets: bool = False
+    patterns: bool = False
 
 
 class Query(Bound):
     kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "tempos", "meters", "timing", "selection",
-                  "production", "meters_live", "devices", "assets", "resources"]
+                  "production", "meters_live", "devices", "assets", "resources", "patterns",
+                  "pattern_lanes", "pattern_placements", "ordinary_clips"]
     base: Revision | None = None
     parent: Entity | None = None
     offset: int = Field(default=0, ge=0, le=100_000)
@@ -59,8 +61,9 @@ class History(Bound):
 
 
 class TransportControl(Bound):
-    action: Literal["play", "pause", "stop", "seek"]
+    action: Literal["play", "pause", "stop", "seek", "loop-pattern"]
     position_ticks: Annotated[int, Field(ge=0, le=1_000_000_000)] | None = None
+    pattern_id: Entity | None = None
 
 
 class Operation(Args):
@@ -125,15 +128,17 @@ def build_server(client: LiveClient) -> Server:
                               lambda _: client.status()),
         "kj_discover_operations": (Discovery, "List operation names, or give one exact name for its fields, units "
                                    "and bounds. Set devices for stable device and parameter IDs and installed descriptors. "
-                                   "Set assets for the full registry and audio binding descriptors. Production selects the earlier numeric profile. "
+                                   "Set patterns for multi-instrument operations and assets for audio binding descriptors. "
+                                   "Production selects the earlier numeric profile. "
                                    "Entity IDs are decimal strings, notes are clip-relative ticks and "
                                    "clip starts are project ticks.", True,
-                                   lambda a: client.discover(a.session, a.operation, a.production, a.devices, a.assets)),
+                                   lambda a: client.discover(**a.model_dump())),
         "kj_query": (Query, "Read tracks, sources, clips, notes, tempos, or meters at one revision. Supply a source ID for source_notes, "
                             "a track ID for clips and a clip ID "
                      "for notes. Follow nextOffset using the same base. For timing, supply a base and project tick, "
                      "and optionally a sample rate. For selection, supply only session and kind. "
-                     "Assets lists project audio. Resources lists instrument bindings and mixer state. "
+                     "Use pattern_placements and ordinary_clips together for the complete arrangement. "
+                     "Supply a pattern ID for pattern_lanes. Assets lists project audio and resources lists track state. "
                      "meters_live reports signal peaks with transport.read.",
                      True, lambda a: client.query(**a.model_dump())),
         "kj_preview_transaction": (Transaction, "Validate an ordered batch against the exact session and base "
@@ -162,7 +167,7 @@ def build_server(client: LiveClient) -> Server:
         "kj_device_status": (Bound, "Observe current output initialization, sample rate, block and channel count "
                              "without opening a device. Requires device.read.",
                              True, lambda a: client.runtime(a.session, "device.status")),
-        "kj_transport_control": (TransportControl, "Explicitly play, pause, stop or seek the shared transport on "
+        "kj_transport_control": (TransportControl, "Play, pause, stop, seek or loop a pattern on the shared transport on "
                                  "the musician's request. Seek alone takes position_ticks in project ticks. "
                                  "Requires transport.control. Does not change the musical revision. Observe "
                                  "status after an uncertain result instead of retrying automatically.",

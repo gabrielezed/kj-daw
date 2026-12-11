@@ -9,7 +9,7 @@
 
 namespace kj {
 
-inline constexpr unsigned project_format_version = 6;
+inline constexpr unsigned project_format_version = 7;
 
 Project read_project(std::istream& stream, unsigned* format = nullptr);
 void write_project(std::ostream& stream, const Project& project);

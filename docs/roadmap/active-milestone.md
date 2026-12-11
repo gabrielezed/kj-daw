@@ -1,9 +1,7 @@
-# ASSET-001 and INST-002 Immutable audio assets and native sampler
+# PATTERN-002 Multi-instrument patterns and Channel Rack
 
-**Status: VERIFY.** The owner integrated INST-001, MIX-001 and ARCH-001 through [PR #7](https://github.com/gabrielezed/kj-daw/pull/7) at `f592478b16fc32bbb74cb965d487c3a7674cbd73`. The current increment starts at that baseline on `codex/audio-assets-sampler`.
+**Status: VERIFY.** The active branch is codex/channel-rack. It starts at integrated main 7cb153cb340bbafcd8d89de4bb65d2b3877ed04f, the merge of [PR #8](https://github.com/gabrielezed/kj-daw/pull/8) for ASSET-001 and INST-002.
 
-ASSET-001 establishes local PCM WAV import, format 6 and a recoverable SHA-256 companion store. INST-002 consumes typed resource bindings through the established provider host. The editable After Hours fixture exercises sample playback alongside Poly Synth and the stereo mixer. [Asset contract](../engineering/audio-assets.md) · [Sampler walkthrough](../engineering/native-sampler.md) · [Verification](../verification/windows-audio-assets-sampler.md) · [Integration PR #8](https://github.com/gabrielezed/kj-daw/pull/8)
+The production workflow covers arbitrary registered instrument tracks, whole-pattern arrangement, stereo mix and export. Format 7 and equal-length lane source relationships are specified in [ADR-019](../decisions/0019-multi-instrument-patterns.md). [Windows evidence](../verification/windows-channel-rack.md) separates deterministic desktop and SDK checks, native input, runtime probes and owner acceptance.
 
-Keep native file selection, owner musical playtest, Codex host consent, device endurance and physical durability evidence separate from deterministic component, process and SDK tests. Remote approval for external file selection remains open.
-
-PATTERN-002 follows this increment with general-purpose registered instrument lanes. [Backlog](backlog.md)
+Use the [blank-project walkthrough](../engineering/channel-rack.md#desktop-walkthrough) and the [Yard Signal fixture](../../tests/fixtures/yard-signal/README.md). Owner listening and native accessibility remain open. Track long-form export in EXPORT-001 and optional musical guidance in MUSIC-INTELLIGENCE. [Backlog](backlog.md)

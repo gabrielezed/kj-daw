@@ -21,6 +21,8 @@ public:
     std::function<void(const juce::String&)> report;
     Timeline timeline{0, 94, 18};
     Tick playhead{};
+    bool arrangement_context{true};
+    std::optional<Tick> pattern_playhead;
     std::int64_t snap{ticks_per_quarter / 4};
 
     void changed_clip() {
@@ -100,7 +102,9 @@ public:
             const auto outside = std::clamp(static_cast<int>(end), 0, length);
             g.setColour(p.backdrop.withAlpha(0.7f));
             g.fillRect(outside, ruler_height, length - outside, getHeight() - ruler_height);
-            draw_grid(g, p, timeline, length, getHeight(), v.source->length.value, snap);
+            if (state.selection.editing_pattern_lane)
+                draw_grid(g, p, timeline, length, getHeight(), state.pattern_meter(), snap, v.source->length.value);
+            else draw_grid(g, p, timeline, length, getHeight(), v.source->length.value, snap);
             g.setColour(p.line);
             g.drawHorizontalLine(notes_bottom(), 0, static_cast<float>(length));
             g.drawVerticalLine(static_cast<int>(end), 0, static_cast<float>(getHeight()));
@@ -142,11 +146,12 @@ public:
                 g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(notes_bottom() + 4), 40.0f, 19.0f, 3.0f);
                 text(g, juce::String(value), {x + 5, notes_bottom() + 4, 38, 19}, p.accent, 12, true);
             }
-            if (v.clip) {
+            if (v.clip && arrangement_context) {
                 const auto relative = playhead.value - v.clip->start.value;
                 if (relative >= 0 && relative <= v.source->length.value)
                     draw_playhead(g, p, timeline.x(relative), getHeight());
-            }
+            } else if (state.selection.editing_pattern_lane && pattern_playhead)
+                draw_playhead(g, p, timeline.x(pattern_playhead->value), getHeight());
         }
         g.setColour(hasKeyboardFocus(false) ? p.focus : p.line);
         g.drawVerticalLine(keyboard_width - 1, 0, static_cast<float>(getHeight()));
