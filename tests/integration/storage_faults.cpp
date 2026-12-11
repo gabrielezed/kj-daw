@@ -40,6 +40,13 @@ int main(int argc, char** argv) {
             const kj::Command changes[]{kj::AdmitAudioAsset{"Pulse",
                 kj::AssetMedia::import(path.parent_path() / "asset-input.wav")}};
             owner->save(*session.commit(0, changes).state.project);
+        } else if (mode == "pattern-save") {
+            auto opened = owner->open();
+            if (!opened.saved || opened.saved->patterns.empty()) return 2;
+            const auto pattern = opened.saved->patterns.front().id;
+            kj::Session session(std::move(*opened.saved), kj::test::devices());
+            const kj::Command changes[]{kj::RenamePattern{pattern, "Recovered Signal"}};
+            owner->save(*session.commit(0, changes).state.project);
         } else if (mode == "save") {
             kj::Session session(kj::Project{"Newer", 137'000, 1, {}}, kj::test::devices());
             const kj::Command changes[]{kj::AddTempoPoint{{3840}, 158'125}, kj::AddMeterPoint{{3840}, {6, 8}},

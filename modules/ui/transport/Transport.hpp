@@ -33,9 +33,11 @@ public:
     }
 
     void update(std::shared_ptr<const Project> project) {
+        const auto* pattern = find_pattern(*project, preview_pattern);
+        if (!pattern && preview_pattern.value != 0) stop();
         if (observed_project != project) {
             observed_project = project;
-            extent = playback_extent(*project);
+            extent = pattern ? pattern->length : playback_extent(*project);
             cursor.control([&](auto& p) {
                 if (p.tick <= extent) return;
                 p.tick = extent;
@@ -51,12 +53,16 @@ public:
                 std::ranges::equal(prepared->tracks, project->tracks, [](const Track& a, const Track& b) {
                     return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips;
                 }) && prepared->tempos == project->tempos && prepared->sources == project->sources &&
+                prepared->patterns == project->patterns && prepared->pattern_placements == project->pattern_placements &&
                 same_audio_bindings(*prepared, *project);
             auto schedule = reuse ? current->schedule :
-                std::make_shared<const PlaybackPlan>(prepare_playback(*project, rate, devices));
-            auto mix = prepare_mix(*project, *schedule, false);
+                std::make_shared<const PlaybackPlan>(pattern ? prepare_pattern_playback(*project, pattern->id, rate, devices)
+                                                             : prepare_playback(*project, rate, devices));
+            const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
+            if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
+            auto mix = prepare_mix(*project, *schedule, pattern != nullptr);
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
-                reuse ? current->schedule_id : ++schedule_generation});
+                reuse ? current->schedule_id : ++schedule_generation, loop_frames});
             publish(std::move(next), reuse);
             last_error.clear();
             plan_failed = false;
@@ -74,10 +80,21 @@ public:
         control({running() ? TransportAction::pause : TransportAction::play}, project);
     }
 
+    TransportError loop_pattern(PatternId id, const std::shared_ptr<const Project>& project) {
+        if (!find_pattern(*project, id)) return TransportError::empty;
+        stop();
+        preview_pattern = id;
+        observed_project.reset();
+        prepared.reset();
+        return control({TransportAction::play}, project);
+    }
+
+    PatternId pattern_context() const { return preview_pattern; }
+
     TransportError control(RuntimeCommand command, const std::shared_ptr<const Project>& project) {
         switch (command.action) {
         case TransportAction::pause: pause(); return TransportError::none;
-        case TransportAction::stop: stop(); return TransportError::none;
+        case TransportAction::stop: stop(); update(project); return TransportError::none;
         case TransportAction::seek:
             if (command.position.value < 0 || command.position > extent) return TransportError::outside_extent;
             seek(command.position);
@@ -105,6 +122,11 @@ public:
     void stop() {
         cursor.control([](auto& p) { p.mode = TransportMode::stopped; p.tick = {}; p.processed = false; });
         cancel_audition();
+        if (preview_pattern.value != 0) {
+            preview_pattern = {};
+            observed_project.reset();
+            prepared.reset();
+        }
     }
 
     bool audition(unsigned pitch, unsigned velocity, const DeviceState& instrument = {}, const Project* project = nullptr) {
@@ -236,6 +258,7 @@ private:
         std::shared_ptr<const PlaybackPlan> schedule;
         MixPlan mix;
         std::uint64_t schedule_id;
+        std::uint64_t loop_frames;
     };
     struct Audition { PreparedNote note; unsigned rate; };
     struct MixerRuntime {
@@ -258,6 +281,7 @@ private:
     std::atomic<bool> master_clip{};
     std::shared_ptr<const Project> prepared, observed_project;
     Tick extent{};
+    PatternId preview_pattern;
     unsigned prepared_rate{};
     std::unique_ptr<LivePlan> current;
     std::vector<std::unique_ptr<LivePlan>> retired;
@@ -428,11 +452,14 @@ private:
         auto peaks = std::span(work.peaks).first(channels + 1);
         std::ranges::fill(peaks, StereoLevel{});
         std::array<float, playback_block> mono_right{};
+        auto next_frame = frame;
         for (std::size_t offset = 0; offset < output.size();) {
-            const auto count = std::min(playback_block, output.size() - offset);
+            if (live.loop_frames && next_frame >= live.loop_frames) next_frame = 0;
+            auto count = std::min(playback_block, output.size() - offset);
+            if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, live.loop_frames - next_frame));
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
-            mix_stereo(plan, live.mix, frame + offset, l, r, work.scratch, peaks,
+            mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
                 {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames});
             work.ramp_elapsed = std::min(work.ramp_frames, work.ramp_elapsed + static_cast<unsigned>(count));
             for (std::size_t i = 0; i < count; ++i) {
@@ -441,9 +468,11 @@ private:
                 if (right.empty()) l[i] = (l[i] + r[i]) * 0.5f;
             }
             offset += count;
+            next_frame += count;
         }
-        const auto next_frame = std::min(plan.frames, frame + output.size());
-        if (plan_id.load() != serial || !cursor.publish(position, playback_tick(plan, next_frame), next_frame == plan.frames)) {
+        next_frame = live.loop_frames ? next_frame % live.loop_frames : std::min(plan.frames, next_frame);
+        if (plan_id.load() != serial ||
+            !cursor.publish(position, playback_tick(plan, next_frame), !live.loop_frames && next_frame == plan.frames)) {
             std::ranges::fill(output, 0.0f);
             std::ranges::fill(right, 0.0f);
             return;

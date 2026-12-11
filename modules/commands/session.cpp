@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -102,6 +103,92 @@ struct Apply {
         for (auto& note : value.notes) note.id = {allocate()};
         return add_source(std::move(value));
     }
+
+    PatternId clone_pattern(PatternId id, const std::string* name = nullptr) {
+        auto copy = get(project.patterns, id);
+        copy.id = {allocate()};
+        if (name) copy.name = *name;
+        std::map<SourceId, SourceId> copies;
+        for (auto& lane : copy.lanes) {
+            lane.id = {allocate()};
+            const auto [entry, added] = copies.try_emplace(lane.source);
+            if (added) entry->second = clone_source(lane.source);
+            lane.source = entry->second;
+        }
+        project.patterns.push_back(std::move(copy));
+        return project.patterns.back().id;
+    }
+
+    void operator()(const AddPattern& cmd) {
+        project.patterns.push_back({{allocate()}, cmd.name, cmd.length, {}});
+    }
+    void operator()(const RenamePattern& cmd) { get(project.patterns, cmd.pattern).name = cmd.name; }
+    void operator()(const ResizePattern& cmd) {
+        auto& pattern = get(project.patterns, cmd.pattern);
+        if (pattern.length == cmd.length) return;
+        std::set<SourceId> sources;
+        for (const auto& lane : pattern.lanes) sources.insert(lane.source);
+        for (const auto& track : project.tracks)
+            for (const auto& clip : track.clips)
+                if (sources.contains(clip.source))
+                    throw Error(ErrorCode::invalid, "Pattern resize requires sources unused by ordinary clips");
+        for (const auto& other : project.patterns)
+            if (other.id != pattern.id)
+                for (const auto& lane : other.lanes)
+                    if (sources.contains(lane.source))
+                        throw Error(ErrorCode::invalid, "Pattern resize requires sources unused by other patterns");
+        for (const auto id : sources) source(id).length = cmd.length;
+        pattern.length = cmd.length;
+    }
+    void operator()(const DuplicatePattern& cmd) { clone_pattern(cmd.pattern, &cmd.name); }
+    void operator()(const RemovePattern& cmd) {
+        if (std::ranges::find(project.pattern_placements, cmd.pattern, &PatternPlacement::pattern) !=
+            project.pattern_placements.end())
+            throw Error(ErrorCode::invalid, "Remove the pattern's arrangement placements first");
+        erase(project.patterns, cmd.pattern);
+    }
+    void operator()(const AddPatternLane& cmd) {
+        auto& pattern = get(project.patterns, cmd.pattern);
+        get(project.tracks, cmd.track);
+        const auto id = cmd.source.value == 0 ? add_source({{}, cmd.name, pattern.length, {}}) : cmd.source;
+        source(id);
+        pattern.lanes.push_back({{allocate()}, cmd.name, cmd.track, id});
+    }
+    void operator()(const RenamePatternLane& cmd) {
+        get(get(project.patterns, cmd.pattern).lanes, cmd.lane).name = cmd.name;
+    }
+    void operator()(const BindPatternLane& cmd) {
+        get(project.tracks, cmd.track);
+        get(get(project.patterns, cmd.pattern).lanes, cmd.lane).track = cmd.track;
+    }
+    void operator()(const ReorderPatternLane& cmd) {
+        auto& lanes = get(project.patterns, cmd.pattern).lanes;
+        auto& lane = get(lanes, cmd.lane);
+        if (cmd.position >= lanes.size()) throw Error(ErrorCode::invalid, "Pattern lane position is out of range");
+        const auto old = lanes.begin() + (&lane - lanes.data());
+        const auto target = lanes.begin() + static_cast<std::ptrdiff_t>(cmd.position);
+        if (old < target) std::rotate(old, old + 1, target + 1);
+        else std::rotate(target, old, old + 1);
+    }
+    void operator()(const RemovePatternLane& cmd) { erase(get(project.patterns, cmd.pattern).lanes, cmd.lane); }
+    void operator()(const PlacePattern& cmd) {
+        get(project.patterns, cmd.pattern);
+        project.pattern_placements.push_back({{allocate()}, cmd.pattern, cmd.start});
+    }
+    void operator()(const MovePatternPlacement& cmd) {
+        get(project.pattern_placements, cmd.placement).start = cmd.start;
+    }
+    void operator()(const DuplicatePatternPlacement& cmd) {
+        const auto original = get(project.pattern_placements, cmd.placement).pattern;
+        const PatternPlacementId id{allocate()};
+        const auto pattern = cmd.independent ? clone_pattern(original) : original;
+        project.pattern_placements.push_back({id, pattern, cmd.start});
+    }
+    void operator()(const MakePatternUnique& cmd) {
+        auto& placement = get(project.pattern_placements, cmd.placement);
+        placement.pattern = clone_pattern(placement.pattern);
+    }
+    void operator()(const RemovePatternPlacement& cmd) { erase(project.pattern_placements, cmd.placement); }
 
     std::uint64_t allocate_timing(std::size_t size) {
         require_capacity();
@@ -272,6 +359,10 @@ struct Apply {
     void operator()(const AddSource& cmd) { add_source({{}, cmd.name, cmd.length, {}}); }
     void operator()(const RenameSource& cmd) { source(cmd.source).name = cmd.name; }
     void operator()(const ResizeSource& cmd) {
+        if (source(cmd.source).length != cmd.length)
+            for (const auto& pattern : project.patterns)
+                if (std::ranges::find(pattern.lanes, cmd.source, &PatternLane::source) != pattern.lanes.end())
+                    throw Error(ErrorCode::invalid, "Resize the pattern to change its lane source length");
         source(cmd.source).length = cmd.length;
         for (auto& track : project.tracks)
             for (auto& clip : track.clips)
@@ -288,8 +379,8 @@ struct Apply {
                 for (const auto& clip : track.clips)
                     if (clip.source == cmd.source && reported++ < 8)
                         references += " " + std::to_string(clip.id.value);
-            throw Error(ErrorCode::invalid, "MIDI source is used by " + std::to_string(count) +
-                                            " placement(s). Placement IDs:" + references);
+            throw Error(ErrorCode::invalid, "MIDI source has " + std::to_string(count) +
+                                            " clip or pattern lane reference(s). Clip IDs:" + references);
         }
         erase(project.sources, cmd.source);
     }

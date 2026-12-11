@@ -27,7 +27,9 @@ target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_W
 target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
 set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
 )
 target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
@@ -50,10 +52,14 @@ add_custom_command(TARGET kj-desktop POST_BUILD
             "${PROJECT_SOURCE_DIR}/tests/fixtures/lantern-crossing.kj"
             "${PROJECT_SOURCE_DIR}/tests/fixtures/copper-coast.kj"
             "${PROJECT_SOURCE_DIR}/tests/fixtures/after-hours/after-hours.kj"
+            "${PROJECT_SOURCE_DIR}/tests/fixtures/yard-signal/yard-signal.kj"
             "$<TARGET_FILE_DIR:kj-desktop>"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
             "${PROJECT_SOURCE_DIR}/tests/fixtures/after-hours/after-hours.kj.kj-assets"
             "$<TARGET_FILE_DIR:kj-desktop>/after-hours.kj.kj-assets"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${PROJECT_SOURCE_DIR}/tests/fixtures/yard-signal/yard-signal.kj.kj-assets"
+            "$<TARGET_FILE_DIR:kj-desktop>/yard-signal.kj.kj-assets"
 )
 if(BUILD_TESTING)
     target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
@@ -71,6 +77,9 @@ if(BUILD_TESTING)
     add_test(NAME asset-desktop-workflow
         COMMAND kj-desktop --verify-assets-ui "${CMAKE_BINARY_DIR}/asset-desktop-verification")
     set_tests_properties(asset-desktop-workflow PROPERTIES LABELS "desktop;integration;assets" TIMEOUT 45)
+    add_test(NAME channel-rack-desktop-workflow
+        COMMAND kj-desktop --verify-rack-ui "${CMAKE_BINARY_DIR}/channel-rack-verification")
+    set_tests_properties(channel-rack-desktop-workflow PROPERTIES LABELS "desktop;integration;patterns" TIMEOUT 45)
     if(WIN32)
         target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_LIVE_VERIFICATION=1)
         juce_add_gui_app(kj-provider-test-desktop PRODUCT_NAME "KJ Provider Verification" COMPANY_NAME "KJ")

@@ -8,6 +8,8 @@ The model accepts at most 100,000 tracks, placements and notes combined, and at 
 
 The [timing maps](../engineering/timing-maps.md) belong to the project, in ascending tick order with required initial points. They do not own source or placement timing.
 
+A project also owns reusable multi-instrument patterns and whole-pattern arrangement placements. Each ordered lane binds one compatible-length MIDI source to a track. The original shared entity allocator includes pattern, lane and pattern placement IDs. The source remains the owner of notes and uses its existing allocator. See [multi-instrument patterns](../engineering/channel-rack.md).
+
 Each track owns one instrument slot and persistent gain, pan, mute and solo. The project owns master gain. The slot stores a qualified type ID, provider schema and bounded typed or opaque state. The track ID addresses the slot independently of sources and placements. Missing providers remain representable. Meters and audition are runtime state. [Provider contract](../engineering/device-providers.md) · [Mixer contract](../engineering/native-production.md)
 
 **Proposed extensions.** Markers and regions reference the project timeline. Audio placements reference immutable assets and source offsets. Devices, instruments, plugins and presets belong to tracks or buses. Parameters own stable plugin-scoped identities and unit metadata. Automation and modulation target parameters by ID. Routing connects typed ports. Persistent scripts store source, bindings, parameters and generated-object provenance. Version metadata lives in the revision store. Runtime device state, transport position, selection and UI layout have separate lifecycles.

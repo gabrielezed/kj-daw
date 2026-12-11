@@ -46,6 +46,8 @@ class Binding:
     device_schema: dict | None = None
     assets: bool = False
     asset_schema: dict | None = None
+    patterns: bool = False
+    pattern_schema: dict | None = None
 
 
 @dataclass
@@ -226,29 +228,34 @@ class LiveClient:
         suffix = "describe" if kind == "render" and action == "result" else action
         return await self._bound_call(binding, f"{kind}.{suffix}", job_id or "")
 
-    async def transport_control(self, session: str, action: str, position_ticks: int | None) -> dict:
+    async def transport_control(self, session: str, action: str, position_ticks: int | None,
+                                pattern_id: str | None = None) -> dict:
         binding = self._bound(session)
         if not binding.runtime:
             raise LiveError("unsupported")
-        if (action not in ("play", "pause", "stop", "seek") or (action == "seek") != (position_ticks is not None)
+        if (action not in ("play", "pause", "stop", "seek", "loop-pattern")
+                or (action == "loop-pattern") != (pattern_id is not None)
+                or (action == "seek") != (position_ticks is not None)
                 or (position_ticks is not None and (type(position_ticks) is not int or position_ticks < 0))):
             raise LiveError("arguments")
         try:
-            return await self._bound_call(binding, "transport." + action,
-                                          str(position_ticks) if position_ticks is not None else "")
+            argument = entity_id(pattern_id) if pattern_id is not None else (
+                str(position_ticks) if position_ticks is not None else "")
+            return await self._bound_call(binding, "transport." + action, argument)
         except LiveError as error:
             if error.sent:
                 raise LiveError("runtime_uncertain") from None
             raise
 
     async def discover(self, session: str, operation: str | None, production: bool = False,
-                       devices: bool = False, assets: bool = False) -> dict:
+                       devices: bool = False, assets: bool = False, patterns: bool = False) -> dict:
         binding = self._bound(session)
         if binding.schema is None:
             schema = await self._bound_call(binding, "api.discover")
             binding.production = schema.get("live", {}).get("productionVersion") == 1
             binding.devices = schema.get("live", {}).get("deviceVersion") == 1
             binding.assets = schema.get("live", {}).get("assetVersion") == 1
+            binding.patterns = schema.get("live", {}).get("patternVersion") == 1
             if schema.get("live", {}).get("timingVersion") == 1:
                 schema = await self._bound_call(binding, "api.discover-timing")
             binding.schema = registry(schema)
@@ -274,6 +281,12 @@ class LiveClient:
                 schema = await self._bound_call(binding, "api.discover-assets")
                 binding.asset_schema = registry(schema)
             data = binding.asset_schema
+        if patterns or (operation is not None and operation not in data["operations"] and binding.patterns):
+            if not binding.patterns:
+                raise LiveError("unsupported")
+            if binding.pattern_schema is None:
+                binding.pattern_schema = registry(await self._bound_call(binding, "api.discover-patterns"))
+            data = binding.pattern_schema
         operations = data["operations"]
         if operation is not None and operation not in operations:
             raise LiveError("method")
@@ -302,6 +315,8 @@ class LiveClient:
                   "tempos": "tempo.list", "meters": "meter.list", "production": "production.tracks",
                   "meters_live": "transport.meters", "devices": "devices.tracks",
                   "assets": "assets.list", "resources": "resources.tracks",
+                  "patterns": "patterns.list", "pattern_lanes": "pattern-lanes.list",
+                  "pattern_placements": "pattern-placements.list", "ordinary_clips": "clips.list-ordinary",
                   "selection": "ui.selection.get"}[kind]
         if kind == "selection":
             if base is not None or parent is not None or offset != 0 or limit != 128:
@@ -318,7 +333,7 @@ class LiveClient:
                     decode_id(value)
             return result
         current = revision(base)
-        needs_parent = kind in ("clips", "notes", "source_notes")
+        needs_parent = kind in ("clips", "ordinary_clips", "notes", "source_notes", "pattern_lanes")
         if not needs_parent and parent is not None:
             raise LiveError("arguments")
         owner = " " + entity_id(parent) if needs_parent else ""
@@ -330,8 +345,9 @@ class LiveClient:
             if not isinstance(item, dict):
                 raise LiveError("response")
             decode_id(item.get("id"))
-            if "sourceId" in item:
-                decode_id(item["sourceId"])
+            for key in ("sourceId", "trackId", "patternId"):
+                if key in item:
+                    decode_id(item[key])
         return result
 
     async def transaction(self, session: str, base: str, operations: list[dict], commit: bool) -> dict:
@@ -354,6 +370,9 @@ class LiveClient:
         if binding.assets and any(operation["name"] not in catalog for operation in operations):
             await self.discover(binding.session, None, assets=True)
             catalog = catalog | binding.asset_schema["operations"]
+        if binding.patterns and any(operation["name"] not in catalog for operation in operations):
+            await self.discover(binding.session, None, patterns=True)
+            catalog = catalog | binding.pattern_schema["operations"]
         return encode_batch(catalog, operations)
 
     async def history(self, session: str, base: str, redo: bool) -> dict:

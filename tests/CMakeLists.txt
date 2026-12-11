@@ -6,7 +6,7 @@ FetchContent_Declare(Catch2
 )
 FetchContent_MakeAvailable(Catch2)
 add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp
-    unit/sampler.cpp)
+    unit/sampler.cpp unit/patterns.cpp)
 kj_configure(kj-tests)
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
 target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_media
@@ -64,6 +64,7 @@ if(WIN32)
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/storage-recovery.ps1"
             -Headless "$<TARGET_FILE:kj-headless>" -Faults "$<TARGET_FILE:kj-storage-faults>"
             -Fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/evening-study.kj"
+            -PatternFixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/yard-signal/yard-signal.kj"
             -Work "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(storage-process-recovery PROPERTIES LABELS "integration;persistence" TIMEOUT 90)
     endif()
