@@ -77,11 +77,19 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
         const juce::Point<int> first{rack.step_x(0) + 10, rack.row_y(0) + 12};
         const auto fourth = first.withX(rack.step_x(3) + 10);
         const auto base = state.view.revision;
+        const auto initial_notes = state.view.project;
         rack.mouseDown(mouse(rack, first));
         rack.mouseDrag(mouse(rack, fourth, 1, first, true));
         require(notes().empty(), "Paint gesture published before release");
         rack.mouseUp(mouse(rack, fourth));
         require(notes().size() == 4 && state.view.revision == base + 1, "Paint was not a single canonical edit");
+        std::stringstream api_batch;
+        api_batch << "KJ-EDIT 1\n";
+        for (const auto start : {0, 240, 480, 720})
+            api_batch << "sources.add-note " << source.value << ' ' << start << " 240 60 100\n";
+        Session api_session(*initial_notes, state.devices);
+        const auto api_paint = api_session.commit(0, read_batch(api_batch));
+        require(*api_paint.state.project == *state.view.project, "API and rack paint produced different musical snapshots");
         rack.mouseDown(mouse(rack, first));
         rack.mouseDrag(mouse(rack, fourth, 1, first, true));
         rack.mouseUp(mouse(rack, fourth));
@@ -934,7 +942,7 @@ int Workspace::verify_native(const juce::File& folder) {
         require(lane_model != nullptr, "The native rack did not select a lane");
         const auto source_id = lane_model->source;
         const auto count = find_source(*state.view.project, source_id)->notes.size();
-        const auto cell = getLocalPoint(&rack, {rack.step_x(1) + 10, rack.row_y(0) + 12});
+        const auto cell = getLocalPoint(&rack, juce::Point<int>{rack.step_x(1) + 10, rack.row_y(0) + 12});
         require(getComponentAt(cell) == &rack, "The native step grid was covered");
         click(cell);
         require(find_source(*state.view.project, source_id)->notes.size() == count + 1,
