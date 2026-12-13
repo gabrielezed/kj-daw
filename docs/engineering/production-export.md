@@ -18,19 +18,19 @@ The stereo profile is `native-stereo`, version 1. Its frame endpoints use the ad
 
 The CLI range is `[startTick,endTick)`, within the arrangement extent and at least one frame long after independently flooring each endpoint. An intersecting occurrence contributes at its original note-relative offset, including a tail that began in an earlier placement. Audio after the exclusive endpoint is clipped. The desktop currently exports the full arrangement.
 
-The writer computes a complete 44-byte PCM16 header from the exact frame count before beginning data writes. Left and right samples are little endian and interleaved. The writer streams through a 64 KiB output buffer and verifies the final staging length and header bytes before replacement. Stereo float scratch, interleaved PCM block and mixer scratch occupy approximately 132 KiB on the verified x64 builds, independently of duration.
+The writer computes a complete 44-byte PCM16 header from the exact frame count before beginning data writes. Left and right samples are little endian and interleaved. The writer streams through a 64 KiB output buffer and verifies the final staging length and header bytes before replacement. Stereo float scratch, interleaved PCM block and mixer scratch occupy 149 KiB on the [retained foundation MSVC x64 build](../verification/windows-retained-processors.md), independently of duration.
 
 | Budget | Local stereo production export |
 | --- | --- |
 | Output | Two channels, signed PCM16, 8–192 kHz, at most 7,200 seconds including a full render's tail |
 | RIFF | `36 + frames × 4 ≤ 2³² − 1`. Higher rates can hit this bound first. Disk staging needs `44 + frames × 4` bytes in the selected directory. |
 | Schedule | Up to 262,144 expanded source placements, expanded notes and sounding prepared occurrences, counted separately. Up to 8,192 sounding tracks and 64 concurrent voices including tails. |
-| Work | Up to 4 billion occurrence-frames intersecting the output, including tails. Range renders still prepare the admitted arrangement. |
+| Work | Up to 4 billion occurrence-frames intersecting the output, including tails. Range renders still prepare the admitted arrangement. With a [retained lane](../decisions/0021-retained-processors.md), charge one frame per lane through the range end and include native work in the discarded prefix. |
 | Resources | Snapshot shares immutable project audio with the caller. Up to 256 MiB of unique decoded and encoded backing combined. Provider note payloads have at most 64 inline bytes plus shared references. The current catalog reuses media backing without per-occurrence sample copies. |
 | Concurrency | One local export per process and one staging writer per canonical destination directory among cooperating KJ processes. The Windows lock is scoped to the logged-in Windows session. Live playback and bounded analysis have separate resources. |
 | Cancellation | Stop checks during occurrence expansion, between provider calls and throughout block rendering, buffered writes and finalization. A provider call, structural validation or blocking OS I/O can delay observation. |
 
-`scheduleBytes` counts resident voice, index, track and mix vector capacity during rendering. Preparation also uses bounded expansion records and sorting scratch. It excludes the original snapshot, tempo index, provider-private state and allocator overhead. Process peak and steady working set in the verification record include those costs. [ADR-020](../decisions/0020-streamed-production-export.md)
+`scheduleBytes` counts resident voice, index, track, conductor boundary, event and mix vector capacity plus retained lane structures during rendering. Preparation also uses bounded expansion records and sorting scratch. It excludes the original snapshot, tempo index, provider-private state and allocator overhead. Process peak and steady working set in the verification record include those costs. [ADR-020](../decisions/0020-streamed-production-export.md)
 
 ## Destination and cancellation
 
