@@ -3,11 +3,15 @@
 #include <kj/analysis.hpp>
 #include <kj/composition.hpp>
 #include <kj/asset_media.hpp>
+#include <kj/wave_export.hpp>
 
 #include <charconv>
+#include <chrono>
+#include <csignal>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -30,7 +34,7 @@ constexpr auto usage =
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless preview PROJECT BATCH\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
-    "kj-headless render PROJECT WAVE [--stereo]\n"
+    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n";
 
 std::filesystem::path path(const std::string& value) {
@@ -50,6 +54,81 @@ kj::Tick tick(const std::string& value) {
     if (parsed.ec != std::errc{} || parsed.ptr != end)
         throw kj::Error(kj::ErrorCode::invalid, "Invalid project tick");
     return result;
+}
+
+std::atomic_bool export_interrupt;
+static_assert(std::atomic_bool::is_always_lock_free);
+
+#ifdef _WIN32
+BOOL WINAPI interrupt_export(DWORD event) {
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
+    export_interrupt = true;
+    return TRUE;
+}
+#else
+void interrupt_export(int) { export_interrupt.store(true, std::memory_order_relaxed); }
+#endif
+
+void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
+    using namespace kj;
+    RenderConfig config;
+    bool replace{}, report{}, set_rate{};
+    for (std::size_t index = 3; index < args.size(); ++index) {
+        const auto& option = args[index];
+        if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
+        else if (option == "--overwrite" && !replace) replace = true;
+        else if (option == "--report" && !report) report = true;
+        else if (option == "--range" && !config.range && args.size() - index >= 3) {
+            config.range = TickRange{tick(args[index + 1]), tick(args[index + 2])};
+            index += 2;
+        } else if (option == "--rate" && !set_rate && args.size() - index >= 2) {
+            const auto& value = args[++index];
+            const auto* end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, config.sample_rate);
+            if (parsed.ec != std::errc{} || parsed.ptr != end ||
+                config.sample_rate < render_min_rate || config.sample_rate > render_max_rate)
+                throw Error(ErrorCode::invalid, "Sample rate must lie between 8000 and 192000 Hz");
+            set_rate = true;
+        } else {
+            throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete render option: " + option);
+        }
+    }
+    const auto input = path(args[1]);
+    const auto destination = select_wave_destination(path(args[2]), input);
+    if (destination.exists() && !replace)
+        throw Error(ErrorCode::conflict, "Output exists. Use --overwrite or choose a different name.");
+    ExportControl control;
+    // The console handler only sets a flag. The watcher requests cooperative stop.
+#ifdef _WIN32
+    if (!SetConsoleCtrlHandler(interrupt_export, TRUE))
+        throw Error(ErrorCode::io, "Cannot register export cancellation");
+#else
+    if (std::signal(SIGINT, interrupt_export) == SIG_ERR)
+        throw Error(ErrorCode::io, "Cannot register export cancellation");
+#endif
+    const std::jthread watch([&control](std::stop_token stop) {
+        while (!stop.stop_requested() && !export_interrupt)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (export_interrupt) control.cancel();
+    });
+    const auto result = export_wave(load_project(input), config, devices, destination, replace, control);
+    if (report) {
+        std::cout << std::setprecision(15)
+                  << "{\"renderer\":\"" << (config.production_stereo ? "native-stereo" : "reference-sine")
+                  << "\",\"rendererVersion\":1,\"sampleRate\":" << result.sample_rate
+                  << ",\"channels\":" << result.channels << ",\"frames\":" << result.frames
+                  << ",\"durationSeconds\":" << static_cast<double>(result.frames) / result.sample_rate
+                  << ",\"startFrame\":" << result.start_frame << ",\"occurrenceFrames\":" << result.occurrence_frames
+                  << ",\"soundingOccurrences\":" << result.sounding_occurrences
+                  << ",\"scheduleBytes\":" << result.schedule_bytes
+                  << ",\"outputBufferBytes\":" << result.output_buffer_bytes
+                  << ",\"processingScratchBytes\":" << result.processing_scratch_bytes
+                  << ",\"decodedAssetBytes\":" << result.decoded_asset_bytes
+                  << ",\"encodedAssetBytes\":" << result.encoded_asset_bytes
+                  << ",\"preClampOverRangeByChannel\":[" << result.left_over_range;
+        if (result.channels == 2) std::cout << ',' << result.right_over_range;
+        std::cout << "]}\n";
+    }
 }
 
 std::uint64_t number(const std::string& value) {
@@ -192,19 +271,8 @@ int run(const std::vector<std::string>& args) {
         const auto signal = render_signal(load_project(path(args[1])), config, devices);
         if (config.production_stereo) write_stereo_analysis(signal);
         else write_analysis(signal);
-    } else if (op == "render" && (size == 3 || (size == 4 && args[3] == "--stereo"))) {
-        const auto input = path(args[1]);
-        const auto output = path(args[2]);
-        if (same_file(input, output)) throw Error(ErrorCode::invalid, "Render requires a separate output file");
-        if (std::filesystem::exists(output)) {
-            std::ifstream existing(output, std::ios::binary);
-            if (!existing) throw Error(ErrorCode::io, "Cannot check render destination");
-            char signature[10]{};
-            existing.read(signature, sizeof(signature));
-            if (std::string_view(signature, sizeof(signature)) == "KJ-PROJECT")
-                throw Error(ErrorCode::invalid, "Render cannot replace a project document");
-        }
-        save_wave(output, render_signal(load_project(input), {48'000, {}, size == 4}, devices).audio);
+    } else if (op == "render" && size >= 3) {
+        render_file(args, devices);
     } else {
         std::cerr << usage;
         return 2;
@@ -243,6 +311,9 @@ int main(int argc, char** argv) {
 #endif
         }
         return run(arguments);
+    } catch (const kj::AudioCancelled&) {
+        std::cerr << "cancelled: Export cancelled\n";
+        return 130;
     } catch (const kj::Error& error) {
         std::cerr << kj::code_name(error.code) << ": " << error.what() << '\n';
         return 1;

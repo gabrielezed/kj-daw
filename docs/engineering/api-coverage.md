@@ -34,7 +34,8 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 | Selection, viewport, focus, properties visibility and theme | Workspace state | Windows L3 and L5 read-only selection query. Viewport, focus, properties and theme remain workspace-local. |
 | Revision or transaction-candidate rendering | Immutable project and canonical preview, reference audio worker | L1 C++, file-based L2 through headless render/analyze, scope-gated Windows L3/L5 with `audio.render` |
 | Signal measurements | Immutable PCM16 and time-domain DSP | L1 C++, L2 headless aggregates, Windows L3/L5 with `audio.analyze` |
-| Stereo export and analysis | Production render profile and PCM16 per-channel analysis | Desktop and L2 WAV. L3/L5 temporary render and analysis use existing scoped jobs and preserve provenance. |
+| Local stereo export and cancellation | Snapshot, shared production mixer, streamed PCM16 publication | Desktop chooser, overwrite confirmation, progress and Cancel. L2 `render --stereo` with optional range, rate, overwrite, report and Ctrl+C. [Local export](production-export.md) |
+| Retained stereo analysis | Production profile and PCM16 per-channel measurements | L2 file-based analysis and L3/L5 scoped, revision-pinned temporary render and analysis. Durable external export remains API-004-EXPORT. |
 
 `kj-headless discover` emits ordered fields, units and bounds, permission labels, result and failure semantics for 37 operations. Existing field lists in version 1 remain compatible. The batch adapter checks record size and note ID lists. The Session checks scoped IDs and musical bounds, rejects stale bases, and publishes successful batches atomically. No-op batches leave history and redo intact. Reads and offline export are separate CLI routes.
 

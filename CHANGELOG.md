@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added EXPORT-001 streamed stereo PCM16 WAV export, native progress and cancellation, and explicit local overwrite controls. The desktop full-arrangement and headless stereo routes support long schedules. Historical mono and retained analysis keep their existing limits.
+
 - Added PATTERN-002 multi-instrument patterns, the Channel Rack, canonical MIDI step editing and pattern loop preview. Whole-pattern placements support linked repetition and independent fills. Format 7 reads formats 1–6. The patterns discovery profile extends Windows IPC, MCP and headless workflows.
 
 - Corrected instrument ownership in ARCH-001. Native providers are catalog-registered, playback dispatches prepared provider blocks, the editor uses descriptors, and format 5 retains unavailable device state. Numeric instrument operations and the historical project readers remain available.

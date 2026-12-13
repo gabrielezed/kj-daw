@@ -41,6 +41,14 @@ set_tests_properties(headless-workflow PROPERTIES LABELS "integration;audio;cont
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_executable(kj-export-probe integration/export_probe.cpp)
+    kj_configure(kj-export-probe)
+    target_link_libraries(kj-export-probe PRIVATE kj_audio kj_persistence kj_platform kj_application_devices Threads::Threads)
+    add_test(NAME long-form-export-workflow COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/long_form_export.py" "$<TARGET_FILE:kj-headless>"
+        "$<TARGET_FILE:kj-export-probe>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+    set_tests_properties(long-form-export-workflow PROPERTIES LABELS "audio;integration" TIMEOUT 180)
+
     add_executable(kj-timing-probe integration/timing_probe.cpp)
     kj_configure(kj-timing-probe)
     target_link_libraries(kj-timing-probe PRIVATE kj_audio kj_persistence kj_application_devices)

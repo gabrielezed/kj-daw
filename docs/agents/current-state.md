@@ -7,8 +7,10 @@
 | API | Windows L3 and L5 for sample and MIDI production | Multi-instrument discovery has 63 operations. Earlier discovery keeps its 48-, 45-, 44-, 37- and 29-operation profiles. Preview, commit and history share the same transitions. [Coverage](../engineering/api-coverage.md) |
 | Transactions and undo | Implemented for the slice | Preview, stale-base rejection, atomic commit and in-memory undo/redo. Persistent revisions, diff and variants are specified. |
 | Project storage | Format 7 with format 1–6 migration | Pattern relationships, SHA-256 audio objects, portable companion store, recovery and exact-content restore. [Assets](../engineering/audio-assets.md), [formats](../engineering/project-formats.md) |
-| Audio | Static device providers and serial stereo processing | Reference Sine, Poly Synth and Sampler are separate providers. Arrangement playback, rendering and pattern previews share occurrence preparation. [Rack timing](../engineering/channel-rack.md#timing-and-editing) |
+| Audio | Static device providers, serial stereo processing and streamed WAV | Reference Sine, Poly Synth and Sampler are separate providers. Long arrangement playback and export share the production mixer and a bounded tail-aware schedule. Retained analysis has independent budgets. [Local export](../engineering/production-export.md) |
 | Desktop | Windows sample and MIDI production workspace | Channel Rack and Piano Roll edit the same notes. The arrangement can repeat whole patterns, save independent fills and export through the stereo mixer. [Walkthrough](../engineering/channel-rack.md#desktop-walkthrough) |
 | Agent integration | Authorized Windows L5 slice implemented | Separate MCP adapter exposes revisioned MIDI, runtime controls and scoped audio feedback. Scripting and the extension SDK remain planned. [Transport verification](../verification/windows-transport.md) |
 
 [Requirements and check mapping](../specifications/README.md) · [Milestones](../roadmap/README.md)
+
+[Pending owner acceptance](../verification/owner-acceptance.md)

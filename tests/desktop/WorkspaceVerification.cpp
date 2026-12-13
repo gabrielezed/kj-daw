@@ -947,10 +947,47 @@ int Workspace::verify_native(const juce::File& folder) {
         click(cell);
         require(find_source(*state.view.project, source_id)->notes.size() == count + 1,
                 "Win32 mouse messages did not create a canonical rack note");
+        auto extended = *state.view.project;
+        const auto initial_placements = extended.pattern_placements;
+        for (int repeat = 1; repeat < 35; ++repeat) {
+            for (auto placement : initial_placements) {
+                placement.id = PatternPlacementId{extended.next_id++};
+                placement.start.value += repeat * 12 * bar;
+                extended.pattern_placements.push_back(placement);
+            }
+        }
+        state.replace(std::move(extended));
+        const auto output = folder.getChildFile("native-cancel.wav");
+        const auto path = std::filesystem::path(output.getFullPathName().toWideCharPointer());
+        save_wave(path, {48'000, {}, {244, -123}, true});
+        juce::MemoryBlock before, after;
+        require(output.loadFileAsData(before), "Cannot read the existing test output");
+        const auto snapshot = state.view.project;
+        start_wave_export(select_wave_destination(path), true, true);
+        for (int attempt = 0; attempt < 200 && active_export->completed.load() < 500'000; ++attempt)
+            juce::Thread::sleep(5);
+        update_export_progress();
+        require(export_progress.isVisible() && export_fraction > 0 && export_fraction < 1,
+                "The export did not show real block progress");
+        setSize(850, 600);
+        require(image(*this, folder.getChildFile("export-progress.png"), 1), "Could not capture export progress");
+        require(getComponentAt(export_cancel.getBounds().getCentre()) == &export_cancel,
+                "The native cancel button was covered");
+        const auto cancel_started = std::chrono::steady_clock::now();
+        click(export_cancel.getBounds().getCentre());
+        require(!export_cancel.isEnabled(), "Win32 click did not cancel the export");
+        export_job.join();
+        const auto cancel_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - cancel_started).count();
+        require(state.view.project == snapshot && !state.dirty() && !transport.running(),
+                "Cancelling export changed musical state or started playback");
+        require(output.loadFileAsData(after) && before == after, "Cancelled export replaced the existing WAV");
         const auto dpi = GetDpiForWindow(window);
         removeFromDesktop();
         log.replaceWithText("PASS: Win32 mouse messages through the JUCE peer toggled Patterns and Assets, selected a sample, edited the piano roll and toggled a canonical rack step at DPI "
-                           + juce::String(dpi) + ". Dedicated desktop, no physical pointer movement.");
+                           + juce::String(dpi) + ". Dedicated desktop, no physical pointer movement.\n"
+                           "PASS: rendered-frame progress and native Cancel during overwrite. Worker stopped after " +
+                           juce::String(cancel_ms, 2) + " ms. Prior WAV and project preserved.");
         return 0;
     } catch (const std::exception& e) {
         if (getPeer()) removeFromDesktop();
@@ -961,6 +998,63 @@ int Workspace::verify_native(const juce::File& folder) {
     log.replaceWithText("BLOCKED: native input harness is Windows-only.");
     return 2;
 #endif
+}
+
+int Workspace::verify_long_export_device(const juce::File& fixture, const juce::File& folder) {
+    if (!folder.createDirectory().wasOk()) return 1;
+    const auto report = folder.getChildFile("long-export-device.txt");
+    try {
+        require(load(fixture, true), "Cannot open the disposable long-form project");
+        require(playback_extent(*state.view.project).value > 1'000'000, "Expected the long-form fixture");
+        if (!transport.open()) {
+            report.replaceWithText("BLOCKED: " + transport.error());
+            return 2;
+        }
+        using namespace std::chrono_literals;
+        const auto initial = state.view;
+        const auto output = folder.getChildFile("desktop-long.wav");
+        require(!output.exists(), "Use a fresh device evidence directory");
+        require(transport.control({TransportAction::play}, initial.project) == TransportError::none, "Long arrangement playback failed");
+        export_to(output);
+        for (int step = 0; step < 12; ++step) {
+            if (step == 3) {
+                const auto& lane = initial.project->patterns.front().lanes.back();
+                const auto& note = find_source(*initial.project, lane.source)->notes.front();
+                auto changed = note.data;
+                --changed.pitch;
+                state.commit({EditNote{note.id, changed}});
+                transport.seek({30'690});
+            }
+            if (step == 5)
+                require(transport.loop_pattern(initial.project->patterns.front().id, state.view.project) ==
+                        TransportError::none, "Pattern loop failed during export");
+            if (step == 9) {
+                transport.stop();
+                require(transport.control({TransportAction::play}, state.view.project) == TransportError::none,
+                        "Could not return from pattern loop to long arrangement");
+                transport.seek({playback_extent(*initial.project).value - bar});
+            }
+            state.commit({SetMasterGain{-370 + step * 25},
+                SetTrackPan{initial.project->tracks.front().id, -500 + step * 70}});
+            transport.update(state.view.project);
+            transport.collect();
+            juce::Thread::sleep(25);
+        }
+        require(transport.observed_signal() && transport.running(), "The real callback lost output or transport");
+        require(state.view.revision > initial.revision && active_export->completed.load() > 0,
+                "Edits and file processing did not overlap");
+        export_job.join();
+        require(output.getSize() > 100'000'000, "The desktop did not publish the long WAV");
+        const auto device = transport.device_status();
+        transport.stop();
+        report.replaceWithText("PASS: long playback with live note and mixer edits, seek, pattern looping and immutable WAV export.\n" +
+            juce::String(device.rate) + " Hz, " + juce::String(device.block) + " frames, " + juce::String(device.outputs) +
+            " channels. " + transport.profile());
+        return 0;
+    } catch (const std::exception& e) {
+        report.replaceWithText("FAIL: " + juce::String(e.what()));
+        return 1;
+    }
 }
 
 int Workspace::verify_production_device(const juce::File& folder) {

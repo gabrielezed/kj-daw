@@ -7,7 +7,9 @@
 
 namespace kj {
 
-inline constexpr std::size_t playback_max_voices = 8192;
+inline constexpr std::size_t playback_max_tracks = 8192;
+inline constexpr std::size_t playback_max_occurrences = 262'144;
+inline constexpr std::size_t playback_max_simultaneous = 64;
 inline constexpr std::size_t playback_block = 256;
 
 struct PlaybackVoice {
@@ -38,7 +40,11 @@ struct MixPlan {
 };
 
 struct MixScratch {
-    std::array<std::uint16_t, playback_max_voices> first, next, active;
+    // Every overlapping occurrence occupies at least one frame in this block.
+    static constexpr auto block_occurrences = playback_max_simultaneous * playback_block;
+    std::array<std::uint16_t, playback_max_tracks> first, active;
+    std::array<std::uint16_t, block_occurrences> next;
+    std::array<std::uint32_t, block_occurrences> voice;
     std::array<float, playback_block> mono;
 };
 
@@ -50,6 +56,8 @@ struct MixRamp {
 
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
                               std::stop_token = {});
+PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
+                                     std::stop_token);
 PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&);
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
                               const Project* = nullptr);

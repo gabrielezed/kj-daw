@@ -7,3 +7,5 @@
 Maintain a serial reference executor first. On parallel execution, release ready work after predecessors and measure the critical path. Align shorter branches at each summing point with preallocated delay before considering parallel or anticipative scheduling. A latency change requests a plan rebuild. Anticipative jobs must be invalidated by revision and transport changes and excluded from live-monitored paths. Define deadline miss output and recovery explicitly before shipping. Freeze and bounce consume a revision-scoped plan and store render provenance.
 
 Accept serial/parallel metric parity within declared tolerances, matching impulse alignment across unequal latency branches, defined feedback timing and safe hot swaps under load. Worker wakeup, underrun policy and tail-render limits remain open.
+
+[Local export](../engineering/production-export.md) and retained analysis consume sequential PCM from the serial production mixer. The sink owns output retention and finalization. A [retained processor lifecycle](11-plugin-hosting.md#retained-processor-prerequisites-for-plugin-001) is required before stateful external processors enter this path.

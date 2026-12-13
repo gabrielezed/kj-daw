@@ -263,13 +263,13 @@ private:
     struct Audition { PreparedNote note; unsigned rate; };
     struct MixerRuntime {
         MixScratch scratch;
-        std::array<StereoLevel, playback_max_voices + 1> peaks{};
-        std::array<StereoLevel, playback_max_voices> from{}, target{};
+        std::array<StereoLevel, playback_max_tracks + 1> peaks{};
+        std::array<StereoLevel, playback_max_tracks> from{}, target{};
         float master_from{}, master_target{};
         unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
     };
     struct MeterStorage {
-        std::array<std::atomic<std::uint64_t>, playback_max_voices + 1> values{};
+        std::array<std::atomic<std::uint64_t>, playback_max_tracks + 1> values{};
     };
     static_assert(std::atomic<const LivePlan*>::is_always_lock_free);
     static_assert(std::atomic<const Audition*>::is_always_lock_free);
