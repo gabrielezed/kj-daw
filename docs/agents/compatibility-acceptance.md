@@ -21,3 +21,5 @@
 The active project format is version 7. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
 
 API-004 keeps project and operation versions at 1. The additive [audio extension](../engineering/render-analysis.md) uses exact audio scopes and immutable sources. Existing WAV output, older desktop negotiation and legacy pairing remain covered by [Windows verification](../verification/windows-render-analysis.md).
+
+For [retained processing](../decisions/0021-retained-processors.md), preserve native golden audio and require partition, latency, excerpt, retirement and cancellation evidence. External admission also requires shutdown and owner-thread lifecycle verification.

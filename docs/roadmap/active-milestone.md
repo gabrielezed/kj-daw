@@ -1,7 +1,5 @@
-# EXPORT-001 Long-form production export
+# RT-001 Retained instrument foundation
 
-**Status VERIFY.** [Draft PR #10](https://github.com/gabrielezed/kj-daw/pull/10) tracks `codex/long-form-export`, based on PATTERN-002 integrated in [PR #9](https://github.com/gabrielezed/kj-daw/pull/9) at `78ca1eab2a3154c0f15a13a384974bf8400bc9bb`. It keeps project format 7 and existing operation discovery.
+**PARTIAL.** [Draft PR #11](https://github.com/gabrielezed/kj-daw/pull/11) follows the owner-authorized [EXPORT-001 merge](https://github.com/gabrielezed/kj-daw/pull/10) at `6ec7e37f055602f7d40654243c98156260f6d6f2`. Project format 7 and API 1 remain unchanged.
 
-The production workflow covers long playback and desktop and headless stereo PCM16 publication. See [ADR-020](../decisions/0020-streamed-production-export.md), the [local contract](../engineering/production-export.md), [Windows evidence](../verification/windows-production-export.md) and [deferred owner checks](../verification/owner-acceptance.md).
-
-Next, verify the retained processor lifecycle and relevant RT-001 publication and retirement gates before connecting the first VST3 instrument. [Backlog](backlog.md)
+[ADR-021](../decisions/0021-retained-processors.md) and [Windows verification](../verification/windows-retained-processors.md) cover the independent stateful provider. PLUGIN-001 is BLOCKED on thread-affine lifecycle and shutdown. Resolve this before integrating external instruments. [Backlog](backlog.md) · [Deferred owner review](../verification/owner-acceptance.md)

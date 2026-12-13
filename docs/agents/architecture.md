@@ -5,7 +5,7 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | Target | Direct dependencies | Owns |
 | --- | --- | --- |
 | foundation | C++ standard library | Units, typed IDs, error codes, bounded record parsing |
-| device_contracts | foundation | Bounded device values, descriptors, catalog and prepared note interface |
+| device_contracts | foundation | Bounded device values, descriptors, catalog, prepared notes and retained processor interfaces |
 | compatibility | device_contracts | Frozen numeric identities and historical format 1–4 mappings |
 | project | device_contracts | Canonical value model, ownership and structural invariants |
 | commands | project, Threads | Serialized edits, base revisions, snapshots and bounded history |
@@ -20,7 +20,7 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | desktop (optional) | api, persistence, media, audio, application_devices, JUCE GUI basics and audio devices, platform on Windows | Native lifecycle, examples menu, workspace session host, authorization gateway and transport/device adapters |
 | MCP service (separate process) | Official Python MCP SDK, pywin32, live protocol 1 | stdio, musical and runtime schema translation, bounded pipe client, private grant and request lifecycle |
 
-The control domain owns snapshots and commands. An offline renderer reads an immutable snapshot. The desktop control thread prepares a reference plan and publishes to the audio block boundary. The future graph bridge extends this boundary with prepared graph resources. Desktop and MCP are clients of the same operations. Keep DSP, graph, history, assets, transport, plugin hosting and scripting contracts in the relevant specifications until each has a substantive implementation. Split modules further when their required dependency or lifecycle differs.
+The control domain owns snapshots and commands. An offline renderer reads an immutable snapshot. Desktop control prepares native schedules and publishes at the audio block boundary. A worker prepares [retained schedules](../decisions/0021-retained-processors.md) for trusted, thread-flexible providers. The future graph bridge extends this boundary with prepared graph resources. Desktop and MCP are clients of the same operations. Keep DSP, graph, history, assets, transport, plugin hosting and scripting contracts in the relevant specifications until each has a substantive implementation. Split modules further when their required dependency or lifecycle differs.
 
 Extend CMake with narrow direct dependencies. A model or command target may not import a GUI, device, scripting engine or plugin ABI. [System contract](../specifications/02-system-architecture.md)
 
