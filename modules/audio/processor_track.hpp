@@ -9,7 +9,7 @@ namespace {
 
 void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, const DeviceState& state,
                        const Project& project, TrackId id, std::span<const SourceOccurrence> placements,
-                       std::size_t limit, bool looping, bool offline, std::stop_token stop) {
+                       std::size_t limit, bool looping, bool offline, std::stop_token stop, ProcessorDomain* domain) {
     if (plan.processors.size() >= 16 || plan.tracks.size() == playback_max_tracks)
         throw Error(ErrorCode::limit, "Processor track limit exceeded");
     auto lane = std::make_unique<ProcessorTrack>();
@@ -51,11 +51,7 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
         std::ranges::stable_sort(plan.boundaries, {}, &MusicalBoundary::frame);
     }
     check_audio_stop(stop);
-    lane->instance = provider.create_processor(state, {plan.rate, playback_block, 2, offline});
-    if (!lane->instance) throw Error(ErrorCode::missing, "Processor preparation failed");
-    check_audio_stop(stop);
-    const auto timing = lane->instance->activate();
-    lane->active = true;
+    const auto timing = lane->acquire(provider, state, {plan.rate, playback_block, 2, offline}, domain, stop);
     if (timing.latency > playback_block || timing.tail < 0 ||
         static_cast<std::uint64_t>(timing.tail) > std::uint64_t(plan.rate) * provider.post_note_seconds)
         throw Error(ErrorCode::limit, "Unsupported processor latency or tail");

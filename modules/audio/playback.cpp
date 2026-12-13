@@ -55,7 +55,7 @@ Tick playback_extent(const Project& project) noexcept {
 }
 
 static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, const DeviceCatalog& devices,
-                                     std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline) {
+                                     std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline, ProcessorDomain* domain) {
     check_audio_stop(stop);
     PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
@@ -76,7 +76,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         }
         if (provider->create_processor) {
             prepare_processor(plan, *provider, devices.effective(track.instrument), project, track.id,
-                              placements->second, sounding_limit, preview != nullptr, offline, stop);
+                              placements->second, sounding_limit, preview != nullptr, offline, stop, domain);
             continue;
         }
         PreparedInstrument instrument{};
@@ -138,23 +138,23 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
 }
 
 PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices,
-                              std::stop_token stop, bool offline) {
+                              std::stop_token stop, bool offline, ProcessorDomain* domain) {
     validate(project);
-    return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline);
+    return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline, domain);
 }
 
 PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, const DeviceCatalog& devices,
-                                     std::stop_token stop) {
+                                     std::stop_token stop, ProcessorDomain* domain) {
     validate(project);
-    return prepare_schedule(project, rate, devices, stop, nullptr, 8192, true);
+    return prepare_schedule(project, rate, devices, stop, nullptr, 8192, true, domain);
 }
 
 PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, unsigned rate,
-                                      const DeviceCatalog& devices, std::stop_token stop) {
+                                      const DeviceCatalog& devices, std::stop_token stop, ProcessorDomain* domain) {
     validate(project);
     const auto* pattern = find_pattern(project, id);
     if (!pattern) throw Error(ErrorCode::missing, "Pattern no longer exists");
-    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false);
+    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false, domain);
 }
 
 PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& state,

@@ -1,6 +1,8 @@
 #include "test_provider.hpp"
+#include "affine.hpp"
 
 #include "core/LiveSession.hpp"
+#include "workspace/Workspace.hpp"
 #include "inspector/InstrumentEditor.hpp"
 #include "transport/Transport.hpp"
 #include <kj/composition.hpp>
@@ -9,6 +11,11 @@
 #include <kj/wave_export.hpp>
 #include <future>
 #include <fstream>
+
+void kj::ui::Workspace::verify_export_close(Project project, WaveDestination target) {
+    state.replace(std::move(project));
+    start_wave_export(std::move(target), true, false);
+}
 
 namespace {
 using namespace kj;
@@ -20,7 +27,10 @@ DeviceCatalog make_test_catalog(bool memory) {
     const auto native = production.instruments();
     std::vector providers(native.begin(), native.end());
     providers.push_back(&kj::test::pulse_fixture());
-    if (memory) providers.push_back(&test::memory_fixture());
+    if (memory) {
+        providers.push_back(&test::memory_fixture());
+        providers.push_back(&test::affine_fixture());
+    }
     return {providers, production.default_type(), production.historical()};
 }
 
@@ -130,6 +140,7 @@ void probe(const DeviceCatalog& catalog, const juce::File& directory) {
         test::stall = false;
         require(test::entered, "Worker failed to reach preparation");
         log << "prepare us " << wait_ready() << std::endl;
+        for (int i = 0; i < 500 && !test::destroyed; ++i) juce::Thread::sleep(1);
         require(test::created == 2 && test::destroyed == 1, "Stale plan survived");
         transport.toggle(source);
         require(transport.running(), "Could not start");
@@ -137,7 +148,7 @@ void probe(const DeviceCatalog& catalog, const juce::File& directory) {
         auto job = std::async(std::launch::async, [source, &catalog, path] {
             ExportControl control;
             auto start = Clock::now();
-            const auto result = export_wave(*source, {48000, {}, true}, catalog,
+            const auto result = kj::export_wave(*source, {48000, {}, true}, catalog,
                 select_wave_destination(path / "memory.wav"), false, control);
             if (result.frames != 1920008 || result.sounding_occurrences != 80)
                 throw std::runtime_error("Incorrect streamed length");
@@ -181,7 +192,10 @@ void probe(const DeviceCatalog& catalog, const juce::File& directory) {
     require(test::created == test::destroyed && !test::callback_destructions, "Unsafe retirement");
 }
 
+#include "lifecycle.hpp"
+
 class FixtureApplication final : public juce::JUCEApplication {
+    std::unique_ptr<LifecycleRun> run;
 public:
     const juce::String getApplicationName() override { return "KJ Provider Verification"; }
     const juce::String getApplicationVersion() override { return "1"; }
@@ -191,6 +205,12 @@ public:
             require(args.size() == 2, "Expected mode and isolated destination");
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1].unquoted());
             require(directory.createDirectory().wasOk(), "Cannot create isolated directory");
+            if (args[0] == "--workspace-close" || args[0] == "--owner-close" || args[0] == "--hang" || args[0] == "--serve-retained" ||
+                args[0] == "--dense" || args[0] == "--lifecycle" || args[0] == "--queued-close" ||
+                args[0] == "--idle-close" || args[0] == "--failed-close" || args[0] == "--retire-close") {
+                run = std::make_unique<LifecycleRun>(args[0], directory);
+                return;
+            }
             const auto catalog = make_test_catalog(args[0] != "--serve");
             WorkspaceState state(catalog);
             Project fixture{"Provider Verification", 120'000, 4,
@@ -209,7 +229,7 @@ public:
         }
         quit();
     }
-    void shutdown() override {}
+    void shutdown() override { run.reset(); }
 };
 }
 

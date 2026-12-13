@@ -299,6 +299,11 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
         {"milliBpm", int(effective)}, {"effectiveMilliBpm", int(effective)},
         {"initialMilliBpm", int(snapshot.project->initial_tempo())}, {"variableTempo", snapshot.project->tempos.size() > 1},
         {"musicalPosition", musical_location(state.meter().position(position.tick))}, {"planAvailable", transport.plan_ready()},
+        {"preparation", transport.preparation_status()}, {"pendingPlay", transport.pending_play()},
+        {"requestedGeneration", number(transport.requested_generation())},
+        {"activeRevision", number(transport.active_revision())},
+        {"activeGeneration", number(transport.active_generation())},
+        {"deviceGeneration", number(transport.output_generation())},
         {"unavailableInstrumentTracks", static_cast<int>(transport.unavailable_tracks())},
         {"elapsedMillis", static_cast<juce::int64>(state.elapsed().frame(position.tick).value)},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
@@ -426,6 +431,7 @@ void LiveSession::start() {
 
 void LiveSession::stop() {
     pipe.reset();
+    for (const auto& grant : grants) transport.revoke_intent(grant.client.ticket);
     audio.clear();
     grants.clear();
     pairing.reset();
@@ -438,6 +444,7 @@ void LiveSession::remember_loss(const std::string& ticket, const char* reason) {
 }
 
 void LiveSession::revoke() {
+    for (const auto& grant : grants) transport.revoke_intent(grant.client.ticket);
     audio.clear();
     for (const auto& grant : grants) remember_loss(grant.client.ticket, "revoked");
     if (pairing) remember_loss(pairing->ticket, "revoked");
@@ -447,6 +454,7 @@ void LiveSession::revoke() {
 
 void LiveSession::synchronize() {
     if (generation != state.generation) {
+        for (const auto& grant : grants) transport.revoke_intent(grant.client.ticket);
         audio.clear();
         grants.clear();
         pairing.reset();
@@ -461,6 +469,7 @@ void LiveSession::synchronize() {
     }
     std::erase_if(grants, [this, now](const Grant& grant) {
         if (grant.expires > now) return false;
+        transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
         remember_loss(grant.client.ticket, "expired");
         return true;
@@ -592,6 +601,7 @@ juce::var LiveSession::dispatch(const Request& r) {
     const auto required = scope_for(methods[r.method].permission);
     if (required && !(grant.scopes & required)) throw LiveError{"permission", "The required permission was not granted"};
     if (r.method == disconnect) {
+        transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
         grants.erase(found);
         return reply(object({{"disconnected", true}}));
@@ -624,9 +634,12 @@ juce::var LiveSession::dispatch(const Request& r) {
             TransportAction::stop, TransportAction::seek};
         static_assert(actions.size() == transport_seek - transport_play + 1);
         const auto before = transport.observation().generation;
+        const auto was_pending = transport.pending_play();
         const auto result = r.method == transport_pattern_loop
             ? transport.loop_pattern(PatternId{r.parent}, snapshot.project)
             : transport.control({actions[r.method - transport_play], r.position}, snapshot.project);
+        if (transport.pending_play() && (!was_pending || r.method == transport_pattern_loop))
+            transport.bind_intent(grant.client.ticket);
         switch (result) {
         case TransportError::outside_extent:
             grant.runtime_response = failure(r.id, "invalid", "Seek must be within the project extent"); break;
@@ -638,7 +651,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             grant.runtime_response = failure(r.id, "plan", "No usable playback plan"); break;
         case TransportError::none:
             grant.runtime_response = reply(object({{"accepted", true},
-                {"changed", before != transport.observation().generation},
+                {"changed", before != transport.observation().generation || was_pending != transport.pending_play()},
                 {"transport", runtime_status(transport, state, session_id)}})); break;
         }
         return grant.runtime_response;
@@ -853,7 +866,9 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                     source.project = state.preview(r.commands, r.base, creation_limit).state.project;
                     source.candidate = platform::LocalPipe::random_id();
                 }
-                admitted = audio.submit_render(owner, platform::LocalPipe::random_id(), std::move(source), r.render_config);
+                auto config = r.render_config;
+                config.domain = &transport.domain();
+                admitted = audio.submit_render(owner, platform::LocalPipe::random_id(), std::move(source), config);
             } else {
                 admitted = audio.submit_analysis(owner, platform::LocalPipe::random_id(), r.audio_id, r.analysis_config);
             }

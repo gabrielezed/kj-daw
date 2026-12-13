@@ -122,8 +122,8 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     check_audio_stop(stop);
     if (config.sample_rate < render_min_rate || config.sample_rate > render_max_rate)
         throw Error(ErrorCode::invalid, "Sample rate must lie between 8000 and 192000 Hz");
-    auto plan = retain_pcm ? prepare_retained_render(project, config.sample_rate, devices, stop) :
-                             prepare_playback(project, config.sample_rate, devices, stop, true);
+    auto plan = retain_pcm ? prepare_retained_render(project, config.sample_rate, devices, stop, config.domain) :
+                             prepare_playback(project, config.sample_rate, devices, stop, true, config.domain);
     if (!plan.unavailable.empty())
         throw Error(ErrorCode::missing, "Production render requires unavailable instruments or audio assets on " +
                     std::to_string(plan.unavailable.size()) + " arranged track(s)");

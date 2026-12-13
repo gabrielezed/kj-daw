@@ -86,16 +86,31 @@ if(BUILD_TESTING)
         target_compile_features(kj-provider-test-desktop PRIVATE cxx_std_20)
         set_source_files_properties("${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
             PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
+        add_dependencies(kj-provider-test-desktop kj-desktop-identity)
+        target_include_directories(kj-provider-test-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+        target_compile_definitions(kj-provider-test-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1
+            KJ_BUILD_CONFIGURATION="$<CONFIG>")
         target_sources(kj-provider-test-desktop PRIVATE
+            "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
             "${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
         target_include_directories(kj-provider-test-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
         target_compile_definitions(kj-provider-test-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
-        target_link_libraries(kj-provider-test-desktop PRIVATE kj_api kj_platform kj_persistence kj_audio
+        target_link_libraries(kj-provider-test-desktop PRIVATE kj_api kj_platform kj_persistence kj_media kj_audio
             kj_application_devices kj_test_provider juce::juce_gui_basics juce::juce_audio_devices)
         add_test(NAME device-provider-editor COMMAND kj-provider-test-desktop
             --verify-ui "${CMAKE_BINARY_DIR}/provider-editor-verification")
         set_tests_properties(device-provider-editor PROPERTIES LABELS "desktop;architecture" TIMEOUT 20)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME processor-owner-shutdown COMMAND "${Python3_EXECUTABLE}"
+                "${PROJECT_SOURCE_DIR}/tests/providers/watchdog.py" "$<TARGET_FILE:kj-provider-test-desktop>"
+                "${CMAKE_BINARY_DIR}/owner-verification")
+            set_tests_properties(processor-owner-shutdown PROPERTIES LABELS "desktop;architecture" TIMEOUT 75)
+        endif()
         add_test(NAME timeline-desktop-workflow
             COMMAND kj-desktop --verify-timeline-ui "${CMAKE_BINARY_DIR}/timeline-verification")
         set_tests_properties(timeline-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)

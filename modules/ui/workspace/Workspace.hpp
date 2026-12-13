@@ -43,6 +43,7 @@ public:
     void stop_live();
     bool load(const juce::File& file, bool as_copy = false);
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    void verify_export_close(Project, WaveDestination);
     bool capture(const juce::File& folder, const juce::File& fixture);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);

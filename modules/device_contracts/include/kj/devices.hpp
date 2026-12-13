@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -128,10 +129,14 @@ struct ProcessorContext {
     bool looping;
 };
 
-// Factory returns a restored, prepared instance. Only reset and process are real-time operations.
-// Adapters with stronger thread affinity must marshal lifecycle work internally.
+// The factory restores configuration. Only reset and process are real-time operations.
+// A failed activation must leave the instance safe to destroy without deactivation.
+struct ProcessorAffinity {
+    bool construct{}, activate{}, deactivate{}, destroy{}, capture{}; // true requires the host owner
+};
 struct RetainedProcessor {
     virtual ~RetainedProcessor() = default;
+    virtual void prepare(std::stop_token) {} // cooperative worker phase
     virtual ProcessorTiming activate() = 0;
     virtual void reset() noexcept = 0;
     virtual void process(ProcessorContext, std::span<const ProcessorEvent>,
@@ -151,6 +156,7 @@ struct InstrumentProvider {
     PreparedInstrument (*prepare_with_audio)(const DeviceState&, unsigned, std::span<const ResolvedAudioAsset>){};
     unsigned post_note_seconds{device_default_tail_seconds};
     std::unique_ptr<RetainedProcessor> (*create_processor)(const DeviceState&, ProcessorSetup){};
+    ProcessorAffinity affinity{};
 };
 
 // Explicit compatibility capability. Only the composition root installs one.

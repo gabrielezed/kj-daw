@@ -30,6 +30,7 @@ public:
     void stop();
     void tick();
     void revoke();
+    bool drained() const { return audio.idle(); }
     void decide(const std::string& ticket, bool allow, bool write);
     std::optional<Pairing> pending() const;
     juce::String status() const;

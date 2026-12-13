@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/project.hpp>
+#include <kj/processor_domain.hpp>
 #include <array>
 #include <span>
 #include <stop_token>
@@ -19,15 +20,12 @@ struct PlaybackVoice {
     float mono_scale{1};
 };
 
-struct ProcessorTrack {
+struct ProcessorTrack : ProcessorLease {
     struct Event { std::uint64_t frame; ProcessorEvent message; };
     std::vector<Event> events;
     std::uint16_t channel{};
-    std::unique_ptr<RetainedProcessor> instance;
     unsigned latency{};
-    bool active{};
     std::uint64_t next{~std::uint64_t{}};
-    ~ProcessorTrack() { if (active) instance->deactivate(); }
 };
 struct MusicalBoundary {
     std::uint64_t frame;
@@ -76,10 +74,11 @@ struct MixRamp {
 };
 
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
-                              std::stop_token = {}, bool offline = false);
+                              std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr);
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
-                                     std::stop_token);
-PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&, std::stop_token = {});
+                                     std::stop_token, ProcessorDomain* = nullptr);
+PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&,
+                                      std::stop_token = {}, ProcessorDomain* = nullptr);
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
                               const Project* = nullptr);
 PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);

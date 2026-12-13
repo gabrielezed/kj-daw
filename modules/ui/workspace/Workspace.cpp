@@ -520,6 +520,7 @@ void Workspace::refresh() {
     if (show_rack) rack.refresh();
     if (show_assets) assets.refresh();
     if (show_mixer) mixer.refresh();
+    transport.revision(state.view.revision);
     transport.update(state.view.project);
     update_title();
 }
@@ -552,6 +553,16 @@ void Workspace::report(juce::String value, bool error) {
 }
 
 void Workspace::timerCallback() {
+    if (close_after_export) {
+        if (!transport.drained() || active_export) return;
+#ifdef _WIN32
+        if (!live.drained() || transport.domain().outstanding()) return;
+#endif
+        stopTimer();
+        auto finish = std::move(close_after_export);
+        finish();
+        return;
+    }
     update_export_progress();
     if (show_mixer) mixer.tick(transport);
 #ifdef _WIN32
@@ -589,7 +600,7 @@ void Workspace::timerCallback() {
     elapsed.setText(juce::String(milliseconds / 60'000) + ":" +
                     juce::String((milliseconds / 1000) % 60).paddedLeft('0', 2) + "." +
                     juce::String(milliseconds % 1000).paddedLeft('0', 3), juce::dontSendNotification);
-    play_button.setButtonText(transport.running() ? "Pause" : "Play");
+    play_button.setButtonText(transport.pending_play() ? "Cancel" : transport.running() ? "Pause" : "Play");
     play_button.setToggleState(transport.running(), juce::dontSendNotification);
     device_label.setText(transport.error().isNotEmpty() ? transport.error() : transport.device_text(),
                          juce::dontSendNotification);
@@ -929,9 +940,14 @@ void Workspace::request_close(std::function<void()> continuation) {
 void Workspace::request_app_close(std::function<void()> continuation) {
     if (close_after_export) return;
     request_close([this, continuation = std::move(continuation)]() mutable {
-        if (!active_export) { continuation(); return; }
         close_after_export = std::move(continuation);
-        cancel_wave_export();
+        setEnabled(false);
+        close_properties();
+#ifdef _WIN32
+        live.stop();
+#endif
+        transport.begin_shutdown();
+        if (active_export) cancel_wave_export();
     });
 }
 
@@ -1103,7 +1119,7 @@ void Workspace::export_to(const juce::File& file, bool stereo) {
 }
 
 void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool replace) {
-    if (export_busy) return;
+    if (export_busy || close_after_export) return;
     const auto snapshot = state.view.project;
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto task = std::make_shared<ActiveExport>();
@@ -1111,11 +1127,11 @@ void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool
     const auto seconds = static_cast<double>(state.elapsed().frame(playback_extent(*snapshot)).value) / 1000.0;
     task->estimate = "  /  Arrangement ~" + juce::String(seconds, 1) + " s";
     export_job = std::jthread([guard, snapshot, destination = std::move(destination), stereo, replace,
-                               task, devices = state.devices] {
+                               task, devices = state.devices, domain = &transport.domain()] {
         juce::String result;
         bool failure = false;
         try {
-            const auto stats = kj::export_wave(*snapshot, {48'000, {}, stereo}, devices, destination, replace, task->control,
+            const auto stats = kj::export_wave(*snapshot, {48'000, {}, stereo, domain}, devices, destination, replace, task->control,
                 [&task](ExportProgress progress) {
                     task->total.store(progress.total_frames, std::memory_order_relaxed);
                     task->completed.store(progress.completed_frames, std::memory_order_relaxed);
@@ -1135,8 +1151,6 @@ void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool
             guard->export_cancel.setVisible(false);
             guard->resized();
             guard->report(result, failure);
-            auto close = std::move(guard->close_after_export);
-            if (close) close();
         });
     });
     active_export = task;

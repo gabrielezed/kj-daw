@@ -263,6 +263,11 @@ void AudioJobs::discard(const std::string& owner) {
     });
 }
 
+bool AudioJobs::idle() const {
+    std::scoped_lock lock(impl_->mutex);
+    return !impl_->running && impl_->queued() == impl_->jobs.end();
+}
+
 void AudioJobs::clear() {
     std::scoped_lock lock(impl_->mutex);
     for (const auto& job : impl_->jobs) job->cancel();
