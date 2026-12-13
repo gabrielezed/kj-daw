@@ -21,7 +21,7 @@ public:
     }
     void closeButtonPressed() override { close(); }
     void close() {
-        body->request_close([this] {
+        body->request_app_close([this] {
             body->stop_live();
             if (preferences) preferences->setValue("windowState", getWindowStateAsString());
             juce::JUCEApplication::getInstance()->quit();
@@ -70,6 +70,14 @@ public:
             return;
         }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        if (args.size() == 3 && args[0] == "--verify-long-export-device") {
+            kj::ui::Workspace isolated(devices, nullptr, true);
+            const auto directory = juce::File::getCurrentWorkingDirectory();
+            setApplicationReturnValue(isolated.verify_long_export_device(directory.getChildFile(args[1]),
+                                                                          directory.getChildFile(args[2])));
+            quit();
+            return;
+        }
         if (args.size() == 2 && args[0] == "--verify-assets-ui") {
             asset_verification = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1])

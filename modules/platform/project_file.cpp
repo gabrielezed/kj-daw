@@ -70,25 +70,42 @@ struct stat file_info(int file) {
 } // namespace
 
 bool regular_file_exists(const fs::path& path) {
+    return publication_stamp(path).has_value();
+}
+
+std::optional<PublicationStamp> publication_stamp(const fs::path& path) {
 #ifdef _WIN32
     NativeFile file{CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
     if (file.value != INVALID_HANDLE_VALUE) {
-        file_info(file.value);
-        return true;
+        const auto info = file_info(file.value);
+        const auto join = [](DWORD high, DWORD low) { return (std::uint64_t{high} << 32) | low; };
+        return PublicationStamp{info.dwVolumeSerialNumber, join(info.nFileIndexHigh, info.nFileIndexLow),
+            join(info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime),
+            join(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime),
+            join(info.nFileSizeHigh, info.nFileSizeLow), 0};
     }
     const auto error = GetLastError();
-    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return false;
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return {};
     io_failure("Cannot inspect project publication file", static_cast<int>(error));
 #else
     struct stat info{};
     if (lstat(path.c_str(), &info) == 0) {
         if (!S_ISREG(info.st_mode) || info.st_nlink != 1)
             throw Error(ErrorCode::io, "Publication requires a regular file with one name");
-        return true;
+#ifdef __APPLE__
+        const auto changed = info.st_ctimespec;
+        const auto modified = info.st_mtimespec;
+#else
+        const auto changed = info.st_ctim;
+        const auto modified = info.st_mtim;
+#endif
+        return PublicationStamp{static_cast<std::uint64_t>(info.st_dev), static_cast<std::uint64_t>(info.st_ino),
+            static_cast<std::uint64_t>(changed.tv_sec), static_cast<std::uint64_t>(changed.tv_nsec),
+            static_cast<std::uint64_t>(modified.tv_sec), static_cast<std::uint64_t>(modified.tv_nsec)};
     }
-    if (errno == ENOENT) return false;
+    if (errno == ENOENT) return {};
     io_failure("Cannot inspect project publication file", errno);
 #endif
 }
@@ -322,6 +339,50 @@ ProjectWriterLock::ProjectWriterLock(const fs::path& path) : impl_(std::make_uni
 ProjectWriterLock::~ProjectWriterLock() = default;
 const std::string& ProjectWriterLock::identity() const { return impl_->identity; }
 
+struct PublicationDirectoryLock::Impl {
+#ifdef _WIN32
+    NativeFile directory{INVALID_HANDLE_VALUE};
+    NativeFile mutex{INVALID_HANDLE_VALUE};
+    bool acquired{};
+    ~Impl() { if (acquired) ReleaseMutex(mutex.value); }
+#else
+    NativeFile directory{-1};
+#endif
+};
+
+PublicationDirectoryLock::PublicationDirectoryLock(const fs::path& path) : impl_(std::make_unique<Impl>()) {
+#ifdef _WIN32
+    impl_->directory.value = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (impl_->directory.value == INVALID_HANDLE_VALUE)
+        io_failure("Cannot open export directory", static_cast<int>(GetLastError()));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(impl_->directory.value, &info))
+        io_failure("Cannot identify export directory", static_cast<int>(GetLastError()));
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        throw Error(ErrorCode::io, "Export requires a regular destination directory");
+    const auto name = L"Local\\KJ-Export-" + std::to_wstring(info.dwVolumeSerialNumber) + L"-" +
+        std::to_wstring(info.nFileIndexHigh) + L"-" + std::to_wstring(info.nFileIndexLow);
+    const auto mutex = CreateMutexW(nullptr, FALSE, name.c_str());
+    if (!mutex) io_failure("Cannot open export publication lock", static_cast<int>(GetLastError()));
+    impl_->mutex.value = mutex;
+    const auto result = WaitForSingleObject(mutex, 0);
+    if (result == WAIT_TIMEOUT) throw Error(ErrorCode::conflict, "Another export is publishing in this directory");
+    if (result != WAIT_OBJECT_0 && result != WAIT_ABANDONED)
+        io_failure("Cannot acquire export publication lock", static_cast<int>(GetLastError()));
+    impl_->acquired = true;
+#else
+    impl_->directory.value = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY);
+    if (impl_->directory.value < 0) io_failure("Cannot open export directory", errno);
+    if (flock(impl_->directory.value, LOCK_EX | LOCK_NB) != 0) {
+        if (errno == EWOULDBLOCK) throw Error(ErrorCode::conflict, "Another export is publishing in this directory");
+        io_failure("Cannot acquire export publication lock", errno);
+    }
+#endif
+}
+
+PublicationDirectoryLock::~PublicationDirectoryLock() = default;
+
 void flush_project_file(const fs::path& path) {
 #ifdef _WIN32
     NativeFile file{CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
@@ -364,8 +425,15 @@ void publish_project_file(const fs::path& staged, const fs::path& target, bool r
         io_failure("Cannot publish project file", errno);
     }
 #else
-    if (!replace && regular_file_exists(target))
-        throw Error(ErrorCode::conflict, "Project destination appeared during publication");
+    if (!replace) {
+        if (link(staged.c_str(), target.c_str()) != 0) {
+            if (errno == EEXIST) throw Error(ErrorCode::conflict, "Destination appeared during publication");
+            io_failure("Cannot publish file", errno);
+        }
+        if (unlink(staged.c_str()) != 0)
+            io_failure("Output was published, but the staging name could not be removed", errno);
+        return;
+    }
 #endif
     fs::rename(staged, target);
 #endif

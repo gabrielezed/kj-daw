@@ -2,13 +2,13 @@
 #include <kj_build_identity.hpp>
 
 #include <charconv>
-#include <kj/render.hpp>
 #include <kj/asset_media.hpp>
 #include <fstream>
 
 namespace kj::ui {
 namespace {
 constexpr int menu_size = 27, transport_size = 52, header_size = 34, footer_size = 26;
+constexpr int export_row_size = 34;
 
 std::filesystem::path file_path(const juce::File& file) {
 #ifdef _WIN32
@@ -188,6 +188,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     addChildComponent(rack_splitter);
     addChildComponent(assets);
     addChildComponent(mixer);
+    addChildComponent(export_status);
+    addChildComponent(export_progress);
+    addChildComponent(export_cancel);
+    export_status.setTitle("Export status");
+    export_progress.setTitle("Export progress");
+    export_cancel.onClick = [this] { cancel_wave_export(); };
 
     play_button.onClick = [this] { dispatch(play); };
     stop_button.onClick = [this] { dispatch(stop); };
@@ -343,6 +349,7 @@ Workspace::~Workspace() {
         preferences->setValue("laneHeight", lane_height.getSelectedId());
         preferences->saveIfNeeded();
     }
+    if (active_export) active_export->control.cancel();
     if (export_job.joinable()) export_job.join();
     asset_job.request_stop();
     if (asset_job.joinable()) asset_job.join();
@@ -382,6 +389,12 @@ void Workspace::resized() {
     auto footer = bounds.removeFromBottom(footer_size);
     device_label.setBounds(footer.removeFromRight(std::min(getWidth() / 2, 380)).reduced(10, 0));
     status.setBounds(footer.reduced(10, 0));
+    if (export_busy) {
+        auto row = bounds.removeFromBottom(export_row_size).reduced(8, 3);
+        export_cancel.setBounds(row.removeFromRight(110));
+        export_progress.setBounds(row.removeFromRight(std::min(getWidth() / 4, 200)).reduced(6, 4));
+        export_status.setBounds(row.reduced(4, 0));
+    }
     mixer.setVisible(show_mixer);
     if (show_mixer) mixer.setBounds(bounds.removeFromBottom(205));
 
@@ -539,6 +552,7 @@ void Workspace::report(juce::String value, bool error) {
 }
 
 void Workspace::timerCallback() {
+    update_export_progress();
     if (show_mixer) mixer.tick(transport);
 #ifdef _WIN32
     live.tick();
@@ -781,8 +795,7 @@ void Workspace::dispatch(int action) {
         }
         else if ((action == export_wave || action == export_reference_wave) && !export_busy) {
             const auto stereo = action == export_wave;
-            file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
-                        juce::FileBrowserComponent::warnAboutOverwriting,
+            file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                         stereo ? "Export stereo PCM16 WAV / 48 kHz" : "Export reference mono PCM16 WAV / 48 kHz",
                         "*.wav", {}, [this, stereo](const auto& f) { export_to(output_file(f, "wav"), stereo); });
         } else if (action == undo || action == redo) {
@@ -911,6 +924,15 @@ void Workspace::request_close(std::function<void()> continuation) {
             if (button == 1) guard->save_action(false, continuation);
             else if (button == 2) continuation();
         });
+}
+
+void Workspace::request_app_close(std::function<void()> continuation) {
+    if (close_after_export) return;
+    request_close([this, continuation = std::move(continuation)]() mutable {
+        if (!active_export) { continuation(); return; }
+        close_after_export = std::move(continuation);
+        cancel_wave_export();
+    });
 }
 
 void Workspace::file_dialog(int file_flags, juce::String title, juce::String wildcard, juce::File location,
@@ -1062,22 +1084,95 @@ void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_sa
 
 void Workspace::export_to(const juce::File& file, bool stereo) {
     if (export_busy) return;
-    const auto snapshot = state.view.project;
-    const auto output = file_path(file);
+    auto destination = select_wave_destination(file_path(file), state.path);
+    if (!destination.exists()) {
+        start_wave_export(std::move(destination), stereo, false);
+        return;
+    }
     const auto guard = juce::Component::SafePointer<Workspace>(this);
-    report(stereo ? "Rendering  /  PCM16 stereo / 48 kHz" : "Rendering  /  PCM16 reference mono / 48 kHz", false);
-    export_busy = true;
-    export_job = std::jthread([guard, snapshot, output, stereo, devices = &state.devices] {
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+        .withIconType(juce::MessageBoxIconType::WarningIcon)
+        .withTitle("Replace existing output?")
+        .withMessage(juce_path(destination.path()).getFileName() + " will be replaced after the export completes.")
+        .withButton("Replace").withButton("Cancel").withAssociatedComponent(this),
+        [guard, destination = std::move(destination), stereo](int button) {
+            if (!guard || button != 1) return;
+            try { guard->start_wave_export(destination, stereo, true); }
+            catch (const std::exception& error) { guard->report(error.what()); }
+        });
+}
+
+void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool replace) {
+    if (export_busy) return;
+    const auto snapshot = state.view.project;
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    const auto task = std::make_shared<ActiveExport>();
+    task->format = stereo ? "Stereo PCM16 WAV, 48 kHz" : "Reference mono PCM16 WAV, 48 kHz";
+    const auto seconds = static_cast<double>(state.elapsed().frame(playback_extent(*snapshot)).value) / 1000.0;
+    task->estimate = "  /  Arrangement ~" + juce::String(seconds, 1) + " s";
+    export_job = std::jthread([guard, snapshot, destination = std::move(destination), stereo, replace,
+                               task, devices = state.devices] {
         juce::String result;
         bool failure = false;
         try {
-            save_wave(output, render_signal(*snapshot, {48'000, {}, stereo}, *devices).audio);
-            result = "Exported  /  " + juce_path(output).getFileName();
+            const auto stats = kj::export_wave(*snapshot, {48'000, {}, stereo}, devices, destination, replace, task->control,
+                [&task](ExportProgress progress) {
+                    task->total.store(progress.total_frames, std::memory_order_relaxed);
+                    task->completed.store(progress.completed_frames, std::memory_order_relaxed);
+                    task->stage.store(progress.stage, std::memory_order_release);
+                });
+            result = "Exported " + juce_path(destination.path()).getFileName() + "  /  " +
+                     juce::String(static_cast<double>(stats.frames) / stats.sample_rate, 2) + " s";
+        } catch (const AudioCancelled&) {
+            result = "Export cancelled";
         } catch (const std::exception& e) { result = e.what(); failure = true; }
         juce::MessageManager::callAsync([guard, result, failure] {
-            if (guard) { guard->export_busy = false; guard->report(result, failure); }
+            if (!guard) return;
+            guard->active_export.reset();
+            guard->export_busy = false;
+            guard->export_status.setVisible(false);
+            guard->export_progress.setVisible(false);
+            guard->export_cancel.setVisible(false);
+            guard->resized();
+            guard->report(result, failure);
+            auto close = std::move(guard->close_after_export);
+            if (close) close();
         });
     });
+    active_export = task;
+    export_busy = true;
+    export_fraction = -1;
+    export_status.setVisible(true);
+    export_progress.setVisible(true);
+    export_cancel.setEnabled(true);
+    export_cancel.setVisible(true);
+    update_export_progress();
+    resized();
+}
+
+void Workspace::cancel_wave_export() {
+    if (active_export && active_export->control.cancel()) {
+        export_status.setText("Cancelling export...", juce::dontSendNotification);
+        export_cancel.setEnabled(false);
+    }
+}
+
+void Workspace::update_export_progress() {
+    if (!active_export || !export_cancel.isEnabled()) return;
+    const auto& task = *active_export;
+    const auto stage = task.stage.load(std::memory_order_acquire);
+    const auto total = task.total.load(std::memory_order_relaxed);
+    const auto completed = task.completed.load(std::memory_order_relaxed);
+    auto label = task.format;
+    if (stage == ExportStage::preparing) label = "Preparing snapshot  /  " + label + task.estimate;
+    else if (stage == ExportStage::rendering) {
+        label = "Rendering snapshot  /  " + label;
+        if (total) label += "  /  " + juce::String(static_cast<double>(completed) / 48'000, 1) +
+            " of " + juce::String(static_cast<double>(total) / 48'000, 1) + " s";
+    } else label = "Validating and publishing  /  " + label;
+    export_fraction = stage == ExportStage::rendering && total ?
+        std::min(1.0, static_cast<double>(completed) / static_cast<double>(total)) : -1.0;
+    export_status.setText(label, juce::dontSendNotification);
 }
 
 void Workspace::show_properties(juce::Point<int> anchor) {

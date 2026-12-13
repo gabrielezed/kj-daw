@@ -55,7 +55,7 @@ kj_module(api modules/api/api.cpp modules/api/legacy_device_api.cpp)
 kj_module(platform modules/platform/atomic_file.cpp modules/platform/project_file.cpp)
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp)
 kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp)
-kj_module(audio modules/audio/render.cpp modules/audio/playback.cpp
+kj_module(audio modules/audio/render.cpp modules/audio/playback.cpp modules/audio/wave_export.cpp
     modules/audio/analysis.cpp modules/audio/audio_jobs.cpp)
 target_link_libraries(kj_device_contracts PUBLIC kj_foundation)
 target_link_libraries(kj_compatibility PUBLIC kj_device_contracts)

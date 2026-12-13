@@ -9,6 +9,7 @@
 #include "../transport/Transport.hpp"
 #include "Mixer.hpp"
 #include "AssetLibrary.hpp"
+#include <kj/wave_export.hpp>
 #ifdef _WIN32
 #include "../core/LiveSession.hpp"
 #endif
@@ -38,6 +39,7 @@ public:
     bool keyPressed(const juce::KeyPress&) override;
 
     void request_close(std::function<void()> continuation);
+    void request_app_close(std::function<void()> continuation);
     void stop_live();
     bool load(const juce::File& file, bool as_copy = false);
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
@@ -53,6 +55,7 @@ public:
 #endif
     int verify_device(const juce::File& folder);
     int verify_production_device(const juce::File& folder);
+    int verify_long_export_device(const juce::File& fixture, const juce::File& folder);
 #endif
     static juce::String build_details();
 
@@ -133,7 +136,19 @@ private:
     juce::TextEditor tempo;
     juce::ComboBox snap, tool, lane_height;
     juce::Label position, elapsed, tempo_label, effective_tempo, meter, arrange_title, context, status, device_label;
+    juce::Label export_status;
+    juce::TextButton export_cancel{"Cancel export"};
+    double export_fraction{-1.0};
+    juce::ProgressBar export_progress{export_fraction};
     std::unique_ptr<juce::FileChooser> chooser;
+    struct ActiveExport {
+        ExportControl control;
+        std::atomic<ExportStage> stage{ExportStage::preparing};
+        std::atomic_uint64_t completed{}, total{};
+        juce::String format, estimate;
+    };
+    std::shared_ptr<ActiveExport> active_export;
+    std::function<void()> close_after_export;
     std::jthread export_job;
     std::jthread asset_job;
     std::vector<NoteData> clipboard;
@@ -171,6 +186,9 @@ private:
     void file_dialog(int flags, juce::String title, juce::String wildcard, juce::File location,
                      std::function<void(const juce::File&)> continuation);
     void export_to(const juce::File&, bool stereo = true);
+    void start_wave_export(WaveDestination, bool stereo, bool replace);
+    void cancel_wave_export();
+    void update_export_progress();
     void choose_assets(AudioAssetId restore = {});
     void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base);
     void audio_settings();

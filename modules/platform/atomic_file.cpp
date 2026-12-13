@@ -4,13 +4,6 @@
 
 #include <random>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 namespace kj {
 namespace fs = std::filesystem;
 namespace {
@@ -37,10 +30,18 @@ fs::path reserve(const fs::path& parent) {
 
 } // namespace
 
-AtomicFile::AtomicFile(const fs::path& target) : target_(fs::absolute(target)) {
-    if (target.filename().empty()) throw Error(ErrorCode::io, "Output must name a file");
-    reject_managed_output(target_);
-    staging_ = reserve(target_.parent_path());
+OutputDestination::OutputDestination(const fs::path& path)
+    : path_(project_target(path)), stamp_(publication_stamp(path_)) {}
+
+AtomicFile::AtomicFile(const OutputDestination& destination, bool replace, std::uint64_t expected_bytes)
+    : destination_(destination), lock_(destination_.path().parent_path()), expected_bytes_(expected_bytes) {
+    if (destination_.exists() && !replace)
+        throw Error(ErrorCode::conflict, "Output exists. Confirm replacement or choose a different name.");
+    check_destination();
+    const auto parent = destination_.path().parent_path();
+    if (fs::space(parent).available < expected_bytes_)
+        throw Error(ErrorCode::io, "Insufficient free space to stage the complete WAV");
+    staging_ = reserve(parent);
     try {
         payload_ = staging_ / "payload";
         stream_.open(payload_, std::ios::binary | std::ios::trunc);
@@ -57,19 +58,33 @@ AtomicFile::~AtomicFile() {
     clean(staging_, payload_);
 }
 
-void AtomicFile::publish() {
+void AtomicFile::check_destination() const {
+    const auto& target = destination_.path();
+    if (project_target(target) != target || publication_stamp(target) != destination_.stamp_)
+        throw Error(ErrorCode::conflict, "Output changed since selection. Select the destination again.");
+}
+
+const fs::path& AtomicFile::seal() {
     stream_.close();
-    if (!stream_) throw Error(ErrorCode::io, "Cannot complete staging write");
-#ifdef _WIN32
-    if (!MoveFileExW(payload_.c_str(), target_.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        const std::error_code error(static_cast<int>(GetLastError()), std::system_category());
-        throw Error(ErrorCode::io, "Cannot publish file: " + error.message());
+    if (!stream_ || fs::file_size(payload_) != expected_bytes_)
+        throw Error(ErrorCode::io, "Staged WAV write is incomplete");
+    flush_project_file(payload_);
+    sealed_ = true;
+    return payload_;
+}
+
+void AtomicFile::publish(const std::function<void()>& before_replace) {
+    if (!sealed_) throw Error(ErrorCode::io, "Cannot publish an incomplete WAV");
+    check_destination();
+    const auto& target = destination_.path();
+    if (before_replace) before_replace();
+    publish_project_file(payload_, target, destination_.exists());
+    try {
+        flush_project_directory(target.parent_path());
+    } catch (const std::exception& error) {
+        throw Error(ErrorCode::io, std::string("Output was replaced, but directory durability is unconfirmed: ") +
+                    error.what());
     }
-#else
-    std::error_code error;
-    fs::rename(payload_, target_, error);
-    if (error) throw Error(ErrorCode::io, "Cannot publish file: " + error.message());
-#endif
 }
 
 } // namespace kj
