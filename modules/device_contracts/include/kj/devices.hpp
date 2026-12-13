@@ -107,7 +107,39 @@ struct ResolvedAudioAsset {
     std::shared_ptr<const void> owner;
 };
 
-// The registered category in this slice consumes MIDI note occurrences and produces mono float audio.
+struct ProcessorSetup {
+    unsigned rate, max_block, channels;
+    bool offline;
+};
+struct ProcessorTiming {
+    unsigned latency;
+    // Negative indicates an unknown or unbounded release.
+    std::int64_t tail;
+};
+struct ProcessorEvent {
+    unsigned offset, pitch, velocity;
+    std::uint64_t occurrence;
+    bool on;
+};
+struct ProcessorContext {
+    std::uint64_t frame;
+    Tick tick;
+    unsigned milli_bpm, numerator, denominator;
+    bool looping;
+};
+
+// Factory returns a restored, prepared instance. Only reset and process are real-time operations.
+// Adapters with stronger thread affinity must marshal lifecycle work internally.
+struct RetainedProcessor {
+    virtual ~RetainedProcessor() = default;
+    virtual ProcessorTiming activate() = 0;
+    virtual void reset() noexcept = 0;
+    virtual void process(ProcessorContext, std::span<const ProcessorEvent>,
+                         std::span<float> left, std::span<float> right) noexcept = 0;
+    virtual void deactivate() noexcept = 0;
+    virtual DeviceState capture() const = 0; // Quiescent owner only.
+};
+
 struct InstrumentProvider {
     std::string_view id, name;
     unsigned schema;
@@ -118,6 +150,7 @@ struct InstrumentProvider {
     std::span<const AudioBindingDescriptor> audio_bindings{};
     PreparedInstrument (*prepare_with_audio)(const DeviceState&, unsigned, std::span<const ResolvedAudioAsset>){};
     unsigned post_note_seconds{device_default_tail_seconds};
+    std::unique_ptr<RetainedProcessor> (*create_processor)(const DeviceState&, ProcessorSetup){};
 };
 
 // Explicit compatibility capability. Only the composition root installs one.

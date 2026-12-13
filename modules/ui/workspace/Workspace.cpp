@@ -471,7 +471,7 @@ void Workspace::refresh() {
         layout_revision = ~Revision{};
         tempo_edit_base.reset();
         arrangement.reset();
-        transport.stop();
+        transport.replace_workspace();
         audition_track.reset();
     }
     arrangement.viewport_changed();

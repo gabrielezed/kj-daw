@@ -88,7 +88,8 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
         throw Error(ErrorCode::invalid, "Invalid instrument registration");
     for (const auto* instrument : instruments_) {
         if (!valid_device_id(instrument->id) || !valid_name(instrument->name) ||
-            (instrument->prepare == nullptr) == (instrument->prepare_with_audio == nullptr) ||
+            (int(instrument->prepare != nullptr) + int(instrument->prepare_with_audio != nullptr) +
+             int(instrument->create_processor != nullptr)) != 1 ||
             (instrument->audio_bindings.empty() != (instrument->prepare_with_audio == nullptr)) ||
             instrument->audio_bindings.size() > device_max_audio_bindings ||
             instrument->post_note_seconds > device_max_tail_seconds ||

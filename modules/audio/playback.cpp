@@ -1,6 +1,7 @@
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
 #include "occurrences.hpp"
+#include "processor_track.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -54,7 +55,7 @@ Tick playback_extent(const Project& project) noexcept {
 }
 
 static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, const DeviceCatalog& devices,
-                                     std::stop_token stop, const Pattern* preview, std::size_t sounding_limit) {
+                                     std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline) {
     check_audio_stop(stop);
     PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
@@ -71,6 +72,11 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         const auto* provider = devices.resolve(track.instrument);
         if (!provider) {
             plan.unavailable.push_back(track.id);
+            continue;
+        }
+        if (provider->create_processor) {
+            prepare_processor(plan, *provider, devices.effective(track.instrument), project, track.id,
+                              placements->second, sounding_limit, preview != nullptr, offline, stop);
             continue;
         }
         PreparedInstrument instrument{};
@@ -95,7 +101,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                 if (!prepared.frames) continue;
                 if (prepared.frames > end - begin + std::uint64_t(rate) * provider->post_note_seconds)
                     throw Error(ErrorCode::limit, "Instrument tail exceeds its prepared note budget");
-                if (plan.voices.size() == sounding_limit)
+                if (plan.voices.size() + plan.processor_notes == sounding_limit)
                     throw Error(ErrorCode::limit, "Sounding occurrences exceed the prepared schedule limit");
                 if (plan.tracks.size() == playback_max_tracks)
                     throw Error(ErrorCode::limit, "Prepared track count exceeds the mixer limit");
@@ -120,6 +126,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             throw Error(ErrorCode::limit, "Playback supports up to 64 simultaneous voices");
         active.push(voice.tail_end);
     }
+    check_combined_polyphony(plan, stop);
     plan.subtree_end.resize(2 * std::bit_ceil(plan.voices.size()), 0);
     const auto leaf = plan.subtree_end.size() / 2;
     for (std::size_t index = 0; index < plan.voices.size(); ++index)
@@ -131,29 +138,29 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
 }
 
 PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices,
-                              std::stop_token stop) {
+                              std::stop_token stop, bool offline) {
     validate(project);
-    return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences);
+    return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline);
 }
 
 PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, const DeviceCatalog& devices,
                                      std::stop_token stop) {
     validate(project);
-    return prepare_schedule(project, rate, devices, stop, nullptr, 8192);
+    return prepare_schedule(project, rate, devices, stop, nullptr, 8192, true);
 }
 
 PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, unsigned rate,
-                                      const DeviceCatalog& devices) {
+                                      const DeviceCatalog& devices, std::stop_token stop) {
     validate(project);
     const auto* pattern = find_pattern(project, id);
     if (!pattern) throw Error(ErrorCode::missing, "Pattern no longer exists");
-    return prepare_schedule(project, rate, devices, {}, pattern, playback_max_occurrences);
+    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false);
 }
 
 PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& state,
                               unsigned rate, unsigned pitch, unsigned velocity, const Project* project) {
     const auto* provider = devices.resolve(state);
-    if (!provider || rate == 0) return {};
+    if (!provider || provider->create_processor || rate == 0) return {};
     const NoteRequest request{rate, pitch, velocity, rate / 6};
     const auto& historical = devices.historical();
     if (provider->id == historical.type && historical.audition_note) return historical.audition_note(request);
@@ -266,6 +273,11 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             continue;
         }
         const auto gain = track.mix.mute || (solo && !track.mix.solo) ? 0.0f : linear_gain(track.mix.gain);
+        if (std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane->channel == mix.tracks.size(); })) {
+            const auto balance = static_cast<float>(track.mix.pan) / pan_limit;
+            mix.tracks.push_back({gain * std::min(1.0f, 1 - balance), gain * std::min(1.0f, 1 + balance)});
+            continue;
+        }
         const auto angle = std::numbers::pi * (track.mix.pan + pan_limit) / (4 * pan_limit);
         mix.tracks.push_back({track.mix.pan == pan_limit ? 0.0f : gain * static_cast<float>(std::cos(angle)),
                               track.mix.pan == -pan_limit ? 0.0f : gain * static_cast<float>(std::sin(angle))});
@@ -291,6 +303,8 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         work.next[entries] = work.first[channel];
         work.first[channel] = static_cast<std::uint16_t>(entries++);
     });
+    for (const auto& track : plan.processors) work.active[channels++] = track->channel;
+    std::size_t processor = 0;
     std::sort(work.active.begin(), work.active.begin() + channels);
     const auto smoothing = ramp.elapsed < ramp.duration;
     const auto position = [&ramp](std::size_t sample) {
@@ -301,7 +315,8 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         const auto channel = work.active[i];
         const auto gain = mix.tracks[channel];
         const auto initial = smoothing ? ramp.from[channel] : gain;
-        if (gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) continue;
+        const bool stereo = work.first[channel] == none;
+        if (!stereo && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) continue;
         auto mono = std::span(work.mono).first(left.size());
         std::ranges::fill(mono, 0.0f);
         for (auto index = work.first[channel]; index != none; index = work.next[index]) {
@@ -311,11 +326,17 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
             voice.note.add(start - voice.begin, mono.subspan(static_cast<std::size_t>(start - first),
                            static_cast<std::size_t>(finish - start)));
         }
+        auto other = stereo ? std::span(work.right).first(left.size()) : mono;
+        if (stereo) {
+            std::ranges::fill(other, 0.0f);
+            const auto count = static_cast<std::size_t>(last - first);
+            process_track(plan, *plan.processors[processor++], first, mono.first(count), other.first(count), work);
+        }
         StereoLevel peak;
         for (std::size_t j = 0; j < mono.size(); ++j) {
             const auto fraction = smoothing ? position(j) : 1.0f;
             const auto l = mono[j] * std::lerp(initial.left, gain.left, fraction);
-            const auto r = mono[j] * std::lerp(initial.right, gain.right, fraction);
+            const auto r = other[j] * std::lerp(initial.right, gain.right, fraction);
             left[j] += l;
             right[j] += r;
             peak.left = std::max(peak.left, std::abs(l));

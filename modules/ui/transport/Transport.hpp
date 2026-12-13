@@ -8,6 +8,7 @@
 #include <chrono>
 #include <memory>
 #include <numbers>
+#include <thread>
 
 namespace kj::ui {
 
@@ -32,6 +33,14 @@ public:
         return !device_failed;
     }
 
+    void replace_workspace() {
+        stop();
+        if (pending) pending->worker.request_stop();
+        prepared.reset();
+        observed_project.reset();
+        if (current) publish({});
+    }
+
     void update(std::shared_ptr<const Project> project) {
         const auto* pattern = find_pattern(*project, preview_pattern);
         if (!pattern && preview_pattern.value != 0) stop();
@@ -47,17 +56,41 @@ public:
             });
         }
         const auto rate = device_rate.load();
+        if (pending && (pending->source != project || pending->pattern != preview_pattern || pending->rate != rate))
+            pending->worker.request_stop();
+        if (pending && pending->worker.get_stop_token().stop_requested() && pending->done.load())
+            pending.reset();
         if (rate == 0 || (prepared == project && prepared_rate == rate)) return;
         try {
             const auto reuse = current && rate == prepared_rate && prepared &&
                 std::ranges::equal(prepared->tracks, project->tracks, [](const Track& a, const Track& b) {
                     return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips;
-                }) && prepared->tempos == project->tempos && prepared->sources == project->sources &&
+                }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&
+                prepared->sources == project->sources &&
                 prepared->patterns == project->patterns && prepared->pattern_placements == project->pattern_placements &&
                 same_audio_bindings(*prepared, *project);
-            auto schedule = reuse ? current->schedule :
-                std::make_shared<const PlaybackPlan>(pattern ? prepare_pattern_playback(*project, pattern->id, rate, devices)
-                                                             : prepare_playback(*project, rate, devices));
+            std::shared_ptr<const PlaybackPlan> schedule;
+            if (reuse) schedule = current->schedule;
+            else if (std::ranges::any_of(project->tracks, [this](const Track& track) {
+                const auto* provider = devices.resolve(track.instrument);
+                return provider && provider->create_processor;
+            })) {
+                if (!pending) {
+                    // Continue the last admitted schedule until its replacement is complete.
+                    if (current && !running()) { publish({}); prepared.reset(); }
+                    pending = std::make_unique<Preparation>(project, preview_pattern, rate, devices);
+                    last_error = "Preparing instrument playback";
+                    plan_failed = false;
+                    return;
+                }
+                if (!pending->done.load() || pending->worker.get_stop_token().stop_requested()) return;
+                auto ready = std::move(pending);
+                if (ready->failure) std::rethrow_exception(ready->failure);
+                schedule = std::move(ready->result);
+            } else {
+                schedule = std::make_shared<const PlaybackPlan>(pattern ?
+                    prepare_pattern_playback(*project, pattern->id, rate, devices) : prepare_playback(*project, rate, devices));
+            }
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
             auto mix = prepare_mix(*project, *schedule, pattern != nullptr);
@@ -182,7 +215,7 @@ public:
     TransportPosition observation() const { return cursor.read(); }
     Tick project_extent() const { return extent; }
     bool plan_ready() const {
-        return current && current->schedule->frames != 0 && current->schedule->rate == device_rate.load() && has_output();
+        return prepared == observed_project && current && current->schedule->frames != 0 && current->schedule->rate == device_rate.load() && has_output();
     }
     bool playback_failed() const { return plan_failed; }
     std::size_t unavailable_tracks() const {
@@ -222,7 +255,7 @@ public:
     juce::String profile() const {
         const auto count = profile_count.load();
         if (!count) return {};
-        std::array<std::uint64_t, 512> samples{};
+        std::vector<std::uint64_t> samples(count);
         std::copy_n(durations.begin(), count, samples.begin());
         std::sort(samples.begin(), samples.begin() + count);
         const auto percentile = [&](std::size_t percent) { return samples[(count * percent + 99) / 100 - 1]; };
@@ -254,6 +287,28 @@ public:
     juce::AudioDeviceManager manager;
 
 private:
+    // One in-flight snapshot. The message timer polls completion and coalesces newer requests.
+    struct Preparation {
+        std::shared_ptr<const Project> source;
+        PatternId pattern;
+        unsigned rate;
+        std::shared_ptr<const PlaybackPlan> result;
+        std::exception_ptr failure;
+        std::atomic<bool> done{};
+        std::jthread worker; // Stop and join before destroying any borrowed fields.
+
+        Preparation(std::shared_ptr<const Project> snapshot, PatternId id, unsigned hz, const DeviceCatalog& catalog)
+            : source(std::move(snapshot)), pattern(id), rate(hz), worker([this, &catalog](std::stop_token token) {
+                try {
+                    result = std::make_shared<const PlaybackPlan>(pattern.value ?
+                        prepare_pattern_playback(*source, pattern, rate, catalog, token) :
+                        prepare_playback(*source, rate, catalog, token));
+                } catch (...) { failure = std::current_exception(); }
+                done.store(true);
+            }) {}
+    };
+    std::unique_ptr<Preparation> pending;
+
     struct LivePlan {
         std::shared_ptr<const PlaybackPlan> schedule;
         MixPlan mix;
@@ -292,7 +347,7 @@ private:
     std::atomic<float> playback_peak{};
     const DeviceCatalog& devices;
     const bool silent;
-    std::array<std::uint64_t, 512> durations{};
+    std::array<std::uint64_t, 4096> durations{};
     std::atomic<unsigned> profile_count{}, profile_late{};
     TransportCursor cursor;
     std::atomic<std::uint64_t> plan_id{};
@@ -429,8 +484,10 @@ private:
         const auto request = position.generation;
         const auto same_schedule = used_schedule == live.schedule_id;
         if (request != used_request || serial != used_plan) {
-            if (!same_schedule || !position.processed)
+            if (!same_schedule || !position.processed) {
                 frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
+                for (auto& lane : plan.processors) lane->next = ~std::uint64_t{};
+            }
             used_request = request;
         }
         if (serial != used_plan) {
@@ -473,6 +530,9 @@ private:
         next_frame = live.loop_frames ? next_frame % live.loop_frames : std::min(plan.frames, next_frame);
         if (plan_id.load() != serial ||
             !cursor.publish(position, playback_tick(plan, next_frame), !live.loop_frames && next_frame == plan.frames)) {
+            // A stale block is silent, but retained DSP already consumed its input.
+            // A seek or schedule change explicitly resets the cursor on the next block.
+            if (!plan.processors.empty()) frame = next_frame;
             std::ranges::fill(output, 0.0f);
             std::ranges::fill(right, 0.0f);
             return;

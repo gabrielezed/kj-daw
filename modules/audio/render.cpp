@@ -123,7 +123,7 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     if (config.sample_rate < render_min_rate || config.sample_rate > render_max_rate)
         throw Error(ErrorCode::invalid, "Sample rate must lie between 8000 and 192000 Hz");
     auto plan = retain_pcm ? prepare_retained_render(project, config.sample_rate, devices, stop) :
-                             prepare_playback(project, config.sample_rate, devices, stop);
+                             prepare_playback(project, config.sample_rate, devices, stop, true);
     if (!plan.unavailable.empty())
         throw Error(ErrorCode::missing, "Production render requires unavailable instruments or audio assets on " +
                     std::to_string(plan.unavailable.size()) + " arranged track(s)");
@@ -143,9 +143,15 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
                                                 "Production export exceeds two hours");
     std::uint64_t work{};
     const auto work_limit = retain_pcm ? render_max_note_frames : wave_export_max_note_frames;
+    if (!plan.processors.empty()) {
+        const auto duration = retain_pcm ? render_max_seconds : wave_export_max_seconds;
+        if (end > std::uint64_t(config.sample_rate) * duration || end > work_limit / plan.processors.size())
+            throw Error(ErrorCode::limit, "Processor pre-roll exceeds the render budget");
+        work = end * plan.processors.size();
+    }
     for (const auto& voice : plan.voices) {
         check_audio_stop(stop);
-        const auto first = std::max(start, voice.begin);
+        const auto first = plan.processors.empty() ? std::max(start, voice.begin) : voice.begin;
         const auto last = std::min(end, voice.tail_end);
         if (last > first) work += last - first;
         if (work > work_limit) throw Error(ErrorCode::limit, "Production render work exceeds its occurrence-frame budget");
@@ -161,10 +167,12 @@ ProductionLevels process_production_render(const ProductionRender& render, std::
     MixScratch scratch;
     std::array<float, playback_block> left{}, right{};
     std::array<std::int16_t, playback_block * 2> pcm;
-    for (auto block = render.start; block < render.end;) {
+    for (auto block = render.plan.processors.empty() ? render.start : 0; block < render.end;) {
         check_audio_stop(stop);
-        const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, render.end - block));
+        const auto boundary = block < render.start ? render.start : render.end;
+        const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, boundary - block));
         mix_stereo(render.plan, render.mix, block, std::span(left).first(frames), std::span(right).first(frames), scratch);
+        if (block < render.start) { block += frames; continue; }
         const auto quantize = [](float sample, std::uint64_t& over) {
             over += sample < -1.0f || sample > 1.0f;
             return static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767));

@@ -19,6 +19,22 @@ struct PlaybackVoice {
     float mono_scale{1};
 };
 
+struct ProcessorTrack {
+    struct Event { std::uint64_t frame; ProcessorEvent message; };
+    std::vector<Event> events;
+    std::uint16_t channel{};
+    std::unique_ptr<RetainedProcessor> instance;
+    unsigned latency{};
+    bool active{};
+    std::uint64_t next{~std::uint64_t{}};
+    ~ProcessorTrack() { if (active) instance->deactivate(); }
+};
+struct MusicalBoundary {
+    std::uint64_t frame;
+    unsigned tempo;
+    Meter meter;
+};
+
 struct PlaybackPlan {
     unsigned rate;
     TempoIndex timing;
@@ -30,6 +46,10 @@ struct PlaybackPlan {
     std::vector<TrackId> unavailable{};
     std::string historical_type{}, default_type{};
     float historical_scale{1};
+    std::vector<std::unique_ptr<ProcessorTrack>> processors{};
+    std::vector<MusicalBoundary> boundaries{};
+    bool looping{};
+    std::size_t processor_notes{};
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -45,7 +65,8 @@ struct MixScratch {
     std::array<std::uint16_t, playback_max_tracks> first, active;
     std::array<std::uint16_t, block_occurrences> next;
     std::array<std::uint32_t, block_occurrences> voice;
-    std::array<float, playback_block> mono;
+    std::array<float, playback_block> mono, right;
+    std::array<ProcessorEvent, 512> events;
 };
 
 struct MixRamp {
@@ -55,10 +76,10 @@ struct MixRamp {
 };
 
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
-                              std::stop_token = {});
+                              std::stop_token = {}, bool offline = false);
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
                                      std::stop_token);
-PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&);
+PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&, std::stop_token = {});
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
                               const Project* = nullptr);
 PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);

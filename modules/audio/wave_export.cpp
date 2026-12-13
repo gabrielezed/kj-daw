@@ -136,7 +136,11 @@ AssetBytes check_asset_budget(const Project& project, std::stop_token stop) {
 
 std::size_t schedule_bytes(const ProductionRender& render) {
     const auto& plan = render.plan;
-    return plan.voices.capacity() * sizeof(PlaybackVoice) +
+    auto retained = plan.boundaries.capacity() * sizeof(MusicalBoundary) +
+                    plan.processors.capacity() * sizeof(std::unique_ptr<ProcessorTrack>);
+    for (const auto& lane : plan.processors)
+        retained += sizeof(ProcessorTrack) + lane->events.capacity() * sizeof(ProcessorTrack::Event);
+    return retained + plan.voices.capacity() * sizeof(PlaybackVoice) +
            plan.subtree_end.capacity() * sizeof(std::uint64_t) +
            (plan.tracks.capacity() + plan.unavailable.capacity()) * sizeof(TrackId) +
            render.mix.tracks.capacity() * sizeof(StereoLevel);
@@ -221,7 +225,7 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
     notify(ExportStage::finalizing, frames, frames);
     writer.publish(stop, publish);
     return {config.sample_rate, 2, frames, render.start, render.work, levels.left_over, levels.right_over,
-            render.plan.voices.size(), schedule_bytes(render), wave_buffer_bytes,
+            render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
             sizeof(MixScratch) + playback_block * 2 * (sizeof(float) + sizeof(std::int16_t)),
             assets.decoded, assets.encoded};
 }

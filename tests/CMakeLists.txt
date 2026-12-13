@@ -20,7 +20,7 @@ add_library(kj_test_provider STATIC providers/test_provider.cpp)
 target_include_directories(kj_test_provider PUBLIC providers)
 target_link_libraries(kj_test_provider PUBLIC kj_device_contracts)
 kj_configure(kj_test_provider)
-target_sources(kj-tests PRIVATE providers/provider_tests.cpp)
+target_sources(kj-tests PRIVATE providers/provider_tests.cpp providers/processor_tests.cpp)
 target_link_libraries(kj-tests PRIVATE kj_test_provider)
 
 add_executable(kj-core-without-providers providers/core_without_providers.cpp)
