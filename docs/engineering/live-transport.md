@@ -49,3 +49,11 @@ The editing workflow also needs `project.write`. Runtime status describes positi
 ## Next increment
 
 API-004 can render an immutable, revision-pinned snapshot into a bounded temporary result and compute signal statistics without a project path. Gate rendering and analysis separately. Semantic musical structure analysis uses project data and a different contract from audio statistics. Audible preview and live transport also have separate lifecycles. PERSIST-001 remains a dependency for durable export/recovery that needs crash-safe file publication, while bounded in-memory render and analysis can progress independently. Export still needs destination-specific file authority. API-005 continues to own bounded subscription delivery.
+
+## Retained playback
+
+An accepted Play or pattern loop can be pending. Repeated Play keeps one intent. Seek changes its start. Pause and Stop cancel it even from rest. Pattern changes replace the context. Replacement of the document, device restart, preparation failure and revocation of the initiating grant invalidate pending intent. A cached receipt never executes again. A valid completion starts once. Explicit Play can retry a failure. No intent changes history.
+
+Use preparation (device-unavailable, preparing, failed, unavailable, ready or empty), pendingPlay, requestedGeneration, activeGeneration, activeRevision and deviceGeneration alongside pattern, loop, cursor and planAvailable. Active identifies the published plan, which can still serve older audio during replacement. It cannot certify physical audibility. Read the committed revision independently.
+
+Audition restores a separate instrument into a short stereo schedule with a 320-tick note and room for note-off. Preview is capped at two seconds and can overlay arrangement or pattern playback. Latest preview wins. Stop, source change, restart and close invalidate it. See [hazards and stale blocks](processor-lifecycle.md).

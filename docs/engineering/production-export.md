@@ -41,3 +41,5 @@ The worker checks available space, reserves a uniquely named sibling `.kj-write-
 Ordinary failure or cancellation cleans the worker's own staging payload and reservation. A process killed before replacement can leave its unique staging directory and the existing destination remains available. A later export uses a fresh directory. Remove abandoned staging only after identifying the terminated writer and confirming no writer uses the directory. OS crash and physical power-loss durability are separate verification gates. Local exports have no project recovery journal.
 
 API-004 independently retains its revision/candidate lifecycle, cancellation, grants, expiry and 96 MiB aggregate PCM reservation. It consumes the shared production signal with its own lifetime and work budgets. Remote publication remains API-004-EXPORT. [Retained render contract](render-analysis.md)
+
+[Processor lifecycle](processor-lifecycle.md) applies to retained lanes. Closing the workspace cancels in-flight export and waits asynchronously for completion and retirement before destruction.

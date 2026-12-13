@@ -14,4 +14,4 @@ Specify and verify a generic retained processor lifecycle before connecting a VS
 
 Bring the first adapter and a real instrument through isolated scanning, playback, state and parameter restore, native editor lifecycle and production export after the generic lifecycle passes. The export sink accepts sequential PCM from a processing context and needs no plugin format knowledge. [ADR-020](../decisions/0020-streamed-production-export.md)
 
-[ADR-021](../decisions/0021-retained-processors.md) implements a partial foundation for thread-flexible providers. [Fixture verification](../verification/windows-retained-processors.md) leaves owner-thread cancellation and shutdown open before adapter admission.
+[ADR-022](../decisions/0022-processor-lifecycle.md) and [thread-affine verification](../verification/windows-processor-lifecycle.md) pass generic admission for cooperative in-process instruments. PLUGIN-001 is READY for implementation. Validate a real plugin against these limits, including bounded owner work, cancellation, module lifetime, editor teardown and crash recovery. No external code is enabled by this result.

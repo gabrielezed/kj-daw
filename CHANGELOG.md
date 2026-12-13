@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added RT-001 retained stereo processing with owner-thread lifecycle support, asynchronous preparation, pending transport intent, independent audition and coordinated shutdown. Verification uses isolated instruments. Production remains native only.
+
 - Added EXPORT-001 streamed stereo PCM16 WAV export, native progress and cancellation, and explicit local overwrite controls. The desktop full-arrangement and headless stereo routes support long schedules. Historical mono and retained analysis keep their existing limits.
 
 - Added PATTERN-002 multi-instrument patterns, the Channel Rack, canonical MIDI step editing and pattern loop preview. Whole-pattern placements support linked repetition and independent fills. Format 7 reads formats 1–6. The patterns discovery profile extends Windows IPC, MCP and headless workflows.

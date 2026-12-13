@@ -23,6 +23,7 @@
 | [ADR-018](0018-device-audio-resources.md) | Declared immutable audio resource bindings and preparation | Implemented as a provider-independent contract |
 | [ADR-019](0019-multi-instrument-patterns.md) | Multi-instrument pattern ownership and placement | PATTERN-002 |
 | [ADR-020](0020-streamed-production-export.md) | Shared production blocks, long occurrence plans and local WAV publication | Implemented |
+| [ADR-022](0022-processor-lifecycle.md) | Owner dispatch, retirement and shutdown | Implemented |
 | [ADR-021](0021-retained-processors.md) | Retained stereo processing and thread ownership | PARTIAL |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

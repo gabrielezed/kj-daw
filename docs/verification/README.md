@@ -34,4 +34,6 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 
 [Production export verification](windows-production-export.md) records the long-form, native and publication evidence. The [pending owner acceptance inventory](owner-acceptance.md) collects practical checks and build references across increments.
 
-[Retained processor foundation](windows-retained-processors.md) records the generic fixture and open external-hosting gate.
+[Retained processor foundation](windows-retained-processors.md) records the first fixture and original admission risks.
+
+[RT-001 processor lifecycle, dense replacement and external MCP](windows-processor-lifecycle.md)

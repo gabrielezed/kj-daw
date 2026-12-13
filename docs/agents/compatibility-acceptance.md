@@ -22,4 +22,4 @@ The active project format is version 7. Document each supported migration and ex
 
 API-004 keeps project and operation versions at 1. The additive [audio extension](../engineering/render-analysis.md) uses exact audio scopes and immutable sources. Existing WAV output, older desktop negotiation and legacy pairing remain covered by [Windows verification](../verification/windows-render-analysis.md).
 
-For [retained processing](../decisions/0021-retained-processors.md), preserve native golden audio and require partition, latency, excerpt, retirement and cancellation evidence. External admission also requires shutdown and owner-thread lifecycle verification.
+For [retained processing](../decisions/0021-retained-processors.md), preserve native golden audio and require partition, latency, excerpt, retirement and cancellation evidence. Preserve the [owner-thread and external client matrix](../verification/windows-processor-lifecycle.md) before admitting adapters.

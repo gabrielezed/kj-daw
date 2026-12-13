@@ -1,5 +1,7 @@
 # Windows retained processor verification
 
+Historical checkpoint. See [subsequent lifecycle and MCP verification](windows-processor-lifecycle.md).
+
 [Draft PR #11](https://github.com/gabrielezed/kj-daw/pull/11) follows the approved EXPORT-001 merge at `6ec7e37f055602f7d40654243c98156260f6d6f2`. Clean source `c8913f5300a9c10c29ff966b613fedcd7dc2e6d9`, Windows x64, MSVC 19.44 Release, GCC 16.2 Release, JUCE 8.0.13. No new dependency. [Contract and unresolved gate](../decisions/0021-retained-processors.md)
 
 | Artifact | SHA-256 |

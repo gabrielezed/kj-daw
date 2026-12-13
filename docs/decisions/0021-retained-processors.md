@@ -19,6 +19,8 @@ Prime and discard up to 256 frames on reset, then feed input ahead by that fixed
 
 ## Admission boundary
 
+Historical at the first checkpoint. [ADR-022](0022-processor-lifecycle.md) supersedes this section.
+
 Supported providers must be trusted, bounded and thread-flexible. Live activation runs on a preparation worker, failed preparation unwinds there, and normal retirement runs on desktop control after hazard clearance. Offline jobs own activation through release on their calling thread. Only the audio consumer performs live reset and process. Quiescent capture has no live editor bridge.
 
 Cancellation is cooperative between factory calls. The desktop joins outstanding preparation at destruction. A factory synchronously dispatching to that desktop can deadlock shutdown. A slow destructor can block ordinary interaction. A single worker can also delay the newest request indefinitely inside a non-returning factory. These are substantial unresolved risks for external hosting. Require an asynchronous owner-domain lifecycle with explicit completion, bounded queue admission, shutdown draining and a tested cancellation path before admitting thread-affine providers. Do not solve this by detaching workers with borrowed catalog references. Verify stalled construction, active editor close and delayed release under sustained dense edits before advancing PLUGIN-001.

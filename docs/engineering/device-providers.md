@@ -35,4 +35,4 @@ The third-provider proof adds `tests/providers/test_provider.hpp`, `tests/provid
 
 ## Retained track extension
 
-[ADR-021](../decisions/0021-retained-processors.md) adds an exclusive stereo track factory for thread-flexible providers. Only the [verification composition](../verification/windows-retained-processors.md) registers one. The native production catalog remains unchanged.
+[ADR-021](../decisions/0021-retained-processors.md) adds an exclusive stereo track factory with [optional stage affinity](processor-lifecycle.md). Only verification compositions register retained providers. The native production catalog remains unchanged.
