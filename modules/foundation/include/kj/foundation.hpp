@@ -28,6 +28,9 @@ using ClipId = Id<struct ClipTag>;
 using NoteId = Id<struct NoteTag>;
 using SourceId = Id<struct SourceTag>;
 using AudioAssetId = Id<struct AudioAssetTag>;
+using PatternId = Id<struct PatternTag>;
+using PatternLaneId = Id<struct PatternLaneTag>;
+using PatternPlacementId = Id<struct PatternPlacementTag>;
 
 struct Tick {
     std::int64_t value{};

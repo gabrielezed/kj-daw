@@ -5,7 +5,8 @@ import re
 from .wire import MAX_BATCH, MAX_RECORD, LiveError, quote_text
 
 ENTITY_MAX = 9_007_199_254_740_991
-ID_TYPES = {"trackId", "clipId", "sourceId", "noteId", "tempoPointId", "meterPointId", "audioAssetId"}
+ID_TYPES = {"trackId", "clipId", "sourceId", "noteId", "tempoPointId", "meterPointId", "audioAssetId",
+            "patternId", "patternLaneId", "patternPlacementId"}
 FIELD_TYPES = ID_TYPES | {"noteIds", "tick", "u32", "i32", "string"}
 
 

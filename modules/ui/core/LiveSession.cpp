@@ -73,11 +73,11 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
-    discover_assets, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters, production_tracks, device_tracks,
-    asset_list, resource_tracks,
+    discover_assets, discover_patterns, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters,
+    production_tracks, device_tracks, asset_list, resource_tracks, patterns_list, lanes_list, placements_list, ordinary_clips,
     timing_position, selection, preview, commit, undo, redo,
     runtime_discover, transport_status, device_status,
-    transport_play, transport_pause, transport_stop, transport_seek, transport_meters,
+    transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
     analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
@@ -130,6 +130,7 @@ constexpr struct MethodInfo {
     {"api.discover-production", "project.read", ""},
     {"api.discover-devices", "project.read", ""},
     {"api.discover-assets", "project.read", ""},
+    {"api.discover-patterns", "project.read", ""},
     {"session.disconnect", "authorized", ""},
     {"tracks.list", "project.read", "revision offset limit"},
     {"clips.list", "project.read", "revision trackId offset limit"},
@@ -142,6 +143,10 @@ constexpr struct MethodInfo {
     {"devices.tracks", "project.read", "revision offset limit"},
     {"assets.list", "project.read", "revision offset limit"},
     {"resources.tracks", "project.read", "revision offset limit"},
+    {"patterns.list", "project.read", "revision offset limit"},
+    {"pattern-lanes.list", "project.read", "revision patternId offset limit"},
+    {"pattern-placements.list", "project.read", "revision offset limit"},
+    {"clips.list-ordinary", "project.read", "revision trackId offset limit"},
     {"timing.position", "project.read", "revision tick sampleRateHz"},
     {"ui.selection.get", "project.read", ""},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -155,6 +160,7 @@ constexpr struct MethodInfo {
     {"transport.pause", "transport.control", ""},
     {"transport.stop", "transport.control", ""},
     {"transport.seek", "transport.control", "positionTicks"},
+    {"transport.loop-pattern", "transport.control", "patternId"},
     {"transport.meters", "transport.read", "revision offset limit"},
     {"audio.discover", "authorized", ""},
     {"render.submit", "audio.render", "revision|candidate|revision-stereo|candidate-stereo baseRevision sampleRateHz full|ticks [startTick endTick] [+ KJ-EDIT batch for candidate]"},
@@ -195,7 +201,7 @@ var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) 
     schema.getDynamicObject()->setProperty("live",
         object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
                 {"pageLimit", page_limit}, {"timingVersion", 1}, {"productionVersion", 1}, {"deviceVersion", 1},
-                {"assetVersion", 1},
+                {"assetVersion", 1}, {"patternVersion", 1},
                 {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
     return schema;
 }
@@ -287,6 +293,7 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
     constexpr std::array modes{"stopped", "playing", "paused", "ended"};
     return object({{"session", juce::String(session)}, {"revision", number(snapshot.revision)},
         {"state", modes[static_cast<std::size_t>(position.mode)]}, {"generation", number(position.generation)},
+        {"patternId", number(transport.pattern_context().value)}, {"looping", transport.pattern_context().value != 0},
         {"positionTicks", tick_value(position.tick)}, {"positionSource", position.processed ? "processed" : "requested"},
         {"ticksPerQuarter", int(ticks_per_quarter)}, {"extentTicks", tick_value(transport.project_extent())},
         {"milliBpm", int(effective)}, {"effectiveMilliBpm", int(effective)},
@@ -342,9 +349,10 @@ struct LiveSession::Request {
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
             if (method == request_scopes) scopes = parse_scopes(header.word());
         }
-        if ((method >= tracks && method <= resource_tracks) || method == transport_meters) {
+        if ((method >= tracks && method <= ordinary_clips) || method == transport_meters) {
             base = header.integer<Revision>();
-            if (method == clips || method == notes || method == source_notes) parent = header.integer<std::uint64_t>();
+            if (method == clips || method == notes || method == source_notes || method == ordinary_clips ||
+                method == lanes_list) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
         }
@@ -355,6 +363,7 @@ struct LiveSession::Request {
         }
         if (writing()) base = header.integer<Revision>();
         if (method == transport_seek) position = {header.integer<std::int64_t>()};
+        if (method == transport_pattern_loop) parent = header.integer<std::uint64_t>();
         if (method == render_submit) {
             const auto source = header.word();
             if (source != "revision" && source != "candidate" && source != "revision-stereo" && source != "candidate-stereo")
@@ -604,7 +613,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"outputChannels", int(device.outputs)}, {"playbackReady", device.ready},
             {"error", device.failed ? var("device") : var{}}}));
     }
-    if (r.method >= transport_play && r.method <= transport_seek) {
+    if (r.method >= transport_play && r.method <= transport_pattern_loop) {
         if (r.id == grant.last_runtime && r.raw == grant.runtime_request && !grant.runtime_response.isVoid())
             return grant.runtime_response;
         if (r.id <= grant.last_runtime) throw LiveError{"duplicate_request", "Runtime request ID was already used"};
@@ -615,7 +624,9 @@ juce::var LiveSession::dispatch(const Request& r) {
             TransportAction::stop, TransportAction::seek};
         static_assert(actions.size() == transport_seek - transport_play + 1);
         const auto before = transport.observation().generation;
-        const auto result = transport.control({actions[r.method - transport_play], r.position}, snapshot.project);
+        const auto result = r.method == transport_pattern_loop
+            ? transport.loop_pattern(PatternId{r.parent}, snapshot.project)
+            : transport.control({actions[r.method - transport_play], r.position}, snapshot.project);
         switch (result) {
         case TransportError::outside_extent:
             grant.runtime_response = failure(r.id, "invalid", "Seek must be within the project extent"); break;
@@ -638,11 +649,13 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"milliBpm", int(project.initial_tempo())}, {"initialMilliBpm", int(project.initial_tempo())},
             {"variableTempo", project.tempos.size() > 1}, {"trackCount", int(project.tracks.size())},
             {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},
+            {"patternCount", int(project.patterns.size())}, {"patternPlacementCount", int(project.pattern_placements.size())},
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"permissions", scope_list(grant.scopes)}}));
     }
-    if (r.method >= discover && r.method <= discover_assets) {
-        constexpr std::array profiles{Discovery::legacy, Discovery::timing, Discovery::production, Discovery::devices, Discovery::assets};
+    if (r.method >= discover && r.method <= discover_patterns) {
+        constexpr std::array profiles{Discovery::legacy, Discovery::timing, Discovery::production, Discovery::devices,
+                                      Discovery::assets, Discovery::patterns};
         return reply(discovery(grant.scopes, state.devices, profiles[r.method - discover]));
     }
     if (r.method == selection) {
@@ -657,6 +670,8 @@ juce::var LiveSession::dispatch(const Request& r) {
         }
         return reply(object({{"revision", number(snapshot.revision)}, {"trackId", number(state.selection.track.value)},
             {"clipId", number(state.selection.clip.value)}, {"clipIds", clips_selected}, {"noteIds", notes_selected},
+            {"patternId", number(state.selection.pattern.value)}, {"patternLaneId", number(state.selection.pattern_lane.value)},
+            {"patternPlacementId", number(state.selection.pattern_placement.value)},
             {"sourceId", number(state.selection.editing(project).source ? state.selection.editing(project).source->id.value : 0)},
             {"truncated", state.selection.notes.size() > page_limit || state.selection.clips.size() > page_limit}}));
     }
@@ -727,7 +742,30 @@ juce::var LiveSession::dispatch(const Request& r) {
             return object({{"id", number(track.id.value)}, {"name", juce::String(track.name)}});
         }));
     }
-    if (r.method == clips) {
+    if (r.method == patterns_list) {
+        return reply(page(snapshot.revision, project.patterns, r.offset, r.count, [](const Pattern& pattern) {
+            return object({{"id", number(pattern.id.value)}, {"name", juce::String(pattern.name)},
+                           {"length", tick_value(pattern.length)}, {"laneCount", int(pattern.lanes.size())}});
+        }));
+    }
+    if (r.method == lanes_list) {
+        const auto* pattern = find_pattern(project, PatternId{r.parent});
+        if (!pattern) throw Error(ErrorCode::missing, "Pattern does not exist");
+        return reply(page(snapshot.revision, pattern->lanes, r.offset, r.count, [](const PatternLane& lane) {
+            return object({{"id", number(lane.id.value)}, {"name", juce::String(lane.name)},
+                           {"trackId", number(lane.track.value)}, {"sourceId", number(lane.source.value)}});
+        }));
+    }
+    if (r.method == placements_list) {
+        return reply(page(snapshot.revision, project.pattern_placements, r.offset, r.count,
+            [](const PatternPlacement& placement) {
+                return object({{"id", number(placement.id.value)}, {"patternId", number(placement.pattern.value)},
+                               {"start", tick_value(placement.start)}});
+            }));
+    }
+    if (r.method == clips || r.method == ordinary_clips) {
+        if (r.method == clips && !project.pattern_placements.empty())
+            throw Error(ErrorCode::version, "This arrangement requires pattern-placements.list and clips.list-ordinary");
         const auto track = std::ranges::find(project.tracks, TrackId{r.parent}, &Track::id);
         if (track == project.tracks.end()) throw Error(ErrorCode::missing, "Track does not exist");
         return reply(page(snapshot.revision, track->clips, r.offset, r.count, [](const MidiClip& clip) {

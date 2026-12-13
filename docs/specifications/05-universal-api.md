@@ -8,6 +8,8 @@ The batch starts with `KJ-EDIT 1`. Each subsequent line is an operation name fol
 
 The [pattern operations](../engineering/midi-patterns.md) preserve legacy clip command names and their ordered fields. Clip-scoped note edits resolve the source. Legacy `clips.duplicate` remains independent. `clips.resize` refuses a shared resize and `sources.resize` explicitly applies it to all references. `clips.list` exposes the placement's source ID. Source and source-note pages use the same revision check as track and clip pages. See the [transaction contract](06-command-and-transaction-model.md).
 
+The [multi-instrument profile](../engineering/channel-rack.md#programmatic-access) adds pattern, lane and whole-pattern placement operations and three matching query pages. Use `patterns.resize` for lane sources, and query `pattern-placements.list` and `clips.list-ordinary` to enumerate the arrangement. On a project with pattern placements, the legacy `clips.list` method returns a version error.
+
 The [timing operations](../engineering/timing-maps.md) add, edit, move and remove points with scoped stable IDs and dedicated allocation receipts. The legacy `project.set-tempo` is valid for a single-point map. Revision-bound timing pages and position queries use the same snapshot as the other project queries.
 
 The [device operations](../engineering/device-providers.md) use stable device and parameter IDs and typed values in the same revision-checked transaction path as the mixer. Request `discover-devices` in headless mode or `api.discover-devices` in the live gateway for the 45 canonical operations and installed descriptors. Existing 29-, 37- and 44-operation discovery variants retain their operation schemas, including the earlier numeric production aliases.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added PATTERN-002 multi-instrument patterns, the Channel Rack, canonical MIDI step editing and pattern loop preview. Whole-pattern placements support linked repetition and independent fills. Format 7 reads formats 1–6. The patterns discovery profile extends Windows IPC, MCP and headless workflows.
+
 - Corrected instrument ownership in ARCH-001. Native providers are catalog-registered, playback dispatches prepared provider blocks, the editor uses descriptors, and format 5 retains unavailable device state. Numeric instrument operations and the historical project readers remain available.
 
 - Added INST-001 Poly Synth and Reference Sine slots, track-context audition, and a native instrument editor. Project format 4 preserves typed instruments and mixer state and migrates older formats by copy.

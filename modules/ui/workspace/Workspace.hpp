@@ -5,6 +5,7 @@
 #include "../inspector/InstrumentEditor.hpp"
 #include "../piano_roll/PianoRoll.hpp"
 #include "../patterns/PatternLibrary.hpp"
+#include "../patterns/ChannelRack.hpp"
 #include "../transport/Transport.hpp"
 #include "Mixer.hpp"
 #include "AssetLibrary.hpp"
@@ -22,7 +23,7 @@ enum Action {
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, example_action = 1000
+    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
@@ -43,6 +44,7 @@ public:
     bool capture(const juce::File& folder, const juce::File& fixture);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);
+    bool verify_channel_rack(const juce::File& folder);
     void verify_assets_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
     int verify_native(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
@@ -84,7 +86,10 @@ private:
 
     class Splitter final : public juce::Component {
     public:
-        Splitter() { setMouseCursor(juce::MouseCursor::UpDownResizeCursor); setTitle("Resize piano roll"); }
+        explicit Splitter(const char* title = "Resize piano roll") {
+            setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+            setTitle(title);
+        }
         std::function<void(int)> moved;
         void mouseDown(const juce::MouseEvent& e) override { previous = e.getDistanceFromDragStartY(); }
         void mouseDrag(const juce::MouseEvent& e) override {
@@ -114,10 +119,12 @@ private:
     std::optional<TrackId> audition_track;
     DeviceState audition_instrument{};
     PatternLibrary patterns{state, theme};
+    ChannelRack rack{state, theme};
     AssetLibrary assets{state, theme};
     std::unique_ptr<juce::CallOutBox> properties_popup;
     juce::MenuBarComponent menu;
     Splitter splitter;
+    Splitter rack_splitter{"Resize Channel Rack"};
     TimelineScroll arrange_scroll, roll_scroll;
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ MIDI Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
@@ -139,7 +146,9 @@ private:
     bool show_patterns{};
     bool show_assets{};
     bool show_mixer{};
+    bool show_rack{};
     int lower_height{330};
+    int rack_height{245};
     std::uint64_t current_generation{};
     Revision layout_revision{~Revision{}};
     std::optional<Revision> tempo_edit_base;
@@ -168,6 +177,7 @@ private:
     void show_properties(juce::Point<int> anchor);
     void close_properties();
     void show_instrument(TrackId);
+    void show_channel_rack();
     void audition_note(unsigned pitch, unsigned velocity, TrackId);
     void edit_selection(int action);
     bool nudge(const juce::KeyPress&);

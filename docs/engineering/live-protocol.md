@@ -29,6 +29,7 @@ The endpoint admits one connection at a time. Request reads and response writes 
 | `api.discover-timing` | — | Read. Returns the 37-operation command schema including the eight timing operations and their typed point IDs. |
 | `api.discover-production` | — | Read. Returns 44 operations and typed instrument parameter descriptors. Negotiated by `live.productionVersion` equal to 1. |
 | `api.discover-devices` | — | Read. Returns 45 canonical operations and installed descriptors keyed by qualified type and stable parameter IDs. Negotiated by `live.deviceVersion` equal to 1. |
+| `api.discover-patterns` | — | Read. Returns the 63-operation descriptor profile. Negotiated by `live.patternVersion` equal to 1. |
 | `production.tracks` | `revision offset limit` | Read. Returns a page with instrument `type`, named parameter values and each track's mixer state, plus `master.gain` and the available instrument descriptors at the requested revision. |
 | `devices.tracks` | `revision offset limit` | Read. Returns a page of canonical slot state, including the string type, schema, availability, typed values and opaque byte count, along with mixer state and installed descriptors. |
 | `transport.meters` | `revision offset limit` | Requires `transport.read` and `project.read`. Returns a page of addressed stereo peaks and clipping flags, master readings and the transport generation. |
@@ -45,9 +46,14 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | Method | Header fields | Access and result |
 | --- | --- | --- |
 | `tracks.list` | `revision offset limit` | Read. Track `id` and `name`. |
-| `clips.list` | `revision trackId offset limit` | Read. Clip `id`, `name`, absolute `start`, `length` and `sourceId`. |
+| `clips.list` | `revision trackId offset limit` | Read. Clip `id`, `name`, absolute `start`, `length` and `sourceId`. Returns a version error on arrangements with whole-pattern placements. |
+| `clips.list-ordinary` | `revision trackId offset limit` | Read. Ordinary clips in a track. Combine with `pattern-placements.list` for complete arrangement coverage. |
+| `patterns.list` | `revision offset limit` | Read. Pattern `id`, `name`, `length` and `laneCount`. |
+| `pattern-lanes.list` | `revision patternId offset limit` | Read. Ordered lane `id`, `name`, `trackId` and `sourceId`. |
+| `pattern-placements.list` | `revision offset limit` | Read. Placement `id`, `patternId` and absolute `start`. |
+| `transport.loop-pattern` | `patternId` | Requires `transport.control`. Starts a transient loop at pattern tick zero and returns the transport receipt. |
 | `midi.notes.list` | `revision clipId offset limit` | Read. The clip's source note `id`, source-relative `start`, `duration`, `pitch` and `velocity`. |
-| `sources.list` | `revision offset limit` | Read. Source `id`, `name`, `length`, placement count `uses` and `noteCount`. |
+| `sources.list` | `revision offset limit` | Read. Source `id`, `name`, `length`, reference count `uses` including lane bindings, and `noteCount`. |
 | `sources.notes.list` | `revision sourceId offset limit` | Read. Same source note records, including unplaced sources. |
 | `tempo.list` | `revision offset limit` | Read. Tempo point `id`, absolute `start`, `milliBpm`. |
 | `meter.list` | `revision offset limit` | Read. Meter point `id`, absolute `start`, `numerator`, `denominator`. |

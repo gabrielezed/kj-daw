@@ -33,10 +33,16 @@ struct Selection {
     std::set<NoteId> notes;
     bool piano{};
     SourceId source;
+    PatternId pattern;
+    PatternLaneId pattern_lane;
+    PatternPlacementId pattern_placement;
+    bool editing_pattern_lane{};
 
     void choose(TrackId trackId, ClipId clipId, bool toggle) {
         if (source.value != 0) notes.clear();
         source = {};
+        editing_pattern_lane = false;
+        pattern_placement = {};
         track = trackId;
         if (clip != clipId) notes.clear();
         clip = clipId;
@@ -53,13 +59,42 @@ struct Selection {
         clips.clear();
         notes.clear();
         source = id;
+        editing_pattern_lane = false;
         piano = true;
     }
+    void choose_lane(PatternId pattern_id, const PatternLane& lane) {
+        choose_source(lane.source);
+        track = lane.track;
+        pattern = pattern_id;
+        pattern_lane = lane.id;
+        editing_pattern_lane = true;
+    }
     ClipView editing(const Project& project) const {
-        if (source.value != 0) return {nullptr, nullptr, find_source(project, source)};
+        if (source.value != 0) {
+            const auto destination = std::ranges::find(project.tracks, track, &Track::id);
+            return {editing_pattern_lane && destination != project.tracks.end() ? &*destination : nullptr,
+                    nullptr, find_source(project, source)};
+        }
         return locate(project, clip);
     }
     void reconcile(const Project& project) {
+        if (pattern_placement.value != 0) {
+            const auto placed = std::ranges::find(project.pattern_placements, pattern_placement, &PatternPlacement::id);
+            if (placed == project.pattern_placements.end()) pattern_placement = {};
+            else pattern = placed->pattern;
+        }
+        if (const auto* active = find_pattern(project, pattern)) {
+            const auto lane = std::ranges::find(active->lanes, pattern_lane, &PatternLane::id);
+            if (lane == active->lanes.end()) pattern_lane = {};
+            else if (editing_pattern_lane) { source = lane->source; track = lane->track; }
+        } else {
+            pattern = {};
+            pattern_lane = {};
+        }
+        if (editing_pattern_lane && pattern_lane.value == 0) {
+            source = {};
+            editing_pattern_lane = false;
+        }
         if (!find_source(project, source)) source = {};
         std::erase_if(clips, [&](ClipId id) { return !locate(project, id).clip; });
         if (!locate(project, clip).clip) clip = clips.empty() ? ClipId{} : *clips.begin();
@@ -102,7 +137,8 @@ public:
         const auto& b = *view.project;
         return saved != view.project && (a.name != b.name || a.tempos != b.tempos || a.meters != b.meters ||
                                          a.tracks != b.tracks || a.sources != b.sources || a.master_gain != b.master_gain ||
-                                         a.assets != b.assets);
+                                         a.assets != b.assets || a.patterns != b.patterns ||
+                                         a.pattern_placements != b.pattern_placements);
     }
     bool refers_to(const std::filesystem::path& destination) const {
         if (path.empty()) return false;
@@ -159,10 +195,15 @@ public:
             if (!indexed || indexed->tempos != view.project->tempos)
                 elapsed_index = TempoIndex::milliseconds(view.project->tempos);
             if (!indexed || indexed->meters != view.project->meters)
+            {
                 meter_index.emplace(view.project->meters);
+                local_meter.emplace(std::span(view.project->meters).first(1));
+            }
             use_counts.clear();
             for (const auto& track : view.project->tracks)
                 for (const auto& clip : track.clips) ++use_counts[clip.source];
+            for (const auto& pattern : view.project->patterns)
+                for (const auto& lane : pattern.lanes) ++use_counts[lane.source];
             indexed = view.project;
         }
         selection.reconcile(*view.project);
@@ -174,6 +215,7 @@ public:
     }
     const TempoIndex& elapsed() const { return *elapsed_index; }
     const MeterIndex& meter() const { return *meter_index; }
+    const MeterIndex& pattern_meter() const { return *local_meter; }
 
     const DeviceCatalog& devices;
     Snapshot view{};
@@ -190,6 +232,7 @@ private:
     std::map<SourceId, std::size_t> use_counts;
     std::optional<TempoIndex> elapsed_index;
     std::optional<MeterIndex> meter_index;
+    std::optional<MeterIndex> local_meter;
     bool needs_migration{};
 };
 

@@ -38,6 +38,29 @@ struct MidiSource {
     bool operator==(const MidiSource&) const = default;
 };
 
+struct PatternLane {
+    PatternLaneId id;
+    std::string name;
+    TrackId track;
+    SourceId source;
+    bool operator==(const PatternLane&) const = default;
+};
+
+struct Pattern {
+    PatternId id;
+    std::string name;
+    Tick length;
+    std::vector<PatternLane> lanes;
+    bool operator==(const Pattern&) const = default;
+};
+
+struct PatternPlacement {
+    PatternPlacementId id;
+    PatternId pattern;
+    Tick start;
+    bool operator==(const PatternPlacement&) const = default;
+};
+
 inline constexpr int silent_gain = -6001;
 inline constexpr int min_gain = -6000;
 inline constexpr int max_gain = 1200;
@@ -70,6 +93,8 @@ struct Project {
     int master_gain{};
     std::vector<AudioAsset> assets{};
     std::uint64_t next_asset_id{1};
+    std::vector<Pattern> patterns{};
+    std::vector<PatternPlacement> pattern_placements{};
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -88,5 +113,6 @@ const MidiSource* find_source(const Project&, SourceId);
 MidiSource* find_source(Project&, SourceId);
 const MidiSource& source_of(const Project&, const MidiClip&);
 std::size_t source_uses(const Project&, SourceId);
+const Pattern* find_pattern(const Project&, PatternId);
 
 } // namespace kj

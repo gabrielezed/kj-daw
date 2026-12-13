@@ -139,6 +139,34 @@ constexpr std::array operations{
         "assets.remove", "asset:audioAssetId"),
     operation<[](Record& r) { return BindDeviceAudio{entity<TrackId>(r), r.name(), entity<AudioAssetId>(r)}; }>(
         "devices.bind-audio", "track:trackId binding:string asset:audioAssetId"),
+    operation<[](Record& r) { return AddPattern{r.name(), tick(r)}; }>("patterns.add", "name:string length:tick"),
+    operation<[](Record& r) { return RenamePattern{entity<PatternId>(r), r.name()}; }>(
+        "patterns.rename", "pattern:patternId name:string"),
+    operation<[](Record& r) { return ResizePattern{entity<PatternId>(r), tick(r)}; }>(
+        "patterns.resize", "pattern:patternId length:tick"),
+    operation<[](Record& r) { return DuplicatePattern{entity<PatternId>(r), r.name()}; }>(
+        "patterns.duplicate", "pattern:patternId name:string"),
+    operation<[](Record& r) { return RemovePattern{entity<PatternId>(r)}; }>("patterns.remove", "pattern:patternId"),
+    operation<[](Record& r) { return AddPatternLane{entity<PatternId>(r), entity<TrackId>(r), r.name(), entity<SourceId>(r)}; }>(
+        "pattern-lanes.add", "pattern:patternId track:trackId name:string source:sourceId"),
+    operation<[](Record& r) { return RenamePatternLane{entity<PatternId>(r), entity<PatternLaneId>(r), r.name()}; }>(
+        "pattern-lanes.rename", "pattern:patternId lane:patternLaneId name:string"),
+    operation<[](Record& r) { return BindPatternLane{entity<PatternId>(r), entity<PatternLaneId>(r), entity<TrackId>(r)}; }>(
+        "pattern-lanes.bind-track", "pattern:patternId lane:patternLaneId track:trackId"),
+    operation<[](Record& r) { return ReorderPatternLane{entity<PatternId>(r), entity<PatternLaneId>(r), r.integer<std::size_t>()}; }>(
+        "pattern-lanes.reorder", "pattern:patternId lane:patternLaneId position:u32"),
+    operation<[](Record& r) { return RemovePatternLane{entity<PatternId>(r), entity<PatternLaneId>(r)}; }>(
+        "pattern-lanes.remove", "pattern:patternId lane:patternLaneId"),
+    operation<[](Record& r) { return PlacePattern{entity<PatternId>(r), tick(r)}; }>(
+        "pattern-placements.add", "pattern:patternId start:tick"),
+    operation<[](Record& r) { return MovePatternPlacement{entity<PatternPlacementId>(r), tick(r)}; }>(
+        "pattern-placements.move", "placement:patternPlacementId start:tick"),
+    operation<[](Record& r) { return DuplicatePatternPlacement{entity<PatternPlacementId>(r), tick(r), flag(r)}; }>(
+        "pattern-placements.duplicate", "placement:patternPlacementId start:tick independent:u32"),
+    operation<[](Record& r) { return MakePatternUnique{entity<PatternPlacementId>(r)}; }>(
+        "pattern-placements.make-unique", "placement:patternPlacementId"),
+    operation<[](Record& r) { return RemovePatternPlacement{entity<PatternPlacementId>(r)}; }>(
+        "pattern-placements.remove", "placement:patternPlacementId"),
 };
 static_assert([] {
     // Admission and reattachment require locally obtained media handles and have no wire decoders.
@@ -188,10 +216,14 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"default\":0,\"silenceValue\":" << silent_gain;
         } else if (key == "pan") {
             out << ",\"unit\":\"permille\",\"minimum\":" << -pan_limit << ",\"maximum\":" << pan_limit << ",\"default\":0";
-        } else if (key == "mute" || key == "solo") {
+        } else if (key == "mute" || key == "solo" || key == "independent") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
+        } else if (operation_name == "pattern-lanes.reorder" && key == "position") {
+            out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
         } else {
-            out << ",\"minimum\":" << (operation_name == "devices.bind-audio" && key == "asset" ? 0 : 1)
+            const auto allows_zero = (operation_name == "devices.bind-audio" && key == "asset") ||
+                                     (operation_name == "pattern-lanes.add" && key == "source");
+            out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
         }
         out << '}';
@@ -230,6 +262,7 @@ std::vector<Command> read_batch(std::istream& stream) {
 }
 
 void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discovery profile) {
+    const auto assets = profile == Discovery::assets || profile == Discovery::patterns;
     stream << "{\"apiVersion\":" << api_version << ",\"ticksPerQuarter\":" << ticks_per_quarter
            << ",\"maxBatch\":" << max_batch << ",\"maxRecordBytes\":" << max_record_bytes << ",\"commands\":[\n";
     bool first = true;
@@ -243,6 +276,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
     };
     for (const auto& op : operations) {
+        if (op.name.starts_with("pattern") && profile != Discovery::patterns) continue;
         if (profile == Discovery::legacy && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;
         if (op.name == "tracks.set-gain") {
             if (profile == Discovery::legacy || profile == Discovery::timing) break;
@@ -250,18 +284,20 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                 for (const auto& alias : legacy::device_operations())
                     emit(alias.name, alias.fields, [&] { legacy::write_device_fields(stream, alias.name); });
         }
-        if (op.name.starts_with("devices.") && profile != Discovery::devices && profile != Discovery::assets) continue;
-        if (op.name.starts_with("assets.") && profile != Discovery::assets) continue;
-        if (op.name == "devices.bind-audio" && profile != Discovery::assets) continue;
+        if (op.name.starts_with("devices.") && profile != Discovery::devices && !assets) continue;
+        if (op.name.starts_with("assets.") && !assets) continue;
+        if (op.name == "devices.bind-audio" && !assets) continue;
         emit(op.name, op.input, [&] { write_fields(stream, op.input, op.name); });
     }
     stream << "\n]";
-    if (profile == Discovery::production || profile == Discovery::devices || profile == Discovery::assets) {
+    if (profile == Discovery::production || profile == Discovery::devices || assets) {
         stream << ",\"instrumentTypes\":";
-        write_instrument_types(stream, devices, profile == Discovery::production, profile == Discovery::assets);
+        write_instrument_types(stream, devices, profile == Discovery::production, assets);
     }
     stream << ",\"queries\":[\"project.snapshot\"";
-    if (profile == Discovery::assets) stream << ",\"assets.list\",\"resources.tracks\"";
+    if (assets) stream << ",\"assets.list\",\"resources.tracks\"";
+    if (profile == Discovery::patterns)
+        stream << ",\"patterns.list\",\"pattern-lanes.list\",\"pattern-placements.list\",\"clips.list-ordinary\"";
     stream << "],"
               "\"transactions\":[\"preview\",\"commit\",\"undo\",\"redo\"],"
               "\"access\":{\"liveSession\":false,\"scripting\":false,\"mcp\":false,"

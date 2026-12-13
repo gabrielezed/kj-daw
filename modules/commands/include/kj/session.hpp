@@ -51,6 +51,21 @@ struct PlaceSource { SourceId source; TrackId track; std::string name; Tick star
 struct DuplicateLinked { ClipId clip; TrackId track; Tick start; };
 struct MakeUnique { ClipId clip; };
 struct RebindClip { ClipId clip; SourceId source; };
+struct AddPattern { std::string name; Tick length; };
+struct RenamePattern { PatternId pattern; std::string name; };
+struct ResizePattern { PatternId pattern; Tick length; };
+struct DuplicatePattern { PatternId pattern; std::string name; };
+struct RemovePattern { PatternId pattern; };
+struct AddPatternLane { PatternId pattern; TrackId track; std::string name; SourceId source{}; };
+struct RenamePatternLane { PatternId pattern; PatternLaneId lane; std::string name; };
+struct BindPatternLane { PatternId pattern; PatternLaneId lane; TrackId track; };
+struct ReorderPatternLane { PatternId pattern; PatternLaneId lane; std::size_t position; };
+struct RemovePatternLane { PatternId pattern; PatternLaneId lane; };
+struct PlacePattern { PatternId pattern; Tick start; };
+struct MovePatternPlacement { PatternPlacementId placement; Tick start; };
+struct DuplicatePatternPlacement { PatternPlacementId placement; Tick start; bool independent; };
+struct MakePatternUnique { PatternPlacementId placement; };
+struct RemovePatternPlacement { PatternPlacementId placement; };
 template<class Owner> struct InsertNote { Owner owner; NoteData note; };
 using AddNote = InsertNote<ClipId>;
 using AddSourceNote = InsertNote<SourceId>;
@@ -75,7 +90,11 @@ using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddCl
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
                              AssignInstrument, SetDeviceParameter, SetTrackGain, SetTrackPan,
                              SetTrackMute, SetTrackSolo, SetMasterGain, ResetDeviceParameters,
-                             AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset>;
+                             AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
+                             AddPattern, RenamePattern, ResizePattern, DuplicatePattern, RemovePattern,
+                             AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,
+                             PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
+                             RemovePatternPlacement>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

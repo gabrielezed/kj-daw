@@ -2,6 +2,7 @@
 
 #include <kj/atomic_file.hpp>
 #include <kj/playback.hpp>
+#include "occurrences.hpp"
 
 #include <algorithm>
 #include <array>
@@ -49,33 +50,24 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
     const TempoIndex timing{project.tempos, sample_rate};
     const auto budget = render_frame_budget(config, timing);
     const auto frame = [&](Tick tick) { return timing.frame(tick).value; };
-    Tick extent{};
-    for (const auto& track : project.tracks) {
-        for (const auto& clip : track.clips) {
-            check_audio_stop(stop);
-            extent.value = std::max(extent.value, clip.start.value + clip.length.value);
-        }
-    }
+    const auto extent = playback_extent(project);
     const auto ticks = config.range.value_or(TickRange{{}, extent});
     if (ticks.end > extent) throw Error(ErrorCode::invalid, "Render range exceeds the project extent");
     const auto start = frame(ticks.start), end_frame = frame(ticks.end);
     if (end_frame - start > budget) throw Error(ErrorCode::limit, "Reference render exceeds 120 seconds");
     std::uint64_t work = 0;
-    std::size_t occurrences = 0;
     std::vector<Voice> voices;
+    const auto schedule = source_occurrences(project, 1'000'000, stop, nullptr, ticks);
     for (const auto& track : project.tracks) {
         check_audio_stop(stop);
-        for (const auto& clip : track.clips) {
+        const auto placements = schedule.find(track.id);
+        if (placements == schedule.end()) continue;
+        for (const auto& [source, offset] : placements->second) {
             check_audio_stop(stop);
-            if (clip.start >= ticks.end || clip.start.value + clip.length.value <= ticks.start.value) continue;
-            const auto& notes = source_of(project, clip).notes;
-            occurrences += notes.size();
-            if (occurrences > 1'000'000)
-                throw Error(ErrorCode::limit, "Reference render expands more than 1000000 MIDI note occurrences");
-            for (const auto& note : notes) {
+            for (const auto& note : source->notes) {
                 check_audio_stop(stop);
                 const auto& data = note.data;
-                const Tick position{clip.start.value + data.start.value};
+                const Tick position{offset.value + data.start.value};
                 const auto begin = frame(position);
                 const auto end = frame({position.value + data.duration.value});
                 const auto first = std::max(begin, start), last = std::min(end, end_frame);

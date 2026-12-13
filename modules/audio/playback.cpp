@@ -1,5 +1,6 @@
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
+#include "occurrences.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -46,21 +47,26 @@ Tick playback_extent(const Project& project) noexcept {
     for (const auto& track : project.tracks)
         for (const auto& clip : track.clips)
             extent.value = std::max(extent.value, clip.start.value + clip.length.value);
+    for (const auto& placement : project.pattern_placements)
+        if (const auto* pattern = find_pattern(project, placement.pattern))
+            extent.value = std::max(extent.value, placement.start.value + pattern->length.value);
     return extent;
 }
 
-PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices, std::stop_token stop) {
-    validate(project);
-    PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, playback_extent(project), 0, {}, {}, {}};
+static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, const DeviceCatalog& devices,
+                                     std::stop_token stop, const Pattern* preview) {
+    PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
+                      0, {}, {}, {}};
     plan.historical_type = devices.historical().type;
     plan.default_type = devices.default_type();
     plan.historical_scale = devices.historical().live_scale;
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
     plan.frames = frame(plan.length);
-    std::size_t occurrences = 0;
+    const auto schedule = source_occurrences(project, 262'144, stop, preview);
     for (const auto& track : project.tracks) {
         check_audio_stop(stop);
-        if (track.clips.empty()) continue;
+        const auto placements = schedule.find(track.id);
+        if (placements == schedule.end()) continue;
         const auto* provider = devices.resolve(track.instrument);
         if (!provider) {
             plan.unavailable.push_back(track.id);
@@ -75,17 +81,13 @@ PlaybackPlan prepare_playback(const Project& project, unsigned rate, const Devic
             continue;
         }
         const auto initial = plan.voices.size();
-        for (const auto& clip : track.clips) {
+        for (const auto& [source, start] : placements->second) {
             check_audio_stop(stop);
-            const auto& notes = source_of(project, clip).notes;
-            occurrences += notes.size();
-            if (occurrences > 262'144)
-                throw Error(ErrorCode::limit, "Playback expands more than 262144 MIDI note occurrences");
-            for (const auto& note : notes) {
+            for (const auto& note : source->notes) {
                 check_audio_stop(stop);
                 const auto& data = note.data;
-                const auto begin = frame({clip.start.value + data.start.value});
-                const auto end = frame({clip.start.value + data.start.value + data.duration.value});
+                const auto begin = frame({start.value + data.start.value});
+                const auto end = frame({start.value + data.start.value + data.duration.value});
                 if (begin == end) continue;
                 auto prepared = instrument.note({rate, data.pitch, data.velocity, end - begin});
                 if (!prepared.frames) continue;
@@ -118,6 +120,20 @@ PlaybackPlan prepare_playback(const Project& project, unsigned rate, const Devic
     for (auto node = leaf - 1; node > 0; --node)
         plan.subtree_end[node] = std::max(plan.subtree_end[node * 2], plan.subtree_end[node * 2 + 1]);
     return plan;
+}
+
+PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices,
+                              std::stop_token stop) {
+    validate(project);
+    return prepare_schedule(project, rate, devices, stop, nullptr);
+}
+
+PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, unsigned rate,
+                                      const DeviceCatalog& devices) {
+    validate(project);
+    const auto* pattern = find_pattern(project, id);
+    if (!pattern) throw Error(ErrorCode::missing, "Pattern no longer exists");
+    return prepare_schedule(project, rate, devices, {}, pattern);
 }
 
 PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& state,

@@ -18,6 +18,8 @@ public:
     std::function<void(Tick)> seek;
     std::function<void(const juce::String&)> report;
     std::function<void()> pianoOpened;
+    std::function<void()> rackOpened;
+    std::function<void(Tick)> placePattern;
     std::function<void(juce::Point<int>)> properties;
     Timeline timeline;
     std::int64_t snap{ticks_per_quarter / 4};
@@ -26,13 +28,16 @@ public:
     bool snap_bars{};
     bool conductor{};
     bool draw{};
+    bool show_pattern_lane{};
+    bool show_arrangement_playhead{true};
     std::int64_t snapped(std::int64_t tick) const {
         return snap_bars ? state.meter().snap_bar({tick}).value : clamp_tick(snap_to(tick, snap));
     }
     void timing_at_playhead(bool tempo);
     bool cancel() {
-        const bool in_progress = drag.has_value();
+        const bool in_progress = drag.has_value() || pattern_drag.has_value();
         drag.reset();
+        pattern_drag.reset();
         repaint();
         return in_progress;
     }
@@ -73,6 +78,7 @@ public:
             g.setOrigin(header_width, 0);
             draw_grid(g, p, timeline, getWidth() - header_width, getHeight(), state.meter(), snap_bars ? 0 : snap);
             if (conductor) paint_timing(g, p);
+            if (pattern_lane()) paint_patterns(g, p);
             if (tracks.empty()) {
                 text(g, "Add a MIDI track to begin", {20, lane_top() + 12, 250, 22}, p.muted);
             }
@@ -99,10 +105,12 @@ public:
             text(g, "TEMPO", {12, ruler_height, header_width - 20, timing_height}, p.muted, 11, true);
             text(g, "METER", {12, ruler_height + timing_height, header_width - 20, timing_height}, p.muted, 11, true);
         }
+        if (pattern_lane())
+            text(g, "PATTERNS", {12, conductor_bottom(), header_width - 20, pattern_height}, p.ink, 11, true);
         {
             juce::Graphics::ScopedSaveState guard(g);
             g.reduceClipRegion(header_width, 0, getWidth() - header_width, getHeight());
-            draw_playhead(g, p, header_width + timeline.x(playhead.value), getHeight());
+            if (show_arrangement_playhead) draw_playhead(g, p, header_width + timeline.x(playhead.value), getHeight());
         }
         g.setColour(hasKeyboardFocus(false) ? p.focus : p.line);
         g.drawVerticalLine(header_width - 1, 0, static_cast<float>(getHeight()));
@@ -124,12 +132,16 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
-        if (conductor && e.y >= ruler_height && e.y < lane_top() && e.x >= header_width) {
+        if (conductor && e.y >= ruler_height && e.y < conductor_bottom() && e.x >= header_width) {
             timing_mouse(e);
             return;
         }
         if (e.y < ruler_height && e.x >= header_width) {
             if (seek) seek({snapped(timeline.tick(e.x - header_width))});
+            return;
+        }
+        if (pattern_lane() && e.y >= conductor_bottom() && e.y < lane_top()) {
+            pattern_mouse(e);
             return;
         }
         if (e.y < lane_top()) return;
@@ -191,6 +203,15 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
+        if (pattern_drag) {
+            auto& current = *pattern_drag;
+            if (current.generation != state.generation || current.base != state.view.revision) { cancel(); return; }
+            const auto delta = std::llround((e.x - current.x) / timeline.pixels_per_tick());
+            current.target.value = std::clamp(snapped(current.start.value + delta), std::int64_t{},
+                                              max_tick - current.length.value);
+            repaint();
+            return;
+        }
         if (!drag || drag->generation != state.generation) return;
         auto& d = *drag;
         const auto dx = static_cast<std::int64_t>(std::llround((e.x - d.x) / timeline.pixels_per_tick()));
@@ -210,6 +231,16 @@ public:
     }
 
     void mouseUp(const juce::MouseEvent&) override {
+        if (pattern_drag) {
+            const auto current = *pattern_drag;
+            cancel();
+            if (current.target != current.start && current.generation == state.generation)
+                perform([&] {
+                    const std::array<Command, 1> commands{MovePatternPlacement{current.id, current.target}};
+                    state.commit(commands, current.base);
+                });
+            return;
+        }
         if (!drag) return;
         auto d = std::move(*drag);
         cancel();
@@ -234,6 +265,10 @@ public:
 
     bool keyPressed(const juce::KeyPress& key) override {
         if (key == juce::KeyPress::escapeKey) return cancel();
+        if (key == juce::KeyPress::returnKey && state.selection.pattern_placement.value != 0 && rackOpened) {
+            rackOpened();
+            return true;
+        }
         if (conductor && key.getModifiers().isAltDown() && seek) {
             if (key.getKeyCode() == juce::KeyPress::leftKey) { seek(state.meter().previous_bar(playhead)); return true; }
             if (key.getKeyCode() == juce::KeyPress::rightKey) { seek(state.meter().next_bar(playhead)); return true; }
@@ -260,9 +295,20 @@ private:
         int lanes;
     };
     std::optional<Drag> drag;
+    struct PatternDrag {
+        Revision base;
+        std::uint64_t generation;
+        PatternPlacementId id;
+        Tick start, length, target;
+        int x;
+    };
+    std::optional<PatternDrag> pattern_drag;
 
     static constexpr int timing_height = 22;
-    int lane_top() const { return ruler_height + (conductor ? 2 * timing_height : 0); }
+    static constexpr int pattern_height = 34;
+    bool pattern_lane() const { return show_pattern_lane || !state.view.project->pattern_placements.empty(); }
+    int conductor_bottom() const { return ruler_height + (conductor ? 2 * timing_height : 0); }
+    int lane_top() const { return conductor_bottom() + (pattern_lane() ? pattern_height : 0); }
     int row(int index) const { return lane_top() + index * lane_height - scroll_y; }
     int first_visible() const { return scroll_y / lane_height; }
     int lane_at(int y) const { return (std::max(y, lane_top()) - lane_top() + scroll_y) / lane_height; }
@@ -287,6 +333,8 @@ private:
     }
 
     void paint_timing(juce::Graphics&, const Palette&) const;
+    void paint_patterns(juce::Graphics&, const Palette&) const;
+    void pattern_mouse(const juce::MouseEvent&);
     void timing_mouse(const juce::MouseEvent&);
     void timing_menu(bool tempo, Tick, std::uint64_t id, juce::Point<int> screen);
     void timing_dialog(bool tempo, Tick, std::uint64_t id, Revision, std::uint64_t generation);

@@ -184,6 +184,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
          &position, &elapsed, &tempo_label, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
     addChildComponent(patterns);
+    addChildComponent(rack);
+    addChildComponent(rack_splitter);
     addChildComponent(assets);
     addChildComponent(mixer);
 
@@ -271,7 +273,11 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         const auto target = state.selection.editing(*state.view.project);
         audition_note(pitch, velocity, target.track ? target.track->id : TrackId{});
     };
-    arrangement.seek = roll.seek = [this](Tick tick) { transport.seek(tick); timerCallback(); };
+    arrangement.seek = roll.seek = [this](Tick tick) {
+        if (transport.pattern_context().value != 0) { transport.stop(); transport.update(state.view.project); }
+        transport.seek(tick);
+        timerCallback();
+    };
     arrangement.pianoOpened = [this] {
         show_piano = true;
         resized();
@@ -282,6 +288,23 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         if (inspect) show_properties(getLocalPoint(nullptr, anchor));
     };
     patterns.report = arrangement.report;
+    arrangement.rackOpened = [this] { show_channel_rack(); };
+    arrangement.placePattern = [this](Tick tick) { rack.place_at(tick); };
+    rack.report = arrangement.report;
+    rack.piano_opened = arrangement.pianoOpened;
+    rack.edit_instrument = [this](TrackId track) { show_instrument(track); };
+    rack.audition = [this](unsigned pitch, unsigned velocity, TrackId track) { audition_note(pitch, velocity, track); };
+    rack.loop_pattern = [this](PatternId id) {
+        const auto result = transport.loop_pattern(id, state.view.project);
+        if (result != TransportError::none)
+            report(transport.error().isNotEmpty() ? transport.error() : "Select a playable pattern and audio output.");
+        timerCallback();
+    };
+    rack.placement_tick = [this] { return Tick{arrangement.snapped(arrangement.playhead.value)}; };
+    rack_splitter.moved = [this](int distance) {
+        rack_height = std::clamp(rack.getHeight() - distance, 135, 480);
+        resized();
+    };
     assets.report = arrangement.report;
     assets.choose_files = [this](AudioAssetId restore) { choose_assets(restore); };
     assets.preview_audio = [this](const AudioAsset& asset) {
@@ -377,12 +400,23 @@ void Workspace::resized() {
     arrange_zoom_out.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
     patterns_button.setToggleState(show_patterns, juce::dontSendNotification);
     patterns.setVisible(show_patterns);
+    rack.setVisible(show_rack);
+    rack_splitter.setVisible(show_rack);
+    arrangement.show_pattern_lane = show_rack;
+    if (show_rack) {
+        const auto remaining = show_piano ? 242 : 122;
+        const auto height = std::clamp(rack_height, 135, std::max(135, bounds.getHeight() - remaining));
+        rack.setBounds(bounds.removeFromBottom(height));
+        rack_splitter.setBounds(bounds.removeFromBottom(6));
+    }
     if (show_patterns) patterns.setBounds(bounds.removeFromRight(230));
     assets_button.setToggleState(show_assets, juce::dontSendNotification);
     assets.setVisible(show_assets);
     if (show_assets) assets.setBounds(bounds.removeFromRight(248));
     if (show_piano) {
-        auto lower = bounds.removeFromBottom(std::clamp(lower_height, 180, std::max(180, bounds.getHeight() - 130)));
+        const auto minimum = show_rack ? 126 : 180;
+        const auto reserve = show_rack ? 110 : 130;
+        auto lower = bounds.removeFromBottom(std::clamp(lower_height, minimum, std::max(minimum, bounds.getHeight() - reserve)));
         splitter.setBounds(bounds.removeFromBottom(6));
         auto lower_bar = lower.removeFromTop(header_size).reduced(9, 3);
         place(piano_button, lower_bar, 108);
@@ -470,6 +504,7 @@ void Workspace::refresh() {
     }
     context.setText(clip_label, juce::dontSendNotification);
     if (show_patterns) patterns.refresh();
+    if (show_rack) rack.refresh();
     if (show_assets) assets.refresh();
     if (show_mixer) mixer.refresh();
     transport.update(state.view.project);
@@ -519,12 +554,22 @@ void Workspace::timerCallback() {
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
     const auto now = transport.position();
-    if (arrangement.playhead != now) { arrangement.playhead = now; arrangement.repaint(); }
+    const auto preview = transport.pattern_context();
+    const auto in_arrangement = preview.value == 0;
+    if (arrangement.show_arrangement_playhead != in_arrangement || (in_arrangement && arrangement.playhead != now)) {
+        arrangement.show_arrangement_playhead = in_arrangement;
+        if (in_arrangement) arrangement.playhead = now;
+        arrangement.repaint();
+    }
+    roll.arrangement_context = in_arrangement;
+    const auto relative = !in_arrangement && state.selection.pattern == preview ? std::optional<Tick>(now) : std::nullopt;
+    if (roll.pattern_playhead != relative) { roll.pattern_playhead = relative; if (show_piano) roll.repaint(); }
     if (roll.playhead != now) { roll.playhead = now; if (show_piano) roll.repaint(); }
+    if (show_rack) rack.show_playhead(preview, now);
     const auto milliseconds = state.elapsed().frame(now).value;
     const auto location = state.meter().position(now);
     const auto bpm = state.elapsed().tempo_at(now);
-    position.setText(musical_position(location), juce::dontSendNotification);
+    position.setText((in_arrangement ? "" : "Loop ") + musical_position(location), juce::dontSendNotification);
     effective_tempo.setText(juce::String(bpm / 1000.0, bpm % 1000 ? 3 : 0) + " BPM", juce::dontSendNotification);
     meter.setText(juce::String(location.meter.numerator) + "/" + juce::String(location.meter.denominator), juce::dontSendNotification);
     elapsed.setText(juce::String(milliseconds / 60'000) + ":" +
@@ -582,14 +627,16 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(copy_notes, "Copy Notes    Ctrl+C", state.selection.piano && !state.selection.notes.empty());
         m.addItem(paste_notes, "Paste Notes    Ctrl+V", state.selection.piano && !clipboard.empty());
         m.addItem(duplicate, "Duplicate    Ctrl+D");
-        m.addItem(duplicate_linked, "Duplicate Linked    Ctrl+Shift+D", !state.selection.clips.empty());
-        m.addItem(make_unique, "Make Unique", state.selection.clip.value != 0);
+        m.addItem(duplicate_linked, "Duplicate Linked    Ctrl+Shift+D",
+                  !state.selection.clips.empty() || state.selection.pattern_placement.value != 0);
+        m.addItem(make_unique, "Make Unique", state.selection.clip.value != 0 || state.selection.pattern_placement.value != 0);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(delete_selection, "Delete    Del");
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
+        m.addItem(channel_rack, "Channel Rack    Ctrl+R", true, show_rack);
         m.addItem(assets_view, "Audio Assets", true, show_assets);
         m.addItem(conductor_view, "Conductor", true, arrangement.conductor);
         m.addItem(mixer_view, "Mixer    Ctrl+M", true, show_mixer);
@@ -631,7 +678,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     const auto code = key.getKeyCode();
     const bool shift = key.getModifiers().isShiftDown();
     const bool ctrl = key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown();
-    if (code == juce::KeyPress::escapeKey) return arrangement.cancel() || roll.cancel();
+    if (code == juce::KeyPress::escapeKey) return rack.cancel() || arrangement.cancel() || roll.cancel();
     if (!ctrl && key.getModifiers().isAltDown()) {
         if (code == 't' || code == 'T') { dispatch(tempo_at_playhead); return true; }
         if (code == 'm' || code == 'M') { dispatch(meter_at_playhead); return true; }
@@ -652,6 +699,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
             case 'v': dispatch(paste_notes); return true;
             case 'd': dispatch(shift ? duplicate_linked : duplicate); return true;
             case 'b': dispatch(pattern_library); return true;
+            case 'r': dispatch(channel_rack); return true;
             case 'm': dispatch(mixer_view); return true;
             default: break;
         }
@@ -739,7 +787,7 @@ void Workspace::dispatch(int action) {
                         "*.wav", {}, [this, stereo](const auto& f) { export_to(output_file(f, "wav"), stereo); });
         } else if (action == undo || action == redo) {
             if (state.history_available(action == redo)) {
-                roll.cancel(); arrangement.cancel();
+                rack.cancel(); roll.cancel(); arrangement.cancel();
                 state.history(action == redo);
                 report(action == undo ? "Undone" : "Redone", false);
             }
@@ -758,6 +806,7 @@ void Workspace::dispatch(int action) {
         else if (action == instrument_view) show_instrument(state.selection.track);
         else if (action == mixer_view) {
             show_mixer = !show_mixer;
+            if (show_mixer) { rack.cancel(); show_rack = false; }
             resized();
             refresh();
         }
@@ -769,6 +818,10 @@ void Workspace::dispatch(int action) {
             arrangement.conductor = true;
             resized();
             arrangement.timing_at_playhead(action == tempo_at_playhead);
+        }
+        else if (action == channel_rack) {
+            if (!show_rack) show_channel_rack();
+            else { rack.cancel(); show_rack = false; resized(); arrangement.grabKeyboardFocus(); }
         }
         else if (action == pattern_library) {
             show_patterns = !show_patterns;
@@ -798,6 +851,20 @@ void Workspace::dispatch(int action) {
             }
         } else edit_selection(action);
     } catch (const std::exception& e) { report(e.what()); }
+}
+
+void Workspace::show_channel_rack() {
+    show_rack = true;
+    show_mixer = false;
+    if (!state.selection.editing(*state.view.project).source) show_piano = false;
+    if (!state.selection.pattern.value && !state.view.project->patterns.empty()) {
+        const auto& pattern = state.view.project->patterns.front();
+        state.selection.pattern = pattern.id;
+        if (!pattern.lanes.empty()) state.selection.pattern_lane = pattern.lanes.front().id;
+    }
+    resized();
+    rack.refresh();
+    rack.grabKeyboardFocus();
 }
 
 void Workspace::stop_live() {
@@ -1147,6 +1214,21 @@ void Workspace::audio_settings() {
 void Workspace::edit_selection(int action) {
     const auto view = state.selection.editing(*state.view.project);
     std::vector<Command> commands;
+    if (!state.selection.piano && state.selection.pattern_placement.value != 0) {
+        const auto& project = *state.view.project;
+        const auto item = std::ranges::find(project.pattern_placements, state.selection.pattern_placement, &PatternPlacement::id);
+        if (item == project.pattern_placements.end()) return;
+        if (action == make_unique) state.commit({MakePatternUnique{item->id}});
+        else if (action == delete_selection) state.commit({RemovePatternPlacement{item->id}});
+        else if (action == duplicate || action == duplicate_linked) {
+            const auto* pattern = find_pattern(project, item->pattern);
+            const auto ids = state.commit({DuplicatePatternPlacement{item->id,
+                {item->start.value + pattern->length.value}, action == duplicate}});
+            state.selection.pattern_placement = {ids.front()};
+            state.publish();
+        }
+        return;
+    }
     if (action == make_unique) {
         if (view.clip) state.commit({MakeUnique{view.clip->id}});
         return;
@@ -1214,6 +1296,17 @@ bool Workspace::nudge(const juce::KeyPress& key) {
     const auto horizontal = (code == juce::KeyPress::rightKey) - (code == juce::KeyPress::leftKey);
     const auto vertical = (code == juce::KeyPress::upKey) - (code == juce::KeyPress::downKey);
     if (!horizontal && !vertical) return false;
+    if (horizontal != 0 && !state.selection.piano && state.selection.pattern_placement.value != 0) {
+        const auto& items = state.view.project->pattern_placements;
+        const auto placed = std::ranges::find(items, state.selection.pattern_placement, &PatternPlacement::id);
+        if (placed == items.end()) return false;
+        const auto start = arrangement.snap_bars ?
+            (horizontal > 0 ? state.meter().next_bar(placed->start) : state.meter().previous_bar(placed->start)) :
+            Tick{placed->start.value + horizontal * std::max<std::int64_t>(1, arrangement.snap)};
+        try { state.commit({MovePatternPlacement{placed->id, start}}); }
+        catch (const std::exception& e) { report(e.what()); }
+        return true;
+    }
     const auto view = state.selection.editing(*state.view.project);
     if (!view.source) return false;
     std::vector<Command> commands;

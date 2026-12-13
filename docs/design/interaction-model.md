@@ -4,6 +4,8 @@ KJ opens an empty project. Use **File → Open Evening Study** for a six-track e
 
 The docked **Patterns** library is optional and usable from the keyboard. It shows each pattern's name, length and use count. The arrangement marks shared patterns and the piano roll names the source and displays the linked use count. **Make Unique** is available from the clip context and Edit menus. [Pattern workflow](../engineering/midi-patterns.md#desktop-walkthrough)
 
+**Channel Rack** (Ctrl+R) selects multi-instrument patterns and edits their canonical note sources. The **PATTERNS** arrangement lane places and moves whole patterns. Press Enter from a selected placement or double-click it to return to the rack. See the [Channel Rack walkthrough](../engineering/channel-rack.md#desktop-walkthrough).
+
 | Surface | Interaction |
 | --- | --- |
 | Track header | Click selects the track. Right-click and choose Track Properties to edit its name, then press Enter. Compact, Standard and Tall change the track lane height. |

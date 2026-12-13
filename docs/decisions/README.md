@@ -21,5 +21,6 @@
 | [ADR-016](0016-device-provider-boundaries.md) | Explicit provider composition, generic device state and block dispatch | Supersedes concrete device ownership in ADR-015 |
 | [ADR-017](0017-immutable-audio-assets.md) | Typed audio manifest and immutable companion store | Implemented for the local asset storage checkpoint |
 | [ADR-018](0018-device-audio-resources.md) | Declared immutable audio resource bindings and preparation | Implemented as a provider-independent contract |
+| [ADR-019](0019-multi-instrument-patterns.md) | Multi-instrument pattern ownership and placement | PATTERN-002 |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

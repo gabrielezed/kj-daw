@@ -1,6 +1,7 @@
 #include "workspace/Workspace.hpp"
 
 #include <iostream>
+#include <future>
 #include <sstream>
 #include <kj/api.hpp>
 #include <kj/audio_jobs.hpp>
@@ -47,6 +48,211 @@ Type* control(juce::Component& parent, const juce::String& name) {
     return nullptr;
 }
 } // namespace
+
+bool Workspace::verify_channel_rack(const juce::File& folder) {
+    using namespace std::chrono_literals;
+    const auto evidence = folder.getNonexistentChildFile("channel-rack", "");
+    try {
+        require(evidence.createDirectory().wasOk(), "Cannot create Channel Rack evidence directory");
+        setSize(1280, 800);
+        require(keyPressed(juce::KeyPress('r', juce::ModifierKeys::ctrlModifier, 'r')) && rack.isVisible(),
+                "The Channel Rack shortcut did not open the panel");
+        rack.create.onClick();
+        const auto pattern_id = state.selection.pattern;
+        require(pattern_id.value != 0 && state.dirty(), "The rack New button did not create a dirty pattern");
+        const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                                 .getSiblingFile("yard-signal.kj");
+        const auto sample_project = load_project(fixture.getFullPathName().toWideCharPointer());
+        const auto& original_sample = sample_project.assets.front();
+        state.commit({AdmitAudioAsset{original_sample.name, original_sample.content}});
+        const auto tracks = state.commit({AddTrack{"Sampler"}, AddTrack{"Melody"}});
+        const TrackId sampler{tracks[0]}, melody{tracks[1]};
+        const auto& sample_device = sample_project.tracks.front().instrument;
+        const auto& voice_device = sample_project.tracks.back().instrument;
+        state.commit({AssignInstrument{sampler, sample_device.type}, AssignInstrument{melody, voice_device.type},
+            BindDeviceAudio{sampler, sample_device.audio_bindings.front().id, {1}},
+            AddPatternLane{pattern_id, sampler, "Pulse"}, AddPatternLane{pattern_id, melody, "Melody"}});
+        const auto source = find_pattern(*state.view.project, pattern_id)->lanes.front().source;
+        const auto notes = [&] { return find_source(*state.view.project, source)->notes; };
+        const juce::Point<int> first{rack.step_x(0) + 10, rack.row_y(0) + 12};
+        const auto fourth = first.withX(rack.step_x(3) + 10);
+        const auto base = state.view.revision;
+        const auto initial_notes = state.view.project;
+        rack.mouseDown(mouse(rack, first));
+        rack.mouseDrag(mouse(rack, fourth, 1, first, true));
+        require(notes().empty(), "Paint gesture published before release");
+        rack.mouseUp(mouse(rack, fourth));
+        require(notes().size() == 4 && state.view.revision == base + 1, "Paint was not a single canonical edit");
+        std::stringstream api_batch;
+        api_batch << "KJ-EDIT 1\n";
+        for (const auto start : {0, 240, 480, 720})
+            api_batch << "sources.add-note " << source.value << ' ' << start << " 240 60 100\n";
+        Session api_session(*initial_notes, state.devices);
+        const auto api_paint = api_session.commit(0, read_batch(api_batch));
+        require(*api_paint.state.project == *state.view.project, "API and rack paint produced different musical snapshots");
+        rack.mouseDown(mouse(rack, first));
+        rack.mouseDrag(mouse(rack, fourth, 1, first, true));
+        rack.mouseUp(mouse(rack, fourth));
+        require(notes().empty(), "Erase did not remove the painted notes");
+        dispatch(undo);
+        require(notes().size() == 4, "Undo did not restore the erase gesture");
+        rack.mouseDown(mouse(rack, first));
+        rack.mouseDrag(mouse(rack, fourth, 1, first, true));
+        rack.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+        rack.mouseUp(mouse(rack, fourth));
+        require(notes().size() == 4, "Cancel published a partial gesture");
+        rack.mouseDown(mouse(rack, first));
+        state.commit({RenamePattern{pattern_id, "Blank project production"}});
+        rack.mouseUp(mouse(rack, first));
+        require(notes().size() == 4, "Stale rack gesture changed canonical notes");
+        rack.select_step(0, false);
+        rack.select_step(2, true);
+        rack.velocity.setValue(72);
+        rack.apply_velocity.onClick();
+        require(notes().front().data.velocity == 72 && notes()[2].data.velocity == 72 && notes().back().data.velocity != 72,
+                "Velocity edit did not apply to the selected steps");
+        rack.roll.onClick();
+        require(state.selection.editing(*state.view.project).source->id == source &&
+                state.selection.editing(*state.view.project).track->id == sampler, "Piano Roll resolved the wrong source or instrument");
+        const auto note = notes().front();
+        auto changed = note.data;
+        changed.start.value += 9;
+        const auto old_snap = roll.snap;
+        roll.snap = 9;
+        state.selection.notes = {note.id};
+        require(nudge(juce::KeyPress(juce::KeyPress::rightKey)), "Piano Roll did not move the rack note");
+        roll.snap = old_snap;
+        require(rack.cell_at(rack.project(*rack.selected_lane()), 0, *rack.selected_lane()).complex,
+                "Rack failed to mark off-grid edits");
+        rack.mouseDown(mouse(rack, first));
+        rack.mouseUp(mouse(rack, first));
+        require(notes().front().id == note.id && notes().front().data == changed, "An ambiguous step deleted a note");
+        const auto before_resolution = state.view.revision;
+        rack.resolution.setSelectedId(5, juce::dontSendNotification);
+        rack.resolution.onChange();
+        require(state.view.revision == before_resolution && notes().front().data == changed, "Grid resolution changed notes");
+        rack.keyPressed(juce::KeyPress(juce::KeyPress::downKey));
+        rack.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey));
+        const auto& lane = *rack.selected_lane();
+        require(lane.track == melody && find_source(*state.view.project, lane.source)->notes.size() == 1,
+                "Keyboard step edit used the wrong lane");
+
+        rack.place.onClick();
+        const auto origin = juce::Point<int>{header_width + 3, ruler_height + 12};
+        const auto shift = origin.translated(static_cast<int>(arrangement.timeline.x(960) - arrangement.timeline.x(0)), 0);
+        arrangement.mouseDown(mouse(arrangement, origin));
+        arrangement.mouseDrag(mouse(arrangement, shift, 1, origin, true));
+        arrangement.mouseUp(mouse(arrangement, shift));
+        require(state.view.project->pattern_placements.front().start == Tick{960}, "Arrangement drag did not move the pattern");
+        dispatch(undo);
+        require(state.view.project->pattern_placements.front().start == Tick{}, "Undo did not restore the pattern position");
+        for (int i = 1; i < 8; ++i) dispatch(duplicate_linked);
+        dispatch(make_unique);
+        const auto composition = state.view.project;
+        require(composition->pattern_placements.size() == 8 && composition->patterns.size() == 2 &&
+            composition->pattern_placements.front().pattern != composition->pattern_placements.back().pattern,
+            "Arrangement did not produce seven linked occurrences and an independent fill");
+        const auto destination = evidence.getChildFile("blank-workflow.kj");
+        state.save(destination.getFullPathName().toWideCharPointer());
+        require(load(destination) && *state.view.project == *composition && !state.dirty(), "Save/reopen changed the pattern graph");
+        auto render = render_signal(*state.view.project, {48'000, {}, true}, state.devices);
+        require(render.audio.channels() == 2 && render.scheduled_note_frames > 0, "Stereo arrangement render was empty");
+        save_wave(evidence.getChildFile("blank-workflow.wav").getFullPathName().toWideCharPointer(), render.audio);
+        require(load(fixture, true), "Cannot reopen the production fixture");
+        show_channel_rack();
+        const auto before_loop = state.view;
+        const auto pre_dirty = state.dirty();
+        juce::String profile = "BLOCKED: No usable audio endpoint for the pattern callback.";
+        if (transport.open()) {
+            const auto preparation_started = std::chrono::steady_clock::now();
+            const auto arrangement_plan = prepare_playback(*before_loop.project, 48'000, state.devices);
+            require(std::ranges::any_of(arrangement_plan.voices, [](const auto& voice) { return voice.tail_end > voice.end; }),
+                    "Pattern schedule omitted one-shot or release tails");
+            const auto preparation_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - preparation_started).count();
+            std::vector<std::pair<std::uint64_t, int>> boundaries;
+            for (const auto& voice : arrangement_plan.voices) {
+                boundaries.emplace_back(voice.begin, 1);
+                boundaries.emplace_back(voice.tail_end, -1);
+            }
+            std::ranges::sort(boundaries);
+            int active_voices = 0, peak_voices = 0;
+            for (const auto& boundary : boundaries) {
+                active_voices += boundary.second;
+                peak_voices = std::max(peak_voices, active_voices);
+            }
+            std::size_t decoded_bytes = 0;
+            for (const auto& asset : before_loop.project->assets)
+                if (asset.content) decoded_bytes += asset.content->samples().size_bytes();
+            const auto started = std::chrono::steady_clock::now();
+            const auto loop = transport.loop_pattern(state.selection.pattern, state.view.project);
+            require(loop == TransportError::none, "Pattern loop did not start");
+            const auto preparing_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - started).count();
+            const auto concurrent = [project = state.view.project, this] {
+                return render_signal(*project, {48'000, {}, true}, state.devices);
+            };
+            auto offline = std::async(std::launch::async, concurrent);
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            bool wrapped = false;
+            Tick previous{};
+            while (!wrapped && std::chrono::steady_clock::now() < deadline) {
+                timerCallback();
+                const auto now = transport.position();
+                wrapped = now < previous && previous.value > 1920;
+                previous = now;
+                juce::Thread::sleep(5);
+            }
+            require(wrapped && transport.running() && transport.observed_signal(), "Pattern callback did not loop with signal");
+            require(offline.get().scheduled_note_frames > 0, "Concurrent arrangement render was empty");
+            require(state.view.project == before_loop.project && state.view.revision == before_loop.revision &&
+                    state.dirty() == pre_dirty, "Preview changed project state");
+            const auto* active_pattern = find_pattern(*before_loop.project, state.selection.pattern);
+            const auto sample_note = find_source(*before_loop.project, active_pattern->lanes.front().source)->notes.front();
+            const auto edit_start = std::chrono::steady_clock::now();
+            for (unsigned i = 0; i < 10; ++i) {
+                auto data = sample_note.data;
+                data.velocity = 74 + i;
+                state.commit({EditNote{sample_note.id, data}});
+                require(transport.running(), "Step edit stopped the running pattern");
+            }
+            const auto edit_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - edit_start).count();
+            for (unsigned i = 0; i < 10; ++i) state.history(false);
+            require(*state.view.project == *before_loop.project && state.dirty() == pre_dirty,
+                    "Undo did not restore the edits made during the loop");
+            profile = "PASS: mixed sampler and synth loop with concurrent offline render and ten live MIDI edits. "
+                "Arrangement preparation: " + juce::String(preparation_us) + " us, "
+                + juce::String(arrangement_plan.voices.size()) + " prepared occurrences, "
+                + juce::String(peak_voices) + " concurrent voices, " + juce::String(decoded_bytes) + " decoded bytes. "
+                "Loop handoff: " + juce::String(preparing_us) + " us. Ten edit handoffs: " + juce::String(edit_us) +
+                " us. " + transport.profile();
+            transport.stop();
+            dispatch(play);
+            require(transport.running() && transport.pattern_context().value == 0,
+                    "Arrangement playback did not resume after leaving loop mode");
+            dispatch(stop);
+        }
+        timerCallback();
+        rack.resolution.setSelectedId(3, juce::dontSendNotification);
+        rack.resolution.onChange();
+        rack.open_roll();
+        require(image(*this, evidence.getChildFile("rack-light-1280x800.png"), 1), "Light rack capture failed");
+        dark = true;
+        change_theme();
+        setSize(850, 600);
+        show_piano = false;
+        resized();
+        require(image(*this, evidence.getChildFile("rack-dark-850x600-150pct.png"), 1.5f), "Compact rack capture failed");
+        evidence.getChildFile("workflow.txt").replaceWithText("PASS: Channel Rack gestures, history, shared source, "
+            "step velocity, placement repetition, variation, save/reopen and stereo export.\n" + profile);
+        return true;
+    } catch (const std::exception& e) {
+        evidence.getChildFile("workflow.txt").replaceWithText("FAIL: " + juce::String(e.what()));
+        std::cerr << "Channel Rack: " << e.what() << '\n';
+        return false;
+    }
+}
 
 bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
     try {
@@ -730,9 +936,20 @@ int Workspace::verify_native(const juce::File& folder) {
         require(audition && audition->isEnabled(), "The native selection did not enable sample audition");
         click(assets_button.getBounds().getCentre());
         require(!assets.isVisible(), "Win32 click did not close the asset library");
+        require(load(bundled.getSiblingFile("yard-signal.kj"), true), "Cannot load native Channel Rack fixture");
+        show_channel_rack();
+        const auto* lane_model = rack.selected_lane();
+        require(lane_model != nullptr, "The native rack did not select a lane");
+        const auto source_id = lane_model->source;
+        const auto count = find_source(*state.view.project, source_id)->notes.size();
+        const auto cell = getLocalPoint(&rack, juce::Point<int>{rack.step_x(1) + 10, rack.row_y(0) + 12});
+        require(getComponentAt(cell) == &rack, "The native step grid was covered");
+        click(cell);
+        require(find_source(*state.view.project, source_id)->notes.size() == count + 1,
+                "Win32 mouse messages did not create a canonical rack note");
         const auto dpi = GetDpiForWindow(window);
         removeFromDesktop();
-        log.replaceWithText("PASS: Win32 mouse messages through the JUCE peer toggled Patterns and Assets, selected a sample and inserted two notes at DPI "
+        log.replaceWithText("PASS: Win32 mouse messages through the JUCE peer toggled Patterns and Assets, selected a sample, edited the piano roll and toggled a canonical rack step at DPI "
                            + juce::String(dpi) + ". Dedicated desktop, no physical pointer movement.");
         return 0;
     } catch (const std::exception& e) {
@@ -1000,17 +1217,18 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         require(!fixture.exists() && !saved.exists(), "Use a fresh isolated live verification directory");
         const auto production = mode == "--verify-production-live";
         const auto asset_workflow = mode == "--verify-assets-live";
+        const auto rack_workflow = mode == "--verify-rack-live";
         const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                 .getSiblingFile(asset_workflow ? "after-hours.kj" :
+                                 .getSiblingFile(asset_workflow || rack_workflow ? "after-hours.kj" :
                                      production ? "copper-coast.kj" : "live-session.kj");
         require(bundled.copyFileTo(fixture), "Cannot copy the bundled live fixture");
-        if (asset_workflow)
+        if (asset_workflow || rack_workflow)
             require(bundled.getSiblingFile("after-hours.kj.kj-assets").copyDirectoryTo(folder.getChildFile("fixture.kj.kj-assets")),
                     "Cannot copy the bundled audio objects");
         setSize(1280, 800);
         require(load(fixture, true), "Cannot load the isolated live fixture");
         if (mode == "--verify-patterns") state.replace(Project{"Pattern Parity", 120'000, 1, {}});
-        else if (!production && !asset_workflow) dispatch(add_track); // Deliberately unsaved workspace edit.
+        else if (!production && !asset_workflow && !rack_workflow) dispatch(add_track); // Deliberately unsaved workspace edit.
         const auto agent = mode == "--verify-mcp-agent";
         const auto initial = state.view.project;
         const ClipId selected{agent ? 4u : 2u};
@@ -1072,6 +1290,34 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             require(pending.has_value(), "Expected an IPC pairing request");
             live.decide(pending->ticket, true, write);
         };
+        if (rack_workflow) {
+            checkpoint("rack-read", [&] { approve(false); });
+            checkpoint("rack-write", [&] { approve(false); });
+            checkpoint("rack-edit", [&] {
+                show_channel_rack();
+                rack.choose_row(0);
+                const auto* lane = rack.selected_lane();
+                require(lane && rack.cell_at(rack.project(*lane), 0, *lane).note,
+                        "MCP note is absent from the rack projection");
+                rack.roll.onClick();
+                require(state.selection.editing(*state.view.project).source->id == lane->source,
+                        "MCP note source is absent from Piano Roll");
+                rack.select_step(0, false);
+                rack.velocity.setValue(66);
+                rack.apply_velocity.onClick();
+                require(image(*this, folder.getChildFile("mcp-channel-rack.png"), 1), "Could not capture MCP rack");
+            });
+            checkpoint("rack-final", [&] {
+                const auto& placements = state.view.project->pattern_placements;
+                require(placements.size() == 8 && placements.front().pattern != placements.back().pattern,
+                        "MCP variation did not reach the arrangement");
+                state.save(saved.getFullPathName().toWideCharPointer());
+            });
+            stop_live();
+            report_file.replaceWithText("PASS: authorized MCP pattern edits reached the rack and Piano Roll. "
+                                        "A rack velocity edit was published and the independent variation saved.");
+            return 0;
+        }
         if (asset_workflow) {
             require(initial->assets.size() == 4 && initial->assets.front().content, "Fixture audio was unavailable");
             state.selection.choose(initial->tracks.front().id, initial->tracks.front().clips.front().id, false);

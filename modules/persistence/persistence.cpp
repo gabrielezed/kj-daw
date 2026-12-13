@@ -104,6 +104,8 @@ Project read_records(std::istream& stream, unsigned format) {
 
     Track* track = nullptr;
     MidiSource* source = nullptr;
+    Pattern* pattern = nullptr;
+    bool pattern_section = false;
     std::size_t device_bytes{};
     const auto record_limit = format == 1 ? max_entities : 2 * max_entities + 2 * max_timing_points;
     for (std::size_t count = 0;; ++count) {
@@ -116,7 +118,23 @@ Project read_records(std::istream& stream, unsigned format) {
             break;
         }
         if (count == record_limit) throw Error(ErrorCode::limit, "Too many project records");
-        if (format >= 3 && kind == "tempo" && project.meters.empty() && !source && !track) {
+        if (format >= 7 && kind == "pattern" && project.pattern_placements.empty()) {
+            pattern_section = true;
+            project.patterns.push_back({{record.integer<std::uint64_t>()}, record.name(),
+                                        {record.integer<std::int64_t>()}, {}});
+            pattern = &project.patterns.back();
+        } else if (format >= 7 && kind == "pattern-lane" && pattern) {
+            pattern->lanes.push_back({{record.integer<std::uint64_t>()}, record.name(),
+                                      {record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()}});
+        } else if (format >= 7 && kind == "pattern-placement") {
+            pattern_section = true;
+            pattern = nullptr;
+            project.pattern_placements.push_back({{record.integer<std::uint64_t>()},
+                                                  {record.integer<std::uint64_t>()},
+                                                  {record.integer<std::int64_t>()}});
+        } else if (pattern_section) {
+            throw Error(ErrorCode::format, "Unexpected record in pattern section");
+        } else if (format >= 3 && kind == "tempo" && project.meters.empty() && !source && !track) {
             if (project.tempos.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many tempo points");
             project.tempos.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
                                       record.integer<unsigned>()});
@@ -262,6 +280,22 @@ void write_project(std::ostream& stream, const Project& project) {
             });
         }
     }
+    for (const auto& pattern : project.patterns) {
+        emit([&](auto& line) {
+            line << "pattern " << pattern.id.value << ' ' << std::quoted(pattern.name) << ' '
+                 << pattern.length.value << '\n';
+        });
+        for (const auto& lane : pattern.lanes)
+            emit([&](auto& line) {
+                line << "pattern-lane " << lane.id.value << ' ' << std::quoted(lane.name) << ' '
+                     << lane.track.value << ' ' << lane.source.value << '\n';
+            });
+    }
+    for (const auto& placement : project.pattern_placements)
+        emit([&](auto& line) {
+            line << "pattern-placement " << placement.id.value << ' ' << placement.pattern.value
+                 << ' ' << placement.start.value << '\n';
+        });
     stream.write("end\n", 4);
     if (!stream) throw Error(ErrorCode::io, "Project write failed");
 }

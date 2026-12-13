@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory)][string]$Headless,
     [Parameter(Mandatory)][string]$Faults,
     [Parameter(Mandatory)][string]$Fixture,
+    [Parameter(Mandatory)][string]$PatternFixture,
     [Parameter(Mandatory)][string]$Work
 )
 
@@ -249,4 +250,15 @@ New-Item -ItemType HardLink -Path $audio -Target $object | Out-Null
 Run @('import-audio', $copy, $audio, 'Alias') 'regular file with one name' 1
 Remove-Item -LiteralPath $audio
 Run @('import-audio', $copy, (Join-Path $root './asset-input.wav'), 'Traversal') 'unsupported path component' 1
+
+$path = Join-Path $root 'pattern-recovery.kj'
+Run @('migrate', $PatternFixture, $path)
+$before = (& $Headless inspect $path | Out-String)
+Assert ($LASTEXITCODE -eq 0 -and $before -match 'pattern-placement') 'The pattern fixture did not reopen'
+Interrupt pattern-save $path 'ready'
+Run @('recover', $path, 'status') 'saved=yes candidate=yes interrupted=yes'
+Run @('recover', $path, 'publish')
+$after = (& $Headless inspect $path | Out-String)
+Assert ($LASTEXITCODE -eq 0 -and $after -ceq $before.Replace('"Main Signal"', '"Recovered Signal"')) 'Pattern recovery changed relationships, allocators or assets'
+Run @('list-assets', $path) '"availability":"available"'
 Write-Output "Process recovery verified in $root"
