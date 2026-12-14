@@ -1837,7 +1837,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
 
 } // namespace kj::ui
 
-#ifdef KJ_ENABLE_LIVE_VERIFICATION
+#ifdef KJ_VST3_HOST
+#include "../vst3/fixture_editor.hpp"
 int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
     using namespace std::chrono_literals;
     const auto report = folder.getChildFile("desktop-live.txt");
@@ -1872,23 +1873,45 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             audition_note(60, 100, track);
             wait([&] { return transport.observed_audition(); });
         });
+        checkpoint("rack", [&] {
+            if (state.view.project->patterns.size() != 1) throw std::runtime_error("Expected a shared MIDI pattern");
+            const auto& pattern = state.view.project->patterns.front();
+            state.selection.pattern = pattern.id;
+            show_channel_rack();
+            rack.choose_row(0);
+            const auto* lane = rack.selected_lane();
+            if (!lane || lane->track != edited_track || !rack.cell_at(rack.project(*lane), 0, *lane).note)
+                throw std::runtime_error("VST3 note missing from Channel Rack");
+            rack.roll.onClick();
+            if (!state.selection.editing(*state.view.project).source ||
+                state.selection.editing(*state.view.project).source->id != lane->source)
+                throw std::runtime_error("VST3 lane did not reach Piano Roll");
+            dispatch(mixer_view);
+            if (!show_mixer) throw std::runtime_error("Mixer did not open for the pattern");
+        });
         checkpoint("check-editor", [&] {
             if (!device_window || pending_device())
                 throw std::runtime_error("Independent candidate disturbed the editor");
         });
-        checkpoint("save", [&] {
+        checkpoint("pending-editor", [&] {
             if (!device_window) show_device_editor(state.view.project->tracks.front().id);
-            if (!device_window) throw std::runtime_error("Could not reopen the editor");
+            if (!device_window || !kj::test::edit_fixture_level(*device_window, pending_device))
+                throw std::runtime_error("Could not observe the original editor's pending fixture gesture");
+        });
+        checkpoint("save", [&] {
+            const auto prior = state.view.revision;
             const std::filesystem::path path(folder.getChildFile("saved.kj").getFullPathName().toWideCharPointer());
             save_project_to(path, {});
-            if (state.dirty() || !std::filesystem::exists(path)) throw std::runtime_error("Project was not saved");
+            if (state.dirty() || !std::filesystem::exists(path) || state.view.revision != prior + 1 || device_window ||
+                load_project(path).tracks.front().instrument != state.view.project->tracks.front().instrument)
+                throw std::runtime_error("Pending editor state did not reach the saved revision");
         });
         checkpoint("finish", [&] {
             bool closed = false;
             request_app_close([&] { closed = true; });
             wait([&] { return closed; });
         });
-        report.replaceWithText("PASS blank-track editor and audition, candidate independent of open editor, save and cooperative close.");
+        report.replaceWithText("PASS blank-track editor and audition, pattern rack, Piano Roll, mixer, independent candidate with editor open, pending checkpoint on save and cooperative close.");
         return 0;
     } catch (const std::exception& error) {
         report.replaceWithText("FAIL " + juce::String(error.what()));

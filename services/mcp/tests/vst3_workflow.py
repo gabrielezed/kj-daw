@@ -54,14 +54,27 @@ async def run(args):
                 op("devices.set-parameter", track=track, parameter=level, value="f:0.2"),
             ])
             await step(directory, "editor", app)
-            clip = await tool("commit_transaction", base=assigned["revision"], operations=[
-                op("clips.add", track=track, name="Phrase", start=0, length=15360),
+            native = await tool("commit_transaction", base=assigned["revision"], operations=[
+                op("tracks.add", name="Native track"),
+                op("patterns.add", name="Shared phrase", length=15360),
             ])
-            clip_id = clip["created"][0]
-            edited = await tool("commit_transaction", base=clip["revision"], operations=[
-                op("midi.add-note", clip=clip_id, start=0, duration=15360, pitch=60, velocity=100),
+            native_track, pattern = native["created"]
+            lanes = await tool("commit_transaction", base=native["revision"], operations=[
+                op("pattern-lanes.add", pattern=pattern, track=track, name="VST3 lane", source="0"),
+                op("pattern-lanes.add", pattern=pattern, track=native_track, name="Native lane", source="0"),
+                op("pattern-placements.add", pattern=pattern, start=0),
+                op("tracks.set-mute", track=native_track, mute=1),
+            ])
+            lane_items = (await tool("query", kind="pattern_lanes", base=lanes["revision"], parent=pattern))["items"]
+            edited = await tool("commit_transaction", base=lanes["revision"], operations=[
+                op("sources.add-note", source=row["sourceId"], start=start, duration=duration, pitch=60, velocity=100)
+                for row in lane_items for start, duration in ((0, 120), (240, 15120))
             ])
             base = edited["revision"]
+            await step(directory, "rack", app)
+            preview = await tool("transport_control", action="loop-pattern", pattern_id=pattern)
+            assert preview["accepted"], preview
+            await tool("transport_control", action="stop")
             await tool("transport_control", action="play")
             with anyio.fail_after(8):
                 while True:
@@ -85,7 +98,14 @@ async def run(args):
             changed = await tool("commit_transaction", base=base, operations=operations)
             undone = await tool("undo", base=changed["revision"])
             assert (await tool("query", kind="devices", base=undone["revision"]))["items"] == after["items"]
+            await step(directory, "pending-editor", app)
+            await tool("render_audio", base=undone["revision"], profile="production-stereo", error="conflict")
+            await tool("commit_transaction", base=undone["revision"], operations=operations, error="conflict")
             await step(directory, "save", app)
+            saved_revision = (await invoke(client, "session_status"))["revision"]
+            assert int(saved_revision) == int(undone["revision"]) + 1
+            saved_device = (await tool("query", kind="devices", base=saved_revision))["items"][0]["instrument"]
+            assert saved_device["parameters"][level] == 0.75, saved_device
             (directory / "results.json").write_text(json.dumps(
                 dict(candidate=measured, committed=original, transport=active, undo=undone), indent=2))
             await step(directory, "finish", app)

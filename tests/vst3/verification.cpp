@@ -9,12 +9,14 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
+#include "fixture_editor.hpp"
 
 namespace {
 using namespace kj;
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
+
 
 template<class Function>
 void rejects(Function operation, ErrorCode expected, const char* message) {
@@ -82,9 +84,16 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
             window.setContentOwned(editor.first.release(), true);
             window.setVisible(true);
             require(!editor.second(), "Opening the editor generated a spurious checkpoint");
+            const auto from_gesture = kj::test::edit_fixture_level(window, editor.second);
+            require(from_gesture.has_value(), "Original editor slider change was not checkpointed");
+            const auto level = std::ranges::find(provider->parameters, "Level", &ParameterDescriptor::label);
+            require(level != provider->parameters.end(), "Level descriptor missing");
+            const auto* gesture = device_value(*from_gesture, level->id);
+            require(gesture && std::get<double>(*gesture) > 0.6 && std::get<double>(*gesture) < 0.9,
+                "The original editor gesture did not update its canonical parameter");
             window.setVisible(false);
         }
-        report("Original editor attached and released before MIDI content.");
+        report("Original editor attached and released before MIDI content. Captured the actual new level from the attached fixture editor slider.");
 
         const auto level = std::ranges::find(provider->parameters, "Level", &ParameterDescriptor::label);
         require(level != provider->parameters.end(), "Level was absent from bounded parameter discovery");

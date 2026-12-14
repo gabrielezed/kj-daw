@@ -62,10 +62,12 @@ public:
     }
 
 private:
-    struct Surface final : juce::AudioProcessorEditor {
-        explicit Surface(Fixture& fixture) : AudioProcessorEditor(fixture) {
+    struct Surface final : juce::AudioProcessorEditor, private juce::Timer {
+        explicit Surface(Fixture& fixture) : AudioProcessorEditor(fixture), fixture(fixture) {
             addAndMakeVisible(slider);
             slider.setName("Fixture output level");
+            slider.setSliderStyle(juce::Slider::LinearHorizontal);
+            slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
             slider.setRange(0, 1, 0.01);
             slider.setValue(fixture.level->get(), juce::dontSendNotification);
             slider.onDragStart = [&fixture] { fixture.level->beginChangeGesture(); };
@@ -74,8 +76,26 @@ private:
             };
             slider.onDragEnd = [&fixture] { fixture.level->endChangeGesture(); };
             setSize(440, 130);
+            startTimerHz(30);
         }
+
         void resized() override { slider.setBounds(getLocalBounds().reduced(18)); }
+
+    private:
+        void timerCallback() override {
+            const auto* peer = getPeer();
+            if (!peer || !IsWindowVisible(static_cast<HWND>(peer->getNativeHandle()))) return;
+            // Deliberately drive the original slider from its own editor thread
+            // after ABI attachment. Ordinary mouse interaction still uses the same slider.
+            if (GetPropW(static_cast<HWND>(peer->getNativeHandle()), L"KJ ABI fixture: edit level") == nullptr) return;
+            RemovePropW(static_cast<HWND>(peer->getNativeHandle()), L"KJ ABI fixture: edit level");
+            fixture.level->beginChangeGesture();
+            slider.setValue(0.75, juce::sendNotificationSync);
+            fixture.level->endChangeGesture();
+            stopTimer();
+        }
+
+        Fixture& fixture;
         juce::Slider slider;
     };
 
