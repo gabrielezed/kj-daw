@@ -9,7 +9,7 @@ import anyio
 from mcp.client import Client
 
 from conformance import parameters
-from live_workflow import desktop, invoke, marker, op, step
+from live_workflow import desktop, invoke, marker, op
 
 
 async def run(args):
@@ -29,6 +29,19 @@ async def run(args):
 
             async def tool(name, **kwargs):
                 return await invoke(client, name, session=session, **kwargs)
+
+            async def step(name):
+                (directory / f"{name}.request").touch()
+                try:
+                    with anyio.fail_after(20):
+                        while not (directory / f"{name}.done").is_file():
+                            assert app.poll() is None, f"Desktop exited during {name}"
+                            await anyio.sleep(0.01)
+                except (AssertionError, TimeoutError):
+                    report = directory / "desktop-live.txt"
+                    if report.is_file():
+                        print(report.read_text(), flush=True)
+                    raise
 
             async def completed(kind, job):
                 with anyio.fail_after(10):
@@ -53,7 +66,7 @@ async def run(args):
                 op("devices.assign-instrument", track=track, type=instrument["id"]),
                 op("devices.set-parameter", track=track, parameter=level, value="f:0.2"),
             ])
-            await step(directory, "editor", app)
+            await step("editor")
             native = await tool("commit_transaction", base=assigned["revision"], operations=[
                 op("tracks.add", name="Native track"),
                 op("patterns.add", name="Shared phrase", length=15360),
@@ -71,18 +84,23 @@ async def run(args):
                 for row in lane_items for start, duration in ((0, 120), (240, 15120))
             ])
             base = edited["revision"]
-            await step(directory, "rack", app)
-            preview = await tool("transport_control", action="loop-pattern", pattern_id=pattern)
-            assert preview["accepted"], preview
-            await tool("transport_control", action="stop")
-            await tool("transport_control", action="play")
-            with anyio.fail_after(8):
-                while True:
-                    active = await tool("transport_status")
-                    if active["positionTicks"] > 0 and active["state"] == "playing":
-                        break
-                    await anyio.sleep(0.01)
-            assert active["activeRevision"] == base
+            await step("rack")
+            active = None
+            if (directory / "audio-device-blocked").is_file():
+                print("BLOCKED: hosted audio-device audition and playback; continuing editor and MCP rendering.",
+                      flush=True)
+            else:
+                preview = await tool("transport_control", action="loop-pattern", pattern_id=pattern)
+                assert preview["accepted"], preview
+                await tool("transport_control", action="stop")
+                await tool("transport_control", action="play")
+                with anyio.fail_after(8):
+                    while True:
+                        active = await tool("transport_status")
+                        if active["positionTicks"] > 0 and active["state"] == "playing":
+                            break
+                        await anyio.sleep(0.01)
+                assert active["activeRevision"] == base
             operations = [op("devices.set-parameter", track=track, parameter=level, value="f:0.4")]
             await tool("preview_transaction", base=base, operations=operations)
             candidate = await tool("render_audio", base=base, profile="production-stereo", operations=operations)
@@ -92,23 +110,23 @@ async def run(args):
             for channels, target in ((measured, 0.4), (original, 0.2)):
                 assert abs(channels[0]["measurements"]["peakLinear"] - target) < 0.001, channels
                 assert abs(channels[1]["measurements"]["peakLinear"] - target / 2) < 0.001, channels
-            await step(directory, "check-editor", app)
+            await step("check-editor")
             after = await tool("query", kind="devices", base=base)
             assert after["items"][0]["instrument"]["parameters"][level] == 0.2
             changed = await tool("commit_transaction", base=base, operations=operations)
             undone = await tool("undo", base=changed["revision"])
             assert (await tool("query", kind="devices", base=undone["revision"]))["items"] == after["items"]
-            await step(directory, "pending-editor", app)
+            await step("pending-editor")
             await tool("render_audio", base=undone["revision"], profile="production-stereo", error="conflict")
             await tool("commit_transaction", base=undone["revision"], operations=operations, error="conflict")
-            await step(directory, "save", app)
+            await step("save")
             saved_revision = (await invoke(client, "session_status"))["revision"]
             assert int(saved_revision) == int(undone["revision"]) + 1
             saved_device = (await tool("query", kind="devices", base=saved_revision))["items"][0]["instrument"]
             assert saved_device["parameters"][level] == 0.75, saved_device
             (directory / "results.json").write_text(json.dumps(
                 dict(candidate=measured, committed=original, transport=active, undo=undone), indent=2))
-            await step(directory, "finish", app)
+            await step("finish")
         assert app.wait(timeout=10) == 0
     print((directory / "desktop-live.txt").read_text())
 

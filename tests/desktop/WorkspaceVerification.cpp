@@ -1864,14 +1864,20 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             if (folder.getChildFile(juce::String(name) + ".done").create().failed())
                 throw std::runtime_error("Could not acknowledge desktop step");
         };
+        bool has_device = false;
         checkpoint("editor", [&] {
             if (state.view.project->tracks.size() != 1 || !state.view.project->sources.empty())
                 throw std::runtime_error("Expected blank track before editor setup");
             const auto track = state.view.project->tracks.front().id;
             show_device_editor(track);
             if (!device_window || !device_window->isVisible()) throw std::runtime_error("Original editor was not shown");
-            audition_note(60, 100, track);
-            wait([&] { return transport.observed_audition(); });
+            has_device = transport.open();
+            if (has_device) {
+                audition_note(60, 100, track);
+                wait([&] { return transport.observed_audition(); });
+            } else if (folder.getChildFile("audio-device-blocked").replaceWithText(transport.error()) == false) {
+                throw std::runtime_error("Could not record the unavailable audio endpoint");
+            }
         });
         checkpoint("rack", [&] {
             if (state.view.project->patterns.size() != 1) throw std::runtime_error("Expected a shared MIDI pattern");
@@ -1911,7 +1917,8 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             request_app_close([&] { closed = true; });
             wait([&] { return closed; });
         });
-        report.replaceWithText("PASS blank-track editor and audition, pattern rack, Piano Roll, mixer, independent candidate with editor open, pending checkpoint on save and cooperative close.");
+        report.replaceWithText("PASS blank-track editor, pattern rack, Piano Roll, mixer, independent candidate with editor open, pending checkpoint on save and cooperative close.\n" +
+            juce::String(has_device ? "PASS device audition and playback." : "BLOCKED device audition and playback: no usable endpoint."));
         return 0;
     } catch (const std::exception& error) {
         report.replaceWithText("FAIL " + juce::String(error.what()));
