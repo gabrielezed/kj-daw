@@ -33,7 +33,7 @@ void validate(const DeviceState& state) {
 }
 
 const InstrumentProvider& reference_sine() {
-    static constexpr InstrumentProvider provider{"kj.reference-sine", "Reference Sine", 1, {}, prepare_instrument, validate};
+    static const InstrumentProvider provider{"kj.reference-sine", "Reference Sine", 1, {}, prepare_instrument, validate};
     return provider;
 }
 

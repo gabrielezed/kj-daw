@@ -6,6 +6,8 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <shared_mutex>
+#include <functional>
 #include <span>
 #include <stop_token>
 #include <type_traits>
@@ -25,17 +27,33 @@ struct DeviceAudioBinding {
     AudioAssetId asset;
     bool operator==(const DeviceAudioBinding&) const = default;
 };
+class DeviceBlob {
+public:
+    DeviceBlob() = default;
+    DeviceBlob(std::initializer_list<std::uint8_t> bytes) : DeviceBlob(std::vector(bytes)) {}
+    DeviceBlob(std::vector<std::uint8_t> bytes)
+        : bytes_(bytes.empty() ? nullptr : std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes))) {}
+    std::span<const std::uint8_t> view() const noexcept { return bytes_ ? std::span(*bytes_) : std::span<const std::uint8_t>{}; }
+    std::size_t size() const noexcept { return view().size(); }
+    bool empty() const noexcept { return !bytes_; }
+    bool operator==(const DeviceBlob& other) const {
+        return bytes_ == other.bytes_ || std::ranges::equal(view(), other.view());
+    }
+private:
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes_;
+};
+
 struct DeviceState {
     std::string type; // Fully qualified provider/device identifier. Empty selects the composition default.
     unsigned schema{};
     std::vector<DeviceParameter> parameters{};
-    std::vector<std::uint8_t> opaque{};
+    DeviceBlob opaque{};
     std::vector<DeviceAudioBinding> audio_bindings{};
     bool operator==(const DeviceState&) const = default;
 };
 
 inline constexpr std::size_t device_max_parameters = 64;
-inline constexpr std::size_t device_max_opaque = 8192;
+inline constexpr std::size_t device_max_opaque = 256 * 1024;
 inline constexpr std::size_t device_max_audio_bindings = 8;
 inline constexpr unsigned device_max_tail_seconds = 120;
 inline constexpr unsigned device_default_tail_seconds = 2;
@@ -150,13 +168,17 @@ struct InstrumentProvider {
     unsigned schema;
     std::span<const ParameterDescriptor> parameters;
     PreparedInstrument (*prepare)(const DeviceState&, unsigned);
-    void (*validate)(const DeviceState&){};
+    std::function<void(const DeviceState&)> validate{};
     DeviceState (*migrate)(const DeviceState&){};
     std::span<const AudioBindingDescriptor> audio_bindings{};
     PreparedInstrument (*prepare_with_audio)(const DeviceState&, unsigned, std::span<const ResolvedAudioAsset>){};
     unsigned post_note_seconds{device_default_tail_seconds};
-    std::unique_ptr<RetainedProcessor> (*create_processor)(const DeviceState&, ProcessorSetup){};
+    std::function<std::unique_ptr<RetainedProcessor>(const DeviceState&, ProcessorSetup)> create_processor{};
     ProcessorAffinity affinity{};
+    // Sparse overrides let an opaque checkpoint own the baseline parameter values.
+    bool sparse_parameters{};
+    std::function<DeviceState()> initial_state{};
+    std::string_view publisher{}, version{}, fingerprint{};
 };
 
 // Explicit compatibility capability. Only the composition root installs one.
@@ -175,7 +197,11 @@ public:
         : DeviceCatalog(std::span(instruments.begin(), instruments.size()), default_type, historical) {}
     DeviceCatalog(std::span<const InstrumentProvider* const> instruments, std::string_view default_type,
                   HistoricalInstrument historical = {});
-    std::span<const InstrumentProvider* const> instruments() const noexcept { return instruments_; }
+    DeviceCatalog(const DeviceCatalog&);
+    DeviceCatalog& operator=(const DeviceCatalog&) = delete;
+    std::vector<const InstrumentProvider*> instruments() const;
+    // Registrations are immutable and append-only for the lifetime of the catalog.
+    void admit(std::shared_ptr<const InstrumentProvider>);
     const InstrumentProvider* find(std::string_view type) const noexcept;
     const InstrumentProvider* resolve(const DeviceState&) const noexcept;
     DeviceState defaults(std::string_view type) const;
@@ -186,7 +212,9 @@ public:
     std::string_view default_type() const noexcept { return default_; }
 
 private:
+    mutable std::shared_mutex mutex_;
     std::vector<const InstrumentProvider*> instruments_;
+    std::vector<std::shared_ptr<const InstrumentProvider>> owned_;
     std::string default_;
     HistoricalInstrument historical_;
 };

@@ -270,6 +270,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
+    state.require_synchronized = [this] {
+        if (!applying_device && pending_device && pending_device())
+            throw Error(ErrorCode::conflict, "Apply or close the instrument editor before changing or rendering this revision");
+    };
     mixer.report = arrangement.report;
     mixer.edit_instrument = [this](TrackId track) { show_instrument(track); };
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
@@ -338,6 +342,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 }
 
 Workspace::~Workspace() {
+    close_device_editor();
     stopTimer();
     close_properties();
     if (preferences) {
@@ -465,6 +470,11 @@ void Workspace::change_theme() {
 }
 
 void Workspace::refresh() {
+    if (device_window && !applying_device) {
+        const auto track = std::ranges::find(state.view.project->tracks, edited_track, &Track::id);
+        if (editor_generation != state.generation || track == state.view.project->tracks.end() ||
+            track->instrument != editor_base) close_device_editor();
+    }
     if (current_generation != state.generation) {
         current_generation = state.generation;
         close_properties();
@@ -674,6 +684,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(zoom_out, "Zoom Out    -");
     } else if (index == 3) {
         m.addItem(add_track, "Add MIDI Track");
+        if (scan_external) m.addItem(scan_instruments, "Manage Plugin Instruments...");
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
     } else if (index == 4) {
         m.addItem(play, transport.running() ? "Pause    Space" : "Play    Space");
@@ -796,6 +807,7 @@ void Workspace::dispatch(int action) {
                 }
             });
         }
+        else if (action == scan_instruments && scan_external) scan_external();
         else if (action == save || action == save_as) save_action(action == save_as);
         else if (action == import_audio) {
             show_assets = true;
@@ -810,6 +822,7 @@ void Workspace::dispatch(int action) {
                         stereo ? "Export stereo PCM16 WAV / 48 kHz" : "Export reference mono PCM16 WAV / 48 kHz",
                         "*.wav", {}, [this, stereo](const auto& f) { export_to(output_file(f, "wav"), stereo); });
         } else if (action == undo || action == redo) {
+            if (!synchronize_device(true)) return;
             if (state.history_available(action == redo)) {
                 rack.cancel(); roll.cancel(); arrangement.cancel();
                 state.history(action == redo);
@@ -923,6 +936,7 @@ void Workspace::review_connection() {
 #endif
 
 void Workspace::request_close(std::function<void()> continuation) {
+    if (!synchronize_device(true)) return;
     if (!state.dirty()) { continuation(); return; }
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     juce::AlertWindow::showAsync(juce::MessageBoxOptions()
@@ -971,6 +985,7 @@ void Workspace::file_dialog(int file_flags, juce::String title, juce::String wil
 }
 
 void Workspace::save_project_to(const std::filesystem::path& destination, std::function<void()> continuation) {
+    if (!synchronize_device(false)) return;
     try {
         state.save(destination);
         report("Saved  /  " + juce_path(destination).getFileName(), false);
@@ -1119,7 +1134,7 @@ void Workspace::export_to(const juce::File& file, bool stereo) {
 }
 
 void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool replace) {
-    if (export_busy || close_after_export) return;
+    if (export_busy || close_after_export || !synchronize_device(false)) return;
     const auto snapshot = state.view.project;
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto task = std::make_shared<ActiveExport>();
@@ -1199,6 +1214,108 @@ void Workspace::show_properties(juce::Point<int> anchor) {
         juce::Rectangle<int>(anchor.x, anchor.y, 1, 1), this);
     properties_popup->setTitle("Inspector");
     properties_popup->enterModalState(isShowing());
+}
+
+namespace {
+class DeviceWindow final : public juce::DocumentWindow {
+public:
+    DeviceWindow(juce::String title, std::function<void()> close)
+        : DocumentWindow(std::move(title), juce::Colours::lightgrey, closeButton), close(std::move(close)) {
+        setUsingNativeTitleBar(true);
+        setResizable(true, true);
+        setResizeLimits(400, 180, 8192, 8192);
+    }
+    void closeButtonPressed() override {
+        auto callback = close;
+        juce::MessageManager::callAsync(std::move(callback));
+    }
+
+private:
+    std::function<void()> close;
+};
+}
+
+void Workspace::set_device_editor(std::function<bool(const InstrumentProvider*)> available, EditorFactory factory) {
+    instrument_editor.has_original = std::move(available);
+    editor_factory = std::move(factory);
+    instrument_editor.open_original = [this](TrackId track) { show_device_editor(track); };
+}
+
+void Workspace::refresh_devices(std::string_view new_type) {
+    // A catalog admission can restore a track without changing the saved project.
+    if (std::ranges::any_of(state.view.project->tracks, [new_type](const Track& track) {
+            return track.instrument.type == new_type;
+        })) transport.invalidate_schedule();
+    refresh();
+}
+
+void Workspace::show_device_editor(TrackId target) {
+    if (device_window && target == edited_track) {
+        device_window->toFront(true);
+        return;
+    }
+    if (!synchronize_device(true)) return;
+    try {
+        const auto track = std::ranges::find(state.view.project->tracks, target, &Track::id);
+        if (track == state.view.project->tracks.end()) return;
+        const auto device = state.devices.effective(track->instrument);
+        auto guard = juce::Component::SafePointer<Workspace>(this);
+        auto content = editor_factory(device, [this](DeviceState next) { apply_device_checkpoint(std::move(next)); },
+            [this, target] { audition_note(60, 100, target); }, [this](juce::String error) { report(error); });
+        const auto window_id = ++editor_window_id;
+        auto window = std::make_unique<DeviceWindow>(juce::String(track->name), [guard, window_id] {
+            if (!guard || guard->editor_window_id != window_id || guard->synchronize_device(true)) return;
+            juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
+                "Discard instrument edits?", "KJ could not capture the editor state. Discard its pending edits?",
+                "Discard edits", "Keep editor open", guard.getComponent(),
+                juce::ModalCallbackFunction::create([guard, window_id](int discard) {
+                    if (guard && guard->editor_window_id == window_id && discard == 1) guard->close_device_editor();
+                }));
+        });
+        edited_track = target;
+        editor_base = track->instrument;
+        editor_generation = state.generation;
+        window->setContentOwned(content.first.release(), true);
+        window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+        pending_device = std::move(content.second);
+        device_window = std::move(window);
+        close_properties();
+        device_window->setVisible(true);
+        device_window->toFront(true);
+    } catch (const std::exception& error) { report(error.what()); }
+}
+
+void Workspace::apply_device_checkpoint(DeviceState captured) {
+    const auto track = std::ranges::find(state.view.project->tracks, edited_track, &Track::id);
+    if (editor_generation != state.generation || track == state.view.project->tracks.end() ||
+        track->instrument != editor_base)
+        throw Error(ErrorCode::conflict, "The instrument editor belongs to an older track revision");
+    const juce::ScopedValueSetter flag(applying_device, true);
+    state.commit({CheckpointDeviceState{edited_track, std::move(captured)}});
+    const auto updated = std::ranges::find(state.view.project->tracks, edited_track, &Track::id);
+    editor_base = updated->instrument;
+}
+
+bool Workspace::synchronize_device(bool close) {
+    if (!pending_device) return true;
+    try {
+        if (auto capture = pending_device()) {
+            apply_device_checkpoint(std::move(*capture));
+            // Reopening reconstructs the native surface from the new canonical state.
+            close = true;
+        }
+        if (close) close_device_editor();
+        return true;
+    } catch (const std::exception& error) {
+        report(juce::String("Instrument edits are pending: ") + error.what());
+        return false;
+    }
+}
+
+void Workspace::close_device_editor() {
+    ++editor_window_id;
+    pending_device = {};
+    device_window.reset();
 }
 
 void Workspace::close_properties() {

@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Added RT-001 retained stereo processing with owner-thread lifecycle support, asynchronous preparation, pending transport intent, independent audition and coordinated shutdown. Verification uses isolated instruments. Production remains native only.
+- Added PLUGIN-001 Windows x64 VST3 instrument discovery, per-session admission, original editors, canonical sound checkpoints, playback and production stereo WAV output. See the [instrument workflow](docs/engineering/vst3-instruments.md).
+
+- Added RT-001 retained stereo processing with owner-thread lifecycle support, asynchronous preparation, pending transport intent, independent audition and coordinated shutdown. Verification of the retained foundation uses isolated instruments.
 
 - Added EXPORT-001 streamed stereo PCM16 WAV export, native progress and cancellation, and explicit local overwrite controls. The desktop full-arrangement and headless stereo routes support long schedules. Historical mono and retained analysis keep their existing limits.
 

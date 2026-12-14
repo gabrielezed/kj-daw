@@ -37,3 +37,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Retained processor foundation](windows-retained-processors.md) records the first fixture and original admission risks.
 
 [RT-001 processor lifecycle, dense replacement and external MCP](windows-processor-lifecycle.md)
+
+[PLUGIN-001 Windows VST3 instruments](windows-vst3-instruments.md)

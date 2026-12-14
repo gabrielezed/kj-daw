@@ -98,6 +98,11 @@ public:
         return !device_failed;
     }
 
+    void invalidate_schedule() {
+        prepared.reset();
+        ++requested;
+    }
+
     void replace_workspace() {
         ++requested;
         stop();

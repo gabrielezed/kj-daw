@@ -119,6 +119,7 @@ public:
 
     void replace(Project project, std::filesystem::path destination = {},
                  std::shared_ptr<ProjectStorage> owner = {}, bool migrate = false) {
+        require_synchronized();
         auto updated = std::make_unique<Session>(std::move(project), devices);
         auto initial = updated->snapshot();
         session = std::move(updated);
@@ -171,6 +172,7 @@ public:
     EditResult commit_result(std::span<const Command> commands, Revision base,
                              std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) {
         if (commands.empty()) return {view, {}};
+        require_synchronized();
         auto result = session->commit(base, commands, creation_limit);
         if (result.state.revision != view.revision) {
             view = result.state;
@@ -182,9 +184,11 @@ public:
         return commit(commands, view.revision);
     }
     EditResult preview(std::span<const Command> commands, Revision base, std::size_t creation_limit) const {
+        require_synchronized();
         return session->preview(base, commands, creation_limit);
     }
     void history(bool redo, Revision base) {
+        require_synchronized();
         view = redo ? session->redo(base) : session->undo(base);
         publish();
     }
@@ -223,6 +227,7 @@ public:
     std::filesystem::path path;
     std::uint64_t generation{};
     std::function<void()> changed;
+    std::function<void()> require_synchronized = [] {};
 
 private:
     std::unique_ptr<Session> session;

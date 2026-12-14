@@ -169,12 +169,13 @@ constexpr std::array operations{
         "pattern-placements.remove", "placement:patternPlacementId"),
 };
 static_assert([] {
-    // Admission and reattachment require locally obtained media handles and have no wire decoders.
-    if (operations.size() + 2 != std::variant_size_v<Command>) return false;
+    // Local media handles and editor-owned opaque checkpoints have no wire decoders.
+    if (operations.size() + 3 != std::variant_size_v<Command>) return false;
     constexpr auto local = command_index<AdmitAudioAsset>(std::make_index_sequence<std::variant_size_v<Command>>{});
     constexpr auto reattach = command_index<ReattachAudioAsset>(std::make_index_sequence<std::variant_size_v<Command>>{});
+    constexpr auto checkpoint = command_index<CheckpointDeviceState>(std::make_index_sequence<std::variant_size_v<Command>>{});
     for (std::size_t i = 0; i < operations.size(); ++i)
-        if (operations[i].kind == local || operations[i].kind == reattach) return false;
+        if (operations[i].kind == local || operations[i].kind == reattach || operations[i].kind == checkpoint) return false;
     for (std::size_t i = 0; i < operations.size(); ++i)
         for (std::size_t j = i + 1; j < operations.size(); ++j)
             if (operations[i].name == operations[j].name || operations[i].kind == operations[j].kind) return false;
@@ -352,7 +353,11 @@ void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, 
         first_type = false;
         stream << "{\"id\":" << std::quoted(provider->id) << ",\"name\":" << std::quoted(provider->name)
             << ",\"schema\":" << provider->schema << ",\"category\":\"instrument\",\"events\":\"midi-notes\","
-               "\"outputs\":1,\"available\":true,\"parameters\":[";
+               "\"outputs\":1,\"available\":true";
+        if (!provider->publisher.empty()) stream << ",\"publisher\":" << std::quoted(provider->publisher);
+        if (!provider->version.empty()) stream << ",\"version\":" << std::quoted(provider->version);
+        if (!provider->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(provider->fingerprint);
+        stream << ",\"parameters\":[";
         bool first = true;
         for (const auto& parameter : provider->parameters) {
             if (!first) stream << ',';

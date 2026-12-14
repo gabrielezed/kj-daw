@@ -41,7 +41,7 @@ TEST_CASE("A separately registered device can use the whole canonical signal and
     CHECK(*session.redo(2).project == *committed.state.project);
     std::stringstream wire;
     auto opaque_project = *committed.state.project;
-    opaque_project.tracks.front().instrument.opaque.resize(500, 0xd5);
+    opaque_project.tracks.front().instrument.opaque = std::vector<std::uint8_t>(500, 0xd5);
     write_project(wire, opaque_project);
     auto reopened = read_project(wire);
     CHECK(reopened == opaque_project);

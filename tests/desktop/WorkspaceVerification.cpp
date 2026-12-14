@@ -1836,3 +1836,63 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
 #endif
 
 } // namespace kj::ui
+
+#ifdef KJ_ENABLE_LIVE_VERIFICATION
+int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
+    using namespace std::chrono_literals;
+    const auto report = folder.getChildFile("desktop-live.txt");
+    try {
+        setSize(1280, 800);
+        dispatch(live_enable);
+        if (!live.enabled() || folder.getChildFile("ready").create().failed())
+            throw std::runtime_error("Could not start the test endpoint");
+        const auto wait = [&](auto condition) {
+            const auto deadline = std::chrono::steady_clock::now() + 10s;
+            while (std::chrono::steady_clock::now() < deadline) {
+                timerCallback();
+                if (const auto pending = live.pending(); pending && pending->label == "KJ MCP adapter")
+                    live.decide(pending->ticket, true, true);
+                if (condition()) return;
+                juce::Thread::sleep(5);
+            }
+            throw std::runtime_error("VST3 desktop test step timed out");
+        };
+        const auto checkpoint = [&](const char* name, auto action) {
+            wait([&] { return folder.getChildFile(juce::String(name) + ".request").existsAsFile(); });
+            action();
+            if (folder.getChildFile(juce::String(name) + ".done").create().failed())
+                throw std::runtime_error("Could not acknowledge desktop step");
+        };
+        checkpoint("editor", [&] {
+            if (state.view.project->tracks.size() != 1 || !state.view.project->sources.empty())
+                throw std::runtime_error("Expected blank track before editor setup");
+            const auto track = state.view.project->tracks.front().id;
+            show_device_editor(track);
+            if (!device_window || !device_window->isVisible()) throw std::runtime_error("Original editor was not shown");
+            audition_note(60, 100, track);
+            wait([&] { return transport.observed_audition(); });
+        });
+        checkpoint("check-editor", [&] {
+            if (!device_window || pending_device())
+                throw std::runtime_error("Independent candidate disturbed the editor");
+        });
+        checkpoint("save", [&] {
+            if (!device_window) show_device_editor(state.view.project->tracks.front().id);
+            if (!device_window) throw std::runtime_error("Could not reopen the editor");
+            const std::filesystem::path path(folder.getChildFile("saved.kj").getFullPathName().toWideCharPointer());
+            save_project_to(path, {});
+            if (state.dirty() || !std::filesystem::exists(path)) throw std::runtime_error("Project was not saved");
+        });
+        checkpoint("finish", [&] {
+            bool closed = false;
+            request_app_close([&] { closed = true; });
+            wait([&] { return closed; });
+        });
+        report.replaceWithText("PASS blank-track editor and audition, candidate independent of open editor, save and cooperative close.");
+        return 0;
+    } catch (const std::exception& error) {
+        report.replaceWithText("FAIL " + juce::String(error.what()));
+        return 1;
+    }
+}
+#endif

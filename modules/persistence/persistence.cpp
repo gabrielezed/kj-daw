@@ -44,7 +44,8 @@ DeviceState read_device(Record& track, std::istream& stream, std::size_t& total)
         state.parameters.push_back({std::move(id), decode_parameter(record.word())});
         record.end();
     }
-    state.opaque.reserve(bytes);
+    std::vector<std::uint8_t> opaque;
+    opaque.reserve(bytes);
     for (std::size_t offset = 0; offset < bytes; offset += blob_chunk) {
         auto record = next(stream);
         if (record.word() != "device-blob") throw Error(ErrorCode::format, "Expected device state bytes");
@@ -54,10 +55,11 @@ DeviceState read_device(Record& track, std::istream& stream, std::size_t& total)
         for (std::size_t i = 0; i < token.size(); i += 2) {
             const auto upper = hex.find(token[i]), lower = hex.find(token[i + 1]);
             if (upper == hex.npos || lower == hex.npos) throw Error(ErrorCode::format, "Invalid device state hex");
-            state.opaque.push_back(static_cast<std::uint8_t>(upper * 16 + lower));
+            opaque.push_back(static_cast<std::uint8_t>(upper * 16 + lower));
         }
         record.end();
     }
+    state.opaque = std::move(opaque);
     validate_device_state(state);
     return state;
 }
@@ -267,7 +269,7 @@ void write_project(std::ostream& stream, const Project& project) {
         for (std::size_t offset = 0; offset < device.opaque.size(); offset += blob_chunk)
             emit([&](auto& line) {
                 line << "device-blob ";
-                for (const auto byte : std::span(device.opaque).subspan(offset, std::min(blob_chunk, device.opaque.size() - offset)))
+                for (const auto byte : device.opaque.view().subspan(offset, std::min(blob_chunk, device.opaque.size() - offset)))
                     line << hex[byte >> 4] << hex[byte & 15];
                 line << '\n';
             });

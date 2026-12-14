@@ -104,7 +104,7 @@ std::size_t affine_size() { return sizeof(Affine); }
 const InstrumentProvider& affine_fixture() {
     static constexpr ParameterDescriptor params[]{
         {"level", "Level", "", ParameterKind::continuous, 0.01, 0.5, 0.01, 0.25}};
-    static constexpr InstrumentProvider provider{"test.affine", "Affine", 1, params, nullptr,
+    static const InstrumentProvider provider{"test.affine", "Affine", 1, params, nullptr,
         nullptr, nullptr, {}, nullptr, 1, create_affine, {true, true, false, true, true}};
     return provider;
 }

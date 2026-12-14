@@ -858,6 +858,7 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
         try {
             AudioJobInfo admitted;
             if (r.method == render_submit) {
+                state.require_synchronized();
                 const auto& current = state.view;
                 if (r.base != current.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
                 audio.check_capacity();

@@ -16,10 +16,8 @@ public:
         scroll.setViewedComponent(&rows, false);
         scroll.setScrollBarsShown(true, false);
         type.setTitle("Instrument type");
-        for (const auto* provider : state.devices.instruments()) {
-            available.push_back(provider);
-            type.addItem(juce::String(std::string(provider->name)), static_cast<int>(available.size()));
-        }
+        addAndMakeVisible(original);
+        original.onClick = [this] { if (open_original) open_original(track); };
         type.onChange = [this] {
             if (const auto id = type.getSelectedId())
                 apply(AssignInstrument{track, std::string(available[static_cast<std::size_t>(id - 1)]->id)});
@@ -34,6 +32,13 @@ public:
     }
 
     void refresh() {
+        const auto instruments = state.devices.instruments();
+        if (instruments != available) {
+            available = instruments;
+            type.clear(juce::dontSendNotification);
+            for (const auto* entry : available)
+                type.addItem(juce::String(std::string(entry->name)), type.getNumItems() + 1);
+        }
         const auto& tracks = state.view.project->tracks;
         const auto found = std::ranges::find(tracks, track, &Track::id);
         title = found != tracks.end() ? juce::String(found->name) : "Track unavailable";
@@ -76,8 +81,11 @@ public:
                 playable = false;
         }
         preview.setEnabled(playable);
-        reset.setVisible(provider && !provider->parameters.empty());
-        for (auto& field : fields) field->update(*device_value(effective, field->descriptor.id));
+        reset.setVisible(provider && !provider->sparse_parameters && !provider->parameters.empty());
+        original.setVisible(provider && has_original && has_original(provider));
+        for (auto& field : fields) {
+            if (const auto* value = device_value(effective, field->descriptor.id)) field->update(*value);
+        }
         resized();
         repaint();
     }
@@ -89,7 +97,8 @@ public:
         bounds.removeFromTop(6);
         auto footer = bounds.removeFromBottom(28);
         preview.setBounds(footer.removeFromRight(92));
-        reset.setBounds(footer.removeFromLeft(112));
+        reset.setBounds(footer.removeFromLeft(reset.isVisible() ? 112 : 0));
+        original.setBounds(footer.removeFromLeft(140));
         bounds.removeFromBottom(4);
         scroll.setBounds(bounds);
         const auto height = static_cast<int>(fields.size() + bindings.size()) * row_height;
@@ -114,10 +123,13 @@ public:
         text(g, title, {12, 0, getWidth() - 24, 38}, theme.colors.ink, 14, true);
     }
 
+    std::function<bool(const InstrumentProvider*)> has_original;
+    std::function<void(TrackId)> open_original;
     std::function<void(TrackId)> audition;
     std::function<void(const juce::String&)> report;
 
 private:
+    juce::TextButton original{"Open plugin editor"};
     struct Gesture { TrackId target; Revision base; std::uint64_t generation; };
     struct Field {
         explicit Field(const ParameterDescriptor& metadata) : descriptor(metadata) {}
@@ -169,7 +181,8 @@ private:
             rows.addAndMakeVisible(field.label);
             rows.addAndMakeVisible(field.control);
         }
-        for (const auto& descriptor : provider->parameters) add_field(descriptor, provider->id);
+        if (!provider->sparse_parameters)
+            for (const auto& descriptor : provider->parameters) add_field(descriptor, provider->id);
     }
 
     void update_assets(BindingField& field) {

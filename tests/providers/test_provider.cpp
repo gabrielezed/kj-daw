@@ -27,7 +27,7 @@ PreparedInstrument prepare(const DeviceState& state, unsigned) {
 }
 
 const InstrumentProvider& pulse_fixture() {
-    static constexpr InstrumentProvider provider{"test.pulse", "Test Pulse", 3, parameters, prepare};
+    static const InstrumentProvider provider{"test.pulse", "Test Pulse", 3, parameters, prepare};
     return provider;
 }
 }
@@ -91,7 +91,7 @@ std::unique_ptr<RetainedProcessor> create_memory(const DeviceState& state, Proce
 const InstrumentProvider& memory_fixture() {
     static constexpr ParameterDescriptor params[]{
         {"level", "Memory level", "", ParameterKind::continuous, 0.01, 0.5, 0.01, 0.25}};
-    static constexpr InstrumentProvider provider{"test.memory", "Memory", 1, params, nullptr,
+    static const InstrumentProvider provider{"test.memory", "Memory", 1, params, nullptr,
         nullptr, nullptr, {}, nullptr, 1, create_memory};
     return provider;
 }

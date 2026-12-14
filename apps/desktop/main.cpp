@@ -1,6 +1,13 @@
 #include "workspace/Workspace.hpp"
 #include "examples.hpp"
 #include <kj/composition.hpp>
+#ifdef KJ_VST3_HOST
+#include "host.hpp"
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+int verify_vst3(const juce::File&, juce::File);
+int verify_external_vst3(const juce::File&, juce::File);
+#endif
+#endif
 
 namespace {
 class Window final : public juce::DocumentWindow {
@@ -41,7 +48,44 @@ public:
     void initialise(const juce::String& command) override {
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
+#ifdef KJ_VST3_HOST
+        if (args.size() == 2 && args[0] == "--scan-vst3-child") {
+            setApplicationReturnValue(kj::vst3::write_scan_child_response(juce::File(args[1])));
+            quit();
+            return;
+        }
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        if (args.size() == 3 && (args[0] == "--verify-vst3" || args[0] == "--verify-external-vst3")) {
+            const auto verify = args[0] == "--verify-vst3" ? verify_vst3 : verify_external_vst3;
+            setApplicationReturnValue(verify(juce::File(args[1]), juce::File(args[2])));
+            quit();
+            return;
+        }
+#endif
+#endif
 
+#if defined(KJ_VST3_HOST) && defined(KJ_ENABLE_LIVE_VERIFICATION)
+        if (args.size() == 2 && args[0] == "--verify-vst3-live") {
+            const juce::File directory(args[1]);
+            try {
+                auto discovered = kj::vst3::scan_isolated(juce::File(directory.getChildFile("bundle-path.txt").loadFileAsString().trim()), {});
+                if (discovered.size() != 1) throw std::runtime_error("Expected one controlled instrument");
+                kj::vst3::Host adapter(devices);
+                adapter.admit(discovered.front());
+                kj::ui::Workspace isolated(devices, nullptr, true);
+                isolated.set_device_editor([&](auto* provider) { return adapter.has_editor(provider); },
+                    [&](const auto& state, auto commit, auto audition, auto report) {
+                        return adapter.make_editor(state, std::move(commit), std::move(audition), std::move(report));
+                    });
+                setApplicationReturnValue(isolated.verify_vst3_live(directory));
+            } catch (const std::exception& error) {
+                directory.getChildFile("desktop-live.txt").replaceWithText(error.what());
+                setApplicationReturnValue(1);
+            }
+            quit();
+            return;
+        }
+#endif
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
         if (args.size() == 2 && args[0] == "--verify-timeline-ui") {
             timeline_verification = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
@@ -123,6 +167,14 @@ public:
         options.osxLibrarySubFolder = "Application Support";
         properties.setStorageParameters(options);
         window = std::make_unique<Window>(devices, properties.getUserSettings());
+#ifdef KJ_VST3_HOST
+        external = std::make_unique<kj::vst3::Host>(devices, [this](std::string_view type) { window->workspace().refresh_devices(type); });
+        window->workspace().scan_external = [this] { external->show_scan(); };
+        window->workspace().set_device_editor([this](auto* provider) { return external->has_editor(provider); },
+            [this](const auto& state, auto commit, auto audition, auto report) {
+                return external->make_editor(state, std::move(commit), std::move(audition), std::move(report));
+            });
+#endif
         if (args.size() == 1) {
             const auto file = args[0] == "--demo" ? juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                                                 .getSiblingFile(kj::desktop::examples[0].file)
@@ -139,6 +191,9 @@ public:
         timeline_verification.reset();
 #endif
         window.reset();
+#ifdef KJ_VST3_HOST
+        external.reset();
+#endif
         properties.saveIfNeeded();
     }
     void systemRequestedQuit() override { if (window) window->close(); else quit(); }
@@ -147,7 +202,10 @@ private:
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     std::unique_ptr<kj::ui::Workspace> asset_verification;
 #endif
-    const kj::DeviceCatalog devices = kj::make_application_devices();
+    kj::DeviceCatalog devices = kj::make_application_devices();
+#ifdef KJ_VST3_HOST
+    std::unique_ptr<kj::vst3::Host> external;
+#endif
     juce::ApplicationProperties properties;
     std::unique_ptr<Window> window;
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
