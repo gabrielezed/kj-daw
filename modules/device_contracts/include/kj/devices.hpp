@@ -52,7 +52,8 @@ struct DeviceState {
     bool operator==(const DeviceState&) const = default;
 };
 
-inline constexpr std::size_t device_max_parameters = 64;
+inline constexpr std::size_t device_max_descriptors = 2048;
+inline constexpr std::size_t device_max_parameters = 512;
 inline constexpr std::size_t device_max_opaque = 256 * 1024;
 inline constexpr std::size_t device_max_audio_bindings = 8;
 inline constexpr unsigned device_max_tail_seconds = 120;
@@ -152,7 +153,19 @@ struct ProcessorContext {
 struct ProcessorAffinity {
     bool construct{}, activate{}, deactivate{}, destroy{}, capture{}; // true requires the host owner
 };
+// Editor callbacks are owner-only. Delivery never borrows a processor across publications.
+using ParameterSink = std::function<bool(std::string_view, ParameterValue)>;
+struct EditorSession {
+    std::function<bool()> dirty;
+    std::function<bool()> differs; // Conservative check at destructive or render boundaries.
+    std::function<void()> checkpoint;
+    std::function<void(const ParameterSink&)> service;
+    std::function<void(const DeviceState&)> restore;
+};
+
 struct RetainedProcessor {
+    // Opt in only with a thread-safe handoff to process(). False requires reconstruction.
+    virtual bool deliver(std::string_view, ParameterValue) { return false; }
     virtual ~RetainedProcessor() = default;
     virtual void prepare(std::stop_token) {} // cooperative worker phase
     virtual ProcessorTiming activate() = 0;

@@ -172,7 +172,7 @@ public:
     EditResult commit_result(std::span<const Command> commands, Revision base,
                              std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) {
         if (commands.empty()) return {view, {}};
-        require_synchronized();
+        check_edit(commands);
         auto result = session->commit(base, commands, creation_limit);
         if (result.state.revision != view.revision) {
             view = result.state;
@@ -184,7 +184,6 @@ public:
         return commit(commands, view.revision);
     }
     EditResult preview(std::span<const Command> commands, Revision base, std::size_t creation_limit) const {
-        require_synchronized();
         return session->preview(base, commands, creation_limit);
     }
     void history(bool redo, Revision base) {
@@ -227,6 +226,7 @@ public:
     std::filesystem::path path;
     std::uint64_t generation{};
     std::function<void()> changed;
+    std::function<void(std::span<const Command>)> check_edit = [](auto) {};
     std::function<void()> require_synchronized = [] {};
 
 private:

@@ -65,19 +65,20 @@ public:
 #endif
 
 #if defined(KJ_VST3_HOST) && defined(KJ_ENABLE_LIVE_VERIFICATION)
-        if (args.size() == 2 && args[0] == "--verify-vst3-live") {
+        if (args.size() == 2 && (args[0] == "--verify-vst3-live" || args[0] == "--verify-vst3-interaction")) {
             const juce::File directory(args[1]);
             try {
                 auto discovered = kj::vst3::scan_isolated(juce::File(directory.getChildFile("bundle-path.txt").loadFileAsString().trim()), {});
                 if (discovered.size() != 1) throw std::runtime_error("Expected one controlled instrument");
                 kj::vst3::Host adapter(devices);
-                adapter.admit(discovered.front());
+                const auto type = adapter.admit(discovered.front());
                 kj::ui::Workspace isolated(devices, nullptr, true);
                 isolated.set_device_editor([&](auto* provider) { return adapter.has_editor(provider); },
                     [&](const auto& state, auto commit, auto audition, auto report) {
                         return adapter.make_editor(state, std::move(commit), std::move(audition), std::move(report));
                     });
-                setApplicationReturnValue(isolated.verify_vst3_live(directory));
+                setApplicationReturnValue(args[0] == "--verify-vst3-live" ? isolated.verify_vst3_live(directory) :
+                    isolated.verify_instrument_interaction(directory, type));
             } catch (const std::exception& error) {
                 directory.getChildFile("desktop-live.txt").replaceWithText(error.what());
                 setApplicationReturnValue(1);

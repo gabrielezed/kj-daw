@@ -60,6 +60,12 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
         });
         rejects([&] { vst3::scan_isolated(hung, cancellation.get_token()); }, ErrorCode::conflict, "Scan cancellation failed");
         report("Scanner crash, malformed output, timeout and active cancellation passed.");
+        for (const auto* name : {"kj-abi-mono", "kj-abi-huge"})
+            rejects([&] { vst3::scan_isolated(fault(name), {}); }, ErrorCode::invalid, "Invalid module passed scanning");
+        const auto excessive = vst3::scan_isolated(fault("kj-abi-many"), {});
+        require(excessive.size() == 1, "Excessive inventory fixture missing");
+        rejects([&] { host.admit(excessive.front()); }, ErrorCode::limit, "Excessive inventory admitted");
+        report("Mono-only layout, oversized state and excessive parameter inventory rejected.");
         auto stale = scan.front();
         stale.fingerprint.front() = stale.fingerprint.front() == '0' ? '1' : '0';
         rejects([&] { host.admit(stale); }, ErrorCode::conflict, "Changed fingerprint admitted");
@@ -67,9 +73,13 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
         const auto type = host.admit(scan.front());
         require(!prior.find(type), "Older catalog snapshot gained a provider");
         const auto* provider = catalog.find(type);
-        require(provider && host.has_editor(provider), "Expected fixture descriptor and editor");
+        require(provider && provider->parameters.size() > 192 && catalog.defaults(type).parameters.empty() && host.has_editor(provider), "Expected fixture descriptor and editor");
         report("Editable parameters " + juce::String(static_cast<int>(provider->parameters.size())) +
                ". Canonical preset bytes " + juce::String(static_cast<int>(catalog.defaults(type).opaque.size())));
+        for (const auto setup : {ProcessorSetup{0, 256, 2, false}, ProcessorSetup{48000, 257, 2, true},
+                                 ProcessorSetup{48000, 256, 1, false}})
+            rejects([&] { provider->create_processor(catalog.defaults(type), setup); }, ErrorCode::invalid,
+                    "Invalid processor configuration accepted");
         std::ostringstream discovery;
         write_instrument_types(discovery, catalog);
         require(discovery.str().find(type) != std::string::npos, "Instrument absent from shared discovery");
@@ -79,18 +89,42 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
         auto state = session.commit(1, std::array<Command, 1>{AssignInstrument{track, type}}).state;
         require(state.project->sources.empty(), "Editor test must start without MIDI content");
         {
-            auto editor = host.make_editor(state.project->tracks.front().instrument, [](auto) {}, [] {}, [](auto) {});
+            DeviceState saved;
+            int commits = 0;
+            bool refuse = true;
+            auto editor = host.make_editor(state.project->tracks.front().instrument, [&](DeviceState next, auto) {
+                if (std::exchange(refuse, false)) throw Error(ErrorCode::conflict, "Injected revision conflict");
+                saved = std::move(next);
+                ++commits;
+            }, [] {}, [](auto) {});
             juce::DocumentWindow window("Fixture native editor", juce::Colours::white, 0);
             window.setContentOwned(editor.first.release(), true);
             window.setVisible(true);
-            require(!editor.second(), "Opening the editor generated a spurious checkpoint");
-            const auto from_gesture = kj::test::edit_fixture_level(window, editor.second);
-            require(from_gesture.has_value(), "Original editor slider change was not checkpointed");
-            const auto level = std::ranges::find(provider->parameters, "Level", &ParameterDescriptor::label);
-            require(level != provider->parameters.end(), "Level descriptor missing");
-            const auto* gesture = device_value(*from_gesture, level->id);
-            require(gesture && std::get<double>(*gesture) > 0.6 && std::get<double>(*gesture) < 0.9,
-                "The original editor gesture did not update its canonical parameter");
+            auto& controls = editor.second;
+            require(!controls.differs(), "Opening the editor generated a spurious checkpoint");
+            require(kj::test::edit_fixture_level(window, 1) && controls.dirty(), "No slider notification");
+            rejects(controls.checkpoint, ErrorCode::conflict, "Accepted unfinished gesture");
+            require(kj::test::edit_fixture_level(window, 2), "Missing release");
+            rejects(controls.checkpoint, ErrorCode::conflict, "Injected failure was swallowed");
+            require(controls.dirty() && !commits, "Failed commit consumed pending state");
+            controls.checkpoint();
+            require(commits == 1 && !controls.differs(), "Gesture was not committed once");
+            const auto peak = [&] {
+                auto dsp = provider->create_processor(saved, {48'000, 256, 2, true});
+                dsp->activate();
+                std::array<float, 256> left{}, right{};
+                const ProcessorEvent on{0, 60, 100, 1, true};
+                dsp->process({0, {}, 120'000, 4, 4, false}, std::span(&on, 1), left, right);
+                dsp->deactivate();
+                return left.back();
+            };
+            require(std::abs(peak() - 0.75f) < 0.001f, "Slider did not reach restored processor");
+            require(kj::test::edit_fixture_level(window, 3), "Preset action failed");
+            controls.checkpoint();
+            require(commits == 2 && std::abs(peak() - 0.2f) < 0.001f, "Preset or indirect parameter lost");
+            require(kj::test::edit_fixture_level(window, 4) && controls.differs(), "Silent preset missed");
+            controls.checkpoint();
+            require(commits == 3 && std::abs(peak() - 0.1f) < 0.001f, "Silent preset lost");
             window.setVisible(false);
         }
         report("Original editor attached and released before MIDI content. Captured the actual new level from the attached fixture editor slider.");
@@ -128,7 +162,7 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
         const auto project_file = path("checkpoint.kj");
         ProjectStorage(project_file).save(*state.project);
         const auto reopened = load_project(project_file);
-        require(reopened.tracks.front().instrument == captured && captured.opaque.size() > 8192,
+        require(reopened.tracks.front().instrument == captured && captured.opaque.size() > 240 * 1024,
             "Opaque state over previous capacity did not round-trip");
         require(render_production_signal(reopened, config, catalog).audio.stereo == edited.stereo,
             "Opaque preset alone did not restore the edited sound");
@@ -151,7 +185,15 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
 
         ExportControl export_control;
         const auto destination = select_wave_destination(path("stereo.wav"));
-        const auto result = export_wave(reopened, config, catalog, destination, false, export_control);
+        auto editor_during_job = host.make_editor(captured, [](auto, auto) {}, [] {}, [](auto) {});
+        const auto result = export_wave(reopened, config, catalog, destination, false, export_control,
+            [&](ExportProgress step) {
+                if (step.stage != ExportStage::rendering || !editor_during_job.first) return;
+                editor_during_job.first.reset();
+                const auto refreshed = vst3::scan_isolated(bundle, {});
+                require(refreshed.size() == 1 && refreshed.front().type == type, "Active export rescan failed");
+            });
+        require(!editor_during_job.first, "No active job teardown");
         require(result.frames == source.frame_count() && result.channels == 2, "Streamed VST3 export failed");
         save_wave(path("reference.wav"), edited);
         const auto read_wave = [&](const char* file) {
@@ -169,6 +211,11 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
         require(!std::filesystem::exists(cancelled_path), "Cancelled export published a destination");
         auto invalid = reopened;
         auto corrupt = std::vector<std::uint8_t>(captured.opaque.view().begin(), captured.opaque.view().end());
+        corrupt.front() ^= 1;
+        invalid.tracks.front().instrument.opaque = corrupt;
+        rejects([&] { render_production_signal(invalid, config, catalog); }, ErrorCode::conflict,
+                "Restored a different module fingerprint");
+        corrupt.front() ^= 1;
         corrupt[64] = 'X';
         invalid.tracks.front().instrument.opaque = std::move(corrupt);
         rejects([&] { render_production_signal(invalid, config, catalog); }, ErrorCode::format,
@@ -213,7 +260,7 @@ int verify_external_vst3(const juce::File& bundle, juce::File directory) {
                " parameters and " + juce::String(static_cast<int>(initial.opaque.size())) + " canonical preset bytes.");
         require(host.has_editor(provider), "The original editor is unavailable");
         for (int i = 0; i < 2; ++i) {
-            auto editor = host.make_editor(initial, [](auto) {}, [] {}, [](auto) {});
+            auto editor = host.make_editor(initial, [](auto, auto) {}, [] {}, [](auto) {});
             juce::DocumentWindow window("Independent VST3 editor", juce::Colours::white, 0);
             window.setContentOwned(editor.first.release(), true);
             window.setVisible(true);

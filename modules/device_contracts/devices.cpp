@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <unordered_set>
 
 namespace kj {
 namespace {
@@ -82,6 +83,25 @@ void validate_parameter(const ParameterDescriptor& descriptor, const ParameterVa
         throw Error(ErrorCode::invalid, "Unknown device parameter option");
 }
 
+namespace {
+// Bound complete discovery, including JSON escaping, independently of project overrides.
+// Leave room in the 2 MiB response for operations and the live protocol envelope.
+void check_inventory(std::span<const InstrumentProvider* const> providers) {
+    std::size_t budget = 1536 * 1024;
+    const auto charge = [&](std::size_t bytes) {
+        if (bytes > budget) throw Error(ErrorCode::limit, "Instrument discovery exceeds the session metadata budget");
+        budget -= bytes;
+    };
+    for (const auto* provider : providers) {
+        charge(8192);
+        for (const auto& field : provider->parameters) {
+            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size()));
+            for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
+        }
+    }
+}
+}
+
 DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instruments, std::string_view default_type,
                              HistoricalInstrument historical)
     : instruments_(instruments.begin(), instruments.end()), default_(default_type), historical_(historical) {
@@ -97,11 +117,13 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
             (instrument->audio_bindings.empty() != (instrument->prepare_with_audio == nullptr)) ||
             instrument->audio_bindings.size() > device_max_audio_bindings ||
             instrument->post_note_seconds > device_max_tail_seconds ||
-            !instrument->schema || instrument->parameters.size() > device_max_parameters ||
+            !instrument->schema || instrument->parameters.size() > (instrument->sparse_parameters ? device_max_descriptors : device_max_parameters) ||
             std::ranges::count(instruments_, instrument->id, &InstrumentProvider::id) != 1)
             throw Error(ErrorCode::invalid, "Invalid instrument registration");
+        std::unordered_set<std::string_view> ids;
         for (const auto& parameter : instrument->parameters) {
-            if (parameter.kind > ParameterKind::choice ||
+            if (!valid_device_id(parameter.id) || !ids.insert(parameter.id).second ||
+                parameter.kind > ParameterKind::choice ||
                 !valid_name(parameter.label) || (!parameter.unit.empty() && !valid_name(parameter.unit)) ||
                 !std::isfinite(parameter.minimum) || !std::isfinite(parameter.maximum) ||
                 !std::isfinite(parameter.step) || parameter.step < 0 ||
@@ -116,6 +138,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
         }
         validate_device_state(defaults(instrument->id));
     }
+    check_inventory(instruments_);
     if (!default_.empty() && !find(default_)) throw Error(ErrorCode::invalid, "Default instrument is unavailable");
     if (!historical_.type.empty()) {
         const auto* provider = find(historical_.type);
@@ -146,6 +169,9 @@ void DeviceCatalog::admit(std::shared_ptr<const InstrumentProvider> provider) {
         throw Error(ErrorCode::conflict, "This instrument identity is already registered for this session");
     if (owned_.size() == 32)
         throw Error(ErrorCode::limit, "This session supports up to 32 additional instrument registrations");
+    auto next = instruments_;
+    next.push_back(provider.get());
+    check_inventory(next);
     instruments_.reserve(instruments_.size() + 1);
     owned_.push_back(std::move(provider));
     instruments_.push_back(owned_.back().get());

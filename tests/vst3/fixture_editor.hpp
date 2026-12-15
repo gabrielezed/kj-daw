@@ -10,14 +10,14 @@
 #include <windows.h>
 
 namespace kj::test {
-inline std::optional<DeviceState> edit_fixture_level(juce::DocumentWindow& window,
-                                               const std::function<std::optional<DeviceState>()>& pending) {
-    std::vector<HWND> candidates;
+inline bool edit_fixture_level(juce::DocumentWindow& window, UINT_PTR action) {
+    struct Request { UINT_PTR action; std::vector<HWND> handles; } request{action, {}};
+    auto& candidates = request.handles;
     EnumChildWindows(static_cast<HWND>(window.getWindowHandle()), [](HWND child, LPARAM values) -> BOOL {
-        if (SetPropW(child, L"KJ ABI fixture: edit level", reinterpret_cast<HANDLE>(1)))
-            reinterpret_cast<std::vector<HWND>*>(values)->push_back(child);
+        if (SetPropW(child, L"KJ ABI fixture: edit level", reinterpret_cast<HANDLE>(reinterpret_cast<Request*>(values)->action)))
+            reinterpret_cast<Request*>(values)->handles.push_back(child);
         return TRUE;
-    }, reinterpret_cast<LPARAM>(&candidates));
+    }, reinterpret_cast<LPARAM>(&request));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     while (std::chrono::steady_clock::now() < deadline) {
         MSG message{};
@@ -26,9 +26,9 @@ inline std::optional<DeviceState> edit_fixture_level(juce::DocumentWindow& windo
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
-        if (auto state = pending()) {
+        if (std::ranges::any_of(candidates, [](HWND h) { return !GetPropW(h, L"KJ ABI fixture: edit level"); })) {
             for (const auto handle : candidates) RemovePropW(handle, L"KJ ABI fixture: edit level");
-            return state;
+            return true;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }

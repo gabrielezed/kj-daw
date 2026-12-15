@@ -98,6 +98,30 @@ public:
         return !device_failed;
     }
 
+    std::uint64_t schedule_count() const { return schedule_generation; }
+
+    bool deliver(TrackId track, const Project& source, std::string_view id, ParameterValue value) {
+        if (!plan_ready() || prepared.get() != &source || closing) return false;
+        const auto& schedule = *current->schedule;
+        for (const auto& lane : schedule.processors)
+            if (schedule.tracks[lane->channel] == track)
+                return lane->instance->deliver(id, value);
+        return false;
+    }
+
+    // Only for a single verified editor checkpoint. No publication or cursor change:
+    // generation and revision are owner-only bookkeeping, never read by render_block.
+    bool acknowledge_edit(TrackId track, const DeviceParameter& edit,
+                          std::shared_ptr<const Project> next, std::uint64_t revision_id) {
+        if (!prepared || !deliver(track, *prepared, edit.id, edit.value)) return false;
+        if (preview_job || queued_preview || (current_preview && current_preview->schedule)) cancel_audition();
+        revision(revision_id);
+        prepared = observed_project = std::move(next);
+        current->generation = requested;
+        current->revision = revision_id;
+        return true;
+    }
+
     void invalidate_schedule() {
         prepared.reset();
         ++requested;

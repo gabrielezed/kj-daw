@@ -21,7 +21,7 @@ public:
     ~Host();
     void show_scan();
     bool has_editor(const InstrumentProvider*) const;
-    std::pair<std::unique_ptr<juce::Component>, std::function<std::optional<DeviceState>()>> make_editor(const DeviceState&, std::function<void(DeviceState)>,
+    std::pair<std::unique_ptr<juce::Component>, EditorSession> make_editor(const DeviceState&, std::function<void(DeviceState, std::optional<DeviceParameter>)>,
                                                   std::function<void()>, std::function<void(juce::String)>);
     std::string admit(const ScanEntry&);
 

@@ -52,6 +52,7 @@ public:
     int verify_native(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     int verify_live(const juce::File& folder, const juce::String& mode);
+    int verify_instrument_interaction(const juce::File&, const std::string&);
     int verify_vst3_live(const juce::File& folder);
     void verify_timeline_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
 #endif
@@ -63,8 +64,8 @@ public:
 
     std::function<void(juce::String)> title_changed;
     std::function<void()> scan_external;
-    using EditorFactory = std::function<std::pair<std::unique_ptr<juce::Component>, std::function<std::optional<DeviceState>()>>(
-        const DeviceState&, std::function<void(DeviceState)>, std::function<void()>, std::function<void(juce::String)>)>;
+    using EditorFactory = std::function<std::pair<std::unique_ptr<juce::Component>, EditorSession>(
+        const DeviceState&, std::function<void(DeviceState, std::optional<DeviceParameter>)>, std::function<void()>, std::function<void(juce::String)>)>;
     void set_device_editor(std::function<bool(const InstrumentProvider*)>, EditorFactory);
     void refresh_devices(std::string_view new_type);
 
@@ -134,7 +135,8 @@ private:
     std::unique_ptr<juce::CallOutBox> properties_popup;
     std::unique_ptr<juce::DocumentWindow> device_window;
     EditorFactory editor_factory;
-    std::function<std::optional<DeviceState>()> pending_device;
+    EditorSession editor_session;
+    std::optional<DeviceParameter> delivered_edit;
     TrackId edited_track{};
     DeviceState editor_base;
     std::uint64_t editor_generation{}, editor_window_id{};
@@ -142,7 +144,7 @@ private:
     void show_device_editor(TrackId);
     bool synchronize_device(bool close);
     void close_device_editor();
-    void apply_device_checkpoint(DeviceState);
+    void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     juce::MenuBarComponent menu;
     Splitter splitter;
     Splitter rack_splitter{"Resize Channel Rack"};

@@ -59,6 +59,8 @@ async def run(args):
 
             schema = await tool("discover_operations", devices=True, patterns=True)
             instrument = next(i for i in schema["instrumentTypes"] if i["name"] == "KJ ABI Instrument")
+            assert len(instrument["parameters"]) == 195
+            assert any(p["label"] == "Macro 191" for p in instrument["parameters"])
             level = next(p["id"] for p in instrument["parameters"] if p["label"] == "Level")
             created = await tool("commit_transaction", base="0", operations=[op("tracks.add", name="VST3 track")])
             track = created["created"][0]
@@ -113,19 +115,32 @@ async def run(args):
             await step("check-editor")
             after = await tool("query", kind="devices", base=base)
             assert after["items"][0]["instrument"]["parameters"][level] == 0.2
+            await step("gesture")
+            automatic = (await invoke(client, "session_status"))["revision"]
+            assert int(automatic) == int(base) + 1
+            gesture = await measure(await tool("render_audio", base=automatic, profile="production-stereo"))
+            assert abs(gesture[0]["measurements"]["peakLinear"] - 0.9) < 0.001
+            rollback = await tool("undo", base=automatic)
+            replay = await tool("redo", base=rollback["revision"])
+            base = (await tool("undo", base=replay["revision"]))["revision"]
             changed = await tool("commit_transaction", base=base, operations=operations)
             undone = await tool("undo", base=changed["revision"])
             assert (await tool("query", kind="devices", base=undone["revision"]))["items"] == after["items"]
             await step("pending-editor")
             await tool("render_audio", base=undone["revision"], profile="production-stereo", error="conflict")
             await tool("commit_transaction", base=undone["revision"], operations=operations, error="conflict")
+            unrelated = await tool("commit_transaction", base=undone["revision"], operations=[
+                op("tracks.set-pan", track=native_track, pan=250)])
             await step("save")
             saved_revision = (await invoke(client, "session_status"))["revision"]
-            assert int(saved_revision) == int(undone["revision"]) + 1
+            assert int(saved_revision) == int(unrelated["revision"]) + 1
             saved_device = (await tool("query", kind="devices", base=saved_revision))["items"][0]["instrument"]
-            assert saved_device["parameters"][level] == 0.75, saved_device
+            assert not saved_device["parameters"], saved_device
+            saved = await measure(await tool("render_audio", base=saved_revision, profile="production-stereo"))
+            assert abs(saved[0]["measurements"]["peakLinear"] - 0.75) < 0.001, saved
             (directory / "results.json").write_text(json.dumps(
-                dict(candidate=measured, committed=original, transport=active, undo=undone), indent=2))
+                dict(gesture=gesture, saved=saved, candidate=measured, committed=original, transport=active, undo=undone), indent=2))
+            await step("lifecycle")
             await step("finish")
         assert app.wait(timeout=10) == 0
     print((directory / "desktop-live.txt").read_text())

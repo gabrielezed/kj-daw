@@ -2,6 +2,7 @@
 #include "scan_panel.hpp"
 
 #include <charconv>
+#include <map>
 #include <cmath>
 #include <limits>
 
@@ -81,14 +82,14 @@ struct Definition {
 
     void describe(juce::AudioPluginInstance& plugin) {
         const auto parameters = plugin.getParameters();
-        if (parameters.size() > 4096)
-            throw Error(ErrorCode::limit, "This instrument exposes more than 4096 hosted parameters");
-        metadata.reserve(std::min(device_max_parameters, static_cast<std::size_t>(parameters.size())));
+        if (parameters.size() > 8192)
+            throw Error(ErrorCode::limit, "This instrument exposes more than 8192 hosted parameters");
+        metadata.reserve(std::min(device_max_descriptors, static_cast<std::size_t>(parameters.size())));
         for (auto* source : parameters) {
             // The JUCE hosted list also contains MIDI mappings and readonly display controls.
             if (!source->isAutomatable() || source->isMetaParameter()) continue;
-            if (metadata.size() == device_max_parameters)
-                throw Error(ErrorCode::limit, "This instrument exceeds 64 editable automation parameters");
+            if (metadata.size() == device_max_descriptors)
+                throw Error(ErrorCode::limit, "This instrument exceeds 2048 editable automation parameters");
             auto id = parameter_id(*source);
             auto label = source->getName(64).toStdString();
             if (!valid_name(label)) label = id;
@@ -132,20 +133,13 @@ struct Definition {
         validate_preset(state.opaque.view().subspan(digest_length), scan.type);
     }
 
-    DeviceState capture(juce::AudioPluginInstance& plugin, bool include_parameters) const {
+    DeviceState capture(juce::AudioPluginInstance& plugin) const {
         const auto saved = preset(plugin);
         DeviceState state{scan.type, 1};
         const auto bytes = static_cast<const std::uint8_t*>(saved.getData());
         std::vector<std::uint8_t> opaque(binary->digest.begin(), binary->digest.end());
         opaque.insert(opaque.end(), bytes, bytes + saved.getSize());
         state.opaque = std::move(opaque);
-        if (include_parameters) {
-            for (auto* parameter : plugin.getParameters()) {
-                const auto match = std::ranges::find(metadata, parameter_id(*parameter), &Parameter::id);
-                if (match != metadata.end()) state.parameters.push_back({match->id, match->value(parameter->getValue())});
-            }
-            std::ranges::sort(state.parameters, {}, &DeviceParameter::id);
-        }
         validate_device_state(state);
         validate(state);
         return state;
@@ -156,14 +150,19 @@ struct Definition {
         const auto data = state.opaque.view().subspan(digest_length);
         if (!plugin.getVST3Client()->setPreset({data.data(), data.size()}))
             throw Error(ErrorCode::format, "The VST3 instrument rejected its saved preset");
+        if (state.parameters.empty()) return;
+        std::size_t restored = 0;
         for (auto* parameter : plugin.getParameters()) {
             const auto id = parameter_id(*parameter);
             if (const auto* value = device_value(state, id)) {
                 const auto meta = std::ranges::find(metadata, id, &Parameter::id);
                 if (meta == metadata.end()) throw Error(ErrorCode::format, "VST3 parameter metadata changed");
                 parameter->setValueNotifyingHost(meta->normalize(*value));
+                ++restored;
             }
         }
+        if (restored != state.parameters.size())
+            throw Error(ErrorCode::format, "VST3 parameter unavailable during restoration");
     }
 };
 
@@ -175,7 +174,23 @@ public:
         plugin->setNonRealtime(setup.offline);
         midi.ensureSize(16 * 1024);
         definition->restore(*plugin, state);
+        if (!setup.offline) {
+            for (auto* p : plugin->getParameters())
+                if (p->isAutomatable() && !p->isMetaParameter()) controls.emplace(parameter_id(*p), p);
+        }
         plugin->setPlayHead(this);
+    }
+
+    bool deliver(std::string_view id, ParameterValue value) override {
+        const auto control = controls.find(id);
+        if (control == controls.end()) return false;
+        const auto meta = std::ranges::find(definition->metadata, id, &Parameter::id);
+        if (meta == definition->metadata.end() || meta->kind != ParameterKind::continuous) return false;
+        const auto* scalar = std::get_if<double>(&value);
+        if (!scalar || !std::isfinite(*scalar) || *scalar < 0 || *scalar > 1) return false;
+        // JUCE's VST3 parameter cache hands this to processBlock. The controller stays on the owner.
+        control->second->setValue(meta->normalize(value));
+        return plugin->getLatencySamples() == fixed_latency;
     }
 
     ~Processor() override { plugin->setPlayHead(nullptr); }
@@ -189,7 +204,8 @@ public:
             ? static_cast<std::int64_t>(setup.rate) * unbounded_release_seconds
             : std::isfinite(seconds) && seconds >= 0 && seconds <= device_max_tail_seconds
                 ? static_cast<std::int64_t>(std::ceil(seconds * setup.rate)) : -1;
-        return {static_cast<unsigned>(plugin->getLatencySamples()), tail};
+        fixed_latency = plugin->getLatencySamples();
+        return {static_cast<unsigned>(fixed_latency), tail};
     }
 
     void reset() noexcept override {
@@ -229,7 +245,7 @@ public:
     }
 
     void deactivate() noexcept override { plugin->releaseResources(); }
-    DeviceState capture() const override { return definition->capture(*plugin, true); }
+    DeviceState capture() const override { return definition->capture(*plugin); }
 
 private:
     juce::Optional<PositionInfo> getPosition() const override {
@@ -245,24 +261,30 @@ private:
     }
 
     std::shared_ptr<const Definition> definition;
+    std::map<std::string, juce::AudioProcessorParameter*, std::less<>> controls;
     ProcessorSetup setup;
     std::unique_ptr<juce::AudioPluginInstance> plugin;
     juce::AudioBuffer<float> audio;
     juce::MidiBuffer midi;
     std::array<unsigned, 128> held{};
     ProcessorContext context{};
+    int fixed_latency{};
     bool reset_pending{};
 };
 
-class Editor final : public juce::Component {
+class Editor final : public juce::Component, private juce::AudioProcessorListener {
 public:
-    Editor(std::shared_ptr<const Definition> definition, const DeviceState& state, std::function<void(DeviceState)> commit,
+    Editor(std::shared_ptr<const Definition> definition, const DeviceState& state, std::function<void(DeviceState, std::optional<DeviceParameter>)> commit,
            std::function<void()> audition, std::function<void(juce::String)> report)
         : definition(std::move(definition)), plugin(create(this->definition->scan.description, {48'000, 256, 2, false})),
           commit(std::move(commit)), audition(std::move(audition)), report(std::move(report)) {
         this->definition->restore(*plugin, state);
         plugin->prepareToPlay(48'000, 256);
         baseline = read_state();
+        for (auto* parameter : plugin->getParameters()) {
+            const auto found = std::ranges::find(this->definition->metadata, parameter_id(*parameter), &Parameter::id);
+            fields.push_back(found == this->definition->metadata.end() ? nullptr : &*found);
+        }
         view.reset(plugin->createEditorAndMakeActive());
         if (!view) throw Error(ErrorCode::missing, "The VST3 instrument could not open its editor");
         addAndMakeVisible(*view);
@@ -273,7 +295,9 @@ public:
         preview.onClick = [this] { checkpoint(true); };
         const auto bounds = view->getLocalBounds();
         setSize(std::max(bounds.getWidth(), 400), std::max(bounds.getHeight(), 100) + 60);
-        status.setText("Apply changes to the track before closing the editor.", juce::dontSendNotification);
+        status.setColour(juce::Label::textColourId, juce::Colours::black);
+        status.setText("Live gestures sync automatically. Apply for internal edits.", juce::dontSendNotification);
+        plugin->addListener(this);
     }
 
     void resized() override {
@@ -293,39 +317,108 @@ public:
     }
 
     ~Editor() override {
+        plugin->removeListener(this);
         view.reset();
         plugin->releaseResources();
     }
 
-    std::optional<DeviceState> pending() {
-        auto current = read_state();
-        if (current == baseline) return {};
-        // A newly captured preset replaces the old baseline. Preserve only fresh
-        // controller changes, since cached values may predate a vendor preset.
-        std::erase_if(current.parameters, [this](const auto& entry) {
-            const auto* old = device_value(baseline, entry.id);
-            return old && *old == entry.value;
-        });
-        return current;
+    void restore(const DeviceState& state) {
+        plugin->removeListener(this);
+        plugin->releaseResources();
+        definition->restore(*plugin, state);
+        plugin->prepareToPlay(48'000, 256);
+        baseline = read_state();
+        accepted = changes.load();
+        single.store(-1);
+        blocked = false;
+        plugin->addListener(this);
     }
+
+    bool dirty() const { return changes.load() != accepted || gestures.load() != 0; }
+    bool differs() { return dirty() || read_state() != baseline || dirty(); }
+
+    void synchronize() {
+        if (gestures.load()) throw Error(ErrorCode::conflict, "Finish the instrument gesture first");
+        const auto serial = changes.load();
+        auto current = read_state();
+        if (serial != changes.load() || gestures.load())
+            throw Error(ErrorCode::conflict, "Instrument changed during capture. Retry Apply.");
+        // The flushed component owns the entire preset. Never overlay cached controller
+        // values from an earlier program onto it.
+        auto live = incremental();
+        if (current != baseline) {
+            commit(current, std::move(live));
+            baseline = std::move(current);
+        } else if (live && last_sink) {
+            // A gesture returning to its start may still have previewed another value.
+            last_sink(live->id, live->value);
+        }
+        last_sink = {};
+        accepted = serial;
+        single.store(-1);
+        blocked = false;
+    }
+
+    void service(const ParameterSink& send) {
+        const auto serial = changes.load();
+        if (serial == accepted || blocked) return;
+        try {
+            if (serial != observed) {
+                observed = serial;
+                if (const auto edit = incremental()) {
+                    last_sink = send;
+                    if (gestures.load()) send(edit->id, edit->value);
+                }
+                quiet = 0;
+            }
+            if (!gestures.load() && (single.load() >= 0 || ++quiet >= 5)) synchronize();
+        } catch (const std::exception& e) {
+            blocked = true;
+            status.setText(e.what(), juce::dontSendNotification);
+            report(e.what());
+        }
+    }
+
 private:
+    // Listener callbacks may originate outside the message thread. No allocation,
+    // component access, transaction or vendor state call belongs here.
+    void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor*, int) override { ++gestures; }
+    void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int) override {
+        if (gestures.load() > 0) --gestures;
+    }
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int index, float value) override {
+        int expected = -1;
+        if (!gestures.load() || !std::isfinite(value) || value < 0 || value > 1 ||
+            (!single.compare_exchange_strong(expected, index) && expected != index))
+            single.store(-2);
+        latest.store(value);
+        ++changes;
+    }
+    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override {
+        if (details.programChanged || details.latencyChanged || details.parameterInfoChanged ||
+            details.nonParameterStateChanged) {
+            single.store(-2);
+            ++changes;
+        }
+    }
+    std::optional<DeviceParameter> incremental() const {
+        const auto index = single.load();
+        if (index < 0 || static_cast<std::size_t>(index) >= fields.size()) return {};
+        const auto* field = fields[static_cast<std::size_t>(index)];
+        if (!field || field->kind != ParameterKind::continuous) return {};
+        return DeviceParameter{field->id, field->value(latest.load())};
+    }
     DeviceState read_state() {
         juce::AudioBuffer<float> scratch(2, 1);
         scratch.clear();
         juce::MidiBuffer midi;
         // Deliver queued controller updates to the editor's independent component.
         plugin->processBlock(scratch, midi);
-        return definition->capture(*plugin, true);
+        return definition->capture(*plugin);
     }
     void checkpoint(bool play) {
         try {
-            if (auto current = pending()) {
-                // Capture the comparison baseline before committing. A capture
-                // failure must leave the canonical revision untouched.
-                auto accepted = read_state();
-                commit(std::move(*current));
-                baseline = std::move(accepted);
-            }
+            synchronize();
             status.setText("Track state saved to the current revision.", juce::dontSendNotification);
             if (play) audition();
         } catch (const std::exception& e) {
@@ -337,9 +430,17 @@ private:
     std::shared_ptr<const Definition> definition;
     std::unique_ptr<juce::AudioPluginInstance> plugin;
     std::unique_ptr<juce::AudioProcessorEditor> view;
-    std::function<void(DeviceState)> commit;
+    std::function<void(DeviceState, std::optional<DeviceParameter>)> commit;
     std::function<void()> audition;
     std::function<void(juce::String)> report;
+    std::vector<const Parameter*> fields;
+    std::atomic<int> gestures{}, single{-1};
+    std::atomic<float> latest{};
+    std::atomic<std::uint64_t> changes{};
+    std::uint64_t accepted{}, observed{};
+    int quiet{};
+    bool blocked{};
+    ParameterSink last_sink;
     DeviceState baseline;
     bool laying_out{};
     juce::TextButton apply{"Apply to track"}, preview{"Apply and audition"};
@@ -353,6 +454,8 @@ struct Registration {
 } // namespace
 
 std::unique_ptr<juce::AudioPluginInstance> create(const juce::PluginDescription& description, ProcessorSetup setup) {
+    if (!setup.rate || !setup.max_block || setup.max_block > 256 || setup.channels != 2)
+        throw Error(ErrorCode::invalid, "VST3 requires a valid sample rate, stereo and blocks of 1 to 256 frames");
     juce::AudioPluginFormatManager manager;
     manager.addFormat(std::make_unique<juce::VST3PluginFormat>());
     juce::String error;
@@ -362,7 +465,7 @@ std::unique_ptr<juce::AudioPluginInstance> create(const juce::PluginDescription&
     auto layout = plugin->getBusesLayout();
     for (auto& input : layout.inputBuses) input = juce::AudioChannelSet::disabled();
     for (auto& output : layout.outputBuses) output = juce::AudioChannelSet::disabled();
-    if (setup.channels != 2 || layout.outputBuses.isEmpty() || !plugin->acceptsMidi())
+    if (layout.outputBuses.isEmpty() || !plugin->acceptsMidi())
         throw Error(ErrorCode::invalid, "VST3 requires a MIDI instrument with a stereo main output");
     layout.outputBuses.getReference(0) = juce::AudioChannelSet::stereo();
     if (!plugin->setBusesLayout(layout) || plugin->getBusesLayout() != layout)
@@ -410,7 +513,7 @@ std::string Host::admit(const ScanEntry& entry) {
     if (identity(preset(*plugin)) != entry.type)
         throw Error(ErrorCode::conflict, "The instantiated class differs from the class discovered by the scanner");
     definition->describe(*plugin);
-    definition->defaults = definition->capture(*plugin, false);
+    definition->defaults = definition->capture(*plugin);
     definition->editor = plugin->hasEditor();
     auto entry_owner = std::make_shared<Registration>();
     entry_owner->definition = definition;
@@ -445,16 +548,19 @@ bool Host::has_editor(const InstrumentProvider* provider) const {
     });
 }
 
-std::pair<std::unique_ptr<juce::Component>, std::function<std::optional<DeviceState>()>> Host::make_editor(const DeviceState& state, std::function<void(DeviceState)> commit,
+std::pair<std::unique_ptr<juce::Component>, EditorSession> Host::make_editor(const DeviceState& state, std::function<void(DeviceState, std::optional<DeviceParameter>)> commit,
                                                   std::function<void()> audition, std::function<void(juce::String)> report) {
     const auto entry = std::ranges::find_if(impl->registrations, [&](const auto& item) { return item->provider.id == state.type; });
     if (entry == impl->registrations.end()) throw Error(ErrorCode::missing, "Original instrument editor is unavailable");
     auto editor = std::make_unique<Editor>((*entry)->definition, state, std::move(commit), std::move(audition), std::move(report));
-    const auto pending = [guard = juce::Component::SafePointer<Editor>(editor.get())]() -> std::optional<DeviceState> {
-        if (guard) return guard->pending();
-        return {};
-    };
-    return {std::move(editor), pending};
+    const auto guard = juce::Component::SafePointer<Editor>(editor.get());
+    EditorSession session{
+        [guard] { return guard && guard->dirty(); },
+        [guard] { return guard && guard->differs(); },
+        [guard] { if (guard) guard->synchronize(); },
+        [guard](const ParameterSink& send) { if (guard) guard->service(send); },
+        [guard](const DeviceState& next) { if (guard) guard->restore(next); }};
+    return {std::move(editor), std::move(session)};
 }
 
 } // namespace kj::vst3

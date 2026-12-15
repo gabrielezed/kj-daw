@@ -56,3 +56,31 @@ TEST_CASE("A separately registered device can use the whole canonical signal and
     CHECK_THROWS_AS(render_production_signal(reopened, {}, no_provider), Error);
     CHECK(render_production_signal(reopened, {}, catalog).audio.stereo == audio.stereo);
 }
+
+TEST_CASE("Sparse inventory and persisted state have independent budgets", "[architecture][contract]") {
+    using namespace kj;
+    auto provider = test::pulse_fixture();
+    provider.sparse_parameters = true;
+    std::vector<std::string> ids;
+    std::vector<ParameterDescriptor> fields;
+    ids.reserve(device_max_descriptors + 1);
+    for (std::size_t i = 0; i <= device_max_descriptors; ++i) {
+        ids.push_back("p" + std::to_string(10000 + i));
+        fields.push_back({ids.back(), "Control", "", ParameterKind::continuous, 0, 1, 0, 0.0});
+    }
+    provider.parameters = std::span(fields).first(device_max_descriptors);
+    DeviceCatalog catalog({&provider}, {});
+    auto state = catalog.defaults(provider.id);
+    CHECK(state.parameters.empty());
+    CHECK((catalog.parameter(state, ids[device_max_descriptors - 1]).id == ids[device_max_descriptors - 1]));
+    provider.parameters = fields;
+    CHECK_THROWS_AS((DeviceCatalog({&provider}, {})), Error);
+    for (std::size_t i = 0; i < device_max_parameters; ++i) state.parameters.push_back({ids[i], 0.75});
+    state.opaque = std::vector<std::uint8_t>(device_max_opaque, 0xff);
+    CHECK_NOTHROW(validate_device_state(state));
+    state.parameters.push_back({ids[device_max_parameters], 0.25});
+    CHECK_THROWS_AS(validate_device_state(state), Error);
+    state.parameters.pop_back();
+    state.opaque = std::vector<std::uint8_t>(device_max_opaque + 1, 0);
+    CHECK_THROWS_AS(validate_device_state(state), Error);
+}
