@@ -1919,6 +1919,17 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             if (state.view.project->tracks.size() != 1 || !state.view.project->sources.empty())
                 throw std::runtime_error("Expected blank track before editor setup");
             const auto track = state.view.project->tracks.front().id;
+            WorkspaceState selection(state.devices);
+            selection.commit({AddTrack{"Selector"}});
+            InstrumentEditor selector(selection, theme);
+            selector.show(selection.view.project->tracks.front().id);
+            auto* type = control<juce::ComboBox>(selector, "Instrument type");
+            if (!type) throw std::runtime_error("Missing instrument selector");
+            type->setText("KJ ABI Instrument", juce::sendNotificationSync);
+            const auto& chosen = selection.view.project->tracks.front().instrument;
+            if (chosen.type != state.view.project->tracks.front().instrument.type ||
+                !chosen.parameters.empty() || chosen.opaque.size() < 240 * 1024)
+                throw std::runtime_error("Sparse GUI assignment fabricated parameter values");
             show_device_editor(track);
             if (!device_window || !device_window->isVisible()) throw std::runtime_error("Original editor was not shown");
             has_device = transport.open();
@@ -2036,6 +2047,7 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
         });
         checkpoint("stress", [&] {
             if (!has_device) return;
+            state.commit({SetTrackMute{state.view.project->tracks.back().id, false}});
             wait([&] { return transport.plan_ready(); });
             transport.stop();
             transport.toggle(state.view.project);

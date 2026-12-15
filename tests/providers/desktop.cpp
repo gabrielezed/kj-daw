@@ -211,7 +211,25 @@ public:
                 run = std::make_unique<LifecycleRun>(args[0], directory);
                 return;
             }
-            const auto catalog = make_test_catalog(args[0] != "--serve");
+            auto catalog = make_test_catalog(args[0] != "--serve");
+            // Stress discovery only in the isolated provider server.
+            const std::string escaped(160, '"');
+            std::vector<std::string> ids;
+            std::vector<ParameterDescriptor> fields;
+            if (args[0] == "--serve") {
+                ids.reserve(500);
+                for (int i = 0; i < 500; ++i) {
+                    ids.push_back("parameter" + std::to_string(i));
+                    fields.push_back({ids.back(), escaped, escaped, ParameterKind::continuous, 0, 1, 0, 0.0});
+                }
+                for (const auto id : {"test.first", "test.second", "test.third"}) {
+                    auto extra = std::make_shared<InstrumentProvider>(test::pulse_fixture());
+                    extra->id = extra->name = id;
+                    extra->parameters = fields;
+                    extra->sparse_parameters = true;
+                    catalog.admit(extra);
+                }
+            }
             WorkspaceState state(catalog);
             Project fixture{"Provider Verification", 120'000, 4,
                 {{{1}, "Instrument track", {{{2}, "Phrase", {}, {960}, {1}}}, catalog.defaults(catalog.default_type())}},

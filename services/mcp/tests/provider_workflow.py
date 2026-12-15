@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import tempfile
 from pathlib import Path
 
@@ -46,7 +47,13 @@ async def run(args):
             schema = await tool("discover_operations", devices=True)
             assert len(legacy["operations"]) == 44
             assert len(schema["operations"]) == 45
-            assert len(schema["instrumentTypes"]) == 3 and len(legacy["instrumentTypes"]) == 2
+            assert len(schema["instrumentTypes"]) == 6 and len(legacy["instrumentTypes"]) == 2
+            size = len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False).encode())
+            print(f"Multiple registrations compact JSON {size} bytes", flush=True)
+            assert 1024 * 1024 < size < 2 * 1024 * 1024
+            for key in ("test.first", "test.second", "test.third"):
+                fields = next(i["parameters"] for i in schema["instrumentTypes"] if i["id"] == key)
+                assert len(fields) == 500 and fields[-1]["label"] == '"' * 160
             descriptor = next(device for device in schema["instrumentTypes"] if device["name"] == "Test Pulse")
             fields = {field["id"]: field for field in descriptor["parameters"]}
             assert {parameter["type"] for parameter in fields.values()} == {"boolean", "continuous", "choice"}

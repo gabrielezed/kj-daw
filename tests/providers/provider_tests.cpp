@@ -78,7 +78,7 @@ TEST_CASE("Sparse inventory and persisted state have independent budgets", "[arc
     for (std::size_t i = 0; i < device_max_parameters; ++i) state.parameters.push_back({ids[i], 0.75});
     state.opaque = std::vector<std::uint8_t>(device_max_opaque, 0xff);
     CHECK_NOTHROW(validate_device_state(state));
-    Project project{"Sparse", 120'000, 2, {{{1}, "Instrument"}}};
+    Project project{"Sparse", 120'000, 2, {{{1}, "Instrument", {}}}};
     project.tracks.front().instrument = state;
     std::stringstream storage;
     write_project(storage, project);
