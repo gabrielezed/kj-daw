@@ -54,7 +54,8 @@ public:
             ++requested;
         }
     }
-    std::uint64_t active_revision() const { return current ? current->revision : 0; }
+    std::uint64_t active_revision() const { return current && !previewing ? current->revision : 0; }
+    bool parameter_preview() const { return previewing; }
     std::uint64_t requested_generation() const { return requested; }
     std::uint64_t active_generation() const { return current ? current->generation : 0; }
     std::uint64_t output_generation() const { return device_epoch.load(); }
@@ -69,7 +70,7 @@ public:
     // Withdraw the whole schedule. The last publication handle transfers the request
     // to retirement only after the callback hazard has cleared.
     std::shared_ptr<const ProcessorCapture> capture(TrackId track) {
-        if (!plan_ready()) return {};
+        if (!plan_ready() || previewing) return {};
         const auto& schedule = *current->schedule;
         for (auto& lane : schedule.processors) {
             if (schedule.tracks[lane->channel] != track) continue;
@@ -101,19 +102,32 @@ public:
     std::uint64_t schedule_count() const { return schedule_generation; }
 
     bool deliver(TrackId track, const Project& source, std::string_view id, ParameterValue value) {
+        if (id.empty()) { cancel_parameter_preview(); return false; }
         if (!plan_ready() || prepared.get() != &source || closing) return false;
         const auto& schedule = *current->schedule;
         for (const auto& lane : schedule.processors)
-            if (schedule.tracks[lane->channel] == track)
-                return lane->instance->deliver(id, value);
+            if (schedule.tracks[lane->channel] == track) {
+                // Even a rejected delivery may already have touched the controller.
+                previewing = true;
+                if (lane->instance->deliver(id, value)) return true;
+                cancel_parameter_preview();
+                return false;
+            }
         return false;
+    }
+
+    void cancel_parameter_preview() {
+        if (!previewing) return;
+        invalidate_schedule();
+        publish({});
     }
 
     // Only for a single verified editor checkpoint. No publication or cursor change:
     // generation and revision are owner-only bookkeeping, never read by render_block.
-    bool acknowledge_edit(TrackId track, const DeviceParameter& edit,
+    bool acknowledge_edit(const Project* prior, TrackId track, const DeviceParameter& edit,
                           std::shared_ptr<const Project> next, std::uint64_t revision_id) {
-        if (!prepared || !deliver(track, *prepared, edit.id, edit.value)) return false;
+        if (!prior || prepared.get() != prior || !deliver(track, *prior, edit.id, edit.value)) return false;
+        previewing = false;
         if (preview_job || queued_preview || (current_preview && current_preview->schedule)) cancel_audition();
         revision(revision_id);
         prepared = observed_project = std::move(next);
@@ -182,6 +196,7 @@ public:
                 prepared->sources == project->sources &&
                 prepared->patterns == project->patterns && prepared->pattern_placements == project->pattern_placements &&
                 same_audio_bindings(*prepared, *project);
+            if (!reuse && previewing) cancel_parameter_preview();
             std::shared_ptr<const PlaybackPlan> schedule;
             if (reuse) schedule = current->schedule;
             else if (std::ranges::any_of(project->tracks, [this](const Track& track) {
@@ -444,6 +459,7 @@ private:
     std::uint64_t requested{}, observed_epoch{}, prepared_epoch{}, intent_epoch{};
     bool intent{}, closing{};
     std::string intent_grant;
+    bool previewing{};
     std::uint64_t source_revision{};
 
     // One in-flight snapshot. The message timer polls completion and coalesces newer requests.
@@ -565,6 +581,7 @@ private:
     void publish(std::unique_ptr<LivePlan> plan, bool reuse = false) {
         // Reserve before transferring ownership. Publication and reclamation run on the message thread.
         if (current) retired.push_back(std::move(current));
+        if (!reuse) previewing = false;
         current = std::move(plan);
         plan_id.fetch_add(1);
         offered.store(current.get());

@@ -270,6 +270,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
+    state.editor_pending = [this] { return editor_session.dirty && editor_session.dirty(); };
     state.require_synchronized = [this] {
         if (!applying_device && editor_session.differs && editor_session.differs())
             throw Error(ErrorCode::conflict, "Apply or close the instrument editor before changing or rendering this revision");
@@ -556,7 +557,8 @@ void Workspace::refresh() {
     if (show_rack) rack.refresh();
     if (show_assets) assets.refresh();
     if (show_mixer) mixer.refresh();
-    if (!delivered_edit || !transport.acknowledge_edit(edited_track, *delivered_edit, state.view.project, state.view.revision)) {
+    if (!delivered_edit || !transport.acknowledge_edit(checkpoint_source, edited_track, *delivered_edit, state.view.project, state.view.revision)) {
+        if (applying_device) transport.cancel_parameter_preview();
         transport.revision(state.view.revision);
         transport.update(state.view.project);
     }
@@ -1328,8 +1330,12 @@ void Workspace::apply_device_checkpoint(DeviceState captured, std::optional<Devi
         track->instrument != editor_base)
         throw Error(ErrorCode::conflict, "The instrument editor belongs to an older track revision");
     const juce::ScopedValueSetter flag(applying_device, true);
+    const auto prior = state.view.project;
+    const juce::ScopedValueSetter source(checkpoint_source, prior.get());
     const juce::ScopedValueSetter reuse(delivered_edit, std::move(edit));
     state.commit({CheckpointDeviceState{edited_track, std::move(captured)}});
+    // A normalized no-op does not publish and therefore cannot acknowledge a preview.
+    if (state.view.project == prior) transport.cancel_parameter_preview();
     const auto updated = std::ranges::find(state.view.project->tracks, edited_track, &Track::id);
     editor_base = updated->instrument;
 }
@@ -1348,7 +1354,7 @@ bool Workspace::synchronize_device(bool close) {
 
 void Workspace::close_device_editor() {
     ++editor_window_id;
-    if (editor_session.dirty && editor_session.dirty()) transport.invalidate_schedule();
+    transport.cancel_parameter_preview();
     editor_session = {};
     device_window.reset();
 }

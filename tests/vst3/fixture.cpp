@@ -4,10 +4,16 @@
 #include <windows.h>
 
 namespace {
+struct Level final : juce::AudioParameterFloat {
+    Level() : AudioParameterFloat({"level", 1}, "Level", 0.0f, 1.0f, 0.25f) {}
+    juce::String getName(int) const override { return renamed ? "Changed" : "Level"; }
+    bool renamed{};
+};
+
 class Fixture final : public juce::AudioProcessor {
 public:
-    explicit Fixture(int count = 192, int padding = 240 * 1024, bool mono = false) : AudioProcessor(BusesProperties().withOutput("Stereo", mono ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo(), true)), padding(padding), mono(mono) {
-        addParameter(level = new juce::AudioParameterFloat({"level", 1}, "Level", 0.0f, 1.0f, 0.25f));
+    explicit Fixture(int count = 2045, int padding = 240 * 1024, bool mono = false) : AudioProcessor(BusesProperties().withOutput("Stereo", mono ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo(), true)), padding(padding), mono(mono) {
+        addParameter(level = new Level);
         addParameter(soft = new juce::AudioParameterBool({"soft", 1}, "Soft", false));
         for (int i = 0; i < count; ++i)
             addParameter(new juce::AudioParameterFloat({"macro" + juce::String(i), 1}, "Macro " + juce::String(i), 0.f, 1.f, 0.f));
@@ -57,7 +63,7 @@ public:
         state.writeBool(soft->get());
         state.writeFloat(trim);
         for (int i = 2; i < getParameters().size(); ++i) state.writeFloat(getParameters()[i]->getValue());
-        state.writeRepeatedByte(static_cast<char>(0x5a), padding);
+        state.writeRepeatedByte(static_cast<char>(0x5a), padding + (fail_capture ? 32768 : 0));
     }
 
     void setStateInformation(const void* data, int bytes) override {
@@ -112,6 +118,13 @@ private:
             if (action == 2) fixture.level->endChangeGesture();
             if (action == 3) preset.onClick();
             if (action == 4) fixture.trim = 0.4f; // deliberately silent opaque change
+            if (action == 6) fixture.fail_capture = true;
+            if (action == 7) slider.setValue(0.2, juce::sendNotificationSync);
+            if (action == 8) {
+                fixture.level->renamed = true;
+                fixture.updateHostDisplay(ChangeDetails{}.withParameterInfoChanged(true));
+            }
+            if (action == 9) fixture.setLatencySamples(32);
             if (action == 5) slider.setValue(0.9, juce::sendNotificationSync);
         }
 
@@ -120,12 +133,12 @@ private:
         juce::TextButton preset{"Soft preset"};
     };
 
-    juce::AudioParameterFloat* level{};
+    Level* level{};
     juce::AudioParameterBool* soft{};
     int padding;
     bool mono;
     float trim{1.f};
-    bool held{};
+    bool held{}, fail_capture{};
 };
 }
 

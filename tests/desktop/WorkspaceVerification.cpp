@@ -1986,8 +1986,42 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
                 throw std::runtime_error("Editor, schedule or transport lost at release");
             if (has_device) metrics += "No schedule rebuild during gesture. ";
         });
+        const auto trigger = [&](UINT_PTR action) {
+            if (!device_window || !kj::test::edit_fixture_level(*device_window, action))
+                throw std::runtime_error("Missed fixture editor event");
+        };
         checkpoint("pending-editor", [&] {
-            if (!device_window) throw std::runtime_error("API history closed the editor");
+            if (!device_window || editor_session.differs()) throw std::runtime_error("API history lost the editor");
+            if (has_device) wait([&] { return transport.plan_ready(); });
+            const auto prior = state.view.revision;
+            trigger(1);
+            const auto conflict = [](auto action) {
+                try { action(); } catch (const Error& e) { if (e.code == ErrorCode::conflict) return; throw; }
+                throw std::runtime_error("Pending editor lost ownership");
+            };
+            conflict([&] { state.commit({RemoveTrack{edited_track}}); });
+            conflict([&] { state.commit({AssignInstrument{edited_track, state.view.project->tracks.back().instrument.type}}); });
+            conflict([&] { state.history(false); });
+            conflict([&] { state.replace(Project{"Replacement", 120'000, 1, {}}); });
+            timerCallback();
+            if (has_device && (!transport.parameter_preview() || transport.active_revision()))
+                throw std::runtime_error("Uncommitted preview claimed a revision");
+            trigger(7);
+            trigger(2);
+            wait([&] { return !editor_session.dirty(); });
+            if (state.view.revision != prior || transport.parameter_preview())
+                throw std::runtime_error("Gesture returning to baseline did not reconcile");
+            if (has_device) wait([&] { return transport.plan_ready(); });
+            trigger(1);
+            timerCallback();
+            trigger(6);
+            trigger(2);
+            timerCallback();
+            if (!editor_session.dirty() || synchronize_device(false) || transport.parameter_preview() ||
+                state.view.revision != prior) throw std::runtime_error("Capture failure retained the preview");
+            close_device_editor();
+            show_device_editor(edited_track);
+            if (has_device) wait([&] { return transport.plan_ready(); });
             if (!kj::test::edit_fixture_level(*device_window, 1) || !editor_session.dirty())
                 throw std::runtime_error("Could not observe the original editor's pending fixture gesture");
         });
@@ -1999,6 +2033,67 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             if (state.dirty() || !std::filesystem::exists(path) || state.view.revision != prior + 1 || !device_window ||
                 load_project(path).tracks.front().instrument != state.view.project->tracks.front().instrument)
                 throw std::runtime_error("Pending editor state did not reach the saved revision");
+        });
+        checkpoint("stress", [&] {
+            if (!has_device) return;
+            wait([&] { return transport.plan_ready(); });
+            transport.stop();
+            transport.toggle(state.view.project);
+            wait([&] { return transport.running(); });
+            const auto plans = transport.schedule_count();
+            const auto prior = state.view.revision;
+            const auto start = transport.position();
+            std::int64_t maximum = 0;
+            const auto service = editor_session.service;
+            editor_session.service = [&](const ParameterSink& sink) {
+                const auto begin = std::chrono::steady_clock::now();
+                service(sink);
+                maximum = std::max<std::int64_t>(maximum, std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - begin).count());
+            };
+            for (int i = 0; i < 40; ++i) {
+                trigger(1);
+                timerCallback();
+                if (i % 2 == 0) trigger(5);
+                trigger(2);
+                timerCallback();
+                if (state.view.revision != prior + i + 1 || !transport.running() ||
+                    transport.schedule_count() != plans || transport.parameter_preview())
+                    throw std::runtime_error("Repeated gestures lost continuity or a checkpoint");
+            }
+            editor_session.service = service;
+            if (transport.position() <= start) throw std::runtime_error("Playback stalled");
+            metrics += transport.device_text() + ". 40 releases, zero schedule replacements, max service including checkpoint us " +
+                juce::String(static_cast<juce::int64>(maximum)) + ". ";
+            trigger(1);
+            timerCallback();
+            trigger(4);
+            trigger(2);
+            wait([&] { return transport.plan_ready() && !editor_session.dirty(); });
+            if (transport.schedule_count() == plans || transport.parameter_preview())
+                throw std::runtime_error("Hidden preset change reused the schedule");
+            trigger(1);
+            timerCallback();
+            transport.seek({480});
+            transport.stop();
+            transport.loop_pattern(state.view.project->patterns.front().id, state.view.project);
+            wait([&] { return transport.plan_ready(); });
+            transport.manager.closeAudioDevice();
+            transport.manager.restartLastAudioDevice();
+            wait([&] { return transport.plan_ready(); });
+            trigger(5);
+            timerCallback();
+            const auto source = state.view.project->patterns.front().lanes.front().source;
+            state.commit({AddSourceNote{source, {{150}, {60}, 65, 80}}});
+            wait([&] { return transport.plan_ready(); });
+            if (transport.parameter_preview()) throw std::runtime_error("New schedule inherited a preview");
+            trigger(3);
+            trigger(2);
+            wait([&] { return !editor_session.dirty() && transport.plan_ready(); });
+            transport.stop();
+            state.history(false);
+            state.history(false);
+            state.history(false);
         });
         checkpoint("lifecycle", [&] {
             auto stale = editor_session;
@@ -2024,10 +2119,28 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             if (result.channels != 2 || result.frames != 384000) throw std::runtime_error("Mixed export failed");
         });
         checkpoint("finish", [&] {
+            show_device_editor(edited_track);
+            const auto expired = editor_session;
+            const auto destination = std::filesystem::path(folder.getChildFile("replacement.kj").getFullPathName().toWideCharPointer());
+            state.replace(*state.view.project);
+            expired.checkpoint();
+            if (device_window || state.view.revision) throw std::runtime_error("Expired editor survived project replacement");
+            state.save(destination);
+            show_device_editor(edited_track);
+            const std::filesystem::path target(folder.getChildFile("closing.wav").getFullPathName().toWideCharPointer());
+            start_wave_export(select_wave_destination(target), true, false);
+            if (!device_window || !active_export) throw std::runtime_error("Missing concurrent shutdown work");
             bool closed = false;
             const auto start = std::chrono::steady_clock::now();
             request_app_close([&] { closed = true; });
-            wait([&] { return closed; });
+            wait([&] {
+                MSG event{};
+                while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&event);
+                    DispatchMessageW(&event);
+                }
+                return closed;
+            });
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
             metrics += transport.profile() + " Owner max us " + juce::String(transport.domain().longest_owner_us()) +
                 ", peak retiring " + juce::String(static_cast<int>(transport.domain().peak_retiring())) +

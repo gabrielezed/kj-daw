@@ -58,9 +58,12 @@ async def run(args):
                 return (await completed("analysis", analysis["jobId"]))["channelMeasurements"]
 
             schema = await tool("discover_operations", devices=True, patterns=True)
+            size = len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False).encode())
+            print(f"Discovery compact JSON {size} bytes", flush=True)
+            assert size < 2 * 1024 * 1024
             instrument = next(i for i in schema["instrumentTypes"] if i["name"] == "KJ ABI Instrument")
-            assert len(instrument["parameters"]) == 195
-            assert any(p["label"] == "Macro 191" for p in instrument["parameters"])
+            assert len(instrument["parameters"]) == 2048
+            assert any(p["label"] == "Macro 2044" for p in instrument["parameters"])
             level = next(p["id"] for p in instrument["parameters"] if p["label"] == "Level")
             created = await tool("commit_transaction", base="0", operations=[op("tracks.add", name="VST3 track")])
             track = created["created"][0]
@@ -68,6 +71,15 @@ async def run(args):
                 op("devices.assign-instrument", track=track, type=instrument["id"]),
                 op("devices.set-parameter", track=track, parameter=level, value="f:0.2"),
             ])
+            macros = [p["id"] for p in instrument["parameters"] if p["label"].startswith("Macro ")]
+            for offset in range(0, 511, 64):
+                assigned = await tool("commit_transaction", base=assigned["revision"], operations=[
+                    op("devices.set-parameter", track=track, parameter=key, value="f:0.1")
+                    for key in macros[offset:min(offset + 64, 511)]])
+            await tool("commit_transaction", base=assigned["revision"], error="limit", operations=[
+                op("devices.set-parameter", track=track, parameter=macros[511], value="f:0.1")])
+            full = await tool("query", kind="devices", base=assigned["revision"])
+            assert len(full["items"][0]["instrument"]["parameters"]) == 512
             await step("editor")
             native = await tool("commit_transaction", base=assigned["revision"], operations=[
                 op("tracks.add", name="Native track"),
@@ -131,6 +143,10 @@ async def run(args):
             await tool("commit_transaction", base=undone["revision"], operations=operations, error="conflict")
             unrelated = await tool("commit_transaction", base=undone["revision"], operations=[
                 op("tracks.set-pan", track=native_track, pan=250)])
+            pending = await tool("transport_status")
+            assert pending["editorPending"]
+            if active:
+                assert pending["parameterPreview"] and pending["activeRevision"] == "0", pending
             await step("save")
             saved_revision = (await invoke(client, "session_status"))["revision"]
             assert int(saved_revision) == int(unrelated["revision"]) + 1
@@ -140,6 +156,7 @@ async def run(args):
             assert abs(saved[0]["measurements"]["peakLinear"] - 0.75) < 0.001, saved
             (directory / "results.json").write_text(json.dumps(
                 dict(gesture=gesture, saved=saved, candidate=measured, committed=original, transport=active, undo=undone), indent=2))
+            await step("stress")
             await step("lifecycle")
             await step("finish")
         assert app.wait(timeout=10) == 0

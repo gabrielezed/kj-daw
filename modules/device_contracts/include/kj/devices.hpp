@@ -154,6 +154,7 @@ struct ProcessorAffinity {
     bool construct{}, activate{}, deactivate{}, destroy{}, capture{}; // true requires the host owner
 };
 // Editor callbacks are owner-only. Delivery never borrows a processor across publications.
+// An empty ID withdraws the outstanding transient preview. Owner thread only.
 using ParameterSink = std::function<bool(std::string_view, ParameterValue)>;
 struct EditorSession {
     std::function<bool()> dirty;

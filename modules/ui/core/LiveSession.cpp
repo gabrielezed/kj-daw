@@ -301,6 +301,7 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
         {"musicalPosition", musical_location(state.meter().position(position.tick))}, {"planAvailable", transport.plan_ready()},
         {"preparation", transport.preparation_status()}, {"pendingPlay", transport.pending_play()},
         {"requestedGeneration", number(transport.requested_generation())},
+        {"editorPending", state.editor_pending()}, {"parameterPreview", transport.parameter_preview()},
         {"activeRevision", number(transport.active_revision())},
         {"activeGeneration", number(transport.active_generation())},
         {"deviceGeneration", number(transport.output_generation())},

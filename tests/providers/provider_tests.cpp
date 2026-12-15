@@ -78,9 +78,45 @@ TEST_CASE("Sparse inventory and persisted state have independent budgets", "[arc
     for (std::size_t i = 0; i < device_max_parameters; ++i) state.parameters.push_back({ids[i], 0.75});
     state.opaque = std::vector<std::uint8_t>(device_max_opaque, 0xff);
     CHECK_NOTHROW(validate_device_state(state));
+    Project project{"Sparse", 120'000, 2, {{{1}, "Instrument"}}};
+    project.tracks.front().instrument = state;
+    std::stringstream storage;
+    write_project(storage, project);
+    CHECK(read_project(storage) == project);
     state.parameters.push_back({ids[device_max_parameters], 0.25});
     CHECK_THROWS_AS(validate_device_state(state), Error);
     state.parameters.pop_back();
     state.opaque = std::vector<std::uint8_t>(device_max_opaque + 1, 0);
     CHECK_THROWS_AS(validate_device_state(state), Error);
+}
+
+TEST_CASE("Dynamic catalog admission bounds escaped wire discovery", "[architecture][contract]") {
+    using namespace kj;
+    const std::string escaped(160, '"');
+    std::vector<std::string> ids;
+    std::vector<ParameterDescriptor> fields;
+    ids.reserve(512);
+    for (int i = 0; i < 512; ++i) {
+        ids.push_back("parameter" + std::to_string(i));
+        fields.push_back({ids.back(), escaped, escaped, ParameterKind::continuous, 0, 1, 0, 0.0});
+    }
+    DeviceCatalog catalog;
+    for (const auto id : {"test.first", "test.second", "test.third"}) {
+        auto instrument = std::make_shared<InstrumentProvider>(test::pulse_fixture());
+        instrument->id = id;
+        instrument->sparse_parameters = true;
+        instrument->parameters = fields;
+        catalog.admit(instrument);
+    }
+    auto excess = std::make_shared<InstrumentProvider>(test::pulse_fixture());
+    excess->id = "test.excess";
+    excess->sparse_parameters = true;
+    excess->parameters = fields;
+    CHECK_THROWS_AS(catalog.admit(excess), Error);
+    std::ostringstream wire;
+    write_discovery(wire, catalog, Discovery::devices);
+    CHECK(wire.str().size() > 1024 * 1024);
+    CHECK(wire.str().size() < 2 * 1024 * 1024);
+    CHECK(wire.str().find("test.third") != std::string::npos);
+    CHECK_FALSE(catalog.find("test.excess"));
 }

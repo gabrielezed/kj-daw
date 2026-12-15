@@ -136,6 +136,7 @@ private:
     std::unique_ptr<juce::DocumentWindow> device_window;
     EditorFactory editor_factory;
     EditorSession editor_session;
+    const Project* checkpoint_source{};
     std::optional<DeviceParameter> delivered_edit;
     TrackId edited_track{};
     DeviceState editor_base;

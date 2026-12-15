@@ -190,7 +190,8 @@ public:
         if (!scalar || !std::isfinite(*scalar) || *scalar < 0 || *scalar > 1) return false;
         // JUCE's VST3 parameter cache hands this to processBlock. The controller stays on the owner.
         control->second->setValue(meta->normalize(value));
-        return plugin->getLatencySamples() == fixed_latency;
+        return plugin->getLatencySamples() == fixed_latency && plugin->getTailLengthSeconds() == fixed_tail &&
+               control->second->getValue() == meta->normalize(value);
     }
 
     ~Processor() override { plugin->setPlayHead(nullptr); }
@@ -204,6 +205,7 @@ public:
             ? static_cast<std::int64_t>(setup.rate) * unbounded_release_seconds
             : std::isfinite(seconds) && seconds >= 0 && seconds <= device_max_tail_seconds
                 ? static_cast<std::int64_t>(std::ceil(seconds * setup.rate)) : -1;
+        fixed_tail = seconds;
         fixed_latency = plugin->getLatencySamples();
         return {static_cast<unsigned>(fixed_latency), tail};
     }
@@ -268,6 +270,7 @@ private:
     juce::MidiBuffer midi;
     std::array<unsigned, 128> held{};
     ProcessorContext context{};
+    double fixed_tail{};
     int fixed_latency{};
     bool reset_pending{};
 };
@@ -319,6 +322,7 @@ public:
     ~Editor() override {
         plugin->removeListener(this);
         view.reset();
+        if (reference) reference->releaseResources();
         plugin->releaseResources();
     }
 
@@ -329,50 +333,59 @@ public:
         plugin->prepareToPlay(48'000, 256);
         baseline = read_state();
         accepted = changes.load();
+        last_sink = {};
         single.store(-1);
         blocked = false;
         plugin->addListener(this);
     }
 
-    bool dirty() const { return changes.load() != accepted || gestures.load() != 0; }
+    bool dirty() const { return writers.load() || changes.load() != accepted || gestures.load() != 0; }
     bool differs() { return dirty() || read_state() != baseline || dirty(); }
 
     void synchronize() {
-        if (gestures.load()) throw Error(ErrorCode::conflict, "Finish the instrument gesture first");
-        const auto serial = changes.load();
-        auto current = read_state();
-        if (serial != changes.load() || gestures.load())
-            throw Error(ErrorCode::conflict, "Instrument changed during capture. Retry Apply.");
-        // The flushed component owns the entire preset. Never overlay cached controller
-        // values from an earlier program onto it.
-        auto live = incremental();
-        if (current != baseline) {
-            commit(current, std::move(live));
-            baseline = std::move(current);
-        } else if (live && last_sink) {
-            // A gesture returning to its start may still have previewed another value.
-            last_sink(live->id, live->value);
+        try {
+            if (gestures.load()) throw Error(ErrorCode::conflict, "Finish the instrument gesture first");
+            const auto serial = changes.load();
+            // Consume eligibility before capture. Later callbacks belong to a new batch.
+            auto live = incremental(single.exchange(-1));
+            auto current = read_state();
+            if (live && current != baseline && !reproduces(*live, current)) live.reset();
+            if (writers.load() || gestures.load() || serial != changes.load())
+                throw Error(ErrorCode::conflict, "Instrument changed during capture. Retry Apply.");
+            if (current != baseline) {
+                commit(current, std::move(live));
+                baseline = std::move(current);
+                last_sink = {};
+            } else {
+                cancel_preview();
+            }
+            accepted = serial;
+            blocked = false;
+        } catch (...) {
+            cancel_preview();
+            throw;
         }
-        last_sink = {};
-        accepted = serial;
-        single.store(-1);
-        blocked = false;
     }
 
     void service(const ParameterSink& send) {
         const auto serial = changes.load();
-        if (serial == accepted || blocked) return;
+        if (serial == accepted || blocked || writers.load()) return;
         try {
+            const auto index = single.load();
+            const auto edit = incremental(index);
+            const auto active = gestures.load();
+            if (writers.load() || serial != changes.load()) return;
             if (serial != observed) {
                 observed = serial;
-                if (const auto edit = incremental()) {
+                if (active && edit) {
                     last_sink = send;
-                    if (gestures.load()) send(edit->id, edit->value);
-                }
+                    send(edit->id, edit->value);
+                } else if (!edit) cancel_preview();
                 quiet = 0;
             }
-            if (!gestures.load() && (single.load() >= 0 || ++quiet >= 5)) synchronize();
+            if (!active && (index >= 0 || ++quiet >= 5)) synchronize();
         } catch (const std::exception& e) {
+            cancel_preview();
             blocked = true;
             status.setText(e.what(), juce::dontSendNotification);
             report(e.what());
@@ -380,30 +393,74 @@ public:
     }
 
 private:
-    // Listener callbacks may originate outside the message thread. No allocation,
-    // component access, transaction or vendor state call belongs here.
-    void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor*, int) override { ++gestures; }
-    void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int) override {
-        if (gestures.load() > 0) --gestures;
+    void cancel_preview() {
+        if (auto sink = std::exchange(last_sink, {})) sink({}, 0.0);
+    }
+
+    // Replay the proposed change on an isolated component, never capture running DSP.
+    bool reproduces(const DeviceParameter& edit, const DeviceState& expected) {
+        try {
+            if (!reference) reference = create(definition->scan.description, {48'000, 256, 2, false});
+            else reference->releaseResources();
+            definition->restore(*reference, baseline);
+            reference->prepareToPlay(48'000, 256);
+            const auto latency = reference->getLatencySamples();
+            const auto tail = reference->getTailLengthSeconds();
+            const auto layout = reference->getBusesLayout();
+            for (auto* p : reference->getParameters()) {
+                if (parameter_id(*p) != edit.id) continue;
+                p->setValue(static_cast<float>(std::get<double>(edit.value)));
+                juce::AudioBuffer<float> scratch(2, 1);
+                scratch.clear();
+                juce::MidiBuffer midi;
+                reference->processBlock(scratch, midi);
+                return reference->getLatencySamples() == latency && plugin->getLatencySamples() == latency &&
+                       reference->getTailLengthSeconds() == tail && plugin->getTailLengthSeconds() == tail &&
+                       reference->getBusesLayout() == layout && plugin->getBusesLayout() == layout &&
+                       definition->capture(*reference) == expected;
+            }
+        } catch (...) { reference.reset(); }
+        return false;
+    }
+
+    // Overlapping writers disqualify the batch. No waiting or vendor calls in listeners.
+    struct Notification {
+        Editor& owner;
+        explicit Notification(Editor& editor) : owner(editor) {
+            if (owner.writers.fetch_add(1)) owner.single.store(-2);
+        }
+        ~Notification() { ++owner.changes; --owner.writers; }
+    };
+    void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor*, int index) override {
+        Notification notification(*this);
+        if (gestures.fetch_add(1) || index < 0) single.store(-2);
+        gesture_index.store(index);
+    }
+    void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int index) override {
+        Notification notification(*this);
+        if (gesture_index.load() != index) single.store(-2);
+        auto count = gestures.load();
+        while (count && !gestures.compare_exchange_weak(count, count - 1)) {}
+        if (!count) single.store(-2);
     }
     void audioProcessorParameterChanged(juce::AudioProcessor*, int index, float value) override {
+        Notification notification(*this);
         int expected = -1;
-        if (!gestures.load() || !std::isfinite(value) || value < 0 || value > 1 ||
+        if (gestures.load() != 1 || index != gesture_index.load() || !std::isfinite(value) || value < 0 || value > 1 ||
             (!single.compare_exchange_strong(expected, index) && expected != index))
             single.store(-2);
         latest.store(value);
-        ++changes;
     }
     void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override {
         if (details.programChanged || details.latencyChanged || details.parameterInfoChanged ||
             details.nonParameterStateChanged) {
+            Notification notification(*this);
             single.store(-2);
-            ++changes;
+            if (details.parameterInfoChanged) metadata_changed.store(true);
         }
     }
-    std::optional<DeviceParameter> incremental() const {
-        const auto index = single.load();
-        if (index < 0 || static_cast<std::size_t>(index) >= fields.size()) return {};
+    std::optional<DeviceParameter> incremental(int index) const {
+        if (metadata_changed.load() || index < 0 || static_cast<std::size_t>(index) >= fields.size()) return {};
         const auto* field = fields[static_cast<std::size_t>(index)];
         if (!field || field->kind != ParameterKind::continuous) return {};
         return DeviceParameter{field->id, field->value(latest.load())};
@@ -434,7 +491,9 @@ private:
     std::function<void()> audition;
     std::function<void(juce::String)> report;
     std::vector<const Parameter*> fields;
-    std::atomic<int> gestures{}, single{-1};
+    std::unique_ptr<juce::AudioPluginInstance> reference;
+    std::atomic<int> writers{}, gestures{}, gesture_index{-1}, single{-1};
+    std::atomic<bool> metadata_changed{};
     std::atomic<float> latest{};
     std::atomic<std::uint64_t> changes{};
     std::uint64_t accepted{}, observed{};

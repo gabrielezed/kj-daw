@@ -73,7 +73,7 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
         const auto type = host.admit(scan.front());
         require(!prior.find(type), "Older catalog snapshot gained a provider");
         const auto* provider = catalog.find(type);
-        require(provider && provider->parameters.size() > 192 && catalog.defaults(type).parameters.empty() && host.has_editor(provider), "Expected fixture descriptor and editor");
+        require(provider && provider->parameters.size() == device_max_descriptors && catalog.defaults(type).parameters.empty() && host.has_editor(provider), "Expected fixture descriptor and editor");
         report("Editable parameters " + juce::String(static_cast<int>(provider->parameters.size())) +
                ". Canonical preset bytes " + juce::String(static_cast<int>(catalog.defaults(type).opaque.size())));
         for (const auto setup : {ProcessorSetup{0, 256, 2, false}, ProcessorSetup{48000, 257, 2, true},
@@ -82,6 +82,7 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
                     "Invalid processor configuration accepted");
         std::ostringstream discovery;
         write_instrument_types(discovery, catalog);
+        report("Serialized instrument catalog bytes " + juce::String(static_cast<int>(discovery.str().size())));
         require(discovery.str().find(type) != std::string::npos, "Instrument absent from shared discovery");
 
         Session session(Project{"VST3 verification", 120'000, 1, {}}, catalog);
@@ -91,8 +92,9 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
         {
             DeviceState saved;
             int commits = 0;
-            bool refuse = true;
-            auto editor = host.make_editor(state.project->tracks.front().instrument, [&](DeviceState next, auto) {
+            bool refuse = true, incremental = false;
+            auto editor = host.make_editor(state.project->tracks.front().instrument, [&](DeviceState next, auto edit) {
+                incremental = edit.has_value();
                 if (std::exchange(refuse, false)) throw Error(ErrorCode::conflict, "Injected revision conflict");
                 saved = std::move(next);
                 ++commits;
@@ -125,6 +127,16 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
             require(kj::test::edit_fixture_level(window, 4) && controls.differs(), "Silent preset missed");
             controls.checkpoint();
             require(commits == 3 && std::abs(peak() - 0.1f) < 0.001f, "Silent preset lost");
+            for (const auto action : {4, 3, 9, 8}) {
+                controls.restore(catalog.defaults(type));
+                require(kj::test::edit_fixture_level(window, 1) &&
+                        kj::test::edit_fixture_level(window, action) &&
+                        kj::test::edit_fixture_level(window, 2), "Structural gesture failed");
+                const auto before = commits;
+                controls.checkpoint();
+                report("Fallback action " + juce::String(action));
+                require(commits == before + 1 && !incremental, "Unsafe incremental checkpoint");
+            }
             window.setVisible(false);
         }
         report("Original editor attached and released before MIDI content. Captured the actual new level from the attached fixture editor slider.");

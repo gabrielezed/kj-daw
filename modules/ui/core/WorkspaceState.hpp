@@ -227,6 +227,7 @@ public:
     std::uint64_t generation{};
     std::function<void()> changed;
     std::function<void(std::span<const Command>)> check_edit = [](auto) {};
+    std::function<bool()> editor_pending = [] { return false; };
     std::function<void()> require_synchronized = [] {};
 
 private:
