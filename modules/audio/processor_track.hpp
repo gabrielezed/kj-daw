@@ -1,0 +1,122 @@
+#pragma once
+
+#include "occurrences.hpp"
+#include <tuple>
+#include <algorithm>
+
+namespace kj {
+namespace {
+
+void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, const DeviceState& state,
+                       const Project& project, TrackId id, std::span<const SourceOccurrence> placements,
+                       std::size_t limit, bool looping, bool offline, std::stop_token stop, ProcessorDomain* domain) {
+    if (plan.processors.size() >= 16 || plan.tracks.size() == playback_max_tracks)
+        throw Error(ErrorCode::limit, "Processor track limit exceeded");
+    auto lane = std::make_unique<ProcessorTrack>();
+    lane->channel = static_cast<std::uint16_t>(plan.tracks.size());
+    const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
+    for (const auto& [source, start] : placements) {
+        for (const auto& note : source->notes) {
+            check_audio_stop(stop);
+            const auto& data = note.data;
+            const auto begin = frame({start.value + data.start.value});
+            const auto end = frame({start.value + data.start.value + data.duration.value});
+            if (begin == end) continue;
+            if (plan.voices.size() + plan.processor_notes >= limit)
+                throw Error(ErrorCode::limit, "Processor occurrence limit exceeded");
+            const auto token = ++plan.processor_notes;
+            lane->events.push_back({begin, {0, data.pitch, data.velocity, token, true}});
+            lane->events.push_back({end, {0, data.pitch, 0, token, false}});
+        }
+    }
+    if (lane->events.empty()) return;
+    std::ranges::sort(lane->events, [&stop](const auto& a, const auto& b) {
+        check_audio_stop(stop);
+        return std::tie(a.frame, a.message.on, a.message.occurrence) <
+               std::tie(b.frame, b.message.on, b.message.occurrence);
+    });
+    constexpr auto capacity = std::tuple_size_v<decltype(MixScratch::events)>;
+    for (auto i = capacity; i < lane->events.size(); ++i)
+        if (lane->events[i].frame - lane->events[i - capacity].frame < playback_block)
+            throw Error(ErrorCode::limit, "Processor block event density exceeds scratch capacity");
+
+    if (plan.boundaries.empty()) {
+        plan.looping = looping;
+        const MeterIndex meter(project.meters);
+        const auto append = [&](Tick tick) {
+            plan.boundaries.push_back({frame(tick), plan.timing.tempo_at(tick), meter.position(tick).meter});
+        };
+        for (const auto& point : project.tempos) append(point.start);
+        for (const auto& point : project.meters) append(point.start);
+        std::ranges::stable_sort(plan.boundaries, {}, &MusicalBoundary::frame);
+    }
+    check_audio_stop(stop);
+    const auto timing = lane->acquire(provider, state, {plan.rate, playback_block, 2, offline}, domain, stop);
+    if (timing.latency > playback_block || timing.tail < 0 ||
+        static_cast<std::uint64_t>(timing.tail) > std::uint64_t(plan.rate) * provider.post_note_seconds)
+        throw Error(ErrorCode::limit, "Unsupported processor latency or tail");
+    lane->latency = timing.latency;
+    plan.frames = std::max(plan.frames, lane->events.back().frame + static_cast<std::uint64_t>(timing.tail));
+    plan.tracks.push_back(id);
+    plan.processors.push_back(std::move(lane));
+}
+
+void check_combined_polyphony(const PlaybackPlan& plan, std::stop_token stop) {
+    if (plan.processors.empty()) return;
+    std::vector<std::pair<std::uint64_t, bool>> edges;
+    edges.reserve(2 * (plan.voices.size() + plan.processor_notes));
+    for (const auto& voice : plan.voices) {
+        edges.emplace_back(voice.begin, true);
+        edges.emplace_back(voice.tail_end, false);
+    }
+    for (const auto& lane : plan.processors)
+        for (const auto& event : lane->events) edges.emplace_back(event.frame, event.message.on);
+    std::ranges::sort(edges, [&stop](const auto& a, const auto& b) {
+        check_audio_stop(stop);
+        return a < b;
+    });
+    std::size_t active = 0;
+    for (const auto& edge : edges) {
+        if (edge.second) ++active;
+        else --active;
+        if (active > playback_max_simultaneous)
+            throw Error(ErrorCode::limit, "Combined instrument polyphony exceeds playback limits");
+    }
+}
+
+void process_track(const PlaybackPlan& plan, ProcessorTrack& lane, std::uint64_t first,
+                   std::span<float> left, std::span<float> right, MixScratch& work) noexcept {
+    const auto run = [&](std::uint64_t frame, std::span<float> l, std::span<float> r) {
+        auto event = std::ranges::lower_bound(lane.events, frame, {}, &ProcessorTrack::Event::frame);
+        while (!l.empty()) {
+            const auto boundary = std::ranges::upper_bound(plan.boundaries, frame, {}, &MusicalBoundary::frame);
+            const auto& musical = *std::prev(boundary);
+            const auto count = boundary == plan.boundaries.end() ? l.size() :
+                std::min(l.size(), static_cast<std::size_t>(boundary->frame - frame));
+            std::size_t n = 0;
+            while (event != lane.events.end() && event->frame < frame + count) {
+                work.events[n] = event->message;
+                work.events[n++].offset = static_cast<unsigned>(event->frame - frame);
+                ++event;
+            }
+            lane.instance->process({frame, plan.timing.tick({frame}), musical.tempo, musical.meter.numerator,
+                                    musical.meter.denominator, plan.looping},
+                                   std::span(work.events).first(n), l.first(count), r.first(count));
+            frame += count;
+            l = l.subspan(count);
+            r = r.subspan(count);
+        }
+    };
+    if (first != lane.next) {
+        lane.instance->reset();
+        if (lane.latency) {
+            std::array<float, playback_block> discard_l{}, discard_r{};
+            run(first, std::span(discard_l).first(lane.latency), std::span(discard_r).first(lane.latency));
+        }
+    }
+    run(first + lane.latency, left, right);
+    lane.next = first + left.size();
+}
+
+} // namespace
+} // namespace kj

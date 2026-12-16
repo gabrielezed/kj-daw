@@ -31,6 +31,7 @@ struct RenderConfig {
     unsigned sample_rate{48'000};
     std::optional<TickRange> range;
     bool production_stereo{};
+    class ProcessorDomain* domain{}; // Host outlives the admitted render.
 };
 
 struct ReferenceSignal {

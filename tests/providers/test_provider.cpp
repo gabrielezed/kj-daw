@@ -1,4 +1,5 @@
 #include "test_provider.hpp"
+#include <thread>
 
 namespace kj::test {
 namespace {
@@ -26,7 +27,72 @@ PreparedInstrument prepare(const DeviceState& state, unsigned) {
 }
 
 const InstrumentProvider& pulse_fixture() {
-    static constexpr InstrumentProvider provider{"test.pulse", "Test Pulse", 3, parameters, prepare};
+    static const InstrumentProvider provider{"test.pulse", "Test Pulse", 3, parameters, prepare};
+    return provider;
+}
+}
+
+namespace kj::test {
+namespace {
+struct Memory final : RetainedProcessor {
+    DeviceState state;
+    bool offline;
+    float level, envelope{};
+    int held{};
+    std::array<float, 7> delay{};
+    unsigned head{};
+    std::thread::id processing;
+
+    Memory(const DeviceState& config, ProcessorSetup setup)
+        : state(config), offline(setup.offline),
+          level(static_cast<float>(std::get<double>(*device_value(config, "level")))) {
+        if (setup.channels != 2 || !setup.rate || setup.max_block > 256)
+            throw Error(ErrorCode::invalid, "Invalid setup");
+        ++created;
+    }
+    ProcessorTiming activate() override { return {latency.load(), tail.load()}; }
+    void reset() noexcept override {
+        ++resets;
+        delay.fill(0);
+        head = 0;
+        held = 0;
+        envelope = 0;
+    }
+    void process(ProcessorContext, std::span<const ProcessorEvent> events,
+                 std::span<float> left, std::span<float> right) noexcept override {
+        processing = std::this_thread::get_id();
+        for (std::size_t i = 0; i < left.size(); ++i) {
+            while (!events.empty() && events.front().offset == i) {
+                held = std::max(0, held + (events.front().on ? 1 : -1));
+                events = events.subspan(1);
+            }
+            left[i] = delay[head];
+            right[i] = -left[i] * 0.5f;
+            envelope = held ? level * static_cast<float>(held) : std::max(0.0f, envelope - level / 8);
+            delay[head] = envelope;
+            head = (head + 1) % 7;
+        }
+    }
+    void deactivate() noexcept override { ++released; }
+    DeviceState capture() const override { return state; }
+    ~Memory() override {
+        if (!offline && processing == std::this_thread::get_id()) ++callback_destructions;
+        ++destroyed;
+    }
+};
+
+std::unique_ptr<RetainedProcessor> create_memory(const DeviceState& state, ProcessorSetup setup) {
+    entered = true;
+    while (stall.load()) std::this_thread::yield();
+    return std::make_unique<Memory>(state, setup);
+}
+}
+
+const InstrumentProvider& memory_fixture() {
+    static constexpr ParameterDescriptor params[]{
+        {"level", "Memory level", "", ParameterKind::continuous, 0.01, 0.5, 0.01, 0.25}};
+    static const InstrumentProvider provider{"test.memory", "Memory", 1, params, nullptr,
+        nullptr, nullptr, {}, nullptr, 1, create_memory};
     return provider;
 }
 }

@@ -1,7 +1,5 @@
-# EXPORT-001 Long-form production export
+# PLUGIN-001 Interactive Windows VST3 instruments
 
-**Status VERIFY.** [Draft PR #10](https://github.com/gabrielezed/kj-daw/pull/10) tracks `codex/long-form-export`, based on PATTERN-002 integrated in [PR #9](https://github.com/gabrielezed/kj-daw/pull/9) at `78ca1eab2a3154c0f15a13a384974bf8400bc9bb`. It keeps project format 7 and existing operation discovery.
+**VERIFY.** [Draft PR #11](https://github.com/gabrielezed/kj-daw/pull/11) remains on codex/vst3-hosting above main 6ec7e37. [Clean e811f2a evidence](../verification/windows-vst3-instruments.md) covers controlled live response, rollback, independent rendering and original FabFilter One interaction. [ADR-023](../decisions/0023-vst3-instrument-admission.md) defines the acknowledgement contract. Project format 7 and API 1 remain in use.
 
-The production workflow covers long playback and desktop and headless stereo PCM16 publication. See [ADR-020](../decisions/0020-streamed-production-export.md), the [local contract](../engineering/production-export.md), [Windows evidence](../verification/windows-production-export.md) and [deferred owner checks](../verification/owner-acceptance.md).
-
-Next, verify the retained processor lifecycle and relevant RT-001 publication and retirement gates before connecting the first VST3 instrument. [Backlog](backlog.md)
+[Owner acceptance](../verification/owner-acceptance.md) remains deferred. RT-001 stays PARTIAL for cross-endpoint endurance, physical underruns, audible transitions and dynamic timing. ROUTE-001 is the recommended next increment, pending a separate mandate. See [handoff](../agents/handoff.md) and [backlog](backlog.md).

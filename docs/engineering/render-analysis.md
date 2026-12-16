@@ -80,3 +80,7 @@ Use `kj_audio_discover`, `kj_render_audio`, `kj_analyze_audio` and `kj_audio_job
 Run `kj-headless analyze PROJECT [START_TICK END_TICK]` for full-window peak, RMS and saturation JSON at 48 kHz on a file. The synchronous C++ DSP additionally supports explicit frame windows, bins and cancellation. GUI and headless WAV commands keep their existing output contract. Durable external export is tracked by PERSIST-001 and API-004-EXPORT.
 
 See [the repeatable feedback workflow](mcp.md) and [Windows verification](../verification/windows-render-analysis.md).
+
+## Retained instruments
+
+The immutable candidate or current revision gets independent instances through the [processor domain](processor-lifecycle.md). The domain must outlive the render, its workers and all retirements. Cancellation can remove queued owner calls and interrupt cooperative preparation. Analysis reads completed audio. Job ownership, memory reservations, permissions and publication limits remain unchanged. Close drains jobs and local export with owner service still running.

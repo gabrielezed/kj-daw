@@ -94,7 +94,7 @@ void validate(const DeviceState& state) {
 }
 
 const InstrumentProvider& poly_synth() {
-    static constexpr InstrumentProvider provider{"kj.poly-synth", "Poly Synth", 1, parameters, prepare, validate};
+    static const InstrumentProvider provider{"kj.poly-synth", "Poly Synth", 1, parameters, prepare, validate};
     return provider;
 }
 }

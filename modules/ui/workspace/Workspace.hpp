@@ -24,7 +24,7 @@ enum Action {
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, example_action = 1000
+    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
@@ -43,6 +43,7 @@ public:
     void stop_live();
     bool load(const juce::File& file, bool as_copy = false);
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    void verify_export_close(Project, WaveDestination);
     bool capture(const juce::File& folder, const juce::File& fixture);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);
@@ -51,6 +52,8 @@ public:
     int verify_native(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     int verify_live(const juce::File& folder, const juce::String& mode);
+    int verify_instrument_interaction(const juce::File&, const std::string&);
+    int verify_vst3_live(const juce::File& folder);
     void verify_timeline_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
 #endif
     int verify_device(const juce::File& folder);
@@ -60,6 +63,11 @@ public:
     static juce::String build_details();
 
     std::function<void(juce::String)> title_changed;
+    std::function<void()> scan_external;
+    using EditorFactory = std::function<std::pair<std::unique_ptr<juce::Component>, EditorSession>(
+        const DeviceState&, std::function<void(DeviceState, std::optional<DeviceParameter>)>, std::function<void()>, std::function<void(juce::String)>)>;
+    void set_device_editor(std::function<bool(const InstrumentProvider*)>, EditorFactory);
+    void refresh_devices(std::string_view new_type);
 
 private:
     class TimelineScroll final : public juce::ScrollBar, private juce::ScrollBar::Listener {
@@ -125,6 +133,19 @@ private:
     ChannelRack rack{state, theme};
     AssetLibrary assets{state, theme};
     std::unique_ptr<juce::CallOutBox> properties_popup;
+    std::unique_ptr<juce::DocumentWindow> device_window;
+    EditorFactory editor_factory;
+    EditorSession editor_session;
+    const Project* checkpoint_source{};
+    std::optional<DeviceParameter> delivered_edit;
+    TrackId edited_track{};
+    DeviceState editor_base;
+    std::uint64_t editor_generation{}, editor_window_id{};
+    bool applying_device{};
+    void show_device_editor(TrackId);
+    bool synchronize_device(bool close);
+    void close_device_editor();
+    void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     juce::MenuBarComponent menu;
     Splitter splitter;
     Splitter rack_splitter{"Resize Channel Rack"};

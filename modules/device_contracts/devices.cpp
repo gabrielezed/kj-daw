@@ -4,6 +4,8 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <mutex>
+#include <unordered_set>
 
 namespace kj {
 namespace {
@@ -81,6 +83,25 @@ void validate_parameter(const ParameterDescriptor& descriptor, const ParameterVa
         throw Error(ErrorCode::invalid, "Unknown device parameter option");
 }
 
+namespace {
+// Bound complete discovery, including JSON escaping, independently of project overrides.
+// Leave room in the 2 MiB response for operations and the live protocol envelope.
+void check_inventory(std::span<const InstrumentProvider* const> providers) {
+    std::size_t budget = 1536 * 1024;
+    const auto charge = [&](std::size_t bytes) {
+        if (bytes > budget) throw Error(ErrorCode::limit, "Instrument discovery exceeds the session metadata budget");
+        budget -= bytes;
+    };
+    for (const auto* provider : providers) {
+        charge(8192);
+        for (const auto& field : provider->parameters) {
+            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size()));
+            for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
+        }
+    }
+}
+}
+
 DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instruments, std::string_view default_type,
                              HistoricalInstrument historical)
     : instruments_(instruments.begin(), instruments.end()), default_(default_type), historical_(historical) {
@@ -88,15 +109,21 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
         throw Error(ErrorCode::invalid, "Invalid instrument registration");
     for (const auto* instrument : instruments_) {
         if (!valid_device_id(instrument->id) || !valid_name(instrument->name) ||
-            (instrument->prepare == nullptr) == (instrument->prepare_with_audio == nullptr) ||
+            (!instrument->publisher.empty() && !valid_name(instrument->publisher)) ||
+            (!instrument->version.empty() && !valid_name(instrument->version)) ||
+            (!instrument->fingerprint.empty() && !valid_name(instrument->fingerprint)) ||
+            (int(instrument->prepare != nullptr) + int(instrument->prepare_with_audio != nullptr) +
+             int(instrument->create_processor != nullptr)) != 1 ||
             (instrument->audio_bindings.empty() != (instrument->prepare_with_audio == nullptr)) ||
             instrument->audio_bindings.size() > device_max_audio_bindings ||
             instrument->post_note_seconds > device_max_tail_seconds ||
-            !instrument->schema || instrument->parameters.size() > device_max_parameters ||
+            !instrument->schema || instrument->parameters.size() > (instrument->sparse_parameters ? device_max_descriptors : device_max_parameters) ||
             std::ranges::count(instruments_, instrument->id, &InstrumentProvider::id) != 1)
             throw Error(ErrorCode::invalid, "Invalid instrument registration");
+        std::unordered_set<std::string_view> ids;
         for (const auto& parameter : instrument->parameters) {
-            if (parameter.kind > ParameterKind::choice ||
+            if (!valid_device_id(parameter.id) || !ids.insert(parameter.id).second ||
+                parameter.kind > ParameterKind::choice ||
                 !valid_name(parameter.label) || (!parameter.unit.empty() && !valid_name(parameter.unit)) ||
                 !std::isfinite(parameter.minimum) || !std::isfinite(parameter.maximum) ||
                 !std::isfinite(parameter.step) || parameter.step < 0 ||
@@ -111,6 +138,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
         }
         validate_device_state(defaults(instrument->id));
     }
+    check_inventory(instruments_);
     if (!default_.empty() && !find(default_)) throw Error(ErrorCode::invalid, "Default instrument is unavailable");
     if (!historical_.type.empty()) {
         const auto* provider = find(historical_.type);
@@ -120,7 +148,37 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
     }
 }
 
+DeviceCatalog::DeviceCatalog(const DeviceCatalog& other) {
+    std::shared_lock lock(other.mutex_);
+    instruments_ = other.instruments_;
+    owned_ = other.owned_;
+    default_ = other.default_;
+    historical_ = other.historical_;
+}
+
+std::vector<const InstrumentProvider*> DeviceCatalog::instruments() const {
+    std::shared_lock lock(mutex_);
+    return instruments_;
+}
+
+void DeviceCatalog::admit(std::shared_ptr<const InstrumentProvider> provider) {
+    const DeviceCatalog validated({provider.get()}, {});
+    (void)validated;
+    std::unique_lock lock(mutex_);
+    if (std::ranges::find(instruments_, provider->id, &InstrumentProvider::id) != instruments_.end())
+        throw Error(ErrorCode::conflict, "This instrument identity is already registered for this session");
+    if (owned_.size() == 32)
+        throw Error(ErrorCode::limit, "This session supports up to 32 additional instrument registrations");
+    auto next = instruments_;
+    next.push_back(provider.get());
+    check_inventory(next);
+    instruments_.reserve(instruments_.size() + 1);
+    owned_.push_back(std::move(provider));
+    instruments_.push_back(owned_.back().get());
+}
+
 const InstrumentProvider* DeviceCatalog::find(std::string_view type) const noexcept {
+    std::shared_lock lock(mutex_);
     const auto found = std::ranges::find(instruments_, type, &InstrumentProvider::id);
     return found == instruments_.end() ? nullptr : *found;
 }
@@ -134,6 +192,11 @@ DeviceState DeviceCatalog::defaults(std::string_view type) const {
     const auto* provider = find(type);
     if (!provider) throw Error(ErrorCode::missing, "Instrument provider is unavailable");
     DeviceState state{std::string(type), provider->schema};
+    if (provider->initial_state) state = provider->initial_state();
+    validate_device_state(state);
+    if (state.type != provider->id || state.schema != provider->schema)
+        throw Error(ErrorCode::invalid, "Invalid default device identity");
+    if (provider->sparse_parameters) return state;
     for (const auto& descriptor : provider->parameters)
         state.parameters.push_back({std::string(descriptor.id), descriptor.initial});
     std::ranges::sort(state.parameters, {}, &DeviceParameter::id);
@@ -151,7 +214,7 @@ DeviceState DeviceCatalog::effective(const DeviceState& original) const {
     for (const auto& entry : state.parameters) validate_parameter(parameter(state, entry.id), entry.value);
     for (const auto& entry : state.audio_bindings) audio_binding(state, entry.id);
     for (const auto& descriptor : provider->parameters)
-        if (!device_value(state, descriptor.id)) {
+        if (!provider->sparse_parameters && !device_value(state, descriptor.id)) {
             const auto position = std::ranges::lower_bound(state.parameters, descriptor.id, {}, &DeviceParameter::id);
             state.parameters.insert(position, {std::string(descriptor.id), descriptor.initial});
         }

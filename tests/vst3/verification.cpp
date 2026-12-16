@@ -1,0 +1,319 @@
+#include "host.hpp"
+#include <kj/api.hpp>
+#include <kj/composition.hpp>
+#include <kj/persistence.hpp>
+#include <kj/processor_domain.hpp>
+#include <kj/wave_export.hpp>
+
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <thread>
+#include "fixture_editor.hpp"
+
+namespace {
+using namespace kj;
+void require(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+
+template<class Function>
+void rejects(Function operation, ErrorCode expected, const char* message) {
+    try { operation(); }
+    catch (const Error& error) { require(error.code == expected, error.what()); return; }
+    throw std::runtime_error(message);
+}
+}
+
+int verify_vst3(const juce::File& bundle, juce::File directory) {
+    directory = directory.getNonexistentChildFile("vst3-run", "");
+    if (directory.createDirectory().failed()) return 1;
+    const auto report = [&](juce::String line) { directory.getChildFile("result.txt").appendText(line + "\n"); };
+    const auto path = [&](const char* name) {
+        return std::filesystem::path(directory.getChildFile(name).getFullPathName().toWideCharPointer());
+    };
+    try {
+        auto catalog = make_application_devices();
+        const auto prior = DeviceCatalog(catalog);
+        vst3::Host host(catalog);
+        const auto scan = vst3::scan_isolated(bundle, {});
+        require(scan.size() == 1, "Expected exactly one ABI fixture");
+        report("Discovery " + juce::String(scan.front().type) + " / " + scan.front().description.version +
+               " / SHA-256 " + juce::String(scan.front().fingerprint));
+        const auto module = bundle.getChildFile("Contents/x86_64-win").getChildFile(bundle.getFileName());
+        const auto fault = [&](const char* name) {
+            const auto target = directory.getChildFile(juce::String(name) + ".vst3");
+            require(module.copyFileTo(target), "Could not stage a scanner fault fixture");
+            return target;
+        };
+        rejects([&] { vst3::scan_isolated(fault("kj-abi-crash"), {}); },
+                ErrorCode::invalid, "Scanner crash did not fail");
+        rejects([&] { vst3::scan_isolated(fault("kj-abi-malformed"), {}); },
+                ErrorCode::format, "Malformed scanner response accepted");
+        const auto hung = fault("kj-abi-timeout");
+        rejects([&] { vst3::scan_isolated(hung, {}); }, ErrorCode::limit, "Scanner timeout did not fail");
+        std::stop_source cancellation;
+        std::jthread canceller([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            cancellation.request_stop();
+        });
+        rejects([&] { vst3::scan_isolated(hung, cancellation.get_token()); }, ErrorCode::conflict, "Scan cancellation failed");
+        report("Scanner crash, malformed output, timeout and active cancellation passed.");
+        for (const auto* name : {"kj-abi-mono", "kj-abi-huge"})
+            rejects([&] { vst3::scan_isolated(fault(name), {}); }, ErrorCode::invalid, "Invalid module passed scanning");
+        const auto excessive = vst3::scan_isolated(fault("kj-abi-many"), {});
+        require(excessive.size() == 1, "Excessive inventory fixture missing");
+        rejects([&] { host.admit(excessive.front()); }, ErrorCode::limit, "Excessive inventory admitted");
+        report("Mono-only layout, oversized state and excessive parameter inventory rejected.");
+        auto stale = scan.front();
+        stale.fingerprint.front() = stale.fingerprint.front() == '0' ? '1' : '0';
+        rejects([&] { host.admit(stale); }, ErrorCode::conflict, "Changed fingerprint admitted");
+        require(!catalog.find(scan.front().type), "Discovery registered executable code");
+        const auto type = host.admit(scan.front());
+        require(!prior.find(type), "Older catalog snapshot gained a provider");
+        const auto* provider = catalog.find(type);
+        require(provider && provider->parameters.size() == device_max_descriptors && catalog.defaults(type).parameters.empty() && host.has_editor(provider), "Expected fixture descriptor and editor");
+        report("Editable parameters " + juce::String(static_cast<int>(provider->parameters.size())) +
+               ". Canonical preset bytes " + juce::String(static_cast<int>(catalog.defaults(type).opaque.size())));
+        for (const auto setup : {ProcessorSetup{0, 256, 2, false}, ProcessorSetup{48000, 257, 2, true},
+                                 ProcessorSetup{48000, 256, 1, false}})
+            rejects([&] { provider->create_processor(catalog.defaults(type), setup); }, ErrorCode::invalid,
+                    "Invalid processor configuration accepted");
+        std::ostringstream discovery;
+        write_instrument_types(discovery, catalog);
+        report("Serialized instrument catalog bytes " + juce::String(static_cast<int>(discovery.str().size())));
+        require(discovery.str().find(type) != std::string::npos, "Instrument absent from shared discovery");
+
+        Session session(Project{"VST3 verification", 120'000, 1, {}}, catalog);
+        const auto track = TrackId{session.commit(0, std::array<Command, 1>{AddTrack{"VST instrument"}}).created.front()};
+        auto state = session.commit(1, std::array<Command, 1>{AssignInstrument{track, type}}).state;
+        require(state.project->sources.empty(), "Editor test must start without MIDI content");
+        {
+            DeviceState saved;
+            int commits = 0;
+            bool refuse = true, incremental = false;
+            auto editor = host.make_editor(state.project->tracks.front().instrument, [&](DeviceState next, auto edit) {
+                incremental = edit.has_value();
+                if (std::exchange(refuse, false)) throw Error(ErrorCode::conflict, "Injected revision conflict");
+                saved = std::move(next);
+                ++commits;
+            }, [] {}, [](auto) {});
+            juce::DocumentWindow window("Fixture native editor", juce::Colours::white, 0);
+            window.setContentOwned(editor.first.release(), true);
+            window.setVisible(true);
+            auto& controls = editor.second;
+            require(!controls.differs(), "Opening the editor generated a spurious checkpoint");
+            require(kj::test::edit_fixture_level(window, 1) && controls.dirty(), "No slider notification");
+            rejects(controls.checkpoint, ErrorCode::conflict, "Accepted unfinished gesture");
+            require(kj::test::edit_fixture_level(window, 2), "Missing release");
+            rejects(controls.checkpoint, ErrorCode::conflict, "Injected failure was swallowed");
+            require(controls.dirty() && !commits, "Failed commit consumed pending state");
+            controls.checkpoint();
+            require(commits == 1 && !controls.differs(), "Gesture was not committed once");
+            const auto peak = [&] {
+                auto dsp = provider->create_processor(saved, {48'000, 256, 2, true});
+                dsp->activate();
+                std::array<float, 256> left{}, right{};
+                const ProcessorEvent on{0, 60, 100, 1, true};
+                dsp->process({0, {}, 120'000, 4, 4, false}, std::span(&on, 1), left, right);
+                dsp->deactivate();
+                return left.back();
+            };
+            require(std::abs(peak() - 0.75f) < 0.001f, "Slider did not reach restored processor");
+            require(kj::test::edit_fixture_level(window, 3), "Preset action failed");
+            controls.checkpoint();
+            require(commits == 2 && std::abs(peak() - 0.2f) < 0.001f, "Preset or indirect parameter lost");
+            require(kj::test::edit_fixture_level(window, 4) && controls.differs(), "Silent preset missed");
+            controls.checkpoint();
+            require(commits == 3 && std::abs(peak() - 0.1f) < 0.001f, "Silent preset lost");
+            for (const auto action : {4, 3, 9, 8}) {
+                controls.restore(catalog.defaults(type));
+                require(kj::test::edit_fixture_level(window, 1) &&
+                        kj::test::edit_fixture_level(window, action) &&
+                        kj::test::edit_fixture_level(window, 2), "Structural gesture failed");
+                const auto before = commits;
+                controls.checkpoint();
+                report("Fallback action " + juce::String(action));
+                require(commits == before + 1 && !incremental, "Unsafe incremental checkpoint");
+            }
+            window.setVisible(false);
+        }
+        report("Original editor attached and released before MIDI content. Captured the actual new level from the attached fixture editor slider.");
+
+        const auto level = std::ranges::find(provider->parameters, "Level", &ParameterDescriptor::label);
+        require(level != provider->parameters.end(), "Level was absent from bounded parameter discovery");
+        const std::string parameter(level->id);
+        const auto clip = ClipId{session.commit(state.revision,
+            std::array<Command, 1>{AddClip{track, "Phrase", {}, {1920}}}).created.front()};
+        state = session.commit(state.revision + 1, std::array<Command, 1>{AddNote{clip, {{240}, {480}, 60, 100}}}).state;
+        ProcessorDomain domain;
+        const RenderConfig config{48'000, {}, true, &domain};
+        const auto source = render_production_signal(*state.project, config, catalog).audio;
+        const auto candidate = session.preview(state.revision,
+            std::array<Command, 1>{SetDeviceParameter{track, parameter, 0.5}}).state;
+        const auto edited = render_production_signal(*candidate.project, config, catalog).audio;
+        require(source.channels() == 2 && source.frame_count() == 48'000, "Wrong production stereo extent");
+        require(source.stereo[12'000 - 2] == 0 && std::abs(source.stereo[12'000] - 8192) < 3 &&
+            std::abs(source.stereo[12'001] + 4096) < 3 && source.stereo[36'000] == 0, "Incorrect event timing or stereo levels");
+        require(std::abs(edited.stereo[12'000] - 16384) < 3 &&
+            session.snapshot().revision == state.revision, "Candidate failed to render independently");
+        require(render_production_signal(*state.project, config, catalog).audio.stereo == source.stereo,
+            "Candidate changed committed DSP");
+        auto captured = candidate.project->tracks.front().instrument;
+        {
+            ProcessorLease lease;
+            const auto timing = lease.acquire(*provider, captured, {48'000, 256, 2, true}, &domain, {});
+            std::array<float, 256> left{}, right{};
+            lease.instance->process({0, {}, 120'000, 4, 4, false}, {}, left, right);
+            captured = lease.instance->capture();
+            captured.parameters.clear();
+            require(timing.latency == 0 && timing.tail == 0, "Fixture latency or tail unexpected");
+        }
+        state = session.commit(state.revision, std::array<Command, 1>{CheckpointDeviceState{track, captured}}).state;
+        const auto project_file = path("checkpoint.kj");
+        ProjectStorage(project_file).save(*state.project);
+        const auto reopened = load_project(project_file);
+        require(reopened.tracks.front().instrument == captured && captured.opaque.size() > 240 * 1024,
+            "Opaque state over previous capacity did not round-trip");
+        require(render_production_signal(reopened, config, catalog).audio.stereo == edited.stereo,
+            "Opaque preset alone did not restore the edited sound");
+        require(session.undo(state.revision).project->tracks.front().instrument != captured &&
+            session.redo(state.revision + 1).project->tracks.front().instrument == captured,
+            "Checkpoint undo or redo lost device state");
+
+        auto unavailable = make_application_devices();
+        Session missing(reopened, unavailable);
+        auto missing_view = missing.commit(0, std::array<Command, 1>{RenameTrack{track, "Unavailable"}}).state;
+        ProjectStorage(path("unavailable.kj")).save(*missing_view.project);
+        require(load_project(path("unavailable.kj")).tracks.front().instrument == captured, "Missing state was lost");
+        rejects([&] { render_production_signal(reopened, config, unavailable); },
+                ErrorCode::missing, "Production substituted output for a missing instrument");
+
+        const auto discovered_again = vst3::scan_isolated(bundle, {});
+        require(discovered_again.size() == 1 && discovered_again.front().type == type &&
+            discovered_again.front().fingerprint == scan.front().fingerprint, "Discovery identity is unstable");
+        rejects([&] { host.admit(discovered_again.front()); }, ErrorCode::conflict, "Active registration was replaced");
+
+        ExportControl export_control;
+        const auto destination = select_wave_destination(path("stereo.wav"));
+        auto editor_during_job = host.make_editor(captured, [](auto, auto) {}, [] {}, [](auto) {});
+        const auto result = export_wave(reopened, config, catalog, destination, false, export_control,
+            [&](ExportProgress step) {
+                if (step.stage != ExportStage::rendering || !editor_during_job.first) return;
+                editor_during_job.first.reset();
+                const auto refreshed = vst3::scan_isolated(bundle, {});
+                require(refreshed.size() == 1 && refreshed.front().type == type, "Active export rescan failed");
+            });
+        require(!editor_during_job.first, "No active job teardown");
+        require(result.frames == source.frame_count() && result.channels == 2, "Streamed VST3 export failed");
+        save_wave(path("reference.wav"), edited);
+        const auto read_wave = [&](const char* file) {
+            std::ifstream input(path(file), std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(input), {});
+        };
+        require(read_wave("stereo.wav") == read_wave("reference.wav"), "Streamed PCM differs from admitted offline render");
+        ExportControl cancelled;
+        const auto cancelled_path = path("cancelled.wav");
+        try {
+            export_wave(reopened, config, catalog, select_wave_destination(cancelled_path), false, cancelled,
+                [&](ExportProgress step) { if (step.stage == ExportStage::rendering) cancelled.cancel(); });
+            throw std::runtime_error("Cancelled export completed");
+        } catch (const AudioCancelled&) {}
+        require(!std::filesystem::exists(cancelled_path), "Cancelled export published a destination");
+        auto invalid = reopened;
+        auto corrupt = std::vector<std::uint8_t>(captured.opaque.view().begin(), captured.opaque.view().end());
+        corrupt.front() ^= 1;
+        invalid.tracks.front().instrument.opaque = corrupt;
+        rejects([&] { render_production_signal(invalid, config, catalog); }, ErrorCode::conflict,
+                "Restored a different module fingerprint");
+        corrupt.front() ^= 1;
+        corrupt[64] = 'X';
+        invalid.tracks.front().instrument.opaque = std::move(corrupt);
+        rejects([&] { render_production_signal(invalid, config, catalog); }, ErrorCode::format,
+                "Invalid opaque state reached a production render");
+
+        std::vector<Command> repeats;
+        for (std::int64_t i = 1; i < 132; ++i) repeats.emplace_back(DuplicateLinked{clip, track, {i * 1920}});
+        const auto long_project = session.preview(state.revision + 2, repeats).state.project;
+        ExportControl long_control;
+        const auto long_wave = select_wave_destination(path("long-stereo.wav"));
+        const auto long_result = export_wave(*long_project, config, catalog, long_wave, false, long_control);
+        require(long_result.frames == 6'336'000 && long_result.channels == 2 &&
+            std::filesystem::file_size(long_wave.path()) == 44 + 4 * long_result.frames,
+            "Long VST3 WAV did not preserve the full stereo arrangement");
+        report("Long stereo export 132 seconds / 6336000 frames. Malformed opaque preset rejected.");
+        report("Stereo 48 kHz, maximum block 256, latency and tail zero. Candidate, checkpoint, persistence, undo/redo, unavailable preservation, rescan, and streamed WAV PASS.");
+        return 0;
+    } catch (const std::exception& error) {
+        report("FAIL " + juce::String(error.what()));
+        return 1;
+    }
+}
+
+int verify_external_vst3(const juce::File& bundle, juce::File directory) {
+    directory = directory.getNonexistentChildFile("vst3-external", "");
+    if (directory.createDirectory().failed()) return 1;
+    const auto report = [&](juce::String line) { directory.getChildFile("result.txt").appendText(line + "\n"); };
+    try {
+        auto catalog = make_application_devices();
+        vst3::Host host(catalog);
+        const auto scan = vst3::scan_isolated(bundle, {});
+        require(scan.size() == 1, "The selected VST3 must expose one supported instrument class");
+        const auto& entry = scan.front();
+        report(entry.description.name + " " + entry.description.version + " / " + entry.description.manufacturerName);
+        report("Class " + juce::String(entry.type) + " / SHA-256 " + juce::String(entry.fingerprint));
+        report("Discovered input channels " + juce::String(entry.description.numInputChannels) +
+            " and output channels " + juce::String(entry.description.numOutputChannels));
+        const auto type = host.admit(entry);
+        const auto* provider = catalog.find(type);
+        const auto initial = catalog.defaults(type);
+        report("Admitted " + juce::String(static_cast<int>(provider->parameters.size())) +
+               " parameters and " + juce::String(static_cast<int>(initial.opaque.size())) + " canonical preset bytes.");
+        require(host.has_editor(provider), "The original editor is unavailable");
+        for (int i = 0; i < 2; ++i) {
+            auto editor = host.make_editor(initial, [](auto, auto) {}, [] {}, [](auto) {});
+            juce::DocumentWindow window("Independent VST3 editor", juce::Colours::white, 0);
+            window.setContentOwned(editor.first.release(), true);
+            window.setVisible(true);
+            require(editor.first == nullptr, "Editor ownership was not transferred");
+            window.setVisible(false);
+        }
+        report("Original editor attached twice and released.");
+        ProcessorDomain domain;
+        {
+            ProcessorLease lease;
+            const auto timing = lease.acquire(*provider, initial, {48'000, 256, 2, true}, &domain, {});
+            report("48000 Hz / 256 samples / stereo / latency " + juce::String(timing.latency) +
+                " / tail frames " + juce::String(timing.tail));
+        }
+        Session session(Project{"Independent VST3", 120'000, 1, {}}, catalog);
+        const auto track = TrackId{session.commit(0, std::array<Command, 1>{AddTrack{"Instrument"}}).created.front()};
+        session.commit(1, std::array<Command, 1>{AssignInstrument{track, type}});
+        const auto clip = ClipId{session.commit(2, std::array<Command, 1>{AddClip{track, "Phrase", {}, {1920}}}).created.front()};
+        const auto state = session.commit(3, std::array<Command, 1>{AddNote{clip, {{200}, {960}, 60, 100}}}).state;
+        const auto path = std::filesystem::path(directory.getChildFile("independent.kj").getFullPathName().toWideCharPointer());
+        ProjectStorage(path).save(*state.project);
+        const auto project = load_project(path);
+        require(project.tracks.front().instrument == initial, "Independent plugin state did not round-trip");
+        const RenderConfig config{48'000, {}, true, &domain};
+        const auto signal = render_production_signal(project, config, catalog).audio;
+        int left = 0, right = 0;
+        for (std::size_t i = 0; i < signal.stereo.size(); i += 2) {
+            left = std::max(left, std::abs(int(signal.stereo[i])));
+            right = std::max(right, std::abs(int(signal.stereo[i + 1])));
+        }
+        require(left > 0 && right > 0, "The reopened project did not render stereo plugin audio");
+        report("Reopened production render " + juce::String(signal.frame_count()) + " frames, peaks " +
+            juce::String(left) + " and " + juce::String(right) + " on the signed PCM16 scale.");
+        ExportControl control;
+        const auto destination = select_wave_destination(path.parent_path() / "independent.wav", path);
+        const auto exported = export_wave(project, config, catalog, destination, false, control);
+        require(exported.frames == signal.frame_count() && exported.channels == 2, "Independent streaming export failed");
+        report("PASS controlled load, editor attachment, canonical project reopen and streamed production stereo WAV.");
+        return 0;
+    } catch (const std::exception& error) {
+        report("FAIL " + juce::String(error.what()));
+        return 1;
+    }
+}

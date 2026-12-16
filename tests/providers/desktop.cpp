@@ -1,22 +1,36 @@
 #include "test_provider.hpp"
+#include "affine.hpp"
 
 #include "core/LiveSession.hpp"
+#include "workspace/Workspace.hpp"
 #include "inspector/InstrumentEditor.hpp"
 #include "transport/Transport.hpp"
 #include <kj/composition.hpp>
 #include <chrono>
 #include <iostream>
+#include <kj/wave_export.hpp>
+#include <future>
+#include <fstream>
+
+void kj::ui::Workspace::verify_export_close(Project project, WaveDestination target) {
+    state.replace(std::move(project));
+    start_wave_export(std::move(target), true, false);
+}
 
 namespace {
 using namespace kj;
 using namespace kj::ui;
 using namespace std::chrono_literals;
 
-DeviceCatalog make_test_catalog() {
+DeviceCatalog make_test_catalog(bool memory) {
     const auto production = make_application_devices();
     const auto native = production.instruments();
     std::vector providers(native.begin(), native.end());
     providers.push_back(&kj::test::pulse_fixture());
+    if (memory) {
+        providers.push_back(&test::memory_fixture());
+        providers.push_back(&test::affine_fixture());
+    }
     return {providers, production.default_type(), production.historical()};
 }
 
@@ -59,6 +73,13 @@ void verify_editor(WorkspaceState& state, const juce::File& destination) {
     auto png = destination.getNonexistentChildFile("test-provider-editor", ".png").createOutputStream();
     require(png && juce::PNGImageFormat().writeImageToStream(editor.createComponentSnapshot(editor.getLocalBounds()), *png),
             "Could not capture descriptor-driven editor");
+    selector->setText("Memory", juce::sendNotificationSync);
+    auto* level = control<juce::Slider>(editor, "Memory level");
+    require(level != nullptr, "Missing retained provider control");
+    level->setValue(0.35, juce::sendNotificationSync);
+    const auto& memory = state.view.project->tracks.front().instrument;
+    require(memory.type == "test.memory" && std::abs(std::get<double>(*device_value(memory, "level")) - 0.35) < 1e-6,
+            "Retained parameter edit failed");
     auto missing = *state.view.project;
     missing.tracks.front().instrument.type = "absent.device";
     state.replace(std::move(missing));
@@ -85,7 +106,96 @@ void serve(WorkspaceState& state, Transport& transport, const juce::File& folder
     throw std::runtime_error("Isolated provider endpoint timed out");
 }
 
+void probe(const DeviceCatalog& catalog, const juce::File& directory) {
+    using Clock = std::chrono::steady_clock;
+    const auto micros = [](auto start) {
+        return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+    };
+    const auto path = std::filesystem::path(directory.getFullPathName().toWideCharPointer());
+    std::ofstream log(path / "processor.txt");
+    auto source = std::make_shared<Project>("Memory", 120'000, 4,
+        std::vector<Track>{{{1}, "Instrument", {{{2}, "Phrase", {}, {960}, {1}}}, catalog.defaults("test.memory")}},
+        std::vector<MidiSource>{{{1}, "Phrase", {960}, {{{3}, {{}, {960}, 69, 100}}}}}, 2);
+    for (int i = 1; i < 80; ++i)
+        source->tracks.front().clips.push_back({{source->next_id++}, "Repeat", {960 * i}, {960}, {1}});
+    {
+        Transport transport(catalog, true);
+        require(transport.open(), "No audio endpoint");
+        log << transport.device_text().toStdString() << std::endl;
+        const auto wait_ready = [&] {
+            auto start = Clock::now();
+            do {
+                transport.update(source);
+                if (transport.plan_ready()) return micros(start);
+                juce::Thread::sleep(1);
+            } while (Clock::now() - start < 3s);
+            throw std::runtime_error("No prepared plan");
+        };
+        test::stall = true;
+        transport.update(source);
+        for (int i = 0; i < 500 && !test::entered; ++i) juce::Thread::sleep(1);
+        source = std::make_shared<Project>(*source);
+        source->tracks.front().instrument.parameters.front().value = 0.3;
+        transport.update(source);
+        test::stall = false;
+        require(test::entered, "Worker failed to reach preparation");
+        log << "prepare us " << wait_ready() << std::endl;
+        for (int i = 0; i < 500 && !test::destroyed; ++i) juce::Thread::sleep(1);
+        require(test::created == 2 && test::destroyed == 1, "Stale plan survived");
+        transport.toggle(source);
+        require(transport.running(), "Could not start");
+        juce::Thread::sleep(500);
+        auto job = std::async(std::launch::async, [source, &catalog, path] {
+            ExportControl control;
+            auto start = Clock::now();
+            const auto result = kj::export_wave(*source, {48000, {}, true}, catalog,
+                select_wave_destination(path / "memory.wav"), false, control);
+            if (result.frames != 1920008 || result.sounding_occurrences != 80)
+                throw std::runtime_error("Incorrect streamed length");
+            return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+        });
+        source = std::make_shared<Project>(*source);
+        source->tracks.front().mix.pan = 300;
+        auto start = Clock::now();
+        transport.update(source);
+        log << "mix us " << micros(start) << std::endl;
+        require(transport.plan_ready(), "Mix rebuilt processor");
+        log << "export us " << job.get() << std::endl;
+        require(test::created == 3, "Incorrect instance count");
+        juce::Thread::sleep(500);
+        source = std::make_shared<Project>(*source);
+        source->sources.front().notes.front().data.pitch = 70;
+        test::stall = true;
+        start = Clock::now();
+        transport.update(source);
+        log << "submit us " << micros(start) << std::endl;
+        const auto position = transport.position();
+        juce::Thread::sleep(200);
+        test::stall = false;
+        require(transport.position() > position, "Transport stalled while preparing a replacement");
+        wait_ready();
+        log << "replaced us " << micros(start) << std::endl;
+        start = Clock::now();
+        while (test::destroyed < 3 && Clock::now() - start < 1s) {
+            transport.collect();
+            std::this_thread::yield();
+        }
+        require(test::destroyed == 3, "Old plan was not retired");
+        log << "retirement observation us " << micros(start) << std::endl;
+        transport.seek({0});
+        juce::Thread::sleep(12000);
+        transport.stop();
+        log << transport.profile().toStdString() << std::endl;
+        require(transport.observed_signal(), "No live signal");
+    }
+    log << "created " << test::created << " destroyed " << test::destroyed << std::endl;
+    require(test::created == test::destroyed && !test::callback_destructions, "Unsafe retirement");
+}
+
+#include "lifecycle.hpp"
+
 class FixtureApplication final : public juce::JUCEApplication {
+    std::unique_ptr<LifecycleRun> run;
 public:
     const juce::String getApplicationName() override { return "KJ Provider Verification"; }
     const juce::String getApplicationVersion() override { return "1"; }
@@ -95,13 +205,38 @@ public:
             require(args.size() == 2, "Expected mode and isolated destination");
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1].unquoted());
             require(directory.createDirectory().wasOk(), "Cannot create isolated directory");
-            const auto catalog = make_test_catalog();
+            if (args[0] == "--workspace-close" || args[0] == "--owner-close" || args[0] == "--hang" || args[0] == "--serve-retained" ||
+                args[0] == "--dense" || args[0] == "--lifecycle" || args[0] == "--queued-close" ||
+                args[0] == "--idle-close" || args[0] == "--failed-close" || args[0] == "--retire-close") {
+                run = std::make_unique<LifecycleRun>(args[0], directory);
+                return;
+            }
+            auto catalog = make_test_catalog(args[0] != "--serve");
+            // Stress discovery only in the isolated provider server.
+            const std::string escaped(160, '"');
+            std::vector<std::string> ids;
+            std::vector<ParameterDescriptor> fields;
+            if (args[0] == "--serve") {
+                ids.reserve(500);
+                for (int i = 0; i < 500; ++i) {
+                    ids.push_back("parameter" + std::to_string(i));
+                    fields.push_back({ids.back(), escaped, escaped, ParameterKind::continuous, 0, 1, 0, 0.0});
+                }
+                for (const auto id : {"test.first", "test.second", "test.third"}) {
+                    auto extra = std::make_shared<InstrumentProvider>(test::pulse_fixture());
+                    extra->id = extra->name = id;
+                    extra->parameters = fields;
+                    extra->sparse_parameters = true;
+                    catalog.admit(extra);
+                }
+            }
             WorkspaceState state(catalog);
             Project fixture{"Provider Verification", 120'000, 4,
                 {{{1}, "Instrument track", {{{2}, "Phrase", {}, {960}, {1}}}, catalog.defaults(catalog.default_type())}},
                 {{{1}, "Phrase", {960}, {{{3}, {{}, {960}, 69, 100}}}}}, 2};
             state.replace(std::move(fixture));
             if (args[0] == "--verify-ui") verify_editor(state, directory);
+            else if (args[0] == "--verify-retained") probe(catalog, directory);
             else if (args[0] == "--serve") {
                 Transport transport(catalog, true);
                 serve(state, transport, directory);
@@ -112,7 +247,7 @@ public:
         }
         quit();
     }
-    void shutdown() override {}
+    void shutdown() override { run.reset(); }
 };
 }
 

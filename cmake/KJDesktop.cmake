@@ -41,6 +41,37 @@ target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio
 )
 if(WIN32)
     target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|amd64|x86_64")
+        add_library(kj_vst3_adapter OBJECT
+            "${PROJECT_SOURCE_DIR}/providers/vst3/host.cpp"
+            "${PROJECT_SOURCE_DIR}/providers/vst3/scanner.cpp")
+        target_compile_features(kj_vst3_adapter PRIVATE cxx_std_20)
+        # JUCE's module implementation sources are linked once by the desktop composition.
+        get_target_property(KJ_JUCE_INCLUDES juce::juce_audio_processors INTERFACE_INCLUDE_DIRECTORIES)
+        target_include_directories(kj_vst3_adapter PRIVATE ${KJ_JUCE_INCLUDES})
+        target_compile_definitions(kj_vst3_adapter PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
+            JUCE_PLUGINHOST_VST3=1 JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(kj_vst3_adapter PRIVATE kj_device_contracts)
+        target_sources(kj-desktop PRIVATE $<TARGET_OBJECTS:kj_vst3_adapter>)
+        target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/providers/vst3")
+        target_compile_definitions(kj-desktop PRIVATE KJ_VST3_HOST=1 JUCE_PLUGINHOST_VST3=1)
+        target_link_libraries(kj-desktop PRIVATE juce::juce_audio_processors juce::juce_cryptography)
+        if(BUILD_TESTING)
+            juce_add_plugin(kj-vst3-abi-fixture COMPANY_NAME "KJ Tests"
+                PLUGIN_MANUFACTURER_CODE KjTs PLUGIN_CODE AbI1 IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE
+                FORMATS VST3 PRODUCT_NAME "KJ ABI Instrument" COPY_PLUGIN_AFTER_BUILD FALSE)
+            target_compile_features(kj-vst3-abi-fixture PRIVATE cxx_std_20)
+            target_compile_definitions(kj-vst3-abi-fixture PRIVATE JUCE_VST3_CAN_REPLACE_VST2=0
+                JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+            target_sources(kj-vst3-abi-fixture PRIVATE "${PROJECT_SOURCE_DIR}/tests/vst3/fixture.cpp")
+            target_link_libraries(kj-vst3-abi-fixture PRIVATE juce::juce_audio_processors)
+            target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/vst3/verification.cpp")
+            add_test(NAME vst3-abi-workflow COMMAND kj-desktop --verify-vst3
+                "${CMAKE_BINARY_DIR}/kj-vst3-abi-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Instrument.vst3"
+                "${CMAKE_BINARY_DIR}/vst3-verification")
+            set_tests_properties(vst3-abi-workflow PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 65)
+        endif()
+    endif()
     target_link_libraries(kj-desktop PRIVATE kj_platform)
     set_source_files_properties("${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
         PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
@@ -86,16 +117,31 @@ if(BUILD_TESTING)
         target_compile_features(kj-provider-test-desktop PRIVATE cxx_std_20)
         set_source_files_properties("${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
             PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
+        add_dependencies(kj-provider-test-desktop kj-desktop-identity)
+        target_include_directories(kj-provider-test-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+        target_compile_definitions(kj-provider-test-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1
+            KJ_BUILD_CONFIGURATION="$<CONFIG>")
         target_sources(kj-provider-test-desktop PRIVATE
+            "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
             "${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
         target_include_directories(kj-provider-test-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
         target_compile_definitions(kj-provider-test-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
-        target_link_libraries(kj-provider-test-desktop PRIVATE kj_api kj_platform kj_persistence kj_audio
+        target_link_libraries(kj-provider-test-desktop PRIVATE kj_api kj_platform kj_persistence kj_media kj_audio
             kj_application_devices kj_test_provider juce::juce_gui_basics juce::juce_audio_devices)
         add_test(NAME device-provider-editor COMMAND kj-provider-test-desktop
             --verify-ui "${CMAKE_BINARY_DIR}/provider-editor-verification")
         set_tests_properties(device-provider-editor PROPERTIES LABELS "desktop;architecture" TIMEOUT 20)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME processor-owner-shutdown COMMAND "${Python3_EXECUTABLE}"
+                "${PROJECT_SOURCE_DIR}/tests/providers/watchdog.py" "$<TARGET_FILE:kj-provider-test-desktop>"
+                "${CMAKE_BINARY_DIR}/owner-verification")
+            set_tests_properties(processor-owner-shutdown PROPERTIES LABELS "desktop;architecture" TIMEOUT 75)
+        endif()
         add_test(NAME timeline-desktop-workflow
             COMMAND kj-desktop --verify-timeline-ui "${CMAKE_BINARY_DIR}/timeline-verification")
         set_tests_properties(timeline-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)

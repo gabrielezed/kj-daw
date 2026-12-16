@@ -256,8 +256,16 @@ struct Apply {
         if (!cmd.expected_type.empty() && candidate.type != cmd.expected_type)
             throw Error(ErrorCode::invalid, "Track has a different instrument type");
         validate_parameter(devices.parameter(candidate, cmd.parameter), cmd.value);
-        std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id)->value = cmd.value;
+        auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
+        if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = cmd.value;
+        else candidate.parameters.insert(position, {cmd.parameter, cmd.value});
         instrument = devices.effective(candidate);
+    }
+    void operator()(const CheckpointDeviceState& cmd) {
+        auto& current = get(project.tracks, cmd.track).instrument;
+        if (current.type != cmd.state.type || current.schema != cmd.state.schema)
+            throw Error(ErrorCode::conflict, "The checkpoint belongs to a different device");
+        current = devices.effective(cmd.state);
     }
     void operator()(const ResetDeviceParameters& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;

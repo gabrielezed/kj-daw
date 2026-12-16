@@ -270,21 +270,21 @@ class LiveClient:
         if devices or (operation is not None and operation not in data["operations"] and binding.devices):
             if not binding.devices:
                 raise LiveError("unsupported")
-            if binding.device_schema is None:
+            if devices or binding.device_schema is None:
                 schema = await self._bound_call(binding, "api.discover-devices")
                 binding.device_schema = registry(schema)
             data = binding.device_schema
         if assets or (operation is not None and operation not in data["operations"] and binding.assets):
             if not binding.assets:
                 raise LiveError("unsupported")
-            if binding.asset_schema is None:
+            if assets or binding.asset_schema is None:
                 schema = await self._bound_call(binding, "api.discover-assets")
                 binding.asset_schema = registry(schema)
             data = binding.asset_schema
         if patterns or (operation is not None and operation not in data["operations"] and binding.patterns):
             if not binding.patterns:
                 raise LiveError("unsupported")
-            if binding.pattern_schema is None:
+            if patterns or binding.pattern_schema is None:
                 binding.pattern_schema = registry(await self._bound_call(binding, "api.discover-patterns"))
             data = binding.pattern_schema
         operations = data["operations"]
@@ -365,13 +365,16 @@ class LiveClient:
             await self.discover(binding.session, None, production=True)
             catalog = binding.production_schema["operations"]
         if binding.devices and any(operation["name"] not in catalog for operation in operations):
-            await self.discover(binding.session, None, devices=True)
+            if binding.device_schema is None:
+                await self.discover(binding.session, None, devices=True)
             catalog = catalog | binding.device_schema["operations"]
         if binding.assets and any(operation["name"] not in catalog for operation in operations):
-            await self.discover(binding.session, None, assets=True)
+            if binding.asset_schema is None:
+                await self.discover(binding.session, None, assets=True)
             catalog = catalog | binding.asset_schema["operations"]
         if binding.patterns and any(operation["name"] not in catalog for operation in operations):
-            await self.discover(binding.session, None, patterns=True)
+            if binding.pattern_schema is None:
+                await self.discover(binding.session, None, patterns=True)
             catalog = catalog | binding.pattern_schema["operations"]
         return encode_batch(catalog, operations)
 

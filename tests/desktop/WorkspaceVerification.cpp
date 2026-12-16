@@ -1836,3 +1836,334 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
 #endif
 
 } // namespace kj::ui
+
+#ifdef KJ_VST3_HOST
+#include "../vst3/fixture_editor.hpp"
+int kj::ui::Workspace::verify_instrument_interaction(const juce::File& folder, const std::string& type) {
+    using namespace std::chrono_literals;
+    const auto log = folder.getChildFile("interaction.txt");
+    const auto track = TrackId{state.commit({AddTrack{"Instrument interaction"}}).front()};
+    state.commit({AssignInstrument{track, type}});
+    show_device_editor(track);
+    if (!device_window || !transport.open()) throw std::runtime_error("Editor or endpoint unavailable");
+    const auto clip = ClipId{state.commit({AddClip{track, "Repeat", {}, {384000}}}).front()};
+    std::vector<Command> phrase;
+    for (int i = 0; i < 400; ++i) phrase.emplace_back(AddNote{clip, {{960 * i}, {840}, 60, 100}});
+    state.commit(phrase, state.view.revision);
+    transport.toggle(state.view.project);
+    auto previous = state.view.revision;
+    auto last = std::chrono::steady_clock::now();
+    const auto end = last + 180s;
+    while (device_window && std::chrono::steady_clock::now() < end) {
+        MSG event{};
+        while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
+            if (event.message == WM_QUIT) throw std::runtime_error("Interrupted");
+            TranslateMessage(&event);
+            DispatchMessageW(&event);
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (previous != state.view.revision || now - last >= 1s) {
+            last = now;
+            previous = state.view.revision;
+            log.appendText("tick " + juce::String(transport.position().value) + " revision " + juce::String(previous) +
+                " schedules " + juce::String(transport.schedule_count()) + " peak " +
+                juce::String(transport.meter(track).peak.left, 5) + "\n");
+        }
+        juce::Thread::sleep(2);
+    }
+    if (!synchronize_device(true)) throw std::runtime_error("Pending editor at end of interaction");
+    const std::filesystem::path path(folder.getChildFile("interaction.kj").getFullPathName().toWideCharPointer());
+    state.save(path);
+    const auto reopened = load_project(path);
+    if (reopened.tracks.front().instrument != state.view.project->tracks.front().instrument)
+        throw std::runtime_error("Saved instrument changed");
+    const auto restored = render_production_signal(reopened,
+        {48'000, TickRange{{}, {3840}}, true, &transport.domain()}, state.devices).audio;
+    int peak = 0;
+    for (const auto sample : restored.stereo) peak = std::max(peak, std::abs(int(sample)));
+    log.appendText("Reopened PCM16 peak " + juce::String(peak) + "\n");
+    transport.begin_shutdown();
+    while (!transport.drained()) juce::Thread::sleep(2);
+    log.appendText(transport.profile() + " owner max us " + juce::String(transport.domain().longest_owner_us()) +
+        " peak retiring " + juce::String(static_cast<int>(transport.domain().peak_retiring())) + "\n");
+    return 0;
+}
+
+int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
+    using namespace std::chrono_literals;
+    const auto report = folder.getChildFile("desktop-live.txt");
+    try {
+        setSize(1280, 800);
+        dispatch(live_enable);
+        if (!live.enabled() || folder.getChildFile("ready").create().failed())
+            throw std::runtime_error("Could not start the test endpoint");
+        const auto wait = [&](auto condition) {
+            const auto deadline = std::chrono::steady_clock::now() + 10s;
+            while (std::chrono::steady_clock::now() < deadline) {
+                timerCallback();
+                if (const auto pending = live.pending(); pending && pending->label == "KJ MCP adapter")
+                    live.decide(pending->ticket, true, true);
+                if (condition()) return;
+                juce::Thread::sleep(5);
+            }
+            throw std::runtime_error("VST3 desktop test step timed out");
+        };
+        const auto checkpoint = [&](const char* name, auto action) {
+            wait([&] { return folder.getChildFile(juce::String(name) + ".request").existsAsFile(); });
+            action();
+            if (folder.getChildFile(juce::String(name) + ".done").create().failed())
+                throw std::runtime_error("Could not acknowledge desktop step");
+        };
+        bool has_device = false;
+        checkpoint("editor", [&] {
+            if (state.view.project->tracks.size() != 1 || !state.view.project->sources.empty())
+                throw std::runtime_error("Expected blank track before editor setup");
+            const auto track = state.view.project->tracks.front().id;
+            WorkspaceState selection(state.devices);
+            selection.commit({AddTrack{"Selector"}});
+            InstrumentEditor selector(selection, theme);
+            selector.show(selection.view.project->tracks.front().id);
+            auto* type = control<juce::ComboBox>(selector, "Instrument type");
+            if (!type) throw std::runtime_error("Missing instrument selector");
+            type->setText("KJ ABI Instrument", juce::sendNotificationSync);
+            const auto& chosen = selection.view.project->tracks.front().instrument;
+            if (chosen.type != state.view.project->tracks.front().instrument.type ||
+                !chosen.parameters.empty() || chosen.opaque.size() < 240 * 1024)
+                throw std::runtime_error("Sparse GUI assignment fabricated parameter values");
+            show_device_editor(track);
+            if (!device_window || !device_window->isVisible()) throw std::runtime_error("Original editor was not shown");
+            has_device = transport.open();
+            if (has_device) {
+                audition_note(60, 100, track);
+                wait([&] { return transport.observed_audition(); });
+            } else if (folder.getChildFile("audio-device-blocked").replaceWithText(transport.error()) == false) {
+                throw std::runtime_error("Could not record the unavailable audio endpoint");
+            }
+        });
+        checkpoint("rack", [&] {
+            if (state.view.project->patterns.size() != 1) throw std::runtime_error("Expected a shared MIDI pattern");
+            const auto& pattern = state.view.project->patterns.front();
+            state.selection.pattern = pattern.id;
+            show_channel_rack();
+            rack.choose_row(0);
+            const auto* lane = rack.selected_lane();
+            if (!lane || lane->track != edited_track || !rack.cell_at(rack.project(*lane), 0, *lane).note)
+                throw std::runtime_error("VST3 note missing from Channel Rack");
+            rack.roll.onClick();
+            if (!state.selection.editing(*state.view.project).source ||
+                state.selection.editing(*state.view.project).source->id != lane->source)
+                throw std::runtime_error("VST3 lane did not reach Piano Roll");
+            dispatch(mixer_view);
+            if (!show_mixer) throw std::runtime_error("Mixer did not open for the pattern");
+        });
+        checkpoint("check-editor", [&] {
+            if (!device_window || editor_session.differs())
+                throw std::runtime_error("Independent candidate disturbed the editor");
+        });
+        juce::String metrics;
+        // Observe through the real message timer, without the accelerated harness tick.
+        const auto await_peak = [&](float level) {
+            const auto deadline = std::chrono::steady_clock::now() + 2s;
+            while (transport.meter(edited_track).peak.left < level) {
+                if (std::chrono::steady_clock::now() >= deadline) throw std::runtime_error("No live parameter response");
+                MSG event{};
+                while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&event);
+                    DispatchMessageW(&event);
+                }
+                juce::Thread::sleep(1);
+            }
+        };
+        checkpoint("gesture", [&] {
+            const auto prior = state.view.revision;
+            if (has_device) wait([&] { return transport.running() && transport.meter(edited_track).peak.left > 0.19f; });
+            const auto plans = transport.schedule_count();
+            const auto start = std::chrono::steady_clock::now();
+            if (!device_window || !kj::test::edit_fixture_level(*device_window, 1))
+                throw std::runtime_error("Gesture could not start");
+            if (has_device) {
+                await_peak(0.74f);
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+                metrics = "Trigger through callback meter " + juce::String(static_cast<int>(ms.count())) + " ms. ";
+            }
+            if (state.view.revision != prior || !editor_session.dirty())
+                throw std::runtime_error("Gesture committed before release");
+            if (!kj::test::edit_fixture_level(*device_window, 5)) throw std::runtime_error("Second gesture update missed");
+            if (has_device) await_peak(0.89f);
+            if (!kj::test::edit_fixture_level(*device_window, 2)) throw std::runtime_error("Missing release");
+            wait([&] { return state.view.revision == prior + 1; });
+            if (!device_window || editor_session.dirty() || (has_device &&
+                (!transport.running() || plans != transport.schedule_count() || transport.active_revision() != prior + 1)))
+                throw std::runtime_error("Editor, schedule or transport lost at release");
+            if (has_device) metrics += "No schedule rebuild during gesture. ";
+        });
+        const auto trigger = [&](UINT_PTR action) {
+            if (!device_window || !kj::test::edit_fixture_level(*device_window, action))
+                throw std::runtime_error("Missed fixture editor event");
+        };
+        checkpoint("pending-editor", [&] {
+            if (!device_window || editor_session.differs()) throw std::runtime_error("API history lost the editor");
+            if (has_device) wait([&] { return transport.plan_ready(); });
+            const auto prior = state.view.revision;
+            trigger(1);
+            const auto conflict = [](auto action) {
+                try { action(); } catch (const Error& e) { if (e.code == ErrorCode::conflict) return; throw; }
+                throw std::runtime_error("Pending editor lost ownership");
+            };
+            conflict([&] { state.commit({RemoveTrack{edited_track}}); });
+            conflict([&] { state.commit({AssignInstrument{edited_track, state.view.project->tracks.back().instrument.type}}); });
+            conflict([&] { state.history(false); });
+            conflict([&] { state.replace(Project{"Replacement", 120'000, 1, {}}); });
+            timerCallback();
+            if (has_device && (!transport.parameter_preview() || transport.active_revision()))
+                throw std::runtime_error("Uncommitted preview claimed a revision");
+            trigger(7);
+            trigger(2);
+            wait([&] { return !editor_session.dirty(); });
+            if (state.view.revision != prior || transport.parameter_preview())
+                throw std::runtime_error("Gesture returning to baseline did not reconcile");
+            if (has_device) wait([&] { return transport.plan_ready(); });
+            trigger(1);
+            timerCallback();
+            trigger(6);
+            trigger(2);
+            timerCallback();
+            if (!editor_session.dirty() || synchronize_device(false) || transport.parameter_preview() ||
+                state.view.revision != prior) throw std::runtime_error("Capture failure retained the preview");
+            close_device_editor();
+            show_device_editor(edited_track);
+            if (has_device) wait([&] { return transport.plan_ready(); });
+            if (!kj::test::edit_fixture_level(*device_window, 1) || !editor_session.dirty())
+                throw std::runtime_error("Could not observe the original editor's pending fixture gesture");
+        });
+        checkpoint("save", [&] {
+            const auto prior = state.view.revision;
+            if (!kj::test::edit_fixture_level(*device_window, 2)) throw std::runtime_error("Missing gesture end");
+            const std::filesystem::path path(folder.getChildFile("saved.kj").getFullPathName().toWideCharPointer());
+            save_project_to(path, {});
+            if (state.dirty() || !std::filesystem::exists(path) || state.view.revision != prior + 1 || !device_window ||
+                load_project(path).tracks.front().instrument != state.view.project->tracks.front().instrument)
+                throw std::runtime_error("Pending editor state did not reach the saved revision");
+        });
+        checkpoint("stress", [&] {
+            if (!has_device) return;
+            state.commit({SetTrackMute{state.view.project->tracks.back().id, false}});
+            wait([&] { return transport.plan_ready(); });
+            transport.stop();
+            transport.toggle(state.view.project);
+            wait([&] { return transport.running(); });
+            const auto plans = transport.schedule_count();
+            const auto prior = state.view.revision;
+            const auto start = transport.position();
+            std::int64_t maximum = 0;
+            const auto service = editor_session.service;
+            editor_session.service = [&](const ParameterSink& sink) {
+                const auto begin = std::chrono::steady_clock::now();
+                service(sink);
+                maximum = std::max<std::int64_t>(maximum, std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - begin).count());
+            };
+            for (int i = 0; i < 40; ++i) {
+                trigger(1);
+                timerCallback();
+                if (i % 2 == 0) trigger(5);
+                trigger(2);
+                timerCallback();
+                if (state.view.revision != prior + i + 1 || !transport.running() ||
+                    transport.schedule_count() != plans || transport.parameter_preview())
+                    throw std::runtime_error("Repeated gestures lost continuity or a checkpoint");
+            }
+            editor_session.service = service;
+            if (transport.position() <= start) throw std::runtime_error("Playback stalled");
+            metrics += transport.device_text() + ". 40 releases, zero schedule replacements, max service including checkpoint us " +
+                juce::String(static_cast<juce::int64>(maximum)) + ". ";
+            trigger(1);
+            timerCallback();
+            trigger(4);
+            trigger(2);
+            wait([&] { return transport.plan_ready() && !editor_session.dirty(); });
+            if (transport.schedule_count() == plans || transport.parameter_preview())
+                throw std::runtime_error("Hidden preset change reused the schedule");
+            trigger(1);
+            timerCallback();
+            transport.seek({480});
+            transport.stop();
+            transport.loop_pattern(state.view.project->patterns.front().id, state.view.project);
+            wait([&] { return transport.plan_ready(); });
+            transport.manager.closeAudioDevice();
+            transport.manager.restartLastAudioDevice();
+            wait([&] { return transport.plan_ready(); });
+            trigger(5);
+            timerCallback();
+            const auto source = state.view.project->patterns.front().lanes.front().source;
+            state.commit({AddSourceNote{source, {{150}, {60}, 65, 80}}});
+            wait([&] { return transport.plan_ready(); });
+            if (transport.parameter_preview()) throw std::runtime_error("New schedule inherited a preview");
+            trigger(3);
+            trigger(2);
+            wait([&] { return !editor_session.dirty() && transport.plan_ready(); });
+            transport.stop();
+            state.history(false);
+            state.history(false);
+            state.history(false);
+        });
+        checkpoint("lifecycle", [&] {
+            auto stale = editor_session;
+            const auto other = state.view.project->tracks.back().instrument.type;
+            state.commit({AssignInstrument{edited_track, other}});
+            if (device_window) throw std::runtime_error("Replacement retained the wrong editor");
+            stale.checkpoint();
+            state.history(false);
+            show_device_editor(edited_track);
+            if (!device_window) throw std::runtime_error("Reassigned instrument could not reopen");
+            const auto& pattern = state.view.project->patterns.front();
+            state.commit({RemovePatternLane{pattern.id, pattern.lanes.front().id}, RemoveTrack{edited_track}});
+            if (device_window) throw std::runtime_error("Removed track retained an editor");
+            state.history(false);
+            const auto native = state.view.project->tracks.back().id;
+            state.commit({SetTrackMute{native, false}, SetTrackGain{native, -300}});
+            const std::filesystem::path restored(folder.getChildFile("restored.kj").getFullPathName().toWideCharPointer());
+            state.save(restored);
+            const auto project = load_project(restored);
+            ExportControl control;
+            const auto output = select_wave_destination(restored.parent_path() / "mixed.wav");
+            const auto result = kj::export_wave(project, {48'000, {}, true, &transport.domain()}, state.devices, output, false, control);
+            if (result.channels != 2 || result.frames != 384000) throw std::runtime_error("Mixed export failed");
+        });
+        checkpoint("finish", [&] {
+            show_device_editor(edited_track);
+            const auto expired = editor_session;
+            const auto destination = std::filesystem::path(folder.getChildFile("replacement.kj").getFullPathName().toWideCharPointer());
+            state.replace(*state.view.project);
+            expired.checkpoint();
+            if (device_window || state.view.revision) throw std::runtime_error("Expired editor survived project replacement");
+            state.save(destination);
+            show_device_editor(edited_track);
+            const std::filesystem::path target(folder.getChildFile("closing.wav").getFullPathName().toWideCharPointer());
+            start_wave_export(select_wave_destination(target), true, false);
+            if (!device_window || !active_export) throw std::runtime_error("Missing concurrent shutdown work");
+            bool closed = false;
+            const auto start = std::chrono::steady_clock::now();
+            request_app_close([&] { closed = true; });
+            wait([&] {
+                MSG event{};
+                while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&event);
+                    DispatchMessageW(&event);
+                }
+                return closed;
+            });
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+            metrics += transport.profile() + " Owner max us " + juce::String(transport.domain().longest_owner_us()) +
+                ", peak retiring " + juce::String(static_cast<int>(transport.domain().peak_retiring())) +
+                ", shutdown ms " + juce::String(static_cast<int>(elapsed.count()));
+        });
+        report.replaceWithText(metrics + "\nPASS blank-track editor, pattern rack, Piano Roll, mixer, independent candidate with editor open, pending checkpoint on save and cooperative close.\n" +
+            juce::String(has_device ? "PASS device audition and playback." : "BLOCKED device audition and playback: no usable endpoint."));
+        return 0;
+    } catch (const std::exception& error) {
+        report.replaceWithText("FAIL " + juce::String(error.what()));
+        return 1;
+    }
+}
+#endif

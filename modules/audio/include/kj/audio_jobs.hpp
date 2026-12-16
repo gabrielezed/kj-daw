@@ -67,6 +67,7 @@ public:
     void release(const std::string& owner, const std::string& id, AudioJobKind kind);
     void discard(const std::string& owner);
     void clear();
+    bool idle() const;
     void sweep(Clock::time_point now = Clock::now());
 
 private:

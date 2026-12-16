@@ -33,3 +33,9 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [Black Voltage listening failure](black-voltage-listening-failure.md) records the owner's rejected composition, reproducible MIDI overlaps and proposed MCP tools for harmonic inspection and audition.
 
 [Production export verification](windows-production-export.md) records the long-form, native and publication evidence. The [pending owner acceptance inventory](owner-acceptance.md) collects practical checks and build references across increments.
+
+[Retained processor foundation](windows-retained-processors.md) records the first fixture and original admission risks.
+
+[RT-001 processor lifecycle, dense replacement and external MCP](windows-processor-lifecycle.md)
+
+[PLUGIN-001 Windows VST3 instruments](windows-vst3-instruments.md)

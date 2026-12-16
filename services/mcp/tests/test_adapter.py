@@ -6,7 +6,7 @@ import anyio
 
 from kj_mcp.client import Binding, LiveClient
 from kj_mcp.registry import encode_batch, entity_id
-from kj_mcp.wire import LiveError, decode_result, quote_text, request_frame
+from kj_mcp.wire import MAX_BATCH, MAX_RECORD, LiveError, decode_result, quote_text, request_frame
 
 
 class WireTests(unittest.TestCase):
@@ -48,6 +48,38 @@ class WireTests(unittest.TestCase):
             encode_batch(schema, [edit] * 65)
         with self.assertRaises(LiveError):
             encode_batch(schema, [{"name": "midi.test", "fields": {"clip": large, "notes": [str(i) for i in range(1, 600)]}}])
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_explicit_discovery_refreshes_instruments_within_a_grant(self):
+        class CatalogPipe:
+            instruments = []
+
+            async def exchange(self, endpoint, frame):
+                _, _, sequence, *_ = frame[4:].decode().split()
+                result = {"apiVersion": 1, "ticksPerQuarter": 960, "maxRecordBytes": MAX_RECORD,
+                          "live": {"protocol": 1, "deviceVersion": 1, "assetVersion": 1, "patternVersion": 1,
+                                   "maxBatch": MAX_BATCH, "maxCreated": 8192},
+                          "instrumentTypes": self.instruments,
+                          "commands": [{"name": "tracks.add", "fields": [
+                              {"name": "name", "type": "string", "maxUtf8Bytes": 160}],
+                              "permission": "project.write", "errors": []}]}
+                return json.dumps({"protocol": 1, "id": sequence, "ok": True, "result": result}).encode()
+
+        async def run():
+            pipe = CatalogPipe()
+            client = LiveClient(pipe)
+            session = "a" * 64
+            client.binding = Binding("kj-live-v1-123", session, "b" * 64)
+            for profile in ("devices", "assets", "patterns"):
+                pipe.instruments = []
+                first = await client.discover(session, None, **{profile: True})
+                self.assertEqual(first["instrumentTypes"], [])
+                pipe.instruments = [{"id": "test.added"}]
+                refreshed = await client.discover(session, None, **{profile: True})
+                self.assertEqual(refreshed["instrumentTypes"], pipe.instruments)
+
+        anyio.run(run)
 
 
 class ReceiptTests(unittest.TestCase):

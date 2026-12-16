@@ -24,6 +24,7 @@ struct AddTrack { std::string name; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
+struct CheckpointDeviceState { TrackId track; DeviceState state; };
 struct SetDeviceParameter { TrackId track; std::string parameter; ParameterValue value; std::string expected_type{}; };
 struct ResetDeviceParameters { TrackId track; };
 struct SetTrackGain { TrackId track; int gain; };
@@ -88,7 +89,7 @@ using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddCl
                              AddSourceNote, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes,
                              AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint,
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
-                             AssignInstrument, SetDeviceParameter, SetTrackGain, SetTrackPan,
+                             AssignInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
                              SetTrackMute, SetTrackSolo, SetMasterGain, ResetDeviceParameters,
                              AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
                              AddPattern, RenamePattern, ResizePattern, DuplicatePattern, RemovePattern,
