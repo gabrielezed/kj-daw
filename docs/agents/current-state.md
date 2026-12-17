@@ -15,3 +15,5 @@
 [Requirements and check mapping](../specifications/README.md) · [Milestones](../roadmap/README.md)
 
 [Pending owner acceptance](../verification/owner-acceptance.md)
+
+[Engineering questions](../wiki/README.md) explain the integrated PR #11 baseline. The [desktop audit](../design/audit.md) and [proposed layouts](../design/layouts.md) add no application behavior, API or acceptance.

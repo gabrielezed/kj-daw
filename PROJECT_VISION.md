@@ -12,6 +12,12 @@ The desktop should reward familiar production skills. Keep time, transport, sele
 
 Professional quality requires bounded real-time behavior, reliable saves and recovery, correctly aligned audio, meaningful plugin compatibility and acceptance with realistic sessions. Multicore processing respects signal dependencies and is measured against a serial reference. A successful build, a screenshot, and a device test each answer different questions.
 
+### Owner clarification, 17 December 2026
+
+KJ should combine REAPER's proficiency in multitrack recording, editing, routing, mixing and mastering with FL Studio's proficiency in pattern composition, sequencing, virtual instruments and electronic production. Both workflows belong in one professional application. The owner's hardcore punk and metal mixing and mastering work and electronic and ambient experiments provide representative sessions across genres. This direction concerns function and ergonomics. KJ retains its own visual identity and light theme availability.
+
+The [workspace studies](docs/design/layouts.md), preset names, detailed styling and eventual default theme remain proposals for owner evaluation.
+
 ## Scope and anti-goals
 
 The product encompasses linear arrangement, pattern and piano-roll editing, audio capture and editing, instruments, effects, mixing, routing, automation, analysis, export, extension and semantic versioning. The core creative mechanisms are general musical primitives and scripting. Text-to-song generation, mandatory coding or agent use, provider-specific workflows, hardcoded musical generators and permanent demo interfaces fall outside the product definition.

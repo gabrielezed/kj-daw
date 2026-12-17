@@ -1,0 +1,21 @@
+# Why can two renders of one revision sound different?
+
+- ID: render
+- Category: system
+- Scope: Profiles, immutable jobs and WAV publication
+- Reviewed: 66e72f275ca6f628cd2716549a686a475f75fb3f
+- Implementation: implemented
+- Evidence: [Long WAV](../verification/windows-production-export.md) and [candidate isolation](../verification/windows-vst3-instruments.md) exercise different budgets.
+- Sources: [Render](../../modules/audio/render.cpp), [ADR-020](../decisions/0020-streamed-production-export.md), [profiles](../engineering/render-analysis.md)
+- Related: [Playback](playback.md) · [Clients](clients.md)
+- Limits: A retained analysis job has tighter limits than local export.
+- Open: What range pre-roll and tail rules will stateful bus effects need?
+- Currency: current
+
+## Explanation
+
+First compare session, revision or candidate, profile, sample rate, range, tails and available catalog. The historical headless and wire default is reference mono. It follows MIDI through a compatibility instrument. To hear assigned instruments and mixer use headless --stereo, wire revision-stereo or candidate-stereo, or MCP production-stereo. The desktop exports production stereo.
+
+Live transport, production feedback and streamed export converge on [mix_stereo](../../modules/audio/playback.cpp). They share processing logic while retaining separate mutable state. A candidate can be measured against the original without replacing the playing project. Checkpoint pending editor changes before desktop admission. Later edits cannot retarget an admitted export.
+
+The [arrangement extent](../engineering/timing-maps.md) includes clips and whole patterns. Full production output includes prepared tails even beyond that final tick. A bounded analysis request can reject a song longer than 120 seconds even when [streaming to local WAV](../engineering/production-export.md) succeeds. Compare matching sample windows and channel order before diagnosing DSP drift. Keep publish and cancel results separate from measured peaks.

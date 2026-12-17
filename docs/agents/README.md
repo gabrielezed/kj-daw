@@ -4,6 +4,7 @@ Start with [current state](current-state.md), the [Project Vision](../../PROJECT
 
 | Task | Read |
 | --- | --- |
+| Trace a cross-system question | [Knowledge index](../wiki/README.md), [maintenance](wiki.md) |
 | Resume, publish or integrate work | [Git workflow](git-workflow.md) |
 | Build, debug or package | [Environment](environment.md), [versioning](versioning-policy.md), [workspace](workspace-hygiene.md) |
 | Project, MIDI or musical time | [Project model](../specifications/03-project-object-model.md), [time](../specifications/04-musical-time-and-events.md), [transactions](../specifications/06-command-and-transaction-model.md) |
