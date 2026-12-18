@@ -138,7 +138,7 @@ public:
         const auto& b = *view.project;
         return saved != view.project && (a.name != b.name || a.tempos != b.tempos || a.meters != b.meters ||
                                          a.tracks != b.tracks || a.sources != b.sources || a.master_gain != b.master_gain ||
-                                         a.assets != b.assets || a.patterns != b.patterns ||
+                                         a.groups != b.groups || a.assets != b.assets || a.patterns != b.patterns ||
                                          a.pattern_placements != b.pattern_placements);
     }
     bool refers_to(const std::filesystem::path& destination) const {

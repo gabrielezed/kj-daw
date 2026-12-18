@@ -615,8 +615,40 @@ bool Workspace::verify_production(const juce::File& folder) {
         require(viewport && viewport->getHorizontalScrollBar().isVisible(), "Mixer channels cannot scroll horizontally");
         viewport->setViewPosition(300, 0);
         require(viewport->getViewPositionX() == 300, "Track mixer could not navigate to later channels");
+        const auto bus_file = run.getChildFile("bus.kj");
+        const auto save_bus = [&] {
+            state.save(bus_file.getFullPathName().toWideCharPointer());
+            require(!state.dirty(), "Group save left unsaved changes");
+        };
+        save_bus();
+        state.commit({SetGroupGain{group, -600}});
+        require(state.dirty(), "Group gain missed unsaved changes");
+        save_bus();
+        dispatch(undo);
+        require(state.dirty(), "Undo of saved group gain missed unsaved changes");
+        dispatch(redo);
+        require(!state.dirty(), "Redo did not restore saved group gain");
+        const auto* fx = state.devices.effects().front();
+        state.commit({AddInsert{group.value, std::string(fx->id), fx->initial}});
+        require(state.dirty(), "Group insert missed unsaved changes");
+        save_bus();
+        dispatch(undo);
+        require(state.dirty(), "Undo of saved group insert missed unsaved changes");
+        dispatch(redo);
+        require(!state.dirty(), "Redo did not restore saved group insert");
+        const auto bus_snapshot = state.view.project;
+        require(load(bus_file) && *state.view.project == *bus_snapshot, "Group save/reopen mismatch");
+        auto closed = std::make_shared<bool>(false);
+        request_close([closed] { *closed = true; });
+        require(*closed, "Clean project did not close directly");
+        *closed = false;
+        state.commit({BypassInsert{group.value, bus_snapshot->groups.front().inserts.front().id, true}});
+        request_close([closed] { *closed = true; });
+        require(!*closed, "Group bypass silently allowed close");
+        require(state.dirty(), "Group bypass missed unsaved changes");
         run.getChildFile("workflow.txt").replaceWithText(
-            "PASS: instruments, fader drag, pan, mute, solo, master, GUI/API parity, undo/redo, save/reopen, stereo export.\n" + hardware);
+            "PASS: instruments, fader drag, pan, mute, solo, master, GUI/API parity, undo/redo, save/reopen, "
+            "group dirty state and close guard, stereo export.\n" + hardware);
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Production workspace: " << e.what() << '\n';
