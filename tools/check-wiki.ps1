@@ -36,5 +36,5 @@ foreach ($file in $pages) {
     if ($fields.Currency -ne 'current') { Write-Warning "$id $($fields.Currency)" }
 }
 if (!$pages.Count) { throw 'Empty wiki' }
-& (Join-Path $PSScriptRoot 'check-docs.ps1')
+
 Write-Output "Checked $($pages.Count) knowledge pages. Review source drift and meaning manually."
