@@ -160,6 +160,25 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
             session.snapshot().revision == state.revision, "Candidate failed to render independently");
         require(render_production_signal(*state.project, config, catalog).audio.stereo == source.stereo,
             "Candidate changed committed DSP");
+        {
+            auto shared = *state.project;
+            auto native = shared.tracks.front();
+            native.id = {shared.next_id++};
+            native.instrument = catalog.defaults(catalog.default_type());
+            native.clips.front().id = {shared.next_id++};
+            shared.tracks.push_back(native);
+            const auto direct = render_production_signal(shared, config, catalog).audio;
+            require(direct.stereo != source.stereo, "Native lane did not contribute");
+            const GroupId bus{shared.next_id++};
+            shared.groups.push_back({bus, "Shared", 0, {{{shared.next_id++}, "kj.drive", -600}}});
+            for (auto& lane : shared.tracks) lane.output = bus;
+            const auto grouped = render_production_signal(shared, config, catalog).audio;
+            require(grouped.stereo.size() == direct.stereo.size(), "Group changed extent");
+            for (std::size_t i = 0; i < direct.stereo.size(); ++i)
+                require(std::abs(grouped.stereo[i] - direct.stereo[i] * 0.50118723f) < 3,
+                        "Shared native and VST3 group mismatch");
+            report("Native and VST3 stereo group matched attenuated direct sum.");
+        }
         auto captured = candidate.project->tracks.front().instrument;
         {
             ProcessorLease lease;

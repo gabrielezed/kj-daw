@@ -105,11 +105,13 @@ Project read_records(std::istream& stream, unsigned format) {
     }
 
     Track* track = nullptr;
+    Group* group = nullptr;
+    bool routed = false;
     MidiSource* source = nullptr;
     Pattern* pattern = nullptr;
     bool pattern_section = false;
     std::size_t device_bytes{};
-    const auto record_limit = format == 1 ? max_entities : 2 * max_entities + 2 * max_timing_points;
+    const auto record_limit = format == 1 ? max_entities : (format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points;
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -136,6 +138,22 @@ Project read_records(std::istream& stream, unsigned format) {
                                                   {record.integer<std::int64_t>()}});
         } else if (pattern_section) {
             throw Error(ErrorCode::format, "Unexpected record in pattern section");
+        } else if (format >= 8 && kind == "group") {
+            if (project.groups.size() >= max_groups) throw Error(ErrorCode::limit, "Too many groups");
+            project.groups.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<int>()});
+            group = &project.groups.back();
+            track = nullptr;
+        } else if (format >= 8 && kind == "insert" && (track || group)) {
+            auto& chain = track ? track->inserts : group->inserts;
+            if (chain.size() >= max_chain) throw Error(ErrorCode::limit, "Too many inserts");
+            chain.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<int>(), flag(record)});
+        } else if (group) {
+            throw Error(ErrorCode::format, "Unexpected record in group section");
+        } else if (format >= 8 && kind == "route" && track && !routed) {
+            routed = true;
+            track->output = {record.integer<std::uint64_t>()};
+            track->send = {record.integer<std::uint64_t>()};
+            track->send_gain = record.integer<int>();
         } else if (format >= 3 && kind == "tempo" && project.meters.empty() && !source && !track) {
             if (project.tempos.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many tempo points");
             project.tempos.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
@@ -150,6 +168,7 @@ Project read_records(std::istream& stream, unsigned format) {
             source = &project.sources.back();
         } else if (kind == "track") {
             project.tracks.push_back({{record.integer<std::uint64_t>()}, record.name(), {}});
+            routed = false;
             track = &project.tracks.back();
             if (format >= 4) {
                 track->mix = {record.integer<int>(), record.integer<int>(), flag(record), flag(record)};
@@ -256,6 +275,12 @@ void write_project(std::ostream& stream, const Project& project) {
             });
         }
     }
+    const auto inserts = [&](const std::vector<Insert>& slots) {
+        for (const auto& slot : slots) emit([&](auto& line) {
+            line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
+                 << slot.value << ' ' << slot.bypass << '\n';
+        });
+    };
     for (const auto& track : project.tracks) {
         const auto& device = track.instrument;
         emit([&](auto& line) {
@@ -275,12 +300,23 @@ void write_project(std::ostream& stream, const Project& project) {
             });
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
+        if (track.output.value || track.send.value || track.send_gain)
+            emit([&](auto& line) {
+                line << "route " << track.output.value << ' ' << track.send.value << ' ' << track.send_gain << '\n';
+            });
+        inserts(track.inserts);
         for (const auto& clip : track.clips) {
             emit([&](auto& line) {
                 line << "clip " << clip.id.value << ' ' << std::quoted(clip.name) << ' '
                      << clip.start.value << ' ' << clip.length.value << ' ' << clip.source.value << '\n';
             });
         }
+    }
+    for (const auto& group : project.groups) {
+        emit([&](auto& line) {
+            line << "group " << group.id.value << ' ' << std::quoted(group.name) << ' ' << group.gain << '\n';
+        });
+        inserts(group.inserts);
     }
     for (const auto& pattern : project.patterns) {
         emit([&](auto& line) {

@@ -6,7 +6,7 @@ from .wire import MAX_BATCH, MAX_RECORD, LiveError, quote_text
 
 ENTITY_MAX = 9_007_199_254_740_991
 ID_TYPES = {"trackId", "clipId", "sourceId", "noteId", "tempoPointId", "meterPointId", "audioAssetId",
-            "patternId", "patternLaneId", "patternPlacementId"}
+            "patternId", "patternLaneId", "patternPlacementId", "groupId", "channelId", "slotId"}
 FIELD_TYPES = ID_TYPES | {"noteIds", "tick", "u32", "i32", "string"}
 
 
@@ -59,6 +59,7 @@ def registry(result: dict) -> dict:
             "apiVersion": 1, "ticksPerQuarter": int(result["ticksPerQuarter"]),
             "maxBatch": MAX_BATCH, "maxCreated": int(result["live"]["maxCreated"]),
             "maxRecordBytes": MAX_RECORD, "operations": catalog,
+            **({"effectTypes": result["effectTypes"]} if "effectTypes" in result else {}),
             **({"instrumentTypes": result["instrumentTypes"]} if "instrumentTypes" in result else {}),
         }
     except (ValueError, KeyError, TypeError):

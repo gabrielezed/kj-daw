@@ -121,6 +121,27 @@ void validate(const Project& project) {
                     note.data.velocity <= 127, "Invalid MIDI pitch or velocity");
         }
     }
+    if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group limit exceeded");
+    std::size_t slots{};
+    const auto chain = [&](const std::vector<Insert>& inserts) {
+        slots += inserts.size();
+        if (inserts.size() > max_chain || slots > max_inserts) throw Error(ErrorCode::limit, "Insert limit exceeded");
+        for (const auto& insert : inserts) {
+            check_id(insert.id);
+            require(valid_device_id(insert.type), "Invalid effect ID");
+        }
+    };
+    GroupId previous{};
+    for (const auto& group : project.groups) {
+        check_id(group.id);
+        require(group.id > previous && valid_name(group.name), "Invalid group order or name");
+        require(group.gain >= silent_gain && group.gain <= max_gain, "Invalid group gain");
+        previous = group.id;
+        chain(group.inserts);
+    }
+    const auto destination = [&](GroupId id) {
+        return !id.value || std::ranges::binary_search(project.groups, id, {}, &Group::id);
+    };
     std::size_t device_bytes{};
     std::unordered_set<std::uint64_t> track_ids;
     for (const auto& track : project.tracks) {
@@ -129,6 +150,9 @@ void validate(const Project& project) {
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
                 track.mix.pan >= -pan_limit && track.mix.pan <= pan_limit, "Invalid track gain or pan");
+        require(destination(track.output) && destination(track.send), "Missing stereo group");
+        require(track.send_gain >= silent_gain && track.send_gain <= max_gain, "Invalid send gain");
+        chain(track.inserts);
         validate_device_state(track.instrument);
         device_bytes += track.instrument.type.size() + track.instrument.opaque.size() +
             track.instrument.parameters.size() * device_parameter_weight;

@@ -224,3 +224,123 @@ TEST_CASE("Polyphony counts independent occurrences through release", "[audio]")
     track.instrument = poly(1, 180, 8, 120, 650, 0);
     CHECK(prepare_playback(project, 48'000, devices()).voices.size() == 65);
 }
+
+TEST_CASE("Drive descriptor clips stereo independently and preserves silence", "[unit][audio]") {
+    const auto* provider = devices().effect("kj.drive");
+    REQUIRE(provider);
+    const auto kernel = provider->prepare(600);
+    std::array<float, 3> left{0.8f, -0.25f, 0}, right{-0.9f, 0.1f, 0};
+    kernel.process(kernel.coefficient, left, right);
+    CHECK(left[0] == 1.0f);
+    CHECK(right[0] == -1.0f);
+    CHECK(left[1] == Catch::Approx(-0.49881558));
+    CHECK(right[1] == Catch::Approx(0.19952623));
+    CHECK(left[2] == 0.0f);
+    CHECK(right[2] == 0.0f);
+}
+
+TEST_CASE("Shared stereo bus, ordered clipping and post-pan send", "[audio][contract][persistence]") {
+    using namespace kj;
+    Session session(test_project(), devices());
+    std::istringstream edit("KJ-EDIT 1\ngroups.add \"Sum\"\nrouting.output 1 6\nrouting.output 3 6\n"
+        "tracks.set-pan 1 -1000\ntracks.set-gain 1 1200\ntracks.set-pan 3 1000\ninserts.add 6 \"kj.drive\" 2400\n"
+        "inserts.add 6 \"kj.drive\" -1200\ngroups.set-gain 6 -600\nrouting.send 1 6 -600\n");
+    const auto commands = read_batch(edit);
+    const auto preview = session.preview(0, commands);
+    CHECK(session.snapshot().project->groups.empty());
+    const auto project = session.commit(0, commands).state.project;
+    REQUIRE(*preview.state.project == *project);
+    const auto plan = prepare_playback(*project, 48000, devices());
+    auto scratch = std::make_unique<MixScratch>();
+    const auto sample = [&](const Project& value) {
+        std::array<float, 1> l{}, r{};
+        std::array<StereoLevel, 3> peaks{};
+        mix_stereo(plan, prepare_mix(value, plan, true), 25, l, r, *scratch, peaks);
+        if (!value.groups.empty() && value.tracks[0].output.value) CHECK(peaks.back().left == std::abs(l.front()));
+        return StereoLevel{l.front(), r.front()};
+    };
+    auto reference = *project;
+    reference.tracks[0].output = reference.tracks[1].output = reference.tracks[0].send = {};
+    reference.groups.clear();
+    const auto dry = sample(reference);
+    REQUIRE(std::abs(dry.left) > 0.001f);
+    const auto wet = sample(*project);
+    const auto expected = [](float signal) {
+        return std::clamp(signal * 15.8489319f, -1.0f, 1.0f) * 0.25118864f * 0.50118723f;
+    };
+    CHECK(wet.left == Catch::Approx(expected(dry.left * 1.50118723f)));
+    CHECK(wet.right == Catch::Approx(expected(dry.right)));
+    auto changed = *project;
+    changed.tracks[0].mix.mute = true;
+    CHECK(sample(changed).left == 0.0f);
+    changed.tracks[0].mix.mute = false;
+    changed.tracks[0].mix.solo = true;
+    CHECK(sample(changed).right == 0.0f);
+    changed = *project;
+    changed.groups.front().inserts[0].bypass = true;
+    CHECK(sample(changed).right == Catch::Approx(dry.right * 0.25118864f * 0.50118723f));
+    changed.tracks[0].output = {};
+    CHECK(sample(changed).left == Catch::Approx(dry.left * (1 + 0.50118723f * 0.25118864f * 0.50118723f)));
+    const auto moved = session.commit(1, std::array<Command, 1>{MoveInsert{6, {8}, 0}}).state;
+    CHECK(sample(*moved.project).left != wet.left);
+    CHECK(sample(*moved.project).left == Catch::Approx(
+        std::clamp(dry.left * 1.50118723f * 0.25118864f * 15.8489319f, -1.0f, 1.0f) * 0.50118723f));
+    CHECK(*session.undo(2).project == *project);
+    CHECK(*session.redo(3).project == *moved.project);
+    CHECK_THROWS_AS(session.commit(4, std::array<Command, 1>{RemoveGroup{{6}}}), Error);
+    CHECK_THROWS_AS(session.commit(4, std::array<Command, 1>{SetOutput{{1}, {1}}}), Error);
+    CHECK_THROWS_AS(session.commit(4, std::array<Command, 1>{SetSend{{3}, {99}, 0}}), Error);
+    CHECK_THROWS_AS(session.commit(4, std::array<Command, 1>{SetOutput{{6}, {6}}}), Error);
+    CHECK_THROWS_AS(session.commit(1, commands), Error);
+    CHECK_THROWS_AS(session.commit(4, std::vector<Command>(9, AddInsert{1, "kj.drive", 0})), Error);
+    CHECK(session.snapshot().revision == 4);
+    changed = *project;
+    changed.groups[0].inserts[0].type = "missing.effect";
+    std::stringstream storage;
+    write_project(storage, changed);
+    CHECK(read_project(storage) == changed);
+    CHECK(sample(changed).right == Catch::Approx(dry.right * 0.25118864f * 0.50118723f));
+}
+
+TEST_CASE("Invalid kernel fails before a routing transaction publishes", "[contract][audio]") {
+    using namespace kj;
+    auto catalog = DeviceCatalog(devices());
+    static const EffectProvider faulty{"test.fault", "Fault", "Value", 0, 1, 0,
+        [](int) noexcept { return StereoKernel{1, nullptr}; }};
+    catalog.register_effect(faulty);
+    Session session(test_project(), catalog);
+    const auto prior = session.snapshot();
+    auto invalid = test_project();
+    invalid.tracks[0].inserts.push_back({{invalid.next_id++}, "test.fault", 0});
+    CHECK_THROWS_AS(Session(invalid, catalog), Error);
+    const std::array<Command, 2> edit{SetTrackGain{{1}, -900}, AddInsert{1, "test.fault", 0}};
+    CHECK_THROWS_AS(session.preview(0, edit), Error);
+    CHECK_THROWS_AS(session.commit(0, edit), Error);
+    CHECK(session.snapshot().project == prior.project);
+    CHECK(session.snapshot().revision == prior.revision);
+}
+
+TEST_CASE("Routed live blocks agree with offline PCM through a parallel return", "[audio]") {
+    using namespace kj;
+    auto project = test_project();
+    project.groups.push_back({{project.next_id++}, "Bus", -500, {{{project.next_id++}, "kj.drive", 1200}}});
+    project.tracks.front().send = project.groups.front().id;
+    project.tracks.front().send_gain = -600;
+    project.tracks.back().output = project.groups.front().id;
+    project.tracks.back().inserts.push_back({{project.next_id++}, "kj.drive", -300});
+    project.tracks.front().mix.pan = -300;
+    const auto plan = prepare_playback(project, 48000, devices());
+    const auto mix = prepare_mix(project, plan, true);
+    const auto pcm = render_production_signal(project, {}, devices()).audio;
+    REQUIRE(pcm.frame_count() == plan.frames);
+    auto scratch = std::make_unique<MixScratch>();
+    std::array<float, 113> left{}, right{};
+    const auto quantize = [](float sample) { return std::lround(32767 * std::clamp(sample, -1.0f, 1.0f)); };
+    for (std::size_t i = 0; i < plan.frames; i += left.size()) {
+        mix_stereo(plan, mix, i, left, right, *scratch);
+        for (std::size_t j = 0; j < left.size() && i + j < plan.frames; ++j) {
+            if (quantize(left[j]) != pcm.stereo[2*(i+j)] || quantize(right[j]) != pcm.stereo[2*(i+j)+1])
+                FAIL("Stereo mismatch at " << i+j);
+        }
+    }
+}

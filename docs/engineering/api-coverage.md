@@ -53,3 +53,21 @@ The [interaction inventory](../design/interaction-model.md) maps native controls
 The [retained fixture](../verification/windows-retained-processors.md) uses existing device assignment, parameter and preview transactions and stereo rendering in process. Format 7, API 1 and the 63-operation profile remain unchanged. No external scan, execution, native editor or state checkpoint authority is exposed. [Independent retained MCP verification passed](../verification/windows-processor-lifecycle.md). [Transport status](live-transport.md) adds preparation, pending intent and active/requested identity under the same permissions.
 
 The [workspace studies](../design/layouts.md) add no callable operations. ROUTE-001 destination, insert and send edits remain proposed. Review discovery, transaction parity and unavailable-state handling when they land.
+
+## Routing profile
+
+`kj-headless discover-routing`, IPC `api.discover-routing` and MCP `routing: true` expose 73 operations including the 63 pattern operations. Read `effectTypes` for ID, display name, control, integer range and default. Query `routing.list` or MCP kind `routing` with revision, offset and limit. Each track then group carries its ID, name and ordered inserts with availability. Tracks report output, send and sendGain. Groups report gain and master output. Headless `inspect` returns the persisted records. See [format 8](project-formats.md).
+
+| Desktop action | API 1 operation and fields |
+| --- | --- |
+| Add or delete group | `groups.add name`, `groups.remove group` |
+| Group fader | `groups.set-gain group gain` |
+| Main destination | `routing.output track destination` |
+| Post-fader destination and level | `routing.send track destination gain` |
+| Add or remove slot | `inserts.add channel type value`, `inserts.remove channel slot` |
+| Up or down | `inserts.move channel slot position` |
+| Bypass or parameter | `inserts.bypass channel slot bypass`, `inserts.set channel slot value` |
+
+L1–L3 and L5 use checked preview, commit and in-session history. Reads need project.read and writes need project.write. Commands return created IDs in order. Channel is a track or group ID. Destinations are group IDs, zero selects master or disables send. Position is zero-based inside the same chain. Bypass is 0 or 1. Gain is centi-dB from −6000 to 1200 with −6001 for silence. Use quoted type and name in batches. Missing entities, invalid references, bad values, limits and stale revisions fail atomically. No script runtime. [Checks](../verification/windows-routing.md)
+
+Group edits participate in the shared desktop dirty flag. The [close regression](../verification/windows-routing.md#group-only-close-regression) exercises the desktop path. No new operation or wire change.

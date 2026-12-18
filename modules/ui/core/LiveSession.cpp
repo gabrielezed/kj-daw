@@ -73,8 +73,8 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
-    discover_assets, discover_patterns, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters,
-    production_tracks, device_tracks, asset_list, resource_tracks, patterns_list, lanes_list, placements_list, ordinary_clips,
+    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters,
+    production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips,
     timing_position, selection, preview, commit, undo, redo,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters,
@@ -131,6 +131,7 @@ constexpr struct MethodInfo {
     {"api.discover-devices", "project.read", ""},
     {"api.discover-assets", "project.read", ""},
     {"api.discover-patterns", "project.read", ""},
+    {"api.discover-routing", "project.read", ""},
     {"session.disconnect", "authorized", ""},
     {"tracks.list", "project.read", "revision offset limit"},
     {"clips.list", "project.read", "revision trackId offset limit"},
@@ -143,6 +144,7 @@ constexpr struct MethodInfo {
     {"devices.tracks", "project.read", "revision offset limit"},
     {"assets.list", "project.read", "revision offset limit"},
     {"resources.tracks", "project.read", "revision offset limit"},
+    {"routing.list", "project.read", "revision offset limit"},
     {"patterns.list", "project.read", "revision offset limit"},
     {"pattern-lanes.list", "project.read", "revision patternId offset limit"},
     {"pattern-placements.list", "project.read", "revision offset limit"},
@@ -201,7 +203,7 @@ var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) 
     schema.getDynamicObject()->setProperty("live",
         object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
                 {"pageLimit", page_limit}, {"timingVersion", 1}, {"productionVersion", 1}, {"deviceVersion", 1},
-                {"assetVersion", 1}, {"patternVersion", 1},
+                {"assetVersion", 1}, {"patternVersion", 1}, {"routingVersion", 1},
                 {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
     return schema;
 }
@@ -667,9 +669,9 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"permissions", scope_list(grant.scopes)}}));
     }
-    if (r.method >= discover && r.method <= discover_patterns) {
+    if (r.method >= discover && r.method <= discover_routing) {
         constexpr std::array profiles{Discovery::legacy, Discovery::timing, Discovery::production, Discovery::devices,
-                                      Discovery::assets, Discovery::patterns};
+                                      Discovery::assets, Discovery::patterns, Discovery::routing};
         return reply(discovery(grant.scopes, state.devices, profiles[r.method - discover]));
     }
     if (r.method == selection) {
@@ -754,6 +756,31 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == tracks) {
         return reply(page(snapshot.revision, project.tracks, r.offset, r.count, [](const Track& track) {
             return object({{"id", number(track.id.value)}, {"name", juce::String(track.name)}});
+        }));
+    }
+    if (r.method == routing_list) {
+        const auto slots = [&](const std::vector<Insert>& chain) {
+            juce::Array<var> values;
+            for (const auto& slot : chain)
+                values.add(object({{"id", number(slot.id.value)}, {"type", juce::String(slot.type)},
+                    {"value", slot.value}, {"bypass", slot.bypass}, {"available", state.devices.effect(slot.type) != nullptr}}));
+            return values;
+        };
+        struct Channels {
+            const Project& source;
+            std::size_t size() const { return source.tracks.size() + source.groups.size(); }
+            std::size_t operator[](std::size_t i) const { return i; }
+        };
+        return reply(page(snapshot.revision, Channels{project}, r.offset, r.count, [&](std::size_t index) {
+            if (index < project.tracks.size()) {
+                const auto& t = project.tracks[index];
+                return object({{"kind", "track"}, {"id", number(t.id.value)}, {"name", juce::String(t.name)},
+                    {"output", number(t.output.value)}, {"send", number(t.send.value)}, {"sendGain", t.send_gain},
+                    {"inserts", slots(t.inserts)}});
+            }
+            const auto& g = project.groups[index - project.tracks.size()];
+            return object({{"kind", "group"}, {"id", number(g.id.value)}, {"name", juce::String(g.name)},
+                {"gain", g.gain}, {"output", "0"}, {"inserts", slots(g.inserts)}});
         }));
     }
     if (r.method == patterns_list) {

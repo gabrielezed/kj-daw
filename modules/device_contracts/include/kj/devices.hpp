@@ -203,9 +203,24 @@ struct HistoricalInstrument {
     PreparedNote (*audition_note)(NoteRequest){};
 };
 
+// Static stereo kernels are memoryless and preserve silence. No latency or tail.
+struct StereoKernel {
+    float coefficient{};
+    void (*process)(float, std::span<float>, std::span<float>) noexcept;
+};
+struct EffectProvider {
+    std::string_view id, name, control;
+    int minimum, maximum, initial;
+    StereoKernel (*prepare)(int) noexcept;
+    StereoKernel checked_kernel(int value) const;
+};
+
 class DeviceCatalog {
 public:
     DeviceCatalog() = default;
+    void register_effect(const EffectProvider&); // Static lifetime, before publishing the catalog.
+    const EffectProvider* effect(std::string_view) const noexcept;
+    const auto& effects() const noexcept { return effects_; }
     DeviceCatalog(std::initializer_list<const InstrumentProvider*> instruments, std::string_view default_type,
                   HistoricalInstrument historical = {})
         : DeviceCatalog(std::span(instruments.begin(), instruments.size()), default_type, historical) {}
@@ -229,6 +244,7 @@ private:
     mutable std::shared_mutex mutex_;
     std::vector<const InstrumentProvider*> instruments_;
     std::vector<std::shared_ptr<const InstrumentProvider>> owned_;
+    std::vector<const EffectProvider*> effects_;
     std::string default_;
     HistoricalInstrument historical_;
 };

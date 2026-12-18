@@ -72,12 +72,33 @@ struct TrackMix {
     bool operator==(const TrackMix&) const = default;
 };
 
+inline constexpr std::size_t max_groups = 16, max_chain = 8, max_inserts = 128;
+
+struct Insert {
+    SlotId id;
+    std::string type;
+    int value{};
+    bool bypass{};
+    bool operator==(const Insert&) const = default;
+};
+
+struct Group {
+    GroupId id;
+    std::string name;
+    int gain{};
+    std::vector<Insert> inserts{};
+    bool operator==(const Group&) const = default;
+};
+
 struct Track {
     TrackId id;
     std::string name;
     std::vector<MidiClip> clips;
     DeviceState instrument{};
     TrackMix mix{};
+    GroupId output{}, send{};
+    int send_gain{};
+    std::vector<Insert> inserts{};
     bool operator==(const Track&) const = default;
 };
 
@@ -95,6 +116,8 @@ struct Project {
     std::uint64_t next_asset_id{1};
     std::vector<Pattern> patterns{};
     std::vector<PatternPlacement> pattern_placements{};
+
+    std::vector<Group> groups{};
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,

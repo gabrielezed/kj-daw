@@ -279,6 +279,46 @@ struct Apply {
     void operator()(const SetTrackPan& cmd) { get(project.tracks, cmd.track).mix.pan = cmd.pan; }
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
     void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }
+    std::vector<Insert>& chain(std::uint64_t channel) {
+        for (auto& group : project.groups) if (group.id.value == channel) return group.inserts;
+        return get(project.tracks, TrackId{channel}).inserts;
+    }
+    void check_effect(std::string_view type, int value) const {
+        const auto* effect = devices.effect(type);
+        if (!effect) throw Error(ErrorCode::missing, "Unavailable effect");
+        effect->checked_kernel(value);
+    }
+    void operator()(const AddGroup& cmd) { project.groups.push_back({{allocate()}, cmd.name}); }
+    void operator()(const RemoveGroup& cmd) { erase(project.groups, cmd.group); }
+    void operator()(const SetGroupGain& cmd) { get(project.groups, cmd.group).gain = cmd.gain; }
+    void operator()(const SetOutput& cmd) { get(project.tracks, cmd.track).output = cmd.destination; }
+    void operator()(const SetSend& cmd) {
+        auto& track = get(project.tracks, cmd.track);
+        track.send = cmd.destination;
+        track.send_gain = cmd.gain;
+    }
+    void operator()(const AddInsert& cmd) {
+        check_effect(cmd.type, cmd.value);
+        chain(cmd.channel).push_back({{allocate()}, cmd.type, cmd.value});
+    }
+    void operator()(const RemoveInsert& cmd) { erase(chain(cmd.channel), cmd.slot); }
+    void operator()(const MoveInsert& cmd) {
+        auto& slots = chain(cmd.channel);
+        if (cmd.position >= slots.size()) throw Error(ErrorCode::invalid, "Invalid insert position");
+        auto slot = get(slots, cmd.slot);
+        erase(slots, cmd.slot);
+        slots.insert(slots.begin() + cmd.position, std::move(slot));
+    }
+    void operator()(const BypassInsert& cmd) {
+        auto& slot = get(chain(cmd.channel), cmd.slot);
+        if (!cmd.bypass && devices.effect(slot.type)) check_effect(slot.type, slot.value);
+        slot.bypass = cmd.bypass;
+    }
+    void operator()(const SetInsert& cmd) {
+        auto& slot = get(chain(cmd.channel), cmd.slot);
+        check_effect(slot.type, cmd.value);
+        slot.value = cmd.value;
+    }
     void operator()(const SetMasterGain& cmd) { project.master_gain = cmd.gain; }
     void operator()(const AdmitAudioAsset& cmd) {
         require_capacity();
@@ -468,6 +508,14 @@ void remember(History& history, const std::shared_ptr<const Project>& project) {
 
 Session::Session(Project project, const DeviceCatalog& devices) : devices_(devices) {
     validate(project);
+    // Check installed kernels before replacing the current session. Missing slots remain editable.
+    const auto check_chain = [&](const std::vector<Insert>& slots) {
+        for (const auto& slot : slots)
+            if (const auto* effect = devices_.effect(slot.type); effect && !slot.bypass)
+                effect->checked_kernel(slot.value);
+    };
+    for (const auto& track : project.tracks) check_chain(track.inserts);
+    for (const auto& group : project.groups) check_chain(group.inserts);
     state_ = {0, std::make_shared<const Project>(std::move(project))};
 }
 

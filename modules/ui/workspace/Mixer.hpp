@@ -3,23 +3,26 @@
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "../transport/Transport.hpp"
+#include "SignalPath.hpp"
 
 namespace kj::ui {
 
 class Mixer final : public juce::Component {
     class Strip final : public juce::Component {
     public:
-        Strip(Mixer& workspace, TrackId track) : id(track), mixer(workspace) {
+        Strip(Mixer& workspace, TrackId track, bool bus = false) : id(track), mixer(workspace), is_group(bus) {
             addAndMakeVisible(name);
             name.onClick = [this] {
+                if (is_group) { mixer.path.inspect(group); return; }
                 if (id.value == 0) return;
+                mixer.path.follow_track();
                 mixer.state.selection.choose(id, {}, false);
                 mixer.state.selection.piano = false;
                 mixer.state.publish();
             };
-            const bool is_master = id.value == 0;
+            const bool is_master = id.value == 0 && !is_group;
             name.setVisible(!is_master);
-            gain.setTitle(is_master ? "Master gain" : "Track gain");
+            gain.setTitle(is_master ? "Master gain" : is_group ? "Group gain" : "Track gain");
             gain.setWantsKeyboardFocus(true);
             gain.setRange(silent_gain / 100.0, max_gain / 100.0, 0.01);
             gain.setDoubleClickReturnValue(true, 0);
@@ -32,12 +35,13 @@ class Mixer final : public juce::Component {
                 return value.containsIgnoreCase("inf") ? silent_gain / 100.0 : value.getDoubleValue();
             };
             addAndMakeVisible(gain);
-            bind(gain, gain_gesture, [track](double value) -> Command {
+            bind(gain, gain_gesture, [this, track](double value) -> Command {
+                if (is_group) return SetGroupGain{group, static_cast<int>(std::lround(100 * value))};
                 const auto db = static_cast<int>(std::lround(100 * value));
                 if (track.value == 0) return SetMasterGain{db};
                 return SetTrackGain{track, db};
             });
-            if (is_master) return;
+            if (is_master || is_group) return;
             pan.setTitle("Track pan");
             pan.setWantsKeyboardFocus(true);
             pan.setRange(-100, 100, 0.1);
@@ -56,8 +60,25 @@ class Mixer final : public juce::Component {
                 addAndMakeVisible(control);
         }
 
+        void title(const juce::String& full) {
+            name.setButtonText(full.length() > 18 ? full.substring(0, 17) + "…" : full);
+            name.setTitle(full);
+            name.setTooltip(full);
+        }
+
+        void refresh_group(const Group& item) {
+            if (group != item.id) {
+                held = {};
+                reading = {};
+            }
+            group = item.id;
+            title("Bus / " + juce::String(item.name));
+            name.setToggleState(mixer.path.group() == group, juce::dontSendNotification);
+            if (!gain_gesture) gain.setValue(item.gain / 100.0, juce::dontSendNotification);
+        }
+
         void refresh(const Track* track, int master_gain) {
-            name.setButtonText(track ? juce::String(track->name) : "Master");
+            title(track ? juce::String(track->name) : "Master");
             name.setToggleState(track && mixer.state.selection.track == id, juce::dontSendNotification);
             if (!gain_gesture)
                 gain.setValue((track ? track->mix.gain : master_gain) / 100.0, juce::dontSendNotification);
@@ -92,23 +113,37 @@ class Mixer final : public juce::Component {
             g.fillAll(p.panel);
             g.setColour(p.line);
             g.drawRect(getLocalBounds());
-            if (id.value == 0)
+            if (id.value == 0 && !is_group)
                 text(g, "Master", getLocalBounds().reduced(6, 4).removeFromTop(25), p.ink, 13, true,
                      juce::Justification::centred);
-            const auto display = [&](float level, juce::Rectangle<int> r) {
+            const auto display = [&](float level, float high, juce::Rectangle<int> r) {
                 const auto db = level > 0 ? 20 * std::log10(level) : -60.0f;
                 const auto height = static_cast<int>(std::lround(
                     std::clamp((db + 60) / 60, 0.0f, 1.0f) * static_cast<float>(r.getHeight())));
                 g.setColour(p.well);
                 g.fillRect(r);
                 g.setColour(level > 1 ? p.danger : p.accent);
+                const auto top = r.getY();
+                const auto bottom = r.getBottom();
                 g.fillRect(r.removeFromBottom(height));
+                if (high > 0.001f) {
+                    const auto y = top + static_cast<int>(std::clamp(-std::log10(high) / 3.0f, 0.0f, 1.0f) *
+                                                         static_cast<float>(bottom - top));
+                    g.setColour(high > 1 ? p.danger : p.ink);
+                    g.fillRect(r.getX(), y, r.getWidth(), 2);
+                }
             };
             auto box = meters;
+            auto scale = box.removeFromRight(18);
+            scale.removeFromBottom(15);
+            for (const int db : {0, -12, -24, -36, -48, -60}) {
+                const auto y = scale.getY() - db * scale.getHeight() / 60;
+                text(g, juce::String(db), {scale.getX(), y - 6, 18, 12}, p.muted, 9, false, juce::Justification::centred);
+            }
             auto labels = box.removeFromBottom(15);
             const auto meter_width = box.getWidth() / 2;
-            display(reading.peak.left, box.removeFromLeft(meter_width).reduced(2, 0));
-            display(reading.peak.right, box.reduced(2, 0));
+            display(reading.peak.left, held.left, box.removeFromLeft(meter_width).reduced(2, 0));
+            display(reading.peak.right, held.right, box.reduced(2, 0));
             text(g, "L", labels.removeFromLeft(meter_width), p.muted, 10, false, juce::Justification::centred);
             text(g, "R", labels, p.muted, 10, false, juce::Justification::centred);
             if (id.value == 0 && reading.clipping)
@@ -117,7 +152,16 @@ class Mixer final : public juce::Component {
         }
 
         void tick(const Transport& transport) {
-            reading = transport.meter(id);
+            reading = transport.meter(id, group);
+            const auto now = juce::Time::getMillisecondCounterHiRes();
+            const auto hold = [now](float level, float& peak, double& until) {
+                if (level >= peak || now >= until) {
+                    peak = level;
+                    until = now + 750.0;
+                }
+            };
+            hold(reading.peak.left, held.left, left_until);
+            hold(reading.peak.right, held.right, right_until);
             repaint();
         }
 
@@ -125,12 +169,16 @@ class Mixer final : public juce::Component {
 
     private:
         Mixer& mixer;
+        bool is_group{};
+        GroupId group{};
         juce::TextButton name, instrument, mute{"Mute"}, solo{"Solo"};
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
             pan{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
         std::optional<Revision> gain_gesture, pan_gesture;
         juce::Rectangle<int> meters;
         Transport::MeterReading reading{};
+        StereoLevel held{};
+        double left_until{}, right_until{};
 
         void bind(juce::Slider& slider, std::optional<Revision>& gesture, auto command) {
             slider.onDragStart = [this, &gesture] { gesture = mixer.state.view.revision; };
@@ -154,6 +202,10 @@ public:
         scroll.setViewedComponent(&channels, false);
         scroll.setScrollBarsShown(false, true, false, true);
         addAndMakeVisible(master);
+        addChildComponent(bus);
+        addAndMakeVisible(path);
+        path.apply = [this](Command command, Revision base) { commit(std::move(command), base); };
+        path.changed = [this] { refresh(); };
     }
 
     void refresh() {
@@ -172,11 +224,24 @@ public:
         }
         for (std::size_t i = 0; i < strips.size(); ++i) strips[i]->refresh(&project.tracks[i], 0);
         master.refresh(nullptr, project.master_gain);
+        path.refresh();
+        const auto selected = path.group();
+        if (selected.value) pinned = selected;
+        const auto item = std::ranges::find(project.groups, pinned, &Group::id);
+        bus.setVisible(!project.groups.empty());
+        if (!project.groups.empty()) {
+            const auto& group = item == project.groups.end() ? project.groups.front() : *item;
+            pinned = group.id;
+            bus.refresh_group(group);
+        }
+        resized();
     }
 
     void resized() override {
         auto area = getLocalBounds();
         master.setBounds(area.removeFromRight(width));
+        if (bus.isVisible()) bus.setBounds(area.removeFromRight(width));
+        path.setBounds(area.removeFromLeft(std::clamp(area.getWidth() - width, 260, 340)));
         scroll.setBounds(area);
         const auto height = std::max(0, area.getHeight() - scroll.getScrollBarThickness());
         const auto length = static_cast<int>(strips.size()) * width;
@@ -192,6 +257,7 @@ public:
         const auto first = static_cast<std::size_t>(std::max(0, visible.getX()) / width);
         const auto last = static_cast<std::size_t>(std::max(0, visible.getRight()) / width + 1);
         for (std::size_t i = first; i < std::min(last, strips.size()); ++i) strips[i]->tick(transport);
+        if (bus.isVisible()) bus.tick(transport);
         master.tick(transport);
     }
 
@@ -204,7 +270,9 @@ private:
     Theme& theme;
     juce::Component channels;
     juce::Viewport scroll;
-    Strip master{*this, {}};
+    SignalPath path{state};
+    GroupId pinned{};
+    Strip master{*this, {}}, bus{*this, {}, true};
     std::vector<std::unique_ptr<Strip>> strips;
 
     void commit(Command command, Revision base) {

@@ -48,13 +48,28 @@ struct PlaybackPlan {
     std::vector<MusicalBoundary> boundaries{};
     bool looping{};
     std::size_t processor_notes{};
+    std::vector<const EffectProvider*> effects{};
 };
 
 struct StereoLevel { float left{}, right{}; };
 
+struct ChannelRoute {
+    std::size_t output{max_groups}, send{max_groups};
+    float send_gain{};
+    std::vector<StereoKernel> chain{};
+};
+
+struct GroupMix {
+    GroupId id;
+    float gain;
+    std::vector<StereoKernel> chain;
+};
+
 struct MixPlan {
     std::vector<StereoLevel> tracks;
     float master{};
+    std::vector<ChannelRoute> routes{};
+    std::vector<GroupMix> groups{};
 };
 
 struct MixScratch {
@@ -65,6 +80,8 @@ struct MixScratch {
     std::array<std::uint32_t, block_occurrences> voice;
     std::array<float, playback_block> mono, right;
     std::array<ProcessorEvent, 512> events;
+    struct Bus { std::array<float, playback_block> left, right; };
+    std::array<Bus, max_groups> buses;
 };
 
 struct MixRamp {

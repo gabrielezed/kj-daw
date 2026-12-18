@@ -160,6 +160,23 @@ void probe(const DeviceCatalog& catalog, const juce::File& directory) {
         transport.update(source);
         log << "mix us " << micros(start) << std::endl;
         require(transport.plan_ready(), "Mix rebuilt processor");
+        const auto schedule = transport.schedule_count();
+        source = std::make_shared<Project>(*source);
+        const GroupId bus{source->next_id++};
+        source->groups.push_back({bus, "Shared", -600});
+        source->tracks.front().output = bus;
+        transport.update(source);
+        juce::Thread::sleep(120);
+        const auto level = transport.meter({}, bus).peak;
+        require(transport.running() && transport.schedule_count() == schedule && level.left > 0,
+                "Routing replaced the retained lease or lost group telemetry");
+        log << "routed peak " << level.left << " " << level.right << std::endl;
+        source = std::make_shared<Project>(*source);
+        source->groups.front().gain = -1200;
+        source->tracks.front().send = bus;
+        source->tracks.front().send_gain = -600;
+        transport.update(source);
+        require(transport.plan_ready() && transport.schedule_count() == schedule, "Group edit rebuilt processor");
         log << "export us " << job.get() << std::endl;
         require(test::created == 3, "Incorrect instance count");
         juce::Thread::sleep(500);

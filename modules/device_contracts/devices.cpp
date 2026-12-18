@@ -148,11 +148,32 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
     }
 }
 
+StereoKernel EffectProvider::checked_kernel(int value) const {
+    if (value < minimum || value > maximum) throw Error(ErrorCode::invalid, "Invalid effect value");
+    const auto kernel = prepare(value);
+    if (!kernel.process || !std::isfinite(kernel.coefficient))
+        throw Error(ErrorCode::invalid, "Effect preparation failed");
+    return kernel;
+}
+
+const EffectProvider* DeviceCatalog::effect(std::string_view id) const noexcept {
+    for (auto* provider : effects_) if (provider->id == id) return provider;
+    return nullptr;
+}
+
+void DeviceCatalog::register_effect(const EffectProvider& p) {
+    if (!valid_device_id(p.id) || !valid_name(p.name) || !valid_name(p.control) || !p.prepare ||
+        p.minimum > p.initial || p.maximum < p.initial || effect(p.id) || find(p.id))
+        throw Error(ErrorCode::invalid, "Invalid or duplicate effect descriptor");
+    effects_.push_back(&p);
+}
+
 DeviceCatalog::DeviceCatalog(const DeviceCatalog& other) {
     std::shared_lock lock(other.mutex_);
     instruments_ = other.instruments_;
     owned_ = other.owned_;
     default_ = other.default_;
+    effects_ = other.effects_;
     historical_ = other.historical_;
 }
 

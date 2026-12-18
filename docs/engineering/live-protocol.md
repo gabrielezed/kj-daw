@@ -29,6 +29,8 @@ The endpoint admits one connection at a time. Request reads and response writes 
 | `api.discover-timing` | — | Read. Returns the 37-operation command schema including the eight timing operations and their typed point IDs. |
 | `api.discover-production` | — | Read. Returns 44 operations and typed instrument parameter descriptors. Negotiated by `live.productionVersion` equal to 1. |
 | `api.discover-devices` | — | Read. Returns 45 canonical operations and installed descriptors keyed by qualified type and stable parameter IDs. Negotiated by `live.deviceVersion` equal to 1. |
+| `api.discover-routing` | — | Read. Negotiated by live.routingVersion 1. [73-operation profile](api-coverage.md#routing-profile). |
+| `routing.list` | revision offset limit | Read. Paged channel destinations and insert state. |
 | `api.discover-patterns` | — | Read. Returns the 63-operation descriptor profile. Negotiated by `live.patternVersion` equal to 1. |
 | `production.tracks` | `revision offset limit` | Read. Returns a page with instrument `type`, named parameter values and each track's mixer state, plus `master.gain` and the available instrument descriptors at the requested revision. |
 | `devices.tracks` | `revision offset limit` | Read. Returns a page of canonical slot state, including the string type, schema, availability, typed values and opaque byte count, along with mixer state and installed descriptors. |

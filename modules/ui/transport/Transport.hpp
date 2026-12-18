@@ -225,6 +225,7 @@ public:
             auto mix = prepare_mix(*project, *schedule, pattern != nullptr);
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
                 reuse ? current->schedule_id : ++schedule_generation, loop_frames, requested, epoch, source_revision});
+            if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
             publish(std::move(next), reuse);
             last_error.clear();
             plan_failed = false;
@@ -398,10 +399,16 @@ public:
     bool observed_audition() const { return audition_seen.load(); }
     struct MeterReading { StereoLevel peak; bool clipping{}; };
 
-    MeterReading meter(TrackId track = {}) const {
+    MeterReading meter(TrackId track = {}, GroupId group = {}) const {
         if (!current || !running()) return {};
         auto index = current->schedule->tracks.size();
-        if (track.value != 0) {
+        if (group.value) {
+            const auto& groups = current->mix.groups;
+            const auto found = std::ranges::find(groups, group, &GroupMix::id);
+            if (found == groups.end()) return {};
+            index += static_cast<std::size_t>(found - groups.begin());
+        } else if (track.value == 0) index += current->mix.groups.size();
+        else {
             const auto& tracks = current->schedule->tracks;
             const auto found = std::ranges::find(tracks, track);
             if (found == tracks.end()) return {};
@@ -416,7 +423,7 @@ public:
         if (meter_serial.load() != stamp || cursor.read().generation != generation) return {};
         const StereoLevel peak{std::bit_cast<float>(static_cast<std::uint32_t>(packed)),
                                std::bit_cast<float>(static_cast<std::uint32_t>(packed >> 32))};
-        return {peak, track.value == 0 ? master_clipped : peak.left > 1 || peak.right > 1};
+        return {peak, !track.value && !group.value ? master_clipped : peak.left > 1 || peak.right > 1};
     }
     unsigned late_blocks() const { return profile_late.load(); }
     juce::String profile() const {
@@ -524,13 +531,13 @@ private:
     }
     struct MixerRuntime {
         MixScratch scratch;
-        std::array<StereoLevel, playback_max_tracks + 1> peaks{};
+        std::array<StereoLevel, playback_max_tracks + max_groups + 1> peaks{};
         std::array<StereoLevel, playback_max_tracks> from{}, target{};
         float master_from{}, master_target{};
         unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
     };
     struct MeterStorage {
-        std::array<std::atomic<std::uint64_t>, playback_max_tracks + 1> values{};
+        std::array<std::atomic<std::uint64_t>, playback_max_tracks + max_groups + 1> values{};
     };
     static_assert(std::atomic<const LivePlan*>::is_always_lock_free);
     static_assert(std::atomic<const Audition*>::is_always_lock_free);
@@ -721,7 +728,7 @@ private:
             used_plan = serial;
             used_schedule = live.schedule_id;
         }
-        auto peaks = std::span(work.peaks).first(channels + 1);
+        auto peaks = std::span(work.peaks).first(channels + live.mix.groups.size() + 1);
         std::ranges::fill(peaks, StereoLevel{});
         std::array<float, playback_block> mono_right{};
         auto next_frame = frame;

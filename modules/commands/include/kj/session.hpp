@@ -31,6 +31,16 @@ struct SetTrackGain { TrackId track; int gain; };
 struct SetTrackPan { TrackId track; int pan; };
 struct SetTrackMute { TrackId track; bool mute; };
 struct SetTrackSolo { TrackId track; bool solo; };
+struct AddGroup { std::string name; };
+struct RemoveGroup { GroupId group; };
+struct SetGroupGain { GroupId group; int gain; };
+struct SetOutput { TrackId track; GroupId destination; };
+struct SetSend { TrackId track; GroupId destination; int gain; };
+struct AddInsert { std::uint64_t channel; std::string type; int value; };
+struct RemoveInsert { std::uint64_t channel; SlotId slot; };
+struct MoveInsert { std::uint64_t channel; SlotId slot; unsigned position; };
+struct BypassInsert { std::uint64_t channel; SlotId slot; bool bypass; };
+struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
 struct SetMasterGain { int gain; };
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
 struct ReattachAudioAsset { AudioAssetId asset; std::shared_ptr<const AudioAssetContent> content; };
@@ -95,7 +105,8 @@ using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddCl
                              AddPattern, RenamePattern, ResizePattern, DuplicatePattern, RemovePattern,
                              AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,
                              PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
-                             RemovePatternPlacement>;
+                             RemovePatternPlacement,
+                             AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
