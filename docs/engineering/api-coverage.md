@@ -71,3 +71,5 @@ The [workspace studies](../design/layouts.md) add no callable operations. ROUTE-
 L1–L3 and L5 use checked preview, commit and in-session history. Reads need project.read and writes need project.write. Commands return created IDs in order. Channel is a track or group ID. Destinations are group IDs, zero selects master or disables send. Position is zero-based inside the same chain. Bypass is 0 or 1. Gain is centi-dB from −6000 to 1200 with −6001 for silence. Use quoted type and name in batches. Missing entities, invalid references, bad values, limits and stale revisions fail atomically. No script runtime. [Checks](../verification/windows-routing.md)
 
 Group edits participate in the shared desktop dirty flag. The [close regression](../verification/windows-routing.md#group-only-close-regression) exercises the desktop path. No new operation or wire change.
+
+UX-001 changes presentation only. Workspace selection, browser width and pane visibility stay local. The [desktop regression](../verification/windows-workspace.md) exercises the existing routing, history and transport surface. Format 8 and API 1 are unchanged.

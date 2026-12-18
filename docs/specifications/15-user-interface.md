@@ -16,6 +16,12 @@ The File menu exposes full-arrangement stereo WAV export with destination confir
 
 ## Serial mixer
 
-Ctrl+M opens the mixer. Choose a track strip or select a group in the signal path selector. The selected group stays pinned alongside Master while tracks scroll. The insert selector shows ordinal and bypass state. Up and Down move the selected slot in one transaction. Escape cancels an active insert or send slider drag. Keyboard focus, device scaling and owner acceptance remain separate [verification gates](../verification/windows-routing.md).
+Ctrl+M opens the mixer. Choose a track strip or select a group in the signal path selector. The selected group stays pinned alongside Master while tracks scroll. The ordered list shows ordinal and bypass state for each slot. Up and Down move the selected slot in one transaction. Escape cancels an active insert or send slider drag. Keyboard focus, device scaling and owner acceptance remain separate [verification gates](../verification/windows-routing.md).
 
 Group gain and ordered insert edits participate in unsaved state. Closing a changed project requires the same save decision as a track edit. Returning to the saved content through history clears the warning.
+
+## UX-001 workspace contract
+
+Production and Mixing switch locally by tab or Ctrl+M. Retain the same Project, Session, transport, selection, history, editor host and pending operations. Keep project identity, playback target, time, tempo, meter and snap visible. Store presentation preferences separately. Retain the light default.
+
+Use one collapsible browser for Patterns, Assets and Instruments. Only allocate the Piano Roll when a source is available and the editor is enabled. Keep Rack and note zoom independent of arrangement navigation. Mixing dedicates the body to routing and a scrollable bank with pinned group and master. Display peaks only from telemetry. See [interaction map](../design/interaction-model.md) and [verification](../verification/windows-workspace.md).

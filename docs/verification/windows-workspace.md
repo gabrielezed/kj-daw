@@ -1,0 +1,50 @@
+# UX-001 Windows workspace · 18 December 2026
+
+[Main CI](https://github.com/gabrielezed/kj-daw/actions/runs/50276276234) passed at 0ca9d30. Clean 3be354594b86a3cf0cf55f9493479679d54cde91 added only a [fixture option](../../tests/fixtures/generate_routing.py) and [capture path](../../tests/desktop/WorkspaceVerification.cpp). Clean 312dd7b366232de8169bafc34a943d5ebf16307d supplied both final executables. Windows x64 build 26200, MSVC 19.44, JUCE 8.0.13, Ninja Release, CMake 4.4.4. Local evidence .local/reports/ux-312dd7b.json.
+
+| Tree under .local/build | SHA-256 of kj-desktop_artefacts/Release/KJ.exe |
+| --- | --- |
+| ux-production, BUILD_TESTING OFF | c51a1105a18623a289a1aff6ec57ede9afa20d2344e37bba2e527d6635c61eaf |
+| route-ms, BUILD_TESTING ON | 125c32bbdca5b3330f66d4081656b8a40856b5f73e1e52291b1f3a4a9864ff0d |
+
+## Matched review
+
+Local .local/screenshots/ux02 contains sessions, before, after, confronto.html and sha256.txt. PASS 60 pairs at 1280×800 and 1920×1080 with light and dark themes at 100%, 150% and 200% JUCE image scale. Checked dimensions and hashes for all. Visually sampled all five views, including light widescreen and dark compact. Same projects, stopped transport, selection and logical bounds per pair. Dark 1280 mixer at 100% changed from 227b61bd41cd93709f773a37364eeb891523c588cfe15f6fbeb07bec140743b9 to d33b9ad85ef33738f914cd595f564032ae11d586f8ac139e4d02d9601fed5e93.
+
+| Logical pixels or complete items | 1280 before | 1280 after | 1920 before | 1920 after |
+| --- | ---: | ---: | ---: | ---: |
+| Lane area / complete 48 px rows, no target | 287 / 5 | 623 / 12 | 567 / 11 | 903 / 18 |
+| Mixer height | 205 | 695 | 205 | 975 |
+| Track width | 145 | 98 | 145 | 99 |
+| Complete tracks plus bus and master | 4 + 2 | 8 + 2 | 8 + 2 | 14 + 2 |
+
+Computed from [component bounds](../../modules/ui/workspace/Workspace.cpp) and [strip allocation](../../modules/ui/workspace/Mixer.hpp) at scroll origin. A row missing even one pixel is excluded. Production recovers 330 px and the 6 px divider. Mixing replaces the arrangement. At 1280 the inspector is 300 px, slot buttons 30 px tall, mute and solo 43 × 26 px, zoom buttons 27 × 26 px. Long names abbreviate with full strip titles. The first pass cut off a strip and showed broken glyphs. Rechecked whole banks and plain-text destinations. Scale labels remain small. No compact mixer or separate recording layout.
+
+Concrete36 uses 36 generated MIDI tracks, two groups and native inserts. Arc uses four pattern lanes and four placements. The empty project has no editor allocation. Two independent CLI renders matched per project including Concrete and Arc. Concrete36 WAV SHA-256 64cb89829503d42ed91c7b20b92ac75abdc29f5b818e91545b067c4668091931.
+
+## Regression and reproduction
+
+- PASS 21/21 CTest including provider boundaries, API, audio, storage, live desktop, save/reopen, routing and insert history. Production workflow retained revision, project, clip and running transport through two switches, observed the hard-left meter and restored redo after switching.
+- PASS Win32 messages on an isolated desktop at 96 DPI with tab changes, instrument browser, note and step insertion, asset selection and export cancellation. This used the verification executable.
+- PASS five independent MCP workflows under .local/reports/ux-sdk-312dd7b covering production, Channel Rack and routing, controlled VST3, provider and retained processor. The editor stayed open through Mixing and candidate rendering. 40 releases and zero schedule replacements in the controlled gesture probe.
+- NOT RUN physical keyboard and pointer, screen reader, physical multi-monitor DPI, broad plugin matrix, owner listening and visual acceptance. No claim of callback endurance. Production binary built separately without verification entry points.
+
+Use the [developer shell](../agents/environment.md) and [routing SDK commands](windows-routing.md#reproduction). Build both revisions separately. Generate fixtures once. Keep the sessions directory beside both output folders.
+
+~~~powershell
+cmake --preset desktop-release -B .local/build/route-ms -DCMAKE_CXX_COMPILER=cl
+cmake --build .local/build/route-ms --parallel 3
+$d = ".local/build/route-ms"
+$exe = "$d/kj-desktop_artefacts/Release/KJ.exe"
+$root = ".local/screenshots/ux-" + [guid]::NewGuid()
+python tests/fixtures/generate_routing.py "$d/bin/kj-headless.exe" "$root/sessions" --dense
+Start-Process $exe -WindowStyle Hidden -ArgumentList "--capture $root/before" -Wait
+# Rebuild at 312dd7b before continuing.
+Start-Process $exe -WindowStyle Hidden -ArgumentList "--capture $root/after" -Wait
+ctest --test-dir $d --parallel 3 --output-on-failure --output-junit after.xml
+pwsh -File tools/test-native-midi.ps1 -Executable $exe -ReportDirectory "$root/native"
+$env:PYTHONPATH = "$PWD/services/mcp"
+& .local/mcp-venv/Scripts/python.exe services/mcp/tests/production_workflow.py --desktop $exe --headless "$d/bin/kj-headless.exe" --reports "$root/production"
+cmake --preset desktop-release -B .local/build/ux-production -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING=OFF
+cmake --build .local/build/ux-production --target kj-desktop --parallel 3
+~~~

@@ -1,5 +1,7 @@
 # One session, three workspace presets
 
+The [UX-001 implementation](../verification/windows-workspace.md) covers Production and Mixing. This page retains the original studies, including future features.
+
 **Proposal for REQ-01/03/06.** The [workflow goal](../../PROJECT_VISION.md) is owner direction. The layouts, visual treatment, gestures beyond the [current map](interaction-model.md) and sequencing below await evaluation. [Audit](audit.md) · [Tokens](workspace.md) · [Desktop contract](../specifications/15-user-interface.md)
 
 Each numbered study uses synthetic content and illustrative readings. F marks future functionality throughout a labelled region including subordinate controls. The arrangements of existing actions are proposals too. No measured audio, vendor artwork or runtime controls are embedded.

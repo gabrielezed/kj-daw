@@ -16,6 +16,4 @@
 
 [Pending owner acceptance](../verification/owner-acceptance.md)
 
-[Engineering questions](../wiki/README.md) trace the integrated baseline and the separate ROUTE-001 candidate. The [desktop audit](../design/audit.md) and [proposed layouts](../design/layouts.md) add no application behavior, API or acceptance.
-
-[Group-only save and close checks](../verification/windows-routing.md#group-only-close-regression) passed on the routing candidate. [UX-001](../roadmap/backlog.md) awaits integration.
+[Engineering questions](../wiki/README.md) cover integrated ROUTE-001 including [group-only close checks](../verification/windows-routing.md#group-only-close-regression). [UX-001](../verification/windows-workspace.md) adds Production and Mixing on a dedicated branch. Owner review remains open.

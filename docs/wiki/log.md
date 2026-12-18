@@ -2,6 +2,8 @@
 
 ## 2026-12-18
 
+- Compared 312dd7b with the routing candidate and inspected desktop tests, views and [evidence](../verification/windows-workspace.md). Updated [workspace](workspace.md) and [verification scope](evidence.md). No persistent or public change.
+
 - Reviewed [workspace](workspace.md) against 231b8c7, the serial mixer contract and [group-only regression](../verification/windows-routing.md#group-only-close-regression). Physical dialog interaction remains open.
 
 ## 2026-12-17
