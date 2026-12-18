@@ -48,6 +48,8 @@ class Binding:
     asset_schema: dict | None = None
     patterns: bool = False
     pattern_schema: dict | None = None
+    routing: bool = False
+    routing_schema: dict | None = None
 
 
 @dataclass
@@ -248,13 +250,15 @@ class LiveClient:
             raise
 
     async def discover(self, session: str, operation: str | None, production: bool = False,
-                       devices: bool = False, assets: bool = False, patterns: bool = False) -> dict:
+                       devices: bool = False, assets: bool = False, patterns: bool = False,
+                       routing: bool = False) -> dict:
         binding = self._bound(session)
         if binding.schema is None:
             schema = await self._bound_call(binding, "api.discover")
             binding.production = schema.get("live", {}).get("productionVersion") == 1
             binding.devices = schema.get("live", {}).get("deviceVersion") == 1
             binding.assets = schema.get("live", {}).get("assetVersion") == 1
+            binding.routing = schema.get("live", {}).get("routingVersion") == 1
             binding.patterns = schema.get("live", {}).get("patternVersion") == 1
             if schema.get("live", {}).get("timingVersion") == 1:
                 schema = await self._bound_call(binding, "api.discover-timing")
@@ -287,6 +291,12 @@ class LiveClient:
             if patterns or binding.pattern_schema is None:
                 binding.pattern_schema = registry(await self._bound_call(binding, "api.discover-patterns"))
             data = binding.pattern_schema
+        if routing or (operation is not None and operation not in data["operations"] and binding.routing):
+            if not binding.routing:
+                raise LiveError("unsupported")
+            if routing or binding.routing_schema is None:
+                binding.routing_schema = registry(await self._bound_call(binding, "api.discover-routing"))
+            data = binding.routing_schema
         operations = data["operations"]
         if operation is not None and operation not in operations:
             raise LiveError("method")
@@ -315,7 +325,7 @@ class LiveClient:
                   "tempos": "tempo.list", "meters": "meter.list", "production": "production.tracks",
                   "meters_live": "transport.meters", "devices": "devices.tracks",
                   "assets": "assets.list", "resources": "resources.tracks",
-                  "patterns": "patterns.list", "pattern_lanes": "pattern-lanes.list",
+                  "routing": "routing.list", "patterns": "patterns.list", "pattern_lanes": "pattern-lanes.list",
                   "pattern_placements": "pattern-placements.list", "ordinary_clips": "clips.list-ordinary",
                   "selection": "ui.selection.get"}[kind]
         if kind == "selection":
@@ -376,6 +386,10 @@ class LiveClient:
             if binding.pattern_schema is None:
                 await self.discover(binding.session, None, patterns=True)
             catalog = catalog | binding.pattern_schema["operations"]
+        if binding.routing and any(operation["name"] not in catalog for operation in operations):
+            if binding.routing_schema is None:
+                await self.discover(binding.session, None, routing=True)
+            catalog = catalog | binding.routing_schema["operations"]
         return encode_batch(catalog, operations)
 
     async def history(self, session: str, base: str, redo: bool) -> dict:

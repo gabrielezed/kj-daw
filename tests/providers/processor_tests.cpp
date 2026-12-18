@@ -89,6 +89,8 @@ TEST_CASE("Linked pattern lanes retain independent stereo state through mute and
         {{{1}, "Notes", {960}, {{{3}, {{}, {960}, 69, 100}}}}}, 2};
     project.patterns = {{{4}, "Main", {960}, {{{5}, "One", {1}, {1}}, {{6}, "Two", {2}, {1}}}}};
     project.pattern_placements = {{{7}, {4}, {}}, {{8}, {4}, {960}}};
+    project.groups.push_back({{9}, "Shared"});
+    for (auto& track : project.tracks) track.output = {9};
     project.tracks[0].mix.pan = -pan_limit;
     project.tracks[1].mix.pan = pan_limit;
     const auto full = prepare_playback(project, 48000, catalog, {}, true);

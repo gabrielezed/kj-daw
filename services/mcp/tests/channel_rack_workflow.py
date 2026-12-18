@@ -128,6 +128,24 @@ async def run(args):
             assert await measure(undone["revision"], last["start"]) == last_mix
             redone = await tool("redo", base=undone["revision"])
             assert await measure(redone["revision"], last["start"]) == changed_last_mix
+            routing = await tool("discover_operations", routing=True)
+            assert len(routing["operations"]) == 73
+            effect = routing["effectTypes"][0]
+            base = redone["revision"]
+            group = op("groups.add", name="Return")
+            bus, = (await tool("preview_transaction", base=base, operations=[group]))["created"]
+            route = [group, op("routing.output", track=melody["id"], destination=bus),
+                     op("routing.send", track=percussion["id"], destination=bus, gain=-900),
+                     op("inserts.add", channel=bus, type=effect["id"], value=effect["default"]),
+                     op("groups.set-gain", group=bus, gain=-1200)]
+            processed = await measure(base, 0, route)
+            assert processed != await measure(base, 0)
+            routed = (await commit(base, *route))["revision"]
+            channels = await page("routing", routed)
+            assert channels[-1]["id"] == bus and channels[-1]["inserts"][0]["available"]
+            assert await measure(routed, 0) == processed
+            restored = (await tool("undo", base=routed))["revision"]
+            assert not any(c["kind"] == "group" for c in await page("routing", restored))
             await step(evidence, "rack-final", app)
             assert app.wait(timeout=5) == 0
             (evidence / "candidate-audio.json").write_text(json.dumps({

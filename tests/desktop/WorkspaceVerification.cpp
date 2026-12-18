@@ -284,6 +284,26 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
         require(image(*this, folder.getChildFile("workspace-dark-1920x1080.png"), 1), "Dark screenshot failed");
         setSize(960, 640);
         require(image(*this, folder.getChildFile("compact-dark-200pct.png"), 2), "Compact screenshot failed");
+        if (!state.devices.effects().empty() && state.view.project->tracks.size() >= 2) {
+            const auto first = state.view.project->tracks[0].id;
+            const auto second = state.view.project->tracks[1].id;
+            const GroupId group{state.view.project->next_id};
+            const auto* fx = state.devices.effects().front();
+            const auto type = std::string(fx->id);
+            state.commit({AddGroup{"Parallel"}, SetOutput{second, group}, SetSend{first, group, -900},
+                          AddInsert{first.value, type, fx->initial}, AddInsert{group.value, type, fx->initial}});
+            state.selection.choose(first, {}, false);
+            state.publish();
+            if (!show_mixer) dispatch(mixer_view);
+            setSize(1920, 1080);
+            require(image(*this, folder.getChildFile("routing-dark.png"), 1), "Routing capture failed");
+            dark = false;
+            change_theme();
+            setSize(1280, 800);
+            require(image(*this, folder.getChildFile("routing-light.png"), 1), "Routing capture failed");
+            require(image(*this, folder.getChildFile("routing-light-150.png"), 1.5f), "Scaled capture failed");
+            require(image(*this, folder.getChildFile("routing-light-200.png"), 2), "Scaled capture failed");
+        }
         folder.getChildFile("capture.txt").replaceWithText("PASS: JUCE Workspace components rendered offscreen.");
         return true;
     } catch (const std::exception& e) {
@@ -527,6 +547,52 @@ bool Workspace::verify_production(const juce::File& folder) {
         require(wave_file.loadFileAsData(wav) && wav.getSize() > 44 &&
                 juce::ByteOrder::littleEndianShort(static_cast<const char*>(wav.getData()) + 22) == 2,
                 "Desktop export did not create stereo WAV");
+        state.selection.choose(track, {}, false);
+        state.publish();
+        auto* create = control<juce::TextButton>(mixer, "+ Group");
+        auto* destination = control<juce::ComboBox>(mixer, "Output destination");
+        auto* insert = control<juce::ComboBox>(mixer, "Add insert");
+        auto* move = control<juce::TextButton>(mixer, "Down");
+        auto* bypass = control<juce::TextButton>(mixer, "Bypass");
+        require(create && destination && insert && move && bypass, "Missing routing controls");
+        create->onClick();
+        const auto group = state.view.project->groups.front().id;
+        destination->setSelectedId(2, juce::sendNotificationSync);
+        require(state.view.project->tracks.front().output == group, "Destination did not commit");
+        insert->setSelectedId(1, juce::sendNotificationSync);
+        insert->setSelectedId(1, juce::sendNotificationSync);
+        const auto original = state.view.project;
+        auto* parameter = control<juce::Slider>(mixer, juce::String(std::string(state.devices.effects().front()->control)));
+        require(parameter && parameter->getParentComponent(), "No effect parameter");
+        parameter->onDragStart();
+        parameter->setValue(100, juce::sendNotificationSync);
+        require(parameter->getParentComponent()->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)),
+                "Escape did not cancel insert gesture");
+        parameter->onDragEnd();
+        require(state.view.project == original, "Cancelled gesture published an edit");
+        require(original->tracks.front().inserts.size() == 2, "Missing insert chain");
+        move->onClick();
+        bypass->onClick();
+        const auto& moved = state.view.project->tracks.front().inserts.back();
+        require(moved.bypass && moved.id == original->tracks.front().inserts.front().id, "Reorder lost identity");
+        dispatch(undo);
+        dispatch(undo);
+        require(*state.view.project == *original, "Insert undo failed");
+        const auto committed = state.view;
+        try {
+            state.commit({RemoveGroup{group}});
+            throw std::runtime_error("Referenced group deletion accepted");
+        } catch (const Error&) {}
+        require(state.view.project == committed.project, "Routing failure changed the snapshot");
+        if (playback == TransportError::none) {
+            transport.update(state.view.project);
+            const auto prior_epoch = transport.output_generation();
+            transport.manager.closeAudioDevice();
+            require(!transport.plan_ready(), "Stale plan survived device close");
+            transport.manager.restartLastAudioDevice();
+            transport.update(state.view.project);
+            require(transport.plan_ready() && transport.output_generation() != prior_epoch, "Routed device restart failed");
+        }
         for (int i = 0; i < 10; ++i) dispatch(add_track);
         auto* viewport = control<juce::Viewport>(mixer, "Mixer tracks");
         require(viewport && viewport->getHorizontalScrollBar().isVisible(), "Mixer channels cannot scroll horizontally");

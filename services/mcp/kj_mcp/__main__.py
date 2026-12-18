@@ -42,11 +42,12 @@ class Discovery(Bound):
     devices: bool = False
     assets: bool = False
     patterns: bool = False
+    routing: bool = False
 
 
 class Query(Bound):
     kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "tempos", "meters", "timing", "selection",
-                  "production", "meters_live", "devices", "assets", "resources", "patterns",
+                  "production", "meters_live", "devices", "assets", "resources", "patterns", "routing",
                   "pattern_lanes", "pattern_placements", "ordinary_clips"]
     base: Revision | None = None
     parent: Entity | None = None
@@ -128,7 +129,7 @@ def build_server(client: LiveClient) -> Server:
                               lambda _: client.status()),
         "kj_discover_operations": (Discovery, "List operation names, or give one exact name for its fields, units "
                                    "and bounds. Set devices for stable device and parameter IDs and installed descriptors. "
-                                   "Set patterns for multi-instrument operations and assets for audio binding descriptors. "
+                                   "Set routing for mixer paths and effects, patterns for multi-instrument operations and assets for audio binding descriptors. "
                                    "Production selects the earlier numeric profile. "
                                    "Entity IDs are decimal strings, notes are clip-relative ticks and "
                                    "clip starts are project ticks.", True,
