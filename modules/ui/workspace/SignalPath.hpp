@@ -142,7 +142,9 @@ public:
         if (!bus) selected = {};
         owner = bus ? selected.value : t == p.tracks.end() ? 0 : track.value;
         for (auto* box : {&channel, &output, &send, &slots}) box->clear(quiet);
-        channel.addItem(t == p.tracks.end() ? "Select track" : "Track / " + juce::String(t->name), 1);
+        const auto label = t == p.tracks.end() ? juce::String("Select track") : "Track / " + juce::String(t->name);
+        channel.addItem(label.length() > 24 ? label.substring(0, 23) + "…" : label, 1);
+        channel.setTooltip(bus ? juce::String(g->name) : label);
         output.addItem("Master", 1);
         send.addItem("Off", 1);
         for (const auto& item : p.groups) {

@@ -60,21 +60,25 @@ class Mixer final : public juce::Component {
                 addAndMakeVisible(control);
         }
 
+        void title(const juce::String& full) {
+            name.setButtonText(full.length() > 18 ? full.substring(0, 17) + "…" : full);
+            name.setTitle(full);
+            name.setTooltip(full);
+        }
+
         void refresh_group(const Group& item) {
             if (group != item.id) {
                 held = {};
                 reading = {};
             }
             group = item.id;
-            name.setButtonText("Bus / " + juce::String(item.name));
-            name.setTooltip(juce::String(item.name));
+            title("Bus / " + juce::String(item.name));
             name.setToggleState(mixer.path.group() == group, juce::dontSendNotification);
             if (!gain_gesture) gain.setValue(item.gain / 100.0, juce::dontSendNotification);
         }
 
         void refresh(const Track* track, int master_gain) {
-            name.setButtonText(track ? juce::String(track->name) : "Master");
-            name.setTooltip(name.getButtonText());
+            title(track ? juce::String(track->name) : "Master");
             name.setToggleState(track && mixer.state.selection.track == id, juce::dontSendNotification);
             if (!gain_gesture)
                 gain.setValue((track ? track->mix.gain : master_gain) / 100.0, juce::dontSendNotification);
