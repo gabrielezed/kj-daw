@@ -3,7 +3,7 @@
 - ID: workspace
 - Category: system
 - Scope: Desktop selection, local navigation and proposed layouts
-- Reviewed: 8ae4335abcfa5e5fb364ade1cbf6e7c5a68794d8
+- Reviewed: 231b8c7b75c3106fa902e002216c75d93f090bcb
 - Implementation: partial
 - Evidence: [MIDI exercises](../verification/windows-midi.md) and [offscreen audit](../design/audit.md) leave physical DPI open. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Workspace state](../../modules/ui/core/WorkspaceState.hpp), [desktop contract](../specifications/15-user-interface.md), [interactions](../design/interaction-model.md)
@@ -19,3 +19,5 @@ Resolve typed selection against each published snapshot. Track destination, sele
 Scroll, focus and split sizes belong to the workspace. A drag can preview locally, cancel on Escape or submit one transaction. Switching layout must never create a second undo stack. The [proposal](../design/layouts.md) keeps the playhead visible and separates the global ruler from local notes. A detached native editor must retain its owner relationship even when its strip scrolls out of view.
 
 Ctrl+M now shows the [signal path](../../modules/ui/workspace/SignalPath.hpp). The group selector pins one bus beside Master. Changing track selection returns the inspector to the arrangement track. The full preset study remains proposed.
+
+A pinned bus is local context. Its gain and insert chain belong to the saved project. The [close guard](../verification/windows-routing.md#group-only-close-regression) compares group content even when tracks are unchanged.

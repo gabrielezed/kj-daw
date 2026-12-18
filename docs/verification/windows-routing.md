@@ -58,3 +58,9 @@ $py = '.local/mcp-venv/Scripts/python.exe'
 & $py services/mcp/tests/provider_workflow.py --desktop $provider --reports "$out/provider"
 & $py services/mcp/tests/retained_workflow.py --desktop $provider --reports "$out/retained"
 ~~~
+
+## Group-only close regression
+
+FAIL on 4f7f8e1 with a local desktop regression probe. After gain and insert saves, undo, redo and reopen, bypassing only a group slot allowed the close continuation to run immediately. The [saved snapshot comparison](../../modules/ui/core/WorkspaceState.hpp) omitted groups. Archived pre-probe executable at .local/reports/KJ-5cad6ed8-before-bus.exe.
+
+PASS on clean 231b8c7b75c3106fa902e002216c75d93f090bcb, existing MSVC 19.44 x64 Release tree. SHA-256 f6babcfd79a57f0e1a0f6a1bd813915d9c2a40705bbb5192e8f3e9fa053e3e17 for .local/build/route-ms/kj-desktop_artefacts/Release/KJ.exe. Run `cmake --build .local/build/route-ms --parallel 3` and `ctest --test-dir .local/build/route-ms --parallel 3 --output-on-failure --output-junit bus.xml` in the developer shell. All 21 passed. The [production desktop workflow](../../tests/desktop/WorkspaceVerification.cpp) checks unsaved gain and insert addition, clean saves, dirty undo, clean redo, reopen equality, immediate clean close and deferred close on bypass. NOT RUN physical dialog button interaction or owner acceptance.

@@ -9,3 +9,5 @@ Integrated main is `e98edc222419ca74e2900fe7be53a26c55c894d2` after PR #12. [Mai
 ## Next checks
 
 Use disposable copies of Concrete and Arc from the [generator](../../tests/fixtures/generate_routing.py). Inspect Ctrl+M, master and pinned group visibility, keyboard traversal, long names, bypass and post-fader return levels. Check native focus and DPI transitions separately from synthetic captures. Listen for discontinuities at block changes to send, bus gain and inserts. Test more endpoints and sustained loads before extending the graph. External effects, latency compensation and parallel scheduling remain outside this increment.
+
+The [group close regression](../verification/windows-routing.md#group-only-close-regression) passed at 231b8c7. After explicit integration approval, merge through PR #13 and verify main before starting UX-001 on a separate branch. Capture the unchanged desktop first. Preserve light as the default and use dark for primary review.

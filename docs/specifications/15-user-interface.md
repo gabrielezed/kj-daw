@@ -17,3 +17,5 @@ The File menu exposes full-arrangement stereo WAV export with destination confir
 ## Serial mixer
 
 Ctrl+M opens the mixer. Choose a track strip or select a group in the signal path selector. The selected group stays pinned alongside Master while tracks scroll. The insert selector shows ordinal and bypass state. Up and Down move the selected slot in one transaction. Escape cancels an active insert or send slider drag. Keyboard focus, device scaling and owner acceptance remain separate [verification gates](../verification/windows-routing.md).
+
+Group gain and ordered insert edits participate in unsaved state. Closing a changed project requires the same save decision as a track edit. Returning to the saved content through history clears the warning.

@@ -17,3 +17,5 @@
 [Pending owner acceptance](../verification/owner-acceptance.md)
 
 [Engineering questions](../wiki/README.md) trace the integrated baseline and the separate ROUTE-001 candidate. The [desktop audit](../design/audit.md) and [proposed layouts](../design/layouts.md) add no application behavior, API or acceptance.
+
+[Group-only save and close checks](../verification/windows-routing.md#group-only-close-regression) passed on the routing candidate. [UX-001](../roadmap/backlog.md) awaits integration.

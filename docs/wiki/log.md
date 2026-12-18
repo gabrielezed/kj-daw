@@ -1,5 +1,9 @@
 # Knowledge maintenance
 
+## 2026-12-18
+
+- Reviewed [workspace](workspace.md) against 231b8c7, the serial mixer contract and [group-only regression](../verification/windows-routing.md#group-only-close-regression). Physical dialog interaction remains open.
+
 ## 2026-12-17
 
 - Ingested [owner direction](../../PROJECT_VISION.md) including the December 17 clarification, separate from [preset proposals](../design/layouts.md). Compiled ten [questions](README.md) against integrated 66e72f2. Compared implementation paths with clean e811f2a, identical under apps, modules, providers and tests. The new clarification and audit accompany this checkpoint.
