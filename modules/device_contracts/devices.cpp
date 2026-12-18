@@ -148,6 +148,14 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
     }
 }
 
+StereoKernel EffectProvider::checked_kernel(int value) const {
+    if (value < minimum || value > maximum) throw Error(ErrorCode::invalid, "Invalid effect value");
+    const auto kernel = prepare(value);
+    if (!kernel.process || !std::isfinite(kernel.coefficient))
+        throw Error(ErrorCode::invalid, "Effect preparation failed");
+    return kernel;
+}
+
 const EffectProvider* DeviceCatalog::effect(std::string_view id) const noexcept {
     for (auto* provider : effects_) if (provider->id == id) return provider;
     return nullptr;

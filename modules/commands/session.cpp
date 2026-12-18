@@ -1,7 +1,6 @@
 #include <kj/session.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 #include <map>
 #include <set>
@@ -287,11 +286,7 @@ struct Apply {
     void check_effect(std::string_view type, int value) const {
         const auto* effect = devices.effect(type);
         if (!effect) throw Error(ErrorCode::missing, "Unavailable effect");
-        if (value < effect->minimum || value > effect->maximum)
-            throw Error(ErrorCode::invalid, "Invalid effect value");
-        const auto kernel = effect->prepare(value);
-        if (!kernel.process || !std::isfinite(kernel.coefficient))
-            throw Error(ErrorCode::invalid, "Effect preparation failed");
+        effect->checked_kernel(value);
     }
     void operator()(const AddGroup& cmd) { project.groups.push_back({{allocate()}, cmd.name}); }
     void operator()(const RemoveGroup& cmd) { erase(project.groups, cmd.group); }
@@ -513,6 +508,14 @@ void remember(History& history, const std::shared_ptr<const Project>& project) {
 
 Session::Session(Project project, const DeviceCatalog& devices) : devices_(devices) {
     validate(project);
+    // Check installed kernels before replacing the current session. Missing slots remain editable.
+    const auto check_chain = [&](const std::vector<Insert>& slots) {
+        for (const auto& slot : slots)
+            if (const auto* effect = devices_.effect(slot.type); effect && !slot.bypass)
+                effect->checked_kernel(slot.value);
+    };
+    for (const auto& track : project.tracks) check_chain(track.inserts);
+    for (const auto& group : project.groups) check_chain(group.inserts);
     state_ = {0, std::make_shared<const Project>(std::move(project))};
 }
 

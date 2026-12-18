@@ -212,6 +212,7 @@ struct EffectProvider {
     std::string_view id, name, control;
     int minimum, maximum, initial;
     StereoKernel (*prepare)(int) noexcept;
+    StereoKernel checked_kernel(int value) const;
 };
 
 class DeviceCatalog {

@@ -259,6 +259,27 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
         require(folder.createDirectory().wasOk(), "Cannot create screenshot directory");
         setSize(1280, 800);
         require(image(*this, folder.getChildFile("empty-light-1280x800.png"), 1), "Empty screenshot failed");
+        const auto capture_matrix = [&](const juce::String& prefix) {
+            for (const bool night : {false, true}) {
+                dark = night;
+                change_theme();
+                for (const auto width : {1280, 1920}) {
+                    setSize(width, width == 1280 ? 800 : 1080);
+                    for (const auto scale : {100, 150, 200}) {
+                        const auto file = prefix + (night ? "-dark-" : "-light-") + juce::String(width) +
+                                          "-" + juce::String(scale) + ".png";
+                        require(image(*this, folder.getChildFile(file), static_cast<float>(scale) / 100.0f),
+                                "Mixer matrix capture failed");
+                    }
+                }
+            }
+        };
+        dispatch(mixer_view);
+        capture_matrix("empty-mixer");
+        dispatch(mixer_view);
+        dark = false;
+        change_theme();
+        setSize(1280, 800);
         require(load(fixture, true), "Cannot load representative session");
         const auto& track = state.view.project->tracks.front();
         state.selection.choose(track.id, track.clips.front().id, false);
@@ -295,14 +316,10 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
             state.selection.choose(first, {}, false);
             state.publish();
             if (!show_mixer) dispatch(mixer_view);
-            setSize(1920, 1080);
-            require(image(*this, folder.getChildFile("routing-dark.png"), 1), "Routing capture failed");
-            dark = false;
-            change_theme();
+            capture_matrix("routing");
+            state.commit({RenameTrack{first, "Long track name / separate room microphones / wide stereo pair"}});
             setSize(1280, 800);
-            require(image(*this, folder.getChildFile("routing-light.png"), 1), "Routing capture failed");
-            require(image(*this, folder.getChildFile("routing-light-150.png"), 1.5f), "Scaled capture failed");
-            require(image(*this, folder.getChildFile("routing-light-200.png"), 2), "Scaled capture failed");
+            require(image(*this, folder.getChildFile("routing-overflow.png"), 1), "Overflow capture failed");
         }
         folder.getChildFile("capture.txt").replaceWithText("PASS: JUCE Workspace components rendered offscreen.");
         return true;

@@ -310,6 +310,9 @@ TEST_CASE("Invalid kernel fails before a routing transaction publishes", "[contr
     catalog.register_effect(faulty);
     Session session(test_project(), catalog);
     const auto prior = session.snapshot();
+    auto invalid = test_project();
+    invalid.tracks[0].inserts.push_back({{invalid.next_id++}, "test.fault", 0});
+    CHECK_THROWS_AS(Session(invalid, catalog), Error);
     const std::array<Command, 2> edit{SetTrackGain{{1}, -900}, AddInsert{1, "test.fault", 0}};
     CHECK_THROWS_AS(session.preview(0, edit), Error);
     CHECK_THROWS_AS(session.commit(0, edit), Error);

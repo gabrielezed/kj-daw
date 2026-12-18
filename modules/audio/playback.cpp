@@ -263,13 +263,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             if (slot.bypass) continue;
             const auto found = std::ranges::find(plan.effects, slot.type, &EffectProvider::id);
             if (found == plan.effects.end()) continue;
-            const auto& provider = **found;
-            if (slot.value < provider.minimum || slot.value > provider.maximum)
-                throw Error(ErrorCode::invalid, "Invalid effect setting");
-            auto kernel = provider.prepare(slot.value);
-            if (!kernel.process || !std::isfinite(kernel.coefficient))
-                throw Error(ErrorCode::invalid, "Invalid effect kernel");
-            kernels.push_back(kernel);
+            kernels.push_back((*found)->checked_kernel(slot.value));
         }
         return kernels;
     };
