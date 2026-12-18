@@ -14,3 +14,5 @@ Git owns engineering memory. Start with repository status, the [current state](c
 | [Handoff](handoff.md) | Ordered next work and exact restart point |
 
 Update the assigned backlog rows, affected capability/coverage entries, milestone, current state and handoff before ending significant work, including failed builds and blocked checks. Use links instead of copying specifications. Keep IDs stable when splitting or deferring work. DONE requires the cited acceptance. An implementation awaiting a check is VERIFY, and a known partial implementation is PARTIAL. The handoff describes the current baseline only. Git and evidence records retain history.
+
+For significant changes, [reconcile](wiki.md) only affected [knowledge](../wiki/README.md) with the actual diff and evidence. Mark unresolved drift and log the review. The handoff remains the restart point.

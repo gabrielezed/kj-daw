@@ -1,6 +1,6 @@
 # Project timing maps
 
-Projects own separate stepped tempo and meter maps. Every source note retains its source-relative tick and every placement retains its project-relative start. A tempo edit changes elapsed and sample time. A meter edit changes bar, beat and snap context. Neither operation rewrites MIDI timing or links. Playback extent and whole-export extent are still the last clip end.
+Projects own separate stepped tempo and meter maps. Every source note retains its source-relative tick and every placement retains its project-relative start. A tempo edit changes elapsed and sample time. A meter edit changes bar, beat and snap context. Neither operation rewrites MIDI timing or links. The [arrangement extent](../../modules/audio/playback.cpp) includes clip and whole-pattern placement ends. Full [production output](production-export.md) can extend beyond that musical endpoint for prepared tails.
 
 ## Editing and identities
 

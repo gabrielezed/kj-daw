@@ -1,5 +1,6 @@
 #requires -Version 7.0
 $ErrorActionPreference = 'Stop'
+& (Join-Path $PSScriptRoot 'check-wiki.ps1')
 $root = Split-Path -Parent $PSScriptRoot
 $checked = 0
 $missing = @()

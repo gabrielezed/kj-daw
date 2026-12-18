@@ -1,0 +1,250 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" font-family="Segoe UI, sans-serif" font-size="13" fill="#E9EDF5">
+<title>KJ / Production proposal</title>
+<desc>Imaginary session. F marks future functionality throughout each labelled region.</desc>
+<rect x="0" y="0" width="1280" height="800" fill="#171A1F" opacity="1"/>
+<rect x="0" y="0" width="1280" height="28" fill="#232832" opacity="1"/>
+<text x="14" y="19" fill="#8BC3FF" font-size="13" font-weight="600">KJ</text>
+<text x="57" y="19" fill="#ABB6C7" font-size="13">File      Edit      View      Track      Audio      Session      Help</text>
+<text x="908" y="19" fill="#FFC178" font-size="13" font-weight="600">DESIGN STUDY    /    PRODUCTION     •     F = FUTURE</text>
+<rect x="12" y="36" width="68" height="28" fill="#8BC3FF" opacity="1"/>
+<text x="27" y="55" fill="#171A1F" font-size="13" font-weight="600">▶  Play</text>
+<text x="96" y="55" fill="#E9EDF5" font-size="13">■  Stop</text>
+<text x="184" y="57" fill="#E9EDF5" font-size="21" font-weight="600">009.03.00</text>
+<text x="316" y="55" fill="#ABB6C7" font-size="16">00:21.250</text>
+<text x="453" y="55" fill="#E9EDF5" font-size="13">96.00 BPM</text>
+<text x="570" y="55" fill="#E9EDF5" font-size="13">4 / 4       Snap   1/16</text>
+<text x="760" y="55" fill="#8BC3FF" font-size="13" font-weight="600">Song    /    Pattern</text>
+<text x="1014" y="55" fill="#E9EDF5" font-size="13">48 kHz    •    Stereo          Export WAV</text>
+<rect x="0" y="71" width="1280" height="1" fill="#465166" opacity="1"/>
+<rect x="0" y="72" width="206" height="696" fill="#232832" opacity="1"/>
+<text x="14" y="94" fill="#8BC3FF" font-size="13" font-weight="600">01   BROWSER</text>
+<rect x="12" y="110" width="182" height="28" fill="#171A1F" opacity="1"/>
+<text x="23" y="129" fill="#ABB6C7" font-size="13">Search assets…</text>
+<text x="14" y="170" fill="#ABB6C7" font-size="13">PATTERNS</text>
+<rect x="6" y="183" width="194" height="27" fill="#8BC3FF" opacity="0.18"/>
+<text x="14" y="202" fill="#8BC3FF" font-size="13" font-weight="600">01    Glass pulse     × 4</text>
+<text x="14" y="234" fill="#E9EDF5" font-size="13">02    Half time         × 2</text>
+<text x="14" y="266" fill="#E9EDF5" font-size="13">03    Outro              × 1</text>
+<text x="14" y="298" fill="#ABB6C7" font-size="13">ASSETS</text>
+<text x="14" y="330" fill="#E9EDF5" font-size="13">Kick felt.wav</text>
+<text x="14" y="362" fill="#E9EDF5" font-size="13">Rim dry.wav</text>
+<text x="14" y="394" fill="#E9EDF5" font-size="13">Hats air.wav</text>
+<text x="14" y="426" fill="#E9EDF5" font-size="13">Room tail.wav</text>
+<text x="14" y="458" fill="#ABB6C7" font-size="13">INSTRUMENTS</text>
+<text x="14" y="490" fill="#E9EDF5" font-size="13">Pluck   /   Synth A</text>
+<text x="14" y="522" fill="#E9EDF5" font-size="13">Drone   /   Synth B</text>
+<text x="14" y="554" fill="#E9EDF5" font-size="13">Sampler</text>
+<rect x="12" y="595" width="182" height="1" fill="#465166" opacity="1"/>
+<text x="14" y="624" fill="#8BC3FF" font-size="13" font-weight="600">Drone   /   Synth B</text>
+<text x="14" y="652" fill="#E9EDF5" font-size="13">Audition       Editor ↗</text>
+<text x="14" y="685" fill="#FFC178" font-size="13">F   Insert chain</text>
+<text x="14" y="712" fill="#ABB6C7" font-size="13">01   Echo    •    On</text>
+<text x="14" y="740" fill="#ABB6C7" font-size="13">02   Hall      •    Bypass</text>
+<text x="222" y="94" fill="#8BC3FF" font-size="13" font-weight="600">ARRANGEMENT</text>
+<text x="384" y="94" fill="#ABB6C7" font-size="13">1</text>
+<rect x="380" y="102" width="1" height="145" fill="#465166" opacity="1"/>
+<text x="494" y="94" fill="#ABB6C7" font-size="13">3</text>
+<rect x="490" y="102" width="1" height="145" fill="#465166" opacity="1"/>
+<text x="604" y="94" fill="#ABB6C7" font-size="13">5</text>
+<rect x="600" y="102" width="1" height="145" fill="#465166" opacity="1"/>
+<text x="714" y="94" fill="#ABB6C7" font-size="13">7</text>
+<rect x="710" y="102" width="1" height="145" fill="#465166" opacity="1"/>
+<text x="824" y="94" fill="#ABB6C7" font-size="13">9</text>
+<rect x="820" y="102" width="1" height="145" fill="#465166" opacity="1"/>
+<text x="934" y="94" fill="#ABB6C7" font-size="13">11</text>
+<rect x="930" y="102" width="1" height="145" fill="#465166" opacity="1"/>
+<text x="1044" y="94" fill="#ABB6C7" font-size="13">13</text>
+<rect x="1040" y="102" width="1" height="145" fill="#465166" opacity="1"/>
+<text x="1154" y="94" fill="#ABB6C7" font-size="13">15</text>
+<rect x="1150" y="102" width="1" height="145" fill="#465166" opacity="1"/>
+<text x="224" y="127" fill="#E9EDF5" font-size="13">Patterns</text>
+<rect x="380" y="105" width="216" height="31" fill="#8BC3FF" opacity="0.16"/>
+<rect x="380" y="105" width="3" height="31" fill="#8BC3FF" opacity="1"/>
+<text x="389" y="125" fill="#8BC3FF" font-size="13">01   Glass pulse</text>
+<rect x="600" y="105" width="216" height="31" fill="#8BC3FF" opacity="0.16"/>
+<rect x="600" y="105" width="3" height="31" fill="#8BC3FF" opacity="1"/>
+<text x="609" y="125" fill="#8BC3FF" font-size="13">01   Glass pulse</text>
+<rect x="820" y="105" width="216" height="31" fill="#8BC3FF" opacity="0.16"/>
+<rect x="820" y="105" width="3" height="31" fill="#8BC3FF" opacity="1"/>
+<text x="829" y="125" fill="#8BC3FF" font-size="13">01   Glass pulse</text>
+<rect x="1040" y="105" width="216" height="31" fill="#8BC3FF" opacity="0.16"/>
+<rect x="1040" y="105" width="3" height="31" fill="#8BC3FF" opacity="1"/>
+<text x="1049" y="125" fill="#8BC3FF" font-size="13">02   Half time</text>
+<text x="224" y="163" fill="#E9EDF5" font-size="13">Pluck</text>
+<rect x="490" y="141" width="106" height="31" fill="#70D5BC" opacity="0.16"/>
+<rect x="490" y="141" width="3" height="31" fill="#70D5BC" opacity="1"/>
+<text x="499" y="161" fill="#70D5BC" font-size="13">Rise</text>
+<rect x="710" y="141" width="106" height="31" fill="#70D5BC" opacity="0.16"/>
+<rect x="710" y="141" width="3" height="31" fill="#70D5BC" opacity="1"/>
+<text x="719" y="161" fill="#70D5BC" font-size="13">Rise</text>
+<rect x="1150" y="141" width="106" height="31" fill="#70D5BC" opacity="0.16"/>
+<rect x="1150" y="141" width="3" height="31" fill="#70D5BC" opacity="1"/>
+<text x="1159" y="161" fill="#70D5BC" font-size="13">Rise</text>
+<text x="224" y="199" fill="#E9EDF5" font-size="13">Drone</text>
+<rect x="380" y="177" width="436" height="31" fill="#FFC178" opacity="0.16"/>
+<rect x="380" y="177" width="3" height="31" fill="#FFC178" opacity="1"/>
+<text x="389" y="197" fill="#FFC178" font-size="13">Slow swell</text>
+<rect x="820" y="177" width="436" height="31" fill="#FFC178" opacity="0.16"/>
+<rect x="820" y="177" width="3" height="31" fill="#FFC178" opacity="1"/>
+<text x="829" y="197" fill="#FFC178" font-size="13">Slow swell</text>
+<text x="224" y="235" fill="#E9EDF5" font-size="13">Room tail</text>
+<rect x="710" y="213" width="106" height="31" fill="#FF8F9B" opacity="0.16"/>
+<rect x="710" y="213" width="3" height="31" fill="#FF8F9B" opacity="1"/>
+<text x="719" y="233" fill="#FF8F9B" font-size="13">Tail</text>
+<rect x="1040" y="213" width="106" height="31" fill="#FF8F9B" opacity="0.16"/>
+<rect x="1040" y="213" width="3" height="31" fill="#FF8F9B" opacity="1"/>
+<text x="1049" y="233" fill="#FF8F9B" font-size="13">Tail</text>
+<rect x="847" y="100" width="2" height="151" fill="#FFC178" opacity="1"/>
+<rect x="207" y="257" width="1073" height="191" fill="#232832" opacity="1"/>
+<text x="222" y="279" fill="#8BC3FF" font-size="13" font-weight="600">02   CHANNEL RACK     /     01   Glass pulse      •      4 uses</text>
+<text x="994" y="279" fill="#E9EDF5" font-size="13">Make Unique      |      Play pattern</text>
+<text x="224" y="319" fill="#E9EDF5" font-size="13">Kick</text>
+<rect x="380" y="300" width="50" height="27" fill="#8BC3FF" opacity="1"/>
+<text x="390" y="319" fill="#171A1F" font-size="12" font-weight="600">110</text>
+<rect x="435" y="300" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="490" y="300" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="545" y="300" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="600" y="300" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="655" y="300" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="710" y="300" width="50" height="27" fill="#8BC3FF" opacity="1"/>
+<text x="720" y="319" fill="#171A1F" font-size="12" font-weight="600">110</text>
+<rect x="765" y="300" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="820" y="300" width="50" height="27" fill="#8BC3FF" opacity="1"/>
+<text x="830" y="319" fill="#171A1F" font-size="12" font-weight="600">110</text>
+<rect x="875" y="300" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="930" y="300" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="985" y="300" width="50" height="27" fill="#8BC3FF" opacity="1"/>
+<text x="995" y="319" fill="#171A1F" font-size="12" font-weight="600">110</text>
+<rect x="1040" y="300" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="1095" y="300" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="1150" y="300" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="1205" y="300" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="224" y="353" fill="#E9EDF5" font-size="13">Rim</text>
+<rect x="380" y="334" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="435" y="334" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="490" y="334" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="545" y="334" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="600" y="334" width="50" height="27" fill="#FFC178" opacity="1"/>
+<text x="610" y="353" fill="#171A1F" font-size="12" font-weight="600">96</text>
+<rect x="655" y="334" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="710" y="334" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="765" y="334" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="820" y="334" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="875" y="334" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="930" y="334" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="985" y="334" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="1040" y="334" width="50" height="27" fill="#FFC178" opacity="1"/>
+<text x="1050" y="353" fill="#171A1F" font-size="12" font-weight="600">96</text>
+<rect x="1095" y="334" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="1150" y="334" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="1205" y="334" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="224" y="387" fill="#E9EDF5" font-size="13">Hats</text>
+<rect x="380" y="368" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="435" y="368" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="490" y="368" width="50" height="27" fill="#70D5BC" opacity="1"/>
+<text x="500" y="387" fill="#171A1F" font-size="12" font-weight="600">78</text>
+<rect x="545" y="368" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="600" y="368" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="655" y="368" width="50" height="27" fill="#70D5BC" opacity="1"/>
+<text x="665" y="387" fill="#171A1F" font-size="12" font-weight="600">78</text>
+<rect x="710" y="368" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="765" y="368" width="50" height="27" fill="#70D5BC" opacity="1"/>
+<text x="775" y="387" fill="#171A1F" font-size="12" font-weight="600">78</text>
+<rect x="820" y="368" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="875" y="368" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="930" y="368" width="50" height="27" fill="#70D5BC" opacity="1"/>
+<text x="940" y="387" fill="#171A1F" font-size="12" font-weight="600">78</text>
+<rect x="985" y="368" width="50" height="27" fill="#171A1F" opacity="1"/>
+<rect x="1040" y="368" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="1095" y="368" width="50" height="27" fill="#465166" opacity="1"/>
+<rect x="1150" y="368" width="50" height="27" fill="#70D5BC" opacity="1"/>
+<text x="1160" y="387" fill="#171A1F" font-size="12" font-weight="600">78</text>
+<rect x="1205" y="368" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="224" y="421" fill="#8BC3FF" font-size="13">Drone</text>
+<rect x="380" y="402" width="50" height="27" fill="#8BC3FF" opacity="1"/>
+<text x="398" y="421" fill="#171A1F" font-size="15" font-weight="600">+</text>
+<rect x="435" y="402" width="50" height="27" fill="#171A1F" opacity="1"/>
+<text x="453" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="490" y="402" width="50" height="27" fill="#171A1F" opacity="1"/>
+<text x="508" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="545" y="402" width="50" height="27" fill="#171A1F" opacity="1"/>
+<text x="563" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="600" y="402" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="618" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="655" y="402" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="673" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="710" y="402" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="728" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="765" y="402" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="783" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="820" y="402" width="50" height="27" fill="#8BC3FF" opacity="1"/>
+<text x="838" y="421" fill="#171A1F" font-size="15" font-weight="600">+</text>
+<rect x="875" y="402" width="50" height="27" fill="#171A1F" opacity="1"/>
+<text x="893" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="930" y="402" width="50" height="27" fill="#171A1F" opacity="1"/>
+<text x="948" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="985" y="402" width="50" height="27" fill="#171A1F" opacity="1"/>
+<text x="1003" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="1040" y="402" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="1058" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="1095" y="402" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="1113" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="1150" y="402" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="1168" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<rect x="1205" y="402" width="50" height="27" fill="#465166" opacity="1"/>
+<text x="1223" y="421" fill="#8BC3FF" font-size="15" font-weight="600">+</text>
+<text x="222" y="474" fill="#8BC3FF" font-size="13" font-weight="600">03   PIANO ROLL    /    Glass pulse  ›  Drone     •     Local beats</text>
+<text x="1020" y="474" fill="#E9EDF5" font-size="13">Velocity    92      |      1/16</text>
+<rect x="208" y="490" width="1052" height="19" fill="#171A1F" opacity="1"/>
+<text x="224" y="505" fill="#ABB6C7" font-size="12">A3</text>
+<rect x="208" y="510" width="1052" height="19" fill="#232832" opacity="1"/>
+<text x="224" y="525" fill="#ABB6C7" font-size="12">G#3</text>
+<rect x="208" y="530" width="1052" height="19" fill="#171A1F" opacity="1"/>
+<text x="224" y="545" fill="#ABB6C7" font-size="12">G3</text>
+<rect x="208" y="550" width="1052" height="19" fill="#232832" opacity="1"/>
+<text x="224" y="565" fill="#ABB6C7" font-size="12">F#3</text>
+<rect x="208" y="570" width="1052" height="19" fill="#171A1F" opacity="1"/>
+<text x="224" y="585" fill="#ABB6C7" font-size="12">F3</text>
+<rect x="208" y="590" width="1052" height="19" fill="#232832" opacity="1"/>
+<text x="224" y="605" fill="#ABB6C7" font-size="12">E3</text>
+<rect x="208" y="610" width="1052" height="19" fill="#171A1F" opacity="1"/>
+<text x="224" y="625" fill="#ABB6C7" font-size="12">D#3</text>
+<rect x="208" y="630" width="1052" height="19" fill="#232832" opacity="1"/>
+<text x="224" y="645" fill="#ABB6C7" font-size="12">D3</text>
+<rect x="208" y="650" width="1052" height="19" fill="#171A1F" opacity="1"/>
+<text x="224" y="665" fill="#ABB6C7" font-size="12">C#3</text>
+<rect x="208" y="670" width="1052" height="19" fill="#232832" opacity="1"/>
+<text x="224" y="685" fill="#ABB6C7" font-size="12">C3</text>
+<rect x="380" y="490" width="1" height="264" fill="#465166" opacity="1"/>
+<rect x="435" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="490" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="545" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="600" y="490" width="1" height="264" fill="#465166" opacity="1"/>
+<rect x="655" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="710" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="765" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="820" y="490" width="1" height="264" fill="#465166" opacity="1"/>
+<rect x="875" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="930" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="985" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="1040" y="490" width="1" height="264" fill="#465166" opacity="1"/>
+<rect x="1095" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="1150" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<rect x="1205" y="490" width="1" height="264" fill="#232832" opacity="1"/>
+<text x="224" y="733" fill="#ABB6C7" font-size="13">Velocity</text>
+<rect x="381" y="632" width="381" height="16" fill="#8BC3FF" opacity="1"/>
+<rect x="382" y="708" width="4" height="46" fill="#8BC3FF" opacity="1"/>
+<rect x="381" y="492" width="326" height="16" fill="#70D5BC" opacity="1"/>
+<rect x="390" y="726" width="4" height="28" fill="#70D5BC" opacity="1"/>
+<rect x="546" y="592" width="161" height="16" fill="#70D5BC" opacity="1"/>
+<rect x="555" y="718" width="4" height="36" fill="#70D5BC" opacity="1"/>
+<rect x="821" y="632" width="436" height="16" fill="#8BC3FF" opacity="1"/>
+<rect x="822" y="704" width="4" height="50" fill="#8BC3FF" opacity="1"/>
+<rect x="821" y="572" width="326" height="16" fill="#70D5BC" opacity="1"/>
+<rect x="830" y="716" width="4" height="38" fill="#70D5BC" opacity="1"/>
+<rect x="1096" y="532" width="161" height="16" fill="#70D5BC" opacity="1"/>
+<rect x="1105" y="728" width="4" height="26" fill="#70D5BC" opacity="1"/>
+<rect x="820" y="490" width="2" height="264" fill="#FFC178" opacity="1"/>
+<rect x="0" y="768" width="1280" height="32" fill="#232832" opacity="1"/>
+<text x="14" y="789" fill="#E9EDF5" font-size="13" font-weight="600">01   Find a sound         02   Edit linked steps         03   Inspect the same source in local time</text>
+</svg>
