@@ -26,5 +26,6 @@
 | [ADR-022](0022-processor-lifecycle.md) | Owner dispatch, retirement and shutdown | Implemented |
 | [ADR-021](0021-retained-processors.md) | Retained stereo processing and thread ownership | PARTIAL |
 | [ADR-023](0023-vst3-instrument-admission.md) | Windows VST3 admission, immutable catalog views and editor checkpoints | PLUGIN-001 VERIFY |
+| [ADR-024](0024-serial-routing.md) | Serial stereo routing, format 8 and additive discovery | ROUTE-001 |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.
