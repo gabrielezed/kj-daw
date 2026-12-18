@@ -3,9 +3,9 @@
 - ID: clients
 - Category: system
 - Scope: Access, scopes and shared transactions
-- Reviewed: 66e72f275ca6f628cd2716549a686a475f75fb3f
+- Reviewed: 8ae4335abcfa5e5fb364ade1cbf6e7c5a68794d8
 - Implementation: implemented
-- Evidence: [IPC](../verification/windows-live-session.md), [transport](../verification/windows-transport.md) and [adapter](../verification/windows-mcp.md) cover distinct clients.
+- Evidence: [IPC](../verification/windows-live-session.md), [transport](../verification/windows-transport.md) and [adapter](../verification/windows-mcp.md) cover distinct clients. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Gateway](../../modules/ui/core/LiveSession.cpp), [API](../../modules/api/api.cpp), [adapter](../../services/mcp/kj_mcp/registry.py), [ADR-008](../decisions/0008-authorized-local-session-access.md)
 - Related: [Model](model.md) · [Rendering](render.md)
 - Limits: Windows live slice. Host approval and script coverage are independent.
@@ -19,3 +19,5 @@ Yes for an authorized committed edit to the current session. The adapter discove
 Enable local access explicitly. The local user pipe limits connections. Review the PID and requested authority, treat the client label as a hint and keep scoped tickets private. Check session identity and workspace generation before dispatch, then the write base. Replacement invalidates old authority. Save As preserves the session. A same-account malicious process remains a risk.
 
 A transport request changes runtime intent without committing music. A candidate render needs its own authority and immutable inputs. Neither grants arbitrary file access or executable admission. Consult [protocol](../engineering/live-protocol.md) and [coverage levels](../engineering/api-coverage.md) before assuming an operation exists. L5 does not imply L4.
+
+Request [routing discovery](../engineering/api-coverage.md#routing-profile) for 73 commands and effect descriptors. Query routing at a checked revision via [desktop dispatch](../../modules/ui/core/LiveSession.cpp). The pattern profile still returns 63 commands.

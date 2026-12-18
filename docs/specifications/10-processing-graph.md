@@ -9,3 +9,7 @@ Maintain a serial reference executor first. On parallel execution, release ready
 Accept serial/parallel metric parity within declared tolerances, matching impulse alignment across unequal latency branches, defined feedback timing and safe hot swaps under load. Worker wakeup, underrun policy and tail-render limits remain open.
 
 [Local export](../engineering/production-export.md) and retained analysis consume sequential PCM from the serial production mixer. The sink owns output retention and finalization. A [retained processor lifecycle](11-plugin-hosting.md#retained-processor-prerequisites-for-plugin-001) is required before stateful external processors enter this path.
+
+## ROUTE-001 serial subset
+
+[ADR-024](../decisions/0024-serial-routing.md) defines the implemented order, limits, identities, silence, removal and read compatibility rules. [Execution](../../modules/audio/playback.cpp) resolves immutable stateless kernels on control, uses at most 16 fixed stereo group blocks and publishes the mix with its compatible schedule. Track and master coefficients use existing ramps. Sends, bus gains, bypass and routing replace at block boundaries without crossfades. The broader graph remains proposed. [Verification](../verification/windows-routing.md)

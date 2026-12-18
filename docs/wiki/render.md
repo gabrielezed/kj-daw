@@ -3,9 +3,9 @@
 - ID: render
 - Category: system
 - Scope: Profiles, immutable jobs and WAV publication
-- Reviewed: 66e72f275ca6f628cd2716549a686a475f75fb3f
+- Reviewed: 8ae4335abcfa5e5fb364ade1cbf6e7c5a68794d8
 - Implementation: implemented
-- Evidence: [Long WAV](../verification/windows-production-export.md) and [candidate isolation](../verification/windows-vst3-instruments.md) exercise different budgets.
+- Evidence: [Long WAV](../verification/windows-production-export.md) and [candidate isolation](../verification/windows-vst3-instruments.md) exercise different budgets. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Render](../../modules/audio/render.cpp), [ADR-020](../decisions/0020-streamed-production-export.md), [profiles](../engineering/render-analysis.md)
 - Related: [Playback](playback.md) · [Clients](clients.md)
 - Limits: A retained analysis job has tighter limits than local export.
@@ -19,3 +19,5 @@ First compare session, revision or candidate, profile, sample rate, range, tails
 Live transport, production feedback and streamed export converge on [mix_stereo](../../modules/audio/playback.cpp). They share processing logic while retaining separate mutable state. A candidate can be measured against the original without replacing the playing project. Checkpoint pending editor changes before desktop admission. Later edits cannot retarget an admitted export.
 
 The [arrangement extent](../engineering/timing-maps.md) includes clips and whole patterns. Full production output includes prepared tails even beyond that final tick. A bounded analysis request can reject a song longer than 120 seconds even when [streaming to local WAV](../engineering/production-export.md) succeeds. Compare matching sample windows and channel order before diagnosing DSP drift. Keep publish and cancel results separate from measured peaks.
+
+Production stereo includes [prepared routes](../../modules/audio/playback.cpp), including the optional parallel send. Unavailable inserts pass through. Reference mono cannot verify their contribution.

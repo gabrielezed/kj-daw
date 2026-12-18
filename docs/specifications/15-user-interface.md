@@ -13,3 +13,7 @@ Project state comes from snapshots. Selection, scroll, layout and editing mode s
 Accept isolated screenshots at 1,280 × 800 and 1,920 × 1,080, testing 100%, 150% and 200% scaling. Inspect overflow, focus, selection, contrast, screen-reader labels and keyboard-only editing. Exercise a clip edit, save/reopen and independent audio playback. Record owner usability feedback separately. [Workflow and design tokens](../design/workspace.md)
 
 The File menu exposes full-arrangement stereo WAV export with destination confirmation. Its non-modal progress row reads from the active export worker and provides a keyboard-reachable Cancel button. Workspace edits and transport remain available during rendering. [Desktop export contract](../engineering/production-export.md)
+
+## Serial mixer
+
+Ctrl+M opens the mixer. Choose a track strip or select a group in the signal path selector. The selected group stays pinned alongside Master while tracks scroll. The insert selector shows ordinal and bypass state. Up and Down move the selected slot in one transaction. Escape cancels an active insert or send slider drag. Keyboard focus, device scaling and owner acceptance remain separate [verification gates](../verification/windows-routing.md).

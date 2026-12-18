@@ -39,3 +39,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [RT-001 processor lifecycle, dense replacement and external MCP](windows-processor-lifecycle.md)
 
 [PLUGIN-001 Windows VST3 instruments](windows-vst3-instruments.md)
+
+[ROUTE-001 serial stereo routing and mixer](windows-routing.md)

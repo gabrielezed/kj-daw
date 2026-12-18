@@ -1,5 +1,5 @@
-# PLUGIN-001 Interactive Windows VST3 instruments
+# ROUTE-001 Serial stereo routing
 
-**VERIFY.** [PR #11](https://github.com/gabrielezed/kj-daw/pull/11) merged into main at 66e72f2. The [design study](../design/layouts.md) informs ROUTE-001 without opening implementation. [Clean e811f2a evidence](../verification/windows-vst3-instruments.md) covers controlled live response, rollback, independent rendering and original FabFilter One interaction. [ADR-023](../decisions/0023-vst3-instrument-admission.md) defines the acknowledgement contract. Project format 7 and API 1 remain in use.
+**VERIFY.** [PR #12](https://github.com/gabrielezed/kj-daw/pull/12) merged at e98edc2. The separate routing branch implements [ADR-024](../decisions/0024-serial-routing.md), format 8 and additive API 1 discovery. Review [technical evidence](../verification/windows-routing.md) before considering integration.
 
-[Owner acceptance](../verification/owner-acceptance.md) remains deferred. RT-001 stays PARTIAL for cross-endpoint endurance, physical underruns, audible transitions and dynamic timing. ROUTE-001 remains PLANNED until owner-authorized integration of [PR #12](https://github.com/gabrielezed/kj-daw/pull/12) and verification of integrated main. See [handoff](../agents/handoff.md) and [backlog](backlog.md).
+[Owner acceptance](../verification/owner-acceptance.md) remains open for routing and PLUGIN-001 VERIFY. RT-001 stays PARTIAL for cross-endpoint endurance, physical underruns, audible transitions and dynamic timing. See [handoff](../agents/handoff.md).

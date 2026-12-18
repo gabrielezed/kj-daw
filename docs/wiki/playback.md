@@ -3,13 +3,13 @@
 - ID: playback
 - Category: system
 - Scope: Live scheduling, ownership and the direct stereo path
-- Reviewed: 66e72f275ca6f628cd2716549a686a475f75fb3f
+- Reviewed: 8ae4335abcfa5e5fb364ade1cbf6e7c5a68794d8
 - Implementation: partial
-- Evidence: [Lifecycle probes](../verification/windows-processor-lifecycle.md) cover owner affinity, dense replacement and closure.
+- Evidence: [Lifecycle probes](../verification/windows-processor-lifecycle.md) cover owner affinity, dense replacement and closure. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Mixer kernel](../../modules/audio/playback.cpp), [Transport](../../modules/ui/transport/Transport.hpp), [ADR-022](../decisions/0022-processor-lifecycle.md)
 - Related: [Providers](providers.md) · [Rendering](render.md) · [Editor](instruments.md)
 - Limits: General routing and broad device endurance remain open.
-- Open: How will solo reachability and post-fader sends interact with bypass and muted tails?
+- Open: What transition policy should cover structural changes and future effect tails?
 - Currency: current
 
 ## Explanation
@@ -20,6 +20,4 @@ The serial path accumulates native mono voices and retained stereo lanes through
 
 A schedule holds leases. Scalar mixer publications can share that schedule. Structural replacements prepare separately. Respect independent construction and activation affinity, worker cancellation and the current device generation. Protect callback reads before retiring old publications. Reclaim and release on the designated side after use. Never wait, allocate, dispatch or drop the last owner on the callback. Audition and offline work have their own instances. See [lifecycle](../engineering/processor-lifecycle.md).
 
-### Routing review
-
-The [graph contract](../specifications/10-processing-graph.md) separates today's direct path from proposed edges. For the [next slice](../agents/handoff.md) keep the no-route path sample-identical. Validate stable destinations, cycles, fan-out and tail budgets before publication. Preallocate group buffers in dependency order. A scalar bus change should preserve leases. A topology change must never inherit an editor acknowledgement just because a track ID matches. Compare live, candidate and export on mixed native and retained input, including silence after note-off.
+The [serial implementation](../../modules/audio/playback.cpp) duplicates native mono before inserts and retains stereo balance for processor lanes. Mute and solo gate the track and its post-fader send together. One main edge and one send can feed the same group. Groups process ordered inserts, gain and peak taps before master. Replacing the prepared mix preserves compatible instrument leases. Only static memoryless kernels are admitted.

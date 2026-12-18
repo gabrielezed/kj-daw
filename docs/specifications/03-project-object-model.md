@@ -15,3 +15,5 @@ Each track owns one instrument slot and persistent gain, pan, mute and solo. The
 **Proposed extensions.** Markers and regions reference the project timeline. Audio placements reference immutable assets and source offsets. Devices, instruments, plugins and presets belong to tracks or buses. Parameters own stable plugin-scoped identities and unit metadata. Automation and modulation target parameters by ID. Routing connects typed ports. Persistent scripts store source, bindings, parameters and generated-object provenance. Version metadata lives in the revision store. Runtime device state, transport position, selection and UI layout have separate lifecycles.
 
 Acceptance requires duplicate-ID and dangling-reference rejection, stable identity under reorder and migration, and explicit cascade or rejection for every new dependent relationship. Project-scoped identity encoding across branches is open.
+
+[Format 8](../engineering/project-formats.md) adds stable stereo groups, two distinct track destinations and owned insert slots. See [ADR-024](../decisions/0024-serial-routing.md) for allocator, deletion and topology rules.
