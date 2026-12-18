@@ -167,6 +167,26 @@ constexpr std::array operations{
         "pattern-placements.make-unique", "placement:patternPlacementId"),
     operation<[](Record& r) { return RemovePatternPlacement{entity<PatternPlacementId>(r)}; }>(
         "pattern-placements.remove", "placement:patternPlacementId"),
+    operation<[](Record& r) { return AddGroup{r.name()}; }>(
+        "groups.add", "name:string"),
+    operation<[](Record& r) { return RemoveGroup{entity<GroupId>(r)}; }>(
+        "groups.remove", "group:groupId"),
+    operation<[](Record& r) { return SetGroupGain{entity<GroupId>(r), r.integer<int>()}; }>(
+        "groups.set-gain", "group:groupId gain:i32"),
+    operation<[](Record& r) { return SetOutput{entity<TrackId>(r), entity<GroupId>(r)}; }>(
+        "routing.output", "track:trackId destination:groupId"),
+    operation<[](Record& r) { return SetSend{entity<TrackId>(r), entity<GroupId>(r), r.integer<int>()}; }>(
+        "routing.send", "track:trackId destination:groupId gain:i32"),
+    operation<[](Record& r) { return AddInsert{r.integer<std::uint64_t>(), r.name(), r.integer<int>()}; }>(
+        "inserts.add", "channel:channelId type:string value:i32"),
+    operation<[](Record& r) { return RemoveInsert{r.integer<std::uint64_t>(), entity<SlotId>(r)}; }>(
+        "inserts.remove", "channel:channelId slot:slotId"),
+    operation<[](Record& r) { return MoveInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<unsigned>()}; }>(
+        "inserts.move", "channel:channelId slot:slotId position:u32"),
+    operation<[](Record& r) { return BypassInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), flag(r)}; }>(
+        "inserts.bypass", "channel:channelId slot:slotId bypass:u32"),
+    operation<[](Record& r) { return SetInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<int>()}; }>(
+        "inserts.set", "channel:channelId slot:slotId value:i32"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
@@ -212,17 +232,21 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"maxUtf8Bytes\":" << (operation_name.starts_with("devices.") ? 96 : 160);
             if (operation_name == "devices.set-parameter" && key == "value")
                 out << ",\"encoding\":\"b:0|b:1|i:<integer>|f:<decimal>\"";
+        } else if (key == "value" && type == "i32") {
+            out << ",\"minimum\":-2147483648,\"maximum\":2147483647";
+        } else if (operation_name == "inserts.move" && key == "position") {
+            out << ",\"minimum\":0,\"maximum\":" << max_chain - 1;
         } else if (key == "gain") {
             out << ",\"unit\":\"centi-dB\",\"minimum\":" << silent_gain << ",\"maximum\":" << max_gain
                 << ",\"default\":0,\"silenceValue\":" << silent_gain;
         } else if (key == "pan") {
             out << ",\"unit\":\"permille\",\"minimum\":" << -pan_limit << ",\"maximum\":" << pan_limit << ",\"default\":0";
-        } else if (key == "mute" || key == "solo" || key == "independent") {
+        } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
         } else if (operation_name == "pattern-lanes.reorder" && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
         } else {
-            const auto allows_zero = (operation_name == "devices.bind-audio" && key == "asset") ||
+            const auto allows_zero = key == "destination" || (operation_name == "devices.bind-audio" && key == "asset") ||
                                      (operation_name == "pattern-lanes.add" && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
@@ -263,7 +287,9 @@ std::vector<Command> read_batch(std::istream& stream) {
 }
 
 void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discovery profile) {
-    const auto assets = profile == Discovery::assets || profile == Discovery::patterns;
+    const bool routing = profile == Discovery::routing;
+    const bool patterns = profile == Discovery::patterns || routing;
+    const auto assets = profile == Discovery::assets || patterns;
     stream << "{\"apiVersion\":" << api_version << ",\"ticksPerQuarter\":" << ticks_per_quarter
            << ",\"maxBatch\":" << max_batch << ",\"maxRecordBytes\":" << max_record_bytes << ",\"commands\":[\n";
     bool first = true;
@@ -277,7 +303,9 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
     };
     for (const auto& op : operations) {
-        if (op.name.starts_with("pattern") && profile != Discovery::patterns) continue;
+        if (!routing && (op.name.starts_with("groups.") || op.name.starts_with("routing.") ||
+                         op.name.starts_with("inserts."))) continue;
+        if (op.name.starts_with("pattern") && !patterns) continue;
         if (profile == Discovery::legacy && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;
         if (op.name == "tracks.set-gain") {
             if (profile == Discovery::legacy || profile == Discovery::timing) break;
@@ -295,9 +323,22 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         stream << ",\"instrumentTypes\":";
         write_instrument_types(stream, devices, profile == Discovery::production, assets);
     }
+    if (routing) {
+        stream << ",\"effectTypes\":[";
+        first = true;
+        for (const auto* p : devices.effects()) {
+            if (!first) stream << ',';
+            first = false;
+            stream << "{\"id\":" << std::quoted(p->id) << ",\"name\":" << std::quoted(p->name)
+                   << ",\"control\":" << std::quoted(p->control) << ",\"minimum\":" << p->minimum
+                   << ",\"maximum\":" << p->maximum << ",\"default\":" << p->initial << '}';
+        }
+        stream << ']';
+    }
     stream << ",\"queries\":[\"project.snapshot\"";
     if (assets) stream << ",\"assets.list\",\"resources.tracks\"";
-    if (profile == Discovery::patterns)
+    if (routing) stream << ",\"routing.list\"";
+    if (patterns)
         stream << ",\"patterns.list\",\"pattern-lanes.list\",\"pattern-placements.list\",\"clips.list-ordinary\"";
     stream << "],"
               "\"transactions\":[\"preview\",\"commit\",\"undo\",\"redo\"],"

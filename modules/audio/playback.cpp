@@ -59,6 +59,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     check_audio_stop(stop);
     PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
+    plan.effects = devices.effects();
     plan.historical_type = devices.historical().type;
     plan.default_type = devices.default_type();
     plan.historical_scale = devices.historical().live_scale;
@@ -256,16 +257,43 @@ float linear_gain(int gain) noexcept {
 
 MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force_production) {
     MixPlan mix{{}, linear_gain(project.master_gain)};
-    const auto production = force_production || plan.historical_type.empty() || project.master_gain != 0 ||
+    const auto chain = [&](const std::vector<Insert>& slots) {
+        std::vector<StereoKernel> kernels;
+        for (const auto& slot : slots) {
+            if (slot.bypass) continue;
+            const auto found = std::ranges::find(plan.effects, slot.type, &EffectProvider::id);
+            if (found == plan.effects.end()) continue;
+            const auto& provider = **found;
+            if (slot.value < provider.minimum || slot.value > provider.maximum)
+                throw Error(ErrorCode::invalid, "Invalid effect setting");
+            auto kernel = provider.prepare(slot.value);
+            if (!kernel.process || !std::isfinite(kernel.coefficient))
+                throw Error(ErrorCode::invalid, "Invalid effect kernel");
+            kernels.push_back(kernel);
+        }
+        return kernels;
+    };
+    if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group budget exceeded");
+    for (const auto& group : project.groups)
+        mix.groups.push_back({group.id, linear_gain(group.gain), chain(group.inserts)});
+    const auto destination = [&](GroupId id) -> std::size_t {
+        if (!id.value) return max_groups;
+        auto found = std::ranges::find(mix.groups, id, &GroupMix::id);
+        if (found == mix.groups.end()) throw Error(ErrorCode::invalid, "Missing group");
+        return static_cast<std::size_t>(found - mix.groups.begin());
+    };
+    const auto production = !mix.groups.empty() || force_production || plan.historical_type.empty() || project.master_gain != 0 ||
         std::ranges::any_of(project.tracks, [&plan](const Track& track) {
             const auto& type = track.instrument.type.empty() ? plan.default_type : track.instrument.type;
-            return track.mix != TrackMix{} || type != plan.historical_type;
+            return !track.inserts.empty() || track.mix != TrackMix{} || type != plan.historical_type;
         });
     mix.tracks.reserve(plan.tracks.size());
     const bool solo = std::ranges::any_of(project.tracks, [](const Track& track) { return track.mix.solo; });
     for (const auto& track : project.tracks) {
         if (mix.tracks.size() == plan.tracks.size()) break;
         if (track.id != plan.tracks[mix.tracks.size()]) continue;
+        mix.routes.push_back({destination(track.output), destination(track.send), linear_gain(track.send_gain),
+                              chain(track.inserts)});
         if (!production) {
             // Express the historical live level in the same coefficient domain as production
             // so the first mix edit can interpolate from the actual previous output.
@@ -303,6 +331,10 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         work.next[entries] = work.first[channel];
         work.first[channel] = static_cast<std::uint16_t>(entries++);
     });
+    for (std::size_t i = 0; i < mix.groups.size(); ++i) {
+        std::fill_n(work.buses[i].left.begin(), left.size(), 0.0f);
+        std::fill_n(work.buses[i].right.begin(), right.size(), 0.0f);
+    }
     for (const auto& track : plan.processors) work.active[channels++] = track->channel;
     std::size_t processor = 0;
     std::sort(work.active.begin(), work.active.begin() + channels);
@@ -332,19 +364,51 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
             const auto count = static_cast<std::size_t>(last - first);
             process_track(plan, *plan.processors[processor++], first, mono.first(count), other.first(count), work);
         }
+        const auto& route = mix.routes[channel];
+        if (!stereo && !route.chain.empty()) {
+            other = std::span(work.right).first(left.size());
+            std::ranges::copy(mono, other.begin());
+        }
+        for (const auto& kernel : route.chain) kernel.process(kernel.coefficient, mono, other);
+        auto* out_l = route.output == max_groups ? left.data() : work.buses[route.output].left.data();
+        auto* out_r = route.output == max_groups ? right.data() : work.buses[route.output].right.data();
         StereoLevel peak;
         for (std::size_t j = 0; j < mono.size(); ++j) {
             const auto fraction = smoothing ? position(j) : 1.0f;
             const auto l = mono[j] * std::lerp(initial.left, gain.left, fraction);
             const auto r = other[j] * std::lerp(initial.right, gain.right, fraction);
-            left[j] += l;
-            right[j] += r;
+            out_l[j] += l;
+            out_r[j] += r;
+            if (route.send != max_groups) {
+                work.buses[route.send].left[j] += l * route.send_gain;
+                work.buses[route.send].right[j] += r * route.send_gain;
+            }
             peak.left = std::max(peak.left, std::abs(l));
             peak.right = std::max(peak.right, std::abs(r));
         }
         if (!peaks.empty()) {
             peaks[channel].left = std::max(peaks[channel].left, peak.left);
             peaks[channel].right = std::max(peaks[channel].right, peak.right);
+        }
+    }
+    for (std::size_t index = 0; index < mix.groups.size(); ++index) {
+        const auto& group = mix.groups[index];
+        auto a = std::span(work.buses[index].left).first(left.size());
+        auto b = std::span(work.buses[index].right).first(right.size());
+        for (const auto& kernel : group.chain) kernel.process(kernel.coefficient, a, b);
+        StereoLevel peak;
+        for (std::size_t j = 0; j < left.size(); ++j) {
+            const auto l = a[j] * group.gain;
+            const auto r = b[j] * group.gain;
+            left[j] += l;
+            right[j] += r;
+            peak.left = std::max(peak.left, std::abs(l));
+            peak.right = std::max(peak.right, std::abs(r));
+        }
+        if (peaks.size() > plan.tracks.size() + index) {
+            auto& tap = peaks[plan.tracks.size() + index];
+            tap.left = std::max(tap.left, peak.left);
+            tap.right = std::max(tap.right, peak.right);
         }
     }
     for (std::size_t i = 0; i < left.size(); ++i) {
