@@ -30,8 +30,8 @@ def build(executable, folder, name, lanes, patterns):
     commands += [f'inserts.add {bed} "kj.drive" 900', f'inserts.add {bed} "kj.drive" -800',
                  f'inserts.add {parallel} "kj.drive" 1600', f"groups.set-gain {parallel} -1400"]
     for i, track in enumerate(tracks):
-        commands += [f"tracks.set-gain {track} {-500-i*100}", f"tracks.set-pan {track} {(-1)**i * i*115}",
-                     f'inserts.add {track} "kj.drive" {i*100}']
+        commands += [f"tracks.set-gain {track} {-500-i*100}", f"tracks.set-pan {track} {(-1)**i * (i%9)*115}",
+                     f'inserts.add {track} "kj.drive" {(i%9)*100}']
         if i % 2:
             commands.append(f'devices.assign-instrument {track} "kj.poly-synth"')
         if i < len(tracks)-1:
@@ -48,7 +48,9 @@ def build(executable, folder, name, lanes, patterns):
         commands.extend(f'clips.add {track} "Take" 0 15360' for track in tracks)
         sources = [r[-1] for r in preview() if r[0] == "clip"]
     for i, (source, (_, pitch)) in enumerate(zip(sources, lanes)):
-        step = (240, 960, 3840, 480)[i % 4] if patterns else (480, 960, 480, 480, 480, 1920)[i]
+        step = (240, 960, 3840, 480)[i % 4] if patterns else (480, 960, 480, 480, 480, 1920)[i % 6]
+        if i >= 6:
+            step *= 2
         for j, tick in enumerate(range(0, 3840 if patterns else 15360, step)):
             if not patterns and i == 1 and j % 2 == 0:
                 continue
@@ -74,6 +76,10 @@ def verify(folder):
     assert len(json.loads(subprocess.check_output([exe, "discover-routing"]))["commands"]) == 73
     build(exe, folder, "Concrete", [("Kick", 35), ("Snare", 51), ("Bass", 38),
                                     ("Guitar L", 50), ("Guitar R", 57), ("Vocals", 62)], False)
+    if "--dense" in sys.argv:
+        parts = [("Kick", 35), ("Snare", 51), ("Bass", 38), ("Guitar L", 50), ("Guitar R", 57), ("Voice", 62)]
+        build(exe, folder, "Concrete36", [(f"{label} {layer}", pitch + layer)
+                                         for layer in range(1, 7) for label, pitch in parts], False)
     build(exe, folder, "Arc", [("Pulse", 42), ("Sub", 30), ("Pad", 57), ("Sequence", 69)], True)
 
 

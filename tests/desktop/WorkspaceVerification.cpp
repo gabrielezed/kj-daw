@@ -274,6 +274,27 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
                 }
             }
         };
+        const auto sessions = folder.getSiblingFile("sessions");
+        if (sessions.getChildFile("Concrete36.kj").existsAsFile()) {
+            capture_matrix("empty");
+            require(load(sessions.getChildFile("Concrete36.kj"), true), "Cannot load dense project");
+            const auto& channel = state.view.project->tracks.front();
+            state.selection.choose(channel.id, {}, false);
+            state.publish();
+            capture_matrix("production");
+            dispatch(mixer_view);
+            capture_matrix("mix");
+            dispatch(mixer_view);
+            state.selection.choose(channel.id, channel.clips.front().id, false);
+            state.selection.piano = true;
+            state.publish();
+            capture_matrix("notes");
+            require(load(sessions.getChildFile("Arc.kj"), true), "Cannot load Arc");
+            dispatch(pattern_library);
+            show_channel_rack();
+            capture_matrix("arc");
+            return true;
+        }
         dispatch(mixer_view);
         capture_matrix("empty-mixer");
         dispatch(mixer_view);
