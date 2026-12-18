@@ -66,9 +66,11 @@ public:
             }
             const auto colour = track_colour(track.id.value);
             g.setColour(colour);
-            g.fillRoundedRectangle(10.0f, static_cast<float>(y + 11), 4.0f, static_cast<float>(lane_height - 22), 2.0f);
-            text(g, track.name, {22, y + 8, header_width - 30, 20}, p.ink, 13, true);
-            text(g, "MIDI  /  " + juce::String(i + 1), {22, y + 27, header_width - 30, 16}, p.muted, 11);
+            g.fillRect(0, y, 5, lane_height - 1);
+            text(g, juce::String(i + 1).paddedLeft('0', 2), {10, y + 4, 22, 21}, p.muted, 12, true);
+            text(g, track.name, {35, y + 4, header_width - 40, 21}, p.ink, 14, true);
+            if (lane_height >= 40)
+                text(g, juce::String(device_label(state.devices, track.instrument)), {35, y + 25, header_width - 39, 17}, p.muted, 12);
             g.setColour(p.line);
             g.drawHorizontalLine(y + lane_height - 1, 0, static_cast<float>(getWidth()));
         }
@@ -80,7 +82,10 @@ public:
             if (conductor) paint_timing(g, p);
             if (pattern_lane()) paint_patterns(g, p);
             if (tracks.empty()) {
-                text(g, "Add a MIDI track to begin", {20, lane_top() + 12, 250, 22}, p.muted);
+                const auto banner = juce::Rectangle<int>{0, lane_top(), getWidth() - header_width, 44};
+                g.setColour(p.panel);
+                g.fillRect(banner);
+                text(g, "Add a MIDI track or open the Rack to start a pattern", banner.reduced(16, 0), p.ink, 14);
             }
             g.reduceClipRegion(0, lane_top(), getWidth() - header_width, getHeight() - lane_top());
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
@@ -344,24 +349,26 @@ private:
         const auto x = timeline.x(start);
         const auto right = timeline.x(start + length);
         if (right < 0 || x >= getWidth() - header_width) return;
-        const auto y = static_cast<float>(row(lane) + 5);
-        const auto h = static_cast<float>(lane_height - 10);
+        const auto y = static_cast<float>(row(lane) + 2);
+        const auto h = static_cast<float>(lane_height - 4);
         const auto width = std::max(3.0f, right - x);
         const auto tint = track_colour(track.id.value);
         const juce::Rectangle<float> box{x + 1, y, width - 2, h};
         g.setColour(p.well.interpolatedWith(tint, active ? 0.40f : hover == clip.id ? 0.31f : 0.24f).withAlpha(opacity));
-        g.fillRoundedRectangle(box, 3.0f);
+        g.fillRect(box);
+        g.setColour(tint.withAlpha(0.34f * opacity));
+        g.fillRect(box.withHeight(18.0f));
         g.setColour(tint.withAlpha(opacity));
         g.fillRect(box.getX() + 1, box.getY() + 3, 2.0f, std::max(1.0f, h - 6));
         g.setColour((active ? p.accent : tint).withAlpha(active ? opacity : opacity * 0.75f));
-        g.drawRoundedRectangle(box, 3.0f, active ? 1.5f : 0.8f);
+        g.drawRect(box, active ? 2.0f : 0.8f);
         juce::Graphics::ScopedSaveState guard(g);
         g.reduceClipRegion(box.getSmallestIntegerContainer().reduced(3));
         const auto linked = state.uses(clip.source) > 1;
         const auto label = linked ? juce::String("Linked  /  ") + juce::String(clip.name) : juce::String(clip.name);
         if (width > 24) text(g, label, {static_cast<int>(x + 8), static_cast<int>(y + 1),
               static_cast<int>(std::min(width, 420.0f)) - 12, 17}, p.ink.withAlpha(opacity), 12, true);
-        const auto notes_height = std::max(4.0f, h - 23);
+        const auto notes_height = std::max(4.0f, h - 25);
         g.setColour(tint.interpolatedWith(p.ink, 0.3f).withAlpha(0.85f * opacity));
         const auto& notes = source_of(*state.view.project, clip).notes;
         const auto step = std::max(std::size_t{1}, (notes.size() + 255) / 256);
@@ -369,8 +376,8 @@ private:
             const auto& note = notes[i];
             auto nx = timeline.x(start + note.data.start.value);
             auto ex = timeline.x(start + note.data.start.value + note.data.duration.value);
-            const float ny = y + 19 + (84.0f - std::clamp(static_cast<float>(note.data.pitch), 36.0f, 84.0f)) / 48.0f * notes_height;
-            if (ex >= 0 && nx < getWidth() - header_width) g.fillRect(nx, ny, std::max(1.0f, ex - nx), 1.6f);
+            const float ny = y + 17 + (84.0f - std::clamp(static_cast<float>(note.data.pitch), 36.0f, 84.0f)) / 48.0f * notes_height;
+            if (ex >= 0 && nx < getWidth() - header_width) g.fillRect(nx, ny, std::max(1.0f, ex - nx), 2.3f);
         }
     }
 

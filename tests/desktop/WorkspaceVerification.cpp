@@ -565,7 +565,16 @@ bool Workspace::verify_production(const juce::File& folder) {
             for (int i = 0; i < 80 && transport.meter(track).peak.left == 0; ++i) juce::Thread::sleep(5);
             const auto peak = transport.meter(track).peak;
             require(peak.left > 0 && peak.right == 0, "Hard-left track meter did not observe the routed signal");
-            hardware = "PASS: actual hard-left device callback meter. " + transport.profile();
+            const auto playing = state.view;
+            const auto playing_position = transport.position();
+            const auto selection = state.selection.clip;
+            production_button.onClick();
+            require(!mixer.isVisible() && arrangement.isVisible() && roll.isVisible(), "Production context lost");
+            mixing.onClick();
+            require(mixer.isVisible() && !roll.isVisible() && state.view.project == playing.project &&
+                    state.view.revision == playing.revision && state.selection.clip == selection &&
+                    transport.running() && transport.position().value >= playing_position.value, "Workspace switch interrupted playback");
+            hardware = "PASS: workspace switch during playback and hard-left device meter. " + transport.profile();
             timerCallback();
         }
         require(image(*this, run.getChildFile("mixer-light.png"), 1), "Mixer capture failed");
@@ -647,6 +656,8 @@ bool Workspace::verify_production(const juce::File& folder) {
         save_bus();
         dispatch(undo);
         require(state.dirty(), "Undo of saved group gain missed unsaved changes");
+        production_button.onClick();
+        mixing.onClick();
         dispatch(redo);
         require(!state.dirty(), "Redo did not restore saved group gain");
         const auto* fx = state.devices.effects().front();
@@ -1059,6 +1070,16 @@ int Workspace::verify_native(const juce::File& folder) {
         click(grid.translated(96, 25));
         require(locate(*state.view.project, state.selection.clip).source->notes.size() == 2,
                 "Win32 dispatch did not place a second note");
+        const auto selected_clip = state.selection.clip;
+        const auto project_before_switch = state.view.project;
+        click(mixing.getBounds().getCentre());
+        require(mixer.isVisible() && !roll.isVisible(), "Win32 mixer tab failed");
+        click(production_button.getBounds().getCentre());
+        require(roll.isVisible() && state.view.project == project_before_switch && state.selection.clip == selected_clip,
+                "Win32 workspace switch lost selection");
+        click(instruments_button.getBounds().getCentre());
+        require(instruments.list.isVisible() && instruments.getNumRows() == 1, "Instrument browser failed");
+        click(instruments_button.getBounds().getCentre());
         const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
             .getSiblingFile("after-hours.kj");
         require(load(bundled, true), "Cannot load native asset fixture");

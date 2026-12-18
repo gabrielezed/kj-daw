@@ -112,6 +112,31 @@ private:
         int previous{};
     };
 
+    class Instruments final : public juce::ListBoxModel {
+    public:
+        explicit Instruments(Workspace& owner) : host(owner) {
+            list.setRowHeight(44);
+            list.setTitle("Track instruments");
+        }
+        int getNumRows() override { return static_cast<int>(host.state.view.project->tracks.size()); }
+        void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) override {
+            if (row < 0 || row >= getNumRows()) return;
+            const auto& track = host.state.view.project->tracks[static_cast<std::size_t>(row)];
+            const auto& p = host.theme.colors;
+            g.fillAll(selected ? p.grid : p.panel);
+            g.setColour(track_colour(track.id.value));
+            g.fillRect(0, 1, 4, height - 2);
+            text(g, track.name, {12, 3, width - 18, 19}, p.ink, 14, true);
+            text(g, kj::device_label(host.state.devices, track.instrument), {12, 22, width - 18, 18}, p.muted);
+        }
+        void returnKeyPressed(int row) override {
+            if (row >= 0 && row < getNumRows())
+                host.show_instrument(host.state.view.project->tracks[static_cast<std::size_t>(row)].id);
+        }
+        void listBoxItemClicked(int row, const juce::MouseEvent&) override { returnKeyPressed(row); }
+        Workspace& host;
+        juce::ListBox list{"Track instruments", this};
+    };
     juce::PropertiesFile* preferences;
     std::span<const ExampleProject> examples;
     Theme theme;
@@ -147,6 +172,24 @@ private:
     void close_device_editor();
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     juce::MenuBarComponent menu;
+    class BrowserDivider final : public juce::Component {
+    public:
+        explicit BrowserDivider(Workspace& parent) : host(parent) {
+            setTitle("Resize browser");
+            setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+        }
+        void mouseDown(const juce::MouseEvent&) override { start = getX(); }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            host.browser_width = std::clamp(start + e.getDistanceFromDragStartX(), 248, 420);
+            host.resized();
+        }
+        void mouseDoubleClick(const juce::MouseEvent&) override { host.browser_width = 256; host.resized(); }
+    private:
+        Workspace& host;
+        int start{};
+    };
+    BrowserDivider divider{*this};
+    int browser_width{256};
     Splitter splitter;
     Splitter rack_splitter{"Resize Channel Rack"};
     TimelineScroll arrange_scroll, roll_scroll;
@@ -183,7 +226,12 @@ private:
     bool show_assets{};
     bool show_mixer{};
     bool show_rack{};
-    int lower_height{330};
+    bool show_instruments{};
+    Instruments instruments{*this};
+    juce::TextButton production_button{"Production"}, mixing{"Mixing"}, instruments_button{"Instruments"},
+        rack_button{"Rack"}, notes_button{"Notes"};
+    juce::Label project_title, playback_target;
+    int lower_height{285};
     int rack_height{245};
     std::uint64_t current_generation{};
     Revision layout_revision{~Revision{}};

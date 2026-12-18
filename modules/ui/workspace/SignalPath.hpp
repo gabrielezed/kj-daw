@@ -7,7 +7,10 @@ namespace kj::ui {
 // Only navigation is local. Every operation targets the displayed revision.
 class SignalPath final : public juce::Component {
     WorkspaceState& state;
-    juce::ComboBox channel, output, send, slots, effects;
+    juce::ComboBox channel, output, send, effects;
+    std::array<juce::TextButton, max_chain> rows;
+    int count{}, active{-1};
+    juce::Label heading, chain_title;
     juce::TextButton add{"+ Group"}, remove{"Delete"}, up{"Up"}, down{"Down"}, bypass{"Bypass"}, drop{"Remove"};
     juce::Slider level, parameter;
     juce::Label out_label, send_label, control;
@@ -34,8 +37,8 @@ class SignalPath final : public juce::Component {
         return state.view.project->groups.at(static_cast<std::size_t>(i - 1)).id;
     }
     void move(int delta) {
-        const auto position = slots.getSelectedItemIndex() + delta;
-        if (position >= 0 && position < slots.getNumItems())
+        const auto position = active + delta;
+        if (position >= 0 && position < count)
             submit(MoveInsert{owner, slot, static_cast<unsigned>(position)});
     }
     void set_send() {
@@ -45,13 +48,20 @@ public:
     std::function<void(Command, Revision)> apply;
     std::function<void()> changed;
     explicit SignalPath(WorkspaceState& workspace) : state(workspace) {
-        for (auto* child : std::array<juce::Component*, 16>{&channel, &output, &send, &slots, &effects,
+        for (auto* child : std::array<juce::Component*, 17>{&channel, &output, &send, &heading, &chain_title, &effects,
              &add, &remove, &up, &down, &bypass, &drop, &level, &parameter, &out_label, &send_label, &control})
             addAndMakeVisible(child);
         channel.setTitle("Signal path");
         output.setTitle("Output destination");
         send.setTitle("Post-fader send");
-        slots.setTitle("Ordered inserts");
+        heading.setText("SIGNAL PATH", quiet);
+        chain_title.setText("INSERTS", quiet);
+        heading.setFont(font(14, true));
+        chain_title.setFont(font(13, true));
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            addAndMakeVisible(rows[i]);
+            rows[i].onClick = [this, i] { select(static_cast<int>(i)); };
+        }
         effects.setTitle("Add insert");
         level.setTitle("Send gain");
         level.setRange(silent_gain / 100.0, max_gain / 100.0, 0.01);
@@ -69,9 +79,9 @@ public:
             };
         }
         out_label.setText("Output", quiet);
-        send_label.setText("Post", quiet);
+        send_label.setText("Post-fader", quiet);
         effects.setTextWhenNothingSelected("+ Insert");
-        slots.setTextWhenNothingSelected("No inserts");
+
         for (auto* effect : state.devices.effects()) effects.addItem(juce::String(std::string(effect->name)), effects.getNumItems() + 1);
         channel.onChange = [this] { selected = destination(channel); slot = {}; refresh(); changed(); };
         add.onClick = [this] { submit(AddGroup{"Group " + std::to_string(state.view.project->next_id)}); };
@@ -86,7 +96,7 @@ public:
             effects.setSelectedId(0, quiet);
             submit(AddInsert{owner, std::string(p->id), p->initial});
         };
-        slots.onChange = [this] { select(slots.getSelectedItemIndex()); };
+
         up.onClick = [this] { move(-1); };
         down.onClick = [this] { move(1); };
         drop.onClick = [this] { submit(RemoveInsert{owner, slot}); };
@@ -100,7 +110,7 @@ public:
         return true;
     }
     void follow_track() { selected = {}; refresh(); }
-    void inspect(GroupId group) { selected = group; refresh(); }
+    void inspect(GroupId group) { selected = group; refresh(); changed(); }
     GroupId group() const { return selected; }
     void select(int index) {
         const auto& p = *state.view.project;
@@ -115,9 +125,13 @@ public:
         const auto* current = index >= 0 && index < static_cast<int>(chain.size()) ?
             &chain[static_cast<std::size_t>(index)] : nullptr;
         slot = current ? current->id : SlotId{};
-        slots.setSelectedItemIndex(current ? index : -1, quiet);
+        active = current ? index : -1;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            rows[i].setEnabled(static_cast<int>(i) < count);
+            rows[i].setToggleState(static_cast<int>(i) == active, quiet);
+        }
         up.setEnabled(index > 0);
-        down.setEnabled(index + 1 < slots.getNumItems());
+        down.setEnabled(index + 1 < count);
         drop.setEnabled(current != nullptr);
         bypass.setEnabled(current != nullptr);
         bypass.setToggleState(current && current->bypass, quiet);
@@ -141,9 +155,12 @@ public:
         const bool bus = g != p.groups.end();
         if (!bus) selected = {};
         owner = bus ? selected.value : t == p.tracks.end() ? 0 : track.value;
-        for (auto* box : {&channel, &output, &send, &slots}) box->clear(quiet);
+        count = 0;
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            rows[i].setButtonText(juce::String(static_cast<int>(i + 1)) + "     -");
+        for (auto* box : {&channel, &output, &send}) box->clear(quiet);
         const auto label = t == p.tracks.end() ? juce::String("Select track") : "Track / " + juce::String(t->name);
-        channel.addItem(label.length() > 24 ? label.substring(0, 23) + "…" : label, 1);
+        channel.addItem(label.length() > 24 ? label.substring(0, 22) + ".." : label, 1);
         channel.setTooltip(bus ? juce::String(g->name) : label);
         output.addItem("Master", 1);
         send.addItem("Off", 1);
@@ -170,35 +187,39 @@ public:
         int index = -1;
         if (chain) for (const auto& item : *chain) {
             const auto* effect = state.devices.effect(item.type);
-            const auto id = slots.getNumItems() + 1;
+            const auto id = count + 1;
             if (item.id == slot) index = id - 1;
-            slots.addItem(juce::String(id) + "  " + (effect ? juce::String(std::string(effect->name)) : juce::String(item.type)) +
-                          (item.bypass ? " [off]" : ""), id);
+            rows[static_cast<std::size_t>(count++)].setButtonText(juce::String(id) + "  " + (effect ? juce::String(std::string(effect->name)) : juce::String(item.type)) +
+                          (item.bypass ? " [off]" : ""));
         }
         select(index);
     }
     void resized() override {
-        auto area = getLocalBounds().reduced(5, 6);
-        const auto row = [&] { return area.removeFromTop(31).reduced(0, 2); };
+        auto area = getLocalBounds().reduced(10, 5);
+        const auto step = std::clamp(area.getHeight() / (static_cast<int>(rows.size()) + 10), 22, 32);
+        const auto row = [&] { return area.removeFromTop(step).reduced(0, 1); };
+        heading.setBounds(row());
+        channel.setBounds(row());
         auto r = row();
-        remove.setBounds(r.removeFromRight(58));
-        add.setBounds(r.removeFromRight(76).reduced(2, 0));
-        channel.setBounds(r);
+        add.setBounds(r.removeFromLeft(r.getWidth() / 2).reduced(1, 0));
+        remove.setBounds(r.reduced(1, 0));
+        area.removeFromTop(std::max(0, (area.getHeight() - step * (static_cast<int>(rows.size()) + 7)) / 3));
         r = row();
-        out_label.setBounds(r.removeFromLeft(60));
+        out_label.setBounds(r.removeFromLeft(90));
         output.setBounds(r);
         r = row();
-        send_label.setBounds(r.removeFromLeft(48));
-        level.setBounds(r.removeFromRight(130));
+        send_label.setBounds(r.removeFromLeft(90));
         send.setBounds(r);
+        level.setBounds(row());
         r = row();
-        effects.setBounds(r.removeFromRight(110));
-        slots.setBounds(r.reduced(2, 0));
+        chain_title.setBounds(r.removeFromLeft(90));
+        effects.setBounds(r);
+        for (auto& button : rows) button.setBounds(row());
         r = row();
-        for (auto* button : {&up, &down, &bypass, &drop}) button->setBounds(r.removeFromLeft(area.getWidth()/4).reduced(1, 0));
-        r = row();
-        control.setBounds(r.removeFromLeft(132));
-        parameter.setBounds(r);
+        for (auto* button : {&up, &down, &bypass, &drop})
+            button->setBounds(r.removeFromLeft(area.getWidth()/4).reduced(1, 0));
+        control.setBounds(row());
+        parameter.setBounds(row());
     }
 };
 }

@@ -8,25 +8,25 @@ namespace kj::ui {
 inline juce::Colour rgb(unsigned hex) { return juce::Colour(0xff000000u | hex); }
 
 struct Palette {
-    juce::Colour backdrop, panel, well, alternate, line, grid, ink, muted, accent, focus, danger;
+    juce::Colour backdrop, panel, well, alternate, line, grid, ink, muted, accent, focus, danger, meter;
 };
 
 inline Palette palette(bool dark) {
-    if (dark) return {rgb(0x171b22), rgb(0x232933), rgb(0x1c212a), rgb(0x202630),
-        rgb(0x3c4656), rgb(0x2d3747), rgb(0xe9edf5), rgb(0xa6b3c5), rgb(0x89bfff),
-        rgb(0xffc478), rgb(0xff8493)};
-    return {rgb(0xe5eaf0), rgb(0xf3f6fa), rgb(0xfcfdff), rgb(0xf1f5f9),
-        rgb(0xc9d3e0), rgb(0xe2e8ef), rgb(0x202e41), rgb(0x4c5d73), rgb(0x1b60ad),
-        rgb(0x9a5900), rgb(0xa02c45)};
+    if (dark) return {rgb(0x101215), rgb(0x202428), rgb(0x14171a), rgb(0x181c20),
+        rgb(0x41494e), rgb(0x2a3035), rgb(0xeff4f5), rgb(0xa6b2b8), rgb(0x50e1c4),
+        rgb(0xffc362), rgb(0xff746d), rgb(0x50d790)};
+    return {rgb(0xd1d7da), rgb(0xe6ebed), rgb(0xfafcfc), rgb(0xf1f4f5),
+        rgb(0xb1bfc5), rgb(0xd5dfe2), rgb(0x18272d), rgb(0x435962), rgb(0x006f64),
+        rgb(0x905000), rgb(0xa52a37), rgb(0x008556)};
 }
 
 inline juce::Colour track_colour(std::uint64_t id) {
-    constexpr std::array<unsigned, 6> shades{0x367dad, 0x3b8c76, 0x8b66a8, 0xbb7646, 0xa65572, 0x5279bf};
+    constexpr std::array<unsigned, 6> shades{0x438ede, 0x1eb69e, 0xab80df, 0xe59a50, 0xe16985, 0x6d92e1};
     return rgb(shades[static_cast<std::size_t>((id == 0 ? 0 : id - 1) % shades.size())]);
 }
 
 inline juce::Font font(float size, bool bold = false) {
-    return juce::Font(juce::FontOptions(size, bold ? juce::Font::bold : juce::Font::plain));
+    return juce::Font(juce::FontOptions("Segoe UI", size + 1.0f, bold ? juce::Font::bold : juce::Font::plain));
 }
 
 inline void text(juce::Graphics& g, const juce::String& value, juce::Rectangle<int> r,
@@ -42,7 +42,8 @@ public:
     Theme() { apply(false); }
     void apply(bool dark) {
         colors = palette(dark);
-        setColour(juce::TextButton::buttonColourId, colors.well);
+        setColour(juce::ListBox::backgroundColourId, colors.panel);
+        setColour(juce::TextButton::buttonColourId, colors.grid);
         setColour(juce::TextButton::buttonOnColourId, colors.accent);
         setColour(juce::TextButton::textColourOffId, colors.ink);
         setColour(juce::TextButton::textColourOnId, colors.well);
@@ -74,12 +75,45 @@ public:
     void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& base,
                               bool hover, bool down) override {
         const auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
-        g.setColour(base.interpolatedWith(colors.ink, down ? 0.16f : hover ? 0.08f : 0.0f));
-        g.fillRoundedRectangle(bounds, 3.0f);
+        const auto tone = button.getToggleState() && button.getButtonText() == "Mute" ? colors.danger :
+                          button.getToggleState() && (button.getButtonText() == "Solo" || button.getButtonText() == "Bypass")
+                              ? colors.focus : base;
+        g.setColour(tone.interpolatedWith(colors.ink, down ? 0.22f : hover ? 0.13f : 0.0f)
+                        .withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.42f));
+        g.fillRect(bounds);
         g.setColour(button.hasKeyboardFocus(false) ? colors.focus : colors.line);
-        g.drawRoundedRectangle(bounds, 3.0f, 1.0f);
+        g.drawRect(bounds, button.hasKeyboardFocus(false) ? 2.0f : 0.7f);
     }
     juce::Font getTextButtonFont(juce::TextButton&, int) override { return font(13, true); }
+    juce::Font getComboBoxFont(juce::ComboBox&) override { return font(13); }
+    juce::Font getPopupMenuFont() override { return font(14); }
+    juce::Slider::SliderLayout getSliderLayout(juce::Slider& slider) override {
+        auto layout = LookAndFeel_V4::getSliderLayout(slider);
+        if (slider.getSliderStyle() == juce::Slider::LinearVertical && slider.getTitle().endsWith(" gain"))
+            layout.sliderBounds = layout.sliderBounds.withWidth(38);
+        return layout;
+    }
+    void drawLinearSlider(juce::Graphics& g, int x, int y, int w, int h, float pos, float low, float high,
+                          juce::Slider::SliderStyle style, juce::Slider& slider) override {
+        if (style != juce::Slider::LinearVertical || !slider.getTitle().endsWith(" gain")) {
+            LookAndFeel_V4::drawLinearSlider(g, x, y, w, h, pos, low, high, style, slider);
+            return;
+        }
+        const int centre = x + w / 2;
+        g.setColour(colors.backdrop);
+        g.fillRect(centre - 3, y, 6, h);
+        for (int db = -60; db <= 12; db += 3) {
+            const int tick = y + juce::roundToInt((1.0 - slider.valueToProportionOfLength(db)) * h);
+            g.setColour(db == 0 ? colors.accent : colors.line);
+            g.fillRect(centre - 16, tick, db % 12 == 0 ? 11 : 6, 1);
+            g.fillRect(centre + 6, tick, db % 12 == 0 ? 11 : 6, 1);
+        }
+        const int thumb = juce::roundToInt(pos);
+        g.setColour(slider.hasKeyboardFocus(true) ? colors.focus : colors.ink);
+        g.fillRect(centre - 14, thumb - 9, 28, 18);
+        g.setColour(colors.panel);
+        g.fillRect(centre - 14, thumb - 1, 28, 2);
+    }
     void drawCallOutBoxBackground(juce::CallOutBox&, juce::Graphics& g, const juce::Path& outline,
                                   juce::Image&) override {
         g.setColour(colors.panel);
