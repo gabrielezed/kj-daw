@@ -17,3 +17,5 @@ Each track owns one instrument slot and persistent gain, pan, mute and solo. The
 Acceptance requires duplicate-ID and dangling-reference rejection, stable identity under reorder and migration, and explicit cascade or rejection for every new dependent relationship. Project-scoped identity encoding across branches is open.
 
 [Format 8](../engineering/project-formats.md) adds stable stereo groups, two distinct track destinations and owned insert slots. See [ADR-024](../decisions/0024-serial-routing.md) for allocator, deletion and topology rules.
+
+A track may own instrument material and one complete audio asset starting at a project tick. Up to 64 tracks may hold audio. Parent IDs describe contiguous preorder with at most eight levels. Removing a parent with children fails. Routing stays explicit. See [ADR-025](../decisions/0025-track-lanes.md).

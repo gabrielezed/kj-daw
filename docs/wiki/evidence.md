@@ -3,7 +3,7 @@
 - ID: evidence
 - Category: review
 - Scope: Evidence selection and unresolved gates
-- Reviewed: 312dd7b366232de8169bafc34a943d5ebf16307d
+- Reviewed: ed4982cfcb62d05188581135c9f8542686c5e61c
 - Implementation: partial
 - Evidence: [Interactive gate](../verification/windows-vst3-instruments.md) identifies clean e811f2a binaries and test scope. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Test tiers](../agents/testing.md), [compatibility](../agents/compatibility-acceptance.md), [current state](../agents/current-state.md)
@@ -23,3 +23,5 @@ The original desktop foundation described mono export and no hosted processors. 
 [Routing verification](../verification/windows-routing.md) extends the tested subset with mixed native and retained summation, independent SDK feedback, route changes during playback and historical WAV parity. The new effect is stateless. Physical transition quality, endpoint endurance and owner approval remain open.
 
 [Workspace evidence](../verification/windows-workspace.md) separates matched JUCE images, native 96 DPI messages and device playback from pending owner review.
+
+Windows component tests exercise WAV drops. An Explorer gesture and owner listening remain open. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).

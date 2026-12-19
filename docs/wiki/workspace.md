@@ -3,7 +3,7 @@
 - ID: workspace
 - Category: system
 - Scope: Desktop selection, local navigation and proposed layouts
-- Reviewed: 312dd7b366232de8169bafc34a943d5ebf16307d
+- Reviewed: ed4982cfcb62d05188581135c9f8542686c5e61c
 - Implementation: partial
 - Evidence: [MIDI exercises](../verification/windows-midi.md) and [offscreen audit](../design/audit.md) leave physical DPI open. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Workspace state](../../modules/ui/core/WorkspaceState.hpp), [desktop contract](../specifications/15-user-interface.md), [interactions](../design/interaction-model.md)
@@ -21,3 +21,5 @@ Scroll, focus and split sizes belong to the workspace. A drag can preview locall
 Ctrl+M now shows the [signal path](../../modules/ui/workspace/SignalPath.hpp). The group selector pins one bus beside Master. Changing track selection returns the inspector to the arrangement track. The ordered chain follows the selected channel. [Matched views](../verification/windows-workspace.md) show the shared transport and contextual lower pane. Closing a browser retains musical selection.
 
 A pinned bus is local context. Its gain and insert chain belong to the saved project. The [close guard](../verification/windows-routing.md#group-only-close-regression) compares group content even when tracks are unchanged.
+
+Double-click the track column to name a track. Shift-double-click a parent for a child. Ctrl+R opens the floating rack. Transport sits below the workspace. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).

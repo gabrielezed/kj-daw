@@ -28,3 +28,7 @@ For [retained processing](../decisions/0021-retained-processors.md), preserve na
 For [interactive hosting](../decisions/0023-vst3-instrument-admission.md), exercise complete sparse discovery, independent inventory and override limits, a near-limit preset, missing-device round trips and restoration provenance. Require a live signal change before release, one history entry, no processor reconstruction for an ordinary supported gesture, candidate isolation, conflict handling and independent preset restoration. Keep simulated editor input distinct from owner listening.
 
 Require preview withdrawal after failed capture and discard, conservative replacement after hidden changes, and independent MCP discovery with a full descriptor inventory. Verify that pending previews never claim the committed revision.
+
+## Track hierarchy and audio
+
+API 1 routing adds `tracks.add-child parent:trackId name:string` and `tracks.set-audio track:trackId asset:audioAssetId start:tick`. Use a manifest ID or clear with asset and start both zero. Read `parent`, `audioAsset` and `audioStart` via `routing.list`. Remote calls cannot import local paths. Verify preview and revision checks, an atomic batch with undo and redo, rejected orphaning, format 8 migration and format 9 reopen. See [Windows evidence](../verification/windows-workspace.md).

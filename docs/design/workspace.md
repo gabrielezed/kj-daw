@@ -20,7 +20,7 @@
 
 ## Workspace and behavior
 
-The top toolbar owns transport, position and project-level actions. The central ruler aligns track headers, clips, grid and cursors. The lower editor follows selected clip, notes/audio or automation and maintains a named focus target. Browser and inspector can collapse. Mixer and device chains share track selection; detached plugin editors remain subordinate to their project. Version comparison is visible in the affected lane or editor. Agent status appears only where relevant to connection and authorization.
+The bottom strip groups transport icons and position. Project actions stay above the arrangement. The central ruler aligns track headers, clips, grid and cursors. The lower editor follows selected clip, notes/audio or automation and maintains a named focus target. Browser and inspector can collapse. Mixer and device chains share track selection; detached plugin editors remain subordinate to their project. Version comparison is visible in the affected lane or editor. Agent status appears only where relevant to connection and authorization.
 
 Define track selection, time range and object selections distinctly. Zoom about pointer or playhead with a reversible keyboard action; scroll axes independently. Resize split panes within minimum sizes. Drag previews preserve anchor, offset and snap state. Escape cancels. Keyboard navigation and context menus respect focus, offer the same mapped actions and never leave the editor focus behind a hidden dock. Render waveform peak pyramids and virtualized note/clip items instead of sampling full content while painting. Accessibility exposes names, units, selected state and equivalent focused operations.
 

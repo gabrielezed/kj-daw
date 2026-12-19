@@ -48,3 +48,19 @@ $env:PYTHONPATH = "$PWD/services/mcp"
 cmake --preset desktop-release -B .local/build/ux-production -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING=OFF
 cmake --build .local/build/ux-production --target kj-desktop --parallel 3
 ~~~
+
+## Named tracks and WAV follow-up
+
+Clean ed4982cfcb62d05188581135c9f8542686c5e61c, Windows x64 Release, MSVC 19.44, JUCE 8.0.13. This supersedes the earlier candidate for review.
+
+| Local build under .local/build | KJ.exe SHA-256 |
+| --- | --- |
+| ux-lanes-production, desktop-release with BUILD_TESTING=OFF | `6A920C4E4DC24A3D1402BE6CC917A335B429AAA9A6145CA2F7B5D2715164AAF0` |
+| route-ms, verification | `55376A2005FC0476C4700A9FD4B4F5E58CD1C178E85D068EF244E97A2BCCA89F` |
+
+- PASS `cmake --build .local/build/route-ms --parallel 4` and `ctest --test-dir .local/build/route-ms --parallel 3 --output-on-failure`, 21/21. Includes desktop naming, children, drop handler and history, migration and stereo timing.
+- FAIL first concurrent GCC run, 11/12. The recovery child missed its checkpoint timeout. PASS isolated Release rerun `ctest --test-dir .local/build/route-gcc --parallel 1 --output-on-failure`, 12/12.
+- PASS `pwsh -File tools/test-native-midi.ps1 -Executable .local/build/route-ms/kj-desktop_artefacts/Release/KJ.exe -ReportDirectory .local/reports/ux03-native-final`. Win32 messages at 96 DPI include export cancellation at 850 × 600.
+- PASS against route-ms using `services/mcp/tests/channel_rack_workflow.py`, `vst3_workflow.py` with the ABI fixture and `production_workflow.py` with the matching headless build. Includes remote child placement, routing read and undo.
+- PASS verification executable `--capture .local/screenshots/ux03` with disposable layers.kj. Inspect tracks.png and floating.png.
+- NOT RUN physical Explorer drop, mixed monitor scaling, screen reader and owner listening. [Audio limits](../engineering/audio-assets.md) apply.

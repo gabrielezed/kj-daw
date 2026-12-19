@@ -4,11 +4,11 @@ KJ opens an empty project. Use **File → Open Evening Study** for a six-track e
 
 The docked **Patterns** library is optional and usable from the keyboard. It shows each pattern's name, length and use count. The arrangement marks shared patterns and the piano roll names the source and displays the linked use count. **Make Unique** is available from the clip context and Edit menus. [Pattern workflow](../engineering/midi-patterns.md#desktop-walkthrough)
 
-**Channel Rack** (Ctrl+R) selects multi-instrument patterns and edits their canonical note sources. The **PATTERNS** arrangement lane places and moves whole patterns. Press Enter from a selected placement or double-click it to return to the rack. See the [Channel Rack walkthrough](../engineering/channel-rack.md#desktop-walkthrough).
+The floating **Channel Rack** (Ctrl+R, draggable and resizable within KJ, Escape to close) selects multi-instrument patterns and edits their canonical note sources. The **PATTERNS** arrangement lane places and moves whole patterns. Press Enter from a selected placement or double-click it to return to the rack. See the [Channel Rack walkthrough](../engineering/channel-rack.md#desktop-walkthrough).
 
 | Surface | Interaction |
 | --- | --- |
-| Track header | Click selects the track. Right-click and choose Track Properties to edit its name, then press Enter. Compact, Standard and Tall change the track lane height. |
+| Track header | Click selects the track. Double-click the track column, use + Track or press Ctrl+T to name a new track. Shift-double-click a header or use Ctrl+Shift+T on the selected parent for a subtrack. Enter confirms and Escape cancels. Nesting does not route audio. Right-click and choose Track Properties to edit its name, then press Enter. Compact, Standard and Tall change the track lane height. |
 | Arrangement | Double-click a lane to create a one-bar clip, or select Draw and click. Double-click a clip to focus the piano roll. Click or Shift-click/Control-click to select clips. Drag horizontally or to another track. Drag the right edge of a single clip to resize it. Clip Properties edits name, start and length. Clip overlap is allowed. Resize preserves notes and cannot trim through a note. |
 | Conductor | Toggle the Tempo and Meter lanes above tracks. Double-click to enter a point or edit its exact values. Right-click a marker to edit, move or remove it. Only the initial points' values can change. Edits share project Undo and Redo. |
 | Track instrument | Select a track and use Track Instrument from the Track menu or its mixer strip. Select an instrument, shape the oscillator and envelope, and use Audition. The piano roll uses the placed track's instrument or Reference Sine in the pattern library. |
@@ -43,3 +43,7 @@ The docked **Patterns** library is optional and usable from the keyboard. It sho
 Right-click opens the editing context menu. Right-edge resize is supported; left-edge resize, drag erasing and gesture autoscroll are deferred. Focus in a text field gives keyboard input to that field. Typed inspector changes commit on Enter. Gestures have a transient preview and commit once against the original revision. The underlying project generation prevents applying a gesture to a newly opened project. Arrangement transactions report stale revisions; piano roll cancels a stale gesture. Control fields expose accessible names and tooltips/descriptions where implemented. A semantic accessibility tree for custom-painted notes/clips and full screen-reader verification remain open.
 
 Production shows one browser at a time. Click the selected tab again to close it. Drag the divider to adjust width or double-click to reset. Instruments lists track assignments and opens the corresponding editor by click or Enter. Rack and Notes toggle contextual panes. Select a clip or lane to target the Piano Roll. Ctrl+M returns from Mixing.
+
+## Whole WAV files
+
+Drop files over the arrangement to place them at the snapped horizontal position. Elsewhere use the playhead. File → Import WAV as Tracks uses the playhead too. Each file gets a new named track and one undo removes the batch. For a library asset choose Assets → New Track at Playhead. Right-click the header for Remove WAV from Track. Check [PCM limits](../engineering/audio-assets.md).

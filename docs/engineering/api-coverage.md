@@ -56,7 +56,7 @@ The [workspace studies](../design/layouts.md) add no callable operations. ROUTE-
 
 ## Routing profile
 
-`kj-headless discover-routing`, IPC `api.discover-routing` and MCP `routing: true` expose 73 operations including the 63 pattern operations. Read `effectTypes` for ID, display name, control, integer range and default. Query `routing.list` or MCP kind `routing` with revision, offset and limit. Each track then group carries its ID, name and ordered inserts with availability. Tracks report output, send and sendGain. Groups report gain and master output. Headless `inspect` returns the persisted records. See [format 8](project-formats.md).
+`kj-headless discover-routing`, IPC `api.discover-routing` and MCP `routing: true` expose 75 operations including the 63 pattern operations. Read `effectTypes` for ID, display name, control, integer range and default. Query `routing.list` or MCP kind `routing` with revision, offset and limit. Each track then group carries its ID, name and ordered inserts with availability. Tracks report output, send and sendGain. Groups report gain and master output. Headless `inspect` returns the persisted records. See [format 9](project-formats.md).
 
 | Desktop action | API 1 operation and fields |
 | --- | --- |
@@ -72,4 +72,4 @@ L1–L3 and L5 use checked preview, commit and in-session history. Reads need pr
 
 Group edits participate in the shared desktop dirty flag. The [close regression](../verification/windows-routing.md#group-only-close-regression) exercises the desktop path. No new operation or wire change.
 
-UX-001 changes presentation only. Workspace selection, browser width and pane visibility stay local. The [desktop regression](../verification/windows-workspace.md) exercises the existing routing, history and transport surface. Format 8 and API 1 are unchanged.
+API 1 routing adds `tracks.add-child parent:trackId name:string` and `tracks.set-audio track:trackId asset:audioAssetId start:tick`. Use a manifest ID or clear with asset and start both zero. Read `parent`, `audioAsset` and `audioStart` via `routing.list`. Remote calls cannot import local paths. Workspace selection and pane visibility stay local.

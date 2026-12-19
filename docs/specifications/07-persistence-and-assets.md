@@ -1,6 +1,6 @@
 # Persistence and assets
 
-**Contract for REQ-04.** KJ reads UTF-8 line-oriented formats 1–8 and writes format 8. Files begin with `KJ-PROJECT VERSION`, use decimal integers and quoted strings with backslash escaping, and end with `end`. Records are bounded at 1,024 bytes. Readers accept LF, CRLF and an EOF-terminated final record. Writers use LF without BOM. Unknown file versions, malformed records and invalid object graphs fail before use. Structurally valid device state remains readable when its provider is unavailable.
+**Contract for REQ-04.** KJ reads UTF-8 line-oriented formats 1–9 and writes format 9. Files begin with `KJ-PROJECT VERSION`, use decimal integers and quoted strings with backslash escaping, and end with `end`. Records are bounded at 1,024 bytes. Readers accept LF, CRLF and an EOF-terminated final record. Writers use LF without BOM. Unknown file versions, malformed records and invalid object graphs fail before use. Structurally valid device state remains readable when its provider is unavailable.
 
 Project publication follows the [recovery state machine](../engineering/project-recovery.md). It requires exclusive writer ownership, a checked on-disk base and a flushed, re-read candidate before same-volume publication. Recovery uses persisted content identity and explicit owner choices when the published file and candidate coexist. Read-only clients can read the published snapshot. CLI apply requires a separate destination and refuses to replace a project it cannot validate.
 
@@ -9,3 +9,5 @@ Project publication follows the [recovery state machine](../engineering/project-
 **Assets.** Keep verified immutable originals keyed by SHA-256 with a separately versioned manifest describing logical names and source metadata. Publish objects before the referencing document and retain manifest metadata when an object is unavailable. See the [portable storage and import contract](../engineering/audio-assets.md).
 
 Local WAV publication uses a separate staged, validated native replacement and requires explicit overwrite consent. The [export contract](../engineering/production-export.md#destination-and-cancellation) specifies destination protection, cancellation and staging leftovers after process termination.
+
+Format 9 stores optional parent and audio references on each track. Validate the hierarchy and asset reference before publication. See [ADR-025](../decisions/0025-track-lanes.md).

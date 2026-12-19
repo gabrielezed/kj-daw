@@ -3,7 +3,7 @@
 - ID: storage
 - Category: system
 - Scope: Format, writer recovery and portable dependencies
-- Reviewed: 8ae4335abcfa5e5fb364ade1cbf6e7c5a68794d8
+- Reviewed: ed4982cfcb62d05188581135c9f8542686c5e61c
 - Implementation: implemented
 - Evidence: [Interrupted publication](../verification/windows-project-recovery.md) and [asset restoration](../verification/windows-audio-assets-sampler.md) cover controlled faults. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Storage](../../modules/persistence/project_storage.cpp), [records](../engineering/project-formats.md), [ADR-012](../decisions/0012-recoverable-project-publication.md)
@@ -21,3 +21,5 @@ Keep project, companion objects and recovery evidence distinct. The writer handl
 An [asset manifest](../engineering/audio-assets.md) identifies bytes and metadata. Move the matching .kj-assets sibling with the project. Same-project save can preserve a missing object. A portable Save As needs verified objects. Restore by matching content. Device state instead travels as identity, parameters and opaque bytes. Preserve an unknown slot through save. Production requires its compatible admitted provider when used. Neither a saved path nor project load authorizes execution.
 
 [Format 8](../engineering/project-formats.md) preserves group and slot IDs and ordered values even when the effect is absent. Earlier projects default to the direct path. Check [reader and writer](../../modules/persistence/persistence.cpp) before changing record order.
+
+Format 9 adds optional lane records. Migrate earlier files by copy. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).
