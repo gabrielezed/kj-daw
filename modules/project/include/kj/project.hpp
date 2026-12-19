@@ -118,13 +118,15 @@ struct Group {
 inline constexpr std::size_t max_audio_regions = 4096;
 
 // A placement of a contiguous frame range of one audio asset. Offset and length are
-// counted in the asset's own frames so splits and trims stay sample-exact.
+// counted in the asset's own frames so splits and trims stay sample-exact. AUDIO-002 fades
+// are also in asset frames from each end, use an equal-power curve and never overlap.
 struct AudioRegion {
     AudioRegionId id;
     AudioAssetId asset;
     Tick start;
     std::uint64_t offset{};
     std::uint64_t frames{};
+    std::uint64_t fade_in{}, fade_out{};
     bool operator==(const AudioRegion&) const = default;
 };
 

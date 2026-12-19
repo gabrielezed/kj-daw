@@ -3,6 +3,7 @@
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
 #include <map>
+#include <numbers>
 #include <optional>
 
 namespace kj::ui {
@@ -246,7 +247,7 @@ public:
             edge = std::abs(e.x - header_width - timeline.x(hit.clip->start.value + hit.clip->length.value)) < 7;
         if (!hit.clip) {
             if (const auto region = hit_region(e.x, e.y); region.region)
-                edge = region_mode(*region.region, e.x) != RegionMode::move;
+                edge = region_mode(*region.region, e.x, e.y) != RegionMode::move;
         }
         setMouseCursor(edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
         if (old != hover) repaint();
@@ -347,7 +348,7 @@ public:
             if (e.mods.isPopupMenu()) { region_menu(id); return; }
             if (toggle) return;
             place_cursor();
-            const auto mode = state.selection.regions.size() == 1 ? region_mode(*hit_audio.region, e.x) : RegionMode::move;
+            const auto mode = state.selection.regions.size() == 1 ? region_mode(*hit_audio.region, e.x, e.y) : RegionMode::move;
             RegionDrag next{state.view.revision, state.generation, e.x, lane, mode, {}, false, 0, 0};
             for (int index = 0; index < static_cast<int>(tracks.size()); ++index)
                 for (const auto& region : tracks[static_cast<std::size_t>(index)].regions)
@@ -355,7 +356,7 @@ public:
                         const auto* asset = find_asset(*state.view.project, region.asset);
                         next.items.push_back({region.id, index, region.start, region.offset, region.frames,
                                               asset ? asset->metadata.frames : region.offset + region.frames,
-                                              asset ? asset->metadata.rate : 48000u});
+                                              asset ? asset->metadata.rate : 48000u, region.fade_in, region.fade_out});
                     }
             if (!next.items.empty()) region_drag = std::move(next);
             return;
@@ -397,6 +398,20 @@ public:
                 }
             }
             track_drag->target = track_target(e.getPosition(), track_drag->id);
+            repaint();
+            return;
+        }
+        if (fading()) {
+            auto& d = *region_drag;
+            if (d.generation != state.generation || d.base != state.view.revision) { cancel(); return; }
+            const auto& item = d.items.front();
+            const auto& c = clock(item.rate);
+            const auto origin = c.frame(item.start).value;
+            const auto at = c.frame({std::max<std::int64_t>(0, timeline.tick(e.x - header_width))}).value;
+            const auto inside = std::clamp<std::uint64_t>(at > origin ? at - origin : 0, 0, item.frames);
+            d.fade = d.mode == RegionMode::fade_in ? std::min(inside, item.frames - item.fade_out)
+                                                   : std::min(item.frames - inside, item.frames - item.fade_in);
+            d.changed = d.fade != (d.mode == RegionMode::fade_in ? item.fade_in : item.fade_out);
             repaint();
             return;
         }
@@ -463,6 +478,18 @@ public:
                     reveal(current.id);
                 });
             }
+            return;
+        }
+        if (fading()) {
+            auto d = std::move(*region_drag);
+            cancel();
+            if (!d.changed || d.generation != state.generation) return;
+            const auto& item = d.items.front();
+            perform([&] {
+                const Command command = d.mode == RegionMode::fade_in ? SetRegionFades{item.id, d.fade, item.fade_out}
+                                                                      : SetRegionFades{item.id, item.fade_in, d.fade};
+                state.commit(std::span(&command, 1), d.base);
+            });
             return;
         }
         if (region_drag) {
@@ -625,13 +652,53 @@ private:
     }
     std::optional<Drag> drag;
 
-    enum class RegionMode { move, left, right };
+    // AUDIO-002: shade outside the equal-power fade curves and mark the fade handles.
+    void paint_fades(juce::Graphics& g, const Palette& p, const AudioRegion& region, Tick start, std::uint64_t frames,
+                     unsigned rate, juce::Rectangle<float> box, float opacity) const {
+        auto fade_in = std::min(region.fade_in, frames), fade_out = std::min(region.fade_out, frames - fade_in);
+        if (fading() && region_drag->items.front().id == region.id) {
+            if (region_drag->mode == RegionMode::fade_in) fade_in = region_drag->fade;
+            else fade_out = region_drag->fade;
+        }
+        const auto& c = clock(rate);
+        const auto origin = c.frame(start).value;
+        const auto x_at = [&](std::uint64_t offset) { return timeline.x(c.tick({origin + offset}).value); };
+        const auto curve = [&](std::uint64_t from, std::uint64_t length, bool rising) {
+            if (length == 0) return;
+            juce::Path shade, line;
+            const auto a = x_at(from), b = x_at(from + length);
+            const int steps = std::clamp(static_cast<int>(b - a) / 3, 4, 64);
+            shade.startNewSubPath(a, box.getY());
+            for (int i = 0; i <= steps; ++i) {
+                const auto t = static_cast<float>(i) / static_cast<float>(steps);
+                const auto gain = std::sin(std::numbers::pi_v<float> * 0.5f * (rising ? t : 1 - t));
+                const auto point = juce::Point<float>{a + (b - a) * t, box.getBottom() - gain * box.getHeight()};
+                shade.lineTo(point);
+                if (i == 0) line.startNewSubPath(point);
+                else line.lineTo(point);
+            }
+            shade.lineTo(b, box.getY());
+            shade.closeSubPath();
+            g.setColour(p.well.withAlpha(0.55f * opacity));
+            g.fillPath(shade);
+            g.setColour(p.ink.withAlpha(0.7f * opacity));
+            g.strokePath(line, juce::PathStrokeType(1.2f));
+        };
+        curve(0, fade_in, true);
+        curve(frames - fade_out, fade_out, false);
+        if (lane_height < 34) return;
+        g.setColour(p.ink.withAlpha(0.8f * opacity));
+        for (const auto x : {x_at(fade_in), x_at(frames - fade_out)})
+            g.fillRect(juce::Rectangle<float>{x - 3, box.getY() + 1, 6, 6});
+    }
+    enum class RegionMode { move, left, right, fade_in, fade_out };
     struct RegionItem {
         AudioRegionId id;
         int lane;
         Tick start;
         std::uint64_t offset, frames, asset_frames;
         unsigned rate;
+        std::uint64_t fade_in{}, fade_out{};
     };
     struct RegionDrag {
         Revision base;
@@ -642,8 +709,12 @@ private:
         bool changed;
         std::int64_t delta;
         int lanes;
+        std::uint64_t fade{}; // Fade length being dragged, in asset frames.
     };
     std::optional<RegionDrag> region_drag;
+    bool fading() const {
+        return region_drag && (region_drag->mode == RegionMode::fade_in || region_drag->mode == RegionMode::fade_out);
+    }
     struct RegionEdit { Tick start; std::uint64_t offset, frames; };
 
     mutable std::map<unsigned, TempoIndex> clocks;
@@ -673,6 +744,7 @@ private:
         return a + (b - a) * (bounded - static_cast<double>(whole));
     }
     RegionEdit region_edit(const RegionItem& item, RegionMode mode, std::int64_t delta) const {
+        if (mode == RegionMode::fade_in || mode == RegionMode::fade_out) return {item.start, item.offset, item.frames};
         if (mode == RegionMode::move) return {{item.start.value + delta}, item.offset, item.frames};
         const auto& c = clock(item.rate);
         const auto origin = c.frame(item.start).value;
@@ -719,13 +791,26 @@ private:
         }
         return {};
     }
-    RegionMode region_mode(const AudioRegion& region, int x) const {
+    // Pixel position of a frame offset inside a region, measured in the region's asset frames.
+    float region_x(const AudioRegion& region, std::uint64_t frames, unsigned rate) const {
+        const auto& c = clock(rate);
+        return static_cast<float>(header_width) + timeline.x(c.tick({c.frame(region.start).value + frames}).value);
+    }
+    RegionMode region_mode(const AudioRegion& region, int x, int y) const {
         const auto* asset = find_asset(*state.view.project, region.asset);
         if (!asset) return RegionMode::move;
         const auto left = static_cast<float>(header_width) + timeline.x(region.start.value);
         const auto right = static_cast<float>(header_width) +
             timeline.x(region_end_tick(region.start, region.frames, asset->metadata.rate).value);
         if (right - left < 24) return RegionMode::move;
+        // AUDIO-002 fade handles sit in the region header at the end of each fade.
+        if (lane_height >= 34 && y - row(lane_at(y)) <= 18) {
+            const auto rate = asset->metadata.rate;
+            const auto in = region_x(region, region.fade_in, rate);
+            const auto out = region_x(region, region.frames - region.fade_out, rate);
+            if (std::abs(static_cast<float>(x) - in) < 7) return RegionMode::fade_in;
+            if (std::abs(static_cast<float>(x) - out) < 7) return RegionMode::fade_out;
+        }
         if (static_cast<float>(x) - left < 7) return RegionMode::left;
         if (right - static_cast<float>(x) < 7) return RegionMode::right;
         return RegionMode::move;
@@ -834,6 +919,7 @@ private:
         }
         g.setColour((active ? p.accent : tint).withAlpha(active ? opacity : opacity * 0.75f));
         g.drawRect(box, active ? 2.0f : 0.8f);
+        paint_fades(g, p, region, start, frames, meta.rate, box, opacity);
         if (!asset->content) return;
         const auto top = y + (header ? 17.0f : 2.0f);
         const auto height = h - (header ? 19.0f : 4.0f);
@@ -932,6 +1018,45 @@ private:
         }
     }
 
+    // Sets a fade on both sides of every overlap between this region and the others on its track.
+    void crossfade(const Track& track, const AudioRegion& region) {
+        const auto* asset = find_asset(*state.view.project, region.asset);
+        if (!asset) return;
+        const auto end = region_end_tick(region.start, region.frames, asset->metadata.rate);
+        auto fade_in = region.fade_in, fade_out = region.fade_out;
+        std::vector<Command> commands;
+        const auto frames_in = [&](const AudioRegion& item, unsigned rate, Tick from, Tick to) {
+            const auto& c = clock(rate);
+            return std::min(item.frames, c.frame(to).value - c.frame(from).value);
+        };
+        for (const auto& other : track.regions) {
+            if (other.id == region.id) continue;
+            const auto* media = find_asset(*state.view.project, other.asset);
+            if (!media) continue;
+            const auto other_end = region_end_tick(other.start, other.frames, media->metadata.rate);
+            const Tick from{std::max(region.start.value, other.start.value)}, to{std::min(end.value, other_end.value)};
+            if (from.value >= to.value) continue;
+            if (other.start.value <= region.start.value) {
+                // The other region comes first: it fades out while this one fades in.
+                fade_in = frames_in(region, asset->metadata.rate, from, to);
+                const auto out = std::min(frames_in(other, media->metadata.rate, from, to), other.frames - other.fade_in);
+                commands.emplace_back(SetRegionFades{other.id, other.fade_in, out});
+            } else {
+                fade_out = frames_in(region, asset->metadata.rate, from, to);
+                const auto in = std::min(frames_in(other, media->metadata.rate, from, to), other.frames - other.fade_out);
+                commands.emplace_back(SetRegionFades{other.id, in, other.fade_out});
+            }
+        }
+        if (commands.empty()) {
+            if (report) report("This region does not overlap another region on its track.");
+            return;
+        }
+        fade_in = std::min(fade_in, region.frames);
+        fade_out = std::min(fade_out, region.frames - fade_in);
+        commands.emplace_back(SetRegionFades{region.id, fade_in, fade_out});
+        state.commit(commands, state.view.revision);
+    }
+
     template<class Action> void perform(Action action) {
         try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
     }
@@ -940,6 +1065,8 @@ private:
         juce::PopupMenu m;
         m.addItem(1, "Split at Playhead    S", static_cast<bool>(split));
         m.addItem(2, "Duplicate Region");
+        m.addItem(4, "Crossfade with Overlapping Regions");
+        m.addItem(5, "Remove Fades");
         m.addItem(3, "Delete Region");
         const auto guard = juce::Component::SafePointer<Arrangement>(this);
         const auto revision = state.view.revision;
@@ -960,6 +1087,8 @@ private:
                     w.selection.choose_region(owner->id, {ids.front()}, false);
                     w.publish();
                 } else if (result == 3) w.commit({RemoveAudioRegion{region}});
+                else if (result == 4) guard->crossfade(*owner, *found);
+                else if (result == 5) w.commit({SetRegionFades{region, 0, 0}});
             });
         });
     }

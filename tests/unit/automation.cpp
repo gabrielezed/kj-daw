@@ -147,7 +147,7 @@ TEST_CASE("Automation survives save, load and the edit API", "[unit][automation]
     write_project(file, *state.project);
     unsigned format{};
     const auto loaded = read_project(file, &format);
-    CHECK(format == 11);
+    CHECK(format == project_format_version);
     CHECK(loaded.tracks[0].automation == state.project->tracks[0].automation);
     CHECK(loaded.groups[0].automation == state.project->groups[0].automation);
     CHECK(loaded.master_automation == state.project->master_automation);

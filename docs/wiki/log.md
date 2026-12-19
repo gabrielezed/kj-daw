@@ -2,6 +2,7 @@
 
 ## 2026-12-19
 
+- AUDIO-002 (first part): region fade-in and fade-out with equal-power curves, crossfades of overlapping regions, project format 12 and `audio-regions.set-fades`. See the [interaction model](../design/interaction-model.md) and [project formats](../engineering/project-formats.md).
 - AUTO-001: parameter automation for track volume and pan, group and master volume and processor plug-in parameters. Project format 11, `automation.set` and `automation.list`, automation mode in the [interaction model](../design/interaction-model.md), [project formats](../engineering/project-formats.md), [live protocol](../engineering/live-protocol.md) and the [agent skill](../../services/mcp/skills/kj-daw/SKILL.md).
 - Owner accepted [ADR-031](../decisions/0031-serial-compensation-proposal.md). Updated [playback](playback.md) and [render](render.md) for phase 1 compensation and seek reset. See [evidence](../verification/mix-002-compensation.md).
 - Added arrangement clipboard and snap toggle shortcuts to the [interaction model](../design/interaction-model.md), `plugins.list` to the [live protocol](../engineering/live-protocol.md) and the [agent skill](../../services/mcp/skills/kj-daw/SKILL.md).

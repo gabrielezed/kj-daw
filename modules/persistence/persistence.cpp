@@ -125,7 +125,7 @@ Project read_records(std::istream& stream, unsigned format) {
         }
         if (count == record_limit) throw Error(ErrorCode::limit, "Too many project records");
         if (format >= 11 && kind == "automation" && (track || group || master) && !pattern_section) {
-            // Format 11: an automation lane of the current track, group or master, followed by its points.
+            // Formats 11+: an automation lane of the current track, group or master, followed by its points.
             auto& lanes = track ? track->automation : group ? group->automation : project.master_automation;
             if (lanes.size() >= max_automation_lanes) throw Error(ErrorCode::limit, "Too much automation");
             lanes.push_back({{record.integer<std::uint64_t>()}, record.name(), {}});
@@ -200,6 +200,11 @@ Project read_records(std::istream& stream, unsigned format) {
             track->regions.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()},
                                       {record.integer<std::int64_t>()}, record.integer<std::uint64_t>(),
                                       record.integer<std::uint64_t>()});
+            if (format >= 12) {
+                // Format 12 appends the fade-in and fade-out lengths in asset frames.
+                track->regions.back().fade_in = record.integer<std::uint64_t>();
+                track->regions.back().fade_out = record.integer<std::uint64_t>();
+            }
         } else if (format >= 8 && kind == "route" && track && !routed) {
             routed = true;
             track->output = {record.integer<std::uint64_t>()};
@@ -377,7 +382,7 @@ void write_project(std::ostream& stream, const Project& project) {
         for (const auto& region : track.regions)
             emit([&](auto& line) {
                 line << "region " << region.id.value << ' ' << region.asset.value << ' ' << region.start.value << ' '
-                     << region.offset << ' ' << region.frames << '\n';
+                     << region.offset << ' ' << region.frames << ' ' << region.fade_in << ' ' << region.fade_out << '\n';
             });
         if (track.output.value || track.send.value || track.send_gain)
             emit([&](auto& line) {

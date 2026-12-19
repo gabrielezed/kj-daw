@@ -241,6 +241,9 @@ constexpr std::array operations{
     operation<[](Record& r) {
         return SetAutomation{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), automation_points(r)};
     }>("automation.set", "channel:channelId slot:slotId parameter:string points:automationPoints"),
+    operation<[](Record& r) {
+        return SetRegionFades{entity<AudioRegionId>(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
+    }>("audio-regions.set-fades", "region:audioRegionId fadeIn:u32 fadeOut:u32"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
@@ -285,6 +288,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"unit\":\"milli-BPM\",\"minimum\":" << min_tempo << ",\"maximum\":" << max_tempo;
         } else if (key == "numerator" || key == "denominator") {
             out << ",\"minimum\":1,\"maximum\":32";
+        } else if (key == "fadeIn" || key == "fadeOut") {
+            out << ",\"unit\":\"asset-frame\",\"minimum\":0,\"maximum\":" << max_audio_asset_samples;
         } else if (type == "automationPoints") {
             out << ",\"encoding\":\"none | tick:value,tick:value,... (ascending project ticks)\",\"maxItems\":" << max_batch
                 << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
