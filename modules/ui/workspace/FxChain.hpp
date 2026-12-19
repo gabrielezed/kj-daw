@@ -172,12 +172,14 @@ private:
 
     const std::vector<Insert>* slots() const {
         const auto& project = *state.view.project;
+        if (owner == 0) return &project.master_inserts;
         for (const auto& group : project.groups) if (group.id.value == owner) return &group.inserts;
         for (const auto& track : project.tracks) if (track.id.value == owner) return &track.inserts;
         return nullptr;
     }
     std::string label() const {
         const auto& project = *state.view.project;
+        if (owner == 0) return "Master";
         for (const auto& group : project.groups) if (group.id.value == owner) return "Group " + group.name;
         for (const auto& track : project.tracks) if (track.id.value == owner) return track.name;
         return {};

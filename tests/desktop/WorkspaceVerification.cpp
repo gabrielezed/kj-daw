@@ -772,8 +772,23 @@ bool Workspace::verify_production(const juce::File& folder) {
             dispatch(layout_engineer);
             require(dock_mixer && !show_mixer && mixer.isVisible() && arrangement.isVisible() && assets.isVisible(),
                     "Sound Engineer layout did not dock the mixer beside the arrangement");
+            // The master bus leads the docked bank and owns an FX chain at channel 0.
+            const auto* kernel = state.devices.effects().front();
+            state.commit({AddInsert{0, std::string(kernel->id), kernel->initial}});
+            require(state.view.project->master_inserts.size() == 1, "Master insert was not added");
+            dispatch(go_end);
+            timerCallback();
+            require(arrangement.playhead == playback_extent(*state.view.project), "Go to end did not move the cursor");
+            dispatch(go_start);
+            timerCallback();
+            require(arrangement.playhead == Tick{}, "Go to start did not move the cursor");
+            require(!conductor_button.isVisible(), "The Conductor button is still shown");
             timerCallback();
             require(image(*this, run.getChildFile("layout-engineer.png"), 1), "Sound Engineer capture failed");
+            show_fx(0);
+            require(fx_window && fx_chain.isShowing() && fx_chain.channel() == 0, "The master FX chain did not open");
+            require(image(fx_chain, run.getChildFile("fx-master.png"), 1), "Master FX capture failed");
+            fx_window.reset();
             show_fx(drums.value);
             require(fx_window && fx_chain.isShowing(), "The FX chain window did not open");
             require(image(fx_chain, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
@@ -1580,8 +1595,9 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
             setSize(1280, 800);
             require(load(fixture, true), "Cannot load timeline verification project");
             dispatch(add_track);
-            conductor_button.onClick();
-            require(arrangement.conductor && conductor_button.getToggleState(), "Conductor did not open");
+            require(!conductor_button.isVisible(), "The Conductor button should be replaced by the ruler menu");
+            dispatch(conductor_view);
+            require(arrangement.conductor && conductor_button.getToggleState(), "Tempo and meter lanes did not open");
             effective_tempo.showEditor();
             effective_tempo.getCurrentTextEditor()->setText("112.500", false);
             effective_tempo.hideEditor(false);

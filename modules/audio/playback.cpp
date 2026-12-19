@@ -61,7 +61,9 @@ bool same_lanes(const std::vector<Owner>& a, const std::vector<Owner>& b) {
 }
 
 bool same_effect_lanes(const Project& earlier, const Project& current) {
-    return same_lanes(earlier.tracks, current.tracks) && same_lanes(earlier.groups, current.groups);
+    struct Master { std::uint64_t id{}; const std::vector<Insert>& inserts; };
+    return same_lanes(earlier.tracks, current.tracks) && same_lanes(earlier.groups, current.groups) &&
+           same_lanes(std::vector<Master>{{0, earlier.master_inserts}}, std::vector<Master>{{0, current.master_inserts}});
 }
 
 bool uses_processor_effects(const Project& project, const DeviceCatalog& devices) {
@@ -71,7 +73,8 @@ bool uses_processor_effects(const Project& project, const DeviceCatalog& devices
         });
     };
     return std::ranges::any_of(project.tracks, [&](const Track& track) { return chain(track.inserts); }) ||
-           std::ranges::any_of(project.groups, [&](const Group& group) { return chain(group.inserts); });
+           std::ranges::any_of(project.groups, [&](const Group& group) { return chain(group.inserts); }) ||
+           chain(project.master_inserts);
 }
 
 Tick playback_extent(const Project& project) {
@@ -186,6 +189,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     for (const auto& group : project.groups)
         prepare_effects(plan, project, group.id.value, group.inserts, devices, preview != nullptr, offline, stop, domain,
                         effect_tail);
+    prepare_effects(plan, project, 0, project.master_inserts, devices, preview != nullptr, offline, stop, domain, effect_tail);
     if (!plan.effect_lanes.empty()) plan.frames += effect_tail;
     std::stable_sort(plan.voices.begin(), plan.voices.end(), [&stop](const auto& a, const auto& b) {
         check_audio_stop(stop);
@@ -349,13 +353,14 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group budget exceeded");
     for (const auto& group : project.groups)
         mix.groups.push_back({group.id, linear_gain(group.gain), chain(group.id.value, group.inserts)});
+    mix.master_chain = chain(0, project.master_inserts);
     const auto destination = [&](GroupId id) -> std::size_t {
         if (!id.value) return max_groups;
         auto found = std::ranges::find(mix.groups, id, &GroupMix::id);
         if (found == mix.groups.end()) throw Error(ErrorCode::invalid, "Missing group");
         return static_cast<std::size_t>(found - mix.groups.begin());
     };
-    const auto production = !mix.groups.empty() || force_production || plan.historical_type.empty() || project.master_gain != 0 ||
+    const auto production = !mix.groups.empty() || !project.master_inserts.empty() || force_production || plan.historical_type.empty() || project.master_gain != 0 ||
         std::ranges::any_of(project.tracks, [&plan](const Track& track) {
             const auto& type = track.instrument.type.empty() ? plan.default_type : track.instrument.type;
             return !track.regions.empty() || !track.inserts.empty() || track.mix != TrackMix{} || type != plan.historical_type;
@@ -386,8 +391,30 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     return mix;
 }
 
+void EffectTap::write(std::span<const float> l, std::span<const float> r) noexcept {
+    const auto start = head.load(std::memory_order_relaxed);
+    if (capacity - (start - tail.load(std::memory_order_acquire)) < l.size()) return;
+    for (std::size_t i = 0; i < l.size(); ++i) {
+        left[(start + i) % capacity] = l[i];
+        right[(start + i) % capacity] = r[i];
+    }
+    head.store(start + l.size(), std::memory_order_release);
+}
+
+std::size_t EffectTap::read(std::span<float> l, std::span<float> r) noexcept {
+    const auto start = tail.load(std::memory_order_relaxed);
+    const auto count = std::min({head.load(std::memory_order_acquire) - start, l.size(), r.size()});
+    for (std::size_t i = 0; i < count; ++i) {
+        l[i] = left[(start + i) % capacity];
+        r[i] = right[(start + i) % capacity];
+    }
+    tail.store(start + count, std::memory_order_release);
+    return count;
+}
+
 void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
-                std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp) noexcept {
+                std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
+                EffectTap* tap) noexcept {
     std::ranges::fill(left, 0.0f);
     std::ranges::fill(right, 0.0f);
     if (first >= plan.frames) return;
@@ -422,8 +449,12 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         if (channels < work.active.size()) work.active[channels++] = channel;
     std::sort(work.active.begin(), work.active.begin() + channels);
     channels = static_cast<std::size_t>(std::unique(work.active.begin(), work.active.begin() + channels) - work.active.begin());
+    const auto monitored = tap ? tap->slot.load(std::memory_order_relaxed) : 0;
     const auto apply = [&](const EffectStage& stage, std::span<float> a, std::span<float> b) {
-        if (stage.lane) process_effect(plan, *stage.lane, first, a, b);
+        if (stage.lane) {
+            if (monitored && stage.lane->slot.value == monitored) tap->write(a, b);
+            process_effect(plan, *stage.lane, first, a, b);
+        }
         else stage.kernel.process(stage.kernel.coefficient, a, b);
     };
     const auto smoothing = ramp.elapsed < ramp.duration;
@@ -520,11 +551,12 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
             peak.right = std::max(peak.right, std::abs(r));
         }
         if (peaks.size() > plan.tracks.size() + index) {
-            auto& tap = peaks[plan.tracks.size() + index];
-            tap.left = std::max(tap.left, peak.left);
-            tap.right = std::max(tap.right, peak.right);
+            auto& level = peaks[plan.tracks.size() + index];
+            level.left = std::max(level.left, peak.left);
+            level.right = std::max(level.right, peak.right);
         }
     }
+    for (const auto& stage : mix.master_chain) apply(stage, left, right);
     for (std::size_t i = 0; i < left.size(); ++i) {
         const auto gain = smoothing ? std::lerp(ramp.master_from, mix.master, position(i)) : mix.master;
         left[i] *= gain;

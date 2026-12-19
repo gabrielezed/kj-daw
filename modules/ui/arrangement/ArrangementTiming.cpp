@@ -51,11 +51,36 @@ void Arrangement::paint_timing(juce::Graphics& g, const Palette& p) const {
     });
 }
 
-void Arrangement::timing_mouse(const juce::MouseEvent& event) {
-    const bool tempo = event.y < ruler_height + timing_height;
+void Arrangement::paint_ruler_markers(juce::Graphics& g, const Palette& p) const {
+    // Tempo and meter changes after the start are flagged in the ruler, as in a console DAW.
+    const auto width = getWidth() - header_width;
+    const auto right = timeline.tick(width);
+    struct Flag { std::int64_t tick; juce::String label; };
+    std::vector<Flag> flags;
+    for (const auto& point : state.view.project->tempos)
+        if (point.start.value > 0 && point.start.value <= right)
+            flags.push_back({point.start.value, juce::String(point.milli_bpm / 1000.0, point.milli_bpm % 1000 ? 2 : 0) + " BPM"});
+    for (const auto& point : state.view.project->meters)
+        if (point.start.value > 0 && point.start.value <= right)
+            flags.push_back({point.start.value, juce::String(point.meter.numerator) + "/" + juce::String(point.meter.denominator)});
+    std::ranges::stable_sort(flags, {}, &Flag::tick);
+    for (std::size_t i = 0; i < flags.size(); ++i) {
+        const auto x = static_cast<int>(timeline.x(flags[i].tick));
+        if (x < -80 || x > width) continue;
+        auto label = flags[i].label;
+        while (i + 1 < flags.size() && flags[i + 1].tick == flags[i].tick) label += "  " + flags[++i].label;
+        const auto box = juce::Rectangle<int>(x, ruler_height - 12, 12 + static_cast<int>(label.length()) * 6, 11);
+        g.setColour(p.panel);
+        g.fillRect(box);
+        g.setColour(p.accent);
+        g.fillRect(x, ruler_height - 13, 2, 13);
+        text(g, label, box.withTrimmedLeft(4), p.accent, 10, true);
+    }
+}
+
+std::pair<Tick, std::uint64_t> Arrangement::timing_target(bool tempo, int pixel) const {
     const auto& project = *state.view.project;
-    const auto pixel = event.x - header_width;
-    const Tick tick{timeline.tick(pixel)};
+    const Tick tick{std::max<std::int64_t>(0, timeline.tick(pixel))};
     const auto hit = [&](const auto& points) {
         const auto point = closest_point(points, tick);
         return std::abs(timeline.x(point->start.value) - static_cast<float>(pixel)) <= 8.0f ?
@@ -72,6 +97,46 @@ void Arrangement::timing_mouse(const juce::MouseEvent& event) {
             if (point->start == start) id = point->id.value;
         }
     }
+    return {start, id};
+}
+
+void Arrangement::ruler_menu(const juce::MouseEvent& event) {
+    const auto pixel = event.x - header_width;
+    const auto [tempo_start, tempo_id] = timing_target(true, pixel);
+    const auto [meter_start, meter_id] = timing_target(false, pixel);
+    juce::PopupMenu menu;
+    menu.addItem(1, tempo_id ? (tempo_start.value ? "Edit tempo change…" : "Edit initial tempo…") : "Insert tempo change here…");
+    if (tempo_id && tempo_start.value) menu.addItem(2, "Remove tempo change");
+    menu.addSeparator();
+    menu.addItem(3, meter_id ? (meter_start.value ? "Edit time signature change…" : "Edit initial time signature…")
+                             : "Insert time signature change at this bar…");
+    if (meter_id && meter_start.value) menu.addItem(4, "Remove time signature change");
+    const auto base = state.view.revision;
+    const auto generation = state.generation;
+    const auto screen = event.getScreenPosition();
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({screen.x, screen.y, 1, 1}),
+        [safe = SafePointer<Arrangement>(this), tempo_start, tempo_id, meter_start, meter_id, base, generation](int choice) {
+            if (!safe || !choice || safe->state.generation != generation) return;
+            if (choice == 1) safe->timing_dialog(true, tempo_start, tempo_id, base, generation);
+            else if (choice == 3) safe->timing_dialog(false, meter_start, meter_id, base, generation);
+            else safe->perform([&] {
+                const std::array commands{choice == 2 ? Command{RemoveTempoPoint{{tempo_id}}} : Command{RemoveMeterPoint{{meter_id}}}};
+                safe->state.commit(commands, base);
+            });
+        });
+}
+
+void Arrangement::ruler_edit(const juce::MouseEvent& event) {
+    const auto pixel = event.x - header_width;
+    const auto [tempo_start, tempo_id] = timing_target(true, pixel);
+    const auto [meter_start, meter_id] = timing_target(false, pixel);
+    if (tempo_id && tempo_start.value) timing_dialog(true, tempo_start, tempo_id, state.view.revision, state.generation);
+    else if (meter_id && meter_start.value) timing_dialog(false, meter_start, meter_id, state.view.revision, state.generation);
+}
+
+void Arrangement::timing_mouse(const juce::MouseEvent& event) {
+    const bool tempo = event.y < ruler_height + timing_height;
+    const auto [start, id] = timing_target(tempo, event.x - header_width);
     if (event.mods.isPopupMenu()) timing_menu(tempo, start, id, event.getScreenPosition());
     else if (event.getNumberOfClicks() > 1)
         timing_dialog(tempo, start, id, state.view.revision, state.generation);

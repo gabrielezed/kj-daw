@@ -445,6 +445,7 @@ struct Apply {
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
     void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }
     std::vector<Insert>& chain(std::uint64_t channel) {
+        if (channel == 0) return project.master_inserts; // Channel 0 addresses the master bus.
         for (auto& group : project.groups) if (group.id.value == channel) return group.inserts;
         return get(project.tracks, TrackId{channel}).inserts;
     }
@@ -710,6 +711,7 @@ Session::Session(Project project, const DeviceCatalog& devices) : devices_(devic
     };
     for (const auto& track : project.tracks) check_chain(track.inserts);
     for (const auto& group : project.groups) check_chain(group.inserts);
+    check_chain(project.master_inserts);
     state_ = {0, std::make_shared<const Project>(std::move(project))};
 }
 

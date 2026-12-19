@@ -106,7 +106,7 @@ Project read_records(std::istream& stream, unsigned format) {
 
     Track* track = nullptr;
     Group* group = nullptr;
-    bool routed = false, arranged = false;
+    bool routed = false, arranged = false, master = false;
     MidiSource* source = nullptr;
     Pattern* pattern = nullptr;
     bool pattern_section = false;
@@ -143,8 +143,13 @@ Project read_records(std::istream& stream, unsigned format) {
             project.groups.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<int>()});
             group = &project.groups.back();
             track = nullptr;
-        } else if (format >= 8 && kind == "insert" && (track || group)) {
-            auto& chain = track ? track->inserts : group->inserts;
+        } else if (format >= 10 && kind == "master" && !master) {
+            // Format 10 writes the master insert chain after the groups.
+            master = true;
+            track = nullptr;
+            group = nullptr;
+        } else if (format >= 8 && kind == "insert" && (track || group || master)) {
+            auto& chain = track ? track->inserts : group ? group->inserts : project.master_inserts;
             if (chain.size() >= max_chain) throw Error(ErrorCode::limit, "Too many inserts");
             chain.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<int>(), flag(record)});
             if (format >= 10) {
@@ -160,7 +165,7 @@ Project read_records(std::istream& stream, unsigned format) {
                     continue;
                 }
             }
-        } else if (group) {
+        } else if (group || master) {
             throw Error(ErrorCode::format, "Unexpected record in group section");
         } else if (format >= 9 && kind == "lane" && track && !arranged) {
             arranged = true;
@@ -369,6 +374,10 @@ void write_project(std::ostream& stream, const Project& project) {
             line << "group " << group.id.value << ' ' << std::quoted(group.name) << ' ' << group.gain << '\n';
         });
         inserts(group.inserts);
+    }
+    if (!project.master_inserts.empty()) {
+        emit([](auto& line) { line << "master\n"; });
+        inserts(project.master_inserts);
     }
     for (const auto& pattern : project.patterns) {
         emit([&](auto& line) {

@@ -395,8 +395,15 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
         juce::DocumentWindow window("VST3 effect editor", juce::Colours::white, 0);
         window.setContentOwned(editor.first.release(), true);
         window.setVisible(true);
+        // Live input fed to the open editor runs through its own instance without creating an edit.
+        require(static_cast<bool>(editor.second.monitor), "The effect editor cannot follow live input");
+        std::vector<float> live_left(1000, 0.25f), live_right(1000, -0.25f);
+        editor.second.monitor(live_left, live_right, 44'100);
+        editor.second.monitor(live_left, live_right, 48'000);
+        for (int i = 0; i < 6; ++i) editor.second.service([](std::string_view, ParameterValue) { return false; });
+        require(!committed && !editor.second.dirty() && !editor.second.differs(), "Monitoring live input changed the effect state");
         window.setVisible(false);
-        report("PASS effect discovery, admission, chain parameters, persistence, render and editor attachment.");
+        report("PASS effect discovery, admission, chain parameters, persistence, render, editor attachment and live monitoring.");
         return 0;
     } catch (const std::exception& error) {
         report("FAIL " + juce::String(error.what()));

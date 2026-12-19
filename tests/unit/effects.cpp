@@ -185,6 +185,67 @@ TEST_CASE("Processor inserts keep validated state, persist and process tracks an
     CHECK(missing.effect_lanes.empty());
     const auto silent_mix = prepare_mix(reopened, missing, true);
     CHECK(silent_mix.routes.at(0).chain.empty());
+
+    // An open editor receives exactly the input of its own slot, and nothing once the tap is cleared.
+    auto tap = std::make_unique<EffectTap>();
+    tap->slot.store(id.value);
+    mix_stereo(plan, mix, 0, left, right, *scratch, {}, {}, tap.get());
+    std::array<float, 64> tap_left{}, tap_right{};
+    REQUIRE(tap->read(tap_left, tap_right) == left.size());
+    CHECK(std::abs(tap_left[3] - 0.5f) < 1e-5f);
+    CHECK(std::abs(tap_right[3] - 0.5f) < 1e-5f);
+    CHECK(tap->read(tap_left, tap_right) == 0);
+    tap->slot.store(0);
+    mix_stereo(plan, mix, 16, left, right, *scratch, {}, {}, tap.get());
+    CHECK(tap->read(tap_left, tap_right) == 0);
+}
+
+TEST_CASE("The master bus keeps its own insert chain at channel zero", "[contract][audio][persistence]") {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    catalog.admit_effect(scale_effect());
+    Session session(Project{"Master", 120'000, 1, {}}, catalog);
+    auto state = session.commit(0, std::array<Command, 2>{AdmitAudioAsset{"Tone", constant(800, 16384)}, AddTrack{"Audio"}}).state;
+    const auto track = state.project->tracks[0].id;
+    state = session.commit(state.revision, std::array<Command, 1>{SetTrackAudio{track, {1}, {0}}}).state;
+
+    // The batch adapter and discovery address the master chain as channel 0.
+    std::istringstream add("KJ-EDIT 1\ninserts.add 0 \"test.scale\" 0\n");
+    state = session.commit(state.revision, read_batch(add)).state;
+    REQUIRE(state.project->master_inserts.size() == 1);
+    const auto slot = state.project->master_inserts[0].id;
+    std::istringstream quarter("KJ-EDIT 1\ninserts.set-parameter 0 " + std::to_string(slot.value) + " \"gain\" \"f:0.25\"\n");
+    state = session.commit(state.revision, read_batch(quarter)).state;
+    std::ostringstream discovery;
+    write_discovery(discovery, catalog, Discovery::routing);
+    CHECK(discovery.str().find("\"type\":\"channelId\",\"required\":true,\"minimum\":0") != std::string::npos);
+
+    std::stringstream wire;
+    write_project(wire, *state.project);
+    CHECK(wire.str().find("\nmaster\ninsert ") != std::string::npos);
+    CHECK(read_project(wire) == *state.project);
+
+    // The master chain runs after summing and before the master gain.
+    const auto plan = prepare_playback(*state.project, 8000, catalog);
+    REQUIRE(plan.effect_lanes.size() == 1);
+    CHECK(plan.effect_lanes[0]->owner == 0);
+    const auto mix = prepare_mix(*state.project, plan, true);
+    REQUIRE(mix.master_chain.size() == 1);
+    auto scratch = std::make_unique<MixScratch>();
+    std::array<float, 16> left{}, right{};
+    mix_stereo(plan, mix, 0, left, right, *scratch);
+    CHECK(std::abs(left[3] - 0.5f * 0.25f) < 1e-5f);
+    CHECK(std::abs(right[3] - 0.5f * 0.25f) < 1e-5f);
+
+    auto bypassed = *state.project;
+    bypassed.master_inserts[0].bypass = true;
+    CHECK_FALSE(same_effect_lanes(*state.project, bypassed));
+    CHECK(prepare_playback(bypassed, 8000, catalog).effect_lanes.empty());
+
+    state = session.commit(state.revision, std::array<Command, 1>{RemoveInsert{0, slot}}).state;
+    CHECK(state.project->master_inserts.empty());
+    std::stringstream plain;
+    write_project(plain, *state.project);
+    CHECK(plain.str().find("\nmaster\n") == std::string::npos);
 }
 
 } // namespace

@@ -276,7 +276,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
-                                     key == "destination" || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
+                                     key == "destination" || key == "channel" || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      (operation_name == "pattern-lanes.add" && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;

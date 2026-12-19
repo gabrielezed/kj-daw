@@ -67,6 +67,7 @@ The [workspace studies](../design/layouts.md) add no callable operations. ROUTE-
 | Add or remove slot | `inserts.add channel type value`, `inserts.remove channel slot` |
 | Up or down | `inserts.move channel slot position` |
 | Bypass or parameter | `inserts.bypass channel slot bypass`, `inserts.set channel slot value` |
+| Master FX chain | All `inserts.*` operations with channel 0 |
 | FX chain: plug-in parameter | `inserts.set-parameter channel slot parameter value` with `b:`, `i:` or `f:` values. Plug-in editor gestures commit a desktop-local insert checkpoint. |
 | Drag a track header to a new position | `tracks.move track parent position` |
 | S or Edit > Split at the playhead | `clips.split clip at`, `audio-regions.split region at` |
@@ -83,6 +84,6 @@ Inline BPM uses the existing `tempo.edit-point` at a captured ID and revision. D
 
 ## Editing, effects and layouts (UX-002)
 
-`routing.list` reports each track's `regions` with ID, asset, start, offset and frame count, and each processor insert's `kind` and `device` state. Region edits, clip splits and track moves are revision-checked, failure-atomic and share undo with the desktop ([ADR-028](../decisions/0028-audio-regions-and-track-order.md)). The MCP adapter reads these operations from live discovery and accepts `audioRegionId` arguments without adapter changes.
+`routing.list` ends with a `master` entry (ID 0, gain and inserts) and reports each track's `regions` with ID, asset, start, offset and frame count, and each processor insert's `kind` and `device` state. Region edits, clip splits and track moves are revision-checked, failure-atomic and share undo with the desktop ([ADR-028](../decisions/0028-audio-regions-and-track-order.md)). The MCP adapter reads these operations from live discovery and accepts `audioRegionId` arguments without adapter changes.
 
-The docked mixer, its height, the Producer and Sound Engineer layouts, the FX chain window and waveform zoom are workspace presentation and add no operations. New Project and Close share the unsaved-changes confirmation.
+Ruler right-click tempo and time signature changes use the existing `tempo.*` and `meter.*` operations. Click-to-seek, Go to start and Go to end move the local transport. The docked mixer, its height, the Producer and Sound Engineer layouts, the FX chain window and waveform zoom are workspace presentation and add no operations. New Project and Close share the unsaved-changes confirmation.

@@ -779,7 +779,7 @@ juce::var LiveSession::dispatch(const Request& r) {
         };
         struct Channels {
             const Project& source;
-            std::size_t size() const { return source.tracks.size() + source.groups.size(); }
+            std::size_t size() const { return source.tracks.size() + source.groups.size() + 1; }
             std::size_t operator[](std::size_t i) const { return i; }
         };
         return reply(page(snapshot.revision, Channels{project}, r.offset, r.count, [&](std::size_t index) {
@@ -796,6 +796,9 @@ juce::var LiveSession::dispatch(const Request& r) {
                     {"output", number(t.output.value)}, {"send", number(t.send.value)}, {"sendGain", t.send_gain},
                     {"inserts", slots(t.inserts)}});
             }
+            if (index == project.tracks.size() + project.groups.size())
+                return object({{"kind", "master"}, {"id", "0"}, {"name", "Master"}, {"gain", project.master_gain},
+                    {"inserts", slots(project.master_inserts)}});
             const auto& g = project.groups[index - project.tracks.size()];
             return object({{"kind", "group"}, {"id", number(g.id.value)}, {"name", juce::String(g.name)},
                 {"gain", g.gain}, {"output", "0"}, {"inserts", slots(g.inserts)}});

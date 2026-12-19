@@ -298,6 +298,7 @@ public:
         addAndMakeVisible(*view);
         addAndMakeVisible(apply);
         addAndMakeVisible(preview);
+        preview.setVisible(static_cast<bool>(this->audition));
         addAndMakeVisible(status);
         apply.onClick = [this] { checkpoint(false); };
         preview.onClick = [this] { checkpoint(true); };
@@ -335,13 +336,38 @@ public:
         plugin->removeListener(this);
         plugin->releaseResources();
         definition->restore(*plugin, state);
-        plugin->prepareToPlay(48'000, 256);
+        plugin->prepareToPlay(rate, 256);
         baseline = read_state();
         accepted = changes.load();
         last_sink = {};
         single.store(-1);
         blocked = false;
         plugin->addListener(this);
+    }
+
+    // Run live input through this instance so its meters and analyzers follow playback. Output is discarded.
+    // Notifications raised by processing alone are not user edits and are ignored.
+    void monitor(std::span<const float> l, std::span<const float> r, unsigned hz) {
+        if (!hz || l.empty() || r.size() < l.size()) return;
+        const auto channels = std::max(plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels());
+        if (channels < 2) return;
+        processing.store(true);
+        if (hz != rate) {
+            plugin->releaseResources();
+            plugin->prepareToPlay(hz, 256);
+            rate = hz;
+        }
+        juce::MidiBuffer midi;
+        for (std::size_t offset = 0; offset < l.size(); offset += 256) {
+            const auto count = static_cast<int>(std::min<std::size_t>(256, l.size() - offset));
+            scratch.setSize(channels, count, false, false, true);
+            scratch.clear();
+            scratch.copyFrom(0, 0, l.data() + offset, count);
+            scratch.copyFrom(1, 0, r.data() + offset, count);
+            plugin->processBlock(scratch, midi);
+            midi.clear();
+        }
+        processing.store(false);
     }
 
     bool dirty() const { return writers.load() || changes.load() != accepted || gestures.load() != 0; }
@@ -442,6 +468,7 @@ private:
         gesture_index.store(index);
     }
     void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int index) override {
+        if (processing.load() && !gestures.load()) return;
         Notification notification(*this);
         if (gesture_index.load() != index) single.store(-2);
         auto count = gestures.load();
@@ -449,6 +476,7 @@ private:
         if (!count) single.store(-2);
     }
     void audioProcessorParameterChanged(juce::AudioProcessor*, int index, float value) override {
+        if (processing.load() && !gestures.load()) return;
         Notification notification(*this);
         int expected = -1;
         if (gestures.load() != 1 || index != gesture_index.load() || !std::isfinite(value) || value < 0 || value > 1 ||
@@ -457,6 +485,7 @@ private:
         latest.store(value);
     }
     void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override {
+        if (processing.load() && !gestures.load()) return;
         if (details.programChanged || details.latencyChanged || details.parameterInfoChanged ||
             details.nonParameterStateChanged) {
             Notification notification(*this);
@@ -482,7 +511,7 @@ private:
         try {
             synchronize();
             status.setText("Track state saved to the current revision.", juce::dontSendNotification);
-            if (play) audition();
+            if (play && audition) audition();
         } catch (const std::exception& e) {
             status.setText(e.what(), juce::dontSendNotification);
             report(e.what());
@@ -498,7 +527,9 @@ private:
     std::vector<const Parameter*> fields;
     std::unique_ptr<juce::AudioPluginInstance> reference;
     std::atomic<int> writers{}, gestures{}, gesture_index{-1}, single{-1};
-    std::atomic<bool> metadata_changed{};
+    std::atomic<bool> metadata_changed{}, processing{};
+    unsigned rate{48'000};
+    juce::AudioBuffer<float> scratch;
     std::atomic<float> latest{};
     std::atomic<std::uint64_t> changes{};
     std::uint64_t accepted{}, observed{};
@@ -634,7 +665,8 @@ std::pair<std::unique_ptr<juce::Component>, EditorSession> Host::make_editor(con
         [guard] { return guard && guard->differs(); },
         [guard] { if (guard) guard->synchronize(); },
         [guard](const ParameterSink& send) { if (guard) guard->service(send); },
-        [guard](const DeviceState& next) { if (guard) guard->restore(next); }};
+        [guard](const DeviceState& next) { if (guard) guard->restore(next); },
+        [guard](std::span<const float> l, std::span<const float> r, unsigned rate) { if (guard) guard->monitor(l, r, rate); }};
     return {std::move(editor), std::move(session)};
 }
 

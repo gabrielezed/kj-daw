@@ -189,7 +189,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
     for (juce::Component* component : std::initializer_list<juce::Component*>{
-         &menu, &arrangement, &roll, &splitter, &play_button, &stop_button, &add_button,
+         &menu, &arrangement, &roll, &splitter, &start_button, &end_button, &play_button, &stop_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out,
          &piano_button, &patterns_button, &assets_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
          &position, &elapsed, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
@@ -237,6 +237,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.create_track = [this](TrackId parent, int y) { name_track(parent, y); };
     play_button.setComponentID("transport-play");
     stop_button.setComponentID("transport-stop");
+    start_button.setComponentID("transport-start");
+    end_button.setComponentID("transport-end");
+    start_button.setTitle("Go to start");
+    start_button.setTooltip("Go to start  (Home)");
+    end_button.setTitle("Go to end");
+    end_button.setTooltip("Go to end  (End)");
     addChildComponent(assets);
     addChildComponent(mixer);
     addChildComponent(export_status);
@@ -248,6 +254,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 
     play_button.onClick = [this] { dispatch(play); };
     stop_button.onClick = [this] { dispatch(stop); };
+    start_button.onClick = [this] { dispatch(go_start); };
+    end_button.onClick = [this] { dispatch(go_end); };
     add_button.onClick = [this] { name_track({}, ruler_height); };
     piano_button.onClick = [this] { dispatch(piano_view); };
     patterns_button.onClick = [this] { dispatch(pattern_library); };
@@ -492,6 +500,8 @@ void Workspace::resized() {
     auto place = [](juce::Component& c, juce::Rectangle<int>& row, int width) {
         c.setBounds(row.removeFromLeft(width).reduced(2, 1));
     };
+    place(start_button, transport_row, 44);
+    place(end_button, transport_row, 44);
     place(play_button, transport_row, 44);
     place(stop_button, transport_row, 44);
     transport_row.removeFromLeft(10);
@@ -521,9 +531,11 @@ void Workspace::resized() {
     const bool piano = show_piano && target.source;
     for (juce::Component* part : std::initializer_list<juce::Component*>{
             &arrangement, &arrange_title, &arrange_scroll, &patterns_button, &assets_button, &instruments_button,
-            &rack_button, &notes_button, &add_button, &tool, &lane_height, &conductor_button,
+            &rack_button, &notes_button, &add_button, &tool, &lane_height,
             &arrange_zoom_in, &arrange_zoom_out})
         part->setVisible(!show_mixer);
+    // Tempo and meter changes are edited from the ruler. The lanes stay available from the View menu.
+    conductor_button.setVisible(false);
     if (show_mixer) {
         track_name.setVisible(false);
         for (juce::Component* part : std::initializer_list<juce::Component*>{
@@ -551,7 +563,6 @@ void Workspace::resized() {
     place(tool, arrange_bar, 96);
     place(rack_button, arrange_bar, 60);
     place(notes_button, arrange_bar, 64);
-    place(conductor_button, arrange_bar, getWidth() < 900 ? 80 : 94);
     conductor_button.setToggleState(arrangement.conductor, juce::dontSendNotification);
     arrange_zoom_in.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
     arrange_zoom_out.setBounds(arrange_bar.removeFromRight(31).reduced(2, 1));
@@ -765,6 +776,17 @@ void Workspace::timerCallback() {
         return;
     }
     if (fx_session.service && !applying_fx) fx_session.service([](std::string_view, ParameterValue) { return false; });
+    if (fx_session.monitor) {
+        // The open effect editor receives the same input its slot processes during playback.
+        auto& tap = transport.effect_tap();
+        std::array<float, 4096> l{}, r{};
+        for (int pass = 0; pass < 4; ++pass) {
+            const auto count = tap.read(l, r);
+            if (!count) break;
+            try { fx_session.monitor(std::span(l).first(count), std::span(r).first(count), transport.output_rate()); }
+            catch (const std::exception& e) { report(e.what()); fx_session.monitor = {}; break; }
+        }
+    }
     if (editor_session.service && !applying_device) {
         editor_session.service([this](std::string_view id, ParameterValue value) {
             return transport.deliver(edited_track, *state.view.project, id, value);
@@ -880,7 +902,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
         m.addItem(channel_rack, "Channel Rack    Ctrl+R", true, show_rack);
         m.addItem(assets_view, "Audio Assets", true, show_assets);
-        m.addItem(conductor_view, "Conductor", true, arrangement.conductor);
+        m.addItem(conductor_view, "Tempo and Meter Lanes", true, arrangement.conductor);
         m.addItem(mixer_dock, "Mixer (docked)    Ctrl+M", true, dock_mixer && !show_mixer);
         m.addItem(mixer_view, "Mixer (full view)", true, show_mixer);
         juce::PopupMenu layouts;
@@ -974,6 +996,8 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         return true;
     }
     if (code == juce::KeyPress::spaceKey) { dispatch(play); return true; }
+    if (code == juce::KeyPress::homeKey && !key.getModifiers().isAnyModifierKeyDown()) { dispatch(go_start); return true; }
+    if (code == juce::KeyPress::endKey && !key.getModifiers().isAnyModifierKeyDown()) { dispatch(go_end); return true; }
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { dispatch(delete_selection); return true; }
     if (code == '+' || code == '=') { dispatch(zoom_in); return true; }
     if (code == '-') { dispatch(zoom_out); return true; }
@@ -1073,6 +1097,10 @@ void Workspace::dispatch(int action) {
             transport.toggle(state.view.project);
             timerCallback();
         } else if (action == stop) { transport.stop(); timerCallback(); }
+        else if (action == go_start || action == go_end) {
+            // Playback continues from the new position when it is running.
+            if (arrangement.seek) arrangement.seek(action == go_start ? Tick{} : playback_extent(*state.view.project));
+        }
         else if (action == devices) audio_settings();
         else if (action == dark_theme) {
             dark = !dark;
@@ -1623,7 +1651,8 @@ void Workspace::refresh_devices(std::string_view new_type) {
     const auto& project = *state.view.project;
     if (std::ranges::any_of(project.tracks, [&](const Track& track) {
             return track.instrument.type == new_type || uses(track.inserts);
-        }) || std::ranges::any_of(project.groups, [&](const Group& group) { return uses(group.inserts); }))
+        }) || std::ranges::any_of(project.groups, [&](const Group& group) { return uses(group.inserts); }) ||
+        uses(project.master_inserts))
         transport.invalidate_schedule();
     refresh();
 }
@@ -1634,6 +1663,7 @@ const Insert* Workspace::find_insert(std::uint64_t channel, SlotId slot) const {
         const auto found = std::ranges::find(chain, slot, &Insert::id);
         return found == chain.end() ? nullptr : &*found;
     };
+    if (channel == 0) return search(project.master_inserts);
     for (const auto& group : project.groups) if (group.id.value == channel) return search(group.inserts);
     for (const auto& track : project.tracks) if (track.id.value == channel) return search(track.inserts);
     return nullptr;
@@ -1707,7 +1737,7 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
             const Command command{CheckpointInsertState{channel, slot_id, std::move(next)}};
             guard->state.commit(std::span(&command, 1), guard->state.view.revision);
             if (const auto* updated = guard->find_insert(channel, slot_id)) guard->fx_base = updated->state;
-        }, [] {}, [this](juce::String error) { report(error); });
+        }, {}, [this](juce::String error) { report(error); });
         auto window = std::make_unique<DeviceWindow>(juce::String(std::string(provider ? provider->name : slot->type)),
             [guard, window_id] {
                 if (!guard || guard->fx_editor_id != window_id) return;
@@ -1722,6 +1752,8 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
         window->setContentOwned(content.first.release(), true);
         window->centreAroundComponent(this, window->getWidth(), window->getHeight());
         fx_session = std::move(content.second);
+        transport.effect_tap().clear();
+        transport.effect_tap().slot.store(slot_id.value);
         fx_editor_window = std::move(window);
         fx_editor_window->setVisible(true);
         fx_editor_window->toFront(true);
@@ -1730,6 +1762,7 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
 
 void Workspace::close_fx_editor() {
     ++fx_editor_id;
+    transport.effect_tap().slot.store(0);
     fx_session = {};
     fx_editor_window.reset();
 }

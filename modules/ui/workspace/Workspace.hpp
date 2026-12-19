@@ -26,7 +26,7 @@ enum Action {
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, import_tracks, add_child, split_items,
-    mixer_dock, layout_producer, layout_engineer, example_action = 1000
+    mixer_dock, layout_producer, layout_engineer, go_start, go_end, example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
@@ -224,6 +224,7 @@ private:
     void name_track(TrackId parent, int y);
     void select_track(TrackId);
     TimelineScroll arrange_scroll, roll_scroll;
+    juce::TextButton start_button{"Start"}, end_button{"End"};
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},

@@ -112,10 +112,49 @@ public:
             g.fillPath(triangle);
         } else if (action == "Pause") {
             for (float dx : {-6.0f, 2.0f}) g.fillRoundedRectangle(x + dx, y - 8, 4, 16, 1);
+        } else if (action == "Start" || action == "End") {
+            // Skip to the project start or end: a bar beside a double triangle.
+            const auto dir = action == "Start" ? -1.0f : 1.0f;
+            juce::Path arrows;
+            for (float offset : {0.0f, 6.0f}) {
+                const auto tip = x + dir * (offset + 1.0f);
+                arrows.addTriangle(tip, y, tip - dir * 7.0f, y - 7, tip - dir * 7.0f, y + 7);
+            }
+            g.fillPath(arrows);
+            g.fillRect(dir < 0 ? x - 8.5f : x + 7.5f, y - 7, 2.0f, 14.0f);
         } else if (action == "Cancel") {
             g.drawLine(x - 6, y - 6, x + 6, y + 6, 2);
             g.drawLine(x - 6, y + 6, x + 6, y - 6, 2);
         } else g.fillRoundedRectangle(x - 7, y - 7, 14, 14, 1.5f);
+    }
+    // A console knob: a raised face, an arc from the neutral position to the value and a pointer.
+    void drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float position, float start, float end,
+                          juce::Slider& slider) override {
+        const auto bounds = juce::Rectangle<int>(x, y, w, h).toFloat().reduced(2.0f);
+        const auto radius = std::min(bounds.getWidth(), bounds.getHeight()) / 2.0f;
+        const auto centre = bounds.getCentre();
+        const auto angle = start + position * (end - start);
+        const auto range = slider.getRange();
+        const auto neutral = range.getStart() < 0 && range.getEnd() > 0
+            ? start + static_cast<float>((0 - range.getStart()) / range.getLength()) * (end - start) : start;
+        juce::Path track, value;
+        track.addCentredArc(centre.x, centre.y, radius - 1.5f, radius - 1.5f, 0, start, end, true);
+        g.setColour(colors.grid);
+        g.strokePath(track, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (std::abs(angle - neutral) > 0.01f) {
+            value.addCentredArc(centre.x, centre.y, radius - 1.5f, radius - 1.5f, 0, std::min(neutral, angle), std::max(neutral, angle), true);
+            g.setColour(colors.accent);
+            g.strokePath(value, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        const auto face = juce::Rectangle<float>(radius * 1.3f, radius * 1.3f).withCentre(centre);
+        g.setGradientFill(juce::ColourGradient(colors.panel.interpolatedWith(colors.ink, 0.22f), 0, face.getY(),
+                                               colors.panel.interpolatedWith(colors.ink, 0.06f), 0, face.getBottom(), false));
+        g.fillEllipse(face);
+        g.setColour(slider.hasKeyboardFocus(false) ? colors.focus : colors.line);
+        g.drawEllipse(face, 1.0f);
+        const auto tip = centre.getPointOnCircumference(radius * 0.6f, angle);
+        g.setColour(colors.ink);
+        g.drawLine({centre.getPointOnCircumference(radius * 0.15f, angle), tip}, 2.0f);
     }
     juce::Font getTextButtonFont(juce::TextButton&, int) override { return font(13, true); }
     juce::Font getComboBoxFont(juce::ComboBox&) override { return font(13); }

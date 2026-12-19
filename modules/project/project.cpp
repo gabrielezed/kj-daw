@@ -154,6 +154,7 @@ void validate(const Project& project) {
         previous = group.id;
         chain(group.inserts);
     }
+    chain(project.master_inserts);
     const auto destination = [&](GroupId id) {
         return !id.value || std::ranges::binary_search(project.groups, id, {}, &Group::id);
     };

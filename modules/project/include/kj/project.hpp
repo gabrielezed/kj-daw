@@ -136,6 +136,8 @@ struct Project {
     std::vector<PatternPlacement> pattern_placements{};
 
     std::vector<Group> groups{};
+    // Inserts on the master bus, applied after group summing and before the master gain. Channel ID 0.
+    std::vector<Insert> master_inserts{};
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,

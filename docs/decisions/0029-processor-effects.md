@@ -10,4 +10,8 @@ API 1 adds `inserts.set-parameter channel slot parameter value` with typed `b:`,
 
 Playback leases one retained processor lane per active processor insert, prepared off the real-time thread. Kernels and lanes run in chain order inside the existing serial stereo mix. Tails extend the plan by at most 10 seconds. Seeking resets lane positions.
 
+The master bus has its own chain, `Project.master_inserts`, addressed as channel 0 by every `inserts.*` operation. It runs after group summing and before the master gain. Format 10 writes a `master` record after the groups, followed by its `insert` records, only when the chain is not empty. `routing.list` ends with a `master` entry.
+
+An open effect editor runs its own instance on the message thread. A lock-free tap copies the live input of the edited slot from the audio callback, and the editor processes that copy and discards the output, so plug-in meters and analyzers follow playback without sharing the real-time instance. Notifications raised by that processing alone are not treated as edits.
+
 Known limits: reported plug-in latency is not compensated, seek does not clear plug-in DSP state, an editor gesture re-prepares the plan and admitted plug-ins last for the session. Reconsider for plug-in delay compensation, sidechains and multichannel buses.

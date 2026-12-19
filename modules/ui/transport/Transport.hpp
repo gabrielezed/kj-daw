@@ -25,6 +25,9 @@ public:
     ~Transport() override { begin_shutdown(); }
 
     ProcessorDomain& domain() noexcept { return processors; }
+    // Copies the live input of one processor insert for its open editor. Read on the message thread.
+    EffectTap& effect_tap() noexcept { return *tap; }
+    unsigned output_rate() const noexcept { return device_rate.load(); }
 
     void begin_shutdown() {
         if (closing) return;
@@ -546,6 +549,7 @@ private:
     static_assert(std::atomic<std::int64_t>::is_always_lock_free);
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     std::unique_ptr<MixerRuntime> mixer = std::make_unique<MixerRuntime>();
+    std::unique_ptr<EffectTap> tap = std::make_unique<EffectTap>();
     std::unique_ptr<MeterStorage> meters = std::make_unique<MeterStorage>();
     std::atomic<std::uint64_t> meter_serial{}, meter_generation{~std::uint64_t{}}, meter_plan{~std::uint64_t{}};
     std::atomic<bool> master_clip{};
@@ -742,7 +746,7 @@ private:
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
-                {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames});
+                {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames}, tap.get());
             work.ramp_elapsed = std::min(work.ramp_frames, work.ramp_elapsed + static_cast<unsigned>(count));
             for (std::size_t i = 0; i < count; ++i) {
                 peaks.back().left = std::max(peaks.back().left, std::abs(l[i]));

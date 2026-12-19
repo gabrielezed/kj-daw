@@ -149,6 +149,7 @@ public:
             g.setOrigin(header_width, 0);
             draw_grid(g, p, timeline, getWidth() - header_width, getHeight(), state.meter(), snap_bars ? 0 : snap);
             if (conductor) paint_timing(g, p);
+            paint_ruler_markers(g, p);
             if (pattern_lane()) paint_patterns(g, p);
             g.reduceClipRegion(0, lane_top(), getWidth() - header_width, getHeight() - lane_top());
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
@@ -247,7 +248,10 @@ public:
             return;
         }
         if (e.y < ruler_height && e.x >= header_width) {
-            if (seek) seek({snapped(timeline.tick(e.x - header_width))});
+            // Right-click inserts or edits tempo and time signature changes. Double-click edits a flagged change.
+            if (e.mods.isPopupMenu()) ruler_menu(e);
+            else if (e.getNumberOfClicks() > 1) ruler_edit(e);
+            else if (seek) seek({snapped(timeline.tick(e.x - header_width))});
             return;
         }
         if (pattern_lane() && e.y >= conductor_bottom() && e.y < lane_top()) {
@@ -255,9 +259,19 @@ public:
             return;
         }
         if (e.y < lane_top()) return;
+        // A plain click in the lanes places the play cursor there, as the ruler does. Alt ignores the snap.
+        const auto place_cursor = [&] {
+            if (!seek || e.x < header_width || !e.mods.isLeftButtonDown() || e.mods.isShiftDown() ||
+                e.mods.isCommandDown() || e.getNumberOfClicks() > 1 || draw) return;
+            const auto raw = timeline.tick(e.x - header_width);
+            seek({std::max<std::int64_t>(0, e.mods.isAltDown() ? raw : snapped(raw))});
+        };
         const int lane = lane_at(e.y);
         const auto& tracks = state.view.project->tracks;
-        if (lane < 0 || lane >= static_cast<int>(tracks.size())) return;
+        if (lane < 0 || lane >= static_cast<int>(tracks.size())) {
+            place_cursor();
+            return;
+        }
         const auto& track = tracks[static_cast<std::size_t>(lane)];
         const auto hit = hit_clip(e.x, e.y);
         state.selection.piano = false;
@@ -278,6 +292,7 @@ public:
                 return;
             }
             if (toggle) return;
+            place_cursor();
             const auto edge = header_width + timeline.x(hit.clip->start.value + hit.clip->length.value);
             const bool resize = std::abs(e.x - edge) <= 7 && state.selection.clips.size() == 1;
             if (resize && state.uses(hit.clip->source) > 1) {
@@ -306,6 +321,7 @@ public:
             state.publish();
             if (e.mods.isPopupMenu()) { region_menu(id); return; }
             if (toggle) return;
+            place_cursor();
             const auto mode = state.selection.regions.size() == 1 ? region_mode(*hit_audio.region, e.x) : RegionMode::move;
             RegionDrag next{state.view.revision, state.generation, e.x, lane, mode, {}, false, 0, 0};
             for (int index = 0; index < static_cast<int>(tracks.size()); ++index)
@@ -324,6 +340,7 @@ public:
         if (e.mods.isPopupMenu()) { menu(track.id, {}, e.getPosition()); return; }
         if (e.x < header_width && e.mods.isLeftButtonDown())
             track_drag = TrackDrag{state.view.revision, state.generation, track.id, {}};
+        place_cursor();
         if (e.x >= header_width && (draw || e.getNumberOfClicks() > 1)) {
             const auto tick = std::min(snapped(timeline.tick(e.x - header_width)), max_tick - 1);
             const auto length = std::min(state.meter().position({tick}).meter.bar_ticks(), max_tick - tick);
@@ -726,6 +743,10 @@ private:
     void paint_patterns(juce::Graphics&, const Palette&) const;
     void pattern_mouse(const juce::MouseEvent&);
     void timing_mouse(const juce::MouseEvent&);
+    void paint_ruler_markers(juce::Graphics&, const Palette&) const;
+    std::pair<Tick, std::uint64_t> timing_target(bool tempo, int pixel) const;
+    void ruler_menu(const juce::MouseEvent&);
+    void ruler_edit(const juce::MouseEvent&);
     void timing_menu(bool tempo, Tick, std::uint64_t id, juce::Point<int> screen);
     void timing_dialog(bool tempo, Tick, std::uint64_t id, Revision, std::uint64_t generation);
 

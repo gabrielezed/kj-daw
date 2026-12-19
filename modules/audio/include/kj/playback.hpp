@@ -3,6 +3,7 @@
 #include <kj/project.hpp>
 #include <kj/processor_domain.hpp>
 #include <array>
+#include <atomic>
 #include <span>
 #include <stop_token>
 
@@ -71,6 +72,18 @@ struct PlaybackPlan {
     std::vector<std::uint16_t> effect_channels{};
 };
 
+// Lock-free single-producer, single-consumer copy of one processor insert's input for an open editor.
+// The audio callback writes and drops audio when full. The message thread reads.
+struct EffectTap {
+    static constexpr std::size_t capacity = std::size_t{1} << 15;
+    std::atomic<std::uint64_t> slot{}; // Slot IDs are unique within a project. Zero disables the tap.
+    std::array<float, capacity> left{}, right{};
+    std::atomic<std::size_t> head{}, tail{};
+    void write(std::span<const float> l, std::span<const float> r) noexcept;
+    std::size_t read(std::span<float> l, std::span<float> r) noexcept;
+    void clear() noexcept { tail.store(head.load()); }
+};
+
 struct EffectStage {
     StereoKernel kernel{};
     EffectLane* lane{};
@@ -95,6 +108,7 @@ struct MixPlan {
     float master{};
     std::vector<ChannelRoute> routes{};
     std::vector<GroupMix> groups{};
+    std::vector<EffectStage> master_chain{}; // Before the master gain.
 };
 
 struct MixScratch {
@@ -135,7 +149,7 @@ void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float>
 // Equal-size output spans of at most playback_block frames. Track peaks accumulate at the post-pan tap.
 void mix_stereo(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
                 std::span<float> right, MixScratch&, std::span<StereoLevel> peaks = {},
-                const MixRamp& ramp = {}) noexcept;
+                const MixRamp& ramp = {}, EffectTap* tap = nullptr) noexcept;
 Tick playback_tick(const PlaybackPlan&, std::uint64_t frame) noexcept;
 
 } // namespace kj

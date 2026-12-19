@@ -162,6 +162,9 @@ struct EditorSession {
     std::function<void()> checkpoint;
     std::function<void(const ParameterSink&)> service;
     std::function<void(const DeviceState&)> restore;
+    // Optional. Feeds a copy of the live input of the edited effect so the editor's meters follow playback.
+    // The editor processes it on the message thread and discards the output.
+    std::function<void(std::span<const float>, std::span<const float>, unsigned rate)> monitor;
 };
 
 struct RetainedProcessor {
