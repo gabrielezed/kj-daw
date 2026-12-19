@@ -71,7 +71,7 @@ async def compose(call, client, session, desktop_step):
         return rendered["render"]["source"], measured
 
     base = (await status())["revision"]
-    first = await edit(base, op("tracks.add", name="MIDI 1"), op("sources.add", name="MIDI Pattern", length=PATTERN_TICKS))
+    first = await edit(base, op("tracks.add", name="Track 1"), op("sources.add", name="MIDI Pattern", length=PATTERN_TICKS))
     track, = first["created"]
     source, = first["createdSources"]
     assert (await query("sources", first["revision"]))["items"][0]["uses"] == 0
