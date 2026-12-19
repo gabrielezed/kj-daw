@@ -184,7 +184,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             const auto& meta = media->metadata;
             const auto end = begin + (region.frames * rate + meta.rate - 1) / meta.rate;
             plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), region.offset, region.frames,
-                                    region.fade_in, region.fade_out});
+                                    region.fade_in, region.fade_out, region.muted ? 0.0f : linear_gain(region.gain),
+                                    region.reversed});
             plan.frames = std::max(plan.frames, end);
         }
         if (missing) plan.unavailable.push_back(track.id);
@@ -715,21 +716,24 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
             if (!plugin) std::ranges::copy(mono, other.begin());
             for (; region < last_region; ++region) {
                 const auto& item = plan.regions[region];
+                if (item.gain == 0.0f) continue;
                 const auto& meta = item.content->metadata();
                 const auto samples = item.content->samples();
                 const auto stop = item.offset + item.frames;
                 for (auto frame = std::max(first, item.begin); frame < std::min(last, item.end); ++frame) {
                     const auto position_numerator = (frame - item.begin) * meta.rate;
-                    const auto source = item.offset + position_numerator / plan.rate;
-                    if (source >= stop) break;
-                    const auto next = std::min(source + 1, stop - 1);
+                    const auto position = position_numerator / plan.rate;
+                    if (position >= item.frames) break;
+                    // A reversed item reads its window from the end; fades follow the timeline position.
+                    const auto source = item.reversed ? stop - 1 - position : item.offset + position;
+                    const auto next = item.reversed ? (source > item.offset ? source - 1 : source) : std::min(source + 1, stop - 1);
                     const auto fraction = static_cast<float>(position_numerator % plan.rate) / static_cast<float>(plan.rate);
                     const auto sample = [&](unsigned side) {
                         return std::lerp(samples[source * meta.channels + side], samples[next * meta.channels + side], fraction);
                     };
                     // AUDIO-002 equal-power fades, so overlapping fades crossfade at constant power.
-                    auto level = 1.0f;
-                    const auto from_start = source - item.offset, to_end = stop - source;
+                    auto level = item.gain;
+                    const auto from_start = position, to_end = item.frames - position;
                     if (from_start < item.fade_in)
                         level = std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(from_start) + fraction) /
                                          static_cast<float>(item.fade_in));

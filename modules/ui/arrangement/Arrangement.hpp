@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "ItemProperties.hpp"
 #include <map>
 #include <numbers>
 #include <optional>
@@ -446,7 +447,7 @@ public:
             if (toggle || !state.selection.regions.contains(id)) state.selection.choose_region(track.id, id, toggle);
             else state.selection.track = track.id;
             state.publish();
-            if (e.mods.isPopupMenu()) { region_menu(id); return; }
+            if (e.mods.isPopupMenu()) { region_menu(id, e.getPosition()); return; }
             if (toggle) return;
             place_cursor();
             const auto mode = state.selection.regions.size() == 1 ? region_mode(*hit_audio.region, e.x, e.y) : RegionMode::move;
@@ -457,7 +458,8 @@ public:
                         const auto* asset = find_asset(*state.view.project, region.asset);
                         next.items.push_back({region.id, index, region.start, region.offset, region.frames,
                                               asset ? asset->metadata.frames : region.offset + region.frames,
-                                              asset ? asset->metadata.rate : 48000u, region.fade_in, region.fade_out});
+                                              asset ? asset->metadata.rate : 48000u, region.fade_in, region.fade_out,
+                                              region.reversed});
                     }
             if (!next.items.empty()) region_drag = std::move(next);
             return;
@@ -845,6 +847,10 @@ private:
         std::uint64_t offset, frames, asset_frames;
         unsigned rate;
         std::uint64_t fade_in{}, fade_out{};
+        bool reversed{};
+        // Source frames that an edge drag can reveal before the timeline start and after the timeline end.
+        std::uint64_t room_before() const { return reversed ? asset_frames - offset - frames : offset; }
+        std::uint64_t room_after() const { return reversed ? offset : asset_frames - offset - frames; }
     };
     struct RegionDrag {
         Revision base;
@@ -896,27 +902,29 @@ private:
         const auto origin = c.frame(item.start).value;
         if (mode == RegionMode::right) {
             const auto end = region_end_tick(item.start, item.frames, item.rate).value + delta;
-            const auto frames = c.frame({std::max(end, item.start.value)}).value - origin;
-            return {item.start, item.offset, std::clamp<std::uint64_t>(frames, 1, item.asset_frames - item.offset)};
+            const auto frames = std::clamp<std::uint64_t>(c.frame({std::max(end, item.start.value)}).value - origin, 1,
+                                                          item.frames + item.room_after());
+            // A reversed item grows at its end by revealing earlier source frames.
+            return {item.start, item.reversed ? item.offset + item.frames - frames : item.offset, frames};
         }
         const Tick start{item.start.value + delta};
         const auto moved = static_cast<std::int64_t>(c.frame(start).value) - static_cast<std::int64_t>(origin);
-        const auto shift = std::clamp<std::int64_t>(moved, -static_cast<std::int64_t>(item.offset),
+        const auto shift = std::clamp<std::int64_t>(moved, -static_cast<std::int64_t>(item.room_before()),
                                                     static_cast<std::int64_t>(item.frames) - 1);
-        return {start, static_cast<std::uint64_t>(static_cast<std::int64_t>(item.offset) + shift),
-                static_cast<std::uint64_t>(static_cast<std::int64_t>(item.frames) - shift)};
+        const auto frames = static_cast<std::uint64_t>(static_cast<std::int64_t>(item.frames) - shift);
+        return {start, item.reversed ? item.offset : static_cast<std::uint64_t>(static_cast<std::int64_t>(item.offset) + shift), frames};
     }
     std::int64_t clamp_region_delta(const RegionItem& item, RegionMode mode, std::int64_t delta) const {
         if (mode == RegionMode::move) return std::clamp(delta, -item.start.value, max_tick - 1 - item.start.value);
         const auto& c = clock(item.rate);
         if (mode == RegionMode::right) {
             const auto end = region_end_tick(item.start, item.frames, item.rate).value;
-            const auto longest = region_end_tick(item.start, item.asset_frames - item.offset, item.rate).value;
+            const auto longest = region_end_tick(item.start, item.frames + item.room_after(), item.rate).value;
             return std::clamp(delta, std::min<std::int64_t>(0, item.start.value + 1 - end), std::max<std::int64_t>(0, longest - end));
         }
         // The left edge can reveal earlier material down to the asset start and stops before the end.
         const auto origin = static_cast<std::int64_t>(c.frame(item.start).value);
-        const auto earliest = c.tick({static_cast<std::uint64_t>(std::max<std::int64_t>(0, origin - static_cast<std::int64_t>(item.offset)))});
+        const auto earliest = c.tick({static_cast<std::uint64_t>(std::max<std::int64_t>(0, origin - static_cast<std::int64_t>(item.room_before())))});
         const auto latest = region_end_tick(item.start, item.frames, item.rate).value - 1;
         const auto low = std::min<std::int64_t>(0, std::max(-item.start.value, earliest.value - item.start.value));
         return std::clamp(delta, low, std::max<std::int64_t>(0, latest - item.start.value));
@@ -1087,7 +1095,8 @@ private:
         if (lane_height == 0) return;
         const auto y = static_cast<float>(row(lane) + (lane_height > compact_height ? 2 : 1));
         const auto h = static_cast<float>(std::max(1, lane_height - (lane_height > compact_height ? 4 : 2)));
-        const auto tint = track_colour(track.id.value);
+        const auto tint = region.colour ? juce::Colour(0xff000000u | region.colour) : track_colour(track.id.value);
+        if (region.muted) opacity *= 0.45f;
         const juce::Rectangle<float> box{left, y, right - left, h};
         if (lane_height <= compact_height) {
             g.setColour(tint.withAlpha((active ? 0.9f : 0.6f) * opacity));
@@ -1103,7 +1112,9 @@ private:
             g.setColour(tint.withAlpha(0.38f * opacity));
             g.fillRect(box.withHeight(16.0f));
             if (right - left > 36)
-                text(g, asset->content ? juce::String(asset->name) : juce::String("Missing audio"),
+                text(g, (asset->content ? juce::String(asset->name) : juce::String("Missing audio")) +
+                        (region.muted ? "  [muted]" : "") + (region.reversed ? "  [reversed]" : "") +
+                        (region.gain != 0 && !region.muted ? "  " + juce::String(region.gain / 100.0, 1) + " dB" : juce::String()),
                      {static_cast<int>(std::max(left, 0.0f)) + 5, static_cast<int>(y), 300, 15},
                      (asset->content ? p.ink : p.danger).withAlpha(opacity), 12, true);
         }
@@ -1125,16 +1136,26 @@ private:
         const auto body = tint.interpolatedWith(p.ink, 0.78f).withAlpha(opacity);
         const auto per_pixel = asset_frame(from + 1) - asset_frame(from);
         const auto& content = *asset->content;
+        // Reversed items draw their window mirrored; item gain scales the drawn level.
+        const auto mirror = 2 * offset + frames;
+        const auto level = region.muted ? 1.0f : region.gain <= silent_gain ? 0.0f : std::pow(10.0f, static_cast<float>(region.gain) / 2000.0f);
         for (unsigned band_index = 0; band_index < (split_channels ? 2u : 1u); ++band_index) {
             const auto centre = top + band * (static_cast<float>(band_index) + 0.5f);
             const auto scale = band * 0.5f - 1.0f;
             g.setColour(tint.withAlpha(0.35f * opacity));
             g.drawHorizontalLine(static_cast<int>(centre), left, right);
             const auto summarize = [&](std::uint64_t a, std::uint64_t b) {
-                if (split_channels || channels == 1) return content.summarize(split_channels ? band_index : 0, a, b);
-                const auto l = content.summarize(0, a, b), r = content.summarize(1, a, b);
-                return WaveformSummary{std::min(l.low, r.low), std::max(l.high, r.high),
-                                       std::sqrt((l.rms * l.rms + r.rms * r.rms) * 0.5f)};
+                if (region.reversed) std::tie(a, b) = std::pair{mirror - b, mirror - a};
+                auto result = [&] {
+                    if (split_channels || channels == 1) return content.summarize(split_channels ? band_index : 0, a, b);
+                    const auto l = content.summarize(0, a, b), r = content.summarize(1, a, b);
+                    return WaveformSummary{std::min(l.low, r.low), std::max(l.high, r.high),
+                                           std::sqrt((l.rms * l.rms + r.rms * r.rms) * 0.5f)};
+                }();
+                result.low *= level;
+                result.high *= level;
+                result.rms *= level;
+                return result;
             };
             if (per_pixel < 0.5) {
                 // Sample level: connect individual frames and mark them once they are far apart.
@@ -1254,21 +1275,89 @@ private:
         state.commit(commands, state.view.revision);
     }
 
+public:
+    // Opens the F2 item properties next to a point in this component.
+    void item_properties(AudioRegionId region, juce::Point<int> anchor) {
+        if (!find_region(*state.view.project, region)) return;
+        auto panel = std::make_unique<ItemProperties>(state, theme, region);
+        panel->report = report;
+        item_panel = panel.get();
+        auto& box = juce::CallOutBox::launchAsynchronously(std::move(panel), {anchor.x, anchor.y, 1, 1}, this);
+        box.setTitle("Item Properties");
+    }
+    juce::Component::SafePointer<ItemProperties> item_panel;
+
+    // Joins neighbouring regions of one asset whose source windows continue each other, as split left them.
+    int heal_splits(const Track& track) {
+        auto items = track.regions;
+        std::ranges::sort(items, {}, [](const AudioRegion& r) { return r.start.value; });
+        std::vector<Command> commands;
+        int healed = 0;
+        for (std::size_t i = 0; i < items.size();) {
+            auto merged = items[i];
+            auto j = i + 1;
+            if (const auto* asset = find_asset(*state.view.project, merged.asset)) {
+                const auto& c = clock(asset->metadata.rate);
+                while (j < items.size()) {
+                    const auto& next = items[j];
+                    const bool same = next.asset == merged.asset && next.gain == merged.gain && next.muted == merged.muted &&
+                                      next.reversed == merged.reversed && next.colour == merged.colour;
+                    const bool adjacent = c.frame(next.start).value == c.frame(merged.start).value + merged.frames;
+                    const bool continuous = merged.reversed ? next.offset + next.frames == merged.offset
+                                                            : merged.offset + merged.frames == next.offset;
+                    if (!same || !adjacent || !continuous) break;
+                    commands.emplace_back(RemoveAudioRegion{next.id});
+                    if (merged.reversed) merged.offset = next.offset;
+                    merged.frames += next.frames;
+                    merged.fade_out = next.fade_out;
+                    ++j;
+                    ++healed;
+                }
+            }
+            if (j > i + 1) {
+                commands.emplace_back(TrimAudioRegion{merged.id, merged.start, merged.offset, merged.frames});
+                commands.emplace_back(SetRegionFades{merged.id, std::min(merged.fade_in, merged.frames),
+                                                     std::min(merged.fade_out, merged.frames - std::min(merged.fade_in, merged.frames))});
+            }
+            i = j;
+        }
+        if (commands.empty()) {
+            if (report) report("No splits to heal on this track.");
+            return 0;
+        }
+        state.commit(commands, state.view.revision);
+        return healed;
+    }
+
+private:
     template<class Action> void perform(Action action) {
         try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
     }
 
-    void region_menu(AudioRegionId region) {
+    void region_menu(AudioRegionId region, juce::Point<int> anchor) {
+        const auto* item = find_region(*state.view.project, region);
+        if (!item) return;
         juce::PopupMenu m;
+        m.addItem(6, "Item Properties...    F2");
+        m.addSeparator();
         m.addItem(1, "Split at Playhead    S", static_cast<bool>(split));
+        m.addItem(9, "Heal Splits on Track");
         m.addItem(2, "Duplicate Region");
+        m.addItem(7, "Mute Item", true, item->muted);
+        m.addItem(8, "Reverse Item", true, item->reversed);
+        juce::PopupMenu colours;
+        for (std::size_t i = 0; i < ItemProperties::colours.size(); ++i)
+            colours.addItem(100 + static_cast<int>(i), i == 0 ? juce::String("Track Colour") : "Colour " + juce::String(static_cast<int>(i)),
+                            true, item->colour == ItemProperties::colours[i]);
+        m.addSubMenu("Item Colour", colours);
+        m.addSeparator();
         m.addItem(4, "Crossfade with Overlapping Regions");
         m.addItem(5, "Remove Fades");
         m.addItem(3, "Delete Region");
         const auto guard = juce::Component::SafePointer<Arrangement>(this);
         const auto revision = state.view.revision;
         const auto generation = state.generation;
-        m.showMenuAsync({}, [guard, region, revision, generation](int result) {
+        m.showMenuAsync({}, [guard, region, revision, generation, anchor](int result) {
             if (!guard || guard->state.generation != generation || guard->state.view.revision != revision) return;
             auto& w = guard->state;
             guard->perform([&] {
@@ -1280,12 +1369,24 @@ private:
                     const auto* asset = find_asset(*w.view.project, found->asset);
                     if (!asset) return;
                     const auto end = guard->region_end_tick(found->start, found->frames, asset->metadata.rate);
-                    const auto ids = w.commit({AddAudioRegion{owner->id, found->asset, end, found->offset, found->frames}});
-                    w.selection.choose_region(owner->id, {ids.front()}, false);
+                    // The copy keeps the item's fades and properties.
+                    const auto copy = *found;
+                    const auto ids = w.commit({AddAudioRegion{owner->id, copy.asset, end, copy.offset, copy.frames}});
+                    const AudioRegionId made{ids.front()};
+                    w.commit({SetRegionFades{made, copy.fade_in, copy.fade_out},
+                              SetRegionProperties{made, copy.gain, copy.muted, copy.reversed, copy.colour}});
+                    w.selection.choose_region(owner->id, made, false);
                     w.publish();
                 } else if (result == 3) w.commit({RemoveAudioRegion{region}});
                 else if (result == 4) guard->crossfade(*owner, *found);
                 else if (result == 5) w.commit({SetRegionFades{region, 0, 0}});
+                else if (result == 6) guard->item_properties(region, anchor);
+                else if (result == 7) w.commit({SetRegionProperties{region, found->gain, !found->muted, found->reversed, found->colour}});
+                else if (result == 8) w.commit({SetRegionProperties{region, found->gain, found->muted, !found->reversed, found->colour}});
+                else if (result == 9) guard->heal_splits(*owner);
+                else if (result >= 100 && result < 100 + static_cast<int>(ItemProperties::colours.size()))
+                    w.commit({SetRegionProperties{region, found->gain, found->muted, found->reversed,
+                                                  ItemProperties::colours[static_cast<std::size_t>(result - 100)]}});
             });
         });
     }

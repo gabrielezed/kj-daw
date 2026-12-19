@@ -181,6 +181,8 @@ void validate(const Project& project) {
                     region.frames <= asset->metadata.frames - region.offset, "Audio region exceeds its asset");
             require(region.fade_in <= region.frames && region.fade_out <= region.frames - region.fade_in,
                     "Audio region fades exceed the region");
+            require(region.gain >= silent_gain && region.gain <= max_gain && region.colour <= 0xffffff,
+                    "Invalid audio region gain or colour");
         }
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&

@@ -769,6 +769,33 @@ bool Workspace::verify_production(const juce::File& folder) {
             const auto fx = state.devices.effects().front();
             state.commit({SetTrackAudio{drums, {1}, {0}}, SetTrackAudio{pad, {1}, {1920}},
                           AddInsert{drums.value, std::string(fx->id), fx->initial}, SetOutput{drums, state.view.project->groups.front().id}});
+            {
+                // Item properties: F2 opens them for the selected item; heal splits rejoins a split region.
+                const auto item = state.view.project->tracks[0].regions.front();
+                state.selection.choose_region(drums, item.id, false);
+                state.publish();
+                require(keyPressed(juce::KeyPress(juce::KeyPress::F2Key, 0, 0)) && arrangement.item_panel,
+                        "F2 did not open the item properties");
+                for (auto* toggle : {&arrangement.item_panel->mute, &arrangement.item_panel->reverse}) {
+                    toggle->setToggleState(true, juce::dontSendNotification);
+                    toggle->onClick();
+                }
+                arrangement.item_panel->gain.setValue(-6.0, juce::sendNotificationSync);
+                const auto edited = state.view.project->tracks[0].regions.front();
+                require(edited.muted && edited.reversed && edited.gain == -600, "Item properties did not apply");
+                if (auto* box = arrangement.item_panel->findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
+                const auto* media = find_asset(*state.view.project, item.asset);
+                const TempoIndex clock(state.view.project->tempos, media->metadata.rate);
+                const Tick middle{clock.tick({clock.frame(item.start).value + item.frames / 2}).value};
+                state.commit({SplitAudioRegion{item.id, middle}});
+                require(state.view.project->tracks[0].regions.size() == 2 && state.view.project->tracks[0].regions.back().reversed,
+                        "Splitting did not keep the item properties");
+                require(arrangement.heal_splits(state.view.project->tracks[0]) == 1 &&
+                        state.view.project->tracks[0].regions.size() == 1 &&
+                        state.view.project->tracks[0].regions.front().frames == item.frames &&
+                        state.view.project->tracks[0].regions.front().offset == item.offset, "Heal splits did not rejoin the item");
+                state.commit({SetRegionProperties{item.id, 0, false, false, 0}});
+            }
             state.selection.choose(drums, {}, false);
             state.publish();
             dark = true;

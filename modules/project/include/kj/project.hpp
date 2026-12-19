@@ -127,6 +127,11 @@ struct AudioRegion {
     std::uint64_t offset{};
     std::uint64_t frames{};
     std::uint64_t fade_in{}, fade_out{};
+    // Format 13 item properties. Gain is centi-dB like the mixer; colour is 0xRRGGBB, 0 for the track colour.
+    // A reversed region plays its source window backwards; fades stay on its timeline ends.
+    int gain{};
+    bool muted{}, reversed{};
+    std::uint32_t colour{};
     bool operator==(const AudioRegion&) const = default;
 };
 

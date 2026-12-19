@@ -926,6 +926,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
                   !state.selection.clips.empty() || state.selection.pattern_placement.value != 0);
         m.addItem(make_unique, "Make Unique", state.selection.clip.value != 0 || state.selection.pattern_placement.value != 0);
         m.addItem(split_items, "Split at Playhead    S");
+        m.addItem(item_properties, "Item Properties...    F2", arranging && state.selection.regions.size() == 1);
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
@@ -1056,6 +1057,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         dispatch(split_items);
         return true;
     }
+    if (code == juce::KeyPress::F2Key && !key.getModifiers().isAnyModifierKeyDown()) { dispatch(item_properties); return true; }
     if (code == juce::KeyPress::spaceKey) { dispatch(play); return true; }
     if (code == juce::KeyPress::homeKey && !key.getModifiers().isAnyModifierKeyDown()) { dispatch(go_start); return true; }
     if (code == juce::KeyPress::endKey && !key.getModifiers().isAnyModifierKeyDown()) { dispatch(go_end); return true; }
@@ -1208,6 +1210,14 @@ void Workspace::dispatch(int action) {
             else if (selected.value) report("Select a track that has subtracks to change its folder view.", false);
         } else if (action == reset_track_layout) arrangement.reset_track_heights();
         else if (action == versions_view) show_versions();
+        else if (action == item_properties) {
+            if (state.selection.regions.size() != 1) report("Select one audio item to edit its properties.", false);
+            else {
+                const auto at = arrangement.getMouseXYRelative();
+                arrangement.item_properties(*state.selection.regions.begin(),
+                    arrangement.getLocalBounds().contains(at) ? at : arrangement.getLocalBounds().getCentre());
+            }
+        }
         else if (action == save_checkpoint) {
             const auto name = "Checkpoint " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H:%M").toStdString();
             if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {

@@ -59,6 +59,8 @@ struct PreparedRegion {
     std::uint16_t channel;
     std::uint64_t offset{}, frames{};
     std::uint64_t fade_in{}, fade_out{}; // Asset frames from each end, equal-power.
+    float gain{1.0f};                    // Item gain; zero when the item is muted.
+    bool reversed{};
 };
 
 struct PlaybackPlan {

@@ -29,7 +29,7 @@ enum Action {
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, add_plugin_folder, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
-    versions_view, save_checkpoint,
+    versions_view, save_checkpoint, item_properties,
     example_action = 1000
 };
 
