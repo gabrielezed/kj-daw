@@ -1,5 +1,7 @@
 # Verification records
 
+[MIX-002 Windows foundation](windows-mix-foundation.md) records master save protection, isolated scanner checks and render comparisons.
+
 [Windows baseline](windows-baseline.md) records the first host verification and evidence boundaries. [Test tiers](../agents/testing.md) explain what each result covers.
 
 Use `tools/build-evidence.ps1` from a known checkout to record the configuration, source revision, working-tree state and artifact hashes. Keep compiler, relevant flags, build/test commands and logs alongside the record. A source change after compilation invalidates a claim that the artifact was built from the changed code. For a test-run report, record each status as PASS, FAIL, NOT RUN or BLOCKED.

@@ -10,6 +10,10 @@ Main is `0ca9d303112a354f1f1bfd0a7de540b4e2537ab4` after owner-authorized [PR #1
 5. UX-002 and MIX-002 on `claude/project-thread-l6hkr6` implement the owner editing, effects and docked mixer list. Await owner review before merging. Owner listening with real VST3 effects, native DPI, keyboard and physical drag checks remain open. Latency compensation and plug-in DSP reset on seek are not implemented.
 6. `claude/cloud-continuation` stacks on PR #16 and completes the owner's December 19 requests: zoom around the play cursor, one taskbar and Alt+Tab entry with owned floating windows, and automatic VST3 discovery with loading on first use ([ADR-030](../decisions/0030-automatic-plugin-discovery.md)). Run the [local Windows checks](../verification/cloud-continuation.md#local-windows-checks) before merging. The owner's report of an inaudible Pro-R 2 reverb on an audio track is still unreproduced; ask for the exact steps. Do not merge into main or change PR #16 without owner approval.
 
+## MIX-002 continuation
+
+Use `codex/mix-002-foundation` from integrated e76c0cc. PRs #13 through #17 are merged. PR #18 owns the integration history corrections. Disregard pre-integration instructions to resume UX-001 or merge the Claude branches. Preserve the clean release and [MIX-002 Windows checks](../verification/windows-mix-foundation.md). Review [ADR-031](../decisions/0031-serial-compensation-proposal.md) before implementing compensation or reset. First test fresh-lease publication on seek, loop starvation and timing invalidation. Investigate Pro-R 2 instance variability separately.
+
 ## Next checks
 
 Review Concrete36 in Mixing and Arc in Production. Confirm long channel labels, keyboard focus after switches, screen-reader traversal, native DPI changes and listening with the owner. Keep physical evidence separate from synthetic captures. Dark is the default theme and light remains selectable. Defer engine expansion.

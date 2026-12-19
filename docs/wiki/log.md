@@ -1,5 +1,9 @@
 # Knowledge maintenance
 
+## 2026-12-19
+
+- Reviewed integrated e76c0cc and the [master guard](../verification/windows-mix-foundation.md) at 9f70051. PR #18 covers workspace, storage, providers, editor, playback, render and evidence drift. [ADR-031](../decisions/0031-serial-compensation-proposal.md) remains proposed.
+
 ## 2026-12-18
 
 - Compared 312dd7b with the routing candidate and inspected desktop tests, views and [evidence](../verification/windows-workspace.md). Updated [workspace](workspace.md) and [verification scope](evidence.md). No persistent or public change.

@@ -1,5 +1,7 @@
 # Feature matrix
 
+MIX-002 exposes prepared insert and chain latency in the desktop FX chain. Master-only changes participate in the project dirty state. See [MIX-002 Windows checks](../verification/windows-mix-foundation.md). Compensation, dynamic timing rejection and DSP reset remain open.
+
 GUI and tests distinguish component, native and owner evidence. “Live” means authorized external access to the open application. NA means the dimension does not apply. See [coverage](api-coverage.md), [backlog](../roadmap/backlog.md) and [verification](../verification/windows-midi.md).
 
 | Requirement / capability | Core and command/query | Programmatic / headless | GUI | Persistence | Live | Automated / native / owner | Remaining |
