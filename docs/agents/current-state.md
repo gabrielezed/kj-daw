@@ -17,3 +17,5 @@
 [Pending owner acceptance](../verification/owner-acceptance.md)
 
 [Engineering questions](../wiki/README.md) cover integrated ROUTE-001 including [group-only close checks](../verification/windows-routing.md#group-only-close-regression). [UX-001](../verification/windows-workspace.md) adds Production, Mixing, a floating rack and [nested tracks with WAV playback](../decisions/0025-track-lanes.md) on a dedicated branch. Owner review remains open.
+
+On 62f61ff, double-click the active BPM to edit. Desktop audio import supports PCM and float WAV, FLAC, MP3, Vorbis and AIFF under a shared 2 GiB resident budget. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).

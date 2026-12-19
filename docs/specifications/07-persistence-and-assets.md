@@ -11,3 +11,5 @@ Project publication follows the [recovery state machine](../engineering/project-
 Local WAV publication uses a separate staged, validated native replacement and requires explicit overwrite consent. The [export contract](../engineering/production-export.md#destination-and-cancellation) specifies destination protection, cancellation and staging leftovers after process termination.
 
 Format 9 stores optional parent and audio references on each track. Validate the hierarchy and asset reference before publication. See [ADR-025](../decisions/0025-track-lanes.md).
+
+Desktop non-WAV imports persist the decoded signal as a float WAV. Preserve the companion store for exact restoration. [Managed bytes and memory](../engineering/audio-assets.md) follow [ADR-026](../decisions/0026-desktop-audio-import.md).

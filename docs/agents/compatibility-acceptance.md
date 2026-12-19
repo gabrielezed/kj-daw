@@ -32,3 +32,5 @@ Require preview withdrawal after failed capture and discard, conservative replac
 ## Track hierarchy and audio
 
 API 1 routing adds `tracks.add-child parent:trackId name:string` and `tracks.set-audio track:trackId asset:audioAssetId start:tick`. Use a manifest ID or clear with asset and start both zero. Read `parent`, `audioAsset` and `audioStart` via `routing.list`. Remote calls cannot import local paths. Verify preview and revision checks, an atomic batch with undo and redo, rejected orphaning, format 8 migration and format 9 reopen. See [Windows evidence](../verification/windows-workspace.md).
+
+Check native float WAV, nonfinite sample rejection and mixed-codec import with undo, redo, reopen and full stereo export. Double-click BPM on a later segment, edit and undo without altering the initial point. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).

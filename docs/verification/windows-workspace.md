@@ -64,3 +64,19 @@ Clean ed4982cfcb62d05188581135c9f8542686c5e61c, Windows x64 Release, MSVC 19.44,
 - PASS against route-ms using `services/mcp/tests/channel_rack_workflow.py`, `vst3_workflow.py` with the ABI fixture and `production_workflow.py` with the matching headless build. Includes remote child placement, routing read and undo.
 - PASS verification executable `--capture .local/screenshots/ux03` with disposable layers.kj. Inspect tracks.png and floating.png.
 - NOT RUN physical Explorer drop, mixed monitor scaling, screen reader and owner listening. [Audio limits](../engineering/audio-assets.md) apply.
+
+## Inline BPM and full-song import
+
+Windows x64 Release, MSVC 19.44, JUCE 8.0.13. Clean revision 62f61fff154a1bbc5fe8c14f271b96341ed18e7e supersedes ed4982c for review.
+
+| Local build under .local/build | KJ.exe SHA-256 |
+| --- | --- |
+| ux-audio-production, desktop-release with BUILD_TESTING=OFF | `654630bbaed98b896fa0c59f1ec05a6cd086a005d56aef83cef2e1f57a71cac9` |
+| route-ms, verification | `ffa875a22366839dc4f19b6f2bf98e70879ee82430940d3f38f115d8843bc738` |
+
+- PASS `cmake --build .local/build/route-ms --parallel 3` and `ctest --test-dir .local/build/route-ms --parallel 2 --output-on-failure`, 21/21. Includes a component double-click at the second tempo point, decimal comma, timer refresh, undo and cancellation. An earlier build failed calling a protected JUCE override in the test. The regression now uses public component dispatch.
+- PASS GCC Release core at 6488fb8, 12/12 with `ctest --test-dir .local/build/route-gcc --parallel 1 --output-on-failure`. The follow-up only changes the desktop test.
+- PASS `pwsh -File tools/test-native-midi.ps1 -Executable .local/build/route-ms/kj-desktop_artefacts/Release/KJ.exe -ReportDirectory .local/reports/audio-inline-native` at 96 DPI, including overwrite cancellation.
+- PASS `KJ.exe --verify-assets-ui ROOT` on the verification build. Generate a 440 Hz stereo sine at 48 kHz under ROOT/codec-fixtures with FFmpeg. Use 180 s PCM16 long.wav and one second each of float.wav (pcm_f32le), tone.flac, tone.ogg (Vorbis), tone.mp3 and tone.aiff. The handler admitted six tracks, undid and redid the batch, saved and reopened. The initial early-bin assertion failed on MP3. The one-second MP3 decoded to 49,536 frames including delay and padding. The final signal assertion samples the middle of every file. No gapless claim.
+- PASS `kj-headless render asset-workspace.kj full.wav --stereo --rate 48000 --report` on the reopened project. The 34,560,078-byte input yielded 8,640,000 stereo frames. FFmpeg volumedetect over the final two seconds measured a peak of -21.1 dB. The retained analysis duration policy is independent of import and streamed export.
+- NOT RUN physical Explorer gesture, high-DPI hardware or owner listening. Review [memory, conversion and restoration](../engineering/audio-assets.md) before distributing projects to older clients.

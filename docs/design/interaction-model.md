@@ -1,6 +1,6 @@
 # MIDI workspace interactions
 
-KJ opens an empty project. Use **File → Open Evening Study** for a six-track editable copy. Save As creates your own project file. The arrangement uses project time and meter-aware bars. The piano roll uses source-relative time and a local 4/4 grid. Both use 960 ticks per quarter. The Snap menu offers binary and triplet subdivisions, bar snap and Off. The transport shows musical position, elapsed time, editable initial BPM and the effective BPM and signature at the playhead.
+KJ opens an empty project. Use **File → Open Evening Study** for a six-track editable copy. Save As creates your own project file. The arrangement uses project time and meter-aware bars. The piano roll uses source-relative time and a local 4/4 grid. Both use 960 ticks per quarter. The Snap menu offers binary and triplet subdivisions, bar snap and Off. The transport shows musical position, elapsed time, active BPM and signature. Double-click BPM to edit the tempo point active when editing begins. Enter confirms and Escape cancels.
 
 The docked **Patterns** library is optional and usable from the keyboard. It shows each pattern's name, length and use count. The arrangement marks shared patterns and the piano roll names the source and displays the linked use count. **Make Unique** is available from the clip context and Edit menus. [Pattern workflow](../engineering/midi-patterns.md#desktop-walkthrough)
 
@@ -44,6 +44,6 @@ Right-click opens the editing context menu. Right-edge resize is supported; left
 
 Production shows one browser at a time. Click the selected tab again to close it. Drag the divider to adjust width or double-click to reset. Instruments lists track assignments and opens the corresponding editor by click or Enter. Rack and Notes toggle contextual panes. Select a clip or lane to target the Piano Roll. Ctrl+M returns from Mixing.
 
-## Whole WAV files
+## Whole audio files
 
-Drop files over the arrangement to place them at the snapped horizontal position. Elsewhere use the playhead. File → Import WAV as Tracks uses the playhead too. Each file gets a new named track and one undo removes the batch. For a library asset choose Assets → New Track at Playhead. Right-click the header for Remove WAV from Track. Check [PCM limits](../engineering/audio-assets.md).
+Drop files over the arrangement to place them at the snapped horizontal position. Elsewhere use the playhead. File → Import Audio as Tracks uses the playhead too. Each file gets a new named track and one undo removes the batch. For a library asset choose Assets → New Track at Playhead. Right-click the header for Remove Audio from Track. Check [formats and memory limits](../engineering/audio-assets.md).

@@ -3,7 +3,7 @@
 - ID: workspace
 - Category: system
 - Scope: Desktop selection, local navigation and proposed layouts
-- Reviewed: ed4982cfcb62d05188581135c9f8542686c5e61c
+- Reviewed: 62f61fff154a1bbc5fe8c14f271b96341ed18e7e
 - Implementation: partial
 - Evidence: [MIDI exercises](../verification/windows-midi.md) and [offscreen audit](../design/audit.md) leave physical DPI open. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Workspace state](../../modules/ui/core/WorkspaceState.hpp), [desktop contract](../specifications/15-user-interface.md), [interactions](../design/interaction-model.md)
@@ -23,3 +23,5 @@ Ctrl+M now shows the [signal path](../../modules/ui/workspace/SignalPath.hpp). T
 A pinned bus is local context. Its gain and insert chain belong to the saved project. The [close guard](../verification/windows-routing.md#group-only-close-regression) compares group content even when tracks are unchanged.
 
 Double-click the track column to name a track. Shift-double-click a parent for a child. Ctrl+R opens the floating rack. Transport sits below the workspace. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).
+
+Double-click the displayed BPM to edit the active tempo point. Drop supported audio files as one batch. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).

@@ -5,3 +5,5 @@
 Keep owner visual and musical acceptance open. QA-001 still needs physical keyboard, mixed-DPI and assistive technology coverage. ROUTE-001 and PLUGIN-001 remain VERIFY and RT-001 remains PARTIAL. See [handoff](../agents/handoff.md).
 
 Owner follow-up on ed4982c extends UX-001 to named tracks and subtracks, bottom transport and a floating rack. AUDIO-001 is PARTIAL for whole-file [WAV placements](../decisions/0025-track-lanes.md). Recording remains open.
+
+UX-001 and ASSET-001 now include editable transport BPM, multi-format import and full-song [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import). Review exact restoration and alignment with owner files.

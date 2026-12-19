@@ -23,7 +23,7 @@ Meter points start on whole bar boundaries as measured under the preceding meter
 
 Additions require a positive tick. Initial points can be edited. A move of the initial point to tick zero is a no-op. Any actual move or removal of it is invalid. IDs are decimal strings in IPC and MCP. Operations use `project.write`, with revision-bound preview, atomic commit and shared undo/redo. Receipts return `createdTiming` in allocation order. Preview and failure consume no IDs. Undo retains the allocator watermark. Unknown IDs return `missing`, malformed input returns `format`, invalid map relationships return `invalid`, exhausted capacity returns `limit` and stale writes return `conflict`.
 
-`project.set-tempo` retains its existing behavior when the map has one point. With more than one explicit point it returns `invalid` and directs callers to `tempo.edit-point`. The control labeled **Initial BPM** and the project inspector explicitly edit the point at zero. The effective BPM display follows the playhead independently of the marker editor.
+`project.set-tempo` retains its existing behavior when the map has one point. With more than one explicit point it returns `invalid` and directs callers to `tempo.edit-point`. The project inspector edits the point at zero. Double-click the transport BPM to edit the point active when the editor opens. The editor retains its ID and base revision during playback. Enter or focus loss commits. Escape cancels.
 
 ## Numerical contract
 
@@ -40,7 +40,7 @@ The transport's third musical position field shows which quarter of the meter-de
 ## Desktop walkthrough
 
 1. Choose **File → Open Lantern Crossing** for an editable copy, or start a blank project and create a MIDI track and pattern. Use **Duplicate Linked** for repetitions.
-2. Set **Initial BPM** in the transport. Open **Conductor** above the arrangement. Double-click a tempo lane position to add a point. Use the BPM and Project tick fields to set exact values. Right-click a marker to edit, move or remove it.
+2. At tick zero, double-click the transport BPM to set the initial tempo. Open **Conductor** above the arrangement. Double-click a tempo lane position to add a point. Use the BPM and Project tick fields to set exact values. Right-click a marker to edit, move or remove it.
 3. Double-click the Meter lane near a bar start and choose 3/4 or 6/8. The editor proposes the nearest bar boundary. If the proposed edit would leave a later point off a bar boundary, the edit is rejected.
 4. Click the ruler to seek. With the conductor visible and the arrangement focused, use Alt+Left/Right to step through bar boundaries. Alt+T and Alt+M open the tempo and meter actions at the playhead. Read the effective BPM, time signature, bar position and elapsed time in the transport.
 5. Play across the changes. In Lantern Crossing the first acceleration is at bar 3 and the 6/8 bridge starts at bar 5. The introduction reprises in 4/4 at bar 9 with an independent variation. Sustained crossing tones in the third track span tempo boundaries.

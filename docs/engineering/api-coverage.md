@@ -73,3 +73,5 @@ L1–L3 and L5 use checked preview, commit and in-session history. Reads need pr
 Group edits participate in the shared desktop dirty flag. The [close regression](../verification/windows-routing.md#group-only-close-regression) exercises the desktop path. No new operation or wire change.
 
 API 1 routing adds `tracks.add-child parent:trackId name:string` and `tracks.set-audio track:trackId asset:audioAssetId start:tick`. Use a manifest ID or clear with asset and start both zero. Read `parent`, `audioAsset` and `audioStart` via `routing.list`. Remote calls cannot import local paths. Workspace selection and pane visibility stay local.
+
+Inline BPM uses the existing `tempo.edit-point` at a captured ID and revision. Desktop conversion precedes the existing admission batch. Stored media still uses `audio/wav`. API 1 adds no file access or operations. See [import contract](audio-assets.md).
