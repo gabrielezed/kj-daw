@@ -15,6 +15,15 @@ public:
         setMouseClickGrabsKeyboardFocus(true);
     }
 
+    std::function<void(TrackId, int)> create_track;
+    void reveal(TrackId id) {
+        const auto& tracks = state.view.project->tracks;
+        const auto it = std::ranges::find(tracks, id, &Track::id);
+        if (it == tracks.end()) return;
+        const auto y = row(static_cast<int>(it - tracks.begin()));
+        scroll_y += std::min(0, y - lane_top()) + std::max(0, y + lane_height - getHeight());
+        viewport_changed();
+    }
     std::function<void(Tick)> seek;
     std::function<void(const juce::String&)> report;
     std::function<void()> pianoOpened;
@@ -41,7 +50,50 @@ public:
         repaint();
         return in_progress;
     }
-    void viewport_changed() { clamp_scroll(); repaint(); }
+    void viewport_changed() {
+        clamp_scroll();
+        const auto& tracks = state.view.project->tracks;
+        std::size_t visible = 0;
+        for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
+            const auto& track = tracks[static_cast<std::size_t>(i)];
+            const auto y = row(i) + (lane_height - 24) / 2;
+            if (y < lane_top() || y + 24 > getHeight()) continue;
+            if (visible == switches.size()) {
+                auto& pair = switches.emplace_back(std::make_unique<Switches>());
+                for (auto* button : {&pair->mute, &pair->solo}) {
+                    addChildComponent(button);
+                    button->onClick = [this, controls = pair.get(), button] {
+                        const auto id = controls->id;
+                        const auto base = controls->base;
+                        const bool next = !button->getToggleState();
+                        perform([&] {
+                            const Command command = button == &controls->solo ? Command{SetTrackSolo{id, next}}
+                                                                               : Command{SetTrackMute{id, next}};
+                            state.commit(std::span(&command, 1), base);
+                        });
+                    };
+                }
+            }
+            auto& pair = *switches[visible++];
+            pair.id = track.id;
+            pair.base = state.view.revision;
+            auto bind = [&](juce::TextButton& button, bool solo, bool enabled, int x) {
+                button.setBounds(x, y, 24, 24);
+                button.setVisible(true);
+                button.setToggleState(enabled, juce::dontSendNotification);
+                const auto label = (solo ? "Solo " : "Mute ") + juce::String(track.name);
+                button.setTitle(label);
+                button.setTooltip(label);
+            };
+            bind(pair.mute, false, track.mix.mute, header_width - 56);
+            bind(pair.solo, true, track.mix.solo, header_width - 29);
+        }
+        for (; visible < switches.size(); ++visible) {
+            switches[visible]->mute.setVisible(false);
+            switches[visible]->solo.setVisible(false);
+        }
+        repaint();
+    }
     void reset() { cancel(); timeline.offset = 0; scroll_y = 0; }
 
     void paint(juce::Graphics& g) override {
@@ -68,9 +120,18 @@ public:
             g.setColour(colour);
             g.fillRect(0, y, 5, lane_height - 1);
             text(g, juce::String(i + 1).paddedLeft('0', 2), {10, y + 4, 22, 21}, p.muted, 12, true);
-            text(g, track.name, {35, y + 4, header_width - 40, 21}, p.ink, 14, true);
+            int indent = 0;
+            for (auto parent = track.parent; parent.value;) {
+                const auto ancestor = std::ranges::find(tracks, parent, &Track::id);
+                if (ancestor == tracks.end()) break;
+                g.setColour(track_colour(parent.value));
+                g.fillRect(33 + indent, y + 1, 2, lane_height - 2);
+                indent += 8;
+                parent = ancestor->parent;
+            }
+            text(g, track.name, {35 + indent, y + 4, header_width - 95 - indent, 21}, p.ink, 14, true);
             if (lane_height >= 40)
-                text(g, juce::String(device_label(state.devices, track.instrument)), {35, y + 25, header_width - 39, 17}, p.muted, 12);
+                text(g, track.audio.value && track.clips.empty() ? juce::String("WAV") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
             g.setColour(p.line);
             g.drawHorizontalLine(y + lane_height - 1, 0, static_cast<float>(getWidth()));
         }
@@ -85,11 +146,12 @@ public:
                 const auto banner = juce::Rectangle<int>{0, lane_top(), getWidth() - header_width, 44};
                 g.setColour(p.panel);
                 g.fillRect(banner);
-                text(g, "Add a MIDI track or open the Rack to start a pattern", banner.reduced(16, 0), p.ink, 14);
+                text(g, "Drop a WAV here or double-click the track column", banner.reduced(16, 0), p.ink, 14);
             }
             g.reduceClipRegion(0, lane_top(), getWidth() - header_width, getHeight() - lane_top());
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
                 const auto& track = tracks[static_cast<std::size_t>(i)];
+                if (track.audio.value) paint_audio(g, track, row(i));
                 for (const auto& clip : track.clips) {
                     const bool dragged = drag && drag->changed && state.selection.clips.contains(clip.id);
                     const bool active = state.selection.clips.contains(clip.id);
@@ -137,6 +199,14 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
+        if (e.x < header_width && e.getNumberOfClicks() > 1 && create_track) {
+            const auto index = lane_at(e.y);
+            const auto& items = state.view.project->tracks;
+            const auto parent = e.mods.isShiftDown() && index >= 0 && index < static_cast<int>(items.size())
+                ? items[static_cast<std::size_t>(index)].id : TrackId{};
+            create_track(parent, e.y);
+            return;
+        }
         if (conductor && e.y >= ruler_height && e.y < conductor_bottom() && e.x >= header_width) {
             timing_mouse(e);
             return;
@@ -284,6 +354,8 @@ public:
 private:
     WorkspaceState& state;
     Theme& theme;
+    struct Switches { TrackId id{}; Revision base{}; juce::TextButton mute{"M"}, solo{"S"}; };
+    std::vector<std::unique_ptr<Switches>> switches;
     int scroll_y{};
     ClipId hover;
 
@@ -344,6 +416,38 @@ private:
     void timing_menu(bool tempo, Tick, std::uint64_t id, juce::Point<int> screen);
     void timing_dialog(bool tempo, Tick, std::uint64_t id, Revision, std::uint64_t generation);
 
+    void paint_audio(juce::Graphics& g, const Track& track, int y) const {
+        const auto* asset = find_asset(*state.view.project, track.audio);
+        if (!asset) return;
+        const auto& p = theme.colors;
+        const auto& clock = state.elapsed();
+        const auto start = clock.frame(track.audio_start).value;
+        const auto& meta = asset->metadata;
+        const auto at = [&](std::size_t bin) {
+            const auto time = start + (meta.frames * 1000 * bin) / (meta.rate * asset_waveform_bins);
+            return timeline.x(clock.tick({time}).value);
+        };
+        const auto left = timeline.x(track.audio_start.value);
+        const auto right = std::max(left + 3, at(asset_waveform_bins));
+        const auto tint = track_colour(track.id.value);
+        juce::Graphics::ScopedSaveState save(g);
+        const juce::Rectangle<float> box{left, static_cast<float>(y + 2), right - left, static_cast<float>(lane_height - 4)};
+        g.reduceClipRegion(box.getSmallestIntegerContainer());
+        g.setColour(p.panel.interpolatedWith(tint, 0.32f));
+        g.fillRect(box);
+        if (right - left > 36) text(g, asset->content ? juce::String(asset->name) : "Missing WAV", {static_cast<int>(left) + 5, y + 2, 300, 15},
+             asset->content ? p.ink : p.danger, 12, true);
+        if (!asset->content) return;
+        const auto bins = asset->content->waveform();
+        const auto half = static_cast<float>(lane_height - 21) * 0.5f;
+        g.setColour(tint.interpolatedWith(p.ink, 0.58f));
+        for (std::size_t i = 0; i < bins.size(); ++i) {
+            const auto x = at(i);
+            g.fillRect(x, static_cast<float>(y + 18) + half * (1 - bins[i].high),
+                       std::max(1.0f, at(i + 1) - x), std::max(1.0f, half * (bins[i].high - bins[i].low)));
+        }
+    }
+
     void paint_clip(juce::Graphics& g, const Palette& p, const Track& track, const MidiClip& clip,
                     int lane, std::int64_t start, std::int64_t length, bool active, float opacity) const {
         const auto x = timeline.x(start);
@@ -395,6 +499,10 @@ private:
             m.addItem(7, "Make Unique");
             m.addItem(3, "Delete Clip");
         } else {
+            m.addItem(8, "Add Subtrack...");
+            const auto& tracks = state.view.project->tracks;
+            const auto item = std::ranges::find(tracks, track, &Track::id);
+            if (item != tracks.end() && item->audio.value) m.addItem(9, "Remove WAV from Track");
             m.addItem(5, "Track Properties...");
             m.addItem(4, "Delete Track");
         }
@@ -420,6 +528,8 @@ private:
                 } else if (result == 3) w.commit({RemoveClip{clip}});
                 else if (result == 4) w.commit({RemoveTrack{track}});
                 else if (result == 5 && guard->properties) guard->properties(anchor);
+                else if (result == 9) w.commit({SetTrackAudio{track, {}, {}}});
+                else if (result == 8 && guard->create_track) guard->create_track(track, anchor.y);
                 else if (result == 7) w.commit({MakeUnique{clip}});
             });
         });

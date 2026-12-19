@@ -84,7 +84,7 @@ public:
         }
         if (used == 0 && track != project.tracks.end()) {
             const auto id = track->id;
-            title = "MIDI Track";
+            title = "Track";
             add("Name", track->name, [this, id](auto value) { dispatch(RenameTrack{id, value.toStdString()}); });
             add("Clips", juce::String(track->clips.size()), {});
         }

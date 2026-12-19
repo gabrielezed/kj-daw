@@ -24,12 +24,12 @@ enum Action {
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, example_action = 1000
+    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, import_tracks, add_child, example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
 
-class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
+class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::MenuBarModel, private juce::Timer {
 public:
     explicit Workspace(const DeviceCatalog&, juce::PropertiesFile* preferences = nullptr, bool silent_audio = false,
                        std::span<const ExampleProject> examples = {});
@@ -38,6 +38,8 @@ public:
     void paint(juce::Graphics&) override;
     bool keyPressed(const juce::KeyPress&) override;
 
+    bool isInterestedInFileDrag(const juce::StringArray&) override;
+    void filesDropped(const juce::StringArray&, int, int) override;
     void request_close(std::function<void()> continuation);
     void request_app_close(std::function<void()> continuation);
     void stop_live();
@@ -191,9 +193,21 @@ private:
     BrowserDivider divider{*this};
     int browser_width{256};
     Splitter splitter;
-    Splitter rack_splitter{"Resize Channel Rack"};
+    class RackWindow final : public juce::DocumentWindow {
+    public:
+        RackWindow() : DocumentWindow("Channel Rack", juce::Colours::black, closeButton, false) {
+            setResizable(true, true);
+            setResizeLimits(720, 210, 2400, 1200);
+            setTitleBarHeight(27);
+        }
+        void closeButtonPressed() override { if (dismiss) dismiss(); }
+        std::function<void()> dismiss;
+    } rack_window;
+    juce::TextEditor track_name;
+    void name_track(TrackId parent, int y);
+    void select_track(TrackId);
     TimelineScroll arrange_scroll, roll_scroll;
-    juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ MIDI Track"},
+    juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
@@ -232,7 +246,8 @@ private:
         rack_button{"Rack"}, notes_button{"Notes"};
     juce::Label project_title, playback_target;
     int lower_height{285};
-    int rack_height{245};
+    int rack_height{320};
+    bool rack_positioned{};
     std::uint64_t current_generation{};
     Revision layout_revision{~Revision{}};
     std::optional<Revision> tempo_edit_base;
@@ -240,7 +255,13 @@ private:
 
     juce::StringArray getMenuBarNames() override;
     juce::PopupMenu getMenuForIndex(int index, const juce::String&) override;
-    void menuItemSelected(int action, int) override { dispatch(action); }
+    void menuItemSelected(int action, int) override {
+        if (action == add_track) {
+            show_mixer = false;
+            resized();
+            name_track({}, ruler_height);
+        } else dispatch(action);
+    }
     void timerCallback() override;
     void dispatch(int action);
     void refresh();
@@ -258,8 +279,8 @@ private:
     void start_wave_export(WaveDestination, bool stereo, bool replace);
     void cancel_wave_export();
     void update_export_progress();
-    void choose_assets(AudioAssetId restore = {});
-    void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base);
+    void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});
+    void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {});
     void audio_settings();
     void show_properties(juce::Point<int> anchor);
     void close_properties();

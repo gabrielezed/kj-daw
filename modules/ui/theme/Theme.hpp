@@ -75,14 +75,47 @@ public:
     void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& base,
                               bool hover, bool down) override {
         const auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
-        const auto tone = button.getToggleState() && button.getButtonText() == "Mute" ? colors.danger :
-                          button.getToggleState() && (button.getButtonText() == "Solo" || button.getButtonText() == "Bypass")
+        if (button.getComponentID().startsWith("transport-")) {
+            const auto face = bounds.withSizeKeepingCentre(35.0f, 35.0f);
+            g.setColour(colors.backdrop);
+            g.fillEllipse(face.expanded(1.0f));
+            const auto surface = button.getToggleState() ? colors.accent : colors.panel.interpolatedWith(colors.ink, hover ? 0.21f : 0.1f);
+            g.setGradientFill(juce::ColourGradient(surface.brighter(down ? 0.0f : 0.14f), 0, face.getY(),
+                surface.darker(0.18f), 0, face.getBottom(), false));
+            g.fillEllipse(face);
+            g.setColour(button.hasKeyboardFocus(false) ? colors.focus : colors.line);
+            g.drawEllipse(face, 1.3f);
+            return;
+        }
+        const auto tone = button.getToggleState() && (button.getButtonText() == "Mute" || button.getButtonText() == "M") ? colors.danger :
+                          button.getToggleState() && (button.getButtonText() == "Solo" || button.getButtonText() == "S" || button.getButtonText() == "Bypass")
                               ? colors.focus : base;
         g.setColour(tone.interpolatedWith(colors.ink, down ? 0.22f : hover ? 0.13f : 0.0f)
                         .withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.42f));
-        g.fillRect(bounds);
+        g.fillRoundedRectangle(bounds, 4.0f);
         g.setColour(button.hasKeyboardFocus(false) ? colors.focus : colors.line);
-        g.drawRect(bounds, button.hasKeyboardFocus(false) ? 2.0f : 0.7f);
+        if (button.hasKeyboardFocus(false) || hover || down)
+            g.drawRoundedRectangle(bounds, 4.0f, button.hasKeyboardFocus(false) ? 2.0f : 1.0f);
+    }
+    void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool hover, bool down) override {
+        if (!button.getComponentID().startsWith("transport-")) {
+            LookAndFeel_V4::drawButtonText(g, button, hover, down);
+            return;
+        }
+        const auto centre = button.getLocalBounds().getCentre().toFloat();
+        const auto x = centre.x, y = centre.y + (down ? 1.0f : 0.0f);
+        const auto action = button.getButtonText();
+        g.setColour(button.getToggleState() ? colors.well : action == "Play" ? colors.meter : colors.ink);
+        if (action == "Play") {
+            juce::Path triangle;
+            triangle.addTriangle(x - 5, y - 9, x + 9, y, x - 5, y + 9);
+            g.fillPath(triangle);
+        } else if (action == "Pause") {
+            for (float dx : {-6.0f, 2.0f}) g.fillRoundedRectangle(x + dx, y - 8, 4, 16, 1);
+        } else if (action == "Cancel") {
+            g.drawLine(x - 6, y - 6, x + 6, y + 6, 2);
+            g.drawLine(x - 6, y + 6, x + 6, y - 6, 2);
+        } else g.fillRoundedRectangle(x - 7, y - 7, 14, 14, 1.5f);
     }
     juce::Font getTextButtonFont(juce::TextButton&, int) override { return font(13, true); }
     juce::Font getComboBoxFont(juce::ComboBox&) override { return font(13); }
@@ -110,7 +143,9 @@ public:
         }
         const int thumb = juce::roundToInt(pos);
         g.setColour(slider.hasKeyboardFocus(true) ? colors.focus : colors.ink);
-        g.fillRect(centre - 14, thumb - 9, 28, 18);
+        g.setGradientFill(juce::ColourGradient(colors.ink.darker(0.28f), 0, static_cast<float>(thumb - 11),
+            colors.ink.brighter(0.15f), 0, static_cast<float>(thumb + 11), false));
+        g.fillRoundedRectangle(static_cast<float>(centre - 14), static_cast<float>(thumb - 10), 28, 20, 3);
         g.setColour(colors.panel);
         g.fillRect(centre - 14, thumb - 1, 28, 2);
     }

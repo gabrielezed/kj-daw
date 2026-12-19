@@ -9,7 +9,7 @@ namespace kj::ui {
 
 inline constexpr std::int64_t bar = 4 * ticks_per_quarter;
 inline constexpr int ruler_height = 26;
-inline constexpr int header_width = 152;
+inline constexpr int header_width = 212;
 inline constexpr int keyboard_width = 78;
 inline constexpr int velocity_height = 70;
 

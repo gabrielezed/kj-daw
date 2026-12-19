@@ -258,6 +258,16 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
     try {
         require(folder.createDirectory().wasOk(), "Cannot create screenshot directory");
         setSize(1280, 800);
+        const auto layers = folder.getChildFile("layers.kj");
+        if (layers.existsAsFile()) {
+            require(load(layers, true), "Cannot load audio arrangement");
+            dark = true;
+            change_theme();
+            require(image(*this, folder.getChildFile("tracks.png"), 1), "Audio view failed");
+            show_channel_rack();
+            require(image(*this, folder.getChildFile("floating.png"), 1), "Rack popup failed");
+            return true;
+        }
         require(image(*this, folder.getChildFile("empty-light-1280x800.png"), 1), "Empty screenshot failed");
         const auto capture_matrix = [&](const juce::String& prefix) {
             for (const bool night : {false, true}) {
@@ -362,7 +372,8 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             require(objects.size() == 4 && objects[0].copyFileTo(source), "Cannot stage original WAV input");
             setSize(1280, 800);
             dispatch(assets_view);
-            import_assets({source}, {}, state.generation, state.view.revision);
+            require(!isInterestedInFileDrag({"demo.mp3"}), "Unsupported file drag accepted");
+            filesDropped({source.getFullPathName()}, arrangement.getX() + header_width, arrangement.getY() + 50);
         }
         if (asset_busy) {
             require(step < 500, "Desktop import did not complete");
@@ -372,6 +383,13 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             return;
         }
         require(state.view.project->assets.size() == 1, "The selected WAV was not admitted");
+        require(state.view.project->tracks.size() == 1 && state.view.project->tracks.front().audio.value != 0,
+                "WAV drop did not create an audio region");
+        require(image(*this, folder.getChildFile("dropped-wave.png"), 1), "Drop capture failed");
+        dispatch(undo);
+        require(state.view.project->tracks.empty() && state.view.project->assets.empty(), "Drop undo split the transaction");
+        dispatch(redo);
+        state.commit({RemoveTrack{state.view.project->tracks.front().id}});
         const auto id = state.view.project->assets.front().id;
         const auto* asset = find_asset(*state.view.project, id);
         require(asset && asset->content && !asset->content->waveform().empty(), "Missing decoded asset waveform");
@@ -695,6 +713,25 @@ bool Workspace::verify(const juce::File& folder) {
         require(run.createDirectory().wasOk(), "Cannot create verification directory");
         setSize(1280, 800);
         dispatch(new_project);
+        arrangement.mouseDown(mouse(arrangement, {18, ruler_height + 12}, 2));
+        require(track_name.isVisible(), "Double-click missed track naming");
+        track_name.setText("Band", false);
+        track_name.onReturnKey();
+        const auto band = state.selection.track;
+        dispatch(add_child);
+        track_name.setText("Guitar", false);
+        track_name.onReturnKey();
+        require(state.view.project->tracks.size() == 2 && state.view.project->tracks.back().parent == band,
+                "Subtrack was not linked");
+        auto* mute_track = control<juce::TextButton>(arrangement, "Mute Guitar");
+        require(mute_track, "Missing arrangement mute");
+        mute_track->onClick();
+        require(state.view.project->tracks.back().mix.mute, "Mute changed the wrong track");
+        dispatch(undo);
+        dispatch(undo);
+        dispatch(undo);
+        require(!state.dirty(), "Track creation did not undo cleanly");
+        dispatch(new_project);
         Session mirror(Project{"Untitled", 120'000, 1, {}}, state.devices);
         const auto api = [&](const std::string& line) {
             std::istringstream input("KJ-EDIT 1\n" + line + "\n");
@@ -702,7 +739,7 @@ bool Workspace::verify(const juce::File& folder) {
             require(*result.state.project == *state.view.project, ("GUI/API mismatch: " + line).c_str());
         };
         dispatch(add_track);
-        api("tracks.add \"MIDI 1\"");
+        api("tracks.add \"Track 1\"");
         const juce::Point<int> lane{header_width + 4, ruler_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane, 2));
         require(state.view.project->tracks.front().clips.size() == 1, "Arrangement create failed");
@@ -817,7 +854,7 @@ bool Workspace::verify(const juce::File& folder) {
         require(state.view.revision == quantized, "Quantize no-op created a revision");
         const auto clip_id = state.selection.clip;
         dispatch(add_track);
-        api("tracks.add \"MIDI 2\"");
+        api("tracks.add \"Track 2\"");
         const auto moved = juce::Point<int>{header_width + 56, ruler_height + arrangement.lane_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane));
         const auto move_base = state.view.revision;
