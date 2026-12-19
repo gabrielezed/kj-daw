@@ -3,6 +3,7 @@
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "ItemProperties.hpp"
+#include <kj/playback.hpp>
 #include <map>
 #include <numbers>
 #include <optional>
@@ -1168,7 +1169,8 @@ private:
                 text(g, (asset->content ? juce::String(asset->name) : juce::String("Missing audio")) +
                         (region.muted ? "  [muted]" : "") + (region.reversed ? "  [reversed]" : "") +
                         (region.group ? "  [group " + juce::String(static_cast<int>(region.group)) + "]" : juce::String()) +
-                        (region.gain != 0 && !region.muted ? "  " + juce::String(region.gain / 100.0, 1) + " dB" : juce::String()),
+                        (region.gain != 0 && !region.muted ? "  " + juce::String(region.gain / 100.0, 1) + " dB" : juce::String()) +
+                        (region.take_gain != 0 ? "  [norm " + juce::String(region.take_gain / 100.0, 1) + " dB]" : juce::String()),
                      {static_cast<int>(std::max(left, 0.0f)) + 5, static_cast<int>(y), 300, 15},
                      (asset->content ? p.ink : p.danger).withAlpha(opacity), 12, true);
         }
@@ -1356,7 +1358,7 @@ public:
                     const auto& next = items[j];
                     const bool same = next.asset == merged.asset && next.gain == merged.gain && next.muted == merged.muted &&
                                       next.reversed == merged.reversed && next.colour == merged.colour &&
-                                      next.group == merged.group;
+                                      next.group == merged.group && next.take_gain == merged.take_gain;
                     const bool adjacent = c.frame(next.start).value == c.frame(merged.start).value + merged.frames;
                     const bool continuous = merged.reversed ? next.offset + next.frames == merged.offset
                                                             : merged.offset + merged.frames == next.offset;
@@ -1393,6 +1395,20 @@ public:
                     if (selected) state.selection.regions.insert(member.id);
                     else state.selection.regions.erase(member.id);
                 }
+    }
+
+    // Sets the take gain of each selected audio item so its peak reaches 0 dBFS, or resets it (ADR-034).
+    std::size_t normalize_selection(bool reset) {
+        std::vector<Command> commands;
+        for (const auto id : state.selection.regions)
+            if (const auto* region = find_region(*state.view.project, id))
+                commands.emplace_back(SetTakeGain{id, reset ? 0 : normalized_take_gain(*state.view.project, *region)});
+        if (commands.empty()) {
+            if (report) report("Select audio items to normalize.");
+            return 0;
+        }
+        state.commit(commands, state.view.revision);
+        return commands.size();
     }
 
     // Puts the selected audio items in a new group, or removes them from their groups. Returns the item count.
@@ -1433,6 +1449,8 @@ private:
         m.addItem(2, "Duplicate Region");
         m.addItem(7, "Mute Item", true, item->muted);
         m.addItem(8, "Reverse Item", true, item->reversed);
+        m.addItem(12, "Normalize Item");
+        m.addItem(13, "Reset Take Gain", item->take_gain != 0);
         m.addItem(10, "Group Items    Ctrl+G", state.selection.regions.size() > 1);
         m.addItem(11, "Remove Items from Group    Ctrl+Shift+G", item->group != 0);
         juce::PopupMenu colours;
@@ -1464,7 +1482,8 @@ private:
                     const auto ids = w.commit({AddAudioRegion{owner->id, copy.asset, end, copy.offset, copy.frames}});
                     const AudioRegionId made{ids.front()};
                     w.commit({SetRegionFades{made, copy.fade_in, copy.fade_out},
-                              SetRegionProperties{made, copy.gain, copy.muted, copy.reversed, copy.colour}});
+                              SetRegionProperties{made, copy.gain, copy.muted, copy.reversed, copy.colour},
+                              SetTakeGain{made, copy.take_gain}});
                     w.selection.choose_region(owner->id, made, false);
                     w.publish();
                 } else if (result == 3) w.commit({RemoveAudioRegion{region}});
@@ -1475,6 +1494,7 @@ private:
                 else if (result == 8) w.commit({SetRegionProperties{region, found->gain, found->muted, !found->reversed, found->colour}});
                 else if (result == 9) guard->heal_splits(*owner);
                 else if (result == 10 || result == 11) guard->group_selection(result == 10);
+                else if (result == 12 || result == 13) guard->normalize_selection(result == 13);
                 else if (result >= 100 && result < 100 + static_cast<int>(ItemProperties::colours.size()))
                     w.commit({SetRegionProperties{region, found->gain, found->muted, found->reversed,
                                                   ItemProperties::colours[static_cast<std::size_t>(result - 100)]}});

@@ -184,7 +184,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             const auto& meta = media->metadata;
             const auto end = begin + (region.frames * rate + meta.rate - 1) / meta.rate;
             plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), region.offset, region.frames,
-                                    region.fade_in, region.fade_out, region.muted ? 0.0f : linear_gain(region.gain),
+                                    region.fade_in, region.fade_out, region.muted ? 0.0f : linear_gain(region.gain) * linear_gain(region.take_gain),
                                     region.reversed});
             plan.frames = std::max(plan.frames, end);
         }
@@ -872,7 +872,7 @@ GluedAudio glue_regions(const Project& project, std::span<const AudioRegion> reg
         const auto& meta = content.metadata();
         const auto samples = content.samples();
         const auto begin = clock.frame(region.start).value - origin;
-        const auto gain = region.gain <= silent_gain ? 0.0f : std::pow(10.0f, static_cast<float>(region.gain) / 2000.0f);
+        const auto gain = linear_gain(region.gain) * linear_gain(region.take_gain);
         for (std::uint64_t at = 0; at < region.frames; ++at) {
             const auto source = region.reversed ? region.offset + region.frames - 1 - at : region.offset + at;
             auto level = gain;
@@ -887,6 +887,20 @@ GluedAudio glue_regions(const Project& project, std::span<const AudioRegion> reg
         }
     }
     return glued;
+}
+
+int normalized_take_gain(const Project& project, const AudioRegion& region, int target) {
+    const auto* asset = find_asset(project, region.asset);
+    if (!asset || !asset->content) throw Error(ErrorCode::invalid, "Normalizing needs available audio");
+    const auto& content = *asset->content;
+    float peak = 0;
+    for (unsigned channel = 0; channel < content.metadata().channels; ++channel) {
+        const auto summary = content.summarize(channel, region.offset, region.offset + region.frames);
+        peak = std::max({peak, std::abs(summary.low), std::abs(summary.high)});
+    }
+    if (peak <= 0) return 0;
+    const auto gain = static_cast<int>(std::lround(target - 2000.0 * std::log10(static_cast<double>(peak))));
+    return std::clamp(gain, silent_gain + 1, max_take_gain);
 }
 
 } // namespace kj

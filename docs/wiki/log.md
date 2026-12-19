@@ -2,6 +2,7 @@
 
 ## 2026-12-19
 
+- AUDIO-002 take gain and item normalization ([ADR-034](../decisions/0034-item-takes.md)), project format 15, `audio-regions.set-take-gain`.
 - AUDIO-002 glue: Alt+G renders selected items into a new asset (`glue_regions`, `AssetMedia::create`). Item gain now also applies during a fade-in.
 - AUDIO-002 item groups: project format 14, `audio-regions.set-group`, Control+G and Control+Shift+G.
 - AUDIO-002 area copy: Control+C/X copy or cut the time selection; pasted audio items keep their properties and fades.

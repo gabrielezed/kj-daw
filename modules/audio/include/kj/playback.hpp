@@ -264,6 +264,8 @@ struct GluedAudio {
     std::vector<float> samples;
 };
 GluedAudio glue_regions(const Project&, std::span<const AudioRegion>);
+// Take gain that brings the item's sample peak to the target in centi-dBFS, read from the asset's peak cache (ADR-034).
+int normalized_take_gain(const Project&, const AudioRegion&, int target = 0);
 void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float> output) noexcept;
 // Equal-size output spans of at most playback_block frames. Track peaks accumulate at the post-pan tap.
 // With mix.latency D the output at frame F presents the arrangement at F - D and processing

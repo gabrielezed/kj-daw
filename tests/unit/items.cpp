@@ -10,6 +10,7 @@
 
 #include <fstream>
 #include <random>
+#include <ranges>
 #include <sstream>
 
 namespace {
@@ -110,7 +111,8 @@ TEST_CASE("Item properties survive save, load and the edit API", "[unit][items]"
     auto state = ramp(session);
     const auto region = state.project->tracks[0].regions[0].id.value;
     std::istringstream edit("KJ-EDIT 1\naudio-regions.set-properties " + std::to_string(region) + " -350 1 1 16711680\n"
-                            "audio-regions.set-group " + std::to_string(region) + " 7\n");
+                            "audio-regions.set-group " + std::to_string(region) + " 7\n"
+                            "audio-regions.set-take-gain " + std::to_string(region) + " 250\n");
     state = session.commit(state.revision, read_batch(edit)).state;
     const auto& item = state.project->tracks[0].regions[0];
     CHECK(item.gain == -350);
@@ -118,11 +120,12 @@ TEST_CASE("Item properties survive save, load and the edit API", "[unit][items]"
     CHECK(item.reversed);
     CHECK(item.colour == 0xff0000);
     CHECK(item.group == 7);
+    CHECK(item.take_gain == 250);
     std::stringstream file;
     write_project(file, *state.project);
     unsigned format{};
     const auto loaded = read_project(file, &format);
-    CHECK(format == 14);
+    CHECK(format == 15);
     CHECK(loaded.tracks[0].regions == state.project->tracks[0].regions);
 }
 
@@ -181,6 +184,23 @@ TEST_CASE("Glue renders items into one asset that plays the same", "[unit][items
     REQUIRE(state.project->tracks[0].regions.size() == 1);
     const auto after = mix_left(*state.project, 8000);
     for (std::size_t i = 0; i < 8000; i += 37) CHECK(after[i] == Catch::Approx(before[i]).margin(1e-4));
+}
+
+TEST_CASE("Normalization sets the take gain from the item's own peak", "[unit][items]") {
+    const auto catalog = empty();
+    Session session(Project{"Normalize", 120'000, 1, {}}, catalog);
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id;
+    state = session.commit(state.revision, std::array<Command, 1>{SplitAudioRegion{region, {960}}}).state;
+    const auto head = state.project->tracks[0].regions[0];
+    const auto gain = normalized_take_gain(*state.project, head);
+    // The first half peaks at 15996 / 32768, about -6.23 dBFS.
+    CHECK(gain == 623);
+    state = session.commit(state.revision, std::array<Command, 1>{SetTakeGain{head.id, gain}}).state;
+    const auto mixed = mix_left(*state.project, 4000);
+    const auto peak = std::ranges::max(mixed | std::views::transform([](float v) { return std::abs(v); }));
+    CHECK(peak == Catch::Approx(1.0f).margin(0.02f));
+    CHECK(state.project->tracks[0].regions[1].take_gain == 0);
 }
 
 } // namespace

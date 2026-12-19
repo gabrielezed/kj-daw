@@ -957,6 +957,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(group_items, "Group Items    Ctrl+G", arranging && state.selection.regions.size() > 1);
         m.addItem(ungroup_items, "Remove Items from Group    Ctrl+Shift+G", arranging && !state.selection.regions.empty());
         m.addItem(glue_items, "Glue Items    Alt+G", arranging && !state.selection.regions.empty());
+        m.addItem(normalize_items, "Normalize Items", arranging && !state.selection.regions.empty());
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
@@ -1253,6 +1254,10 @@ void Workspace::dispatch(int action) {
         else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
             edit_time_selection(action);
         else if (action == glue_items) glue_selection();
+        else if (action == normalize_items) {
+            if (const auto count = arrangement.normalize_selection(false))
+                report("Normalized " + juce::String(static_cast<int>(count)) + (count == 1 ? " item" : " items") + " to 0 dBFS peak", false);
+        }
         else if (action == group_items || action == ungroup_items) {
             if (const auto count = arrangement.group_selection(action == group_items))
                 report((action == group_items ? "Grouped " : "Ungrouped ") + juce::String(static_cast<int>(count)) + " items", false);
@@ -2637,6 +2642,7 @@ void Workspace::paste_items() {
                 if (d.gain || d.muted || d.reversed || d.colour)
                     properties.emplace_back(SetRegionProperties{region.id, d.gain, d.muted, d.reversed, d.colour});
                 if (d.fade_in || d.fade_out) properties.emplace_back(SetRegionFades{region.id, d.fade_in, d.fade_out});
+                if (d.take_gain) properties.emplace_back(SetTakeGain{region.id, d.take_gain});
                 goto next;
             }
     next:;
