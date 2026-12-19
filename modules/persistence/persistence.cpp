@@ -217,6 +217,15 @@ Project read_records(std::istream& stream, unsigned format) {
             if (format >= 14) track->regions.back().group = record.integer<std::uint32_t>();
             // Format 15 appends the take gain.
             if (format >= 15) track->regions.back().take_gain = record.integer<int>();
+            // Format 16 appends the active take position and the alternate takes as ASSET OFFSET GAIN triples.
+            if (format >= 16) {
+                auto& item = track->regions.back();
+                item.take = record.integer<std::uint32_t>();
+                const auto count = record.integer<std::uint32_t>();
+                if (count >= max_audio_takes) throw Error(ErrorCode::limit, "Too many audio takes");
+                for (std::uint32_t i = 0; i < count; ++i)
+                    item.takes.push_back({{record.integer<std::uint64_t>()}, record.integer<std::uint64_t>(), record.integer<int>()});
+            }
         } else if (format >= 8 && kind == "route" && track && !routed) {
             routed = true;
             track->output = {record.integer<std::uint64_t>()};
@@ -395,7 +404,10 @@ void write_project(std::ostream& stream, const Project& project) {
             emit([&](auto& line) {
                 line << "region " << region.id.value << ' ' << region.asset.value << ' ' << region.start.value << ' '
                      << region.offset << ' ' << region.frames << ' ' << region.fade_in << ' ' << region.fade_out << ' '
-                     << region.gain << ' ' << region.muted << ' ' << region.reversed << ' ' << region.colour << ' ' << region.group << ' ' << region.take_gain << '\n';
+                     << region.gain << ' ' << region.muted << ' ' << region.reversed << ' ' << region.colour << ' ' << region.group << ' ' << region.take_gain << ' ' << region.take << ' '
+                     << region.takes.size();
+                for (const auto& take : region.takes) line << ' ' << take.asset.value << ' ' << take.offset << ' ' << take.gain;
+                line << '\n';
             });
         if (track.output.value || track.send.value || track.send_gain)
             emit([&](auto& line) {

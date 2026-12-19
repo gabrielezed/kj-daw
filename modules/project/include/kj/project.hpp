@@ -122,6 +122,16 @@ inline constexpr std::size_t max_audio_regions = 4096;
 // A placement of a contiguous frame range of one audio asset. Offset and length are
 // counted in the asset's own frames so splits and trims stay sample-exact. AUDIO-002 fades
 // are also in asset frames from each end, use an equal-power curve and never overlap.
+// Format 16 alternate take of an audio item (ADR-034 phase 2). The item's own asset, offset and take gain are
+// the active take; alternates share its length and sample rate and are swapped in by SelectTake.
+inline constexpr std::size_t max_audio_takes = 16;
+struct AudioTake {
+    AudioAssetId asset;
+    std::uint64_t offset{};
+    int gain{};
+    bool operator==(const AudioTake&) const = default;
+};
+
 struct AudioRegion {
     AudioRegionId id;
     AudioAssetId asset;
@@ -138,6 +148,9 @@ struct AudioRegion {
     std::uint32_t group{};
     // Format 15 take gain in centi-dB, set by normalization and applied before the item gain (ADR-034).
     int take_gain{};
+    // Format 16 inactive takes, in order. The active take is position `take` among all takes.
+    std::vector<AudioTake> takes{};
+    std::uint32_t take{};
     bool operator==(const AudioRegion&) const = default;
 };
 

@@ -253,6 +253,15 @@ constexpr std::array operations{
     operation<[](Record& r) {
         return SetTakeGain{entity<AudioRegionId>(r), r.integer<int>()};
     }>("audio-regions.set-take-gain", "region:audioRegionId gain:i32"),
+    operation<[](Record& r) {
+        return AddTake{entity<AudioRegionId>(r), entity<AudioAssetId>(r), r.integer<std::uint64_t>(), flag(r)};
+    }>("audio-regions.add-take", "region:audioRegionId asset:audioAssetId offset:u64 select:u32"),
+    operation<[](Record& r) {
+        return SelectTake{entity<AudioRegionId>(r), r.integer<std::uint32_t>()};
+    }>("audio-regions.select-take", "region:audioRegionId index:u32"),
+    operation<[](Record& r) {
+        return RemoveTake{entity<AudioRegionId>(r), r.integer<std::uint32_t>(), flag(r)};
+    }>("audio-regions.remove-take", "region:audioRegionId index:u32 others:u32"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.

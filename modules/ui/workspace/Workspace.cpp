@@ -958,6 +958,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(ungroup_items, "Remove Items from Group    Ctrl+Shift+G", arranging && !state.selection.regions.empty());
         m.addItem(glue_items, "Glue Items    Alt+G", arranging && !state.selection.regions.empty());
         m.addItem(normalize_items, "Normalize Items", arranging && !state.selection.regions.empty());
+        m.addItem(next_take, "Next Take    T", arranging && !state.selection.regions.empty());
+        m.addItem(implode_takes, "Implode Items into Takes", arranging && state.selection.regions.size() > 1);
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
@@ -1088,6 +1090,11 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 'q' || code == 'Q') &&
         state.selection.piano && !state.selection.notes.empty()) {
         dispatch(quantize_notes);
+        return true;
+    }
+    if (!ctrl && !key.getModifiers().isAltDown() && (code == 't' || code == 'T') && !state.selection.piano &&
+        !state.selection.regions.empty()) {
+        dispatch(next_take);
         return true;
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 's' || code == 'S')) {
@@ -1254,6 +1261,11 @@ void Workspace::dispatch(int action) {
         else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
             edit_time_selection(action);
         else if (action == glue_items) glue_selection();
+        else if (action == next_take) arrangement.cycle_takes();
+        else if (action == implode_takes) {
+            if (const auto count = arrangement.implode_takes())
+                report("Imploded " + juce::String(static_cast<int>(count)) + (count == 1 ? " item" : " items") + " into takes", false);
+        }
         else if (action == normalize_items) {
             if (const auto count = arrangement.normalize_selection(false))
                 report("Normalized " + juce::String(static_cast<int>(count)) + (count == 1 ? " item" : " items") + " to 0 dBFS peak", false);
@@ -2643,6 +2655,13 @@ void Workspace::paste_items() {
                     properties.emplace_back(SetRegionProperties{region.id, d.gain, d.muted, d.reversed, d.colour});
                 if (d.fade_in || d.fade_out) properties.emplace_back(SetRegionFades{region.id, d.fade_in, d.fade_out});
                 if (d.take_gain) properties.emplace_back(SetTakeGain{region.id, d.take_gain});
+                // Alternates follow the active take; they keep their sources, offsets and gains.
+                for (std::uint32_t i = 0; i < d.takes.size(); ++i) {
+                    const auto& take = d.takes[i];
+                    properties.emplace_back(AddTake{region.id, take.asset, take.offset, true});
+                    properties.emplace_back(SetTakeGain{region.id, take.gain});
+                }
+                if (!d.takes.empty()) properties.emplace_back(SelectTake{region.id, 0});
                 goto next;
             }
     next:;

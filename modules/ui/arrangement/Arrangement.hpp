@@ -1170,7 +1170,9 @@ private:
                         (region.muted ? "  [muted]" : "") + (region.reversed ? "  [reversed]" : "") +
                         (region.group ? "  [group " + juce::String(static_cast<int>(region.group)) + "]" : juce::String()) +
                         (region.gain != 0 && !region.muted ? "  " + juce::String(region.gain / 100.0, 1) + " dB" : juce::String()) +
-                        (region.take_gain != 0 ? "  [norm " + juce::String(region.take_gain / 100.0, 1) + " dB]" : juce::String()),
+                        (region.take_gain != 0 ? "  [norm " + juce::String(region.take_gain / 100.0, 1) + " dB]" : juce::String()) +
+                        (region.takes.empty() ? juce::String() : "  [take " + juce::String(static_cast<int>(region.take) + 1) + "/" +
+                                                                 juce::String(static_cast<int>(region.takes.size()) + 1) + "]"),
                      {static_cast<int>(std::max(left, 0.0f)) + 5, static_cast<int>(y), 300, 15},
                      (asset->content ? p.ink : p.danger).withAlpha(opacity), 12, true);
         }
@@ -1411,6 +1413,64 @@ public:
         return commands.size();
     }
 
+    // Makes the next take active on every selected item that has alternates (ADR-034).
+    std::size_t cycle_takes(bool backwards = false) {
+        std::vector<Command> commands;
+        for (const auto id : state.selection.regions)
+            if (const auto* region = find_region(*state.view.project, id); region && !region->takes.empty()) {
+                const auto count = static_cast<std::uint32_t>(region->takes.size() + 1);
+                commands.emplace_back(SelectTake{id, (region->take + (backwards ? count - 1 : 1)) % count});
+            }
+        if (commands.empty()) {
+            if (report) report("Select items with several takes. Implode Items into Takes creates them.");
+            return 0;
+        }
+        state.commit(commands, state.view.revision);
+        return commands.size();
+    }
+
+    // Turns the selected items of each track into takes of one item: the earliest, longest item keeps its place
+    // and every other item that covers its time span becomes an alternate take aligned to the same position.
+    std::size_t implode_takes() {
+        const auto& project = *state.view.project;
+        std::vector<Command> commands;
+        std::size_t skipped = 0;
+        for (const auto& track : project.tracks) {
+            std::vector<const AudioRegion*> picked;
+            for (const auto& region : track.regions)
+                if (state.selection.regions.contains(region.id)) picked.push_back(&region);
+            if (picked.size() < 2) continue;
+            std::ranges::sort(picked, [](const AudioRegion* a, const AudioRegion* b) {
+                return a->start.value != b->start.value ? a->start.value < b->start.value : a->frames > b->frames;
+            });
+            const auto& base = *picked.front();
+            const auto* media = find_asset(project, base.asset);
+            if (!media) continue;
+            const auto& c = clock(media->metadata.rate);
+            const auto base_frame = static_cast<std::int64_t>(c.frame(base.start).value);
+            for (std::size_t i = 1; i < picked.size(); ++i) {
+                const auto& other = *picked[i];
+                const auto* source = find_asset(project, other.asset);
+                const auto shift = base_frame - static_cast<std::int64_t>(c.frame(other.start).value);
+                const auto offset = static_cast<std::int64_t>(other.offset) + shift;
+                if (!source || source->metadata.rate != media->metadata.rate || other.reversed || offset < 0 ||
+                    static_cast<std::uint64_t>(offset) + base.frames > source->metadata.frames) {
+                    ++skipped;
+                    continue;
+                }
+                commands.emplace_back(AddTake{base.id, other.asset, static_cast<std::uint64_t>(offset), false});
+                commands.emplace_back(RemoveAudioRegion{other.id});
+            }
+        }
+        if (commands.empty()) {
+            if (report) report("Select two or more overlapping audio items on one track to implode them into takes.");
+            return 0;
+        }
+        state.commit(commands, state.view.revision);
+        if (skipped && report) report(juce::String(static_cast<int>(skipped)) + " items did not cover the take span and were left in place.");
+        return commands.size() / 2;
+    }
+
     // Puts the selected audio items in a new group, or removes them from their groups. Returns the item count.
     std::size_t group_selection(bool group) {
         const auto& selected = state.selection.regions;
@@ -1449,6 +1509,19 @@ private:
         m.addItem(2, "Duplicate Region");
         m.addItem(7, "Mute Item", true, item->muted);
         m.addItem(8, "Reverse Item", true, item->reversed);
+        juce::PopupMenu takes;
+        for (std::uint32_t i = 0; i <= item->takes.size(); ++i) {
+            const auto asset = i == item->take ? item->asset : item->takes[i - (i > item->take ? 1 : 0)].asset;
+            const auto* media = find_asset(*state.view.project, asset);
+            takes.addItem(200 + static_cast<int>(i), juce::String(static_cast<int>(i) + 1) + ": " + (media ? juce::String(media->name) : "Missing audio"),
+                          true, i == item->take);
+        }
+        takes.addSeparator();
+        takes.addItem(14, "Next Take    T", !item->takes.empty());
+        takes.addItem(15, "Delete Active Take", !item->takes.empty());
+        takes.addItem(16, "Crop to Active Take", !item->takes.empty());
+        takes.addItem(17, "Implode Items into Takes", state.selection.regions.size() > 1);
+        m.addSubMenu("Takes", takes);
         m.addItem(12, "Normalize Item");
         m.addItem(13, "Reset Take Gain", item->take_gain != 0);
         m.addItem(10, "Group Items    Ctrl+G", state.selection.regions.size() > 1);
@@ -1484,6 +1557,9 @@ private:
                     w.commit({SetRegionFades{made, copy.fade_in, copy.fade_out},
                               SetRegionProperties{made, copy.gain, copy.muted, copy.reversed, copy.colour},
                               SetTakeGain{made, copy.take_gain}});
+                    for (const auto& take : copy.takes)
+                        w.amend(std::array<Command, 2>{AddTake{made, take.asset, take.offset, true}, SetTakeGain{made, take.gain}});
+                    if (!copy.takes.empty()) w.amend(std::array<Command, 1>{SelectTake{made, 0}});
                     w.selection.choose_region(owner->id, made, false);
                     w.publish();
                 } else if (result == 3) w.commit({RemoveAudioRegion{region}});
@@ -1495,6 +1571,12 @@ private:
                 else if (result == 9) guard->heal_splits(*owner);
                 else if (result == 10 || result == 11) guard->group_selection(result == 10);
                 else if (result == 12 || result == 13) guard->normalize_selection(result == 13);
+                else if (result == 14) guard->cycle_takes();
+                else if (result == 15) w.commit({RemoveTake{region, found->take, false}});
+                else if (result == 16) w.commit({RemoveTake{region, 0, true}});
+                else if (result == 17) guard->implode_takes();
+                else if (result >= 200 && result < 200 + static_cast<int>(max_audio_takes))
+                    w.commit({SelectTake{region, static_cast<std::uint32_t>(result - 200)}});
                 else if (result >= 100 && result < 100 + static_cast<int>(ItemProperties::colours.size()))
                     w.commit({SetRegionProperties{region, found->gain, found->muted, found->reversed,
                                                   ItemProperties::colours[static_cast<std::size_t>(result - 100)]}});

@@ -184,6 +184,15 @@ void validate(const Project& project) {
             require(region.gain >= silent_gain && region.gain <= max_gain && region.colour <= 0xffffff,
                     "Invalid audio region gain or colour");
             require(region.take_gain >= silent_gain && region.take_gain <= max_take_gain, "Invalid audio take gain");
+            require(region.takes.size() < max_audio_takes && region.take <= region.takes.size(), "Too many audio takes");
+            for (const auto& take : region.takes) {
+                const auto* media = find_asset(project, take.asset);
+                require(media != nullptr, "Take audio is absent from the manifest");
+                require(media->metadata.rate == asset->metadata.rate, "Takes of one item must share a sample rate");
+                require(take.offset < media->metadata.frames && region.frames <= media->metadata.frames - take.offset,
+                        "Audio take exceeds its asset");
+                require(take.gain >= silent_gain && take.gain <= max_take_gain, "Invalid audio take gain");
+            }
         }
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&

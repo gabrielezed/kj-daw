@@ -125,7 +125,7 @@ TEST_CASE("Item properties survive save, load and the edit API", "[unit][items]"
     write_project(file, *state.project);
     unsigned format{};
     const auto loaded = read_project(file, &format);
-    CHECK(format == 15);
+    CHECK(format == project_format_version);
     CHECK(loaded.tracks[0].regions == state.project->tracks[0].regions);
 }
 
@@ -201,6 +201,50 @@ TEST_CASE("Normalization sets the take gain from the item's own peak", "[unit][i
     const auto peak = std::ranges::max(mixed | std::views::transform([](float v) { return std::abs(v); }));
     CHECK(peak == Catch::Approx(1.0f).margin(0.02f));
     CHECK(state.project->tracks[0].regions[1].take_gain == 0);
+}
+
+TEST_CASE("Alternate takes swap, follow splits and persist", "[unit][items]") {
+    const auto catalog = empty();
+    Session session(Project{"Takes", 120'000, 1, {}}, catalog);
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id;
+    std::vector<std::int16_t> flat(9000, 1000);
+    for (std::size_t i = 0; i < flat.size(); ++i) flat[i] = static_cast<std::int16_t>(i);
+    state = session.commit(state.revision, std::array<Command, 1>{AdmitAudioAsset{"Second", wave(flat)}}).state;
+    const auto second = state.project->assets.back().id;
+    const auto original = mix_left(*state.project, 8000);
+    std::istringstream edit("KJ-EDIT 1\naudio-regions.add-take " + std::to_string(region.value) + " " +
+                            std::to_string(second.value) + " 1000 1\n");
+    state = session.commit(state.revision, read_batch(edit)).state;
+    auto item = state.project->tracks[0].regions[0];
+    CHECK(item.asset == second);
+    CHECK(item.offset == 1000);
+    CHECK(item.take == 1);
+    REQUIRE(item.takes.size() == 1);
+    CHECK(item.takes[0].asset == AudioAssetId{1});
+    const auto swapped = mix_left(*state.project, 8000);
+    CHECK(swapped[100] == Catch::Approx(1100.0f / 32768.0f).margin(1e-4));
+    // A split keeps every take aligned to the same timeline position.
+    state = session.commit(state.revision, std::array<Command, 1>{SplitAudioRegion{region, {960}}}).state;
+    const auto tail = state.project->tracks[0].regions[1];
+    CHECK(tail.offset == 5000);
+    CHECK(tail.takes[0].offset == 4000);
+    state = session.commit(state.revision, std::array<Command, 1>{SelectTake{tail.id, 0}}).state;
+    CHECK(state.project->tracks[0].regions[1].asset == AudioAssetId{1});
+    CHECK(state.project->tracks[0].regions[1].offset == 4000);
+    const auto comped = mix_left(*state.project, 8000);
+    CHECK(comped[100] == Catch::Approx(swapped[100]).margin(1e-5));
+    CHECK(comped[6000] == Catch::Approx(original[6000]).margin(1e-5));
+    std::stringstream file;
+    write_project(file, *state.project);
+    unsigned format{};
+    const auto loaded = read_project(file, &format);
+    CHECK(format == 16);
+    CHECK(loaded.tracks[0].regions == state.project->tracks[0].regions);
+    state = session.commit(state.revision, std::array<Command, 1>{RemoveTake{tail.id, 0, false}}).state;
+    CHECK(state.project->tracks[0].regions[1].asset == second);
+    CHECK(state.project->tracks[0].regions[1].takes.empty());
+    CHECK_THROWS(session.commit(state.revision, std::array<Command, 1>{RemoveTake{tail.id, 0, false}}));
 }
 
 } // namespace

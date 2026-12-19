@@ -394,6 +394,12 @@ struct Apply {
         auto removed_tail = old_end > new_end ? old_end - new_end : 0;
         if (item.reversed) std::swap(removed_head, removed_tail);
         item.start = cmd.start;
+        // Alternate takes follow the window shift of the active take.
+        for (auto& take : item.takes) {
+            if (cmd.offset < item.offset && take.offset < item.offset - cmd.offset)
+                throw Error(ErrorCode::invalid, "Trim exceeds an alternate take");
+            take.offset = take.offset + cmd.offset - item.offset;
+        }
         item.offset = cmd.offset;
         item.frames = cmd.frames;
         item.fade_in = std::min(item.fade_in > removed_head ? item.fade_in - removed_head : 0, item.frames);
@@ -416,6 +422,49 @@ struct Apply {
         item.colour = cmd.colour;
     }
     void operator()(const SetRegionGroup& cmd) { region(cmd.region).group = cmd.group; }
+    void operator()(const AddTake& cmd) {
+        auto& item = region(cmd.region);
+        region_asset(cmd.asset);
+        if (item.takes.size() + 1 >= max_audio_takes) throw Error(ErrorCode::limit, "An item holds at most 16 takes");
+        item.takes.push_back({cmd.asset, cmd.offset, 0});
+        if (cmd.select) (*this)(SelectTake{cmd.region, static_cast<std::uint32_t>(item.takes.size())});
+    }
+    // All takes in order are the inactive ones with the active take inserted at position `take`.
+    static std::vector<AudioTake> all_takes(const AudioRegion& item) {
+        auto all = item.takes;
+        all.insert(all.begin() + item.take, AudioTake{item.asset, item.offset, item.take_gain});
+        return all;
+    }
+    static void install(AudioRegion& item, std::vector<AudioTake> all, std::uint32_t active) {
+        item.asset = all[active].asset;
+        item.offset = all[active].offset;
+        item.take_gain = all[active].gain;
+        all.erase(all.begin() + active);
+        item.takes = std::move(all);
+        item.take = active;
+    }
+    void operator()(const SelectTake& cmd) {
+        auto& item = region(cmd.region);
+        if (cmd.index > item.takes.size()) throw Error(ErrorCode::missing, "Audio take does not exist");
+        install(item, all_takes(item), cmd.index);
+    }
+    void operator()(const RemoveTake& cmd) {
+        auto& item = region(cmd.region);
+        if (cmd.others) {
+            item.takes.clear();
+            item.take = 0;
+            return;
+        }
+        if (cmd.index > item.takes.size()) throw Error(ErrorCode::missing, "Audio take does not exist");
+        if (item.takes.empty()) throw Error(ErrorCode::invalid, "An item keeps at least one take");
+        auto all = all_takes(item);
+        all.erase(all.begin() + cmd.index);
+        // Removing the active take activates the next one, or the previous one at the end.
+        const auto active = cmd.index < item.take ? item.take - 1
+                          : cmd.index == item.take ? std::min<std::uint32_t>(cmd.index, static_cast<std::uint32_t>(all.size() - 1))
+                                                   : item.take;
+        install(item, std::move(all), active);
+    }
     void operator()(const SetTakeGain& cmd) {
         if (cmd.gain < silent_gain || cmd.gain > max_take_gain) throw Error(ErrorCode::invalid, "Invalid audio take gain");
         region(cmd.region).take_gain = cmd.gain;
@@ -433,12 +482,16 @@ struct Apply {
         tail.id = {allocate()};
         tail.start = cmd.at;
         tail.offset = item.reversed ? item.offset : item.offset + cut;
+        for (auto& take : tail.takes) if (!item.reversed) take.offset += cut;
         tail.frames = item.frames - cut;
         tail.fade_in = 0;
         tail.fade_out = std::min(item.fade_out, item.frames - cut);
         auto& head = region(cmd.region);
         // A reversed head plays the end of the source window.
-        if (head.reversed) head.offset += head.frames - cut;
+        if (head.reversed) {
+            for (auto& take : head.takes) take.offset += head.frames - cut;
+            head.offset += head.frames - cut;
+        }
         head.frames = cut;
         head.fade_in = std::min(head.fade_in, cut);
         head.fade_out = 0;
