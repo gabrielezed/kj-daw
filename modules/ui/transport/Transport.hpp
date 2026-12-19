@@ -25,6 +25,9 @@ public:
     ~Transport() override { begin_shutdown(); }
 
     ProcessorDomain& domain() noexcept { return processors; }
+    // Copies the live input of one processor insert for its open editor. Read on the message thread.
+    EffectTap& effect_tap() noexcept { return *tap; }
+    unsigned output_rate() const noexcept { return device_rate.load(); }
 
     void begin_shutdown() {
         if (closing) return;
@@ -192,15 +195,16 @@ public:
             const auto reuse = current && rate == prepared_rate && prepared &&
                 std::ranges::equal(prepared->tracks, project->tracks, [](const Track& a, const Track& b) {
                     return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips &&
-                           a.audio == b.audio && a.audio_start == b.audio_start;
+                           a.regions == b.regions;
                 }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 prepared->sources == project->sources &&
                 prepared->patterns == project->patterns && prepared->pattern_placements == project->pattern_placements &&
-                same_audio_bindings(*prepared, *project);
+                same_audio_bindings(*prepared, *project) && same_effect_lanes(*prepared, *project) &&
+                prepared->groups.size() == project->groups.size();
             if (!reuse && previewing) cancel_parameter_preview();
             std::shared_ptr<const PlaybackPlan> schedule;
             if (reuse) schedule = current->schedule;
-            else if (std::ranges::any_of(project->tracks, [this](const Track& track) {
+            else if (uses_processor_effects(*project, devices) || std::ranges::any_of(project->tracks, [this](const Track& track) {
                 const auto* provider = devices.resolve(track.instrument);
                 return provider && provider->create_processor;
             })) {
@@ -545,6 +549,7 @@ private:
     static_assert(std::atomic<std::int64_t>::is_always_lock_free);
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     std::unique_ptr<MixerRuntime> mixer = std::make_unique<MixerRuntime>();
+    std::unique_ptr<EffectTap> tap = std::make_unique<EffectTap>();
     std::unique_ptr<MeterStorage> meters = std::make_unique<MeterStorage>();
     std::atomic<std::uint64_t> meter_serial{}, meter_generation{~std::uint64_t{}}, meter_plan{~std::uint64_t{}};
     std::atomic<bool> master_clip{};
@@ -710,6 +715,7 @@ private:
             if (!same_schedule || !position.processed) {
                 frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
                 for (auto& lane : plan.processors) lane->next = ~std::uint64_t{};
+                for (auto& lane : plan.effect_lanes) lane->next = ~std::uint64_t{};
             }
             used_request = request;
         }
@@ -740,7 +746,7 @@ private:
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
-                {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames});
+                {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames}, tap.get());
             work.ramp_elapsed = std::min(work.ramp_frames, work.ramp_elapsed + static_cast<unsigned>(count));
             for (std::size_t i = 0; i < count; ++i) {
                 peaks.back().left = std::max(peaks.back().left, std::abs(l[i]));
@@ -755,7 +761,7 @@ private:
             !cursor.publish(position, playback_tick(plan, next_frame), !live.loop_frames && next_frame == plan.frames)) {
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.
-            if (!plan.processors.empty()) frame = next_frame;
+            if (!plan.processors.empty() || !plan.effect_lanes.empty()) frame = next_frame;
             std::ranges::fill(output, 0.0f);
             std::ranges::fill(right, 0.0f);
             return;

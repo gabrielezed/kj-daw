@@ -7,6 +7,58 @@
 namespace kj {
 namespace {
 
+void prepare_boundaries(PlaybackPlan& plan, const Project& project, bool looping) {
+    if (!plan.boundaries.empty()) return;
+    plan.looping = looping;
+    const MeterIndex meter(project.meters);
+    const auto append = [&](Tick tick) {
+        plan.boundaries.push_back({plan.timing.frame(tick).value, plan.timing.tempo_at(tick), meter.position(tick).meter});
+    };
+    for (const auto& point : project.tempos) append(point.start);
+    for (const auto& point : project.meters) append(point.start);
+    std::ranges::stable_sort(plan.boundaries, {}, &MusicalBoundary::frame);
+}
+
+void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t owner, const std::vector<Insert>& slots,
+                     const DeviceCatalog& devices, bool looping, bool offline, std::stop_token stop,
+                     ProcessorDomain* domain, std::uint64_t& tail) {
+    bool any = false;
+    for (const auto& slot : slots) {
+        if (slot.bypass || slot.state.type.empty()) continue;
+        const auto* provider = devices.processor_effect(slot.type);
+        if (!provider) continue;
+        if (plan.effect_lanes.size() == playback_max_effect_lanes)
+            throw Error(ErrorCode::limit, "Playback supports up to 64 active processor effects");
+        check_audio_stop(stop);
+        prepare_boundaries(plan, project, looping);
+        auto lane = std::make_unique<EffectLane>();
+        lane->owner = owner;
+        lane->slot = slot.id;
+        const auto timing = lane->acquire(*provider, devices.effective_effect(slot.state),
+                                          {plan.rate, playback_block, 2, offline}, domain, stop);
+        const auto cap = std::uint64_t{plan.rate} * playback_effect_tail_seconds;
+        tail = std::max(tail, timing.tail < 0 ? cap : std::min<std::uint64_t>(cap, static_cast<std::uint64_t>(timing.tail)));
+        lane->latency = timing.latency;
+        plan.effect_lanes.push_back(std::move(lane));
+        any = true;
+    }
+    if (any && owner != 0) {
+        const auto channel = std::ranges::find(plan.tracks, TrackId{owner});
+        if (channel != plan.tracks.end())
+            plan.effect_channels.push_back(static_cast<std::uint16_t>(channel - plan.tracks.begin()));
+    }
+}
+
+void process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t first,
+                    std::span<float> left, std::span<float> right) noexcept {
+    if (first != lane.next) lane.instance->reset();
+    const auto boundary = std::ranges::upper_bound(plan.boundaries, first, {}, &MusicalBoundary::frame);
+    const auto& musical = *std::prev(boundary);
+    lane.instance->process({first, plan.timing.tick({first}), musical.tempo, musical.meter.numerator,
+                            musical.meter.denominator, plan.looping}, {}, left, right);
+    lane.next = first + left.size();
+}
+
 void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, const DeviceState& state,
                        const Project& project, TrackId id, std::span<const SourceOccurrence> placements,
                        std::size_t limit, bool looping, bool offline, std::stop_token stop, ProcessorDomain* domain) {
@@ -40,16 +92,7 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
         if (lane->events[i].frame - lane->events[i - capacity].frame < playback_block)
             throw Error(ErrorCode::limit, "Processor block event density exceeds scratch capacity");
 
-    if (plan.boundaries.empty()) {
-        plan.looping = looping;
-        const MeterIndex meter(project.meters);
-        const auto append = [&](Tick tick) {
-            plan.boundaries.push_back({frame(tick), plan.timing.tempo_at(tick), meter.position(tick).meter});
-        };
-        for (const auto& point : project.tempos) append(point.start);
-        for (const auto& point : project.meters) append(point.start);
-        std::ranges::stable_sort(plan.boundaries, {}, &MusicalBoundary::frame);
-    }
+    prepare_boundaries(plan, project, looping);
     check_audio_stop(stop);
     const auto timing = lane->acquire(provider, state, {plan.rate, playback_block, 2, offline}, domain, stop);
     if (timing.latency > playback_block || timing.tail < 0 ||

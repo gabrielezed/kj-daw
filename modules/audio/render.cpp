@@ -143,11 +143,12 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
                                                 "Production export exceeds two hours");
     std::uint64_t work{};
     const auto work_limit = retain_pcm ? render_max_note_frames : wave_export_max_note_frames;
-    if (!plan.processors.empty()) {
+    // Retained instruments and effects carry state, so rendering always starts at frame zero.
+    if (const auto lanes = plan.processors.size() + plan.effect_lanes.size()) {
         const auto duration = retain_pcm ? render_max_seconds : wave_export_max_seconds;
-        if (end > std::uint64_t(config.sample_rate) * duration || end > work_limit / plan.processors.size())
+        if (end > std::uint64_t(config.sample_rate) * duration || end > work_limit / lanes)
             throw Error(ErrorCode::limit, "Processor pre-roll exceeds the render budget");
-        work = end * plan.processors.size();
+        work = end * lanes;
     }
     for (const auto& region : plan.regions) {
         const auto first = std::max(start, region.begin);
@@ -157,7 +158,7 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     }
     for (const auto& voice : plan.voices) {
         check_audio_stop(stop);
-        const auto first = plan.processors.empty() ? std::max(start, voice.begin) : voice.begin;
+        const auto first = plan.processors.empty() && plan.effect_lanes.empty() ? std::max(start, voice.begin) : voice.begin;
         const auto last = std::min(end, voice.tail_end);
         if (last > first) work += last - first;
         if (work > work_limit) throw Error(ErrorCode::limit, "Production render work exceeds its occurrence-frame budget");
@@ -173,7 +174,8 @@ ProductionLevels process_production_render(const ProductionRender& render, std::
     MixScratch scratch;
     std::array<float, playback_block> left{}, right{};
     std::array<std::int16_t, playback_block * 2> pcm;
-    for (auto block = render.plan.processors.empty() ? render.start : 0; block < render.end;) {
+    const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
+    for (auto block = retained ? 0 : render.start; block < render.end;) {
         check_audio_stop(stop);
         const auto boundary = block < render.start ? render.start : render.end;
         const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, boundary - block));

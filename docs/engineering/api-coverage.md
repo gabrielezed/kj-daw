@@ -56,7 +56,7 @@ The [workspace studies](../design/layouts.md) add no callable operations. ROUTE-
 
 ## Routing profile
 
-`kj-headless discover-routing`, IPC `api.discover-routing` and MCP `routing: true` expose 75 operations including the 63 pattern operations. Read `effectTypes` for ID, display name, control, integer range and default. Query `routing.list` or MCP kind `routing` with revision, offset and limit. Each track then group carries its ID, name and ordered inserts with availability. Tracks report output, send and sendGain. Groups report gain and master output. Headless `inspect` returns the persisted records. See [format 9](project-formats.md).
+`kj-headless discover-routing`, IPC `api.discover-routing` and MCP `routing: true` expose 84 operations including the 63 pattern operations. Read `effectTypes` for ID, display name and `kind`. Kernels add control, integer range and default. Processor effects add schema, publisher, version, fingerprint and parameter descriptors ([ADR-029](../decisions/0029-processor-effects.md)). Query `routing.list` or MCP kind `routing` with revision, offset and limit. Each track then group carries its ID, name and ordered inserts with availability. Tracks report output, send and sendGain. Groups report gain and master output. Headless `inspect` returns the persisted records. See [format 9](project-formats.md).
 
 | Desktop action | API 1 operation and fields |
 | --- | --- |
@@ -67,6 +67,12 @@ The [workspace studies](../design/layouts.md) add no callable operations. ROUTE-
 | Add or remove slot | `inserts.add channel type value`, `inserts.remove channel slot` |
 | Up or down | `inserts.move channel slot position` |
 | Bypass or parameter | `inserts.bypass channel slot bypass`, `inserts.set channel slot value` |
+| Master FX chain | All `inserts.*` operations with channel 0 |
+| FX chain: plug-in parameter | `inserts.set-parameter channel slot parameter value` with `b:`, `i:` or `f:` values. Plug-in editor gestures commit a desktop-local insert checkpoint. |
+| Drag a track header to a new position | `tracks.move track parent position` |
+| S or Edit > Split at the playhead | `clips.split clip at`, `audio-regions.split region at` |
+| Drag, trim or delete an audio region | `audio-regions.move region track start`, `audio-regions.trim region start offset frames`, `audio-regions.remove region` |
+| Place an asset as a region | `audio-regions.add track asset start offset frames` |
 
 L1–L3 and L5 use checked preview, commit and in-session history. Reads need project.read and writes need project.write. Commands return created IDs in order. Channel is a track or group ID. Destinations are group IDs, zero selects master or disables send. Position is zero-based inside the same chain. Bypass is 0 or 1. Gain is centi-dB from −6000 to 1200 with −6001 for silence. Use quoted type and name in batches. Missing entities, invalid references, bad values, limits and stale revisions fail atomically. No script runtime. [Checks](../verification/windows-routing.md)
 
@@ -75,3 +81,9 @@ Group edits participate in the shared desktop dirty flag. The [close regression]
 API 1 routing adds `tracks.add-child parent:trackId name:string` and `tracks.set-audio track:trackId asset:audioAssetId start:tick`. Use a manifest ID or clear with asset and start both zero. Read `parent`, `audioAsset` and `audioStart` via `routing.list`. `tracks.set-parent track:trackId parent:trackId` moves a track with its subtree under another track, or to the root end with parent zero, as one undoable edit. Cycles and hierarchies deeper than eight levels are rejected ([ADR-027](../decisions/0027-track-reparenting.md)). Remote calls cannot import local paths. Workspace selection and pane visibility stay local.
 
 Inline BPM uses the existing `tempo.edit-point` at a captured ID and revision. Desktop conversion precedes the existing admission batch. Stored media still uses `audio/wav`. API 1 adds no file access or operations. See [import contract](audio-assets.md).
+
+## Editing, effects and layouts (UX-002)
+
+`routing.list` ends with a `master` entry (ID 0, gain and inserts) and reports each track's `regions` with ID, asset, start, offset and frame count, and each processor insert's `kind` and `device` state. Region edits, clip splits and track moves are revision-checked, failure-atomic and share undo with the desktop ([ADR-028](../decisions/0028-audio-regions-and-track-order.md)). The MCP adapter reads these operations from live discovery and accepts `audioRegionId` arguments without adapter changes.
+
+Ruler right-click tempo and time signature changes use the existing `tempo.*` and `meter.*` operations. Click-to-seek, Go to start and Go to end move the local transport. The docked mixer, its height, the Producer and Sound Engineer layouts, the FX chain window and waveform zoom are workspace presentation and add no operations. Zoom around the play cursor, floating windows and Track > Plug-ins (automatic discovery, rescan, folders and report) add none either; a plug-in loaded on first use is then reachable through the existing discovery and `inserts.*` or instrument operations. New Project and Close share the unsaved-changes confirmation.

@@ -12,6 +12,12 @@ class Mixer final : public juce::Component {
     public:
         Strip(Mixer& workspace, TrackId track, bool bus = false) : id(track), mixer(workspace), is_group(bus) {
             addAndMakeVisible(name);
+            // Channel 0 is the master bus.
+            fx.onClick = [this] {
+                const auto channel = is_group ? group.value : id.value;
+                if ((channel || !is_group) && mixer.open_fx) mixer.open_fx(channel);
+            };
+            addAndMakeVisible(fx);
             name.onClick = [this] {
                 if (is_group) { mixer.path.inspect(group); return; }
                 if (id.value == 0) return;
@@ -44,11 +50,24 @@ class Mixer final : public juce::Component {
             });
             if (is_master || is_group) return;
             pan.setTitle("Track pan");
+            pan.setTooltip("Pan. Drag up or down, double-click to center.");
             pan.setWantsKeyboardFocus(true);
-            pan.setRange(-100, 100, 0.1);
-            pan.setTextValueSuffix("%");
+            pan.setRange(-100, 100, 1);
+            pan.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+            pan.setMouseDragSensitivity(160);
             pan.setDoubleClickReturnValue(true, 0);
-            pan.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 21);
+            pan.setTextBoxStyle(juce::Slider::TextBoxRight, false, 42, 20);
+            // Show positions as REAPER does: C at the center, then L or R with the percentage.
+            pan.textFromValueFunction = [](double value) -> juce::String {
+                const auto amount = static_cast<int>(std::lround(std::abs(value)));
+                return amount == 0 ? juce::String("C") : juce::String(value < 0 ? "L" : "R") + juce::String(amount);
+            };
+            pan.valueFromTextFunction = [](const juce::String& text) {
+                const auto trimmed = text.trim().toUpperCase();
+                const auto amount = std::clamp(trimmed.retainCharacters("0123456789.").getDoubleValue(), 0.0, 100.0);
+                return trimmed.startsWith("L") ? -amount : trimmed.startsWith("R") ? amount : trimmed.startsWith("-") ? -amount : amount;
+            };
+            pan.updateText();
             bind(pan, pan_gesture, [track](double value) -> Command {
                 return SetTrackPan{track, static_cast<int>(std::lround(value * 10))};
             });
@@ -84,6 +103,7 @@ class Mixer final : public juce::Component {
             name.setToggleState(track && !mixer.path.group().value && mixer.state.selection.track == id, juce::dontSendNotification);
             if (!gain_gesture)
                 gain.setValue((track ? track->mix.gain : master_gain) / 100.0, juce::dontSendNotification);
+            if (!track) describe(mixer.state.view.project->master_inserts, {});
             if (track) {
                 describe(track->inserts, track->output);
                 instrument.setButtonText(juce::String(device_label(mixer.state.devices, track->instrument)));
@@ -100,6 +120,9 @@ class Mixer final : public juce::Component {
             route = target == groups.end() ? "Master" : juce::String(target->name);
             const auto enabled = std::ranges::count_if(chain, [](const auto& item) { return !item.bypass; });
             inserts = "FX   " + juce::String(static_cast<int>(enabled)) + " / " + juce::String(static_cast<int>(chain.size()));
+            fx.setButtonText(chain.empty() ? juce::String("FX") : inserts);
+            fx.setToggleState(enabled > 0, juce::dontSendNotification);
+            fx.setTooltip("Open the FX chain");
         }
 
         void resized() override {
@@ -108,11 +131,15 @@ class Mixer final : public juce::Component {
             name.setBounds(area.removeFromTop(26));
             area.removeFromTop(3);
             instrument.setBounds(area.removeFromTop(24));
-            area.removeFromTop(49);
+            area.removeFromTop(3);
+            fx.setBounds(area.removeFromTop(24));
+            area.removeFromTop(22);
             auto switches = area.removeFromTop(26);
             mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
             solo.setBounds(switches.reduced(1, 0));
-            pan.setBounds(area.removeFromTop(47));
+            auto pan_row = area.removeFromTop(47);
+            pan_label = pan_row.removeFromTop(11);
+            pan.setBounds(pan_row.withSizeKeepingCentre(std::min(pan_row.getWidth(), 82), 34));
             peak_label = area.removeFromTop(22);
             gain.setBounds(area);
             meters = area.withTrimmedLeft(43).withTrimmedBottom(24).reduced(0, 8);
@@ -132,8 +159,10 @@ class Mixer final : public juce::Component {
             };
             line(master_strip ? "MAIN" : is_group ? "BUS" : "CH   " + juce::String(static_cast<juce::int64>(id.value)), 4, p.muted);
             if (master_strip) line("Master", 27, p.ink);
-            else { line(inserts, 80, p.muted); line("OUT  " + route, 102, p.ink); }
-            if (master_strip) line("STEREO", 102, p.muted);
+            else line("OUT  " + route, 106, p.ink);
+            if (master_strip) line("STEREO", 106, p.muted);
+            else if (!is_group && pan.isVisible())
+                text(g, "PAN", pan_label, p.muted, 10, true, juce::Justification::centred);
             const auto high_water = std::max(held.left, held.right);
             const bool overload = reading.clipping || high_water > 1.0f;
             line(overload ? "CLIP" : high_water > 0.001f ? juce::String(20 * std::log10(high_water), 1) + " dB" : "-inf dB",
@@ -191,11 +220,11 @@ class Mixer final : public juce::Component {
         Mixer& mixer;
         bool is_group{};
         GroupId group{};
-        juce::TextButton name, instrument, mute{"Mute"}, solo{"Solo"};
+        juce::TextButton name, instrument, fx{"FX"}, mute{"Mute"}, solo{"Solo"};
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
-            pan{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+            pan{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxRight};
         std::optional<Revision> gain_gesture, pan_gesture;
-        juce::Rectangle<int> meters, peak_label;
+        juce::Rectangle<int> meters, peak_label, pan_label;
         juce::String inserts, route;
         Transport::MeterReading reading{};
         StereoLevel held{};
@@ -258,15 +287,26 @@ public:
         resized();
     }
 
+    // A docked mixer hides the signal path inspector until it is tall enough to show it whole.
+    void set_docked(bool value) {
+        if (docked == value) return;
+        docked = value;
+        resized();
+    }
+
     void resized() override {
         auto area = getLocalBounds();
-        const int inspector = std::clamp(getWidth() / 5, 296, 336);
+        const bool inspect = !docked || getHeight() >= 470;
+        path.setVisible(inspect);
+        const int inspector = inspect ? std::clamp(getWidth() / 5, 296, 336) : 0;
         const int available = std::max(0, getWidth() - inspector);
         const int bank = std::max(1, available / 94);
         width = std::max(94, available / bank);
-        master.setBounds(area.removeFromRight(width).withTrimmedBottom(scroll.getScrollBarThickness()));
+        // Master leads the bank, as in a console mixer. The pinned group stays at the right edge.
+        if (inspect) path.setBounds(area.removeFromLeft(getWidth() - width * bank));
+        else area.removeFromLeft(getWidth() - width * bank);
+        master.setBounds(area.removeFromLeft(width).withTrimmedBottom(scroll.getScrollBarThickness()));
         if (bus.isVisible()) bus.setBounds(area.removeFromRight(width).withTrimmedBottom(scroll.getScrollBarThickness()));
-        path.setBounds(area.removeFromLeft(getWidth() - width * bank));
         scroll.setBounds(area);
         const auto height = std::max(0, area.getHeight() - scroll.getScrollBarThickness());
         const auto length = static_cast<int>(strips.size()) * width;
@@ -287,10 +327,12 @@ public:
     }
 
     std::function<void(TrackId)> edit_instrument;
+    std::function<void(std::uint64_t)> open_fx;
     std::function<void(const juce::String&)> report;
 
 private:
     int width{96};
+    bool docked{};
     WorkspaceState& state;
     Theme& theme;
     juce::Component channels;

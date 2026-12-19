@@ -16,6 +16,14 @@ inline constexpr unsigned min_audio_asset_rate = 8000, max_audio_asset_rate = 19
 inline constexpr unsigned max_audio_asset_channels = 2;
 inline constexpr std::size_t asset_waveform_bins = 128;
 struct AssetWaveformBin { float low{}, high{}; };
+// Multi-resolution peak cache. The first level summarizes 64 frames and each further
+// level summarizes four bins of the level below, so any range query touches few bins.
+inline constexpr std::size_t waveform_peak_block = 64, waveform_peak_fanout = 4;
+struct WaveformPeak { float low{}, high{}, mean_square{}; };
+struct WaveformSummary {
+    float low{}, high{}, rms{};
+    bool operator==(const WaveformSummary&) const = default;
+};
 
 struct AudioAssetMetadata {
     std::string digest;
@@ -37,6 +45,9 @@ public:
     std::span<const std::uint8_t> encoded() const noexcept { return encoded_; }
     std::span<const float> samples() const noexcept { return samples_; }
     std::span<const AssetWaveformBin> waveform() const noexcept { return waveform_; }
+    // Exact minimum, maximum and RMS of one channel over the half-open frame range.
+    WaveformSummary summarize(unsigned channel, std::uint64_t first, std::uint64_t last) const noexcept;
+    std::size_t peak_bytes() const noexcept;
 
     AudioAssetContent(const AudioAssetContent&) = delete;
     AudioAssetContent& operator=(const AudioAssetContent&) = delete;
@@ -48,6 +59,10 @@ private:
     std::vector<std::uint8_t> encoded_;
     std::vector<float> samples_;
     std::array<AssetWaveformBin, asset_waveform_bins> waveform_{};
+    // peaks_[level][bin * channels + channel]
+    std::vector<std::vector<WaveformPeak>> peaks_;
+    struct Accumulator { float low, high; double energy; std::uint64_t count; };
+    void accumulate(Accumulator&, unsigned channel, std::size_t level, std::uint64_t first, std::uint64_t last) const noexcept;
 };
 
 enum class AssetAvailability { available, missing, corrupt, resource_limit };

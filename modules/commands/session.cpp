@@ -275,8 +275,139 @@ struct Apply {
     }
     void operator()(const SetTrackAudio& cmd) {
         auto& track = get(project.tracks, cmd.track);
-        track.audio = cmd.asset;
-        track.audio_start = cmd.start;
+        track.regions.clear();
+        if (!cmd.asset.value) return;
+        const auto* asset = find_asset(project, cmd.asset);
+        if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist");
+        track.regions.push_back({{allocate()}, cmd.asset, cmd.start, 0, asset->metadata.frames});
+    }
+    void operator()(const MoveTrack& cmd) {
+        auto& tracks = project.tracks;
+        const auto first = find(tracks, cmd.track);
+        if (first == tracks.end()) throw Error(ErrorCode::missing, "Track not found");
+        if (cmd.parent.value && find(tracks, cmd.parent) == tracks.end()) throw Error(ErrorCode::missing, "Parent track not found");
+        // A subtree is contiguous in project order. Detach it, then insert it among the new siblings.
+        std::set<TrackId> subtree{cmd.track};
+        auto last = first + 1;
+        while (last != tracks.end() && subtree.contains(last->parent)) {
+            subtree.insert(last->id);
+            ++last;
+        }
+        if (subtree.contains(cmd.parent)) throw Error(ErrorCode::invalid, "Cannot nest a track inside itself or a descendant");
+        std::vector<Track> moved(std::make_move_iterator(first), std::make_move_iterator(last));
+        tracks.erase(first, last);
+        moved.front().parent = cmd.parent;
+        std::size_t siblings = 0;
+        auto destination = tracks.end();
+        std::set<TrackId> inside{cmd.parent};
+        auto it = cmd.parent.value ? find(tracks, cmd.parent) + 1 : tracks.begin();
+        for (; it != tracks.end(); ++it) {
+            if (cmd.parent.value && !inside.contains(it->parent)) break;
+            inside.insert(it->id);
+            if (it->parent != cmd.parent) continue;
+            if (siblings++ == cmd.position) { destination = it; break; }
+        }
+        if (destination == tracks.end()) {
+            if (cmd.position > siblings) throw Error(ErrorCode::invalid, "Track position is out of range");
+            destination = it;
+        }
+        tracks.insert(destination, std::make_move_iterator(moved.begin()), std::make_move_iterator(moved.end()));
+    }
+    void operator()(const SplitClip& cmd) {
+        auto& owner = clips(cmd.clip);
+        auto& clip = get(owner, cmd.clip);
+        const auto cut = cmd.at.value - clip.start.value;
+        if (cut <= 0 || cut >= clip.length.value) throw Error(ErrorCode::invalid, "Split position must be inside the clip");
+        const auto original = clip.source;
+        auto left = source(original);
+        MidiSource right{{}, left.name, {clip.length.value - cut}, {}};
+        std::vector<Note> kept;
+        for (const auto& note : left.notes) {
+            if (note.data.start.value < cut) {
+                auto truncated = note;
+                truncated.data.duration.value = std::min(note.data.duration.value, cut - note.data.start.value);
+                kept.push_back(truncated);
+            } else {
+                auto shifted = note.data;
+                shifted.start.value -= cut;
+                right.notes.push_back({{allocate()}, shifted});
+            }
+        }
+        left.notes = std::move(kept);
+        left.length = {cut};
+        // Other placements of a linked source keep the original material unchanged.
+        const auto shared = source_uses(project, original) > 1;
+        SourceId left_id = original;
+        if (shared) {
+            for (auto& note : left.notes) note.id = {allocate()};
+            left_id = add_source(std::move(left));
+        } else {
+            source(original) = std::move(left);
+        }
+        const auto right_id = add_source(std::move(right));
+        auto& target = get(clips(cmd.clip), cmd.clip);
+        target.source = left_id;
+        target.length = {cut};
+        auto tail = target;
+        tail.id = {allocate()};
+        tail.start.value += cut;
+        tail.length = {source(right_id).length};
+        tail.source = right_id;
+        clips(cmd.clip).push_back(std::move(tail));
+    }
+    AudioRegion& region(AudioRegionId id, Track** owner = nullptr) {
+        for (auto& track : project.tracks)
+            for (auto& item : track.regions)
+                if (item.id == id) {
+                    if (owner) *owner = &track;
+                    return item;
+                }
+        throw Error(ErrorCode::missing, "Audio region does not exist");
+    }
+    const AudioAsset& region_asset(AudioAssetId id) const {
+        const auto* asset = find_asset(project, id);
+        if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist");
+        return *asset;
+    }
+    void operator()(const AddAudioRegion& cmd) {
+        auto& track = get(project.tracks, cmd.track);
+        region_asset(cmd.asset);
+        track.regions.push_back({{allocate()}, cmd.asset, cmd.start, cmd.offset, cmd.frames});
+    }
+    void operator()(const MoveAudioRegion& cmd) {
+        Track* owner{};
+        auto moved = region(cmd.region, &owner);
+        moved.start = cmd.start;
+        auto& target = get(project.tracks, cmd.track);
+        if (&target == owner) {
+            region(cmd.region) = moved;
+            return;
+        }
+        erase(owner->regions, cmd.region);
+        target.regions.push_back(moved);
+    }
+    void operator()(const TrimAudioRegion& cmd) {
+        auto& item = region(cmd.region);
+        item.start = cmd.start;
+        item.offset = cmd.offset;
+        item.frames = cmd.frames;
+    }
+    void operator()(const SplitAudioRegion& cmd) {
+        Track* owner{};
+        auto& item = region(cmd.region, &owner);
+        const auto& asset = region_asset(item.asset);
+        const TempoIndex clock(project.tempos, asset.metadata.rate);
+        if (cmd.at.value <= item.start.value) throw Error(ErrorCode::invalid, "Split position must be inside the region");
+        const auto cut = clock.frame(cmd.at).value - clock.frame(item.start).value;
+        if (cut == 0 || cut >= item.frames) throw Error(ErrorCode::invalid, "Split position must be inside the region");
+        AudioRegion tail{{allocate()}, item.asset, cmd.at, item.offset + cut, item.frames - cut};
+        region(cmd.region).frames = cut;
+        owner->regions.push_back(tail);
+    }
+    void operator()(const RemoveAudioRegion& cmd) {
+        Track* owner{};
+        region(cmd.region, &owner);
+        erase(owner->regions, cmd.region);
     }
     void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
     void operator()(const AssignInstrument& cmd) {
@@ -314,13 +445,22 @@ struct Apply {
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
     void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }
     std::vector<Insert>& chain(std::uint64_t channel) {
+        if (channel == 0) return project.master_inserts; // Channel 0 addresses the master bus.
         for (auto& group : project.groups) if (group.id.value == channel) return group.inserts;
         return get(project.tracks, TrackId{channel}).inserts;
     }
     void check_effect(std::string_view type, int value) const {
         const auto* effect = devices.effect(type);
-        if (!effect) throw Error(ErrorCode::missing, "Unavailable effect");
+        if (!effect) {
+            if (devices.processor_effect(type)) throw Error(ErrorCode::invalid, "This effect has no scalar control. Set its parameters instead");
+            throw Error(ErrorCode::missing, "Unavailable effect");
+        }
         effect->checked_kernel(value);
+    }
+    Insert& processor_slot(std::uint64_t channel, SlotId id) {
+        auto& slot = get(chain(channel), id);
+        if (slot.state.type.empty()) throw Error(ErrorCode::invalid, "This insert has no device parameters");
+        return slot;
     }
     void operator()(const AddGroup& cmd) { project.groups.push_back({{allocate()}, cmd.name}); }
     void operator()(const RemoveGroup& cmd) { erase(project.groups, cmd.group); }
@@ -332,8 +472,29 @@ struct Apply {
         track.send_gain = cmd.gain;
     }
     void operator()(const AddInsert& cmd) {
+        if (devices.processor_effect(cmd.type)) {
+            if (cmd.value != 0) throw Error(ErrorCode::invalid, "Processor effects take no scalar value");
+            auto state = devices.effective_effect(devices.effect_defaults(cmd.type));
+            chain(cmd.channel).push_back({{allocate()}, cmd.type, 0, false, std::move(state)});
+            return;
+        }
         check_effect(cmd.type, cmd.value);
         chain(cmd.channel).push_back({{allocate()}, cmd.type, cmd.value});
+    }
+    void operator()(const SetInsertParameter& cmd) {
+        auto& slot = processor_slot(cmd.channel, cmd.slot);
+        auto candidate = devices.effective_effect(slot.state);
+        validate_parameter(devices.effect_parameter(candidate, cmd.parameter), cmd.value);
+        auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
+        if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = cmd.value;
+        else candidate.parameters.insert(position, {cmd.parameter, cmd.value});
+        slot.state = devices.effective_effect(candidate);
+    }
+    void operator()(const CheckpointInsertState& cmd) {
+        auto& slot = processor_slot(cmd.channel, cmd.slot);
+        if (slot.state.type != cmd.state.type || slot.state.schema != cmd.state.schema)
+            throw Error(ErrorCode::conflict, "The checkpoint belongs to a different effect");
+        slot.state = devices.effective_effect(cmd.state);
     }
     void operator()(const RemoveInsert& cmd) { erase(chain(cmd.channel), cmd.slot); }
     void operator()(const MoveInsert& cmd) {
@@ -550,6 +711,7 @@ Session::Session(Project project, const DeviceCatalog& devices) : devices_(devic
     };
     for (const auto& track : project.tracks) check_chain(track.inserts);
     for (const auto& group : project.groups) check_chain(group.inserts);
+    check_chain(project.master_inserts);
     state_ = {0, std::make_shared<const Project>(std::move(project))};
 }
 

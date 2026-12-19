@@ -162,6 +162,9 @@ struct EditorSession {
     std::function<void()> checkpoint;
     std::function<void(const ParameterSink&)> service;
     std::function<void(const DeviceState&)> restore;
+    // Optional. Feeds a copy of the live input of the edited effect so the editor's meters follow playback.
+    // The editor processes it on the message thread and discards the output.
+    std::function<void(std::span<const float>, std::span<const float>, unsigned rate)> monitor;
 };
 
 struct RetainedProcessor {
@@ -221,6 +224,14 @@ public:
     void register_effect(const EffectProvider&); // Static lifetime, before publishing the catalog.
     const EffectProvider* effect(std::string_view) const noexcept;
     const auto& effects() const noexcept { return effects_; }
+    // Retained processor effects process a stereo insert in place and ignore events.
+    // Registrations are immutable and append-only, like admitted instruments.
+    void admit_effect(std::shared_ptr<const InstrumentProvider>);
+    const InstrumentProvider* processor_effect(std::string_view type) const noexcept;
+    std::vector<const InstrumentProvider*> processor_effects() const;
+    DeviceState effect_defaults(std::string_view type) const;
+    DeviceState effective_effect(const DeviceState&) const;
+    const ParameterDescriptor& effect_parameter(const DeviceState&, std::string_view id) const;
     DeviceCatalog(std::initializer_list<const InstrumentProvider*> instruments, std::string_view default_type,
                   HistoricalInstrument historical = {})
         : DeviceCatalog(std::span(instruments.begin(), instruments.size()), default_type, historical) {}
@@ -245,6 +256,8 @@ private:
     std::vector<const InstrumentProvider*> instruments_;
     std::vector<std::shared_ptr<const InstrumentProvider>> owned_;
     std::vector<const EffectProvider*> effects_;
+    std::vector<const InstrumentProvider*> processor_effects_;
+    std::vector<std::shared_ptr<const InstrumentProvider>> owned_effects_;
     std::string default_;
     HistoricalInstrument historical_;
 };

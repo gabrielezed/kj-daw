@@ -106,12 +106,12 @@ Project read_records(std::istream& stream, unsigned format) {
 
     Track* track = nullptr;
     Group* group = nullptr;
-    bool routed = false, arranged = false;
+    bool routed = false, arranged = false, master = false;
     MidiSource* source = nullptr;
     Pattern* pattern = nullptr;
     bool pattern_section = false;
     std::size_t device_bytes{};
-    const auto record_limit = format == 1 ? max_entities : (format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points;
+    const auto record_limit = format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points;
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -143,17 +143,49 @@ Project read_records(std::istream& stream, unsigned format) {
             project.groups.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<int>()});
             group = &project.groups.back();
             track = nullptr;
-        } else if (format >= 8 && kind == "insert" && (track || group)) {
-            auto& chain = track ? track->inserts : group->inserts;
+        } else if (format >= 10 && kind == "master" && !master) {
+            // Format 10 writes the master insert chain after the groups.
+            master = true;
+            track = nullptr;
+            group = nullptr;
+        } else if (format >= 8 && kind == "insert" && (track || group || master)) {
+            auto& chain = track ? track->inserts : group ? group->inserts : project.master_inserts;
             if (chain.size() >= max_chain) throw Error(ErrorCode::limit, "Too many inserts");
             chain.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<int>(), flag(record)});
-        } else if (group) {
+            if (format >= 10) {
+                // Format 10 appends the processor effect configuration to every insert record.
+                const auto stateful = record.integer<unsigned>();
+                if (stateful > 1) throw Error(ErrorCode::format, "Expected an insert state flag");
+                if (stateful) {
+                    record.end();
+                    auto device = next(stream);
+                    if (device.word() != "insert-device") throw Error(ErrorCode::format, "Expected insert device state");
+                    chain.back().state = read_device(device, stream, device_bytes);
+                    device.end();
+                    continue;
+                }
+            }
+        } else if (group || master) {
             throw Error(ErrorCode::format, "Unexpected record in group section");
         } else if (format >= 9 && kind == "lane" && track && !arranged) {
             arranged = true;
             track->parent = {record.integer<std::uint64_t>()};
-            track->audio = {record.integer<std::uint64_t>()};
-            track->audio_start = {record.integer<std::int64_t>()};
+            if (format == 9) {
+                // Format 9 stored one whole-file placement per track. Map it to a region.
+                const AudioAssetId asset{record.integer<std::uint64_t>()};
+                const Tick start{record.integer<std::int64_t>()};
+                if (asset.value) {
+                    const auto* media = find_asset(project, asset);
+                    if (!media) throw Error(ErrorCode::invalid, "Track audio is absent from the manifest");
+                    if (project.next_id > max_entity_id) throw Error(ErrorCode::limit, "Entity ID space exhausted");
+                    track->regions.push_back({{project.next_id++}, asset, start, 0, media->metadata.frames});
+                } else if (start.value != 0) throw Error(ErrorCode::invalid, "Empty audio region has an offset");
+            }
+        } else if (format >= 10 && kind == "region" && track) {
+            if (track->regions.size() >= max_audio_regions) throw Error(ErrorCode::limit, "Too many audio regions");
+            track->regions.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()},
+                                      {record.integer<std::int64_t>()}, record.integer<std::uint64_t>(),
+                                      record.integer<std::uint64_t>()});
         } else if (format >= 8 && kind == "route" && track && !routed) {
             routed = true;
             track->output = {record.integer<std::uint64_t>()};
@@ -280,20 +312,7 @@ void write_project(std::ostream& stream, const Project& project) {
             });
         }
     }
-    const auto inserts = [&](const std::vector<Insert>& slots) {
-        for (const auto& slot : slots) emit([&](auto& line) {
-            line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
-                 << slot.value << ' ' << slot.bypass << '\n';
-        });
-    };
-    for (const auto& track : project.tracks) {
-        const auto& device = track.instrument;
-        emit([&](auto& line) {
-            line << "track " << track.id.value << ' ' << std::quoted(track.name)
-                 << ' ' << track.mix.gain << ' ' << track.mix.pan << ' ' << track.mix.mute << ' ' << track.mix.solo
-                 << ' ' << std::quoted(device.type) << ' ' << device.schema << ' ' << device.parameters.size()
-                 << ' ' << device.opaque.size() << '\n';
-        });
+    const auto device_body = [&](const DeviceState& device) {
         for (const auto& parameter : device.parameters)
             emit([&](auto& line) { line << "parameter " << parameter.id << ' ' << encode_parameter(parameter.value) << '\n'; });
         for (std::size_t offset = 0; offset < device.opaque.size(); offset += blob_chunk)
@@ -303,11 +322,40 @@ void write_project(std::ostream& stream, const Project& project) {
                     line << hex[byte >> 4] << hex[byte & 15];
                 line << '\n';
             });
+    };
+    const auto write_device = [&](std::string_view kind, const DeviceState& device) {
+        emit([&](auto& line) {
+            line << kind << ' ' << std::quoted(device.type) << ' ' << device.schema << ' ' << device.parameters.size()
+                 << ' ' << device.opaque.size() << '\n';
+        });
+        device_body(device);
+    };
+    const auto inserts = [&](const std::vector<Insert>& slots) {
+        for (const auto& slot : slots) {
+            emit([&](auto& line) {
+                line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
+                     << slot.value << ' ' << slot.bypass << ' ' << !slot.state.type.empty() << '\n';
+            });
+            if (!slot.state.type.empty()) write_device("insert-device", slot.state);
+        }
+    };
+    for (const auto& track : project.tracks) {
+        const auto& device = track.instrument;
+        emit([&](auto& line) {
+            line << "track " << track.id.value << ' ' << std::quoted(track.name)
+                 << ' ' << track.mix.gain << ' ' << track.mix.pan << ' ' << track.mix.mute << ' ' << track.mix.solo
+                 << ' ' << std::quoted(device.type) << ' ' << device.schema << ' ' << device.parameters.size()
+                 << ' ' << device.opaque.size() << '\n';
+        });
+        device_body(device);
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
-        if (track.parent.value || track.audio.value)
+        if (track.parent.value)
+            emit([&](auto& line) { line << "lane " << track.parent.value << '\n'; });
+        for (const auto& region : track.regions)
             emit([&](auto& line) {
-                line << "lane " << track.parent.value << ' ' << track.audio.value << ' ' << track.audio_start.value << '\n';
+                line << "region " << region.id.value << ' ' << region.asset.value << ' ' << region.start.value << ' '
+                     << region.offset << ' ' << region.frames << '\n';
             });
         if (track.output.value || track.send.value || track.send_gain)
             emit([&](auto& line) {
@@ -326,6 +374,10 @@ void write_project(std::ostream& stream, const Project& project) {
             line << "group " << group.id.value << ' ' << std::quoted(group.name) << ' ' << group.gain << '\n';
         });
         inserts(group.inserts);
+    }
+    if (!project.master_inserts.empty()) {
+        emit([](auto& line) { line << "master\n"; });
+        inserts(project.master_inserts);
     }
     for (const auto& pattern : project.patterns) {
         emit([&](auto& line) {

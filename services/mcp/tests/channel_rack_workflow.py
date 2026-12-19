@@ -129,7 +129,7 @@ async def run(args):
             redone = await tool("redo", base=undone["revision"])
             assert await measure(redone["revision"], last["start"]) == changed_last_mix
             routing = await tool("discover_operations", routing=True)
-            assert len(routing["operations"]) == 76
+            assert len(routing["operations"]) == 84
             effect = routing["effectTypes"][0]
             base = redone["revision"]
             group = op("groups.add", name="Return")
@@ -142,7 +142,9 @@ async def run(args):
             assert processed != await measure(base, 0)
             routed = (await commit(base, *route))["revision"]
             channels = await page("routing", routed)
-            assert channels[-1]["id"] == bus and channels[-1]["inserts"][0]["available"]
+            # Channels list tracks, then groups, then the master bus last.
+            assert channels[-1]["kind"] == "master" and channels[-1]["id"] == "0"
+            assert channels[-2]["id"] == bus and channels[-2]["inserts"][0]["available"]
             assert await measure(routed, 0) == processed
             restored = (await tool("undo", base=routed))["revision"]
             assert not any(c["kind"] == "group" for c in await page("routing", restored))

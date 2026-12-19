@@ -15,3 +15,5 @@ Accept denial without project state change for wrong project, expired token, uns
 API-004 grants `audio.render` and `audio.analyze` independently through exact scoped consent. `project.read` accompanies rendering, and candidate validation additionally requires `project.write`. Job handles are session- and grant-bound. See the [audio ownership and lifecycle contract](../engineering/render-analysis.md).
 
 Desktop and CLI authorize their own exact local WAV destinations. Managed storage and project documents are protected at that boundary. Remote grants confer no file-publication authority. [Local publication contract](../engineering/production-export.md#destination-and-cancellation)
+
+Plug-in discovery runs only in the constrained scanner process. Since [ADR-030](../decisions/0030-automatic-plugin-discovery.md) a discovered VST3 plug-in loads into the desktop without a confirmation when the musician chooses it or opens a project that uses it. Its binary digest is still checked and pinned. Opening a project never starts a scan.

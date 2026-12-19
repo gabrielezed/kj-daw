@@ -1,5 +1,5 @@
 #include "internal.hpp"
-#include "scan_panel.hpp"
+#include "library.hpp"
 
 #include <charconv>
 #include <map>
@@ -170,7 +170,7 @@ class Processor final : public RetainedProcessor, private juce::AudioPlayHead {
 public:
     Processor(std::shared_ptr<const Definition> owner, const DeviceState& state, ProcessorSetup setup)
         : definition(std::move(owner)), setup(setup), plugin(create(definition->scan.description, setup)),
-          audio(2, static_cast<int>(setup.max_block)) {
+          audio(2, static_cast<int>(setup.max_block)), effect(!definition->scan.description.isInstrument) {
         plugin->setNonRealtime(setup.offline);
         midi.ensureSize(16 * 1024);
         definition->restore(*plugin, state);
@@ -237,7 +237,11 @@ public:
             } else if (count && !--count) midi.addEvent(juce::MidiMessage::noteOff(1, pitch), offset);
         }
         juce::AudioBuffer<float> block(audio.getArrayOfWritePointers(), 2, static_cast<int>(left.size()));
-        block.clear();
+        if (effect) {
+            // Insert effects transform the channel signal in place.
+            std::ranges::copy(left, block.getWritePointer(0));
+            std::ranges::copy(right, block.getWritePointer(1));
+        } else block.clear();
         plugin->processBlock(block, midi);
         const auto clean = [](float sample) noexcept {
             return std::isfinite(sample) ? std::clamp(sample, -64.0f, 64.0f) : 0.0f;
@@ -273,6 +277,7 @@ private:
     double fixed_tail{};
     int fixed_latency{};
     bool reset_pending{};
+    bool effect{};
 };
 
 class Editor final : public juce::Component, private juce::AudioProcessorListener {
@@ -289,17 +294,18 @@ public:
             fields.push_back(found == this->definition->metadata.end() ? nullptr : &*found);
         }
         view.reset(plugin->createEditorAndMakeActive());
-        if (!view) throw Error(ErrorCode::missing, "The VST3 instrument could not open its editor");
+        if (!view) throw Error(ErrorCode::missing, "The VST3 plug-in could not open its editor");
         addAndMakeVisible(*view);
         addAndMakeVisible(apply);
         addAndMakeVisible(preview);
+        preview.setVisible(static_cast<bool>(this->audition));
         addAndMakeVisible(status);
         apply.onClick = [this] { checkpoint(false); };
         preview.onClick = [this] { checkpoint(true); };
         const auto bounds = view->getLocalBounds();
         setSize(std::max(bounds.getWidth(), 400), std::max(bounds.getHeight(), 100) + 60);
         status.setColour(juce::Label::textColourId, juce::Colours::black);
-        status.setText("Live gestures sync automatically. Apply for internal edits.", juce::dontSendNotification);
+        status.setText("Gestures save automatically. Use Apply after edits made inside the plug-in.", juce::dontSendNotification);
         plugin->addListener(this);
     }
 
@@ -330,13 +336,38 @@ public:
         plugin->removeListener(this);
         plugin->releaseResources();
         definition->restore(*plugin, state);
-        plugin->prepareToPlay(48'000, 256);
+        plugin->prepareToPlay(rate, 256);
         baseline = read_state();
         accepted = changes.load();
         last_sink = {};
         single.store(-1);
         blocked = false;
         plugin->addListener(this);
+    }
+
+    // Run live input through this instance so its meters and analyzers follow playback. Output is discarded.
+    // Notifications raised by processing alone are not user edits and are ignored.
+    void monitor(std::span<const float> l, std::span<const float> r, unsigned hz) {
+        if (!hz || l.empty() || r.size() < l.size()) return;
+        const auto channels = std::max(plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels());
+        if (channels < 2) return;
+        processing.store(true);
+        if (hz != rate) {
+            plugin->releaseResources();
+            plugin->prepareToPlay(hz, 256);
+            rate = hz;
+        }
+        juce::MidiBuffer midi;
+        for (std::size_t offset = 0; offset < l.size(); offset += 256) {
+            const auto count = static_cast<int>(std::min<std::size_t>(256, l.size() - offset));
+            scratch.setSize(channels, count, false, false, true);
+            scratch.clear();
+            scratch.copyFrom(0, 0, l.data() + offset, count);
+            scratch.copyFrom(1, 0, r.data() + offset, count);
+            plugin->processBlock(scratch, midi);
+            midi.clear();
+        }
+        processing.store(false);
     }
 
     bool dirty() const { return writers.load() || changes.load() != accepted || gestures.load() != 0; }
@@ -437,6 +468,7 @@ private:
         gesture_index.store(index);
     }
     void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int index) override {
+        if (processing.load() && !gestures.load()) return;
         Notification notification(*this);
         if (gesture_index.load() != index) single.store(-2);
         auto count = gestures.load();
@@ -444,6 +476,7 @@ private:
         if (!count) single.store(-2);
     }
     void audioProcessorParameterChanged(juce::AudioProcessor*, int index, float value) override {
+        if (processing.load() && !gestures.load()) return;
         Notification notification(*this);
         int expected = -1;
         if (gestures.load() != 1 || index != gesture_index.load() || !std::isfinite(value) || value < 0 || value > 1 ||
@@ -452,6 +485,7 @@ private:
         latest.store(value);
     }
     void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override {
+        if (processing.load() && !gestures.load()) return;
         if (details.programChanged || details.latencyChanged || details.parameterInfoChanged ||
             details.nonParameterStateChanged) {
             Notification notification(*this);
@@ -477,7 +511,7 @@ private:
         try {
             synchronize();
             status.setText("Track state saved to the current revision.", juce::dontSendNotification);
-            if (play) audition();
+            if (play && audition) audition();
         } catch (const std::exception& e) {
             status.setText(e.what(), juce::dontSendNotification);
             report(e.what());
@@ -493,7 +527,9 @@ private:
     std::vector<const Parameter*> fields;
     std::unique_ptr<juce::AudioPluginInstance> reference;
     std::atomic<int> writers{}, gestures{}, gesture_index{-1}, single{-1};
-    std::atomic<bool> metadata_changed{};
+    std::atomic<bool> metadata_changed{}, processing{};
+    unsigned rate{48'000};
+    juce::AudioBuffer<float> scratch;
     std::atomic<float> latest{};
     std::atomic<std::uint64_t> changes{};
     std::uint64_t accepted{}, observed{};
@@ -524,11 +560,21 @@ std::unique_ptr<juce::AudioPluginInstance> create(const juce::PluginDescription&
     auto layout = plugin->getBusesLayout();
     for (auto& input : layout.inputBuses) input = juce::AudioChannelSet::disabled();
     for (auto& output : layout.outputBuses) output = juce::AudioChannelSet::disabled();
-    if (layout.outputBuses.isEmpty() || !plugin->acceptsMidi())
-        throw Error(ErrorCode::invalid, "VST3 requires a MIDI instrument with a stereo main output");
+    if (description.isInstrument) {
+        if (layout.outputBuses.isEmpty() || !plugin->acceptsMidi())
+            throw Error(ErrorCode::invalid, "VST3 requires a MIDI instrument with a stereo main output");
+        layout.outputBuses.getReference(0) = juce::AudioChannelSet::stereo();
+        if (!plugin->setBusesLayout(layout) || plugin->getBusesLayout() != layout)
+            throw Error(ErrorCode::invalid, "VST3 instrument rejected stereo output with auxiliary buses disabled");
+        return plugin;
+    }
+    // Insert effects need a stereo main input and output. Sidechain and auxiliary buses stay disabled.
+    if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty())
+        throw Error(ErrorCode::invalid, "VST3 effect requires a main input and output");
+    layout.inputBuses.getReference(0) = juce::AudioChannelSet::stereo();
     layout.outputBuses.getReference(0) = juce::AudioChannelSet::stereo();
     if (!plugin->setBusesLayout(layout) || plugin->getBusesLayout() != layout)
-        throw Error(ErrorCode::invalid, "VST3 instrument rejected stereo output with auxiliary buses disabled");
+        throw Error(ErrorCode::invalid, "VST3 effect rejected stereo input and output with auxiliary buses disabled");
     return plugin;
 }
 
@@ -551,16 +597,40 @@ struct Host::Impl {
     DeviceCatalog& devices;
     std::function<void(std::string_view)> changed;
     std::vector<std::shared_ptr<const Registration>> registrations;
-    std::unique_ptr<juce::DocumentWindow> scanner;
+    std::unique_ptr<Library> library;
 };
 
 Host::Host(DeviceCatalog& devices, std::function<void(std::string_view)> changed) : impl(std::make_unique<Impl>(devices, std::move(changed))) {}
 Host::~Host() = default;
 
-void Host::show_scan() {
-    if (!impl->scanner) impl->scanner = std::make_unique<ScanWindow>(*this);
-    impl->scanner->setVisible(true);
-    impl->scanner->toFront(true);
+void Host::start_library(std::function<void(juce::String, bool)> status, std::function<void()> offers_changed) {
+    if (impl->library) return;
+    impl->library = std::make_unique<Library>(std::move(status), std::move(offers_changed));
+    impl->library->refresh(false);
+}
+
+void Host::rescan() { if (impl->library) impl->library->refresh(true); }
+
+void Host::add_folder() { if (impl->library) impl->library->add_folder(); }
+
+juce::String Host::report() const {
+    return impl->library ? impl->library->report() : juce::String("Plug-in scanning has not started.");
+}
+
+std::vector<ScanEntry> Host::offers() const {
+    return impl->library ? impl->library->offers() : std::vector<ScanEntry>{};
+}
+
+void Host::prepare(const std::string& type) {
+    if (std::ranges::any_of(impl->registrations, [&](const auto& entry) { return entry->provider.id == type; })) return;
+    const auto offered = offers();
+    const auto entry = std::ranges::find(offered, type, &ScanEntry::type);
+    if (entry == offered.end()) throw Error(ErrorCode::missing, "This plug-in was not found by the last scan");
+    try { admit(*entry); }
+    catch (const std::exception& error) {
+        if (impl->library) impl->library->failed_to_load(entry->description.name, error.what());
+        throw Error(ErrorCode::invalid, (entry->description.name + ": " + error.what()).toStdString());
+    }
 }
 
 std::string Host::admit(const ScanEntry& entry) {
@@ -595,7 +665,8 @@ std::string Host::admit(const ScanEntry& entry) {
     provider.sparse_parameters = true;
     provider.initial_state = [definition] { return definition->defaults; };
     impl->registrations.reserve(impl->registrations.size() + 1);
-    impl->devices.admit(std::shared_ptr<const InstrumentProvider>(entry_owner, &provider));
+    if (entry.description.isInstrument) impl->devices.admit(std::shared_ptr<const InstrumentProvider>(entry_owner, &provider));
+    else impl->devices.admit_effect(std::shared_ptr<const InstrumentProvider>(entry_owner, &provider));
     impl->registrations.push_back(std::move(entry_owner));
     if (impl->changed) impl->changed(provider.id);
     return entry.type;
@@ -610,7 +681,7 @@ bool Host::has_editor(const InstrumentProvider* provider) const {
 std::pair<std::unique_ptr<juce::Component>, EditorSession> Host::make_editor(const DeviceState& state, std::function<void(DeviceState, std::optional<DeviceParameter>)> commit,
                                                   std::function<void()> audition, std::function<void(juce::String)> report) {
     const auto entry = std::ranges::find_if(impl->registrations, [&](const auto& item) { return item->provider.id == state.type; });
-    if (entry == impl->registrations.end()) throw Error(ErrorCode::missing, "Original instrument editor is unavailable");
+    if (entry == impl->registrations.end()) throw Error(ErrorCode::missing, "Original plug-in editor is unavailable");
     auto editor = std::make_unique<Editor>((*entry)->definition, state, std::move(commit), std::move(audition), std::move(report));
     const auto guard = juce::Component::SafePointer<Editor>(editor.get());
     EditorSession session{
@@ -618,7 +689,8 @@ std::pair<std::unique_ptr<juce::Component>, EditorSession> Host::make_editor(con
         [guard] { return guard && guard->differs(); },
         [guard] { if (guard) guard->synchronize(); },
         [guard](const ParameterSink& send) { if (guard) guard->service(send); },
-        [guard](const DeviceState& next) { if (guard) guard->restore(next); }};
+        [guard](const DeviceState& next) { if (guard) guard->restore(next); },
+        [guard](std::span<const float> l, std::span<const float> r, unsigned rate) { if (guard) guard->monitor(l, r, rate); }};
     return {std::move(editor), std::move(session)};
 }
 

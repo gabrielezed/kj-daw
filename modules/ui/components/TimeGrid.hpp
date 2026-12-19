@@ -15,10 +15,18 @@ inline void draw_grid(juce::Graphics& g, const Palette& p, const Timeline& t, in
         for (auto tick = ((first + subdivision - 1) / subdivision) * subdivision; tick <= last; tick += subdivision)
             g.drawVerticalLine(static_cast<int>(t.x(tick)), static_cast<float>(ruler_height), static_cast<float>(height));
     }
-    float last_label = -60.0f;
+    float last_label = -60.0f, last_line = -60.0f;
     for (auto start = meter.position({first}).bar_start.value; start <= last;) {
         const auto location = meter.position({start});
+        if (location.bar_start.value != start) { start = location.bar_end.value; continue; }
         const auto x = t.x(start);
+        // Far out, bars are thinner than a pixel. Keep one visible line every few pixels.
+        if (x < last_line + 6.0f && start >= first) {
+            const auto bar_pixels = static_cast<double>(location.meter.bar_ticks()) * t.pixels_per_tick();
+            const auto skip = static_cast<std::int64_t>(std::max(1.0, std::floor((last_line + 6.0f - x) / std::max(bar_pixels, 1e-6))));
+            start = location.bar_end.value + (skip - 1) * location.meter.bar_ticks();
+            continue;
+        }
         const auto beat = location.meter.beat_ticks();
         if (static_cast<double>(beat) * t.pixels_per_tick() >= 9.0) {
             g.setColour(p.grid);
@@ -26,6 +34,7 @@ inline void draw_grid(juce::Graphics& g, const Palette& p, const Timeline& t, in
                 if (tick >= first) g.drawVerticalLine(static_cast<int>(t.x(tick)), 13.0f, static_cast<float>(height));
         }
         if (start >= first) {
+            last_line = x;
             g.setColour(p.line);
             g.drawVerticalLine(static_cast<int>(x), 0.0f, static_cast<float>(height));
             if (x >= last_label + 53.0f) {

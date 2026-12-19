@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include <map>
 #include <optional>
 
 namespace kj::ui {
@@ -30,6 +31,8 @@ public:
     std::function<void()> rackOpened;
     std::function<void(Tick)> placePattern;
     std::function<void(juce::Point<int>)> properties;
+    std::function<void()> split;
+    std::function<void(std::uint64_t)> open_fx;
     Timeline timeline;
     std::int64_t snap{ticks_per_quarter / 4};
     Tick playhead{};
@@ -43,9 +46,15 @@ public:
         return snap_bars ? state.meter().snap_bar({tick}).value : clamp_tick(snap_to(tick, snap));
     }
     void timing_at_playhead(bool tempo);
+    // Ctrl+wheel, the zoom buttons and View > Zoom keep the play cursor in place, or centre it when off screen.
+    void zoom_at_cursor(double factor) {
+        timeline.zoom_at_tick(factor, playhead.value, std::max(1, getWidth() - header_width));
+        viewport_changed();
+    }
     bool cancel() {
-        const bool in_progress = drag.has_value() || pattern_drag.has_value() || track_drag.has_value();
+        const bool in_progress = drag.has_value() || pattern_drag.has_value() || track_drag.has_value() || region_drag.has_value();
         track_drag.reset();
+        region_drag.reset();
         drag.reset();
         pattern_drag.reset();
         repaint();
@@ -61,6 +70,8 @@ public:
             if (y < lane_top() || y + 24 > getHeight()) continue;
             if (visible == switches.size()) {
                 auto& pair = switches.emplace_back(std::make_unique<Switches>());
+                addChildComponent(pair->fx);
+                pair->fx.onClick = [this, controls = pair.get()] { if (open_fx) open_fx(controls->id.value); };
                 for (auto* button : {&pair->mute, &pair->solo}) {
                     addChildComponent(button);
                     button->onClick = [this, controls = pair.get(), button] {
@@ -88,10 +99,19 @@ public:
             };
             bind(pair.mute, false, track.mix.mute, header_width - 56);
             bind(pair.solo, true, track.mix.solo, header_width - 29);
+            const auto active = std::ranges::count_if(track.inserts, [](const Insert& slot) { return !slot.bypass; });
+            pair.fx.setBounds(header_width - 87, y, 28, 24);
+            pair.fx.setVisible(true);
+            pair.fx.setToggleState(active > 0, juce::dontSendNotification);
+            const auto summary = "FX chain " + juce::String(track.name) + ": " + juce::String(static_cast<int>(active)) + " of " +
+                                 juce::String(static_cast<int>(track.inserts.size())) + " active";
+            pair.fx.setTitle(summary);
+            pair.fx.setTooltip(summary);
         }
         for (; visible < switches.size(); ++visible) {
             switches[visible]->mute.setVisible(false);
             switches[visible]->solo.setVisible(false);
+            switches[visible]->fx.setVisible(false);
         }
         repaint();
     }
@@ -122,9 +142,9 @@ public:
             g.fillRect(0, y, 5, lane_height - 1);
             text(g, juce::String(i + 1).paddedLeft('0', 2), {10, y + 4, 22, 21}, p.muted, 12, true);
             const int indent = paint_ancestry(g, track.parent, y);
-            text(g, track.name, {35 + indent, y + 4, header_width - 95 - indent, 21}, p.ink, 14, true);
+            text(g, track.name, {35 + indent, y + 4, header_width - 125 - indent, 21}, p.ink, 14, true);
             if (lane_height >= 40)
-                text(g, track.audio.value && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
+                text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
             g.setColour(p.line);
             g.drawHorizontalLine(y + lane_height - 1, 0, static_cast<float>(getWidth()));
         }
@@ -134,16 +154,30 @@ public:
             g.setOrigin(header_width, 0);
             draw_grid(g, p, timeline, getWidth() - header_width, getHeight(), state.meter(), snap_bars ? 0 : snap);
             if (conductor) paint_timing(g, p);
+            paint_ruler_markers(g, p);
             if (pattern_lane()) paint_patterns(g, p);
             g.reduceClipRegion(0, lane_top(), getWidth() - header_width, getHeight() - lane_top());
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
                 const auto& track = tracks[static_cast<std::size_t>(i)];
-                if (track.audio.value) paint_audio(g, track, row(i));
+                for (const auto& region : track.regions) {
+                    const bool moving = region_drag && region_drag->changed && state.selection.regions.contains(region.id);
+                    paint_region(g, p, track, region, i, region.start, region.offset, region.frames,
+                                 state.selection.regions.contains(region.id), moving ? 0.30f : 1.0f);
+                }
                 for (const auto& clip : track.clips) {
                     const bool dragged = drag && drag->changed && state.selection.clips.contains(clip.id);
                     const bool active = state.selection.clips.contains(clip.id);
                     paint_clip(g, p, track, clip, i, clip.start.value, clip.length.value,
                                active, dragged ? 0.30f : 1.0f);
+                }
+            }
+            if (region_drag && region_drag->changed) {
+                for (const auto& item : region_drag->items) {
+                    const Track* owner{};
+                    const auto* found = find_region(*state.view.project, item.id, &owner);
+                    if (!found) continue;
+                    const auto edit = region_edit(item, region_drag->mode, region_drag->delta);
+                    paint_region(g, p, *owner, *found, item.lane + region_drag->lanes, edit.start, edit.offset, edit.frames, true, 0.83f);
                 }
             }
             if (drag && drag->changed) {
@@ -156,16 +190,19 @@ public:
             }
         }
         if (track_drag && track_drag->target) {
+            const auto& target = *track_drag->target;
             g.setColour(p.accent);
-            if (track_drag->target->value) {
-                const auto it = std::ranges::find(tracks, *track_drag->target, &Track::id);
+            if (target.nest) {
+                const auto it = std::ranges::find(tracks, target.parent, &Track::id);
                 if (it != tracks.end()) {
                     auto bounds = juce::Rectangle<int>(2, row(static_cast<int>(it - tracks.begin())), header_width - 5, lane_height);
                     bounds = bounds.getIntersection({0, lane_top(), header_width, getHeight() - lane_top()});
                     g.drawRoundedRectangle(bounds.reduced(2).toFloat(), 4.0f, 2.0f);
                 }
             } else {
-                g.fillRect(0, std::min(getHeight() - 3, row(static_cast<int>(tracks.size()))), header_width, 3);
+                const auto y = std::clamp(target.line, lane_top(), getHeight() - 3);
+                g.fillRect(8 + target.indent, y - 1, getWidth() - 8 - target.indent, 3);
+                g.fillEllipse(static_cast<float>(4 + target.indent), static_cast<float>(y - 4), 8.0f, 8.0f);
             }
         }
         if (conductor) {
@@ -191,6 +228,10 @@ public:
         bool edge = false;
         if (hit.clip && state.uses(hit.clip->source) < 2)
             edge = std::abs(e.x - header_width - timeline.x(hit.clip->start.value + hit.clip->length.value)) < 7;
+        if (!hit.clip) {
+            if (const auto region = hit_region(e.x, e.y); region.region)
+                edge = region_mode(*region.region, e.x) != RegionMode::move;
+        }
         setMouseCursor(edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
         if (old != hover) repaint();
     }
@@ -212,7 +253,10 @@ public:
             return;
         }
         if (e.y < ruler_height && e.x >= header_width) {
-            if (seek) seek({snapped(timeline.tick(e.x - header_width))});
+            // Right-click inserts or edits tempo and time signature changes. Double-click edits a flagged change.
+            if (e.mods.isPopupMenu()) ruler_menu(e);
+            else if (e.getNumberOfClicks() > 1) ruler_edit(e);
+            else if (seek) seek({snapped(timeline.tick(e.x - header_width))});
             return;
         }
         if (pattern_lane() && e.y >= conductor_bottom() && e.y < lane_top()) {
@@ -220,9 +264,19 @@ public:
             return;
         }
         if (e.y < lane_top()) return;
+        // A plain click in the lanes places the play cursor there, as the ruler does. Alt ignores the snap.
+        const auto place_cursor = [&] {
+            if (!seek || e.x < header_width || !e.mods.isLeftButtonDown() || e.mods.isShiftDown() ||
+                e.mods.isCommandDown() || e.getNumberOfClicks() > 1 || draw) return;
+            const auto raw = timeline.tick(e.x - header_width);
+            seek({std::max<std::int64_t>(0, e.mods.isAltDown() ? raw : snapped(raw))});
+        };
         const int lane = lane_at(e.y);
         const auto& tracks = state.view.project->tracks;
-        if (lane < 0 || lane >= static_cast<int>(tracks.size())) return;
+        if (lane < 0 || lane >= static_cast<int>(tracks.size())) {
+            place_cursor();
+            return;
+        }
         const auto& track = tracks[static_cast<std::size_t>(lane)];
         const auto hit = hit_clip(e.x, e.y);
         state.selection.piano = false;
@@ -243,6 +297,7 @@ public:
                 return;
             }
             if (toggle) return;
+            place_cursor();
             const auto edge = header_width + timeline.x(hit.clip->start.value + hit.clip->length.value);
             const bool resize = std::abs(e.x - edge) <= 7 && state.selection.clips.size() == 1;
             if (resize && state.uses(hit.clip->source) > 1) {
@@ -263,11 +318,34 @@ public:
             drag = std::move(next);
             return;
         }
+        if (const auto hit_audio = hit_region(e.x, e.y); hit_audio.region) {
+            const auto id = hit_audio.region->id;
+            const bool toggle = e.mods.isShiftDown() || e.mods.isCommandDown();
+            if (toggle || !state.selection.regions.contains(id)) state.selection.choose_region(track.id, id, toggle);
+            else state.selection.track = track.id;
+            state.publish();
+            if (e.mods.isPopupMenu()) { region_menu(id); return; }
+            if (toggle) return;
+            place_cursor();
+            const auto mode = state.selection.regions.size() == 1 ? region_mode(*hit_audio.region, e.x) : RegionMode::move;
+            RegionDrag next{state.view.revision, state.generation, e.x, lane, mode, {}, false, 0, 0};
+            for (int index = 0; index < static_cast<int>(tracks.size()); ++index)
+                for (const auto& region : tracks[static_cast<std::size_t>(index)].regions)
+                    if (state.selection.regions.contains(region.id)) {
+                        const auto* asset = find_asset(*state.view.project, region.asset);
+                        next.items.push_back({region.id, index, region.start, region.offset, region.frames,
+                                              asset ? asset->metadata.frames : region.offset + region.frames,
+                                              asset ? asset->metadata.rate : 48000u});
+                    }
+            if (!next.items.empty()) region_drag = std::move(next);
+            return;
+        }
         state.selection.choose(track.id, {}, false);
         state.publish();
         if (e.mods.isPopupMenu()) { menu(track.id, {}, e.getPosition()); return; }
         if (e.x < header_width && e.mods.isLeftButtonDown())
             track_drag = TrackDrag{state.view.revision, state.generation, track.id, {}};
+        place_cursor();
         if (e.x >= header_width && (draw || e.getNumberOfClicks() > 1)) {
             const auto tick = std::min(snapped(timeline.tick(e.x - header_width)), max_tick - 1);
             const auto length = std::min(state.meter().position({tick}).meter.bar_ticks(), max_tick - tick);
@@ -295,6 +373,24 @@ public:
                 }
             }
             track_drag->target = track_target(e.getPosition(), track_drag->id);
+            repaint();
+            return;
+        }
+        if (region_drag) {
+            auto& d = *region_drag;
+            if (d.generation != state.generation || d.base != state.view.revision) { cancel(); return; }
+            const auto dx = static_cast<std::int64_t>(std::llround((e.x - d.x) / timeline.pixels_per_tick()));
+            const auto& lead = d.items.front();
+            const auto origin = d.mode == RegionMode::right ? region_end_tick(lead.start, lead.frames, lead.rate).value
+                                                             : lead.start.value;
+            d.delta = (snap > 0 || snap_bars) && !e.mods.isAltDown() ? snapped(origin + dx) - origin : dx;
+            const auto size = static_cast<int>(state.view.project->tracks.size());
+            d.lanes = d.mode == RegionMode::move ? lane_at(e.y) - d.lane : 0;
+            for (const auto& item : d.items) {
+                d.delta = clamp_region_delta(item, d.mode, d.delta);
+                d.lanes = std::clamp(d.lanes, -item.lane, size - item.lane - 1);
+            }
+            d.changed = d.delta != 0 || d.lanes != 0;
             repaint();
             return;
         }
@@ -332,11 +428,30 @@ public:
             if (current.target && current.generation == state.generation && current.base == state.view.revision &&
                 current.target == track_target(e.getPosition(), current.id)) {
                 perform([&] {
-                    const std::array<Command, 1> commands{SetTrackParent{current.id, *current.target}};
-                    state.commit(commands, current.base);
+                    const auto& target = *current.target;
+                    const Command command = target.nest ? Command{SetTrackParent{current.id, target.parent}}
+                                                        : Command{MoveTrack{current.id, target.parent, target.position}};
+                    state.commit(std::span(&command, 1), current.base);
                     reveal(current.id);
                 });
             }
+            return;
+        }
+        if (region_drag) {
+            auto d = std::move(*region_drag);
+            cancel();
+            if (!d.changed || d.generation != state.generation) return;
+            perform([&] {
+                std::vector<Command> commands;
+                for (const auto& item : d.items) {
+                    const auto edit = region_edit(item, d.mode, d.delta);
+                    if (d.mode == RegionMode::move)
+                        commands.emplace_back(MoveAudioRegion{item.id, state.view.project->tracks.at(
+                            static_cast<std::size_t>(item.lane + d.lanes)).id, edit.start});
+                    else commands.emplace_back(TrimAudioRegion{item.id, edit.start, edit.offset, edit.frames});
+                }
+                state.commit(commands, d.base);
+            });
             return;
         }
         if (pattern_drag) {
@@ -365,8 +480,8 @@ public:
     }
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
-        if (e.mods.isCommandDown() || e.mods.isCtrlDown()) timeline.zoom(std::pow(2.0, wheel.deltaY), std::max(0, e.x - header_width));
-        else if (e.mods.isShiftDown() || wheel.deltaX != 0.0f) timeline.scroll(-300.0 * (wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY));
+        if (e.mods.isCommandDown() || e.mods.isCtrlDown()) return zoom_at_cursor(wheel_zoom(wheel));
+        if (e.mods.isShiftDown() || wheel.deltaX != 0.0f) timeline.scroll(-300.0 * (wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY));
         else scroll_y -= static_cast<int>(wheel.deltaY * 180);
         viewport_changed();
     }
@@ -387,7 +502,7 @@ public:
 private:
     WorkspaceState& state;
     Theme& theme;
-    struct Switches { TrackId id{}; Revision base{}; juce::TextButton mute{"M"}, solo{"S"}; };
+    struct Switches { TrackId id{}; Revision base{}; juce::TextButton mute{"M"}, solo{"S"}, fx{"FX"}; };
     std::vector<std::unique_ptr<Switches>> switches;
     int scroll_y{};
     ClipId hover;
@@ -416,28 +531,182 @@ private:
         return offset + 8;
     }
 
+    // Dropping on the middle of a header nests the track. Near a header edge it reorders.
+    struct TrackDrop {
+        bool nest{};
+        TrackId parent{};
+        std::size_t position{};
+        int line{}, indent{};
+        bool operator==(const TrackDrop&) const = default;
+    };
     struct TrackDrag {
         Revision base;
         std::uint64_t generation;
         TrackId id;
-        std::optional<TrackId> target;
+        std::optional<TrackDrop> target;
     };
     std::optional<TrackDrag> track_drag;
-    std::optional<TrackId> track_target(juce::Point<int> point, TrackId source) const {
-        if (!getLocalBounds().contains(point) || point.x >= header_width ||
-            (point.y >= ruler_height && point.y < lane_top())) return {};
+    int depth(TrackId id) const {
         const auto& tracks = state.view.project->tracks;
-        const auto index = static_cast<std::size_t>(lane_at(point.y));
-        const auto target = point.y < ruler_height || index >= tracks.size() ? TrackId{} : tracks[index].id;
-        const auto from = std::ranges::find(tracks, source, &Track::id);
-        if (from == tracks.end() || from->parent == target) return {};
-        for (auto id = target; id.value;) {
-            if (id == source) return {};
-            id = std::ranges::find(tracks, id, &Track::id)->parent;
+        int levels = 0;
+        for (auto it = std::ranges::find(tracks, id, &Track::id); it != tracks.end() && it->parent.value; ++levels)
+            it = std::ranges::find(tracks, it->parent, &Track::id);
+        return levels;
+    }
+    bool inside(TrackId candidate, TrackId root) const {
+        const auto& tracks = state.view.project->tracks;
+        for (auto id = candidate; id.value;) {
+            if (id == root) return true;
+            const auto it = std::ranges::find(tracks, id, &Track::id);
+            if (it == tracks.end()) return false;
+            id = it->parent;
         }
-        return target;
+        return false;
+    }
+    std::optional<TrackDrop> track_target(juce::Point<int> point, TrackId source) const {
+        if (!getLocalBounds().contains(point) || point.x >= header_width || point.y < lane_top()) return {};
+        const auto& tracks = state.view.project->tracks;
+        const auto from = std::ranges::find(tracks, source, &Track::id);
+        if (from == tracks.end()) return {};
+        // Sibling positions exclude the dragged track, which the move detaches first.
+        const auto siblings_before = [&](TrackId parent, std::size_t end) {
+            std::size_t count = 0;
+            for (std::size_t i = 0; i < end && i < tracks.size(); ++i)
+                if (tracks[i].parent == parent && tracks[i].id != source) ++count;
+            return count;
+        };
+        const auto index = static_cast<std::size_t>(lane_at(point.y));
+        if (index >= tracks.size())
+            return TrackDrop{false, {}, siblings_before({}, tracks.size()), row(static_cast<int>(tracks.size())), 0};
+        const auto& target = tracks[index];
+        if (inside(target.id, source)) return {};
+        const auto within = point.y - row(static_cast<int>(index));
+        const auto edge = std::max(6, lane_height / 4);
+        if (within >= edge && within < lane_height - edge) {
+            if (from->parent == target.id) return {};
+            return TrackDrop{true, target.id, 0, 0, 0};
+        }
+        if (within < edge)
+            return TrackDrop{false, target.parent, siblings_before(target.parent, index), row(static_cast<int>(index)), 8 * depth(target.id)};
+        auto end = index + 1;
+        while (end < tracks.size() && inside(tracks[end].id, target.id)) ++end;
+        // Under an expanded folder header the track becomes its first child.
+        if (end > index + 1)
+            return TrackDrop{false, target.id, 0, row(static_cast<int>(index) + 1), 8 * (depth(target.id) + 1)};
+        return TrackDrop{false, target.parent, siblings_before(target.parent, end), row(static_cast<int>(end)), 8 * depth(target.id)};
     }
     std::optional<Drag> drag;
+
+    enum class RegionMode { move, left, right };
+    struct RegionItem {
+        AudioRegionId id;
+        int lane;
+        Tick start;
+        std::uint64_t offset, frames, asset_frames;
+        unsigned rate;
+    };
+    struct RegionDrag {
+        Revision base;
+        std::uint64_t generation;
+        int x, lane;
+        RegionMode mode;
+        std::vector<RegionItem> items;
+        bool changed;
+        std::int64_t delta;
+        int lanes;
+    };
+    std::optional<RegionDrag> region_drag;
+    struct RegionEdit { Tick start; std::uint64_t offset, frames; };
+
+    mutable std::map<unsigned, TempoIndex> clocks;
+    mutable std::vector<TempoPoint> clock_tempos;
+    const TempoIndex& clock(unsigned rate) const {
+        if (clock_tempos != state.view.project->tempos) {
+            clocks.clear();
+            clock_tempos = state.view.project->tempos;
+        }
+        auto found = clocks.find(rate);
+        if (found == clocks.end()) found = clocks.emplace(rate, TempoIndex(state.view.project->tempos, rate)).first;
+        return found->second;
+    }
+    Tick region_end_tick(Tick start, std::uint64_t frames, unsigned rate) const {
+        const auto& c = clock(rate);
+        const auto end = c.frame(start).value + frames;
+        auto tick = c.tick({end});
+        if (c.frame(tick).value < end && tick.value < max_tick) ++tick.value;
+        return tick;
+    }
+    // Frame at a fractional project tick, interpolated inside the tick for sample-level zoom.
+    static double frame_at(const TempoIndex& c, double tick) {
+        const auto bounded = std::clamp(tick, 0.0, static_cast<double>(max_tick - 1));
+        const auto whole = static_cast<std::int64_t>(std::floor(bounded));
+        const auto a = static_cast<double>(c.frame({whole}).value);
+        const auto b = static_cast<double>(c.frame({whole + 1}).value);
+        return a + (b - a) * (bounded - static_cast<double>(whole));
+    }
+    RegionEdit region_edit(const RegionItem& item, RegionMode mode, std::int64_t delta) const {
+        if (mode == RegionMode::move) return {{item.start.value + delta}, item.offset, item.frames};
+        const auto& c = clock(item.rate);
+        const auto origin = c.frame(item.start).value;
+        if (mode == RegionMode::right) {
+            const auto end = region_end_tick(item.start, item.frames, item.rate).value + delta;
+            const auto frames = c.frame({std::max(end, item.start.value)}).value - origin;
+            return {item.start, item.offset, std::clamp<std::uint64_t>(frames, 1, item.asset_frames - item.offset)};
+        }
+        const Tick start{item.start.value + delta};
+        const auto moved = static_cast<std::int64_t>(c.frame(start).value) - static_cast<std::int64_t>(origin);
+        const auto shift = std::clamp<std::int64_t>(moved, -static_cast<std::int64_t>(item.offset),
+                                                    static_cast<std::int64_t>(item.frames) - 1);
+        return {start, static_cast<std::uint64_t>(static_cast<std::int64_t>(item.offset) + shift),
+                static_cast<std::uint64_t>(static_cast<std::int64_t>(item.frames) - shift)};
+    }
+    std::int64_t clamp_region_delta(const RegionItem& item, RegionMode mode, std::int64_t delta) const {
+        if (mode == RegionMode::move) return std::clamp(delta, -item.start.value, max_tick - 1 - item.start.value);
+        const auto& c = clock(item.rate);
+        if (mode == RegionMode::right) {
+            const auto end = region_end_tick(item.start, item.frames, item.rate).value;
+            const auto longest = region_end_tick(item.start, item.asset_frames - item.offset, item.rate).value;
+            return std::clamp(delta, std::min<std::int64_t>(0, item.start.value + 1 - end), std::max<std::int64_t>(0, longest - end));
+        }
+        // The left edge can reveal earlier material down to the asset start and stops before the end.
+        const auto origin = static_cast<std::int64_t>(c.frame(item.start).value);
+        const auto earliest = c.tick({static_cast<std::uint64_t>(std::max<std::int64_t>(0, origin - static_cast<std::int64_t>(item.offset)))});
+        const auto latest = region_end_tick(item.start, item.frames, item.rate).value - 1;
+        const auto low = std::min<std::int64_t>(0, std::max(-item.start.value, earliest.value - item.start.value));
+        return std::clamp(delta, low, std::max<std::int64_t>(0, latest - item.start.value));
+    }
+    struct RegionHit { const Track* track{}; const AudioRegion* region{}; };
+    RegionHit hit_region(int x, int y) const {
+        if (x < header_width || y < lane_top()) return {};
+        const auto& tracks = state.view.project->tracks;
+        const auto index = lane_at(y);
+        if (index >= static_cast<int>(tracks.size())) return {};
+        const auto& track = tracks[static_cast<std::size_t>(index)];
+        for (auto it = track.regions.rbegin(); it != track.regions.rend(); ++it) {
+            const auto* asset = find_asset(*state.view.project, it->asset);
+            const auto left = static_cast<float>(header_width) + timeline.x(it->start.value);
+            const auto end = asset ? region_end_tick(it->start, it->frames, asset->metadata.rate).value : it->start.value;
+            const auto right = std::max(left + 3, static_cast<float>(header_width) + timeline.x(end));
+            if (static_cast<float>(x) >= left && static_cast<float>(x) <= right) return {&track, &*it};
+        }
+        return {};
+    }
+    RegionMode region_mode(const AudioRegion& region, int x) const {
+        const auto* asset = find_asset(*state.view.project, region.asset);
+        if (!asset) return RegionMode::move;
+        const auto left = static_cast<float>(header_width) + timeline.x(region.start.value);
+        const auto right = static_cast<float>(header_width) +
+            timeline.x(region_end_tick(region.start, region.frames, asset->metadata.rate).value);
+        if (right - left < 24) return RegionMode::move;
+        if (static_cast<float>(x) - left < 7) return RegionMode::left;
+        if (right - static_cast<float>(x) < 7) return RegionMode::right;
+        return RegionMode::move;
+    }
+    static double wheel_zoom(const juce::MouseWheelDetails& wheel) {
+        // One notch is about 0.2 on Windows: a 1.5x step. Bound smooth-scroll bursts.
+        return std::pow(2.0, std::clamp(static_cast<double>(wheel.deltaY) * 3.0, -2.0, 2.0));
+    }
+
     struct PatternDrag {
         Revision base;
         std::uint64_t generation;
@@ -479,38 +748,100 @@ private:
     void paint_patterns(juce::Graphics&, const Palette&) const;
     void pattern_mouse(const juce::MouseEvent&);
     void timing_mouse(const juce::MouseEvent&);
+    void paint_ruler_markers(juce::Graphics&, const Palette&) const;
+    std::pair<Tick, std::uint64_t> timing_target(bool tempo, int pixel) const;
+    void ruler_menu(const juce::MouseEvent&);
+    void ruler_edit(const juce::MouseEvent&);
     void timing_menu(bool tempo, Tick, std::uint64_t id, juce::Point<int> screen);
     void timing_dialog(bool tempo, Tick, std::uint64_t id, Revision, std::uint64_t generation);
 
-    void paint_audio(juce::Graphics& g, const Track& track, int y) const {
-        const auto* asset = find_asset(*state.view.project, track.audio);
+    void paint_region(juce::Graphics& g, const Palette& p, const Track& track, const AudioRegion& region, int lane,
+                      Tick start, std::uint64_t offset, std::uint64_t frames, bool active, float opacity) const {
+        const auto* asset = find_asset(*state.view.project, region.asset);
         if (!asset) return;
-        const auto& p = theme.colors;
-        const auto& clock = state.elapsed();
-        const auto start = clock.frame(track.audio_start).value;
         const auto& meta = asset->metadata;
-        const auto at = [&](std::size_t bin) {
-            const auto time = start + (meta.frames * 1000 * bin) / (meta.rate * asset_waveform_bins);
-            return timeline.x(clock.tick({time}).value);
-        };
-        const auto left = timeline.x(track.audio_start.value);
-        const auto right = std::max(left + 3, at(asset_waveform_bins));
+        const auto& c = clock(meta.rate);
+        const auto left = timeline.x(start.value);
+        const auto right = std::max(left + 3, timeline.x(region_end_tick(start, frames, meta.rate).value));
+        const auto width = static_cast<float>(getWidth() - header_width);
+        if (right < 0 || left >= width) return;
+        const auto y = static_cast<float>(row(lane) + 2);
+        const auto h = static_cast<float>(lane_height - 4);
         const auto tint = track_colour(track.id.value);
+        const juce::Rectangle<float> box{left, y, right - left, h};
         juce::Graphics::ScopedSaveState save(g);
-        const juce::Rectangle<float> box{left, static_cast<float>(y + 2), right - left, static_cast<float>(lane_height - 4)};
         g.reduceClipRegion(box.getSmallestIntegerContainer());
-        g.setColour(p.panel.interpolatedWith(tint, 0.32f));
+        g.setColour(p.well.interpolatedWith(tint, active ? 0.34f : 0.22f).withAlpha(opacity));
         g.fillRect(box);
-        if (right - left > 36) text(g, asset->content ? juce::String(asset->name) : "Missing audio", {static_cast<int>(left) + 5, y + 2, 300, 15},
-             asset->content ? p.ink : p.danger, 12, true);
+        const bool header = lane_height >= 34;
+        if (header) {
+            g.setColour(tint.withAlpha(0.38f * opacity));
+            g.fillRect(box.withHeight(16.0f));
+            if (right - left > 36)
+                text(g, asset->content ? juce::String(asset->name) : juce::String("Missing audio"),
+                     {static_cast<int>(std::max(left, 0.0f)) + 5, static_cast<int>(y), 300, 15},
+                     (asset->content ? p.ink : p.danger).withAlpha(opacity), 12, true);
+        }
+        g.setColour((active ? p.accent : tint).withAlpha(active ? opacity : opacity * 0.75f));
+        g.drawRect(box, active ? 2.0f : 0.8f);
         if (!asset->content) return;
-        const auto bins = asset->content->waveform();
-        const auto half = static_cast<float>(lane_height - 21) * 0.5f;
-        g.setColour(tint.interpolatedWith(p.ink, 0.58f));
-        for (std::size_t i = 0; i < bins.size(); ++i) {
-            const auto x = at(i);
-            g.fillRect(x, static_cast<float>(y + 18) + half * (1 - bins[i].high),
-                       std::max(1.0f, at(i + 1) - x), std::max(1.0f, half * (bins[i].high - bins[i].low)));
+        const auto top = y + (header ? 17.0f : 2.0f);
+        const auto height = h - (header ? 19.0f : 4.0f);
+        if (height < 4) return;
+        const auto channels = meta.channels;
+        const bool split_channels = channels == 2 && height >= 56;
+        const auto band = split_channels ? height / 2 : height;
+        const auto origin = static_cast<double>(c.frame(start).value) - static_cast<double>(offset);
+        const auto stop = static_cast<double>(offset + frames);
+        const auto from = std::max(0.0f, std::floor(left)), to = std::min(width, std::ceil(right));
+        const auto asset_frame = [&](double pixel) { return frame_at(c, timeline.tick_at(pixel)) - origin; };
+        const auto peak = tint.interpolatedWith(p.ink, 0.42f).withAlpha(0.92f * opacity);
+        const auto body = tint.interpolatedWith(p.ink, 0.78f).withAlpha(opacity);
+        const auto per_pixel = asset_frame(from + 1) - asset_frame(from);
+        const auto& content = *asset->content;
+        for (unsigned band_index = 0; band_index < (split_channels ? 2u : 1u); ++band_index) {
+            const auto centre = top + band * (static_cast<float>(band_index) + 0.5f);
+            const auto scale = band * 0.5f - 1.0f;
+            g.setColour(tint.withAlpha(0.35f * opacity));
+            g.drawHorizontalLine(static_cast<int>(centre), left, right);
+            const auto summarize = [&](std::uint64_t a, std::uint64_t b) {
+                if (split_channels || channels == 1) return content.summarize(split_channels ? band_index : 0, a, b);
+                const auto l = content.summarize(0, a, b), r = content.summarize(1, a, b);
+                return WaveformSummary{std::min(l.low, r.low), std::max(l.high, r.high),
+                                       std::sqrt((l.rms * l.rms + r.rms * r.rms) * 0.5f)};
+            };
+            if (per_pixel < 0.5) {
+                // Sample level: connect individual frames and mark them once they are far apart.
+                const auto first = static_cast<std::uint64_t>(std::max(static_cast<double>(offset), std::floor(asset_frame(from))));
+                const auto last = static_cast<std::uint64_t>(std::max(0.0, std::min(stop, std::ceil(asset_frame(to)) + 1)));
+                juce::Path line;
+                g.setColour(peak);
+                for (auto frame = first; frame < last; ++frame) {
+                    const auto value = summarize(frame, frame + 1).high;
+                    const auto x = from + static_cast<float>((static_cast<double>(frame) - asset_frame(from)) / per_pixel);
+                    const auto point = centre - std::clamp(value, -1.0f, 1.0f) * scale;
+                    if (frame == first) line.startNewSubPath(x, point);
+                    else line.lineTo(x, point);
+                    if (per_pixel < 0.12) g.fillEllipse(x - 2, point - 2, 4, 4);
+                }
+                g.strokePath(line, juce::PathStrokeType(1.3f));
+                continue;
+            }
+            for (auto x = from; x < to; x += 1.0f) {
+                const auto a = std::clamp(asset_frame(x), static_cast<double>(offset), stop);
+                const auto b = std::clamp(asset_frame(x + 1), static_cast<double>(offset), stop);
+                const auto first = static_cast<std::uint64_t>(a);
+                if (first >= offset + frames) break;
+                const auto last = std::min(offset + frames, std::max(first + 1, static_cast<std::uint64_t>(std::ceil(b))));
+                const auto summary = summarize(first, last);
+                const auto high = centre - std::clamp(summary.high, -1.0f, 1.0f) * scale;
+                const auto low = centre - std::clamp(summary.low, -1.0f, 1.0f) * scale;
+                g.setColour(peak);
+                g.fillRect(x, high, 1.0f, std::max(1.0f, low - high));
+                const auto rms = std::min(1.0f, summary.rms) * scale;
+                g.setColour(body);
+                g.fillRect(x, centre - rms, 1.0f, std::max(1.0f, 2 * rms));
+            }
         }
     }
 
@@ -555,10 +886,39 @@ private:
         try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
     }
 
+    void region_menu(AudioRegionId region) {
+        juce::PopupMenu m;
+        m.addItem(1, "Split at Playhead    S", static_cast<bool>(split));
+        m.addItem(2, "Duplicate Region");
+        m.addItem(3, "Delete Region");
+        const auto guard = juce::Component::SafePointer<Arrangement>(this);
+        const auto revision = state.view.revision;
+        const auto generation = state.generation;
+        m.showMenuAsync({}, [guard, region, revision, generation](int result) {
+            if (!guard || guard->state.generation != generation || guard->state.view.revision != revision) return;
+            auto& w = guard->state;
+            guard->perform([&] {
+                const Track* owner{};
+                const auto* found = find_region(*w.view.project, region, &owner);
+                if (!found) return;
+                if (result == 1 && guard->split) guard->split();
+                else if (result == 2) {
+                    const auto* asset = find_asset(*w.view.project, found->asset);
+                    if (!asset) return;
+                    const auto end = guard->region_end_tick(found->start, found->frames, asset->metadata.rate);
+                    const auto ids = w.commit({AddAudioRegion{owner->id, found->asset, end, found->offset, found->frames}});
+                    w.selection.choose_region(owner->id, {ids.front()}, false);
+                    w.publish();
+                } else if (result == 3) w.commit({RemoveAudioRegion{region}});
+            });
+        });
+    }
+
     void menu(TrackId track, ClipId clip, juce::Point<int> anchor) {
         juce::PopupMenu m;
         if (clip.value != 0) {
             m.addItem(1, "Open Piano Roll");
+            m.addItem(11, "Split at Playhead    S", static_cast<bool>(split));
             m.addItem(5, "Clip Properties...");
             m.addItem(2, "Duplicate Independently");
             m.addItem(6, "Duplicate Linked");
@@ -569,7 +929,7 @@ private:
             const auto& tracks = state.view.project->tracks;
             const auto item = std::ranges::find(tracks, track, &Track::id);
             if (item != tracks.end() && item->parent.value) m.addItem(10, "Move to Top Level");
-            if (item != tracks.end() && item->audio.value) m.addItem(9, "Remove Audio from Track");
+            if (item != tracks.end() && !item->regions.empty()) m.addItem(9, "Remove Audio from Track");
             m.addItem(5, "Track Properties...");
             m.addItem(4, "Delete Track");
         }
@@ -602,6 +962,7 @@ private:
                 else if (result == 9) w.commit({SetTrackAudio{track, {}, {}}});
                 else if (result == 8 && guard->create_track) guard->create_track(track, anchor.y);
                 else if (result == 7) w.commit({MakeUnique{clip}});
+                else if (result == 11 && guard->split) guard->split();
             });
         });
     }

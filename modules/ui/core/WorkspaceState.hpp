@@ -26,10 +26,21 @@ inline ClipView locate(const Project& project, ClipId id) {
     return {};
 }
 
+inline const AudioRegion* find_region(const Project& project, AudioRegionId id, const Track** owner = nullptr) {
+    for (const auto& track : project.tracks)
+        for (const auto& region : track.regions)
+            if (region.id == id) {
+                if (owner) *owner = &track;
+                return &region;
+            }
+    return nullptr;
+}
+
 struct Selection {
     TrackId track;
     ClipId clip;
     std::set<ClipId> clips;
+    std::set<AudioRegionId> regions;
     std::set<NoteId> notes;
     bool piano{};
     SourceId source;
@@ -46,13 +57,18 @@ struct Selection {
         track = trackId;
         if (clip != clipId) notes.clear();
         clip = clipId;
-        if (!toggle) clips.clear();
+        if (!toggle) { clips.clear(); regions.clear(); }
         if (clipId.value == 0) return;
         if (toggle && clips.erase(clipId)) {
             clip = clips.empty() ? ClipId{} : *clips.begin();
             return;
         }
         clips.insert(clipId);
+    }
+    void choose_region(TrackId trackId, AudioRegionId id, bool toggle) {
+        choose(trackId, {}, toggle);
+        if (toggle && regions.erase(id)) return;
+        regions.insert(id);
     }
     void choose_source(SourceId id) {
         clip = {};
@@ -97,6 +113,7 @@ struct Selection {
         }
         if (!find_source(project, source)) source = {};
         std::erase_if(clips, [&](ClipId id) { return !locate(project, id).clip; });
+        std::erase_if(regions, [&](AudioRegionId id) { return !find_region(project, id); });
         if (!locate(project, clip).clip) clip = clips.empty() ? ClipId{} : *clips.begin();
         const auto found = locate(project, clip);
         if (found.track) track = found.track->id;
@@ -108,6 +125,42 @@ struct Selection {
         } else {
             notes.clear();
         }
+    }
+};
+
+// Plug-ins that a host adapter discovered without loading them. Menus list them beside the catalog, and choosing one
+// loads it into the catalog on first use. The adapter is registered at the composition root; without one the list
+// is empty.
+struct DeviceOffer {
+    std::string type, name, publisher;
+    bool instrument{};
+};
+
+struct DeviceOffers {
+    std::function<std::vector<DeviceOffer>()> list;
+    // Loads an offered type into the catalog. Throws when the plug-in cannot be loaded.
+    std::function<void(const std::string&)> prepare;
+
+    static bool loaded(const DeviceCatalog& devices, std::string_view type) {
+        return devices.find(type) || devices.processor_effect(type);
+    }
+    // Offers of one kind that the catalog does not hold yet.
+    std::vector<DeviceOffer> pending(const DeviceCatalog& devices, bool instrument) const {
+        if (!list) return {};
+        auto offers = list();
+        std::erase_if(offers, [&](const DeviceOffer& offer) {
+            return offer.instrument != instrument || loaded(devices, offer.type);
+        });
+        return offers;
+    }
+    // Loads a type when it is offered and not loaded yet. Returns false when nothing offers it.
+    bool ensure(const DeviceCatalog& devices, const std::string& type) const {
+        if (loaded(devices, type)) return true;
+        if (!list || !prepare) return false;
+        const auto offers = list();
+        if (std::ranges::find(offers, type, &DeviceOffer::type) == offers.end()) return false;
+        prepare(type);
+        return true;
     }
 };
 
@@ -221,6 +274,7 @@ public:
     const MeterIndex& pattern_meter() const { return *local_meter; }
 
     const DeviceCatalog& devices;
+    DeviceOffers offers;
     Snapshot view{};
     Selection selection;
     std::filesystem::path path;

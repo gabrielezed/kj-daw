@@ -8,6 +8,7 @@
 #include "../patterns/ChannelRack.hpp"
 #include "../transport/Transport.hpp"
 #include "Mixer.hpp"
+#include "FxChain.hpp"
 #include "AssetLibrary.hpp"
 #include <kj/wave_export.hpp>
 #ifdef _WIN32
@@ -24,7 +25,9 @@ enum Action {
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, import_tracks, add_child, example_action = 1000
+    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
+    mixer_dock, layout_producer, layout_engineer, go_start, go_end, add_plugin_folder, plugin_report,
+    example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
@@ -41,6 +44,8 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray&) override;
     void filesDropped(const juce::StringArray&, int, int) override;
     void request_close(std::function<void()> continuation);
+    // Like request_close, but also confirms when a clean project with material would be replaced.
+    void request_replace(std::function<void()> continuation);
     void request_app_close(std::function<void()> continuation);
     void stop_live();
     bool load(const juce::File& file, bool as_copy = false);
@@ -65,7 +70,16 @@ public:
     static juce::String build_details();
 
     std::function<void(juce::String)> title_changed;
-    std::function<void()> scan_external;
+    // Optional plug-in host registered at the composition root. It scans automatically and offers what it finds;
+    // offered plug-ins load when first chosen or when the open project needs them.
+    struct PluginHost {
+        DeviceOffers offers;
+        std::function<void()> rescan, add_folder, show_report;
+    };
+    void set_plugin_host(PluginHost);
+    // The host's offers changed: load the plug-ins the open project needs.
+    void plugins_changed();
+    void plugin_status(juce::String text, bool error) { report(std::move(text), error); }
     using EditorFactory = std::function<std::pair<std::unique_ptr<juce::Component>, EditorSession>(
         const DeviceState&, std::function<void(DeviceState, std::optional<DeviceParameter>)>, std::function<void()>, std::function<void(juce::String)>)>;
     void set_device_editor(std::function<bool(const InstrumentProvider*)>, EditorFactory);
@@ -173,6 +187,21 @@ private:
     bool synchronize_device(bool close);
     void close_device_editor();
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
+    std::function<bool(const InstrumentProvider*)> editor_available;
+    FxChain fx_chain{state, theme};
+    std::unique_ptr<juce::DocumentWindow> fx_window, fx_editor_window, settings_window;
+    EditorSession fx_session;
+    std::uint64_t fx_owner{}, fx_editor_id{}, fx_generation{};
+    SlotId fx_slot{};
+    DeviceState fx_base;
+    bool applying_fx{};
+    void show_fx(std::uint64_t channel);
+    void show_fx_editor(std::uint64_t channel, SlotId);
+    void close_fx_editor();
+    void refresh_fx();
+    PluginHost plugin_host;
+    void load_project_plugins();
+    const Insert* find_insert(std::uint64_t channel, SlotId) const;
     juce::MenuBarComponent menu;
     class BrowserDivider final : public juce::Component {
     public:
@@ -192,7 +221,7 @@ private:
     };
     BrowserDivider divider{*this};
     int browser_width{256};
-    Splitter splitter;
+    Splitter splitter, dock_splitter{"Resize docked mixer"};
     class RackWindow final : public juce::DocumentWindow {
     public:
         RackWindow() : DocumentWindow("Channel Rack", juce::Colours::black, closeButton, false) {
@@ -207,6 +236,7 @@ private:
     void name_track(TrackId parent, int y);
     void select_track(TrackId);
     TimelineScroll arrange_scroll, roll_scroll;
+    juce::TextButton start_button{"Start"}, end_button{"End"};
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
@@ -239,6 +269,10 @@ private:
     bool show_patterns{};
     bool show_assets{};
     bool show_mixer{};
+    bool dock_mixer{};
+    int dock_height{360};
+    juce::ComboBox layout_choice;
+    void apply_layout(int preset);
     bool show_rack{};
     bool show_instruments{};
     Instruments instruments{*this};
@@ -288,6 +322,10 @@ private:
     void show_channel_rack();
     void audition_note(unsigned pitch, unsigned velocity, TrackId);
     void edit_selection(int action);
+    void split_at_playhead();
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    std::optional<int> scripted_replace;
+#endif
     bool nudge(const juce::KeyPress&);
 };
 

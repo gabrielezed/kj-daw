@@ -1,4 +1,5 @@
 #include "workspace/Workspace.hpp"
+#include "core/FloatingWindow.hpp"
 #include "examples.hpp"
 #include <kj/composition.hpp>
 #ifdef KJ_VST3_HOST
@@ -6,6 +7,7 @@
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
 int verify_vst3(const juce::File&, juce::File);
 int verify_external_vst3(const juce::File&, juce::File);
+int verify_vst3_effect(const juce::File&, juce::File);
 #endif
 #endif
 
@@ -24,8 +26,10 @@ public:
         centreWithSize(1280, 800);
         if (preferences) restoreWindowStateFromString(preferences->getValue("windowState"));
         setVisible(true);
+        kj::ui::set_main_window(this);
         body->grabKeyboardFocus();
     }
+    ~Window() override { kj::ui::set_main_window(nullptr); }
     void closeButtonPressed() override { close(); }
     void close() {
         body->request_app_close([this] {
@@ -46,6 +50,7 @@ public:
     const juce::String getApplicationVersion() override { return KJ_VERSION; }
 
     void initialise(const juce::String& command) override {
+        juce::LookAndFeel::setDefaultLookAndFeel(&secondary_alerts);
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
 #ifdef KJ_VST3_HOST
@@ -55,8 +60,10 @@ public:
             return;
         }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
-        if (args.size() == 3 && (args[0] == "--verify-vst3" || args[0] == "--verify-external-vst3")) {
-            const auto verify = args[0] == "--verify-vst3" ? verify_vst3 : verify_external_vst3;
+        if (args.size() == 3 && (args[0] == "--verify-vst3" || args[0] == "--verify-external-vst3" ||
+                                 args[0] == "--verify-vst3-effect")) {
+            const auto verify = args[0] == "--verify-vst3" ? verify_vst3 :
+                                args[0] == "--verify-vst3-effect" ? verify_vst3_effect : verify_external_vst3;
             setApplicationReturnValue(verify(juce::File(args[1]), juce::File(args[2])));
             quit();
             return;
@@ -170,11 +177,33 @@ public:
         window = std::make_unique<Window>(devices, properties.getUserSettings());
 #ifdef KJ_VST3_HOST
         external = std::make_unique<kj::vst3::Host>(devices, [this](std::string_view type) { window->workspace().refresh_devices(type); });
-        window->workspace().scan_external = [this] { external->show_scan(); };
+        kj::ui::Workspace::PluginHost plugins;
+        plugins.offers.list = [this] {
+            std::vector<kj::ui::DeviceOffer> offers;
+            for (const auto& entry : external->offers())
+                offers.push_back({entry.type, entry.description.name.toStdString(),
+                                  entry.description.manufacturerName.toStdString(), entry.description.isInstrument});
+            return offers;
+        };
+        plugins.offers.prepare = [this](const std::string& type) { external->prepare(type); };
+        plugins.rescan = [this] { external->rescan(); };
+        plugins.add_folder = [this] { external->add_folder(); };
+        plugins.show_report = [this] {
+            juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::InfoIcon)
+                .withTitle("Plug-in Scan Report").withMessage(external->report()).withButton("Close")
+                .withAssociatedComponent(&window->workspace()), nullptr);
+        };
+        window->workspace().set_plugin_host(std::move(plugins));
         window->workspace().set_device_editor([this](auto* provider) { return external->has_editor(provider); },
             [this](const auto& state, auto commit, auto audition, auto report) {
                 return external->make_editor(state, std::move(commit), std::move(audition), std::move(report));
             });
+#endif
+#ifdef KJ_VST3_HOST
+        // Discovery needs no approval: changed modules are scanned in a constrained process, and a plug-in loads
+        // when first chosen or when the open project needs it.
+        external->start_library([this](juce::String text, bool error) { window->workspace().plugin_status(std::move(text), error); },
+                                [this] { window->workspace().plugins_changed(); });
 #endif
         if (args.size() == 1) {
             const auto file = args[0] == "--demo" ? juce::File::getSpecialLocation(juce::File::currentExecutableFile)
@@ -196,10 +225,12 @@ public:
         external.reset();
 #endif
         properties.saveIfNeeded();
+        juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
     }
     void systemRequestedQuit() override { if (window) window->close(); else quit(); }
 
 private:
+    kj::ui::SecondaryAlerts<> secondary_alerts;
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     std::unique_ptr<kj::ui::Workspace> asset_verification;
 #endif

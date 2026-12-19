@@ -761,24 +761,44 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == routing_list) {
         const auto slots = [&](const std::vector<Insert>& chain) {
             juce::Array<var> values;
-            for (const auto& slot : chain)
-                values.add(object({{"id", number(slot.id.value)}, {"type", juce::String(slot.type)},
-                    {"value", slot.value}, {"bypass", slot.bypass}, {"available", state.devices.effect(slot.type) != nullptr}}));
+            for (const auto& slot : chain) {
+                const bool processor = !slot.state.type.empty();
+                const bool available = processor ? state.devices.processor_effect(slot.type) != nullptr
+                                                 : state.devices.effect(slot.type) != nullptr;
+                auto item = object({{"id", number(slot.id.value)}, {"type", juce::String(slot.type)},
+                    {"kind", processor ? "processor" : "kernel"}, {"value", slot.value}, {"bypass", slot.bypass},
+                    {"available", available}});
+                if (processor) {
+                    std::ostringstream data;
+                    write_effect_state(data, slot.state);
+                    item.getDynamicObject()->setProperty("device", juce::JSON::parse(juce::String(data.str())));
+                }
+                values.add(item);
+            }
             return values;
         };
         struct Channels {
             const Project& source;
-            std::size_t size() const { return source.tracks.size() + source.groups.size(); }
+            std::size_t size() const { return source.tracks.size() + source.groups.size() + 1; }
             std::size_t operator[](std::size_t i) const { return i; }
         };
         return reply(page(snapshot.revision, Channels{project}, r.offset, r.count, [&](std::size_t index) {
             if (index < project.tracks.size()) {
                 const auto& t = project.tracks[index];
+                juce::Array<var> regions;
+                for (const auto& region : t.regions)
+                    regions.add(object({{"id", number(region.id.value)}, {"asset", number(region.asset.value)},
+                        {"start", tick_value(region.start)}, {"offsetFrames", number(region.offset)}, {"frames", number(region.frames)}}));
+                const auto* lead = t.regions.empty() ? nullptr : &t.regions.front();
                 return object({{"kind", "track"}, {"id", number(t.id.value)}, {"name", juce::String(t.name)},
-                    {"parent", number(t.parent.value)}, {"audioAsset", number(t.audio.value)}, {"audioStart", number(t.audio_start.value)},
+                    {"parent", number(t.parent.value)}, {"audioAsset", number(lead ? lead->asset.value : 0)},
+                    {"audioStart", number(lead ? static_cast<std::uint64_t>(lead->start.value) : 0)}, {"regions", regions},
                     {"output", number(t.output.value)}, {"send", number(t.send.value)}, {"sendGain", t.send_gain},
                     {"inserts", slots(t.inserts)}});
             }
+            if (index == project.tracks.size() + project.groups.size())
+                return object({{"kind", "master"}, {"id", "0"}, {"name", "Master"}, {"gain", project.master_gain},
+                    {"inserts", slots(project.master_inserts)}});
             const auto& g = project.groups[index - project.tracks.size()];
             return object({{"kind", "group"}, {"id", number(g.id.value)}, {"name", juce::String(g.name)},
                 {"gain", g.gain}, {"output", "0"}, {"inserts", slots(g.inserts)}});

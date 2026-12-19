@@ -173,6 +173,21 @@ constexpr std::array operations{
         "tracks.set-parent", "track:trackId parent:trackId"),
     operation<[](Record& r) { return SetTrackAudio{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r)}; }>(
         "tracks.set-audio", "track:trackId asset:audioAssetId start:tick"),
+    operation<[](Record& r) { return MoveTrack{entity<TrackId>(r), entity<TrackId>(r), r.integer<std::size_t>()}; }>(
+        "tracks.move", "track:trackId parent:trackId position:u32"),
+    operation<[](Record& r) { return SplitClip{entity<ClipId>(r), tick(r)}; }>("clips.split", "clip:clipId at:tick"),
+    operation<[](Record& r) {
+        return AddAudioRegion{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
+    }>("audio-regions.add", "track:trackId asset:audioAssetId start:tick offset:u32 frames:u32"),
+    operation<[](Record& r) { return MoveAudioRegion{entity<AudioRegionId>(r), entity<TrackId>(r), tick(r)}; }>(
+        "audio-regions.move", "region:audioRegionId track:trackId start:tick"),
+    operation<[](Record& r) {
+        return TrimAudioRegion{entity<AudioRegionId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
+    }>("audio-regions.trim", "region:audioRegionId start:tick offset:u32 frames:u32"),
+    operation<[](Record& r) { return SplitAudioRegion{entity<AudioRegionId>(r), tick(r)}; }>(
+        "audio-regions.split", "region:audioRegionId at:tick"),
+    operation<[](Record& r) { return RemoveAudioRegion{entity<AudioRegionId>(r)}; }>(
+        "audio-regions.remove", "region:audioRegionId"),
     operation<[](Record& r) { return AddGroup{r.name()}; }>(
         "groups.add", "name:string"),
     operation<[](Record& r) { return RemoveGroup{entity<GroupId>(r)}; }>(
@@ -193,15 +208,20 @@ constexpr std::array operations{
         "inserts.bypass", "channel:channelId slot:slotId bypass:u32"),
     operation<[](Record& r) { return SetInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<int>()}; }>(
         "inserts.set", "channel:channelId slot:slotId value:i32"),
+    operation<[](Record& r) {
+        return SetInsertParameter{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), decode_parameter(r.name())};
+    }>("inserts.set-parameter", "channel:channelId slot:slotId parameter:string value:string"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
-    if (operations.size() + 3 != std::variant_size_v<Command>) return false;
+    if (operations.size() + 4 != std::variant_size_v<Command>) return false;
     constexpr auto local = command_index<AdmitAudioAsset>(std::make_index_sequence<std::variant_size_v<Command>>{});
     constexpr auto reattach = command_index<ReattachAudioAsset>(std::make_index_sequence<std::variant_size_v<Command>>{});
     constexpr auto checkpoint = command_index<CheckpointDeviceState>(std::make_index_sequence<std::variant_size_v<Command>>{});
+    constexpr auto insert_checkpoint = command_index<CheckpointInsertState>(std::make_index_sequence<std::variant_size_v<Command>>{});
     for (std::size_t i = 0; i < operations.size(); ++i)
-        if (operations[i].kind == local || operations[i].kind == reattach || operations[i].kind == checkpoint) return false;
+        if (operations[i].kind == local || operations[i].kind == reattach || operations[i].kind == checkpoint ||
+            operations[i].kind == insert_checkpoint) return false;
     for (std::size_t i = 0; i < operations.size(); ++i)
         for (std::size_t j = i + 1; j < operations.size(); ++j)
             if (operations[i].name == operations[j].name || operations[i].kind == operations[j].kind) return false;
@@ -220,8 +240,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         if (!first) out << ',';
         first = false;
         out << "{\"name\":\"" << key << "\",\"type\":\"" << type << "\",\"required\":true";
-        if (type == "tick") {
-            const auto unit = key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
+        if ((key == "offset" || key == "frames") && type == "u32") {
+            out << ",\"unit\":\"asset-frame\",\"minimum\":" << (key == "frames" ? 1 : 0)
+                << ",\"maximum\":" << max_audio_asset_samples;
+        } else if (type == "tick") {
+            const auto unit = key == "at" ? "project-tick" : key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
                               operation_name.starts_with("midi.") ? "clip-tick" : "project-tick";
             out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" ? 0 : 1)
                 << ",\"maximum\":" << max_tick;
@@ -235,8 +258,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (type == "noteIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "string") {
-            out << ",\"maxUtf8Bytes\":" << (operation_name.starts_with("devices.") ? 96 : 160);
-            if (operation_name == "devices.set-parameter" && key == "value")
+            out << ",\"maxUtf8Bytes\":" << (operation_name.starts_with("devices.") || operation_name.starts_with("inserts.") ? 96 : 160);
+            if ((operation_name == "devices.set-parameter" || operation_name == "inserts.set-parameter") && key == "value")
                 out << ",\"encoding\":\"b:0|b:1|i:<integer>|f:<decimal>\"";
         } else if (key == "value" && type == "i32") {
             out << ",\"minimum\":-2147483648,\"maximum\":2147483647";
@@ -249,11 +272,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"unit\":\"permille\",\"minimum\":" << -pan_limit << ",\"maximum\":" << pan_limit << ",\"default\":0";
         } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
-        } else if (operation_name == "pattern-lanes.reorder" && key == "position") {
+        } else if ((operation_name == "pattern-lanes.reorder" || operation_name == "tracks.move") && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
         } else {
-            const auto allows_zero = (operation_name == "tracks.set-parent" && key == "parent") ||
-                                     key == "destination" || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
+            const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
+                                     key == "destination" || key == "channel" || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      (operation_name == "pattern-lanes.add" && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
@@ -311,6 +334,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     };
     for (const auto& op : operations) {
         if (!routing && (op.name == "tracks.set-parent" || op.name == "tracks.add-child" || op.name == "tracks.set-audio" ||
+                         op.name == "tracks.move" || op.name == "clips.split" || op.name.starts_with("audio-regions.") ||
                          op.name.starts_with("groups.") || op.name.starts_with("routing.") ||
                          op.name.starts_with("inserts."))) continue;
         if (op.name.starts_with("pattern") && !patterns) continue;
@@ -337,9 +361,20 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         for (const auto* p : devices.effects()) {
             if (!first) stream << ',';
             first = false;
-            stream << "{\"id\":" << std::quoted(p->id) << ",\"name\":" << std::quoted(p->name)
+            stream << "{\"id\":" << std::quoted(p->id) << ",\"name\":" << std::quoted(p->name) << ",\"kind\":\"kernel\""
                    << ",\"control\":" << std::quoted(p->control) << ",\"minimum\":" << p->minimum
                    << ",\"maximum\":" << p->maximum << ",\"default\":" << p->initial << '}';
+        }
+        for (const auto* p : devices.processor_effects()) {
+            if (!first) stream << ',';
+            first = false;
+            stream << "{\"id\":" << std::quoted(p->id) << ",\"name\":" << std::quoted(p->name)
+                   << ",\"kind\":\"processor\",\"schema\":" << p->schema;
+            if (!p->publisher.empty()) stream << ",\"publisher\":" << std::quoted(p->publisher);
+            if (!p->version.empty()) stream << ",\"version\":" << std::quoted(p->version);
+            if (!p->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(p->fingerprint);
+            write_parameters(stream, *p);
+            stream << '}';
         }
         stream << ']';
     }
@@ -389,6 +424,43 @@ void write_value(std::ostream& stream, const ParameterValue& value) {
 }
 }
 
+void write_parameters(std::ostream& stream, const InstrumentProvider& provider) {
+    stream << ",\"parameters\":[";
+    bool first = true;
+    for (const auto& parameter : provider.parameters) {
+        if (!first) stream << ',';
+        first = false;
+        constexpr std::string_view kinds[]{"boolean", "integer", "continuous", "choice"};
+        stream << "{\"id\":" << std::quoted(parameter.id) << ",\"label\":" << std::quoted(parameter.label)
+            << ",\"type\":" << std::quoted(kinds[static_cast<std::size_t>(parameter.kind)])
+            << ",\"unit\":" << std::quoted(parameter.unit) << ",\"minimum\":" << parameter.minimum
+            << ",\"maximum\":" << parameter.maximum << ",\"step\":" << parameter.step << ",\"default\":";
+        write_value(stream, parameter.initial);
+        stream << ",\"choices\":[";
+        bool first_choice = true;
+        for (const auto& choice : parameter.choices) {
+            if (!first_choice) stream << ',';
+            first_choice = false;
+            stream << "{\"value\":" << choice.value << ",\"label\":" << std::quoted(choice.label) << '}';
+        }
+        stream << "]}";
+    }
+    stream << ']';
+}
+
+void write_effect_state(std::ostream& stream, const DeviceState& state) {
+    stream << "{\"deviceType\":" << std::quoted(state.type) << ",\"schema\":" << state.schema
+           << ",\"opaqueBytes\":" << state.opaque.size() << ",\"parameters\":{";
+    bool first = true;
+    for (const auto& parameter : state.parameters) {
+        if (!first) stream << ',';
+        first = false;
+        stream << std::quoted(parameter.id) << ':';
+        write_value(stream, parameter.value);
+    }
+    stream << "}}";
+}
+
 void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, bool historical, bool include_audio) {
     if (historical) {
         legacy::write_instruments(stream, devices);
@@ -406,27 +478,7 @@ void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, 
         if (!provider->publisher.empty()) stream << ",\"publisher\":" << std::quoted(provider->publisher);
         if (!provider->version.empty()) stream << ",\"version\":" << std::quoted(provider->version);
         if (!provider->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(provider->fingerprint);
-        stream << ",\"parameters\":[";
-        bool first = true;
-        for (const auto& parameter : provider->parameters) {
-            if (!first) stream << ',';
-            first = false;
-            constexpr std::string_view kinds[]{"boolean", "integer", "continuous", "choice"};
-            stream << "{\"id\":" << std::quoted(parameter.id) << ",\"label\":" << std::quoted(parameter.label)
-                << ",\"type\":" << std::quoted(kinds[static_cast<std::size_t>(parameter.kind)])
-                << ",\"unit\":" << std::quoted(parameter.unit) << ",\"minimum\":" << parameter.minimum
-                << ",\"maximum\":" << parameter.maximum << ",\"step\":" << parameter.step << ",\"default\":";
-            write_value(stream, parameter.initial);
-            stream << ",\"choices\":[";
-            bool first_choice = true;
-            for (const auto& choice : parameter.choices) {
-                if (!first_choice) stream << ',';
-                first_choice = false;
-                stream << "{\"value\":" << choice.value << ",\"label\":" << std::quoted(choice.label) << '}';
-            }
-            stream << "]}";
-        }
-        stream << ']';
+        write_parameters(stream, *provider);
         if (include_audio) {
             stream << ",\"postNoteSeconds\":" << provider->post_note_seconds << ",\"audioBindings\":[";
             bool first_binding = true;

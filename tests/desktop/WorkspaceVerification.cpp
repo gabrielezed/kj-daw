@@ -6,6 +6,7 @@
 #include <kj/api.hpp>
 #include <kj/audio_jobs.hpp>
 #include <kj/analysis.hpp>
+#include <kj/asset_media.hpp>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -416,7 +417,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             return;
         }
         require(state.view.project->assets.size() == 1, "The selected WAV was not admitted");
-        require(state.view.project->tracks.size() == 1 && state.view.project->tracks.front().audio.value != 0,
+        require(state.view.project->tracks.size() == 1 && !state.view.project->tracks.front().regions.empty(),
                 "WAV drop did not create an audio region");
         require(image(*this, folder.getChildFile("dropped-wave.png"), 1), "Drop capture failed");
         dispatch(undo);
@@ -624,7 +625,7 @@ bool Workspace::verify_production(const juce::File& folder) {
             const auto playing_position = transport.position();
             const auto selection = state.selection.clip;
             production_button.onClick();
-            require(!mixer.isVisible() && arrangement.isVisible() && roll.isVisible(), "Production context lost");
+            require(!show_mixer && arrangement.isVisible() && roll.isVisible(), "Production context lost");
             mixing.onClick();
             require(mixer.isVisible() && !roll.isVisible() && state.view.project == playing.project &&
                     state.view.revision == playing.revision && state.selection.clip == selection &&
@@ -733,6 +734,89 @@ bool Workspace::verify_production(const juce::File& folder) {
         request_close([closed] { *closed = true; });
         require(!*closed, "Group bypass silently allowed close");
         require(state.dirty(), "Group bypass missed unsaved changes");
+        {
+            // Layout presets, the docked mixer, the FX chain window and the waveform display on real audio.
+            const auto source = run.getChildFile("layout-source.wav");
+            {
+                // Stereo PCM16 at 48 kHz: a decaying low hit on every beat over a slowly swelling pad.
+                constexpr std::uint32_t frames = 48000 * 6;
+                juce::MemoryOutputStream wav;
+                const auto u32 = [&](std::uint32_t v) { wav.writeInt(static_cast<int>(v)); };
+                const auto u16 = [&](std::uint16_t v) { wav.writeShort(static_cast<short>(v)); };
+                wav.write("RIFF", 4); u32(36 + frames * 4); wav.write("WAVEfmt ", 8);
+                u32(16); u16(1); u16(2); u32(48000); u32(48000 * 4); u16(4); u16(16);
+                wav.write("data", 4); u32(frames * 4);
+                for (std::uint32_t i = 0; i < frames; ++i) {
+                    const auto t = i / 48000.0;
+                    const auto hit = std::exp(-std::fmod(t, 0.5) * 9) * std::sin(juce::MathConstants<double>::twoPi * 110 * t);
+                    const auto pad = 0.25 * std::sin(juce::MathConstants<double>::twoPi * 220 * t) * (0.5 + 0.5 * std::sin(t * 1.7));
+                    u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround((0.8 * hit + 0.4 * pad) * 32000))));
+                    u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround((0.5 * hit + pad) * 32000))));
+                }
+                require(source.replaceWithData(wav.getData(), wav.getDataSize()), "Could not write the layout source");
+            }
+            const auto content = AssetMedia::import(std::filesystem::path(source.getFullPathName().toWideCharPointer()));
+            state.replace(Project{"Mix layout", 120'000, 1, {}});
+            state.commit({AdmitAudioAsset{"Loop", content}, AddTrack{"Drums"}, AddTrack{"Pad"}, AddGroup{"Drum bus"}});
+            const auto& tracks = state.view.project->tracks;
+            const auto drums = tracks[0].id, pad = tracks[1].id;
+            const auto fx = state.devices.effects().front();
+            state.commit({SetTrackAudio{drums, {1}, {0}}, SetTrackAudio{pad, {1}, {1920}},
+                          AddInsert{drums.value, std::string(fx->id), fx->initial}, SetOutput{drums, state.view.project->groups.front().id}});
+            state.selection.choose(drums, {}, false);
+            state.publish();
+            dark = true;
+            change_theme();
+            setSize(1440, 900);
+            lane_height.setSelectedId(3, juce::sendNotificationSync);
+            dispatch(layout_engineer);
+            require(dock_mixer && !show_mixer && mixer.isVisible() && arrangement.isVisible() && assets.isVisible(),
+                    "Sound Engineer layout did not dock the mixer beside the arrangement");
+            // The master bus leads the docked bank and owns an FX chain at channel 0.
+            const auto* kernel = state.devices.effects().front();
+            state.commit({AddInsert{0, std::string(kernel->id), kernel->initial}});
+            require(state.view.project->master_inserts.size() == 1, "Master insert was not added");
+            dispatch(go_end);
+            timerCallback();
+            require(arrangement.playhead == playback_extent(*state.view.project), "Go to end did not move the cursor");
+            dispatch(go_start);
+            timerCallback();
+            require(arrangement.playhead == Tick{}, "Go to start did not move the cursor");
+            require(!conductor_button.isVisible(), "The Conductor button is still shown");
+            timerCallback();
+            require(image(*this, run.getChildFile("layout-engineer.png"), 1), "Sound Engineer capture failed");
+            show_fx(0);
+            require(fx_window && fx_chain.isShowing() && fx_chain.channel() == 0, "The master FX chain did not open");
+            require(image(fx_chain, run.getChildFile("fx-master.png"), 1), "Master FX capture failed");
+            fx_window.reset();
+            show_fx(drums.value);
+            require(fx_window && fx_chain.isShowing(), "The FX chain window did not open");
+            require(fx_window->getPeer() &&
+                    !(fx_window->getPeer()->getStyleFlags() & juce::ComponentPeer::windowAppearsOnTaskbar),
+                    "The FX chain window has its own taskbar entry");
+            require(image(fx_chain, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
+            fx_window.reset();
+            dispatch(layout_producer);
+            require(!dock_mixer && show_rack && show_patterns && !mixer.isVisible(), "Producer layout did not apply");
+            require(image(*this, run.getChildFile("layout-producer.png"), 1), "Producer capture failed");
+            rack.cancel();
+            show_rack = false;
+            show_patterns = false;
+            dispatch(mixer_dock);
+            require(dock_mixer && mixer.isVisible(), "Ctrl+M dock did not open");
+            for (int i = 0; i < 6; ++i) arrange_zoom_in.onClick();
+            resized();
+            require(image(*this, run.getChildFile("waveform-zoomed.png"), 1), "Zoomed waveform capture failed");
+            arrangement.playhead = Tick{ticks_per_quarter};
+            const auto cursor = arrangement.timeline.x(arrangement.playhead.value);
+            arrangement.zoom_at_cursor(1.5);
+            require(std::abs(arrangement.timeline.x(arrangement.playhead.value) - cursor) < 1.0f,
+                    "Zoom did not keep the play cursor in place");
+            arrangement.zoom_at_cursor(1 / 1.5);
+            arrangement.playhead = Tick{};
+            dispatch(mixer_dock);
+            require(!dock_mixer && !mixer.isVisible(), "Ctrl+M dock did not close");
+        }
         run.getChildFile("workflow.txt").replaceWithText(
             "PASS: instruments, fader drag, pan, mute, solo, master, GUI/API parity, undo/redo, save/reopen, "
             "group dirty state and close guard, stereo export.\n" + hardware);
@@ -771,6 +855,7 @@ bool Workspace::verify(const juce::File& folder) {
         dispatch(pattern_library);
         show_channel_rack();
         require(rack_window.isVisible() && patterns.isVisible(), "Cannot open pattern tools");
+        scripted_replace = scripted_replace.value_or(1);
         dispatch(new_project);
         require(!rack_window.isVisible() && !patterns.isVisible(), "Pattern tools survived project replacement");
         arrangement.mouseDown(mouse(arrangement, {18, ruler_height + 12}, 2));
@@ -813,6 +898,7 @@ bool Workspace::verify(const juce::File& folder) {
         dispatch(undo);
         dispatch(undo);
         require(!state.dirty(), "Track creation did not undo cleanly");
+        scripted_replace = scripted_replace.value_or(1);
         dispatch(new_project);
         Session mirror(Project{"Untitled", 120'000, 1, {}}, state.devices);
         const auto api = [&](const std::string& line) {
@@ -1033,6 +1119,10 @@ bool Workspace::verify(const juce::File& folder) {
         const auto output_name = target.getFullPathName().toStdString();
         save_project_to(std::filesystem::path(std::u8string(output_name.begin(), output_name.end())));
         require(target.existsAsFile() && !state.dirty(), "Save failed or remained dirty");
+        scripted_replace = 0;
+        dispatch(new_project);
+        require(!state.view.project->tracks.empty(), "New Project replaced a saved project without confirmation");
+        scripted_replace = 1;
         dispatch(new_project);
         require(state.view.project->tracks.empty(), "Project reset failed");
         require(load(target), "Saved project could not reopen");
@@ -1132,6 +1222,7 @@ bool Workspace::verify(const juce::File& folder) {
         const auto pattern_saved = run.getChildFile("pattern-gui.kj");
         const auto pattern_snapshot = state.view.project;
         state.save(pattern_saved.getFullPathName().toWideCharPointer());
+        scripted_replace = scripted_replace.value_or(1);
         dispatch(new_project);
         require(load(pattern_saved) && *state.view.project == *pattern_snapshot, "Pattern project changed on reopen");
         folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures. Artifacts: " + run.getFileName());
@@ -1514,8 +1605,9 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
             setSize(1280, 800);
             require(load(fixture, true), "Cannot load timeline verification project");
             dispatch(add_track);
-            conductor_button.onClick();
-            require(arrangement.conductor && conductor_button.getToggleState(), "Conductor did not open");
+            require(!conductor_button.isVisible(), "The Conductor button should be replaced by the ruler menu");
+            dispatch(conductor_view);
+            require(arrangement.conductor && conductor_button.getToggleState(), "Tempo and meter lanes did not open");
             effective_tempo.showEditor();
             effective_tempo.getCurrentTextEditor()->setText("112.500", false);
             effective_tempo.hideEditor(false);
