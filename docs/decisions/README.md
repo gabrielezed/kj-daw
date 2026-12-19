@@ -33,6 +33,7 @@
 | [ADR-028](0028-audio-regions-and-track-order.md) | Format 10 audio regions, clip splitting and track ordering | UX-002 |
 | [ADR-029](0029-processor-effects.md) | Processor effects with device state in insert chains | MIX-002 |
 | [ADR-030](0030-automatic-plugin-discovery.md) | Automatic VST3 discovery and loading on first use, replacing the permission step | MIX-002 |
+| [ADR-032](0032-checkpoints-and-variants.md) | Whole-project checkpoints and named variants in a sibling history directory | HISTORY-001 |
 
 [ADR-031](0031-serial-compensation-proposal.md) defines serial compensation and transport epochs for MIX-002. Accepted by the owner for phased implementation. Phase 1 is implemented.
 

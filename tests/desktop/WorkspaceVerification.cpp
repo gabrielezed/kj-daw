@@ -32,6 +32,12 @@ bool image(juce::Component& workspace, const juce::File& destination, float scal
     return bitmap.isValid() && juce::PNGImageFormat().writeImageToStream(bitmap, *stream);
 }
 
+std::string text_of(const Project& project) {
+    std::ostringstream out;
+    write_project(out, project);
+    return out.str();
+}
+
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -1340,8 +1346,37 @@ bool Workspace::verify(const juce::File& folder) {
             dispatch(reset_track_layout);
             require(height_of(source_track) == arrangement.lane_height, "Reset did not restore the default height");
             state.commit({RemoveTrack{child_id}});
+
+            // Versions: Ctrl+Alt+V opens the panel, checkpoints stack on the variant, an older version opens
+            // as unsaved changes and a new variant starts from it.
+            require(keyPressed(juce::KeyPress('v', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
+                    versions_window && versions_panel, "Ctrl+Alt+V did not open Versions");
+            versions_panel->type("Arranged");
+            versions_panel->save_checkpoint("Arranged");
+            require(versions_panel->visible_checkpoints() == 1, "Saving a checkpoint did not list it");
+            const auto arranged = text_of(*state.view.project);
+            state.commit({AddTrack{"Version extra"}});
+            require(keyPressed(juce::KeyPress('s', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
+                    versions_panel->visible_checkpoints() == 2, "Ctrl+Alt+S did not add a checkpoint");
+            versions_panel->select(1);
+            const auto older = versions_panel->selected()->id;
+            versions_panel->open_version(older);
+            require(text_of(*state.view.project) == arranged && state.dirty() && state.writer(),
+                    "Opening a version did not restore it as unsaved changes");
+            require(versions_panel->visible_checkpoints() == 2, "Opening an unchanged state added a checkpoint");
+            const auto opened = older;
+            versions_panel->type("Sparse");
+            versions_panel->new_variant("Sparse", {});
+            const auto stored = state.writer()->versions();
+            require(stored.current == "Sparse" && stored.variants.size() == 2 && stored.checkpoints.size() == 2 &&
+                    stored.variants.back().head == opened, "A new variant did not start from the open version");
+            require(image(*versions_window, run.getChildFile("versions.png"), 1.0f), "Cannot capture Versions");
+            versions_panel->select_variant("Main");
+            require(state.view.project->tracks.back().name == "Version extra", "Switching variant did not open its latest version");
+            versions_window.reset();
+            versions_panel = nullptr;
         }
-        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders. Artifacts: " + run.getFileName());
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Desktop workflow: " << e.what() << '\n';

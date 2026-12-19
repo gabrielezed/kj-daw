@@ -29,6 +29,9 @@ constexpr auto usage =
     "kj-headless recover PROJECT status|publish|keep-saved\n"
     "kj-headless recover PROJECT copy NEW_OUTPUT\n"
     "kj-headless migrate PROJECT NEW_OUTPUT\n"
+    "kj-headless versions PROJECT | checkpoint PROJECT NAME\n"
+    "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
+    "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
     "kj-headless import-audio PROJECT WAV NAME\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
@@ -243,6 +246,46 @@ int run(const std::vector<std::string>& args) {
         } else {
             throw Error(ErrorCode::invalid, "Invalid project recovery choice");
         }
+    } else if (size == 2 && op == "versions") {
+        const auto history = ProjectStorage(path(args[1])).versions();
+        for (const auto& variant : history.variants)
+            std::cout << "variant " << std::quoted(variant.name) << ' ' << (variant.head.empty() ? "-" : variant.head)
+                      << (variant.name == history.current ? " current" : "") << '\n';
+        for (const auto& checkpoint : history.checkpoints) {
+            std::cout << "checkpoint " << checkpoint.id << ' ' << checkpoint.created << ' ' << std::quoted(checkpoint.name)
+                      << ' ' << std::quoted(checkpoint.author);
+            for (const auto& parent : checkpoint.parents) std::cout << ' ' << parent;
+            std::cout << '\n';
+        }
+    } else if (size == 3 && op == "checkpoint") {
+        ProjectStorage storage(path(args[1]));
+        auto current = storage.open();
+        if (!current.saved) throw Error(ErrorCode::missing, "Save the project before adding a checkpoint");
+        if (current.candidate) throw Error(ErrorCode::conflict, "Resolve the interrupted project save first");
+        std::cout << storage.checkpoint(*current.saved, args[2], "kj-headless").id << '\n';
+    } else if (size == 3 && op == "restore-version") {
+        // The saved state is kept as a checkpoint before the chosen version replaces it.
+        ProjectStorage storage(path(args[1]));
+        auto current = storage.open();
+        if (!current.saved) throw Error(ErrorCode::missing, "Save the project before restoring a version");
+        if (current.candidate) throw Error(ErrorCode::conflict, "Resolve the interrupted project save first");
+        auto version = storage.open_version(args[2]);
+        storage.checkpoint(*current.saved, "Before restoring a version", "kj-headless");
+        storage.save(version);
+    } else if (size == 4 && op == "open-version") {
+        auto version = ProjectStorage(path(args[1])).open_version(args[2]);
+        if (same_file(path(args[1]), path(args[3]))) throw Error(ErrorCode::invalid, "Choose a separate output file");
+        ProjectStorage destination(path(args[3]));
+        if (destination.open().saved) throw Error(ErrorCode::conflict, "Opening a version requires a new output file");
+        destination.save(version);
+    } else if (op == "variant" && size >= 4 && size <= 5) {
+        ProjectStorage storage(path(args[1]));
+        const auto& action = args[2];
+        if (action == "create") storage.create_variant(args[3], size == 5 ? args[4] : std::string{});
+        else if (action == "select" && size == 4) storage.select_variant(args[3]);
+        else if (action == "rename" && size == 5) storage.rename_variant(args[3], args[4]);
+        else if (action == "remove" && size == 4) storage.remove_variant(args[3]);
+        else throw Error(ErrorCode::invalid, "Invalid variant action");
     } else if (size == 3 && op == "migrate") {
         auto project = load_project(path(args[1]));
         ProjectStorage destination(path(args[2]));

@@ -187,6 +187,17 @@ public:
         publish();
     }
 
+    // HISTORY-001: puts a stored version in place of the working project. The file on disk is unchanged,
+    // so the workspace stays attached to it and reports unsaved changes against the saved state.
+    void restore_version(Project project) {
+        auto keep_path = path;
+        auto keep_storage = storage;
+        auto keep_saved = saved;
+        const auto migrate = needs_migration;
+        replace(std::move(project), std::move(keep_path), std::move(keep_storage), migrate);
+        saved = std::move(keep_saved);
+    }
+
     bool dirty() const {
         // Destructure every field so adding project state forces an explicit decision.
         // Undo preserves allocator high-water marks even when all musical changes are gone.

@@ -10,6 +10,7 @@
 #include "Mixer.hpp"
 #include "FxChain.hpp"
 #include "AssetLibrary.hpp"
+#include "Versions.hpp"
 #include <kj/wave_export.hpp>
 #ifdef _WIN32
 #include "../core/LiveSession.hpp"
@@ -28,6 +29,7 @@ enum Action {
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, add_plugin_folder, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
+    versions_view, save_checkpoint,
     example_action = 1000
 };
 
@@ -190,7 +192,15 @@ private:
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, fx_editor_window, settings_window;
+    std::unique_ptr<juce::DocumentWindow> fx_window, fx_editor_window, settings_window, versions_window;
+    // HISTORY-001 versions. The panel lives in versions_window while it is open.
+    VersionsPanel* versions_panel{};
+    bool keep_track_layout{};
+    std::string version_base; // Checkpoint the working state was opened from.
+    void show_versions();
+    void refresh_versions();
+    bool version_action(const std::function<void(ProjectStorage&)>& action);
+    void open_version(ProjectStorage&, const std::string& id);
     EditorSession fx_session;
     std::uint64_t fx_owner{}, fx_editor_id{}, fx_generation{};
     SlotId fx_slot{};

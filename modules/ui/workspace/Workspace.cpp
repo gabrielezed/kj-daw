@@ -456,6 +456,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 
 Workspace::~Workspace() {
     settings_window.reset();
+    versions_window.reset();
     close_fx_editor();
     fx_window.reset();
     close_device_editor();
@@ -679,6 +680,12 @@ void Workspace::refresh() {
         }
     }
     if (current_generation != state.generation) {
+        if (!keep_track_layout) {
+            arrangement.reset_track_heights();
+            version_base.clear();
+        }
+        keep_track_layout = false;
+        refresh_versions();
         track_name.setVisible(false);
         current_generation = state.generation;
         juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
@@ -895,6 +902,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
+        m.addItem(save_checkpoint, "Save Checkpoint    Ctrl+Alt+S", static_cast<bool>(state.writer()));
+        m.addItem(versions_view, "Versions...    Ctrl+Alt+V");
         m.addSeparator();
         m.addItem(import_tracks, "Import Audio as Tracks...", !asset_busy);
         m.addItem(import_audio, "Import Audio Assets...", !asset_busy);
@@ -1015,6 +1024,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         resized();
         name_track(shift ? state.selection.track : TrackId{}, ruler_height);
         return true;
+    }
+    if (ctrl && key.getModifiers().isAltDown()) {
+        if (code == 's' || code == 'S') { dispatch(save_checkpoint); return true; }
+        if (code == 'v' || code == 'V') { dispatch(versions_view); return true; }
     }
     if (ctrl) {
         switch (juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(code))) {
@@ -1194,6 +1207,14 @@ void Workspace::dispatch(int action) {
             }
             else if (selected.value) report("Select a track that has subtracks to change its folder view.", false);
         } else if (action == reset_track_layout) arrangement.reset_track_heights();
+        else if (action == versions_view) show_versions();
+        else if (action == save_checkpoint) {
+            const auto name = "Checkpoint " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H:%M").toStdString();
+            if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
+                version_base.clear();
+                report("Checkpoint saved  /  " + juce::String(name), false);
+            }
+        }
         else if (action == automation_view) {
             arrangement.cancel();
             arrangement.automation = !arrangement.automation;
@@ -2095,6 +2116,115 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
     asset_busy = true;
     assets.set_busy(true);
     report(restore.value ? "Verifying original audio..." : "Importing audio...", false);
+}
+
+bool Workspace::version_action(const std::function<void(ProjectStorage&)>& action) {
+    const auto owner = state.writer();
+    if (!owner) {
+        report(state.read_only() ? "Save As to keep versions of this read-only project."
+                                 : "Save the project once to start keeping versions.");
+        return false;
+    }
+    // A plug-in editor may hold the latest change.
+    if (!synchronize_device(false)) return false;
+    try {
+        action(*owner);
+    } catch (const std::exception& e) {
+        report(e.what());
+        refresh_versions();
+        return false;
+    }
+    refresh_versions();
+    return true;
+}
+
+// The working state becomes a checkpoint first, so opening a version never loses work.
+void Workspace::open_version(ProjectStorage& owner, const std::string& id) {
+    owner.checkpoint(*state.view.project, "Before opening a version", "desktop");
+    auto project = owner.open_version(id);
+    keep_track_layout = true;
+    state.restore_version(std::move(project));
+    version_base = id;
+}
+
+void Workspace::refresh_versions() {
+    if (!versions_panel) return;
+    try {
+        const auto owner = state.writer();
+        versions_panel->show(owner ? owner->versions() : VersionHistory{});
+    } catch (const std::exception& e) {
+        versions_panel->show({});
+        report(e.what());
+    }
+}
+
+void Workspace::show_versions() {
+    if (versions_window) {
+        versions_window->toFront(true);
+        return;
+    }
+    juce::Component::SafePointer<Workspace> guard(this);
+    auto window = std::make_unique<DeviceWindow>("Versions", [guard] {
+        if (!guard) return;
+        guard->versions_panel = nullptr;
+        guard->versions_window.reset();
+    });
+    window->escape_closes = true;
+    window->setBackgroundColour(theme.colors.panel);
+    auto* panel = new VersionsPanel(theme);
+    const auto head = [this](ProjectStorage& owner) {
+        const auto history = owner.versions();
+        const auto current = std::ranges::find(history.variants, history.current, &Variant::name);
+        return current == history.variants.end() ? std::string{} : current->head;
+    };
+    panel->save_checkpoint = [this](const std::string& name) {
+        if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
+            version_base.clear();
+            if (versions_panel) versions_panel->clear_name();
+            report("Checkpoint saved  /  " + juce::String(name), false);
+        }
+    };
+    panel->open_version = [this](const std::string& id) {
+        if (version_action([&](ProjectStorage& owner) { open_version(owner, id); }))
+            report("Version opened  /  Save to keep it as the project file", false);
+    };
+    panel->select_variant = [this, head](const std::string& name) {
+        version_action([&](ProjectStorage& owner) {
+            owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
+            owner.select_variant(name);
+            version_base.clear();
+            if (const auto id = head(owner); !id.empty()) {
+                keep_track_layout = true;
+                state.restore_version(owner.open_version(id));
+            }
+            report("Variant  /  " + juce::String(name), false);
+        });
+    };
+    // A new variant continues from the open version, or from the current head, and keeps the working state.
+    panel->new_variant = [this](const std::string& name, const std::string&) {
+        if (version_action([&](ProjectStorage& owner) {
+            owner.create_variant(name, version_base);
+            owner.checkpoint(*state.view.project, name, "desktop");
+            version_base.clear();
+        })) {
+            if (versions_panel) versions_panel->clear_name();
+            report("New variant  /  " + juce::String(name), false);
+        }
+    };
+    panel->rename_variant = [this](const std::string& name, const std::string& to) {
+        if (version_action([&](ProjectStorage& owner) { owner.rename_variant(name, to); }) && versions_panel)
+            versions_panel->clear_name();
+    };
+    panel->remove_variant = [this](const std::string& name) {
+        version_action([&](ProjectStorage& owner) { owner.remove_variant(name); });
+    };
+    versions_panel = panel;
+    window->setContentOwned(panel, true);
+    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+    versions_window = std::move(window);
+    refresh_versions();
+    versions_window->setVisible(true);
+    versions_window->toFront(true);
 }
 
 void Workspace::audio_settings() {

@@ -6,6 +6,8 @@
 #include <iosfwd>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace kj {
 
@@ -23,6 +25,35 @@ struct ProjectRecovery {
     unsigned saved_format{};
 };
 
+// HISTORY-001: an immutable named state of the project. IDs are SHA-256 digests of the checkpoint record,
+// so copies of one history can later be compared without coordinated counters.
+struct Checkpoint {
+    std::string id;
+    std::vector<std::string> parents;
+    std::string snapshot; // SHA-256 of the stored project document.
+    std::string name;
+    std::string author;
+    std::int64_t created{}; // Milliseconds since the Unix epoch, UTC.
+    bool operator==(const Checkpoint&) const = default;
+};
+
+// A variant is a named line of checkpoints, the musician-facing form of a branch.
+struct Variant {
+    std::string name;
+    std::string head; // Empty until the first checkpoint.
+    bool operator==(const Variant&) const = default;
+};
+
+struct VersionHistory {
+    std::vector<Checkpoint> checkpoints; // Oldest first.
+    std::vector<Variant> variants;
+    std::string current;
+};
+
+inline constexpr std::size_t max_checkpoints = 4096;
+inline constexpr std::size_t max_variants = 64;
+inline constexpr std::size_t max_version_name_bytes = 160;
+
 // Holds publication ownership until closed. Uncoordinated reads can still use load_project.
 class ProjectStorage {
 public:
@@ -38,6 +69,19 @@ public:
     Project keep_saved();
     void copy_candidate(const std::filesystem::path& destination);
     void restore_asset(AudioAssetId, const std::shared_ptr<const AudioAssetContent>&);
+
+    // HISTORY-001 versions live in the sibling PROJECT.kj-history directory and need the writer.
+    VersionHistory versions() const;
+    // Stores the project as a child of the current variant's head and moves the head. An unchanged
+    // project returns the head instead of a duplicate checkpoint.
+    Checkpoint checkpoint(const Project& project, const std::string& name, const std::string& author);
+    Project open_version(const std::string& checkpoint) const;
+    // Creates a variant at a checkpoint (empty: the current head) and makes it current.
+    void create_variant(const std::string& name, const std::string& from);
+    void select_variant(const std::string& name);
+    void rename_variant(const std::string& name, const std::string& to);
+    // Removes the variant reference only. Its checkpoints stay readable.
+    void remove_variant(const std::string& name);
 
 private:
     struct Impl;
