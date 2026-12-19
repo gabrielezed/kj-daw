@@ -253,4 +253,46 @@ TEST_CASE("An independent provider receives only its declared immutable resource
     const Command clear[]{BindDeviceAudio{{1}, "in", {}}, remove};
     CHECK(session.commit(1, clear).state.project->assets.empty());
 }
+TEST_CASE("Version eight tracks migrate without implied media or ancestry", "[unit][assets]") {
+    std::istringstream input("KJ-PROJECT 8\nproject \"Old\" 2 1 3 0\nassets 1 1 0\n"
+                             "tempo 1 0 120000\nmeter 2 0 4 4\ntrack 1 \"Old\" 0 0 0 0 \"kj.reference-sine\" 1 0 0\nend\n");
+    unsigned version{};
+    const auto old = read_project(input, &version);
+    REQUIRE(version == 8);
+    CHECK(old.tracks.front().parent.value == 0);
+    CHECK(old.tracks.front().audio.value == 0);
+}
+
+TEST_CASE("Nested tracks and stereo timeline media use one history and round trip", "[unit][assets]") {
+    TestDirectory dir;
+    auto stereo = wave;
+    stereo[22] = 2;
+    stereo[28] = 0;
+    stereo[29] = 125;
+    stereo[32] = 4;
+    put(dir.path / "input.wav", stereo);
+    Session session(Project{"Timeline", 120'000, 1, {}});
+    const Command setup[]{AdmitAudioAsset{"Stereo", AssetMedia::import(dir.path / "input.wav")}, AddTrack{"Band"}};
+    session.commit(0, setup);
+    std::istringstream batch("KJ-EDIT 1\ntracks.add-child 1 \"Drums\"\ntracks.set-audio 2 1 960\n");
+    const auto project = session.commit(1, read_batch(batch)).state.project;
+    REQUIRE(project->tracks.back().parent == TrackId{1});
+    auto plan = prepare_playback(*project, 8000, empty_device_catalog);
+    REQUIRE(plan.regions.size() == 1);
+    auto scratch = std::make_unique<MixScratch>();
+    std::array<float, 3> left{}, right{};
+    mix_stereo(plan, prepare_mix(*project, plan, true), 3999, left, right, *scratch);
+    CHECK(left[0] == 0.0f);
+    CHECK(left[1] == -1.0f);
+    CHECK(right[1] == 0.5f);
+    CHECK(right[2] == 0.0f);
+    std::stringstream wire;
+    write_project(wire, *project);
+    CHECK(read_project(wire) == *project);
+    const Command remove[]{RemoveTrack{{1}}};
+    CHECK_THROWS_AS(session.commit(2, remove), Error);
+    const Command erase[]{RemoveAudioAsset{{1}}};
+    CHECK_THROWS_AS(session.commit(2, erase), Error);
+    CHECK(session.snapshot().project == project);
+}
 } // namespace

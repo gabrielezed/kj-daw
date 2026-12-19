@@ -244,6 +244,19 @@ struct Apply {
         auto instrument = devices.default_type().empty() ? DeviceState{} : devices.defaults(devices.default_type());
         project.tracks.push_back({{allocate()}, cmd.name, {}, std::move(instrument)});
     }
+    void operator()(const AddChildTrack& cmd) {
+        const auto parent = std::ranges::find(project.tracks, cmd.parent, &Track::id);
+        if (parent == project.tracks.end()) throw Error(ErrorCode::missing, "Parent track not found");
+        Track child{{allocate()}, cmd.name, {}};
+        if (!devices.default_type().empty()) child.instrument = devices.defaults(devices.default_type());
+        child.parent = cmd.parent;
+        project.tracks.insert(parent + 1, std::move(child));
+    }
+    void operator()(const SetTrackAudio& cmd) {
+        auto& track = get(project.tracks, cmd.track);
+        track.audio = cmd.asset;
+        track.audio_start = cmd.start;
+    }
     void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
     void operator()(const AssignInstrument& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;

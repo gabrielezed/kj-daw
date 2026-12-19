@@ -34,6 +34,11 @@ PreparedInstrument prepare_instrument(const InstrumentProvider& provider, const 
 bool same_audio_bindings(const Project& earlier, const Project& current) noexcept {
     // Called after comparing device states at the same track identities.
     for (const auto& track : current.tracks) {
+        if (track.audio.value) {
+            const auto* prior = find_asset(earlier, track.audio);
+            const auto* now = find_asset(current, track.audio);
+            if (!prior || !now || prior->content != now->content) return false;
+        }
         for (const auto& binding : track.instrument.audio_bindings) {
             const auto* prior = find_asset(earlier, binding.asset);
             const auto* now = find_asset(current, binding.asset);
@@ -43,8 +48,17 @@ bool same_audio_bindings(const Project& earlier, const Project& current) noexcep
     return true;
 }
 
-Tick playback_extent(const Project& project) noexcept {
+Tick playback_extent(const Project& project) {
     Tick extent{};
+    const TempoIndex clock(project.tempos, 192000);
+    for (const auto& track : project.tracks) {
+        if (!track.audio.value) continue;
+        const auto& meta = find_asset(project, track.audio)->metadata;
+        const auto end = clock.frame(track.audio_start).value + (meta.frames * 192000 + meta.rate - 1) / meta.rate;
+        auto tick = clock.tick({end});
+        if (clock.frame(tick).value < end && tick.value < max_tick) ++tick.value;
+        extent = std::max(extent, tick);
+    }
     for (const auto& track : project.tracks)
         for (const auto& clip : track.clips)
             extent.value = std::max(extent.value, clip.start.value + clip.length.value);
@@ -68,52 +82,69 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     const auto schedule = source_occurrences(project, playback_max_occurrences, stop, preview);
     for (const auto& track : project.tracks) {
         check_audio_stop(stop);
-        const auto placements = schedule.find(track.id);
-        if (placements == schedule.end()) continue;
-        const auto* provider = devices.resolve(track.instrument);
-        if (!provider) {
-            plan.unavailable.push_back(track.id);
-            continue;
-        }
-        if (provider->create_processor) {
-            prepare_processor(plan, *provider, devices.effective(track.instrument), project, track.id,
-                              placements->second, sounding_limit, preview != nullptr, offline, stop, domain);
-            continue;
-        }
-        PreparedInstrument instrument{};
-        try {
-            instrument = prepare_instrument(*provider, devices.effective(track.instrument), rate, &project);
-        } catch (const Error& error) {
-            if (error.code != ErrorCode::missing) throw;
-            plan.unavailable.push_back(track.id);
-            continue;
-        }
-        check_audio_stop(stop);
-        const auto initial = plan.voices.size();
-        for (const auto& [source, start] : placements->second) {
-            check_audio_stop(stop);
-            for (const auto& note : source->notes) {
-                check_audio_stop(stop);
-                const auto& data = note.data;
-                const auto begin = frame({start.value + data.start.value});
-                const auto end = frame({start.value + data.start.value + data.duration.value});
-                if (begin == end) continue;
-                auto prepared = instrument.note({rate, data.pitch, data.velocity, end - begin});
-                if (!prepared.frames) continue;
-                if (prepared.frames > end - begin + std::uint64_t(rate) * provider->post_note_seconds)
-                    throw Error(ErrorCode::limit, "Instrument tail exceeds its prepared note budget");
-                if (plan.voices.size() + plan.processor_notes == sounding_limit)
-                    throw Error(ErrorCode::limit, "Sounding occurrences exceed the prepared schedule limit");
-                if (plan.tracks.size() == playback_max_tracks)
-                    throw Error(ErrorCode::limit, "Prepared track count exceeds the mixer limit");
-                const auto tail = begin + prepared.frames;
-                plan.frames = std::max(plan.frames, tail);
-                const auto mono_scale = provider->id == plan.historical_type ? plan.historical_scale : 1.0f;
-                plan.voices.push_back({begin, end, tail, std::move(prepared),
-                    static_cast<std::uint16_t>(plan.tracks.size()), mono_scale});
+        const auto channel = plan.tracks.size();
+        const auto prepare_notes = [&] {
+            const auto placements = schedule.find(track.id);
+            if (placements == schedule.end()) return;
+            const auto* provider = devices.resolve(track.instrument);
+            if (!provider) {
+                plan.unavailable.push_back(track.id);
+                return;
             }
+            if (provider->create_processor) {
+                prepare_processor(plan, *provider, devices.effective(track.instrument), project, track.id,
+                                  placements->second, sounding_limit, preview != nullptr, offline, stop, domain);
+                return;
+            }
+            PreparedInstrument instrument{};
+            try {
+                instrument = prepare_instrument(*provider, devices.effective(track.instrument), rate, &project);
+            } catch (const Error& error) {
+                if (error.code != ErrorCode::missing) throw;
+                plan.unavailable.push_back(track.id);
+                return;
+            }
+            check_audio_stop(stop);
+            const auto initial = plan.voices.size();
+            for (const auto& [source, start] : placements->second) {
+                check_audio_stop(stop);
+                for (const auto& note : source->notes) {
+                    check_audio_stop(stop);
+                    const auto& data = note.data;
+                    const auto begin = frame({start.value + data.start.value});
+                    const auto end = frame({start.value + data.start.value + data.duration.value});
+                    if (begin == end) continue;
+                    auto prepared = instrument.note({rate, data.pitch, data.velocity, end - begin});
+                    if (!prepared.frames) continue;
+                    if (prepared.frames > end - begin + std::uint64_t(rate) * provider->post_note_seconds)
+                        throw Error(ErrorCode::limit, "Instrument tail exceeds its prepared note budget");
+                    if (plan.voices.size() + plan.processor_notes == sounding_limit)
+                        throw Error(ErrorCode::limit, "Sounding occurrences exceed the prepared schedule limit");
+                    if (plan.tracks.size() == playback_max_tracks)
+                        throw Error(ErrorCode::limit, "Prepared track count exceeds the mixer limit");
+                    const auto tail = begin + prepared.frames;
+                    plan.frames = std::max(plan.frames, tail);
+                    const auto mono_scale = provider->id == plan.historical_type ? plan.historical_scale : 1.0f;
+                    plan.voices.push_back({begin, end, tail, std::move(prepared),
+                        static_cast<std::uint16_t>(plan.tracks.size()), mono_scale});
+                }
+            }
+            if (plan.voices.size() != initial) plan.tracks.push_back(track.id);
+        };
+        prepare_notes();
+        if (preview || !track.audio.value) continue;
+        const auto* media = find_asset(project, track.audio);
+        if (!media->content) {
+            plan.unavailable.push_back(track.id);
+            continue;
         }
-        if (plan.voices.size() != initial) plan.tracks.push_back(track.id);
+        if (channel >= playback_max_tracks) throw Error(ErrorCode::limit, "Audio channel limit exceeded");
+        if (channel == plan.tracks.size()) plan.tracks.push_back(track.id);
+        const auto begin = frame(track.audio_start);
+        const auto& meta = media->metadata;
+        const auto end = begin + (meta.frames * rate + meta.rate - 1) / meta.rate;
+        plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel)});
+        plan.frames = std::max(plan.frames, end);
     }
     std::stable_sort(plan.voices.begin(), plan.voices.end(), [&stop](const auto& a, const auto& b) {
         check_audio_stop(stop);
@@ -279,7 +310,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     const auto production = !mix.groups.empty() || force_production || plan.historical_type.empty() || project.master_gain != 0 ||
         std::ranges::any_of(project.tracks, [&plan](const Track& track) {
             const auto& type = track.instrument.type.empty() ? plan.default_type : track.instrument.type;
-            return !track.inserts.empty() || track.mix != TrackMix{} || type != plan.historical_type;
+            return track.audio.value || !track.inserts.empty() || track.mix != TrackMix{} || type != plan.historical_type;
         });
     mix.tracks.reserve(plan.tracks.size());
     const bool solo = std::ranges::any_of(project.tracks, [](const Track& track) { return track.mix.solo; });
@@ -295,7 +326,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             continue;
         }
         const auto gain = track.mix.mute || (solo && !track.mix.solo) ? 0.0f : linear_gain(track.mix.gain);
-        if (std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane->channel == mix.tracks.size(); })) {
+        if ((!plan.regions.empty() && track.audio.value) || std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane->channel == mix.tracks.size(); })) {
             const auto balance = static_cast<float>(track.mix.pan) / pan_limit;
             mix.tracks.push_back({gain * std::min(1.0f, 1 - balance), gain * std::min(1.0f, 1 + balance)});
             continue;
@@ -330,7 +361,12 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         std::fill_n(work.buses[i].right.begin(), right.size(), 0.0f);
     }
     for (const auto& track : plan.processors) work.active[channels++] = track->channel;
-    std::size_t processor = 0;
+    std::size_t processor = 0, region = 0;
+    for (const auto& item : plan.regions) {
+        if (item.begin >= last || item.end <= first || work.first[item.channel] != none) continue;
+        if (!std::ranges::any_of(plan.processors, [&](const auto& p) { return p->channel == item.channel; }))
+            work.active[channels++] = item.channel;
+    }
     std::sort(work.active.begin(), work.active.begin() + channels);
     const auto smoothing = ramp.elapsed < ramp.duration;
     const auto position = [&ramp](std::size_t sample) {
@@ -341,7 +377,11 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         const auto channel = work.active[i];
         const auto gain = mix.tracks[channel];
         const auto initial = smoothing ? ramp.from[channel] : gain;
-        const bool stereo = work.first[channel] == none;
+        const bool plugin = processor < plan.processors.size() && plan.processors[processor]->channel == channel;
+        while (region < plan.regions.size() && plan.regions[region].channel < channel) ++region;
+        const auto* audio = region < plan.regions.size() && plan.regions[region].channel == channel
+            ? &plan.regions[region] : nullptr;
+        const bool stereo = plugin || audio;
         if (!stereo && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) continue;
         auto mono = std::span(work.mono).first(left.size());
         std::ranges::fill(mono, 0.0f);
@@ -353,10 +393,26 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
                            static_cast<std::size_t>(finish - start)));
         }
         auto other = stereo ? std::span(work.right).first(left.size()) : mono;
-        if (stereo) {
+        if (plugin) {
             std::ranges::fill(other, 0.0f);
             const auto count = static_cast<std::size_t>(last - first);
             process_track(plan, *plan.processors[processor++], first, mono.first(count), other.first(count), work);
+        }
+        if (audio) {
+            if (!plugin) std::ranges::copy(mono, other.begin());
+            const auto& meta = audio->content->metadata();
+            const auto samples = audio->content->samples();
+            for (auto frame = std::max(first, audio->begin); frame < std::min(last, audio->end); ++frame) {
+                const auto position_numerator = (frame - audio->begin) * meta.rate;
+                const auto source = position_numerator / plan.rate;
+                const auto next = std::min(source + 1, meta.frames - 1);
+                const auto fraction = static_cast<float>(position_numerator % plan.rate) / static_cast<float>(plan.rate);
+                const auto sample = [&](unsigned side) {
+                    return std::lerp(samples[source * meta.channels + side], samples[next * meta.channels + side], fraction);
+                };
+                mono[frame - first] += sample(0);
+                other[frame - first] += sample(meta.channels - 1);
+            }
         }
         const auto& route = mix.routes[channel];
         if (!stereo && !route.chain.empty()) {

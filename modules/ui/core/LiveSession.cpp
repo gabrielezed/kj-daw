@@ -775,6 +775,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             if (index < project.tracks.size()) {
                 const auto& t = project.tracks[index];
                 return object({{"kind", "track"}, {"id", number(t.id.value)}, {"name", juce::String(t.name)},
+                    {"parent", number(t.parent.value)}, {"audioAsset", number(t.audio.value)}, {"audioStart", number(t.audio_start.value)},
                     {"output", number(t.output.value)}, {"send", number(t.send.value)}, {"sendGain", t.send_gain},
                     {"inserts", slots(t.inserts)}});
             }
