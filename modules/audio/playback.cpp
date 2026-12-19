@@ -722,10 +722,10 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
                 const auto stop = item.offset + item.frames;
                 for (auto frame = std::max(first, item.begin); frame < std::min(last, item.end); ++frame) {
                     const auto position_numerator = (frame - item.begin) * meta.rate;
-                    const auto position = position_numerator / plan.rate;
-                    if (position >= item.frames) break;
+                    const auto at = position_numerator / plan.rate;
+                    if (at >= item.frames) break;
                     // A reversed item reads its window from the end; fades follow the timeline position.
-                    const auto source = item.reversed ? stop - 1 - position : item.offset + position;
+                    const auto source = item.reversed ? stop - 1 - at : item.offset + at;
                     const auto next = item.reversed ? (source > item.offset ? source - 1 : source) : std::min(source + 1, stop - 1);
                     const auto fraction = static_cast<float>(position_numerator % plan.rate) / static_cast<float>(plan.rate);
                     const auto sample = [&](unsigned side) {
@@ -733,7 +733,7 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
                     };
                     // AUDIO-002 equal-power fades, so overlapping fades crossfade at constant power.
                     auto level = item.gain;
-                    const auto from_start = position, to_end = item.frames - position;
+                    const auto from_start = at, to_end = item.frames - at;
                     if (from_start < item.fade_in)
                         level = std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(from_start) + fraction) /
                                          static_cast<float>(item.fade_in));

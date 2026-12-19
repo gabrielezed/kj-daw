@@ -3,6 +3,7 @@
 ## 2026-12-19
 
 - AUDIO-002 (first part): region fade-in and fade-out with equal-power curves, crossfades of overlapping regions, project format 12 and `audio-regions.set-fades`. See the [interaction model](../design/interaction-model.md) and [project formats](../engineering/project-formats.md).
+- AUDIO-003 audio systems: ASIO (including ASIO4ALL) on Windows, JACK on Linux when available, remembered device settings and the driver control panel ([ADR-033](../decisions/0033-audio-device-systems.md)).
 - AUDIO-002 item properties: gain, mute, reverse and colour (project format 13, `audio-regions.set-properties`), F2 Item Properties and Heal Splits.
 - HISTORY-001 phase 2: undo and redo saved with the project and restored on reopen.
 - HISTORY-001 phase 1: persistent checkpoints and variants in `PROJECT.kj.kj-history` ([ADR-032](../decisions/0032-checkpoints-and-variants.md)), the Versions panel and `kj-headless` version commands.

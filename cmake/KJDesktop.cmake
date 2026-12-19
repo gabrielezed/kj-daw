@@ -10,6 +10,23 @@ FetchContent_Declare(JUCE
 )
 FetchContent_MakeAvailable(JUCE)
 
+# AUDIO-003 device systems. JUCE provides WASAPI (shared, exclusive and low latency) and DirectSound on Windows
+# and ALSA on Linux. ASIO, including ASIO4ALL and vendor drivers, uses the ASIO SDK headers bundled with JUCE
+# under their GPLv3 option (ADR-033). JACK is enabled when its headers are installed; libjack loads at run time.
+option(KJ_AUDIO_ASIO "Enable ASIO audio devices on Windows" ON)
+set(KJ_JUCE_ASIO 0)
+if(WIN32 AND KJ_AUDIO_ASIO)
+    set(KJ_JUCE_ASIO 1)
+endif()
+set(KJ_JUCE_JACK 0)
+if(UNIX AND NOT APPLE)
+    include(CheckIncludeFile)
+    check_include_file(jack/jack.h KJ_HAVE_JACK)
+    if(KJ_HAVE_JACK)
+        set(KJ_JUCE_JACK 1)
+    endif()
+endif()
+
 find_package(Git QUIET)
 set(identity "${CMAKE_CURRENT_BINARY_DIR}/generated/kj_build_identity.hpp")
 add_custom_target(kj-desktop-identity
@@ -23,7 +40,7 @@ add_dependencies(kj-desktop kj-desktop-identity)
 target_include_directories(kj-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(kj-desktop PRIVATE KJ_BUILD_CONFIGURATION="$<CONFIG>" KJ_VERSION="${KJ_PRODUCT_VERSION}")
 target_compile_features(kj-desktop PRIVATE cxx_std_20)
-target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
+target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=${KJ_JUCE_ASIO} JUCE_JACK=${KJ_JUCE_JACK} JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
 target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
 set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
@@ -52,7 +69,7 @@ if(WIN32)
         get_target_property(KJ_JUCE_INCLUDES juce::juce_audio_processors INTERFACE_INCLUDE_DIRECTORIES)
         target_include_directories(kj_vst3_adapter PRIVATE ${KJ_JUCE_INCLUDES})
         target_compile_definitions(kj_vst3_adapter PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
-            JUCE_PLUGINHOST_VST3=1 JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 NOMINMAX WIN32_LEAN_AND_MEAN)
+            JUCE_PLUGINHOST_VST3=1 JUCE_ASIO=${KJ_JUCE_ASIO} JUCE_JACK=${KJ_JUCE_JACK} JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 NOMINMAX WIN32_LEAN_AND_MEAN)
         target_link_libraries(kj_vst3_adapter PRIVATE kj_device_contracts)
         target_sources(kj-desktop PRIVATE $<TARGET_OBJECTS:kj_vst3_adapter>)
         target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/providers/vst3")
@@ -152,7 +169,7 @@ if(BUILD_TESTING)
             "${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
         target_include_directories(kj-provider-test-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
-        target_compile_definitions(kj-provider-test-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
+        target_compile_definitions(kj-provider-test-desktop PRIVATE JUCE_ASIO=${KJ_JUCE_ASIO} JUCE_JACK=${KJ_JUCE_JACK} JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
         target_link_libraries(kj-provider-test-desktop PRIVATE kj_api kj_platform kj_persistence kj_media kj_audio
             kj_application_devices kj_test_provider juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats)
         add_test(NAME device-provider-editor COMMAND kj-provider-test-desktop

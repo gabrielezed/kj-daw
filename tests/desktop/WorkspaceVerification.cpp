@@ -1356,11 +1356,11 @@ bool Workspace::verify(const juce::File& folder) {
                 const auto& list = state.view.project->tracks;
                 return arrangement.track_height(static_cast<int>(std::ranges::find(list, id, &Track::id) - list.begin()));
             };
-            const auto before = height_of(source_track);
+            const auto height_before = height_of(source_track);
             require(keyPressed(juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::altModifier, 0)) &&
-                    height_of(source_track) > before, "Alt+Up did not make the selected track taller");
+                    height_of(source_track) > height_before, "Alt+Up did not make the selected track taller");
             require(keyPressed(juce::KeyPress(juce::KeyPress::downKey, juce::ModifierKeys::altModifier, 0)) &&
-                    height_of(source_track) == before, "Alt+Down did not restore the track height");
+                    height_of(source_track) == height_before, "Alt+Down did not restore the track height");
             require(height_of(child_id) == arrangement.lane_height, "A new subtrack does not use the default height");
             require(keyPressed(juce::KeyPress('c', juce::ModifierKeys::altModifier, 0)) &&
                     height_of(child_id) == Arrangement::compact_height, "Alt+C did not compact the folder");
@@ -1369,11 +1369,11 @@ bool Workspace::verify(const juce::File& folder) {
             require(image(*this, run.getChildFile("collapsed-folder.png"), 1.0f), "Cannot capture the collapsed folder");
             arrangement.reveal(child_id);
             require(height_of(child_id) == arrangement.lane_height, "Revealing a subtrack did not open its folder");
-            const auto edge = *arrangement.row_of(source_track) + height_of(source_track) - 2;
-            arrangement.mouseDown(mouse(arrangement, {40, edge}));
-            arrangement.mouseDrag(mouse(arrangement, {40, edge + 30}, 1, {40, edge}, true));
-            arrangement.mouseUp(mouse(arrangement, {40, edge + 30}, 1, {40, edge}, true));
-            require(height_of(source_track) == before + 30, "Dragging the header edge did not resize the track");
+            const auto resize_edge = *arrangement.row_of(source_track) + height_of(source_track) - 2;
+            arrangement.mouseDown(mouse(arrangement, {40, resize_edge}));
+            arrangement.mouseDrag(mouse(arrangement, {40, resize_edge + 30}, 1, {40, resize_edge}, true));
+            arrangement.mouseUp(mouse(arrangement, {40, resize_edge + 30}, 1, {40, resize_edge}, true));
+            require(height_of(source_track) == height_before + 30, "Dragging the header edge did not resize the track");
             require(image(*this, run.getChildFile("track-heights.png"), 1.0f), "Cannot capture track heights");
             dispatch(reset_track_layout);
             require(height_of(source_track) == arrangement.lane_height, "Reset did not restore the default height");

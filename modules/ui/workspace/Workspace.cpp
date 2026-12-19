@@ -49,11 +49,23 @@ void label(juce::Label& l, juce::String title, float size, bool bold = false) {
 
 class AudioSettings final : public juce::Component {
 public:
-        AudioSettings(Transport& playback, bool dark) : transport(playback) {
+        AudioSettings(Transport& playback, bool dark, std::function<void()> on_change)
+            : transport(playback), changed(std::move(on_change)) {
         appearance.apply(dark);
         setLookAndFeel(&appearance);
-        setSize(430, 284);
+        setSize(430, 324);
         for (auto* control : {&backend, &device, &channels, &rate, &buffer}) addAndMakeVisible(*control);
+        // ASIO drivers such as ASIO4ALL configure buffers and routing in their own panel.
+        addChildComponent(panel);
+        panel.setTitle("Open the driver's control panel");
+        panel.onClick = [this] {
+            if (auto* active = transport.manager.getCurrentAudioDevice(); active && active->hasControlPanel()) {
+                transport.stop();
+                if (active->showControlPanel()) transport.manager.restartLastAudioDevice();
+                sync();
+                if (changed) changed();
+            }
+        };
         auto& types = transport.manager.getAvailableDeviceTypes();
         for (auto* type : types) backend.addItem(type->getTypeName(), backend.getNumItems() + 1);
         backend.setTitle("Audio system");
@@ -65,6 +77,7 @@ public:
             transport.stop();
             transport.manager.setCurrentAudioDeviceType(backend.getText(), true);
             sync();
+            if (changed) changed();
         };
         device.onChange = [this] { configure(true); };
         channels.onChange = [this] { configure(false); };
@@ -81,6 +94,7 @@ public:
             control->setBounds(142, y, getWidth() - 158, 28);
             y += 43;
         }
+        panel.setBounds(142, y, 180, 28);
     }
     void paint(juce::Graphics& g) override {
         const auto color = findColour(juce::Label::textColourId);
@@ -89,13 +103,15 @@ public:
             text(g, name, {16, y, 122, 28}, color);
             y += 43;
         }
-        text(g, message.isEmpty() ? transport.device_text() : message, {16, 230, getWidth() - 32, 38}, color, 12);
+        text(g, message.isEmpty() ? transport.device_text() : message, {16, 270, getWidth() - 32, 38}, color, 12);
     }
 
 private:
     Transport& transport;
     Theme appearance;
     juce::ComboBox backend, device, channels, rate, buffer;
+    juce::TextButton panel{"Driver Control Panel..."};
+    std::function<void()> changed;
     juce::String message;
 
     void sync() {
@@ -140,6 +156,8 @@ private:
         channels.setEnabled(channels.getNumItems() > 1);
         rate.setEnabled(rate.getNumItems() > 0);
         buffer.setEnabled(buffer.getNumItems() > 0);
+        const auto* active = manager.getCurrentAudioDevice();
+        panel.setVisible(active && active->hasControlPanel());
         repaint();
     }
 
@@ -164,6 +182,7 @@ private:
         transport.stop();
         message = transport.manager.setAudioDeviceSetup(setup, true);
         sync();
+        if (changed) changed();
     }
 };
 } // namespace
@@ -175,6 +194,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
     if (preferences) {
+        if (!silent_audio) transport.device_state = preferences->getXmlValue("audioDevice");
         show_mixer = preferences->getBoolValue("mixing");
         browser_width = preferences->getIntValue("browserWidth", browser_width);
         rack_height = preferences->getIntValue("rackHeight", rack_height);
@@ -476,6 +496,7 @@ Workspace::~Workspace() {
         preferences->setValue("snapRestore", snap_restore);
         preferences->setValue("tool", tool.getSelectedId());
         preferences->setValue("laneHeight", lane_height.getSelectedId());
+        if (transport.attempted_open()) remember_audio_device();
         preferences->saveIfNeeded();
     }
     if (active_export) active_export->control.cancel();
@@ -2244,6 +2265,13 @@ void Workspace::show_versions() {
     versions_window->toFront(true);
 }
 
+void Workspace::remember_audio_device() {
+    if (!preferences) return;
+    if (auto xml = transport.manager.createStateXml()) preferences->setValue("audioDevice", xml.get());
+    else preferences->removeValue("audioDevice");
+    preferences->saveIfNeeded();
+}
+
 void Workspace::audio_settings() {
     transport.open();
     if (settings_window) {
@@ -2254,7 +2282,7 @@ void Workspace::audio_settings() {
     auto window = std::make_unique<DeviceWindow>("Audio Settings", [guard] { if (guard) guard->settings_window.reset(); }, false);
     window->escape_closes = true;
     window->setBackgroundColour(theme.colors.panel);
-    window->setContentOwned(new AudioSettings(transport, dark), true);
+    window->setContentOwned(new AudioSettings(transport, dark, [this] { remember_audio_device(); }), true);
     window->centreAroundComponent(this, window->getWidth(), window->getHeight());
     settings_window = std::move(window);
     settings_window->setVisible(true);

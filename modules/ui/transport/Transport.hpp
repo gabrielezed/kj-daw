@@ -112,11 +112,13 @@ public:
                observed_epoch == device_epoch.load() ? receipt.state : nullptr;
     }
 
+    bool attempted_open() const { return attempted; }
     bool open() {
         if (closing) return false;
         attempted = true;
         if (has_output()) return true;
-        last_error = manager.initialise(0, 2, nullptr, true);
+        // The last chosen audio system, device, channels, rate and buffer, falling back to the default device.
+        last_error = manager.initialise(0, 2, device_state.get(), true);
         device_failed = last_error.isNotEmpty() || !has_output();
         if (device_failed && last_error.isEmpty()) last_error = "No active audio output";
         return !device_failed;
@@ -553,6 +555,7 @@ public:
     }
 
     juce::AudioDeviceManager manager;
+    std::unique_ptr<juce::XmlElement> device_state; // Saved device setup applied by open().
 
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     // Deterministic device fakes: start an output at a rate and drive the callback directly.

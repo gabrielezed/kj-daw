@@ -339,6 +339,7 @@ private:
     void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});
     void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {});
     void audio_settings();
+    void remember_audio_device();
     void show_properties(juce::Point<int> anchor);
     void close_properties();
     void show_instrument(TrackId);
