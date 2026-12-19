@@ -416,6 +416,10 @@ struct Apply {
         item.colour = cmd.colour;
     }
     void operator()(const SetRegionGroup& cmd) { region(cmd.region).group = cmd.group; }
+    void operator()(const SetTakeGain& cmd) {
+        if (cmd.gain < silent_gain || cmd.gain > max_take_gain) throw Error(ErrorCode::invalid, "Invalid audio take gain");
+        region(cmd.region).take_gain = cmd.gain;
+    }
     void operator()(const SplitAudioRegion& cmd) {
         Track* owner{};
         auto& item = region(cmd.region, &owner);

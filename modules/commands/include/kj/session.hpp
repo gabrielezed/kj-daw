@@ -35,6 +35,7 @@ struct RemoveAudioRegion { AudioRegionId region; };
 struct SetRegionFades { AudioRegionId region; std::uint64_t fade_in, fade_out; };
 struct SetRegionProperties { AudioRegionId region; int gain; bool muted, reversed; std::uint32_t colour; };
 struct SetRegionGroup { AudioRegionId region; std::uint32_t group; };
+struct SetTakeGain { AudioRegionId region; int gain; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
@@ -127,7 +128,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, SetRegionFades, SetRegionProperties,
-                             SetRegionGroup>;
+                             SetRegionGroup, SetTakeGain>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

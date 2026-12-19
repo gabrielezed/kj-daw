@@ -35,6 +35,7 @@
 | [ADR-030](0030-automatic-plugin-discovery.md) | Automatic VST3 discovery and loading on first use, replacing the permission step | MIX-002 |
 | [ADR-032](0032-checkpoints-and-variants.md) | Whole-project checkpoints and named variants in a sibling history directory | HISTORY-001 |
 | [ADR-033](0033-audio-device-systems.md) | ASIO and JACK device systems and remembered audio settings | AUDIO-003 |
+| [ADR-034](0034-item-takes.md) | Item takes: take gain and peak normalization now, multiple takes and take FX later | AUDIO-002 |
 
 [ADR-031](0031-serial-compensation-proposal.md) defines serial compensation and transport epochs for MIX-002. Accepted by the owner for phased implementation. Phase 1 is implemented.
 

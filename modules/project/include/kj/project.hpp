@@ -66,6 +66,8 @@ struct PatternPlacement {
 inline constexpr int silent_gain = -6001;
 inline constexpr int min_gain = -6000;
 inline constexpr int max_gain = 1200;
+// Take gain, for example from normalization, reaches further so quiet recordings can reach full scale (ADR-034).
+inline constexpr int max_take_gain = 6000;
 inline constexpr int pan_limit = 1000;
 
 struct TrackMix {
@@ -134,6 +136,8 @@ struct AudioRegion {
     std::uint32_t colour{};
     // Format 14 item group, 0 for none. Grouped items select and move together.
     std::uint32_t group{};
+    // Format 15 take gain in centi-dB, set by normalization and applied before the item gain (ADR-034).
+    int take_gain{};
     bool operator==(const AudioRegion&) const = default;
 };
 

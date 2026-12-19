@@ -866,6 +866,15 @@ bool Workspace::verify_production(const juce::File& folder) {
                         "Glue was not one undo step");
                 dispatch(undo);
                 require(state.view.project->tracks[0].regions.size() == 1, "Splitting before glue did not undo");
+                // Normalize Items sets the take gain from the item's peak; undo resets it.
+                state.selection.regions = {item.id};
+                dispatch(normalize_items);
+                require(state.view.project->tracks[0].regions[0].take_gain != 0 &&
+                        state.view.project->tracks[0].regions[0].take_gain ==
+                            normalized_take_gain(*state.view.project, state.view.project->tracks[0].regions[0]),
+                        "Normalize Items did not set the take gain");
+                dispatch(undo);
+                require(state.view.project->tracks[0].regions[0].take_gain == 0, "Normalizing did not undo");
                 require(keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !arrangement.time_selection,
                         "Escape did not clear the time selection");
             }

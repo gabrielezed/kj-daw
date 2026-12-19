@@ -183,6 +183,7 @@ void validate(const Project& project) {
                     "Audio region fades exceed the region");
             require(region.gain >= silent_gain && region.gain <= max_gain && region.colour <= 0xffffff,
                     "Invalid audio region gain or colour");
+            require(region.take_gain >= silent_gain && region.take_gain <= max_take_gain, "Invalid audio take gain");
         }
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
