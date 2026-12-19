@@ -31,7 +31,9 @@ The floating **Channel Rack** (Ctrl+R, draggable and resizable within KJ, Escape
 | Ctrl+Shift+D | Duplicate selected placements linked |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, Redo |
 | Ctrl+A, Delete | Select all in active editor, delete. The note context menu also deletes the current selection. |
-| Ctrl+C, Ctrl+V | Copy/paste notes in the internal musical clipboard. Paste starts at the snapped clip-relative transport position and rejects the whole batch when it will overflow the clip. |
+| Ctrl+C, Ctrl+V | In the piano roll, copy/paste notes in the internal musical clipboard. Paste starts at the snapped clip-relative transport position and rejects the whole batch when it will overflow the clip. In the arrangement, copy the selected clips and audio regions and paste them at the snapped playhead on the selected track, keeping their relative times and track distances. A pasted clip is an independent copy. Paste selects what it placed. |
+| Ctrl+X | Cut the selected arrangement clips and audio regions. The next paste restores a cut clip with its own pattern data; later pastes copy it. |
+| Alt+S | Toggle snapping between Snap Off and the last resolution. Also Edit > Snap to Grid. The choice persists. Alt while dragging still ignores the grid. |
 | Ctrl+D | Duplicate notes immediately after their selected time extent, or duplicate clips after their source placement. |
 | Q | Quantize selected note starts to the current grid. Grid Off leaves the project unchanged. |
 | Arrow keys | Move selected notes in time or pitch; Shift+Up/Down transposes an octave. Left/Right moves selected clips. |

@@ -142,6 +142,9 @@ async def run(args):
             assert processed != await measure(base, 0)
             routed = (await commit(base, *route))["revision"]
             channels = await page("routing", routed)
+            # Discovered plug-in classes are listed by type, loaded or not. The verification desktop may offer none.
+            for plugin in await page("plugins", routed):
+                assert plugin["kind"] in ("instrument", "effect") and isinstance(plugin["loaded"], bool)
             # Channels list tracks, then groups, then the master bus last.
             assert channels[-1]["kind"] == "master" and channels[-1]["id"] == "0"
             assert channels[-2]["id"] == bus and channels[-2]["inserts"][0]["available"]

@@ -1,0 +1,64 @@
+---
+name: kj-daw
+description: Operate a running KJ DAW desktop session through the kj MCP server to read the arrangement, edit MIDI, audio regions, routing and plug-in inserts, control playback and render or analyze audio. Use when a musician asks an agent to inspect or change their open KJ project.
+---
+
+# Working in KJ through MCP
+
+The `kj` MCP server (`services/mcp`, `python -m kj_mcp`) talks to one open KJ desktop on Windows. The desktop owns the project, history, plug-ins and audio. You only propose and apply checked transactions, and the musician approves access in KJ.
+
+## Connect
+
+1. `kj_list_sessions`. If several desktops are listed, ask which PID to use.
+2. `kj_connect` with exactly the scopes the task needs:
+   - reading: `project.read`
+   - editing: add `project.write`
+   - playback: `transport.read`, and `transport.control` to play, pause, stop or seek
+   - audio: `audio.render` and `audio.analyze` for temporary renders and measurements
+3. Tell the musician to open **Session → Review Connection Request** and allow it. Poll `kj_session_status` until the state is `authorized`. Do not resend the request while it is pending, because it expires after 60 seconds.
+
+## Read before you write
+
+- `kj_session_status` gives the current `revision`. Every query page and every transaction is pinned to one base revision, given as an exact decimal string.
+- Use `kj_query` with the same `base` for every page and follow `nextOffset` until it is null. Useful kinds:
+  - `tracks`, `routing` (tracks, groups and the master as channel `0`, with inserts), `production` and `devices` (instruments and parameters)
+  - `ordinary_clips` (parent track) and `pattern_placements` together give the whole arrangement. `notes` (parent clip) or `source_notes` (parent source) give the notes.
+  - `assets` lists audio files and `resources` lists what tracks use.
+  - `plugins` lists discovered VST3 classes with `type`, `name`, `publisher`, `kind` and `loaded`.
+  - `timing` converts a project tick to bar, beat, milliseconds and sample frame. `selection` gives what the musician has selected (no base needed).
+- `kj_discover_operations` lists operation names. Pass one name to get its fields, units and bounds. Do not guess field names.
+- Time is in ticks at 960 per quarter note. Clip, region and placement starts are project ticks. Note starts are relative to their clip. IDs are decimal strings, never array positions.
+
+## Edit safely
+
+1. Plan the change and say what you will do in musical terms.
+2. `kj_preview_transaction` with `session`, `base` and an ordered list of `{name, fields}`. The batch holds at most 64 commands and is atomic. The preview returns provisional created IDs and changes nothing.
+3. Commit with `kj_commit_transaction`, using the same base and operations, only when the musician asked for the change. Each commit is one undo step in KJ.
+4. If you need IDs from a step (a new track or clip), commit that step first, read the returned `created` IDs and the new revision, then plan the next batch.
+5. On `conflict`, re-read status and the affected pages, then plan again. Never retry on an old base.
+6. On `uncertain`, call `kj_session_status`, inspect the material, then `kj_resolve_write` with `discard` or an explicit `retry`.
+7. `kj_undo` and `kj_redo` move the musician's shared history and need the current base.
+
+Common operations:
+
+| Goal | Operations |
+| --- | --- |
+| Tracks | `tracks.add`, `tracks.add-child`, `tracks.rename`, `tracks.move`, `tracks.remove` |
+| MIDI | `clips.add`, `clips.move`, `clips.resize`, `clips.split`, `clips.duplicate` (independent copy), `clips.duplicate-linked`, `midi.add-note`, `midi.move-notes`, `midi.quantize-notes` |
+| Audio | `audio-regions.add` (also copies a region: same asset, offset and frames), `audio-regions.move`, `audio-regions.trim`, `audio-regions.split`, `audio-regions.remove` |
+| Mix and routing | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `groups.add`, `routing.output`, `routing.send` |
+| Plug-ins | `inserts.add` (channel = track or group ID, `0` for the master; `type` from `plugins` or `effectTypes`; `value` 0 for processor effects), `inserts.set-parameter`, `inserts.bypass`, `inserts.move`, `inserts.remove`, `devices.assign-instrument` |
+
+A plug-in type that is discovered but not loaded is loaded by KJ when a preview or commit adds it. This runs the plug-in's code inside KJ, so add a plug-in only when the musician asked for it. Plug-in editors and scanning stay in the desktop.
+
+## Playback and audio feedback
+
+- `kj_transport_control` with `play`, `pause`, `stop`, `seek` (`position_ticks`) or `loop-pattern`. `kj_transport_status` reports the processed position, preparation state, `latencyFrames` and `compensation` (on builds that have plug-in delay compensation).
+- `kj_transport_latency` (with `transport.read` and `project.read`) reports plug-in delay compensation: total latency, each insert and every delayed edge.
+- To check what a change sounds like without touching the project, use `kj_render_audio` with `production-stereo`, a tick range and your operations as a candidate. Then call `kj_analyze_audio` for peak, RMS and clipping, and poll `kj_audio_job`. Release jobs when done. Measurements are not listening: say so when you report.
+
+## Manners
+
+- Keep the musician's material: create variations in new clips or tracks unless asked to replace.
+- Report what changed with track and clip names, positions in bars and beats, and the new revision.
+- End with `kj_disconnect` when the task is finished.

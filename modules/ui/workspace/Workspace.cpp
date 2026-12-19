@@ -280,6 +280,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                                                      ticks_per_quarter, bar, 0, ticks_per_quarter / 6,
                                                      ticks_per_quarter / 3};
         const auto id = std::clamp(snap.getSelectedId(), 1, static_cast<int>(choices.size()));
+        if (id != 5) snap_restore = id;
         arrangement.snap = roll.snap = choices[static_cast<std::size_t>(id - 1)];
         arrangement.snap_bars = id == 4;
         arrangement.repaint();
@@ -439,6 +440,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         resized();
     };
     if (preferences) {
+        snap_restore = std::clamp(preferences->getIntValue("snapRestore", 1), 1, 7);
+        if (snap_restore == 5) snap_restore = 1;
         snap.setSelectedId(std::clamp(preferences->getIntValue("snap", 1), 1, 7), juce::dontSendNotification);
         tool.setSelectedId(std::clamp(preferences->getIntValue("tool", 1), 1, 2), juce::dontSendNotification);
         lane_height.setSelectedId(std::clamp(preferences->getIntValue("laneHeight", 2), 1, 3), juce::dontSendNotification);
@@ -469,6 +472,7 @@ Workspace::~Workspace() {
         preferences->setValue("mixerDockHeight", dock_height);
         preferences->setValue("workspaceLayout", layout_choice.getSelectedId());
         preferences->setValue("snap", snap.getSelectedId());
+        preferences->setValue("snapRestore", snap_restore);
         preferences->setValue("tool", tool.getSelectedId());
         preferences->setValue("laneHeight", lane_height.getSelectedId());
         preferences->saveIfNeeded();
@@ -901,13 +905,19 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(redo, "Redo    Ctrl+Shift+Z", state.history_available(true));
         m.addSeparator();
         m.addItem(select_all, "Select All    Ctrl+A");
-        m.addItem(copy_notes, "Copy Notes    Ctrl+C", state.selection.piano && !state.selection.notes.empty());
-        m.addItem(paste_notes, "Paste Notes    Ctrl+V", state.selection.piano && !clipboard.empty());
+        const auto arranging = !state.selection.piano;
+        const auto has_items = !state.selection.clips.empty() || !state.selection.regions.empty();
+        m.addItem(cut_items, "Cut    Ctrl+X", arranging && has_items);
+        m.addItem(copy_notes, arranging ? "Copy    Ctrl+C" : "Copy Notes    Ctrl+C",
+                  arranging ? has_items : !state.selection.notes.empty());
+        m.addItem(paste_notes, arranging ? "Paste at Playhead    Ctrl+V" : "Paste Notes    Ctrl+V",
+                  arranging ? !items.empty() : !clipboard.empty());
         m.addItem(duplicate, "Duplicate    Ctrl+D");
         m.addItem(duplicate_linked, "Duplicate Linked    Ctrl+Shift+D",
                   !state.selection.clips.empty() || state.selection.pattern_placement.value != 0);
         m.addItem(make_unique, "Make Unique", state.selection.clip.value != 0 || state.selection.pattern_placement.value != 0);
         m.addItem(split_items, "Split at Playhead    S");
+        m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(delete_selection, "Delete    Del");
@@ -977,6 +987,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     if (!ctrl && key.getModifiers().isAltDown()) {
         if (code == 't' || code == 'T') { dispatch(tempo_at_playhead); return true; }
         if (code == 'm' || code == 'M') { dispatch(meter_at_playhead); return true; }
+        if (code == 's' || code == 'S') { dispatch(toggle_snap); return true; }
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 'i' || code == 'I')) {
         dispatch(inspector_view);
@@ -999,6 +1010,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
             case 'a': dispatch(select_all); return true;
             case 'c': dispatch(copy_notes); return true;
             case 'v': dispatch(paste_notes); return true;
+            case 'x': dispatch(cut_items); return true;
             case 'd': dispatch(shift ? duplicate_linked : duplicate); return true;
             case 'b': dispatch(pattern_library); return true;
             case 'r': dispatch(channel_rack); return true;
@@ -1194,6 +1206,12 @@ void Workspace::dispatch(int action) {
             } else {
                 arrangement.zoom_at_cursor(action == zoom_in ? 1.3 : 1 / 1.3);
             }
+        } else if (action == toggle_snap) {
+            snap.setSelectedId(snap.getSelectedId() == 5 ? snap_restore : 5, juce::sendNotificationSync);
+            report(snap.getSelectedId() == 5 ? "Snap off" : snap.getText() + " on", false);
+        } else if (action == cut_items || ((action == copy_notes || action == paste_notes) && !state.selection.piano)) {
+            if (action == paste_notes) paste_items();
+            else copy_items(action == cut_items);
         } else edit_selection(action);
     } catch (const std::exception& e) { report(e.what()); }
 }
@@ -2190,6 +2208,98 @@ bool Workspace::nudge(const juce::KeyPress& key) {
     }
     try { state.commit(commands, state.view.revision); } catch (const std::exception& e) { report(e.what()); }
     return !commands.empty();
+}
+
+
+void Workspace::copy_items(bool cut) {
+    const auto& project = *state.view.project;
+    const auto row = [&](TrackId id) {
+        return static_cast<std::size_t>(std::ranges::find(project.tracks, id, &Track::id) - project.tracks.begin());
+    };
+    ItemClipboard copied;
+    std::vector<Command> removal;
+    for (const auto id : state.selection.clips) {
+        const auto found = locate(project, id);
+        if (!found.clip) continue;
+        copied.clips.push_back({id, found.clip->source, found.clip->name, found.clip->start.value, row(found.track->id)});
+        removal.emplace_back(RemoveClip{id});
+    }
+    for (const auto id : state.selection.regions) {
+        const Track* owner{};
+        const auto* region = find_region(project, id, &owner);
+        if (!region) continue;
+        copied.regions.push_back({region->asset, region->offset, region->frames, region->start.value, row(owner->id)});
+        removal.emplace_back(RemoveAudioRegion{id});
+    }
+    if (copied.empty()) { report(cut ? "Select clips or audio regions to cut." : "Select clips or audio regions to copy."); return; }
+    auto first = std::numeric_limits<std::int64_t>::max();
+    auto top = std::numeric_limits<std::size_t>::max();
+    for (const auto& clip : copied.clips) { first = std::min(first, clip.offset); top = std::min(top, clip.row); }
+    for (const auto& region : copied.regions) { first = std::min(first, region.at); top = std::min(top, region.row); }
+    for (auto& clip : copied.clips) { clip.offset -= first; clip.row -= top; }
+    for (auto& region : copied.regions) { region.at -= first; region.row -= top; }
+    const auto count = copied.clips.size() + copied.regions.size();
+    if (cut) {
+        state.commit(removal, state.view.revision);
+        state.selection.clips.clear();
+        state.selection.regions.clear();
+        state.publish();
+    }
+    items = std::move(copied);
+    report((cut ? "Cut " : "Copied ") + juce::String(static_cast<int>(count)) + (count == 1 ? " item" : " items"), false);
+}
+
+void Workspace::paste_items() {
+    if (items.empty()) { report("Copy clips or audio regions first."); return; }
+    const auto& project = *state.view.project;
+    auto base = state.selection.track.value ? std::ranges::find(project.tracks, state.selection.track, &Track::id) :
+                                              project.tracks.end();
+    if (base == project.tracks.end()) {
+        // Without a selected track paste onto the topmost track the items came from, if it still exists.
+        if (project.tracks.empty()) { report("Add a track before pasting."); return; }
+        base = project.tracks.begin();
+    }
+    const auto origin = static_cast<std::size_t>(base - project.tracks.begin());
+    const auto at = arrangement.snapped(transport.position().value);
+    const auto target = [&](std::size_t row) -> const Track* {
+        return origin + row < project.tracks.size() ? &project.tracks[origin + row] : nullptr;
+    };
+    std::vector<Command> commands;
+    for (const auto& clip : items.clips) {
+        const auto* track = target(clip.row);
+        if (!track) { report("Not enough tracks below the selected track to paste."); return; }
+        const Tick start{at + clip.offset};
+        // A live clip is copied independently. A cut clip returns with its own pattern data.
+        if (locate(project, clip.id).clip) commands.emplace_back(DuplicateClip{clip.id, track->id, start});
+        else commands.emplace_back(PlaceSource{clip.source, track->id, clip.name, start});
+    }
+    for (const auto& region : items.regions) {
+        const auto* track = target(region.row);
+        if (!track) { report("Not enough tracks below the selected track to paste."); return; }
+        commands.emplace_back(AddAudioRegion{track->id, region.asset, {at + region.at}, region.offset, region.frames});
+    }
+    std::set<ClipId> clips_before;
+    std::set<AudioRegionId> regions_before;
+    for (const auto& track : project.tracks) {
+        for (const auto& clip : track.clips) clips_before.insert(clip.id);
+        for (const auto& region : track.regions) regions_before.insert(region.id);
+    }
+    state.commit(commands, state.view.revision);
+    // Select what was pasted. A cut clip is now placed, so later pastes copy it instead of linking.
+    state.selection.clips.clear();
+    state.selection.regions.clear();
+    for (const auto& track : state.view.project->tracks) {
+        for (const auto& clip : track.clips) {
+            if (clips_before.contains(clip.id)) continue;
+            state.selection.clips.insert(clip.id);
+            for (auto& entry : items.clips)
+                if (entry.source == clip.source && !locate(*state.view.project, entry.id).clip) entry.id = clip.id;
+        }
+        for (const auto& region : track.regions)
+            if (!regions_before.contains(region.id)) state.selection.regions.insert(region.id);
+    }
+    state.selection.clip = state.selection.clips.empty() ? ClipId{} : *state.selection.clips.begin();
+    state.publish();
 }
 
 } // namespace kj::ui

@@ -1240,7 +1240,48 @@ bool Workspace::verify(const juce::File& folder) {
         scripted_replace = scripted_replace.value_or(1);
         dispatch(new_project);
         require(load(pattern_saved) && *state.view.project == *pattern_snapshot, "Pattern project changed on reopen");
-        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures. Artifacts: " + run.getFileName());
+        {
+            // Arrangement clipboard: copy pastes an independent clip at the snapped playhead on the selected
+            // track, cut removes and the next paste restores the same pattern data. Alt+S toggles snapping.
+            state.selection.piano = false;
+            state.commit({AddTrack{"Copy source"}, AddTrack{"Copy target"}});
+            const auto& tracks = state.view.project->tracks;
+            const auto source_track = tracks[tracks.size() - 2].id, target_track = tracks.back().id;
+            const auto made = state.commit({AddClip{source_track, "Riff", {ticks_per_quarter * 3}, {ticks_per_quarter * 4}}});
+            const ClipId riff{made.front()};
+            const auto riff_source = locate(*state.view.project, riff).clip->source;
+            state.selection.clips = {riff};
+            state.selection.regions.clear();
+            state.selection.track = target_track;
+            dispatch(paste_notes);
+            require(state.view.project->tracks.back().clips.empty(), "Paste without a copy changed the project");
+            dispatch(copy_notes);
+            require(items.clips.size() == 1 && items.clips[0].offset == 0 && items.clips[0].row == 0, "Copy missed the clip");
+            const auto playhead = arrangement.snapped(transport.position().value);
+            dispatch(paste_notes);
+            const auto& pasted = state.view.project->tracks.back().clips;
+            require(pasted.size() == 1 && pasted[0].start.value == playhead && pasted[0].source != riff_source &&
+                    pasted[0].length.value == ticks_per_quarter * 4, "Paste did not place an independent copy at the playhead");
+            require(state.selection.clips == std::set<ClipId>{pasted[0].id}, "Paste did not select the pasted clip");
+            state.selection.clips = {riff};
+            dispatch(cut_items);
+            require(!locate(*state.view.project, riff).clip && state.selection.clips.empty(), "Cut did not remove the clip");
+            dispatch(paste_notes);
+            const auto& restored = state.view.project->tracks.back().clips;
+            require(restored.size() == 2 && std::ranges::count(restored, riff_source, &MidiClip::source) == 1,
+                    "Paste after cut did not restore the original pattern data");
+            dispatch(paste_notes);
+            require(state.view.project->tracks.back().clips.size() == 3 &&
+                    std::ranges::count(state.view.project->tracks.back().clips, riff_source, &MidiClip::source) == 1,
+                    "A second paste after cut linked instead of copying");
+            const auto resolution = snap.getSelectedId();
+            require(resolution != 5, "Unexpected snap state");
+            require(keyPressed(juce::KeyPress('s', juce::ModifierKeys::altModifier, 0)) && snap.getSelectedId() == 5 &&
+                    arrangement.snap == 0 && !arrangement.snap_bars, "Alt+S did not turn snapping off");
+            dispatch(toggle_snap);
+            require(snap.getSelectedId() == resolution, "Toggling snap did not restore the last resolution");
+        }
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste and snap toggle. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Desktop workflow: " << e.what() << '\n';

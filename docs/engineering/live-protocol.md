@@ -50,6 +50,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `tracks.list` | `revision offset limit` | Read. Track `id` and `name`. |
 | `clips.list` | `revision trackId offset limit` | Read. Clip `id`, `name`, absolute `start`, `length` and `sourceId`. Returns a version error on arrangements with whole-pattern placements. |
 | `clips.list-ordinary` | `revision trackId offset limit` | Read. Ordinary clips in a track. Combine with `pattern-placements.list` for complete arrangement coverage. |
+| `plugins.list` | `revision offset limit` | Read. Paged plug-in classes found by automatic discovery: `type`, `name`, `publisher`, `kind` (`instrument` or `effect`) and `loaded`. `transaction.preview`, `transaction.commit` and candidate renders load an offered type named by `inserts.add` or `devices.assign-instrument` before validating, exactly as choosing it in the desktop does ([ADR-030](../decisions/0030-automatic-plugin-discovery.md)). |
 | `patterns.list` | `revision offset limit` | Read. Pattern `id`, `name`, `length` and `laneCount`. |
 | `pattern-lanes.list` | `revision patternId offset limit` | Read. Ordered lane `id`, `name`, `trackId` and `sourceId`. |
 | `pattern-placements.list` | `revision offset limit` | Read. Placement `id`, `patternId` and absolute `start`. |
