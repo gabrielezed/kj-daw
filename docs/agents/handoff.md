@@ -9,6 +9,10 @@ Main is `e76c0cc38ed033eb5be71890da3372f1bc02939f` after owner-authorized [PR #1
 5. UX-002 and MIX-002 are integrated (PR #16, PR #17, [ADR-028](../decisions/0028-audio-regions-and-track-order.md) to [ADR-030](../decisions/0030-automatic-plugin-discovery.md)). Keep VERIFY for native DPI, keyboard, physical drag and owner listening. Next engineering gap: plug-in latency compensation and plug-in DSP reset on seek (MIX-002). The owner's earlier report of an inaudible Pro-R 2 reverb was not reproduced; after the owner's December 19 test VST3 effects work.
 6. Every push now uploads a Release `KJ-windows-x64-release` artifact from the `windows-package` CI job for owner testing.
 
+## MIX-002 continuation
+
+Use `codex/mix-002-foundation` from integrated e76c0cc. PRs #13 through #17 are merged. PR #18 owns the integration history corrections. Disregard pre-integration instructions to resume UX-001 or merge the Claude branches. Preserve the clean release and [MIX-002 Windows checks](../verification/windows-mix-foundation.md). Review [ADR-031](../decisions/0031-serial-compensation-proposal.md) before implementing compensation or reset. First test fresh-lease publication on seek, loop starvation and timing invalidation. Investigate Pro-R 2 instance variability separately.
+
 ## Next checks
 
 Review Concrete36 in Mixing and Arc in Production. Confirm long channel labels, keyboard focus after switches, screen-reader traversal, native DPI changes and listening with the owner. Keep physical evidence separate from synthetic captures. Dark is the default theme and light remains selectable. Continue MIX-002 from integrated main. Keep PR #18 documentation-only pending owner integration.

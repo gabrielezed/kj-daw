@@ -354,6 +354,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     mixer.report = arrangement.report;
     mixer.edit_instrument = [this](TrackId track) { show_instrument(track); };
     mixer.open_fx = arrangement.open_fx = [this](std::uint64_t channel) { show_fx(channel); };
+    fx_chain.timing = [this](std::uint64_t owner, SlotId slot) {
+        const auto timing = transport.effect_timing(*state.view.project, owner, slot);
+        if (!timing) return juce::String("FX timing unavailable  /  ") + transport.preparation_status();
+        return juce::String("Prepared delay (samples)   Insert ") + juce::String(static_cast<juce::int64>(timing->insert)) +
+               "   Chain " + juce::String(static_cast<juce::int64>(timing->chain)) + "   PDC off";
+    };
     fx_chain.apply = [this](Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }
         catch (const std::exception& e) { report(e.what()); }
@@ -810,6 +816,7 @@ void Workspace::timerCallback() {
 #endif
     transport.update(state.view.project);
     transport.collect();
+    if (fx_window) fx_chain.refresh_timing();
     if (properties_popup && !properties_popup->isVisible()) properties_popup.reset();
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
@@ -1304,6 +1311,9 @@ void Workspace::review_connection() {
 void Workspace::request_close(std::function<void()> continuation) {
     if (!synchronize_device(true)) return;
     if (!state.dirty()) { continuation(); return; }
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    if (cancelled_save_prompts) { ++*cancelled_save_prompts; return; }
+#endif
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     juce::AlertWindow::showAsync(juce::MessageBoxOptions()
         .withIconType(juce::MessageBoxIconType::WarningIcon)
@@ -1318,10 +1328,12 @@ void Workspace::request_close(std::function<void()> continuation) {
 }
 
 void Workspace::request_replace(std::function<void()> continuation) {
-    const auto& project = *state.view.project;
-    const bool empty = project.tracks.empty() && project.assets.empty() && project.patterns.empty() && project.groups.empty();
-    if (state.dirty() || empty) { request_close(std::move(continuation)); return; }
+    // A pending editor checkpoint may itself be the first unsaved change.
     if (!synchronize_device(true)) return;
+    const auto& project = *state.view.project;
+    const bool empty = project.master_inserts.empty() && project.tracks.empty() && project.assets.empty() &&
+                       project.patterns.empty() && project.groups.empty();
+    if (state.dirty() || empty) { request_close(std::move(continuation)); return; }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     if (scripted_replace) {
         if (*scripted_replace == 1) continuation();

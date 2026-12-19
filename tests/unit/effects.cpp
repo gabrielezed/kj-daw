@@ -280,3 +280,40 @@ TEST_CASE("Discovered plug-ins load into the catalog on first use", "[unit][arch
     CHECK_THROWS_AS(offers.ensure(catalog, "test.keys"), Error);
     CHECK(offers.pending(catalog, true).size() == 1);
 }
+
+TEST_CASE("Master-only edits protect unsaved content through history", "[persistence][contract]") {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    catalog.admit_effect(scale_effect());
+    kj::ui::WorkspaceState workspace(catalog);
+    const AddInsert add{0, "test.scale", 0};
+    const auto check_edit = [&](Command edit) {
+        workspace.commit({edit});
+        CHECK(workspace.dirty());
+        workspace.history(false);
+        CHECK_FALSE(workspace.dirty());
+        workspace.history(true);
+        CHECK(workspace.dirty());
+        workspace.history(false);
+        CHECK_FALSE(workspace.dirty());
+    };
+    SECTION("creation and allocator-only undo") { check_edit(add); }
+    SECTION("saved chain") {
+        workspace.commit({add, add});
+        std::stringstream file;
+        write_project(file, *workspace.view.project);
+        workspace.replace(read_project(file));
+        REQUIRE_FALSE(workspace.dirty());
+        const auto slots = workspace.view.project->master_inserts;
+        REQUIRE(slots.size() == 2);
+        const auto id = slots.front().id;
+        SECTION("removal") { check_edit(RemoveInsert{0, id}); }
+        SECTION("order") { check_edit(MoveInsert{0, id, 1}); }
+        SECTION("bypass") { check_edit(BypassInsert{0, id, true}); }
+        SECTION("parameter") { check_edit(SetInsertParameter{0, id, "gain", 0.25}); }
+        SECTION("editor checkpoint") {
+            auto checkpoint = slots.front().state;
+            checkpoint.parameters.back().value = true;
+            check_edit(CheckpointInsertState{0, id, checkpoint});
+        }
+    }
+}

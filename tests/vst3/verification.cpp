@@ -1,4 +1,9 @@
-#include "host.hpp"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "library.hpp"
+#include <kj/asset_media.hpp>
+#include <kj/playback.hpp>
 #include <kj/api.hpp>
 #include <kj/composition.hpp>
 #include <kj/persistence.hpp>
@@ -337,6 +342,22 @@ int verify_external_vst3(const juce::File& bundle, juce::File directory) {
     }
 }
 
+namespace {
+vst3::ScanEntry cached_effect(const juce::File& bundle, const juce::File& directory) {
+    const auto cache = directory.getChildFile("fixture-library.xml");
+    {
+        vst3::Library cold({}, {}, cache);
+        require(cold.scan_fixture(bundle) == 1, "Expected one cold scan");
+        require(!cold.offers().empty(), "No effect discovered");
+    }
+    vst3::Library warm({}, {}, cache);
+    require(warm.scan_fixture(bundle) == 0, "Restart did not reuse the scan");
+    const auto offers = warm.offers();
+    require(offers.size() == 1 && !offers.front().description.isInstrument, "Expected one effect");
+    return offers.front();
+}
+}
+
 // Insert effects: discovery, admission as an effect, chain state, persistence and audible processing.
 int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
     directory = directory.getNonexistentChildFile("vst3-effect-run", "");
@@ -345,9 +366,7 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
     try {
         auto catalog = make_application_devices();
         vst3::Host host(catalog);
-        const auto scan = vst3::scan_isolated(bundle, {});
-        require(scan.size() == 1 && !scan.front().description.isInstrument, "Expected exactly one effect class");
-        const auto type = host.admit(scan.front());
+        const auto type = host.admit(cached_effect(bundle, directory));
         const auto* provider = catalog.processor_effect(type);
         require(provider && !catalog.find(type), "The effect was not admitted as an insert effect");
         require(host.has_editor(provider), "The effect editor is unavailable");
@@ -404,6 +423,74 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
         require(!committed && !editor.second.dirty() && !editor.second.differs(), "Monitoring live input changed the effect state");
         window.setVisible(false);
         report("PASS effect discovery, admission, chain parameters, persistence, render, editor attachment and live monitoring.");
+        return 0;
+    } catch (const std::exception& error) {
+        report("FAIL " + juce::String(error.what()));
+        return 1;
+    }
+}
+
+// Opt-in local probe. Never package vendor binaries or generated project state.
+int verify_external_effect(const juce::File& bundle, juce::File directory) {
+    directory = directory.getNonexistentChildFile("external-effect", "");
+    if (directory.createDirectory().failed()) return 1;
+    const auto report = [&](juce::String line) { directory.getChildFile("result.txt").appendText(line + "\n"); };
+    try {
+        const auto root = std::filesystem::path(directory.getFullPathName().toWideCharPointer());
+        auto catalog = make_application_devices();
+        vst3::Host host(catalog);
+        const auto type = host.admit(cached_effect(bundle, directory));
+        report("Cold scan, cached restart and admission passed");
+        OfflineAudio hit{48000, {}, {}, true};
+        hit.stereo.resize(96000);
+        for (int i = 0; i < 4800; ++i) {
+            const auto v = static_cast<std::int16_t>(16000 * std::sin(i * 0.06) * std::exp(-i / 1200.0));
+            hit.stereo[2*i] = v;
+            hit.stereo[2*i+1] = v / 2;
+        }
+        save_wave(root / "hit.wav", hit);
+        Session session(Project{"Effect probe", 120000, 1, {}}, catalog);
+        const Command setup[]{AdmitAudioAsset{"Hit", AssetMedia::import(root / "hit.wav")}, AddTrack{"Audio"}};
+        const auto initial = session.commit(0, setup).state;
+        const auto track = initial.project->tracks.front().id;
+        const Command edits[]{SetTrackAudio{track, {1}, {}}, AddInsert{track.value, type, 0}};
+        const auto wet = session.commit(initial.revision, edits).state;
+        const auto id = wet.project->tracks.front().inserts.front().id;
+        const Command bypass[]{BypassInsert{track.value, id, true}};
+        const auto dry = session.preview(wet.revision, bypass).state;
+        ProcessorDomain domain;
+        const RenderConfig config{48000, {}, true, &domain};
+        const auto reference = render_production_signal(*dry.project, config, catalog).audio;
+        const auto signal = render_production_signal(*wet.project, config, catalog).audio;
+        save_wave(root / "dry.wav", reference);
+        save_wave(root / "wet.wav", signal);
+        auto plan = prepare_playback(*wet.project, 48000, catalog, {}, false, &domain);
+        auto mix = prepare_mix(*wet.project, plan, true);
+        auto scratch = std::make_unique<MixScratch>();
+        auto tap = std::make_unique<EffectTap>();
+        tap->slot.store(id.value);
+        std::array<float, playback_block> l{}, r{}, a{}, b{};
+        float input{}, output{}, difference{}, tail{};
+        for (std::uint64_t t = 0; t < plan.frames;) {
+            const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(playback_block, plan.frames - t));
+            mix_stereo(plan, mix, t, std::span(l).first(n), std::span(r).first(n), *scratch, {}, {}, tap.get());
+            require(tap->read(a, b) == n, "Missing input tap");
+            for (std::size_t i = 0; i < n; ++i) {
+                input = std::max(input, std::abs(a[i]));
+                output = std::max(output, std::abs(l[i]));
+                difference = std::max(difference, std::abs(l[i] - a[i]));
+                if (t + i >= 4800) tail = std::max(tail, std::abs(l[i]));
+            }
+            t += n;
+        }
+        report("Live graph left input/output/delta/tail peaks " + juce::String(input, 7) + " / " +
+               juce::String(output, 7) + " / " + juce::String(difference, 7) + " / " + juce::String(tail, 7));
+        ExportControl control;
+        const auto destination = select_wave_destination(root / "export.wav", root / "probe.kj");
+        const auto result = export_wave(*wet.project, config, catalog, destination, false, control);
+        require(result.frames == signal.frame_count() && result.channels == 2, "Wrong stereo export extent");
+        report("Stereo WAV frames " + juce::String(static_cast<juce::int64>(result.frames)));
+        require(input > 0 && output > 0 && difference > 0, "No measurable effect");
         return 0;
     } catch (const std::exception& error) {
         report("FAIL " + juce::String(error.what()));

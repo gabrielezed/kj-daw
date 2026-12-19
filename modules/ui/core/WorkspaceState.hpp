@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <tuple>
 
 namespace kj::ui {
 
@@ -187,12 +188,15 @@ public:
     }
 
     bool dirty() const {
-        const auto& a = *saved;
-        const auto& b = *view.project;
-        return saved != view.project && (a.name != b.name || a.tempos != b.tempos || a.meters != b.meters ||
-                                         a.tracks != b.tracks || a.sources != b.sources || a.master_gain != b.master_gain ||
-                                         a.groups != b.groups || a.assets != b.assets || a.patterns != b.patterns ||
-                                         a.pattern_placements != b.pattern_placements);
+        // Destructure every field so adding project state forces an explicit decision.
+        // Undo preserves allocator high-water marks even when all musical changes are gone.
+        const auto content = [](const Project& project) {
+            const auto& [name, next_id, tracks, sources, next_source_id, tempos, meters, next_timing_id,
+                         master_gain, assets, next_asset_id, patterns, placements, groups, master_inserts] = project;
+            return std::tie(name, tracks, sources, tempos, meters, master_gain, assets, patterns, placements,
+                            groups, master_inserts);
+        };
+        return saved != view.project && content(*saved) != content(*view.project);
     }
     bool refers_to(const std::filesystem::path& destination) const {
         if (path.empty()) return false;

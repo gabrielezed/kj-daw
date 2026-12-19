@@ -14,6 +14,8 @@
 
 ## Explanation
 
+At 9f70051 [New, Open and Close](../../modules/ui/workspace/Workspace.cpp) checkpoint the editor before checking saved content. The [comparison](../../modules/ui/core/WorkspaceState.hpp) includes master inserts and excludes allocator watermarks. See [Windows checks](../verification/windows-mix-foundation.md).
+
 Resolve typed selection against each published snapshot. Track destination, selected placement and editable source answer different questions. Entering a pattern can expose many lanes. Choosing one lane targets its source and instrument. The [rack](../../modules/ui/patterns/ChannelRack.cpp) checks revision and project generation on delayed text edits. Apply the same discipline to a future destination picker.
 
 Scroll, focus and split sizes belong to the workspace. A drag can preview locally, cancel on Escape or submit one transaction. Switching layout must never create a second undo stack. The [proposal](../design/layouts.md) keeps the playhead visible and separates the global ruler from local notes. A detached native editor must retain its owner relationship even when its strip scrolls out of view.

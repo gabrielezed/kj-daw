@@ -5,7 +5,7 @@
 
 namespace kj::ui {
 
-// The insert chain of one track or group, in processing order. Every control maps to an insert
+// The insert chain of one track, group or master, in processing order. Every control maps to an insert
 // command against the displayed revision. Plug-in editors are opened by the workspace.
 class FxChain final : public juce::Component {
 public:
@@ -14,6 +14,16 @@ public:
     std::function<bool(std::string_view)> has_editor;
     std::function<void()> scan;
     std::function<void(const juce::String&)> report;
+    std::function<juce::String(std::uint64_t, SlotId)> timing;
+
+    void refresh_timing() {
+        const auto* slot = current();
+        if (!slot || slot->state.type.empty()) return;
+        const auto text = !state.devices.processor_effect(slot->type) ? juce::String("Unavailable plug-in. Check the Scan Report.")
+                        : slot->bypass ? juce::String("Bypassed. No delay added.")
+                        : timing ? timing(owner, slot->id) : juce::String("Timing unavailable");
+        control.setText(text, juce::dontSendNotification);
+    }
 
     FxChain(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
         setTitle("FX chain");
@@ -112,10 +122,7 @@ public:
             value.setRange(kernel->minimum, kernel->maximum, 1);
             if (!gesture) value.setValue(slot->value, juce::dontSendNotification);
         } else if (slot && !slot->state.type.empty()) {
-            control.setText(state.devices.processor_effect(slot->type)
-                ? juce::String("Plug-in effect. Edit opens its own interface.")
-                : juce::String("This plug-in is not allowed in this session. Scan and allow it to hear it."),
-                juce::dontSendNotification);
+            refresh_timing();
         } else {
             control.setText(slot ? "Unavailable effect" : "The chain is empty. Add an effect.", juce::dontSendNotification);
         }
@@ -134,9 +141,9 @@ public:
         auto area = getLocalBounds().reduced(10, 8);
         heading.setBounds(area.removeFromTop(26));
         area.removeFromTop(10);
-        auto bar = area.removeFromTop(28);
-        const auto width = bar.getWidth() / 6;
-        for (auto* button : {&add, &remove, &up, &down, &bypass, &edit}) button->setBounds(bar.removeFromLeft(width).reduced(2, 0));
+        auto toolbar = area.removeFromTop(28);
+        const auto width = toolbar.getWidth() / 6;
+        for (auto* button : {&add, &remove, &up, &down, &bypass, &edit}) button->setBounds(toolbar.removeFromLeft(width).reduced(2, 0));
         area.removeFromTop(8);
         for (auto& row : rows) {
             auto line = area.removeFromTop(30).reduced(0, 2);

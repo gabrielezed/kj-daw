@@ -24,13 +24,13 @@ Ubuntu 24.04 x64 container, GCC 13.3.0, CMake 3.28.3, Ninja, JUCE 8.0.13 and Cat
 
 ## Local Windows checks
 
-Run on Windows 11 with MSVC 2022 before merging. Record each as PASS, FAIL, NOT RUN or BLOCKED.
+Historical pre-merge checklist. See [December 19 follow-up](windows-mix-foundation.md). Use disposable profiles and fixture binaries for all destructive scenarios. Record each as PASS, FAIL, NOT RUN or BLOCKED.
 
 1. Build `desktop-release` and run `ctest --preset desktop-release`. Expect all tests, including `vst3-abi-workflow`, `vst3-effect-workflow`, the live suite and `production-desktop-workflow`, to pass.
 2. Zoom. Click in the arrangement to place the yellow cursor, then Ctrl+wheel up and down: the cursor stays at the same screen position. Scroll so the cursor is off screen and zoom: it is centred. Repeat with the + and − buttons, View > Zoom and in the piano roll, inside a clip and during pattern preview.
 3. One window. Open two FX chains' plug-in editors, an instrument editor, Audio Settings, an alert (for example New Project with unsaved changes) and a file dialog. The taskbar and Alt+Tab show one KJ. Floating windows stay above KJ when the main window is clicked, minimise and restore with it, can be moved outside it, and keep a normal title bar. Check at 100 % and 150 % scaling and on two monitors.
-4. Automatic discovery. Delete `%APPDATA%\KJ Desktop\vst3-library-v2.xml`, start KJ and watch the status bar: the scan finishes with "N plug-in(s) ready". Restart: the second start reports the same count much faster because unchanged modules are not scanned. Add FX lists Pro-R 2 and other FabFilter effects under Plug-ins; choosing one loads and inserts it. Track Instrument and the Channel Rack list instruments the same way.
-5. Projects. Save a project with VST3 effects and an instrument, restart KJ and open it: the plug-ins load without any dialog and play. Move one plug-in away, rescan and open again: its slot keeps its state and the report names nothing incorrectly.
+4. Automatic discovery. Use an isolated empty cache, start KJ and watch the status bar: the scan finishes with "N plug-in(s) ready". Restart: the second start reports the same count much faster because unchanged modules are not scanned. Add FX lists Pro-R 2 and other FabFilter effects under Plug-ins; choosing one loads and inserts it. Track Instrument and the Channel Rack list instruments the same way.
+5. Projects. Save a project with VST3 effects and an instrument, restart KJ and open it: the plug-ins load without any dialog and play. Withhold one fixture plug-in in the isolated copy, rescan and open again: its slot keeps its state and the report names nothing incorrectly.
 6. Folders and report. Track > Plug-ins > Add Plug-in Folder with a folder outside the installed locations, Rescan Plug-ins and Scan Report. A deliberately broken `.vst3` appears under "Rejected by the scanner" without stopping KJ.
 7. Listening. With Pro-R 2 on an audio track at a long decay, play and confirm the reverb is audible in playback and in Export Stereo WAV. The earlier report of an inaudible reverb (December 19, 2026) is not reproduced and not addressed by this branch.
 

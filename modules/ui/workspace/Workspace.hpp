@@ -325,6 +325,7 @@ private:
     void split_at_playhead();
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     std::optional<int> scripted_replace;
+    std::optional<unsigned> cancelled_save_prompts;
 #endif
     bool nudge(const juce::KeyPress&);
 };

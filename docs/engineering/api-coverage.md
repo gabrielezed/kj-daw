@@ -67,7 +67,7 @@ The [workspace studies](../design/layouts.md) add no callable operations. Destin
 | Add or remove slot | `inserts.add channel type value`, `inserts.remove channel slot` |
 | Up or down | `inserts.move channel slot position` |
 | Bypass or parameter | `inserts.bypass channel slot bypass`, `inserts.set channel slot value` |
-| Master FX chain | All `inserts.*` operations with channel 0 |
+| Master FX chain | All `inserts.*` operations with channel 0. [Master-only dirty status](../verification/windows-mix-foundation.md) uses the existing project query. Prepared delay is desktop-only. |
 | FX chain: plug-in parameter | `inserts.set-parameter channel slot parameter value` with `b:`, `i:` or `f:` values. Plug-in editor gestures commit a desktop-local insert checkpoint. |
 | Drag a track header to a new position | `tracks.move track parent position` |
 | S or Edit > Split at the playhead | `clips.split clip at`, `audio-regions.split region at` |
