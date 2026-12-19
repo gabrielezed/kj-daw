@@ -795,6 +795,33 @@ bool Workspace::verify_production(const juce::File& folder) {
                         state.view.project->tracks[0].regions.front().frames == item.frames &&
                         state.view.project->tracks[0].regions.front().offset == item.offset, "Heal splits did not rejoin the item");
                 state.commit({SetRegionProperties{item.id, 0, false, false, 0}});
+
+                // Time selection: drag in the ruler, Shift+S splits at both edges, Ctrl+Del removes the inside
+                // as one undo step, and Trim keeps only the inside.
+                const auto start_x = header_width + static_cast<int>(arrangement.timeline.x(item.start.value + ticks_per_quarter));
+                const auto end_x = header_width + static_cast<int>(arrangement.timeline.x(item.start.value + 2 * ticks_per_quarter));
+                arrangement.mouseDown(mouse(arrangement, {start_x, 10}));
+                arrangement.mouseDrag(mouse(arrangement, {end_x, 10}, 1, {start_x, 10}, true));
+                arrangement.mouseUp(mouse(arrangement, {end_x, 10}, 1, {start_x, 10}, true));
+                require(arrangement.time_selection.has_value() && arrangement.time_selection->second.value > arrangement.time_selection->first.value,
+                        "Dragging in the ruler did not make a time selection");
+                const auto [selection_start, selection_end] = *arrangement.time_selection;
+                state.selection.choose(drums, {}, false);
+                state.publish();
+                require(keyPressed(juce::KeyPress('S', juce::ModifierKeys::shiftModifier, 'S')) &&
+                        state.view.project->tracks[0].regions.size() == 3, "Shift+S did not split at both edges");
+                dispatch(undo);
+                require(keyPressed(juce::KeyPress(juce::KeyPress::deleteKey, juce::ModifierKeys::ctrlModifier, 0)) &&
+                        state.view.project->tracks[0].regions.size() == 2, "Ctrl+Del did not remove the selection contents");
+                dispatch(undo);
+                require(state.view.project->tracks[0].regions.size() == 1, "Deleting the selection contents was not one undo step");
+                dispatch(trim_time_selection);
+                const auto& trimmed = state.view.project->tracks[0].regions;
+                require(trimmed.size() == 1 && trimmed.front().start == selection_start &&
+                        region_end(*state.view.project, trimmed.front()) == selection_end, "Trim did not keep only the selection");
+                dispatch(undo);
+                require(keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !arrangement.time_selection,
+                        "Escape did not clear the time selection");
             }
             state.selection.choose(drums, {}, false);
             state.publish();

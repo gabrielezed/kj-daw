@@ -830,6 +830,17 @@ EditResult Session::commit(Revision base, std::span<const Command> commands, std
     return result;
 }
 
+EditResult Session::amend(Revision base, std::span<const Command> commands, std::size_t creation_limit) {
+    const std::scoped_lock lock(mutex_);
+    check_base(base);
+    auto result = prepare(commands, creation_limit);
+    if (result.state.revision == state_.revision) return result;
+    if (undo_.empty()) remember(undo_, state_.project);
+    redo_.clear();
+    state_ = result.state;
+    return result;
+}
+
 Snapshot Session::restore(Revision base, History& source, History& destination) {
     check_base(base);
     if (source.empty()) throw Error(ErrorCode::history, "No history entry available");

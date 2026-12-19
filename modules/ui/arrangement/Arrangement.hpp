@@ -55,6 +55,14 @@ public:
     std::int64_t snap{ticks_per_quarter / 4};
     Tick playhead{};
     int lane_height{48};
+    // Time selection over every track, set by dragging in the ruler. Start is before end.
+    std::optional<std::pair<Tick, Tick>> time_selection;
+    bool clear_time_selection() {
+        if (!time_selection) return false;
+        time_selection.reset();
+        repaint();
+        return true;
+    }
     // Workspace-local track layout. A track may override the default height; a folder track can show its
     // descendants at full height, as thin compact rows or not at all.
     enum class Folder { open, compact, collapsed };
@@ -138,6 +146,7 @@ public:
                                  automation_drag.has_value();
         automation_drag.reset();
         height_drag.reset();
+        ruler_drag.reset();
         track_drag.reset();
         region_drag.reset();
         drag.reset();
@@ -249,6 +258,16 @@ public:
             draw_grid(g, p, timeline, getWidth() - header_width, getHeight(), state.meter(), snap_bars ? 0 : snap);
             if (conductor) paint_timing(g, p);
             paint_ruler_markers(g, p);
+            if (time_selection) {
+                const auto a = timeline.x(time_selection->first.value), b = timeline.x(time_selection->second.value);
+                g.setColour(p.accent.withAlpha(0.12f));
+                g.fillRect(a, static_cast<float>(lane_top()), b - a, static_cast<float>(getHeight() - lane_top()));
+                g.setColour(p.accent.withAlpha(0.45f));
+                g.fillRect(a, static_cast<float>(ruler_height - 6), b - a, 6.0f);
+                g.setColour(p.accent);
+                g.drawVerticalLine(static_cast<int>(a), 0.0f, static_cast<float>(getHeight()));
+                g.drawVerticalLine(static_cast<int>(b), 0.0f, static_cast<float>(getHeight()));
+            }
             if (pattern_lane()) paint_patterns(g, p);
             g.reduceClipRegion(0, lane_top(), getWidth() - header_width, getHeight() - lane_top());
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
@@ -375,7 +394,18 @@ public:
             // Right-click inserts or edits tempo and time signature changes. Double-click edits a flagged change.
             if (e.mods.isPopupMenu()) ruler_menu(e);
             else if (e.getNumberOfClicks() > 1) ruler_edit(e);
-            else if (seek) seek({snapped(timeline.tick(e.x - header_width))});
+            else {
+                const auto tick = e.mods.isAltDown() ? clamp_tick(timeline.tick(e.x - header_width))
+                                                     : snapped(timeline.tick(e.x - header_width));
+                // Shift extends the time selection from the play cursor; a drag draws a new one.
+                if (e.mods.isShiftDown()) {
+                    const auto from = time_selection ? time_selection->first.value : playhead.value;
+                    set_time_selection(from, tick);
+                } else {
+                    if (seek) seek({tick});
+                    ruler_drag = RulerDrag{tick, false};
+                }
+            }
             return;
         }
         if (pattern_lane() && e.y >= conductor_bottom() && e.y < lane_top()) {
@@ -482,6 +512,14 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
+        if (ruler_drag) {
+            if (!ruler_drag->moved && e.getDistanceFromDragStartX() * e.getDistanceFromDragStartX() < 16) return;
+            ruler_drag->moved = true;
+            const auto tick = e.mods.isAltDown() ? clamp_tick(timeline.tick(e.x - header_width))
+                                                 : snapped(timeline.tick(e.x - header_width));
+            set_time_selection(ruler_drag->anchor, tick);
+            return;
+        }
         if (height_drag) {
             set_track_height(height_drag->id, height_drag->height + e.y - height_drag->y);
             return;
@@ -568,6 +606,12 @@ public:
     }
 
     void mouseUp(const juce::MouseEvent& e) override {
+        if (ruler_drag) {
+            // A click without a drag clears the time selection.
+            if (!ruler_drag->moved) clear_time_selection();
+            ruler_drag.reset();
+            return;
+        }
         if (height_drag) {
             height_drag.reset();
             return;
@@ -684,6 +728,13 @@ private:
     };
     mutable Layout layout;
     struct HeightDrag { TrackId id; int lane, y, height; };
+    struct RulerDrag { std::int64_t anchor; bool moved; };
+    std::optional<RulerDrag> ruler_drag;
+    void set_time_selection(std::int64_t a, std::int64_t b) {
+        if (a == b) time_selection.reset();
+        else time_selection = std::pair{Tick{std::min(a, b)}, Tick{std::max(a, b)}};
+        repaint();
+    }
     std::optional<HeightDrag> height_drag;
     // Folder button of a parent track header, and the resize band along the bottom of every header.
     juce::Rectangle<int> folder_button(int index) const {
