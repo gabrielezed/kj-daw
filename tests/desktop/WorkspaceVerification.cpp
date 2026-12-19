@@ -875,6 +875,20 @@ bool Workspace::verify_production(const juce::File& folder) {
                         "Normalize Items did not set the take gain");
                 dispatch(undo);
                 require(state.view.project->tracks[0].regions[0].take_gain == 0, "Normalizing did not undo");
+                // Implode Items into Takes turns the pieces into one item with an alternate take; T switches takes.
+                state.commit({SplitAudioRegion{item.id, middle}});
+                state.selection.regions = {state.view.project->tracks[0].regions[0].id, state.view.project->tracks[0].regions[1].id};
+                dispatch(implode_takes);
+                require(state.view.project->tracks[0].regions.size() == 1 && state.view.project->tracks[0].regions[0].takes.size() == 1,
+                        "Implode Items into Takes did not make takes");
+                state.selection.regions = {state.view.project->tracks[0].regions[0].id};
+                require(keyPressed(juce::KeyPress('t', 0, 0)) && state.view.project->tracks[0].regions[0].take == 1,
+                        "T did not switch to the next take");
+                dispatch(undo);
+                dispatch(undo);
+                dispatch(undo);
+                require(state.view.project->tracks[0].regions.size() == 1 && state.view.project->tracks[0].regions[0].takes.empty(),
+                        "Takes did not undo");
                 require(keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !arrangement.time_selection,
                         "Escape did not clear the time selection");
             }

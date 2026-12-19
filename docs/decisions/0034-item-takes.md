@@ -1,6 +1,6 @@
 # ADR-034 | Item takes, take gain and normalization
 
-Status: phase 1 implemented on `claude/project-thread-olyh7a` for AUDIO-002, with the owner's approval of December 19, 2026 to queue the take layer.
+Status: phases 1 and 2 implemented on `claude/project-thread-olyh7a` for AUDIO-002, with the owner's approval of December 19, 2026 to queue the take layer.
 
 **Owner question.** When audio items are split, should KJ decide internally when an item becomes an entity of its own? Advanced features such as REAPER's item normalization, leveling and item FX chains need a place to live.
 
@@ -9,7 +9,7 @@ Status: phase 1 implemented on `claude/project-thread-olyh7a` for AUDIO-002, wit
 **Decision.** Introduce the take as that layer, in phases.
 
 - Phase 1 (this change, format 15): each item has one implicit take whose state is the asset window and a `take_gain` in centi-dB, applied before the item gain. Normalize Item sets `take_gain` so the item's own sample peak reaches 0 dBFS, computed from the asset peak cache over the item's window only. The file is never modified. The range is −60.01 dB to +60 dB so quiet recordings can reach full scale; the item gain keeps its mixer range. The edit API gains `audio-regions.set-take-gain`.
-- Phase 2: several takes per item (asset, offset, take gain) with one active take, for recording passes and comping. The current item fields `asset`, `offset` and `take_gain` move into the active take; files of format 15 load as one take.
+- Phase 2 (format 16): several takes per item for recording passes and comping. The item's `asset`, `offset` and `take_gain` remain the active take, so playback, glue and analysis are unchanged; `takes` holds the alternates (asset, offset, gain) and `take` the active position. Alternates share the item's length and sample rate. Split and trim shift every take's offset together, so comping is: split the item, then pick a take per piece. Commands `AddTake`, `SelectTake`, `RemoveTake` (or crop to the active take). Files of format 15 load with no alternates.
 - Phase 3: a per-take processor chain, processed in real time before the item gain and fades, using the existing insert and compensation machinery. Glue and a future "apply take FX" render it into a new asset and keep the original for undo.
 - Loudness normalization (LUFS) can be added to phase 1 by extending the asset cache with a K-weighted energy level; peak normalization needs no new analysis.
 

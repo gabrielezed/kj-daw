@@ -36,6 +36,12 @@ struct SetRegionFades { AudioRegionId region; std::uint64_t fade_in, fade_out; }
 struct SetRegionProperties { AudioRegionId region; int gain; bool muted, reversed; std::uint32_t colour; };
 struct SetRegionGroup { AudioRegionId region; std::uint32_t group; };
 struct SetTakeGain { AudioRegionId region; int gain; };
+// Adds an alternate take after the existing ones; it becomes active when `select` is set.
+struct AddTake { AudioRegionId region; AudioAssetId asset; std::uint64_t offset; bool select; };
+// Makes take `index` (0-based, in take order) active.
+struct SelectTake { AudioRegionId region; std::uint32_t index; };
+// Removes take `index`; with `others` set, removes every take except the active one instead.
+struct RemoveTake { AudioRegionId region; std::uint32_t index; bool others; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
@@ -128,7 +134,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, SetRegionFades, SetRegionProperties,
-                             SetRegionGroup, SetTakeGain>;
+                             SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

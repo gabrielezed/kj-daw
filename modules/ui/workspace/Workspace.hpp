@@ -30,7 +30,7 @@ enum Action {
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, add_plugin_folder, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
-    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items,
+    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
     example_action = 1000
 };
 
