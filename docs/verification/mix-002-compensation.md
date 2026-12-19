@@ -53,3 +53,14 @@ CTest `vst3-effect-determinism` runs it on the KJ ABI Effect fixture, which must
 2. Render a project with Pro-R 2 on a track routed to a group with a delay on the master. Expected: the export does not cut the reverb tail of the group or master chain.
 3. With a plug-in that changes latency when you switch a mode (for example a linear-phase or look-ahead option), switch it during playback. Expected: playback stops, the status reports the latency change, and pressing Play again plays aligned with the new delay.
 4. A tempo-synced delay on a group or the master behind a latent insert stays in time with the beat.
+
+## Pro-R 2 determinism result (December 19, 2026)
+
+The owner ran `KJ.exe --verify-effect-determinism` with a local Release verification build of 731132e on the installed Pro-R 2 module (the CI package is built without the verification flags).
+
+- RESULT `fresh instances differ at a fixed block size: state inside the plug-in`.
+- Fresh instances at 256-frame blocks differ from each other by up to 433 PCM16. Blocks of 64, 97 and 128 frames differ from 256 by 343 to 454, the same range, so block partitioning adds nothing beyond the instance-to-instance variation.
+- Differences start around frame 2900 (about 60 ms), inside the reverb tail. The dry signal and the early part of the response are identical.
+
+Conclusion: the run-to-run variability reported in [MIX-002 Windows foundation](windows-mix-foundation.md) comes from Pro-R 2 (most likely randomized modulation or diffusion seeded per instance), not from KJ's scheduling, compensation or block handling. Bit-exact comparisons of commercial reverbs are therefore not a valid gate; KJ's own exactness is gated with deterministic fixtures, and commercial plug-ins are checked for alignment, length and audibility.
+
