@@ -78,6 +78,12 @@ async def verify(exe, reports, mcp):
             assert session == await connect(operator, "operator", scopes)
             discovery = await call(operator, "runtime_discover", session=session)
             assert all(method["granted"] for method in discovery["methods"])
+            assert "transport.latency" in {method["name"] for method in discovery["methods"]}
+            # Edge addresses need project.read in addition to transport.read.
+            await call(observer, "transport_latency", session=session, error="permission")
+            latency = await call(operator, "transport_latency", session=session)
+            assert latency["latencyFrames"] == "0" and latency["maximumFrames"] == "65536"
+            assert latency["state"] == "idle" and latency["inserts"] == []
             musical = await call(operator, "session_status")
             assert musical["canRedo"] and musical["dirty"] and musical["permissions"] == scopes
 

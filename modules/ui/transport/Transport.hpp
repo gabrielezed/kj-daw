@@ -41,6 +41,7 @@ public:
     }
 
     bool drained() {
+        service_clear();
         processors.service();
         collect();
         if (pending && pending->done.load()) pending.reset();
@@ -172,8 +173,65 @@ public:
         if (current) publish({});
     }
 
+    // Message thread. Clears retained DSP history while the audio thread holds after a discontinuity.
+    void service_clear() {
+        const auto wanted = clear_wanted.load(std::memory_order_acquire);
+        if (wanted == clear_done.load(std::memory_order_relaxed)) return;
+        const auto* schedule = clear_schedule.load(std::memory_order_relaxed);
+        // Only a plan this thread still owns can be in use. A reclaimed plan needs no clearing.
+        const auto owned = [schedule](const std::unique_ptr<LivePlan>& plan) { return plan && plan->schedule.get() == schedule; };
+        if (owned(current) || std::ranges::any_of(retired, owned)) {
+            for (auto& lane : schedule->processors) try { lane->clear(); } catch (...) {}
+            for (auto& lane : schedule->effect_lanes) try { lane->clear(); } catch (...) {}
+            clear_count.fetch_add(1, std::memory_order_relaxed);
+        }
+        clear_done.store(wanted, std::memory_order_release);
+    }
+
+    // Plug-in delay compensation of the published mix. Message thread.
+    struct LatencyStatus {
+        std::uint64_t latency{};
+        const char* state{"idle"};
+        std::uint64_t clears{};
+    };
+    LatencyStatus latency_status() const {
+        const auto ready = plan_ready();
+        constexpr std::array states{"presenting", "clearing", "warming"};
+        const auto playing = observation().mode == TransportMode::playing;
+        return {ready ? current->mix.latency : 0, ready && playing ? states[std::min(2u, compensation_state.load())] : "idle",
+                clear_count.load()};
+    }
+
+    // The applied compensation of the published schedule and mix. Message thread.
+    struct LatencyReport {
+        struct Track { std::uint64_t id, chain, output_delay, send_delay; };
+        struct Group { std::uint64_t id, input, chain, output_delay; };
+        struct Insert { std::uint64_t owner, slot, latency; };
+        bool available{};
+        unsigned rate{};
+        std::uint64_t latency{}, master_input{}, master_chain{};
+        std::vector<Track> tracks;
+        std::vector<Group> groups;
+        std::vector<Insert> inserts;
+    };
+    LatencyReport latency_report() const {
+        LatencyReport report;
+        if (!plan_ready()) return report;
+        const auto& plan = *current->schedule;
+        const auto& mix = current->mix;
+        report = {true, plan.rate, mix.latency, mix.master_input_latency, mix.master_chain_latency, {}, {}, {}};
+        for (std::size_t i = 0; i < mix.routes.size() && i < plan.tracks.size(); ++i)
+            report.tracks.push_back({plan.tracks[i].value, mix.routes[i].chain_latency, mix.routes[i].output_delay,
+                                     mix.routes[i].send_delay});
+        for (const auto& group : mix.groups)
+            report.groups.push_back({group.id.value, group.input_latency, group.chain_latency, group.output_delay});
+        for (const auto& lane : plan.effect_lanes) report.inserts.push_back({lane->owner, lane->slot.value, lane->latency});
+        return report;
+    }
+
     void update(std::shared_ptr<const Project> project) {
         if (closing) return;
+        service_clear();
         const auto epoch = device_epoch.load();
         if (epoch != observed_epoch) {
             observed_epoch = epoch;
@@ -247,6 +305,8 @@ public:
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
             auto mix = prepare_mix(*project, *schedule, pattern != nullptr);
+            // Same schedule and delay layout: keep the running delay lines so a gain or pan change stays continuous.
+            if (reuse && mix.compensation && same_compensation(current->mix, mix)) mix.compensation = current->mix.compensation;
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
                 reuse ? current->schedule_id : ++schedule_generation, loop_frames, requested, epoch, source_revision});
             if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
@@ -484,6 +544,23 @@ public:
 
     juce::AudioDeviceManager manager;
 
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    // Deterministic device fakes: start an output at a rate and drive the callback directly.
+    void verify_device(unsigned rate, unsigned block) {
+        device_epoch.fetch_add(1);
+        device_rate.store(rate);
+        device_info.store((std::uint64_t{2} << 40) | (std::uint64_t{block} << 20) | rate);
+        used_request = ~std::uint64_t{};
+        used_plan = ~std::uint64_t{};
+        used_schedule = 0;
+        discarded_preview = preview_serial.load();
+    }
+    void verify_callback(std::span<float> left, std::span<float> right) {
+        float* outputs[]{left.data(), right.data()};
+        audioDeviceIOCallbackWithContext(nullptr, 0, outputs, 2, static_cast<int>(left.size()), {});
+    }
+#endif
+
 private:
     ProcessorDomain processors;
     std::atomic<std::uint64_t> device_epoch{};
@@ -544,7 +621,8 @@ private:
                     if (ready->failure) std::rethrow_exception(ready->failure);
                     auto mix = prepare_mix(*ready->source, *ready->result, true);
                     auto preview = std::make_unique<Audition>(Audition{{}, ready->rate, ready->result, std::move(mix)});
-                    preview->note.frames = std::min<std::uint64_t>(ready->result->frames, 2ULL * ready->rate);
+                    preview->note.frames = std::min<std::uint64_t>(ready->result->frames, 2ULL * ready->rate) +
+                                           preview->mix.latency;
                     publish_preview(std::move(preview));
                 }
             }
@@ -590,6 +668,15 @@ private:
     TransportCursor cursor;
     std::atomic<std::uint64_t> plan_id{};
     std::uint64_t used_request{~std::uint64_t{}}, used_plan{~std::uint64_t{}}, used_schedule{}, schedule_generation{}, frame{};
+    // Audio thread only: discontinuity tracking, presented origin and compensation warm-up.
+    bool continuous{};
+    const Compensation* used_compensation{};
+    std::uint64_t origin{}, warmup{}, clear_epoch{};
+    // Audio thread requests, owner acknowledges. Unequal values hold the processors.
+    std::atomic<std::uint64_t> clear_wanted{}, clear_done{};
+    std::atomic<const PlaybackPlan*> clear_schedule{};
+    std::atomic<std::uint64_t> clear_count{};
+    std::atomic<unsigned> compensation_state{}; // 0 presenting or idle, 1 clearing, 2 warming up
     bool attempted{}, device_failed{}, plan_failed{};
     juce::String last_error;
     std::unique_ptr<Audition> current_preview;
@@ -655,16 +742,24 @@ private:
         while (second < channels && outputs[second] == nullptr) ++second;
         std::span<float> right = second < channels ? std::span(outputs[second], output.size()) : std::span<float>{};
         const auto position = cursor.read();
+        bool rendered = false;
         if (position.mode == TransportMode::playing) {
             const auto serial = plan_id.load();
             if ((serial & 1u) == 0) {
                 const auto* plan = offered.load();
                 hazard.store(plan);
                 if (plan && offered.load() == plan && plan_id.load() == serial &&
-                    plan->epoch == device_epoch.load() && plan->schedule->rate == device_rate.load())
+                    plan->epoch == device_epoch.load() && plan->schedule->rate == device_rate.load()) {
                     render_block(*plan, output, right, serial, position);
+                    rendered = true;
+                }
                 hazard.store(nullptr);
             }
+        }
+        // A callback without playback breaks continuity: the next play starts a new epoch.
+        if (!rendered) {
+            continuous = false;
+            compensation_state.store(0, std::memory_order_relaxed);
         }
         render_audition(output, right);
         for (auto channel : {output, right})
@@ -730,14 +825,32 @@ private:
         auto& work = *mixer;
         const auto request = position.generation;
         const auto same_schedule = used_schedule == live.schedule_id;
+        // ADR-031 transport epoch: play, seek, restart, schedule replacement and a changed
+        // compensation layout restart every retained processor and delay line from the
+        // presented position. Continuous blocks and scalar mix changes keep their state.
+        auto discontinuous = !continuous || live.mix.compensation.get() != used_compensation;
         if (request != used_request || serial != used_plan) {
-            if (!same_schedule || !position.processed) {
-                frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
-                for (auto& lane : plan.processors) lane->next = ~std::uint64_t{};
-                for (auto& lane : plan.effect_lanes) lane->next = ~std::uint64_t{};
-            }
+            discontinuous |= !same_schedule || !position.processed;
             used_request = request;
         }
+        continuous = true;
+        if (discontinuous) {
+            frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
+            origin = frame;
+            warmup = live.mix.latency;
+            used_compensation = live.mix.compensation.get();
+            if (live.mix.compensation) live.mix.compensation->reset();
+            bool owner_clear = false;
+            for (auto& lane : plan.processors) { lane->next = ~std::uint64_t{}; owner_clear |= lane->affinity.clear; }
+            for (auto& lane : plan.effect_lanes) { lane->next = ~std::uint64_t{}; owner_clear |= lane->affinity.clear; }
+            if (owner_clear) {
+                // The owner clears history on its next service. Until then nothing touches the
+                // processors, the output is explicitly silent and the cursor holds.
+                clear_schedule.store(&plan, std::memory_order_relaxed);
+                clear_wanted.store(++clear_epoch, std::memory_order_release);
+            }
+        }
+
         if (serial != used_plan) {
             const auto t = work.ramp_frames != 0
                 ? static_cast<float>(work.ramp_elapsed) / static_cast<float>(work.ramp_frames) : 1.0f;
@@ -754,6 +867,14 @@ private:
             used_plan = serial;
             used_schedule = live.schedule_id;
         }
+        if (clear_done.load(std::memory_order_acquire) != clear_wanted.load(std::memory_order_relaxed)) {
+            compensation_state.store(1, std::memory_order_relaxed);
+            std::ranges::fill(output, 0.0f);
+            std::ranges::fill(right, 0.0f);
+            return;
+        }
+        const auto latency = live.mix.latency;
+        compensation_state.store(warmup ? 2 : 0, std::memory_order_relaxed);
         auto peaks = std::span(work.peaks).first(channels + live.mix.groups.size() + 1);
         std::ranges::fill(peaks, StereoLevel{});
         std::array<float, playback_block> mono_right{};
@@ -766,6 +887,13 @@ private:
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
                 {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames}, tap.get());
+            if (warmup) {
+                // The first D frames after a discontinuity precede the presented position.
+                const auto silent = static_cast<std::size_t>(std::min<std::uint64_t>(warmup, count));
+                std::fill_n(l.begin(), silent, 0.0f);
+                std::fill_n(r.begin(), silent, 0.0f);
+                warmup -= silent;
+            }
             work.ramp_elapsed = std::min(work.ramp_frames, work.ramp_elapsed + static_cast<unsigned>(count));
             for (std::size_t i = 0; i < count; ++i) {
                 peaks.back().left = std::max(peaks.back().left, std::abs(l[i]));
@@ -775,9 +903,14 @@ private:
             offset += count;
             next_frame += count;
         }
-        next_frame = live.loop_frames ? next_frame % live.loop_frames : std::min(plan.frames, next_frame);
+        const auto end = plan.frames + latency;
+        next_frame = live.loop_frames ? next_frame % live.loop_frames : std::min(end, next_frame);
+        // The presented position trails the processed sources by D and holds during warm-up.
+        const auto presented = warmup ? origin : live.loop_frames
+            ? (next_frame + live.loop_frames - latency % live.loop_frames) % live.loop_frames
+            : std::max(origin, next_frame - std::min(next_frame, latency));
         if (plan_id.load() != serial ||
-            !cursor.publish(position, playback_tick(plan, next_frame), !live.loop_frames && next_frame == plan.frames)) {
+            !cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.
             if (!plan.processors.empty() || !plan.effect_lanes.empty()) frame = next_frame;

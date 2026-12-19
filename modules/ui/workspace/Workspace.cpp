@@ -358,7 +358,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         const auto timing = transport.effect_timing(*state.view.project, owner, slot);
         if (!timing) return juce::String("FX timing unavailable  /  ") + transport.preparation_status();
         return juce::String("Prepared delay (samples)   Insert ") + juce::String(static_cast<juce::int64>(timing->insert)) +
-               "   Chain " + juce::String(static_cast<juce::int64>(timing->chain)) + "   PDC off";
+               "   Chain " + juce::String(static_cast<juce::int64>(timing->chain)) + "   PDC " +
+               juce::String(static_cast<juce::int64>(transport.latency_status().latency));
     };
     fx_chain.apply = [this](Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }

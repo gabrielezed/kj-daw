@@ -2,6 +2,9 @@
 #include "core/FloatingWindow.hpp"
 #include "examples.hpp"
 #include <kj/composition.hpp>
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+int verify_compensation();
+#endif
 #ifdef KJ_VST3_HOST
 #include "host.hpp"
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
@@ -92,6 +95,13 @@ public:
                 directory.getChildFile("desktop-live.txt").replaceWithText(error.what());
                 setApplicationReturnValue(1);
             }
+            quit();
+            return;
+        }
+#endif
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        if (args.size() == 1 && args[0] == "--verify-compensation") {
+            setApplicationReturnValue(verify_compensation());
             quit();
             return;
         }

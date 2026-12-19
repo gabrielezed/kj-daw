@@ -51,6 +51,8 @@ struct ProcessorLease : ProcessorRelease {
     ProcessorDomain* domain{};
     ProcessorTiming acquire(const InstrumentProvider&, const DeviceState&, ProcessorSetup,
                             ProcessorDomain*, std::stop_token);
+    // Quiescent instance only: the caller guarantees no concurrent process().
+    void clear(std::stop_token = {});
     ~ProcessorLease();
 };
 }

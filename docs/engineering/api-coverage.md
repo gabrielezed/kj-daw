@@ -14,6 +14,7 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 | Device audio binding | `devices.bind-audio`, `resources.tracks` | L1–L3 and L5. Resource-aware discovery advertises requiredness, channel compatibility and cardinality. The editor and batch route use the same command and undo. |
 | Track and master mix | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `production.tracks` | L1–L3 and L5, persistent mix and revisioned settings. |
 | Live stereo peak readings | `transport.meters` | Windows L3 and L5 with `transport.read` and `project.read`. Runtime observation. |
+| Plug-in delay compensation | `transport.latency`, `transport.status` `latencyFrames` and `compensation`, render `compensationFrames` | L3 and L5 (`kj_transport_latency`) with `transport.read` and `project.read`. Runtime observation of the published plan. [ADR-031](../decisions/0031-serial-compensation-proposal.md) |
 | Clip add, placement and cross-track drag | `clips.add`, `clips.move` | Windows L3 and L5, live previews and arrangement update after MCP move |
 | Clip properties, resize, duplicate and delete | `clips.rename`, `clips.resize`, `clips.duplicate`, `clips.remove`; multi-edit composes one batch | Windows L3 and L5, live previews and shared command tests |
 | Pattern library and source properties | `sources.add`, `sources.rename`, `sources.resize`, `sources.duplicate`, `sources.remove`, `sources.list` | L1–L3 and L5. List metadata includes length, placement count and note count. |

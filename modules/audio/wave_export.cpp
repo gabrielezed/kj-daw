@@ -144,7 +144,12 @@ std::size_t schedule_bytes(const ProductionRender& render) {
     return retained + plan.regions.capacity() * sizeof(PreparedRegion) + plan.voices.capacity() * sizeof(PlaybackVoice) +
            plan.subtree_end.capacity() * sizeof(std::uint64_t) +
            (plan.tracks.capacity() + plan.unavailable.capacity()) * sizeof(TrackId) +
-           render.mix.tracks.capacity() * sizeof(StereoLevel);
+           render.mix.tracks.capacity() * sizeof(StereoLevel) +
+           (render.mix.compensation ? [&] {
+               std::size_t bytes = 0;
+               for (const auto& line : render.mix.compensation->lines) bytes += 2 * line.left.capacity() * sizeof(float);
+               return bytes;
+           }() : 0);
 }
 
 } // namespace
@@ -228,7 +233,7 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
     return {config.sample_rate, 2, frames, render.start, render.work, levels.left_over, levels.right_over,
             render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
             sizeof(MixScratch) + playback_block * 2 * (sizeof(float) + sizeof(std::int16_t)),
-            assets.decoded, assets.encoded};
+            assets.decoded, assets.encoded, render.mix.latency};
 }
 
 void save_wave(const fs::path& path, const OfflineAudio& audio) {

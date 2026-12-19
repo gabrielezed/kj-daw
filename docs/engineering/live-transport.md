@@ -18,6 +18,7 @@ All methods use the [live v1 envelope](live-protocol.md) and exact session ID. `
 | `runtime.discover` | None | Any valid grant | Runtime version and method descriptors. |
 | `transport.status` | None | `transport.read` | Current transport snapshot. |
 | `transport.meters` | `revision offset limit` | `transport.read` and `project.read` | Page of track peaks, master peak and clipping at the observed transport generation. |
+| `transport.latency` | None | `transport.read` and `project.read` | Plug-in delay compensation of the published plan: `latencyFrames` (D), `maximumFrames`, `sampleRateHz`, `state`, `historyClears`, master input and chain frames, per-track `chainFrames`, `outputDelayFrames` and `sendDelayFrames`, per-group `inputFrames`, `chainFrames` and `outputDelayFrames`, and per-insert `latencyFrames`. Frame counts are decimal strings. `available` is false without a ready plan. |
 | `device.status` | None | `device.read` | Actual active output state, readiness, sample rate in Hz, block size in frames, output channel count and sanitized error. |
 | `transport.play` | None | `transport.control` | Starts or resumes. Rewinds from the end. Already playing is a no-op. |
 | `transport.pause` | None | `transport.control` | Keeps the accepted position. Already inactive is a no-op. |
@@ -53,6 +54,8 @@ API-004 can render an immutable, revision-pinned snapshot into a bounded tempora
 ## Retained playback
 
 An accepted Play or pattern loop can be pending. Repeated Play keeps one intent. Seek changes its start. Pause and Stop cancel it even from rest. Pattern changes replace the context. Replacement of the document, device restart, preparation failure and revocation of the initiating grant invalidate pending intent. A cached receipt never executes again. A valid completion starts once. Explicit Play can retry a failure. No intent changes history.
+
+Status also reports `latencyFrames`, the compensated plug-in delay D of the published mix, and `compensation`: `idle`, `presenting`, `clearing` (the callback is silent and holds the cursor while the desktop clears hosted plug-in history after play, seek or a structural change) or `warming` (the first D frames are processed but not presented). The processed position is the presented position. See [ADR-031](../decisions/0031-serial-compensation-proposal.md).
 
 Use preparation (device-unavailable, preparing, failed, unavailable, ready or empty), pendingPlay, requestedGeneration, activeGeneration, activeRevision and deviceGeneration alongside pattern, loop, cursor and planAvailable. Active identifies the published plan, which can still serve older audio during replacement. It cannot certify physical audibility. Read the committed revision independently.
 

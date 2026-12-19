@@ -1,0 +1,255 @@
+// MIX-002 plug-in delay compensation (ADR-031 phase 1) with deterministic fixed-delay processors.
+#include <kj/asset_media.hpp>
+#include <kj/playback.hpp>
+#include <kj/render.hpp>
+#include <kj/session.hpp>
+
+#include "../../modules/audio/production_render.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <cmath>
+#include <fstream>
+#include <random>
+
+namespace {
+using namespace kj;
+namespace fs = std::filesystem;
+
+std::atomic<int> delay_clears{};
+
+// Delays both channels by a fixed number of frames and reports exactly that latency.
+class FixedDelay final : public RetainedProcessor {
+public:
+    explicit FixedDelay(unsigned frames) : left(frames), right(frames) {}
+    ProcessorTiming activate() override { return {static_cast<unsigned>(left.size()), 0}; }
+    void reset() noexcept override {}
+    void clear() override {
+        std::ranges::fill(left, 0.0f);
+        std::ranges::fill(right, 0.0f);
+        ++delay_clears;
+    }
+    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float> l, std::span<float> r) noexcept override {
+        if (left.empty()) return;
+        for (std::size_t i = 0; i < l.size(); ++i) {
+            std::swap(l[i], left[position]);
+            std::swap(r[i], right[position]);
+            position = (position + 1) % left.size();
+        }
+    }
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+
+private:
+    std::vector<float> left, right;
+    std::size_t position{};
+};
+
+std::shared_ptr<const InstrumentProvider> delay_effect(std::string_view id, unsigned frames) {
+    auto provider = std::make_shared<InstrumentProvider>();
+    provider->id = id;
+    provider->name = "Fixed delay";
+    provider->schema = 1;
+    provider->create_processor = [frames](const DeviceState&, ProcessorSetup) { return std::make_unique<FixedDelay>(frames); };
+    return provider;
+}
+
+// Mono PCM16 at 8 kHz with single-sample impulses.
+std::shared_ptr<const AudioAssetContent> impulses(std::uint32_t frames, std::initializer_list<std::uint32_t> at) {
+    const auto path = fs::current_path() / ("compensation-" + std::to_string(std::random_device{}()) + ".wav");
+    const std::uint32_t data = frames * 2;
+    std::vector<std::uint8_t> bytes{'R','I','F','F'};
+    const auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) bytes.push_back(static_cast<std::uint8_t>(v >> (8 * i))); };
+    const auto u16 = [&](std::uint16_t v) { bytes.push_back(static_cast<std::uint8_t>(v)); bytes.push_back(static_cast<std::uint8_t>(v >> 8)); };
+    u32(36 + data);
+    for (char c : std::string("WAVEfmt ")) bytes.push_back(static_cast<std::uint8_t>(c));
+    u32(16); u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16);
+    for (char c : std::string("data")) bytes.push_back(static_cast<std::uint8_t>(c));
+    u32(data);
+    for (std::uint32_t n = 0; n < frames; ++n)
+        u16(std::ranges::find(at, n) != at.end() ? std::uint16_t{16384} : std::uint16_t{0});
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    auto content = AssetMedia::import(path);
+    std::error_code ignored;
+    fs::remove(path, ignored);
+    return content;
+}
+
+DeviceCatalog delays() {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    for (const auto& [id, frames] : {std::pair{"test.d5", 5u}, {"test.d7", 7u}, {"test.d19", 19u}, {"test.d31", 31u},
+                                     {"test.d300", 300u}, {"test.d40000", 40'000u}})
+        catalog.admit_effect(delay_effect(id, frames));
+    return catalog;
+}
+
+// Two tracks play the same impulse region. Track A carries the given insert, track B none.
+struct Pair {
+    std::shared_ptr<const Project> project;
+    Revision revision;
+    TrackId a, b;
+};
+
+Pair pair(Session& session, std::string_view insert, std::initializer_list<std::uint32_t> at = {10}) {
+    auto state = session.commit(0, std::array<Command, 3>{AdmitAudioAsset{"Hit", impulses(400, at)},
+                                                          AddTrack{"A"}, AddTrack{"B"}}).state;
+    const auto a = state.project->tracks[0].id, b = state.project->tracks[1].id;
+    state = session.commit(state.revision, std::array<Command, 3>{SetTrackAudio{a, {1}, {0}}, SetTrackAudio{b, {1}, {0}},
+                                                                  AddInsert{a.value, std::string(insert), 0}}).state;
+    return {state.project, state.revision, a, b};
+}
+
+std::vector<float> render_left(const Project& project, const DeviceCatalog& catalog, std::size_t block,
+                               std::optional<TickRange> range = {}) {
+    RenderConfig config{8000, range, true};
+    const auto render = prepare_production_render(project, config, catalog, true, {});
+    std::vector<float> left;
+    process_production_render(render, block, {}, [&](std::span<const std::int16_t> pcm) {
+        for (std::size_t i = 0; i < pcm.size(); i += 2) left.push_back(pcm[i] / 32767.0f);
+    });
+    return left;
+}
+
+TEST_CASE("Compensation delays every mix edge to the slowest path", "[unit][audio][compensation]") {
+    const auto catalog = delays();
+    Session session(Project{"Paths", 120'000, 1, {}}, catalog);
+    const auto [project, revision, a, b] = pair(session, "test.d19");
+    auto state = session.commit(revision, std::array<Command, 1>{AddGroup{"Bus"}}).state;
+    const auto group = state.project->groups[0].id;
+    // ADR-031 example: 19 frames on A, sent to a group also fed by 31 frames on B,
+    // a 7-frame group chain and a 5-frame master chain.
+    state = session.commit(state.revision, std::array<Command, 5>{
+        AddInsert{b.value, "test.d31", 0}, SetOutput{b, group},
+        SetSend{a, group, 0}, AddInsert{group.value, "test.d7", 0}, AddInsert{0, "test.d5", 0}}).state;
+    const auto plan = prepare_playback(*state.project, 8000, catalog);
+    const auto mix = prepare_mix(*state.project, plan, true);
+    REQUIRE(mix.routes.size() == 2);
+    CHECK(mix.routes[0].chain_latency == 19);
+    CHECK(mix.routes[0].send_delay == 12);
+    CHECK(mix.routes[0].output_delay == 19);
+    CHECK(mix.routes[1].output_delay == 0);
+    CHECK(mix.groups[0].input_latency == 31);
+    CHECK(mix.groups[0].output_delay == 0);
+    CHECK(mix.master_input_latency == 38);
+    CHECK(mix.latency == 43);
+    CHECK(mix.compensated_channels == std::vector<std::uint16_t>{0});
+    REQUIRE(mix.compensation);
+    CHECK(mix.compensation->lines.size() == 2);
+    CHECK(same_compensation(mix, prepare_mix(*state.project, plan, true)));
+
+    // Bypass adds zero: without inserts there is no delay work at all.
+    auto bypassed = *state.project;
+    for (auto& slot : bypassed.tracks[0].inserts) slot.bypass = true;
+    for (auto& slot : bypassed.tracks[1].inserts) slot.bypass = true;
+    for (auto& slot : bypassed.groups[0].inserts) slot.bypass = true;
+    for (auto& slot : bypassed.master_inserts) slot.bypass = true;
+    const auto dry = prepare_playback(bypassed, 8000, catalog);
+    const auto none = prepare_mix(bypassed, dry, true);
+    CHECK(none.latency == 0);
+    CHECK_FALSE(none.compensation);
+    CHECK(none.compensated_channels.empty());
+    CHECK_FALSE(same_compensation(mix, none));
+}
+
+TEST_CASE("Compensated impulses stay aligned across block sizes and ranges", "[unit][audio][compensation]") {
+    const auto catalog = delays();
+    Session session(Project{"Null", 120'000, 1, {}}, catalog);
+    const auto [project, revision, a, b] = pair(session, "test.d19");
+    const auto plan = prepare_playback(*project, 8000, catalog);
+    const auto mix = prepare_mix(*project, plan, true);
+    REQUIRE(mix.latency == 19);
+
+    // Both impulses land on their arranged frame together, never 19 frames apart.
+    std::vector<float> reference;
+    for (const std::size_t block : {std::size_t{1}, std::size_t{7}, std::size_t{64}, playback_block}) {
+        const auto left = render_left(*project, catalog, block);
+        REQUIRE(left.size() == plan.frames);
+        const auto peak = std::ranges::max_element(left, {}, [](float v) { return std::abs(v); }) - left.begin();
+        CHECK(peak == 10);
+        CHECK(std::abs(left[29]) < 1e-6f);
+        if (reference.empty()) reference = left;
+        else CHECK(left == reference);
+    }
+
+    // The aligned sum is exactly twice the uncompensated dry track alone.
+    auto one = *project;
+    one.tracks[0].regions.clear();
+    const auto alone = render_left(one, catalog, playback_block);
+    CHECK(std::abs(alone[10]) > 0.1f);
+    CHECK(std::abs(reference[10] - 2 * alone[10]) < 1e-4f);
+
+    // A range [A, B) emits exactly B - A frames aligned to the arrangement, including the last sample.
+    const TempoIndex timing{project->tempos, 8000};
+    const auto start = timing.tick({8}), end = timing.tick({40});
+    const auto start_frame = timing.frame(start).value, end_frame = timing.frame(end).value;
+    const auto ranged = render_left(*project, catalog, 7, TickRange{start, end});
+    REQUIRE(ranged.size() == end_frame - start_frame);
+    CHECK(ranged == std::vector<float>(reference.begin() + static_cast<std::ptrdiff_t>(start_frame),
+                                       reference.begin() + static_cast<std::ptrdiff_t>(end_frame)));
+}
+
+TEST_CASE("Sends and groups null against their uncompensated sum", "[unit][audio][compensation]") {
+    const auto catalog = delays();
+    Session session(Project{"Groups", 120'000, 1, {}}, catalog);
+    auto [project, revision, a, b] = pair(session, "test.d31");
+    auto state = session.commit(revision, std::array<Command, 1>{AddGroup{"Bus"}}).state;
+    const auto group = state.project->groups[0].id;
+    // A (31 frames) goes direct and sends silently to a 7-frame group fed by B.
+    state = session.commit(state.revision, std::array<Command, 3>{SetOutput{b, group}, SetSend{a, group, silent_gain},
+                                                                  AddInsert{group.value, "test.d7", 0}}).state;
+    const auto plan = prepare_playback(*state.project, 8000, catalog);
+    const auto mix = prepare_mix(*state.project, plan, true);
+    CHECK(mix.latency == 38);
+    CHECK(mix.routes[0].output_delay == 7);
+    CHECK(mix.routes[0].send_delay == 0);
+    CHECK(mix.routes[1].output_delay == 31);
+    CHECK(mix.groups[0].output_delay == 0);
+    const auto left = render_left(*state.project, catalog, 13);
+    const auto peak = std::ranges::max_element(left, {}, [](float v) { return std::abs(v); }) - left.begin();
+    CHECK(peak == 10);
+    for (std::size_t i = 0; i < left.size(); ++i)
+        if (i != 10) CHECK(std::abs(left[i]) < 1e-6f);
+}
+
+TEST_CASE("Delay lines reset in constant time and never replay history", "[unit][audio][compensation]") {
+    DelayLine line{3, std::vector<float>(3), std::vector<float>(3)};
+    std::array<float, 4> l{1, 2, 3, 4}, r{5, 6, 7, 8};
+    line.process(l, r);
+    CHECK(l == std::array<float, 4>{0, 0, 0, 1});
+    CHECK(r == std::array<float, 4>{0, 0, 0, 5});
+    line.reset();
+    std::array<float, 4> silence{}, other{};
+    line.process(silence, other);
+    CHECK(silence == std::array<float, 4>{});
+    CHECK(other == std::array<float, 4>{});
+}
+
+TEST_CASE("Compensation rejects latency above its bounds", "[unit][audio][compensation][limit]") {
+    const auto catalog = delays();
+    Session session(Project{"Limit", 120'000, 1, {}}, catalog);
+    auto [project, revision, a, b] = pair(session, "test.d40000");
+    auto state = session.commit(revision, std::array<Command, 1>{AddInsert{a.value, "test.d40000", 0}}).state;
+    const auto plan = prepare_playback(*state.project, 8000, catalog);
+    try {
+        (void) prepare_mix(*state.project, plan, true);
+        FAIL("80000 frames of latency must be rejected");
+    } catch (const Error& error) { CHECK(error.code == ErrorCode::limit); }
+}
+
+TEST_CASE("Offline renders start from fresh history without owner clears", "[unit][audio][compensation]") {
+    const auto catalog = delays();
+    Session session(Project{"Fresh", 120'000, 1, {}}, catalog);
+    const auto [project, revision, a, b] = pair(session, "test.d300", {10, 390});
+    delay_clears = 0;
+    const auto first = render_left(*project, catalog, playback_block);
+    const auto second = render_left(*project, catalog, playback_block);
+    CHECK(first == second);
+    CHECK(first.size() == 400 + 0);
+    CHECK(delay_clears == 0);
+}
+
+} // namespace

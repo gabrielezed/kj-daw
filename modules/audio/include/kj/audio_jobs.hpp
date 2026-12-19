@@ -24,6 +24,7 @@ struct RenderDescription {
     bool variable_tempo;
     unsigned channels{1};
     std::uint64_t left_over_range{}, right_over_range{};
+    std::uint64_t compensation_frames{};
 };
 
 enum class AudioJobKind { render, analysis };

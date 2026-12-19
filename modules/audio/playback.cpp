@@ -331,6 +331,90 @@ float linear_gain(int gain) noexcept {
     return gain == silent_gain ? 0.0f : std::pow(10.0f, static_cast<float>(gain) / 2000.0f);
 }
 
+namespace {
+std::uint64_t chain_latency(const std::vector<EffectStage>& chain) noexcept {
+    std::uint64_t total = 0;
+    for (const auto& stage : chain) if (stage.lane) total += stage.lane->latency;
+    return total;
+}
+
+// ADR-031 serial plan: every track enters its chain at residual delay zero. Each group input edge is
+// delayed up to the slowest of its main and send inputs, and each master input edge up to the slowest
+// direct track or group path. The master chain then adds its own latency to give D.
+void compensate(MixPlan& mix) {
+    for (auto& route : mix.routes) route.chain_latency = chain_latency(route.chain);
+    for (auto& group : mix.groups) group.chain_latency = chain_latency(group.chain);
+    mix.master_chain_latency = chain_latency(mix.master_chain);
+    for (const auto& route : mix.routes) {
+        if (route.output != max_groups)
+            mix.groups[route.output].input_latency = std::max(mix.groups[route.output].input_latency, route.chain_latency);
+        if (route.send != max_groups)
+            mix.groups[route.send].input_latency = std::max(mix.groups[route.send].input_latency, route.chain_latency);
+    }
+    std::uint64_t master = 0;
+    for (const auto& route : mix.routes)
+        if (route.output == max_groups) master = std::max(master, route.chain_latency);
+    for (const auto& group : mix.groups) master = std::max(master, group.input_latency + group.chain_latency);
+    mix.master_input_latency = master;
+    mix.latency = master + mix.master_chain_latency;
+    if (mix.latency > playback_max_compensation_frames)
+        throw Error(ErrorCode::limit, "Plug-in latency exceeds the 65536-frame compensation limit");
+    if (mix.latency == 0) return;
+
+    auto state = std::make_shared<Compensation>();
+    std::uint64_t total = 0;
+    const auto line = [&](std::uint64_t delay) {
+        total += delay;
+        if (total > playback_max_compensation_line_frames)
+            throw Error(ErrorCode::limit, "Plug-in delay compensation exceeds its memory budget");
+        state->lines.push_back({delay, std::vector<float>(delay), std::vector<float>(delay)});
+        return state->lines.size() - 1;
+    };
+    for (std::size_t channel = 0; channel < mix.routes.size(); ++channel) {
+        auto& route = mix.routes[channel];
+        route.output_delay = (route.output == max_groups ? master : mix.groups[route.output].input_latency) - route.chain_latency;
+        if (route.send != max_groups) route.send_delay = mix.groups[route.send].input_latency - route.chain_latency;
+        if (route.output_delay) route.output_line = line(route.output_delay);
+        if (route.send_delay) route.send_line = line(route.send_delay);
+        if (route.output_delay || route.send_delay) mix.compensated_channels.push_back(static_cast<std::uint16_t>(channel));
+    }
+    for (auto& group : mix.groups) {
+        group.output_delay = master - group.input_latency - group.chain_latency;
+        if (group.output_delay) group.output_line = line(group.output_delay);
+    }
+    mix.compensation = std::move(state);
+}
+} // namespace
+
+bool same_compensation(const MixPlan& a, const MixPlan& b) noexcept {
+    if (a.latency != b.latency || a.routes.size() != b.routes.size() || a.groups.size() != b.groups.size()) return false;
+    for (std::size_t i = 0; i < a.routes.size(); ++i) {
+        const auto& x = a.routes[i];
+        const auto& y = b.routes[i];
+        if (x.output_delay != y.output_delay || x.send_delay != y.send_delay || x.output_line != y.output_line ||
+            x.send_line != y.send_line) return false;
+    }
+    for (std::size_t i = 0; i < a.groups.size(); ++i)
+        if (a.groups[i].output_delay != b.groups[i].output_delay || a.groups[i].output_line != b.groups[i].output_line)
+            return false;
+    return true;
+}
+
+void DelayLine::process(std::span<float> l, std::span<float> r) noexcept {
+    const auto size = static_cast<std::size_t>(delay);
+    for (std::size_t i = 0; i < l.size(); ++i) {
+        const auto ready = filled >= delay;
+        const auto a = ready ? left[position] : 0.0f;
+        const auto b = ready ? right[position] : 0.0f;
+        left[position] = l[i];
+        right[position] = r[i];
+        l[i] = a;
+        r[i] = b;
+        if (++position == size) position = 0;
+        if (!ready) ++filled;
+    }
+}
+
 MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force_production) {
     MixPlan mix{{}, linear_gain(project.master_gain)};
     const auto chain = [&](std::uint64_t owner, const std::vector<Insert>& slots) {
@@ -388,6 +472,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         mix.tracks.push_back({track.mix.pan == pan_limit ? 0.0f : gain * static_cast<float>(std::cos(angle)),
                               track.mix.pan == -pan_limit ? 0.0f : gain * static_cast<float>(std::sin(angle))});
     }
+    compensate(mix);
     return mix;
 }
 
@@ -417,8 +502,10 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
                 EffectTap* tap) noexcept {
     std::ranges::fill(left, 0.0f);
     std::ranges::fill(right, 0.0f);
-    if (first >= plan.frames) return;
-    const auto last = first + std::min<std::uint64_t>(left.size(), plan.frames - first);
+    // Sources end at plan.frames. Compensated paths drain for mix.latency more frames.
+    const auto end = plan.frames + mix.latency;
+    if (first >= end) return;
+    const auto last = first + std::min<std::uint64_t>(left.size(), end - first);
     constexpr auto none = std::numeric_limits<std::uint16_t>::max();
     static_assert(MixScratch::block_occurrences < none && playback_max_tracks < none);
     static_assert(playback_max_occurrences <= std::numeric_limits<std::uint32_t>::max());
@@ -447,6 +534,9 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
     }
     for (const auto channel : plan.effect_channels)
         if (channels < work.active.size()) work.active[channels++] = channel;
+    for (const auto channel : mix.compensated_channels)
+        if (channels < work.active.size()) work.active[channels++] = channel;
+    auto* lines = mix.compensation ? mix.compensation->lines.data() : nullptr;
     std::sort(work.active.begin(), work.active.begin() + channels);
     channels = static_cast<std::size_t>(std::unique(work.active.begin(), work.active.begin() + channels) - work.active.begin());
     const auto monitored = tap ? tap->slot.load(std::memory_order_relaxed) : 0;
@@ -472,7 +562,9 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         while (last_region < plan.regions.size() && plan.regions[last_region].channel == channel) ++last_region;
         const bool audio = last_region != region;
         const bool stereo = plugin || audio;
-        if (!stereo && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) continue;
+        const auto& route = mix.routes[channel];
+        const bool delayed = route.output_line != no_delay_line || route.send_line != no_delay_line;
+        if (!stereo && !delayed && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) continue;
         auto mono = std::span(work.mono).first(left.size());
         std::ranges::fill(mono, 0.0f);
         for (auto index = work.first[channel]; index != none; index = work.next[index]) {
@@ -509,8 +601,7 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
                 }
             }
         }
-        const auto& route = mix.routes[channel];
-        if (!stereo && !route.chain.empty()) {
+        if (!stereo && (!route.chain.empty() || delayed)) {
             other = std::span(work.right).first(left.size());
             std::ranges::copy(mono, other.begin());
         }
@@ -518,7 +609,35 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         auto* out_l = route.output == max_groups ? left.data() : work.buses[route.output].left.data();
         auto* out_r = route.output == max_groups ? right.data() : work.buses[route.output].right.data();
         StereoLevel peak;
-        for (std::size_t j = 0; j < mono.size(); ++j) {
+        if (delayed) {
+            // Gain into scratch, then delay each edge on its own line before summing.
+            auto el = std::span(work.edge_left).first(mono.size());
+            auto er = std::span(work.edge_right).first(mono.size());
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                const auto fraction = smoothing ? position(j) : 1.0f;
+                el[j] = mono[j] * std::lerp(initial.left, gain.left, fraction);
+                er[j] = other[j] * std::lerp(initial.right, gain.right, fraction);
+                peak.left = std::max(peak.left, std::abs(el[j]));
+                peak.right = std::max(peak.right, std::abs(er[j]));
+            }
+            if (route.send != max_groups) {
+                // The main edge reuses mono and other once the send has consumed them.
+                for (std::size_t j = 0; j < mono.size(); ++j) {
+                    mono[j] = el[j] * route.send_gain;
+                    other[j] = er[j] * route.send_gain;
+                }
+                if (route.send_line != no_delay_line) lines[route.send_line].process(mono, other);
+                for (std::size_t j = 0; j < mono.size(); ++j) {
+                    work.buses[route.send].left[j] += mono[j];
+                    work.buses[route.send].right[j] += other[j];
+                }
+            }
+            if (route.output_line != no_delay_line) lines[route.output_line].process(el, er);
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                out_l[j] += el[j];
+                out_r[j] += er[j];
+            }
+        } else for (std::size_t j = 0; j < mono.size(); ++j) {
             const auto fraction = smoothing ? position(j) : 1.0f;
             const auto l = mono[j] * std::lerp(initial.left, gain.left, fraction);
             const auto r = other[j] * std::lerp(initial.right, gain.right, fraction);
@@ -543,12 +662,15 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         for (const auto& stage : group.chain) apply(stage, a, b);
         StereoLevel peak;
         for (std::size_t j = 0; j < left.size(); ++j) {
-            const auto l = a[j] * group.gain;
-            const auto r = b[j] * group.gain;
-            left[j] += l;
-            right[j] += r;
-            peak.left = std::max(peak.left, std::abs(l));
-            peak.right = std::max(peak.right, std::abs(r));
+            a[j] *= group.gain;
+            b[j] *= group.gain;
+            peak.left = std::max(peak.left, std::abs(a[j]));
+            peak.right = std::max(peak.right, std::abs(b[j]));
+        }
+        if (group.output_line != no_delay_line) lines[group.output_line].process(a, b);
+        for (std::size_t j = 0; j < left.size(); ++j) {
+            left[j] += a[j];
+            right[j] += b[j];
         }
         if (peaks.size() > plan.tracks.size() + index) {
             auto& level = peaks[plan.tracks.size() + index];

@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Owner accepted [ADR-031](../decisions/0031-serial-compensation-proposal.md). Updated [playback](playback.md) and [render](render.md) for phase 1 compensation and seek reset. See [evidence](../verification/mix-002-compensation.md).
+
 - Reviewed integrated e76c0cc and the [master guard](../verification/windows-mix-foundation.md) at 9f70051. PR #18 covers workspace, storage, providers, editor, playback, render and evidence drift. [ADR-031](../decisions/0031-serial-compensation-proposal.md) remains proposed.
 
 ## 2026-12-18

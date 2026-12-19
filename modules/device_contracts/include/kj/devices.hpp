@@ -152,6 +152,7 @@ struct ProcessorContext {
 // A failed activation must leave the instance safe to destroy without deactivation.
 struct ProcessorAffinity {
     bool construct{}, activate{}, deactivate{}, destroy{}, capture{}; // true requires the host owner
+    bool clear{}; // clear() requires the host owner
 };
 // Editor callbacks are owner-only. Delivery never borrows a processor across publications.
 // An empty ID withdraws the outstanding transient preview. Owner thread only.
@@ -173,7 +174,13 @@ struct RetainedProcessor {
     virtual ~RetainedProcessor() = default;
     virtual void prepare(std::stop_token) {} // cooperative worker phase
     virtual ProcessorTiming activate() = 0;
+    // Audio thread, bounded: end held notes before a discontinuous block.
     virtual void reset() noexcept = 0;
+    // Discard all DSP history (reverb and delay tails, filters, look-ahead) before a transport
+    // discontinuity. Never called on the audio thread or concurrently with process(). Runs on the
+    // host owner when ProcessorAffinity::clear is set. The default keeps history: reset() alone
+    // must then leave no audible state.
+    virtual void clear() {}
     virtual void process(ProcessorContext, std::span<const ProcessorEvent>,
                          std::span<float> left, std::span<float> right) noexcept = 0;
     virtual void deactivate() noexcept = 0;

@@ -77,7 +77,7 @@ enum Method {
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips,
     timing_position, selection, preview, commit, undo, redo,
     runtime_discover, transport_status, device_status,
-    transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters,
+    transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
     analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
@@ -164,6 +164,7 @@ constexpr struct MethodInfo {
     {"transport.seek", "transport.control", "positionTicks"},
     {"transport.loop-pattern", "transport.control", "patternId"},
     {"transport.meters", "transport.read", "revision offset limit"},
+    {"transport.latency", "transport.read", ""},
     {"audio.discover", "authorized", ""},
     {"render.submit", "audio.render", "revision|candidate|revision-stereo|candidate-stereo baseRevision sampleRateHz full|ticks [startTick endTick] [+ KJ-EDIT batch for candidate]"},
     {"render.list", "audio.render", ""},
@@ -222,6 +223,7 @@ var describe_render(const RenderDescription& render) {
             {"initialMilliBpm", int(render.initial_milli_bpm)}, {"variableTempo", render.variable_tempo},
             {"durationSeconds", static_cast<double>(render.frames) / render.sample_rate}})},
         {"scheduledNoteFrames", number(render.scheduled_note_frames)},
+        {"compensationFrames", number(render.compensation_frames)},
         {"wholeRenderPreClampOverRangeSamples", number(render.over_range_samples)}});
     if (stereo) {
         result["format"].getDynamicObject()->setProperty("layout", "left-right-interleaved");
@@ -308,6 +310,8 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
         {"activeGeneration", number(transport.active_generation())},
         {"deviceGeneration", number(transport.output_generation())},
         {"unavailableInstrumentTracks", static_cast<int>(transport.unavailable_tracks())},
+        {"latencyFrames", number(transport.latency_status().latency)},
+        {"compensation", transport.latency_status().state},
         {"elapsedMillis", static_cast<juce::int64>(state.elapsed().frame(position.tick).value)},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
@@ -717,6 +721,27 @@ juce::var LiveSession::dispatch(const Request& r) {
         write_instrument_types(descriptors, state.devices, historical, include_audio);
         result.getDynamicObject()->setProperty("instrumentTypes", juce::JSON::parse(juce::String(descriptors.str())));
         return reply(result);
+    }
+    if (r.method == transport_latency) {
+        if (!(grant.scopes & project_read)) throw LiveError{"permission", "Mix edge addresses require project.read"};
+        const auto report = transport.latency_report();
+        const auto status = transport.latency_status();
+        juce::Array<var> tracks, groups, inserts;
+        for (const auto& edge : report.tracks)
+            tracks.add(object({{"id", number(edge.id)}, {"chainFrames", number(edge.chain)},
+                {"outputDelayFrames", number(edge.output_delay)}, {"sendDelayFrames", number(edge.send_delay)}}));
+        for (const auto& edge : report.groups)
+            groups.add(object({{"id", number(edge.id)}, {"inputFrames", number(edge.input)}, {"chainFrames", number(edge.chain)},
+                {"outputDelayFrames", number(edge.output_delay)}}));
+        for (const auto& insert : report.inserts)
+            inserts.add(object({{"ownerId", number(insert.owner)}, {"slotId", number(insert.slot)},
+                {"latencyFrames", number(insert.latency)}}));
+        return reply(object({{"session", juce::String(session_id)}, {"revision", number(transport.active_revision())},
+            {"available", report.available}, {"sampleRateHz", int(report.rate)},
+            {"latencyFrames", number(report.latency)}, {"maximumFrames", number(playback_max_compensation_frames)},
+            {"state", status.state}, {"historyClears", number(status.clears)},
+            {"master", object({{"inputFrames", number(report.master_input)}, {"chainFrames", number(report.master_chain)}})},
+            {"tracks", tracks}, {"groups", groups}, {"inserts", inserts}}));
     }
     if (r.method == transport_meters) {
         if (!(grant.scopes & project_read)) throw LiveError{"permission", "Track meter addresses require project.read"};
