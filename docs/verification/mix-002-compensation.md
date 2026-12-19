@@ -26,4 +26,21 @@ Record PASS, FAIL or NOT RUN for each step with the build hash.
 
 ## Boundaries
 
-Phase 1 deviations are listed in [ADR-031](../decisions/0031-serial-compensation-proposal.md#phase-1-implementation). The Pro-R 2 run-to-run variability in [MIX-002 Windows foundation](windows-mix-foundation.md) is not addressed here.
+Phase 1 deviations are listed in [ADR-031](../decisions/0031-serial-compensation-proposal.md#phase-1-implementation). The Pro-R 2 run-to-run variability in [MIX-002 Windows foundation](windows-mix-foundation.md) is not addressed here; phase 2 adds a probe for it (below).
+
+## Phase 2: cascaded tails and the determinism probe
+
+Effect tails now add up along each serial path: a track tail feeds its group chain and the master chain, fan-in takes the longest input, and the sum is capped at 10 seconds. An unknown or over-long tail is reported as truncated. Renders describe `effectTailFrames` and `effectTailTruncated`.
+
+`KJ.exe --verify-effect-determinism "<effect .vst3>" "<disposable directory>"` (verification build) renders the same wet hit project with fresh plug-in instances, three times at 256-frame blocks and once each at 64, 97 and 128. It writes `result.txt` and ends with one `RESULT` line:
+
+- `deterministic`: exit code 0.
+- `fresh instances differ at a fixed block size`: the plug-in carries internal state or randomness; exit code 2.
+- `block partitions differ`: processing depends on the host block size; exit code 2.
+
+CTest `vst3-effect-determinism` runs it on the KJ ABI Effect fixture, which must be deterministic.
+
+### Manual Windows checks for the owner
+
+1. Run the probe on Pro-R 2 and attach `result.txt`.
+2. Render a project with Pro-R 2 on a track routed to a group with a delay on the master. Expected: the export does not cut the reverb tail of the group or master chain.

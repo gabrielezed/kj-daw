@@ -10,7 +10,10 @@
 #include <kj/processor_domain.hpp>
 #include <kj/wave_export.hpp>
 
+#include "../../modules/audio/production_render.hpp"
 #include <cmath>
+#include <cstdlib>
+#include <iostream>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -492,6 +495,86 @@ int verify_external_effect(const juce::File& bundle, juce::File directory) {
         report("Stereo WAV frames " + juce::String(static_cast<juce::int64>(result.frames)));
         require(input > 0 && output > 0 && difference > 0, "No measurable effect");
         return 0;
+    } catch (const std::exception& error) {
+        report("FAIL " + juce::String(error.what()));
+        return 1;
+    }
+}
+
+// MIX-002 Pro-R 2 investigation. Renders one effect over the same stereo hit with fresh instances,
+// then with other block partitions, and reports where and how much the PCM16 output differs.
+// Fresh instances that already differ at one block size point at state inside the plug-in
+// (randomized modulation, threads); equal instances that differ only across partitions point at
+// block-size dependent processing. Results go to result.txt in the output directory.
+int verify_effect_determinism(const juce::File& bundle, juce::File directory) {
+    directory = directory.getNonexistentChildFile("effect-determinism", "");
+    if (directory.createDirectory().failed()) return 1;
+    const auto report = [&](juce::String line) {
+        directory.getChildFile("result.txt").appendText(line + "\n");
+        std::cout << line << '\n';
+    };
+    try {
+        const auto root = std::filesystem::path(directory.getFullPathName().toWideCharPointer());
+        auto catalog = make_application_devices();
+        vst3::Host host(catalog);
+        const auto type = host.admit(cached_effect(bundle, directory));
+        OfflineAudio hit{48000, {}, {}, true};
+        hit.stereo.resize(96000);
+        for (int i = 0; i < 4800; ++i) {
+            const auto v = static_cast<std::int16_t>(16000 * std::sin(i * 0.06) * std::exp(-i / 1200.0));
+            hit.stereo[2 * static_cast<std::size_t>(i)] = v;
+            hit.stereo[2 * static_cast<std::size_t>(i) + 1] = static_cast<std::int16_t>(v / 2);
+        }
+        save_wave(root / "hit.wav", hit);
+        Session session(Project{"Determinism probe", 120000, 1, {}}, catalog);
+        const Command setup[]{AdmitAudioAsset{"Hit", AssetMedia::import(root / "hit.wav")}, AddTrack{"Audio"}};
+        const auto initial = session.commit(0, setup).state;
+        const auto track = initial.project->tracks.front().id;
+        const Command edits[]{SetTrackAudio{track, {1}, {}}, AddInsert{track.value, type, 0}};
+        const auto wet = session.commit(initial.revision, edits).state;
+        ProcessorDomain domain;
+        const RenderConfig config{48000, {}, true, &domain};
+        const auto render = [&](std::size_t block) {
+            const auto prepared = prepare_production_render(*wet.project, config, catalog, true, {});
+            std::vector<std::int16_t> pcm;
+            process_production_render(prepared, block, {}, [&](std::span<const std::int16_t> part) {
+                pcm.insert(pcm.end(), part.begin(), part.end());
+            });
+            return pcm;
+        };
+        const auto compare = [&](const juce::String& label, const std::vector<std::int16_t>& a,
+                                 const std::vector<std::int16_t>& b) {
+            require(a.size() == b.size(), "Render lengths differ");
+            int peak = 0;
+            std::int64_t first = -1;
+            std::size_t count = 0;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                const auto d = std::abs(int(a[i]) - int(b[i]));
+                if (d == 0) continue;
+                if (first < 0) first = static_cast<std::int64_t>(i / 2);
+                peak = std::max(peak, d);
+                ++count;
+            }
+            report(label + ": max PCM16 difference " + juce::String(peak) + ", differing samples " +
+                   juce::String(static_cast<juce::int64>(count)) + ", first differing frame " +
+                   juce::String(static_cast<juce::int64>(first)));
+            return peak;
+        };
+        const auto reference = render(playback_block);
+        report("Frames " + juce::String(static_cast<juce::int64>(reference.size() / 2)) + " at 48 kHz, effect " +
+               juce::String(type));
+        int instances = 0, partitions = 0;
+        for (int run = 2; run <= 4; ++run)
+            instances = std::max(instances, compare("Fresh instance " + juce::String(run) + " vs 1 at 256", reference,
+                                                    render(playback_block)));
+        for (const std::size_t block : {std::size_t{64}, std::size_t{97}, std::size_t{128}})
+            partitions = std::max(partitions, compare("Fresh instance at block " + juce::String(static_cast<int>(block)) +
+                                                      " vs 256", reference, render(block)));
+        report(instances ? "RESULT fresh instances differ at a fixed block size: state inside the plug-in" :
+               partitions ? "RESULT fresh instances match, block partitions differ: block-size dependent processing" :
+                            "RESULT deterministic for fresh instances and block partitions");
+        // Exit code 2 records a nondeterministic plug-in without treating the probe as broken.
+        return instances || partitions ? 2 : 0;
     } catch (const std::exception& error) {
         report("FAIL " + juce::String(error.what()));
         return 1;

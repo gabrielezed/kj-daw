@@ -83,6 +83,10 @@ if(WIN32)
                 "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
                 "${CMAKE_BINARY_DIR}/vst3-verification")
             set_tests_properties(vst3-effect-workflow PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 65)
+            add_test(NAME vst3-effect-determinism COMMAND kj-desktop --verify-effect-determinism
+                "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
+                "${CMAKE_BINARY_DIR}/vst3-verification")
+            set_tests_properties(vst3-effect-determinism PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 120)
         endif()
     endif()
     target_link_libraries(kj-desktop PRIVATE kj_platform)
