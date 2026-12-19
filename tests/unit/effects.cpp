@@ -299,11 +299,10 @@ TEST_CASE("Master-only edits protect unsaved content through history", "[persist
     SECTION("creation and allocator-only undo") { check_edit(add); }
     SECTION("saved chain") {
         workspace.commit({add, add});
-        const auto path = fs::current_path() / ("master-" + std::to_string(std::random_device{}()) + ".kj");
-        workspace.save(path);
+        std::stringstream file;
+        write_project(file, *workspace.view.project);
+        workspace.replace(read_project(file));
         REQUIRE_FALSE(workspace.dirty());
-        workspace.replace(load_project(path));
-        fs::remove(path);
         const auto slots = workspace.view.project->master_inserts;
         REQUIRE(slots.size() == 2);
         const auto id = slots.front().id;
