@@ -8,6 +8,7 @@
 int verify_vst3(const juce::File&, juce::File);
 int verify_external_vst3(const juce::File&, juce::File);
 int verify_vst3_effect(const juce::File&, juce::File);
+int verify_external_effect(const juce::File&, juce::File);
 #endif
 #endif
 
@@ -61,9 +62,10 @@ public:
         }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
         if (args.size() == 3 && (args[0] == "--verify-vst3" || args[0] == "--verify-external-vst3" ||
-                                 args[0] == "--verify-vst3-effect")) {
+                                 args[0] == "--verify-vst3-effect" || args[0] == "--verify-external-effect")) {
             const auto verify = args[0] == "--verify-vst3" ? verify_vst3 :
-                                args[0] == "--verify-vst3-effect" ? verify_vst3_effect : verify_external_vst3;
+                                args[0] == "--verify-vst3-effect" ? verify_vst3_effect :
+                                args[0] == "--verify-external-effect" ? verify_external_effect : verify_external_vst3;
             setApplicationReturnValue(verify(juce::File(args[1]), juce::File(args[2])));
             quit();
             return;

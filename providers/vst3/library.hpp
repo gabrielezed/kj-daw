@@ -62,8 +62,9 @@ std::vector<juce::File> find_modules(const juce::Array<juce::File>& roots, const
 // discovered plug-in when it is first chosen or when an open project needs it.
 class Library final : private juce::Timer {
 public:
-    Library(std::function<void(juce::String, bool)> on_status, std::function<void()> on_changed)
-        : status(std::move(on_status)), changed(std::move(on_changed)) {
+    Library(std::function<void(juce::String, bool)> on_status, std::function<void()> on_changed,
+            juce::File cache = cache_file())
+        : status(std::move(on_status)), changed(std::move(on_changed)), cache_path(std::move(cache)) {
         load_cache();
         startTimerHz(4);
     }
@@ -94,6 +95,15 @@ public:
             outcome = std::move(result);
         });
     }
+
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    int scan_fixture(const juce::File& bundle) {
+        auto result = scan({bundle}, modules, false, {});
+        modules = std::move(result.modules);
+        save_cache();
+        return result.rescanned;
+    }
+#endif
 
     void add_folder() {
         chooser = std::make_unique<juce::FileChooser>("Add a VST3 plug-in folder", juce::File{}, "*");
@@ -227,7 +237,7 @@ private:
     void notify(const juce::String& text, bool error) { if (status) status(text, error); }
 
     void load_cache() {
-        const auto cache = cache_file();
+        const auto& cache = cache_path;
         const auto bytes = cache.getSize();
         if (bytes <= 0 || bytes > cache_limit) return;
         const auto data = cache.loadFileAsString();
@@ -288,7 +298,7 @@ private:
             }
         }
         const auto contents = data.toString(juce::XmlElement::TextFormat().withoutHeader());
-        const auto destination = cache_file();
+        const auto& destination = cache_path;
         if (contents.getNumBytesAsUTF8() > static_cast<std::size_t>(cache_limit) ||
             destination.getParentDirectory().createDirectory().failed() || !destination.replaceWithText(contents))
             notify("The plug-in list could not be saved. KJ will scan again next time.", true);
@@ -296,6 +306,7 @@ private:
 
     std::function<void(juce::String, bool)> status;
     std::function<void()> changed;
+    juce::File cache_path;
     Modules modules;
     juce::StringArray folders;
     juce::StringPairArray load_failures;
