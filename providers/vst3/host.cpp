@@ -174,10 +174,9 @@ public:
         plugin->setNonRealtime(setup.offline);
         midi.ensureSize(16 * 1024);
         definition->restore(*plugin, state);
-        if (!setup.offline) {
-            for (auto* p : plugin->getParameters())
-                if (p->isAutomatable() && !p->isMetaParameter()) controls.emplace(parameter_id(*p), p);
-        }
+        // Live edits and AUTO-001 automation, which also drives offline renders, use these controls.
+        for (auto* p : plugin->getParameters())
+            if (p->isAutomatable() && !p->isMetaParameter()) controls.emplace(parameter_id(*p), p);
         plugin->setPlayHead(this);
     }
 

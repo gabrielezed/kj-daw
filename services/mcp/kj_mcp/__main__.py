@@ -48,7 +48,7 @@ class Discovery(Bound):
 class Query(Bound):
     kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "tempos", "meters", "timing", "selection",
                   "production", "meters_live", "devices", "assets", "resources", "patterns", "routing",
-                  "pattern_lanes", "pattern_placements", "ordinary_clips", "plugins"]
+                  "pattern_lanes", "pattern_placements", "ordinary_clips", "plugins", "automation"]
     base: Revision | None = None
     parent: Entity | None = None
     offset: int = Field(default=0, ge=0, le=100_000)
@@ -142,7 +142,8 @@ def build_server(client: LiveClient) -> Server:
                      "Supply a pattern ID for pattern_lanes. Assets lists project audio and resources lists track state. "
                      "meters_live reports signal peaks with transport.read. plugins lists discovered VST3 classes "
                      "(type, name, publisher, kind, loaded); pass a type to inserts.add or devices.assign-instrument "
-                     "and the desktop loads it on first use.",
+                     "and the desktop loads it on first use. automation lists parameter automation lanes "
+                     "(channelId, slotId, parameter, unit, points); edit them with automation.set.",
                      True, lambda a: client.query(**a.model_dump())),
         "kj_preview_transaction": (Transaction, "Validate an ordered batch against the exact session and base "
                                    "revision. Returns a receipt and provisional IDs without publishing. Editing "

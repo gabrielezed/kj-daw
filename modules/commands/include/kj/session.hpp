@@ -55,6 +55,8 @@ struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
 struct SetInsertParameter { std::uint64_t channel; SlotId slot; std::string parameter; ParameterValue value; };
 struct CheckpointInsertState { std::uint64_t channel; SlotId slot; DeviceState state; };
 struct SetMasterGain { int gain; };
+// Replaces one automation lane of a channel (0 master, a group or a track). No points removes it.
+struct SetAutomation { std::uint64_t channel; SlotId slot; std::string parameter; std::vector<AutomationPoint> points; };
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
 struct ReattachAudioAsset { AudioAssetId asset; std::shared_ptr<const AudioAssetContent> content; };
 struct RenameAudioAsset { AudioAssetId asset; std::string name; };
@@ -121,7 +123,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              RemovePatternPlacement,
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
-                             RemoveAudioRegion, SetInsertParameter, CheckpointInsertState>;
+                             RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

@@ -328,6 +328,7 @@ class LiveClient:
                   "routing": "routing.list", "patterns": "patterns.list", "pattern_lanes": "pattern-lanes.list",
                   "pattern_placements": "pattern-placements.list", "ordinary_clips": "clips.list-ordinary",
                   "plugins": "plugins.list",
+                  "automation": "automation.list",
                   "selection": "ui.selection.get"}[kind]
         if kind == "selection":
             if base is not None or parent is not None or offset != 0 or limit != 128:
@@ -358,6 +359,13 @@ class LiveClient:
             if kind == "plugins":
                 # Plug-in classes are addressed by their type string, not by a project ID.
                 if not isinstance(item.get("type"), str) or item.get("kind") not in ("instrument", "effect"):
+                    raise LiveError("response")
+                continue
+            if kind == "automation":
+                # Lanes are addressed by channel, slot and parameter. Channel and slot 0 are the master and the mixer.
+                decode_id(item.get("channelId"), allow_empty=item.get("channelKind") == "master")
+                decode_id(item.get("slotId"), allow_empty=True)
+                if not isinstance(item.get("parameter"), str) or not isinstance(item.get("points"), list):
                     raise LiveError("response")
                 continue
             # routing.list ends with the master bus, the only channel with ID 0.

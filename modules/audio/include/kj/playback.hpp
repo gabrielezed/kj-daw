@@ -156,6 +156,24 @@ struct Compensation {
 
 inline constexpr std::size_t no_delay_line = ~std::size_t{};
 
+// AUTO-001: one automation lane resolved to mix frames. Linear between points, held outside.
+struct AutomationCurve {
+    std::vector<std::uint64_t> frames;
+    std::vector<float> values;
+    bool empty() const noexcept { return frames.empty(); }
+    float at(std::uint64_t frame) const noexcept;
+};
+
+// A processor insert parameter driven by automation. Delivered once per mix block at the
+// arrangement position the stage hears.
+struct ParameterAutomation {
+    EffectLane* lane{};
+    std::string parameter;
+    AutomationCurve curve; // Millionths of the normalized range.
+    std::uint64_t upstream{};
+    mutable float delivered{-1};
+};
+
 struct ChannelRoute {
     std::size_t output{max_groups}, send{max_groups};
     float send_gain{};
@@ -164,6 +182,11 @@ struct ChannelRoute {
     // Compensation applied after the channel gain on its main output and its post-fader send.
     std::uint64_t output_delay{}, send_delay{};
     std::size_t output_line{no_delay_line}, send_line{no_delay_line};
+    // Automated channel level: centi-dB gain and permille pan curves, or the static values.
+    AutomationCurve gain_curve{}, pan_curve{};
+    float static_gain{}, static_pan{};
+    bool stereo{}, silent{};
+    bool automated() const noexcept { return !gain_curve.empty() || !pan_curve.empty(); }
 };
 
 struct GroupMix {
@@ -172,6 +195,7 @@ struct GroupMix {
     std::vector<EffectStage> chain;
     std::uint64_t input_latency{}, chain_latency{}, output_delay{};
     std::size_t output_line{no_delay_line};
+    AutomationCurve gain_curve{}; // Centi-dB.
 };
 
 struct MixPlan {
@@ -184,6 +208,8 @@ struct MixPlan {
     std::uint64_t latency{}, master_input_latency{}, master_chain_latency{};
     std::shared_ptr<Compensation> compensation{};
     std::vector<std::uint16_t> compensated_channels{}; // Processed every block to advance their lines.
+    AutomationCurve master_curve{}; // Centi-dB.
+    std::vector<ParameterAutomation> parameters{};
 };
 
 // True when both mixes delay the same edges by the same amounts, so delay state can carry over.

@@ -74,7 +74,7 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters,
-    production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list,
+    production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
     timing_position, selection, preview, commit, undo, redo,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters, transport_latency,
@@ -150,6 +150,7 @@ constexpr struct MethodInfo {
     {"pattern-placements.list", "project.read", "revision offset limit"},
     {"clips.list-ordinary", "project.read", "revision trackId offset limit"},
     {"plugins.list", "project.read", "revision offset limit"},
+    {"automation.list", "project.read", "revision offset limit"},
     {"timing.position", "project.read", "revision tick sampleRateHz"},
     {"ui.selection.get", "project.read", ""},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -372,7 +373,7 @@ struct LiveSession::Request {
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
             if (method == request_scopes) scopes = parse_scopes(header.word());
         }
-        if ((method >= tracks && method <= plugins_list) || method == transport_meters) {
+        if ((method >= tracks && method <= automation_list) || method == transport_meters) {
             base = header.integer<Revision>();
             if (method == clips || method == notes || method == source_notes || method == ordinary_clips ||
                 method == lanes_list) parent = header.integer<std::uint64_t>();
@@ -805,6 +806,25 @@ juce::var LiveSession::dispatch(const Request& r) {
             return object({{"type", juce::String(offer.type)}, {"name", juce::String(offer.name)},
                 {"publisher", juce::String(offer.publisher)}, {"kind", offer.instrument ? "instrument" : "effect"},
                 {"loaded", DeviceOffers::loaded(state.devices, offer.type)}});
+        }));
+    }
+    if (r.method == automation_list) {
+        // AUTO-001 lanes of every channel: tracks, then groups, then the master (channel 0).
+        struct Lane { std::uint64_t channel; const char* kind; const Automation* lane; };
+        std::vector<Lane> lanes;
+        for (const auto& track : snapshot.project->tracks)
+            for (const auto& lane : track.automation) lanes.push_back({track.id.value, "track", &lane});
+        for (const auto& group : snapshot.project->groups)
+            for (const auto& lane : group.automation) lanes.push_back({group.id.value, "group", &lane});
+        for (const auto& lane : snapshot.project->master_automation) lanes.push_back({0, "master", &lane});
+        return reply(page(snapshot.revision, lanes, r.offset, r.count, [&](const Lane& item) {
+            juce::Array<var> points;
+            for (const auto& point : item.lane->points)
+                points.add(object({{"tick", number(static_cast<std::uint64_t>(point.at.value))}, {"value", point.value}}));
+            return object({{"channelId", number(item.channel)}, {"channelKind", item.kind},
+                {"slotId", number(item.lane->slot.value)}, {"parameter", juce::String(item.lane->parameter)},
+                {"unit", item.lane->slot.value ? "millionths" : item.lane->parameter == "pan" ? "permille" : "centi-dB"},
+                {"points", points}});
         }));
     }
     if (r.method == routing_list) {

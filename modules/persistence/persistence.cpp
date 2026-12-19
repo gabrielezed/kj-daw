@@ -111,7 +111,9 @@ Project read_records(std::istream& stream, unsigned format) {
     Pattern* pattern = nullptr;
     bool pattern_section = false;
     std::size_t device_bytes{};
-    const auto record_limit = format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points;
+    const auto record_limit = (format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points) +
+        (format >= 11 ? max_automation_lanes + max_automation_points : 0);
+    Automation* lane = nullptr;
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -122,8 +124,18 @@ Project read_records(std::istream& stream, unsigned format) {
             break;
         }
         if (count == record_limit) throw Error(ErrorCode::limit, "Too many project records");
-        if (format >= 7 && kind == "pattern" && project.pattern_placements.empty()) {
+        if (format >= 11 && kind == "automation" && (track || group || master) && !pattern_section) {
+            // Format 11: an automation lane of the current track, group or master, followed by its points.
+            auto& lanes = track ? track->automation : group ? group->automation : project.master_automation;
+            if (lanes.size() >= max_automation_lanes) throw Error(ErrorCode::limit, "Too much automation");
+            lanes.push_back({{record.integer<std::uint64_t>()}, record.name(), {}});
+            lane = &lanes.back();
+        } else if (format >= 11 && kind == "point" && lane) {
+            if (lane->points.size() >= max_automation_points) throw Error(ErrorCode::limit, "Too much automation");
+            lane->points.push_back({{record.integer<std::int64_t>()}, record.integer<int>()});
+        } else if (format >= 7 && kind == "pattern" && project.pattern_placements.empty()) {
             pattern_section = true;
+            lane = nullptr;
             project.patterns.push_back({{record.integer<std::uint64_t>()}, record.name(),
                                         {record.integer<std::int64_t>()}, {}});
             pattern = &project.patterns.back();
@@ -143,11 +155,13 @@ Project read_records(std::istream& stream, unsigned format) {
             project.groups.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<int>()});
             group = &project.groups.back();
             track = nullptr;
+            lane = nullptr;
         } else if (format >= 10 && kind == "master" && !master) {
             // Format 10 writes the master insert chain after the groups.
             master = true;
             track = nullptr;
             group = nullptr;
+            lane = nullptr;
         } else if (format >= 8 && kind == "insert" && (track || group || master)) {
             auto& chain = track ? track->inserts : group ? group->inserts : project.master_inserts;
             if (chain.size() >= max_chain) throw Error(ErrorCode::limit, "Too many inserts");
@@ -207,6 +221,7 @@ Project read_records(std::istream& stream, unsigned format) {
             project.tracks.push_back({{record.integer<std::uint64_t>()}, record.name(), {}});
             routed = arranged = false;
             track = &project.tracks.back();
+            lane = nullptr;
             if (format >= 4) {
                 track->mix = {record.integer<int>(), record.integer<int>(), flag(record), flag(record)};
             }
@@ -339,6 +354,13 @@ void write_project(std::ostream& stream, const Project& project) {
             if (!slot.state.type.empty()) write_device("insert-device", slot.state);
         }
     };
+    const auto automation = [&](const std::vector<Automation>& lanes) {
+        for (const auto& item : lanes) {
+            emit([&](auto& line) { line << "automation " << item.slot.value << ' ' << std::quoted(item.parameter) << '\n'; });
+            for (const auto& point : item.points)
+                emit([&](auto& line) { line << "point " << point.at.value << ' ' << point.value << '\n'; });
+        }
+    };
     for (const auto& track : project.tracks) {
         const auto& device = track.instrument;
         emit([&](auto& line) {
@@ -368,16 +390,19 @@ void write_project(std::ostream& stream, const Project& project) {
                      << clip.start.value << ' ' << clip.length.value << ' ' << clip.source.value << '\n';
             });
         }
+        automation(track.automation);
     }
     for (const auto& group : project.groups) {
         emit([&](auto& line) {
             line << "group " << group.id.value << ' ' << std::quoted(group.name) << ' ' << group.gain << '\n';
         });
         inserts(group.inserts);
+        automation(group.automation);
     }
-    if (!project.master_inserts.empty()) {
+    if (!project.master_inserts.empty() || !project.master_automation.empty()) {
         emit([](auto& line) { line << "master\n"; });
         inserts(project.master_inserts);
+        automation(project.master_automation);
     }
     for (const auto& pattern : project.patterns) {
         emit([&](auto& line) {
