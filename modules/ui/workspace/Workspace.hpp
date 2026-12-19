@@ -179,7 +179,7 @@ private:
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, fx_editor_window;
+    std::unique_ptr<juce::DocumentWindow> fx_window, fx_editor_window, settings_window;
     EditorSession fx_session;
     std::uint64_t fx_owner{}, fx_editor_id{}, fx_generation{};
     SlotId fx_slot{};

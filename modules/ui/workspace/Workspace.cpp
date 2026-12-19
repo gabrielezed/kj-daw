@@ -1,5 +1,6 @@
 #include "Workspace.hpp"
 #include "AudioImport.hpp"
+#include "../core/FloatingWindow.hpp"
 #include <kj_build_identity.hpp>
 
 #include <charconv>
@@ -443,6 +444,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 }
 
 Workspace::~Workspace() {
+    settings_window.reset();
     close_fx_editor();
     fx_window.reset();
     close_device_editor();
@@ -1616,13 +1618,21 @@ void Workspace::show_properties(juce::Point<int> anchor) {
 }
 
 namespace {
-class DeviceWindow final : public juce::DocumentWindow {
+// FX chains and plug-in editors float over the main window without their own taskbar or Alt+Tab entry.
+class DeviceWindow final : public FloatingWindow {
 public:
-    DeviceWindow(juce::String title, std::function<void()> close)
-        : DocumentWindow(std::move(title), juce::Colours::lightgrey, closeButton), close(std::move(close)) {
+    DeviceWindow(juce::String title, std::function<void()> close, bool resizable = true)
+        : FloatingWindow(std::move(title), juce::Colours::lightgrey, closeButton), close(std::move(close)) {
         setUsingNativeTitleBar(true);
-        setResizable(true, true);
-        setResizeLimits(400, 180, 8192, 8192);
+        setResizable(resizable, resizable);
+        if (resizable) setResizeLimits(400, 180, 8192, 8192);
+        place_on_desktop();
+    }
+    bool escape_closes{};
+    bool keyPressed(const juce::KeyPress& key) override {
+        if (!escape_closes || key != juce::KeyPress::escapeKey) return FloatingWindow::keyPressed(key);
+        closeButtonPressed();
+        return true;
     }
     void closeButtonPressed() override {
         auto callback = close;
@@ -1977,16 +1987,19 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
 
 void Workspace::audio_settings() {
     transport.open();
-    juce::DialogWindow::LaunchOptions options;
-    options.dialogTitle = "Audio Settings";
-    options.dialogBackgroundColour = theme.colors.panel;
-    options.componentToCentreAround = this;
-    options.content.setOwned(new AudioSettings(transport, dark));
-
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.launchAsync();
+    if (settings_window) {
+        settings_window->toFront(true);
+        return;
+    }
+    juce::Component::SafePointer<Workspace> guard(this);
+    auto window = std::make_unique<DeviceWindow>("Audio Settings", [guard] { if (guard) guard->settings_window.reset(); }, false);
+    window->escape_closes = true;
+    window->setBackgroundColour(theme.colors.panel);
+    window->setContentOwned(new AudioSettings(transport, dark), true);
+    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+    settings_window = std::move(window);
+    settings_window->setVisible(true);
+    settings_window->toFront(true);
 }
 
 void Workspace::edit_selection(int action) {

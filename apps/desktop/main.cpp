@@ -1,4 +1,5 @@
 #include "workspace/Workspace.hpp"
+#include "core/FloatingWindow.hpp"
 #include "examples.hpp"
 #include <kj/composition.hpp>
 #ifdef KJ_VST3_HOST
@@ -25,8 +26,10 @@ public:
         centreWithSize(1280, 800);
         if (preferences) restoreWindowStateFromString(preferences->getValue("windowState"));
         setVisible(true);
+        kj::ui::set_main_window(this);
         body->grabKeyboardFocus();
     }
+    ~Window() override { kj::ui::set_main_window(nullptr); }
     void closeButtonPressed() override { close(); }
     void close() {
         body->request_app_close([this] {
@@ -47,6 +50,7 @@ public:
     const juce::String getApplicationVersion() override { return KJ_VERSION; }
 
     void initialise(const juce::String& command) override {
+        juce::LookAndFeel::setDefaultLookAndFeel(&secondary_alerts);
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
 #ifdef KJ_VST3_HOST
@@ -199,10 +203,12 @@ public:
         external.reset();
 #endif
         properties.saveIfNeeded();
+        juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
     }
     void systemRequestedQuit() override { if (window) window->close(); else quit(); }
 
 private:
+    kj::ui::SecondaryAlerts<> secondary_alerts;
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     std::unique_ptr<kj::ui::Workspace> asset_verification;
 #endif
