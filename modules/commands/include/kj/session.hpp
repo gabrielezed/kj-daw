@@ -159,6 +159,9 @@ public:
                        std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) const;
     EditResult commit(Revision base, std::span<const Command> commands,
                       std::size_t creation_limit = std::numeric_limits<std::size_t>::max());
+    // Commits as part of the latest undo step, for an edit made of dependent batches.
+    EditResult amend(Revision base, std::span<const Command> commands,
+                     std::size_t creation_limit = std::numeric_limits<std::size_t>::max());
     Snapshot undo(Revision base);
     Snapshot redo(Revision base);
     SessionHistory history() const;

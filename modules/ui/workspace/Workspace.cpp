@@ -948,6 +948,10 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(make_unique, "Make Unique", state.selection.clip.value != 0 || state.selection.pattern_placement.value != 0);
         m.addItem(split_items, "Split at Playhead    S");
         m.addItem(item_properties, "Item Properties...    F2", arranging && state.selection.regions.size() == 1);
+        const bool timed = arranging && arrangement.time_selection.has_value();
+        m.addItem(split_time_selection, "Split at Time Selection    Shift+S", timed);
+        m.addItem(trim_time_selection, "Trim Items to Time Selection", timed);
+        m.addItem(delete_time_selection, "Delete Contents of Time Selection    Ctrl+Del", timed);
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
@@ -1019,6 +1023,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     const bool ctrl = key.getModifiers().isCommandDown() || key.getModifiers().isCtrlDown();
     if (code == juce::KeyPress::escapeKey) {
         if (rack.cancel() || arrangement.cancel() || roll.cancel()) return true;
+        if (!state.selection.piano && arrangement.clear_time_selection()) return true;
         if (rack_window.isVisible()) { dispatch(channel_rack); return true; }
         return false;
     }
@@ -1075,7 +1080,11 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         return true;
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 's' || code == 'S')) {
-        dispatch(split_items);
+        dispatch(shift ? split_time_selection : split_items);
+        return true;
+    }
+    if (ctrl && !shift && code == juce::KeyPress::deleteKey && arrangement.time_selection && !state.selection.piano) {
+        dispatch(delete_time_selection);
         return true;
     }
     if (code == juce::KeyPress::F2Key && !key.getModifiers().isAnyModifierKeyDown()) { dispatch(item_properties); return true; }
@@ -1231,6 +1240,8 @@ void Workspace::dispatch(int action) {
             else if (selected.value) report("Select a track that has subtracks to change its folder view.", false);
         } else if (action == reset_track_layout) arrangement.reset_track_heights();
         else if (action == versions_view) show_versions();
+        else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
+            edit_time_selection(action);
         else if (action == item_properties) {
             if (state.selection.regions.size() != 1) report("Select one audio item to edit its properties.", false);
             else {
@@ -1480,6 +1491,81 @@ void Workspace::split_at_playhead() {
     rack.cancel(); roll.cancel(); arrangement.cancel();
     state.commit(commands, state.view.revision);
     report("Split " + juce::String(commands.size()) + (commands.size() == 1 ? " item" : " items"), false);
+}
+
+// Splits items at the time selection edges, then keeps or removes the pieces inside it as one undo step.
+// The scope matches Split at Playhead: selected items, else the selected track, else every track.
+void Workspace::edit_time_selection(int action) {
+    if (!arrangement.time_selection) { report("Drag in the ruler to make a time selection.", false); return; }
+    const auto [from, to] = *arrangement.time_selection;
+    const auto* project = state.view.project.get();
+    const auto& chosen = state.selection;
+    const bool any = !chosen.clips.empty() || !chosen.regions.empty();
+    struct Span { std::uint64_t id; bool clip; std::int64_t start, end; };
+    std::vector<Span> items;
+    std::set<std::uint64_t> before;
+    for (const auto& track : project->tracks) {
+        const bool scoped = any || !chosen.track.value || chosen.track == track.id;
+        for (const auto& clip : track.clips) {
+            before.insert(clip.id.value);
+            if (scoped && (!any || chosen.clips.contains(clip.id)))
+                items.push_back({clip.id.value, true, clip.start.value, clip.start.value + clip.length.value});
+        }
+        for (const auto& region : track.regions) {
+            before.insert(region.id.value);
+            if (scoped && (!any || chosen.regions.contains(region.id)))
+                items.push_back({region.id.value, false, region.start.value, region_end(*project, region).value});
+        }
+    }
+    std::vector<Command> splits;
+    std::set<std::uint64_t> touched;
+    for (const auto& item : items) {
+        const bool overlaps = item.start < to.value && item.end > from.value;
+        // Only explicitly selected items that lie wholly outside are removed by Trim.
+        if (!overlaps && !(any && action == trim_time_selection)) continue;
+        touched.insert(item.id);
+        // The head keeps its ID, so split at the later edge first.
+        for (const auto at : {to, from})
+            if (item.start < at.value && at.value < item.end) {
+                if (item.clip) splits.emplace_back(SplitClip{{item.id}, at});
+                else splits.emplace_back(SplitAudioRegion{{item.id}, at});
+            }
+    }
+    if (touched.empty()) { report("No items in the time selection.", false); return; }
+    rack.cancel(); roll.cancel(); arrangement.cancel();
+    try {
+        const bool split = !splits.empty();
+        if (split) state.commit(splits, state.view.revision);
+        if (action == split_time_selection) {
+            report("Split " + juce::String(static_cast<int>(splits.size())) + " times at the time selection", false);
+            return;
+        }
+        std::vector<Command> removals;
+        project = state.view.project.get();
+        const auto pick = [&](std::uint64_t id, std::int64_t start, std::int64_t end) {
+            if (!touched.contains(id) && before.contains(id)) return false;
+            const bool inside = start >= from.value && end <= to.value;
+            return action == trim_time_selection ? !inside : inside;
+        };
+        for (const auto& track : project->tracks) {
+            for (const auto& clip : track.clips)
+                if (pick(clip.id.value, clip.start.value, clip.start.value + clip.length.value)) removals.emplace_back(RemoveClip{clip.id});
+            for (const auto& region : track.regions)
+                if (pick(region.id.value, region.start.value, region_end(*project, region).value))
+                    removals.emplace_back(RemoveAudioRegion{region.id});
+        }
+        if (!removals.empty()) {
+            if (split) state.amend(removals);
+            else state.commit(removals, state.view.revision);
+        }
+        state.selection.clips.clear();
+        state.selection.regions.clear();
+        state.selection.clip = {};
+        state.publish();
+        report(action == trim_time_selection ? "Trimmed items to the time selection" : "Deleted the time selection contents", false);
+    } catch (const std::exception& e) {
+        report(e.what());
+    }
 }
 
 void Workspace::request_app_close(std::function<void()> continuation) {
@@ -2395,6 +2481,20 @@ bool Workspace::nudge(const juce::KeyPress& key) {
             Tick{placed->start.value + horizontal * std::max<std::int64_t>(1, arrangement.snap)};
         try { state.commit({MovePatternPlacement{placed->id, start}}); }
         catch (const std::exception& e) { report(e.what()); }
+        return true;
+    }
+    // Selected audio items move by the grid step, or by a bar with bar snapping.
+    if (horizontal != 0 && !state.selection.piano && !state.selection.regions.empty() && state.selection.clips.empty()) {
+        std::vector<Command> moves;
+        for (const auto& track : state.view.project->tracks)
+            for (const auto& region : track.regions) {
+                if (!state.selection.regions.contains(region.id)) continue;
+                const auto target = arrangement.snap_bars ?
+                    (horizontal > 0 ? state.meter().next_bar(region.start) : state.meter().previous_bar(region.start)) :
+                    Tick{region.start.value + horizontal * std::max<std::int64_t>(1, arrangement.snap)};
+                moves.emplace_back(MoveAudioRegion{region.id, track.id, {std::clamp<std::int64_t>(target.value, 0, max_tick - 1)}});
+            }
+        try { state.commit(moves, state.view.revision); } catch (const std::exception& e) { report(e.what()); }
         return true;
     }
     const auto view = state.selection.editing(*state.view.project);

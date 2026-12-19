@@ -124,4 +124,18 @@ TEST_CASE("Item properties survive save, load and the edit API", "[unit][items]"
     CHECK(loaded.tracks[0].regions == state.project->tracks[0].regions);
 }
 
+TEST_CASE("Amended edits undo as one step", "[unit][items]") {
+    const auto catalog = empty();
+    Session session(Project{"Amend", 120'000, 1, {}}, catalog);
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id;
+    state = session.commit(state.revision, std::array<Command, 1>{SplitAudioRegion{region, {960}}}).state;
+    const auto tail = state.project->tracks[0].regions[1].id;
+    state = session.amend(state.revision, std::array<Command, 1>{RemoveAudioRegion{tail}}).state;
+    CHECK(state.project->tracks[0].regions.size() == 1);
+    state = session.undo(state.revision);
+    REQUIRE(state.project->tracks[0].regions.size() == 1);
+    CHECK(state.project->tracks[0].regions[0].frames == 8000);
+}
+
 } // namespace

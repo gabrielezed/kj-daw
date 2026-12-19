@@ -30,6 +30,7 @@ enum Action {
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, add_plugin_folder, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
+    split_time_selection, trim_time_selection, delete_time_selection,
     example_action = 1000
 };
 
@@ -339,6 +340,7 @@ private:
     void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});
     void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {});
     void audio_settings();
+    void edit_time_selection(int action);
     void remember_audio_device();
     void show_properties(juce::Point<int> anchor);
     void close_properties();
