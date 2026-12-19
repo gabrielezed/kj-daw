@@ -3,6 +3,7 @@
 ## 2026-12-19
 
 - Owner accepted [ADR-031](../decisions/0031-serial-compensation-proposal.md). Updated [playback](playback.md) and [render](render.md) for phase 1 compensation and seek reset. See [evidence](../verification/mix-002-compensation.md).
+- Added arrangement clipboard and snap toggle shortcuts to the [interaction model](../design/interaction-model.md), `plugins.list` to the [live protocol](../engineering/live-protocol.md) and the [agent skill](../../services/mcp/skills/kj-daw/SKILL.md).
 
 - Reviewed integrated e76c0cc and the [master guard](../verification/windows-mix-foundation.md) at 9f70051. PR #18 covers workspace, storage, providers, editor, playback, render and evidence drift. [ADR-031](../decisions/0031-serial-compensation-proposal.md) remains proposed.
 

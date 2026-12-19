@@ -74,7 +74,7 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters,
-    production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips,
+    production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list,
     timing_position, selection, preview, commit, undo, redo,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters, transport_latency,
@@ -149,6 +149,7 @@ constexpr struct MethodInfo {
     {"pattern-lanes.list", "project.read", "revision patternId offset limit"},
     {"pattern-placements.list", "project.read", "revision offset limit"},
     {"clips.list-ordinary", "project.read", "revision trackId offset limit"},
+    {"plugins.list", "project.read", "revision offset limit"},
     {"timing.position", "project.read", "revision tick sampleRateHz"},
     {"ui.selection.get", "project.read", ""},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -290,6 +291,15 @@ var musical_location(const MusicalPosition& location) {
         {"denominator", int(location.meter.denominator)}});
 }
 
+// Loads discovered plug-in types that a batch adds or assigns, as choosing them in the desktop does.
+// A type nothing offers is left for the command's own validation to reject.
+void load_offered(WorkspaceState& state, const std::vector<Command>& commands) {
+    for (const auto& command : commands) {
+        if (const auto* insert = std::get_if<AddInsert>(&command)) state.offers.ensure(state.devices, insert->type);
+        else if (const auto* assign = std::get_if<AssignInstrument>(&command)) state.offers.ensure(state.devices, assign->type);
+    }
+}
+
 var runtime_status(const Transport& transport, const WorkspaceState& state, const std::string& session) {
     const auto& snapshot = state.view;
     const auto position = transport.observation();
@@ -361,7 +371,7 @@ struct LiveSession::Request {
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
             if (method == request_scopes) scopes = parse_scopes(header.word());
         }
-        if ((method >= tracks && method <= ordinary_clips) || method == transport_meters) {
+        if ((method >= tracks && method <= plugins_list) || method == transport_meters) {
             base = header.integer<Revision>();
             if (method == clips || method == notes || method == source_notes || method == ordinary_clips ||
                 method == lanes_list) parent = header.integer<std::uint64_t>();
@@ -783,6 +793,16 @@ juce::var LiveSession::dispatch(const Request& r) {
             return object({{"id", number(track.id.value)}, {"name", juce::String(track.name)}});
         }));
     }
+    if (r.method == plugins_list) {
+        // Discovered plug-in classes, loaded or not. inserts.add and devices.assign-instrument load an
+        // offered type on first use, as choosing it in the desktop does.
+        auto offers = state.offers.list ? state.offers.list() : std::vector<DeviceOffer>{};
+        return reply(page(snapshot.revision, offers, r.offset, r.count, [&](const DeviceOffer& offer) {
+            return object({{"type", juce::String(offer.type)}, {"name", juce::String(offer.name)},
+                {"publisher", juce::String(offer.publisher)}, {"kind", offer.instrument ? "instrument" : "effect"},
+                {"loaded", DeviceOffers::loaded(state.devices, offer.type)}});
+        }));
+    }
     if (r.method == routing_list) {
         const auto slots = [&](const std::vector<Insert>& chain) {
             juce::Array<var> values;
@@ -877,6 +897,7 @@ juce::var LiveSession::dispatch(const Request& r) {
                 {"duration", tick_value(note.data.duration)}, {"pitch", int(note.data.pitch)}, {"velocity", int(note.data.velocity)}});
         }));
     }
+    if (r.method == preview || r.method == commit) load_offered(state, r.commands);
     if (r.method == preview) {
         const auto candidate = state.preview(r.commands, r.base, creation_limit);
         return reply(object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
@@ -938,6 +959,7 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                 audio.check_capacity();
                 RenderSource source{current.project, session_id, r.base, {}};
                 if (r.candidate) {
+                    load_offered(state, r.commands);
                     source.project = state.preview(r.commands, r.base, creation_limit).state.project;
                     source.candidate = platform::LocalPipe::random_id();
                 }

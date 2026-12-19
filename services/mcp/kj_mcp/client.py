@@ -327,6 +327,7 @@ class LiveClient:
                   "assets": "assets.list", "resources": "resources.tracks",
                   "routing": "routing.list", "patterns": "patterns.list", "pattern_lanes": "pattern-lanes.list",
                   "pattern_placements": "pattern-placements.list", "ordinary_clips": "clips.list-ordinary",
+                  "plugins": "plugins.list",
                   "selection": "ui.selection.get"}[kind]
         if kind == "selection":
             if base is not None or parent is not None or offset != 0 or limit != 128:
@@ -354,6 +355,11 @@ class LiveClient:
         for item in result["items"]:
             if not isinstance(item, dict):
                 raise LiveError("response")
+            if kind == "plugins":
+                # Plug-in classes are addressed by their type string, not by a project ID.
+                if not isinstance(item.get("type"), str) or item.get("kind") not in ("instrument", "effect"):
+                    raise LiveError("response")
+                continue
             # routing.list ends with the master bus, the only channel with ID 0.
             decode_id(item.get("id"), allow_empty=kind == "routing" and item.get("kind") == "master")
             for key in ("sourceId", "trackId", "patternId"):

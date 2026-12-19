@@ -27,6 +27,7 @@ enum Action {
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, add_plugin_folder, plugin_report,
+    cut_items, toggle_snap,
     example_action = 1000
 };
 
@@ -260,6 +261,18 @@ private:
     std::jthread export_job;
     std::jthread asset_job;
     std::vector<NoteData> clipboard;
+    // Arrangement items copied with Ctrl+C or Ctrl+X. Positions are relative to the earliest item and
+    // tracks to the topmost one, so a paste lands at the playhead on the selected track.
+    struct ItemClipboard {
+        struct Clip { ClipId id; SourceId source; std::string name; std::int64_t offset; std::size_t row; };
+        struct Region { AudioAssetId asset; std::uint64_t offset, frames; std::int64_t at; std::size_t row; };
+        std::vector<Clip> clips;
+        std::vector<Region> regions;
+        bool empty() const { return clips.empty() && regions.empty(); }
+    } items;
+    int snap_restore{1}; // Last snap resolution, restored when snapping is toggled back on.
+    void copy_items(bool cut);
+    void paste_items();
     juce::String message;
     bool warning{};
     bool export_busy{};
