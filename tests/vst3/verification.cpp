@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "library.hpp"
 #include <kj/asset_media.hpp>
 #include <kj/playback.hpp>
