@@ -10,10 +10,10 @@
 namespace kj {
 
 inline constexpr std::size_t max_audio_assets = 1024;
-inline constexpr std::size_t max_audio_asset_bytes = 16 * 1024 * 1024;
-inline constexpr std::size_t max_audio_asset_samples = 8 * 1024 * 1024;
+inline constexpr std::size_t max_audio_asset_bytes = std::size_t{2} * 1024 * 1024 * 1024;
+inline constexpr std::size_t max_audio_asset_samples = max_audio_asset_bytes / sizeof(float);
 inline constexpr unsigned min_audio_asset_rate = 8000, max_audio_asset_rate = 192000;
-inline constexpr unsigned max_audio_asset_seconds = 120, max_audio_asset_channels = 2;
+inline constexpr unsigned max_audio_asset_channels = 2;
 inline constexpr std::size_t asset_waveform_bins = 128;
 struct AssetWaveformBin { float low{}, high{}; };
 

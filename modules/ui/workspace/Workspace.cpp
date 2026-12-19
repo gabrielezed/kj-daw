@@ -1,4 +1,5 @@
 #include "Workspace.hpp"
+#include "AudioImport.hpp"
 #include <kj_build_identity.hpp>
 
 #include <charconv>
@@ -36,6 +37,8 @@ juce::File output_file(const juce::File& selected, const char* extension) {
         throw Error(ErrorCode::io, "The file with the added extension exists. Select it explicitly to overwrite.");
     return candidate;
 }
+
+juce::String bpm_text(unsigned bpm) { return juce::String(bpm / 1000.0, bpm % 1000 ? 3 : 0) + " BPM"; }
 
 void label(juce::Label& l, juce::String title, float size, bool bold = false) {
     l.setTitle(title);
@@ -188,8 +191,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     for (juce::Component* component : std::initializer_list<juce::Component*>{
          &menu, &arrangement, &roll, &splitter, &play_button, &stop_button, &add_button,
          &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out,
-         &piano_button, &patterns_button, &assets_button, &conductor_button, &audio_button, &tempo, &snap, &tool, &lane_height,
-         &position, &elapsed, &tempo_label, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
+         &piano_button, &patterns_button, &assets_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
+         &position, &elapsed, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
     for (auto* button : {&production_button, &mixing, &instruments_button, &rack_button, &notes_button})
         addAndMakeVisible(button);
@@ -245,18 +248,6 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 
     arrange_zoom_out.setTitle("Zoom arrangement out"); arrange_zoom_in.setTitle("Zoom arrangement in");
     roll_zoom_out.setTitle("Zoom piano roll out"); roll_zoom_in.setTitle("Zoom piano roll in");
-    tempo.setTitle("Initial tempo in BPM");
-    tempo.setInputRestrictions(8, "0123456789.");
-    tempo.setJustification(juce::Justification::centred);
-    tempo.onTextChange = [this] { if (!tempo_edit_base) tempo_edit_base = state.view.revision; };
-    tempo.onReturnKey = [this] { tempo_entered(); grabKeyboardFocus(); };
-    tempo.onFocusLost = [this] { tempo_entered(); };
-    tempo.onEscapeKey = [this] {
-        tempo_edit_base.reset();
-        tempo.setText(juce::String(state.view.project->initial_tempo() / 1000.0, 3), false);
-        grabKeyboardFocus();
-    };
-
     snap.setTitle("Snap resolution");
     snap.addItem("Snap 1/16", 1); snap.addItem("Snap 1/8", 2);
     snap.addItem("Snap 1/4", 3); snap.addItem("Snap Bar", 4); snap.addItem("Snap Off", 5);
@@ -292,9 +283,21 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     position.setTitle("Musical position");
     label(elapsed, "0:00.000", 16);
     elapsed.setTitle("Elapsed time");
-    label(tempo_label, "Initial BPM", 13, true);
     label(effective_tempo, "120 BPM", 15, true);
     effective_tempo.setTitle("BPM at playhead");
+    effective_tempo.setTooltip("Double-click to edit the active tempo point");
+    effective_tempo.setEditable(false, true, false);
+    effective_tempo.onEditorShow = [this] {
+        const auto& points = state.view.project->tempos;
+        tempo_point = *std::prev(std::ranges::upper_bound(points, transport.position(), {}, &TempoPoint::start));
+        tempo_edit_base = state.view.revision;
+        auto& editor = *effective_tempo.getCurrentTextEditor();
+        editor.setInputRestrictions(7, "0123456789.,");
+        editor.setJustification(juce::Justification::centred);
+        editor.setText(juce::String(tempo_point.milli_bpm / 1000.0, tempo_point.milli_bpm % 1000 ? 3 : 0), false);
+        editor.selectAll();
+    };
+    effective_tempo.onTextChange = [this] { tempo_entered(); };
     label(meter, "4/4", 14, true);
     meter.setTitle("Time signature at playhead");
     label(arrange_title, "TIMELINE", 12, true);
@@ -463,10 +466,8 @@ void Workspace::resized() {
     place(position, transport_row, 94 + space);
     place(elapsed, transport_row, 92 + space);
     place(playback_target, transport_row, 84);
-    transport_row.removeFromLeft(std::max(0, transport_row.getWidth() - 504));
+    transport_row.removeFromLeft(std::max(0, transport_row.getWidth() - 360));
     transport_row = transport_row.reduced(0, 5);
-    place(tempo_label, transport_row, getWidth() < 960 ? 0 : 78);
-    place(tempo, transport_row, 70);
     place(effective_tempo, transport_row, 90);
     place(meter, transport_row, 55 + space);
     place(snap, transport_row, 116);
@@ -579,7 +580,6 @@ void Workspace::change_theme() {
     position.setColour(juce::Label::textColourId, theme.colors.accent);
     elapsed.setColour(juce::Label::textColourId, theme.colors.muted);
     playback_target.setColour(juce::Label::textColourId, theme.colors.accent);
-    tempo.applyColourToAllText(theme.colors.ink);
     inspector.apply_theme(theme.colors);
     patterns.apply_theme();
     assets.apply_theme();
@@ -614,6 +614,7 @@ void Workspace::refresh() {
         current_generation = state.generation;
         close_properties();
         layout_revision = ~Revision{};
+        effective_tempo.hideEditor(true);
         tempo_edit_base.reset();
         arrangement.reset();
         transport.replace_workspace();
@@ -628,8 +629,6 @@ void Workspace::refresh() {
         if (instrument_editor.isShowing()) instrument_editor.refresh();
         else inspector.refresh();
     }
-    if (!tempo_edit_base)
-        tempo.setText(juce::String(state.view.project->initial_tempo() / 1000.0, 3), false);
     const auto v = state.selection.editing(*state.view.project);
     if (audition_track) {
         const auto& tracks = state.view.project->tracks;
@@ -753,7 +752,8 @@ void Workspace::timerCallback() {
     const auto location = state.meter().position(now);
     const auto bpm = state.elapsed().tempo_at(now);
     position.setText((in_arrangement ? "" : "Loop ") + musical_position(location), juce::dontSendNotification);
-    effective_tempo.setText(juce::String(bpm / 1000.0, bpm % 1000 ? 3 : 0) + " BPM", juce::dontSendNotification);
+    if (!effective_tempo.isBeingEdited())
+        effective_tempo.setText(bpm_text(bpm), juce::dontSendNotification);
     meter.setText(juce::String(location.meter.numerator) + "/" + juce::String(location.meter.denominator), juce::dontSendNotification);
     elapsed.setText(juce::String(milliseconds / 60'000) + ":" +
                     juce::String((milliseconds / 1000) % 60).paddedLeft('0', 2) + "." +
@@ -771,17 +771,18 @@ void Workspace::timerCallback() {
 
 void Workspace::tempo_entered() {
     const auto base = std::exchange(tempo_edit_base, std::nullopt);
-    const auto result = Inspector::parse(tempo.getText());
+    const auto result = Inspector::parse(effective_tempo.getText().replaceCharacter(',', '.'));
     if (!result || *result < min_tempo / 1000.0 || *result > max_tempo / 1000.0) {
         report("Tempo must be between 10 and 999 BPM.");
     } else {
         const auto milli = static_cast<unsigned>(std::lround(*result * 1000));
-        if (milli != state.view.project->initial_tempo()) {
-            const std::array commands{Command{EditTempoPoint{state.view.project->tempos.front().id, milli}}};
-            try { state.commit(commands, base.value_or(state.view.revision)); } catch (const std::exception& e) { report(e.what()); }
+        if (base && milli != tempo_point.milli_bpm) {
+            const std::array commands{Command{EditTempoPoint{tempo_point.id, milli}}};
+            try { state.commit(commands, *base); } catch (const std::exception& e) { report(e.what()); }
         }
     }
-    tempo.setText(juce::String(state.view.project->initial_tempo() / 1000.0, 3), false);
+    const auto bpm = state.elapsed().tempo_at(transport.position());
+    effective_tempo.setText(bpm_text(bpm), juce::dontSendNotification);
 }
 
 juce::StringArray Workspace::getMenuBarNames() {
@@ -804,7 +805,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
         m.addSeparator();
-        m.addItem(import_tracks, "Import WAV as Tracks...", !asset_busy);
+        m.addItem(import_tracks, "Import Audio as Tracks...", !asset_busy);
         m.addItem(import_audio, "Import Audio Assets...", !asset_busy);
         m.addItem(export_wave, "Export Stereo WAV...", !export_busy);
         m.addItem(export_reference_wave, "Export Reference Mono WAV...", !export_busy);
@@ -1574,7 +1575,7 @@ void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) 
 
 bool Workspace::isInterestedInFileDrag(const juce::StringArray& files) {
     return !asset_busy && !files.isEmpty() && files.size() <= 16 &&
-        std::ranges::all_of(files, [](const auto& file) { return file.endsWithIgnoreCase(".wav"); });
+        std::ranges::all_of(files, [](const auto& file) { return audio_import::supported(file); });
 }
 
 void Workspace::filesDropped(const juce::StringArray& files, int x, int y) {
@@ -1594,8 +1595,8 @@ void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop) {
     using Browser = juce::FileBrowserComponent;
     const int file_flags = Browser::openMode | Browser::canSelectFiles |
         (restore.value ? 0 : Browser::canSelectMultipleItems);
-    chooser = std::make_unique<juce::FileChooser>(restore.value ? "Locate the original audio file" : "Import WAV Audio",
-        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.wav");
+    chooser = std::make_unique<juce::FileChooser>(restore.value ? "Locate the original audio file" : "Import Audio",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), audio_import::filter);
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto generation = state.generation;
     const auto base = state.view.revision;
@@ -1615,7 +1616,7 @@ void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop) {
 void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restore, std::uint64_t generation, Revision base, std::optional<Tick> drop) {
     if (asset_busy) return;
     if (files.isEmpty() || files.size() > 16 || (restore.value != 0 && files.size() != 1))
-        throw Error(ErrorCode::limit, "Select up to 16 WAV files per import or one original file to restore");
+        throw Error(ErrorCode::limit, "Select up to 16 audio files per import or one original file to restore");
     if (asset_job.joinable()) asset_job.join();
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     asset_job = std::jthread([guard, files = std::move(files), restore, generation, base, drop](std::stop_token stop) {
@@ -1625,7 +1626,7 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
             for (const auto& file : files) {
                 if (stop.stop_requested()) return;
                 importing = file.getFileName();
-                auto content = AssetMedia::import(file_path(file));
+                auto content = audio_import::read(file_path(file));
                 if (restore.value) {
                     changes.emplace_back(ReattachAudioAsset{restore, std::move(content)});
                 } else {

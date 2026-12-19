@@ -211,9 +211,9 @@ private:
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
-    juce::TextEditor tempo;
+    TempoPoint tempo_point{};
     juce::ComboBox snap, tool, lane_height;
-    juce::Label position, elapsed, tempo_label, effective_tempo, meter, arrange_title, context, status, device_label;
+    juce::Label position, elapsed, effective_tempo, meter, arrange_title, context, status, device_label;
     juce::Label export_status;
     juce::TextButton export_cancel{"Cancel export"};
     double export_fraction{-1.0};

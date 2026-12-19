@@ -131,7 +131,7 @@ public:
             }
             text(g, track.name, {35 + indent, y + 4, header_width - 95 - indent, 21}, p.ink, 14, true);
             if (lane_height >= 40)
-                text(g, track.audio.value && track.clips.empty() ? juce::String("WAV") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
+                text(g, track.audio.value && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
             g.setColour(p.line);
             g.drawHorizontalLine(y + lane_height - 1, 0, static_cast<float>(getWidth()));
         }
@@ -146,7 +146,7 @@ public:
                 const auto banner = juce::Rectangle<int>{0, lane_top(), getWidth() - header_width, 44};
                 g.setColour(p.panel);
                 g.fillRect(banner);
-                text(g, "Drop a WAV here or double-click the track column", banner.reduced(16, 0), p.ink, 14);
+                text(g, "Drop audio here or double-click the track column", banner.reduced(16, 0), p.ink, 14);
             }
             g.reduceClipRegion(0, lane_top(), getWidth() - header_width, getHeight() - lane_top());
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
@@ -435,7 +435,7 @@ private:
         g.reduceClipRegion(box.getSmallestIntegerContainer());
         g.setColour(p.panel.interpolatedWith(tint, 0.32f));
         g.fillRect(box);
-        if (right - left > 36) text(g, asset->content ? juce::String(asset->name) : "Missing WAV", {static_cast<int>(left) + 5, y + 2, 300, 15},
+        if (right - left > 36) text(g, asset->content ? juce::String(asset->name) : "Missing audio", {static_cast<int>(left) + 5, y + 2, 300, 15},
              asset->content ? p.ink : p.danger, 12, true);
         if (!asset->content) return;
         const auto bins = asset->content->waveform();
@@ -502,7 +502,7 @@ private:
             m.addItem(8, "Add Subtrack...");
             const auto& tracks = state.view.project->tracks;
             const auto item = std::ranges::find(tracks, track, &Track::id);
-            if (item != tracks.end() && item->audio.value) m.addItem(9, "Remove WAV from Track");
+            if (item != tracks.end() && item->audio.value) m.addItem(9, "Remove Audio from Track");
             m.addItem(5, "Track Properties...");
             m.addItem(4, "Delete Track");
         }

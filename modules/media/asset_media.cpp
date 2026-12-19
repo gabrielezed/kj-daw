@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <map>
 #include <mutex>
 #include <ranges>
@@ -25,6 +27,7 @@ bool tag(Bytes bytes, std::string_view name) {
 struct Wave {
     unsigned rate, channels, width;
     Bytes data;
+    bool floating;
 };
 
 Wave inspect(Bytes bytes) {
@@ -56,9 +59,11 @@ Wave inspect(Bytes bytes) {
     const auto bytes_per_second = little(format.subspan(8, 4));
     const auto alignment = little(format.subspan(12, 2));
     const auto bits = little(format.subspan(14, 2));
+    const bool floating = encoding == 3 || (encoding == 0xfffe && format.size() == 40 && format[24] == 3);
+    if (floating && bits != 32) throw Error(ErrorCode::format, "Expected 32-bit IEEE float WAV");
     if (encoding == 0xfffe) {
-        constexpr std::array<std::uint8_t, 16> pcm{
-            1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
+        const std::array<std::uint8_t, 16> pcm{
+            static_cast<std::uint8_t>(floating ? 3 : 1), 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
         };
         if (format.size() != 40 || little(format.subspan(16, 2)) != 22 ||
             little(format.subspan(18, 2)) != bits || !std::ranges::equal(format.subspan(24), pcm))
@@ -66,9 +71,9 @@ Wave inspect(Bytes bytes) {
         const auto mask = little(format.subspan(20, 4));
         if (mask != 0 && !((channels == 1 && mask == 4) || (channels == 2 && mask == 3)))
             throw Error(ErrorCode::format, "Unsupported WAV channel layout");
-    } else if (encoding != 1 || (format.size() != 16 &&
+    } else if ((encoding != 1 && !floating) || (format.size() != 16 &&
                (format.size() != 18 || little(format.subspan(16, 2)) != 0))) {
-        throw Error(ErrorCode::format, "Unsupported WAV encoding. Select integer PCM.");
+        throw Error(ErrorCode::format, "Unsupported WAV encoding. Select PCM or 32-bit float.");
     }
     if (bits != 8 && bits != 16 && bits != 24 && bits != 32)
         throw Error(ErrorCode::format, "Unsupported PCM sample width");
@@ -79,7 +84,7 @@ Wave inspect(Bytes bytes) {
     if (alignment != channels * width || bytes_per_second != rate * alignment ||
         samples.size() % alignment != 0)
         throw Error(ErrorCode::format, "Inconsistent WAV frame sizes");
-    return {rate, channels, width, samples};
+    return {rate, channels, width, samples, floating};
 }
 
 std::vector<float> decode(const Wave& wave) {
@@ -87,6 +92,12 @@ std::vector<float> decode(const Wave& wave) {
     const auto half = std::uint64_t{1} << (8 * wave.width - 1);
     for (std::size_t i = 0; i < result.size(); ++i) {
         const auto word = little(wave.data.subspan(i * wave.width, wave.width));
+        if (wave.floating) {
+            result[i] = std::bit_cast<float>(word);
+            if (!std::isfinite(result[i]) || std::abs(result[i]) > 64.0f)
+                throw Error(ErrorCode::format, "Invalid floating-point audio sample");
+            continue;
+        }
         const auto sample = wave.width == 1
             ? static_cast<std::int64_t>(word) - 128
             : static_cast<std::int64_t>(word) - (word >= half ? static_cast<std::int64_t>(2 * half) : 0);
@@ -104,13 +115,18 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::import(const std::filesyste
     return read(file, nullptr);
 }
 
+std::shared_ptr<const AudioAssetContent> AssetMedia::import_converted(const std::filesystem::path& file,
+                                                                      Converter convert) {
+    return read(file, nullptr, convert);
+}
+
 std::shared_ptr<const AudioAssetContent> AssetMedia::load(const std::filesystem::path& file,
                                                           const AudioAssetMetadata& expected) {
     return read(file, &expected);
 }
 
 std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem::path& file,
-                                                          const AudioAssetMetadata* expected) try {
+                                                          const AudioAssetMetadata* expected, Converter convert) try {
     std::unique_lock lock(media_mutex, std::defer_lock);
     if (expected) lock.lock();
     else if (!lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
@@ -125,6 +141,7 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem:
     }();
     if (expected && bytes.size() != expected->bytes)
         throw Error(ErrorCode::format, "Managed audio object has an unexpected length");
+    if (convert) bytes = convert(bytes);
     const auto wave = inspect(bytes);
     AudioAssetMetadata metadata{sha256(bytes), "audio/wav", bytes.size(), wave.rate, wave.channels,
                                wave.data.size() / (wave.width * wave.channels)};
@@ -134,7 +151,7 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem:
     if (const auto found = retained.find(metadata.digest); found != retained.end())
         if (auto content = found->second.lock()) return content;
 
-    std::size_t total = bytes.size() + wave.data.size() / wave.width * sizeof(float) + sizeof(AudioAssetContent);
+    std::uint64_t total = bytes.size() + wave.data.size() / wave.width * sizeof(float) + sizeof(AudioAssetContent);
     for (auto entry = retained.begin(); entry != retained.end();) {
         if (const auto content = entry->second.lock()) {
             total += content->encoded().size() + content->samples().size_bytes() + sizeof(AudioAssetContent);
@@ -143,13 +160,15 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem:
             entry = retained.erase(entry);
         }
     }
-    if (total > retained_audio_asset_bytes) throw Error(ErrorCode::limit, "Retained audio media budget exhausted");
+    if (total > retained_audio_asset_bytes) throw Error(ErrorCode::limit, "Audio memory budget exhausted (2 GiB including history)");
     auto samples = decode(wave);
     const auto digest = metadata.digest;
     auto content = std::shared_ptr<const AudioAssetContent>(
         new AudioAssetContent(std::move(metadata), std::move(bytes), std::move(samples)));
     retained[digest] = content;
     return content;
+} catch (const std::bad_alloc&) {
+    throw Error(ErrorCode::limit, "Insufficient memory to import audio");
 } catch (const std::filesystem::filesystem_error& error) {
     throw Error(ErrorCode::io, "Cannot access audio media: " + error.code().message());
 }

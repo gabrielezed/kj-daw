@@ -363,6 +363,8 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
 void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bool)> done, int step) {
     try {
         const auto source = folder.getChildFile("local-source.wav");
+        const auto inputs = folder.getParentDirectory().getChildFile("codec-fixtures");
+        const bool codecs = inputs.isDirectory();
         const auto saved = folder.getChildFile("asset-workspace.kj");
         const auto copied = folder.getChildFile("asset-copy.kj");
         if (step == 0) {
@@ -372,14 +374,40 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             require(objects.size() == 4 && objects[0].copyFileTo(source), "Cannot stage original WAV input");
             setSize(1280, 800);
             dispatch(assets_view);
-            require(!isInterestedInFileDrag({"demo.mp3"}), "Unsupported file drag accepted");
-            filesDropped({source.getFullPathName()}, arrangement.getX() + header_width, arrangement.getY() + 50);
+            require(!isInterestedInFileDrag({"demo.txt"}), "Unsupported file drag accepted");
+            require(isInterestedInFileDrag({"demo.MP3", "demo.flac", "demo.ogg", "demo.aiff", "demo.WAV"}),
+                    "Audio drop filter is inconsistent");
+            juce::StringArray paths;
+            if (codecs) {
+                for (const auto* name : {"long.wav", "float.wav", "tone.flac", "tone.ogg", "tone.mp3", "tone.aiff"})
+                    paths.add(inputs.getChildFile(name).getFullPathName());
+            } else paths.add(source.getFullPathName());
+            filesDropped(paths, arrangement.getX() + header_width, arrangement.getY() + 50);
         }
         if (asset_busy) {
             require(step < 500, "Desktop import did not complete");
             juce::Timer::callAfterDelay(20, [this, folder, done = std::move(done), step] {
                 verify_assets_ui(folder, done, step + 1);
             });
+            return;
+        }
+        if (codecs) {
+            require(state.view.project->tracks.size() == 6 && state.view.project->assets.size() == 6,
+                    "Mixed format drop failed");
+            dispatch(undo);
+            require(state.view.project->tracks.empty() && state.view.project->assets.empty(), "Partial batch undo");
+            dispatch(redo);
+            state.save(saved.getFullPathName().toWideCharPointer());
+            require(load(saved, true), "Cannot reopen converted audio");
+            for (const auto& asset : state.view.project->assets) {
+                require(asset.content && asset.metadata.channels == 2 && asset.metadata.rate == 48000 &&
+                        asset.metadata.frames >= 47000 && asset.content->waveform()[64].high > 0.01f,
+                        "Decoded audio is missing, silent or misaligned");
+            }
+            const auto& media = state.view.project->assets.front().metadata;
+            require(media.bytes > 16 * 1024 * 1024 && media.frames == 180 * 48000, "Long file was truncated");
+            require(image(*this, folder.getChildFile("audio.png"), 1), "Audio capture failed");
+            done(true);
             return;
         }
         require(state.view.project->assets.size() == 1, "The selected WAV was not admitted");
@@ -879,8 +907,9 @@ bool Workspace::verify(const juce::File& folder) {
         dispatch(undo);
         require(*mirror.undo(mirror.snapshot().revision).project == *state.view.project, "Clip duplicate undo mismatch");
 
-        tempo.setText("132.5", false);
-        tempo_entered();
+        effective_tempo.showEditor();
+        effective_tempo.getCurrentTextEditor()->setText("132.5", false);
+        effective_tempo.hideEditor(false);
         require(state.view.project->initial_tempo() == 132'500, "Tempo entry failed");
         api("project.set-tempo 132500");
 
@@ -1431,9 +1460,9 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
             dispatch(add_track);
             conductor_button.onClick();
             require(arrangement.conductor && conductor_button.getToggleState(), "Conductor did not open");
-            tempo.setText("112.500", false);
-            tempo.onTextChange();
-            tempo.onReturnKey();
+            effective_tempo.showEditor();
+            effective_tempo.getCurrentTextEditor()->setText("112.500", false);
+            effective_tempo.hideEditor(false);
             verify_timeline_ui(run, std::move(done), 1);
             return;
         }
@@ -1477,6 +1506,19 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
         require(position.getText() == "2.1.1" && meter.getText() == "6/8" &&
                 effective_tempo.getText() == "156.250 BPM" && elapsed.getText() == "0:01.834",
                 "Transport is inconsistent with the timeline indexes");
+        effective_tempo.mouseDoubleClick(mouse(effective_tempo, {12, 10}, 2));
+        require(effective_tempo.isBeingEdited(), "Double-click did not open the BPM editor");
+        effective_tempo.getCurrentTextEditor()->setText("135,5", false);
+        timerCallback();
+        effective_tempo.hideEditor(false);
+        require(state.view.project->tempos[1].milli_bpm == 135500 && state.view.project->initial_tempo() == 112500,
+                "Inline BPM changed the wrong tempo point");
+        dispatch(undo);
+        effective_tempo.showEditor();
+        effective_tempo.getCurrentTextEditor()->setText("90", false);
+        effective_tempo.hideEditor(true);
+        require(*state.view.project == *snapshot, "Cancelled tempo edit mutated the map");
+        timerCallback();
         require(image(*this, folder.getChildFile("timeline-light.png"), 1), "Timeline light capture failed");
         dark = true;
         change_theme();
@@ -1780,9 +1822,9 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             });
             checkpoint("audio-gui-edit", [&] {
                 dispatch(add_track);
-                tempo.setText("124.000", false);
-                tempo.onTextChange();
-                tempo.onReturnKey();
+                effective_tempo.showEditor();
+                effective_tempo.getCurrentTextEditor()->setText("124.000", false);
+                effective_tempo.hideEditor(false);
                 require(state.view.project->initial_tempo() == 124'000, "Live tempo edit was not published");
             });
             checkpoint("audio-during-play", [&] {

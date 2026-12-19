@@ -1,0 +1,64 @@
+#pragma once
+
+#include <kj/asset_media.hpp>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <bit>
+#include <cmath>
+
+namespace kj::ui::audio_import {
+
+// Keep the portable project readable by the desktop-independent renderer.
+// Conversion runs on the import worker, over bytes from the checked local reader.
+inline std::vector<std::uint8_t> convert(std::span<const std::uint8_t> bytes) {
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(std::make_unique<juce::MemoryInputStream>(bytes.data(), bytes.size(), false)));
+    if (!reader) throw Error(ErrorCode::format, "Cannot decode this audio file");
+    const auto channels = reader->numChannels;
+    const auto frames = reader->lengthInSamples;
+    const auto rate = reader->sampleRate;
+    if (channels < 1 || channels > max_audio_asset_channels || frames <= 0 ||
+        !(rate >= min_audio_asset_rate && rate <= max_audio_asset_rate && std::floor(rate) == rate))
+        throw Error(ErrorCode::format, "Expected mono or stereo audio at 8 to 192 kHz");
+    if (static_cast<std::uint64_t>(frames) > (retained_audio_asset_bytes - 44) / (8 * channels))
+        throw Error(ErrorCode::limit, "Decoded audio exceeds the media memory budget");
+
+    const auto size = static_cast<std::uint32_t>(frames * channels * 4);
+    std::vector<std::uint8_t> wave;
+    wave.reserve(44 + size);
+    auto tag = [&](std::string_view text) { wave.insert(wave.end(), text.begin(), text.end()); };
+    auto write = [&](std::uint32_t value, unsigned width = 4) {
+        for (unsigned i = 0; i < width; ++i) wave.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
+    };
+    tag("RIFF"); write(36 + size); tag("WAVEfmt "); write(16); write(3, 2); write(channels, 2);
+    write(static_cast<unsigned>(rate)); write(static_cast<unsigned>(rate) * channels * 4);
+    write(channels * 4, 2); write(32, 2); tag("data"); write(size);
+
+    constexpr int block = 8192;
+    juce::AudioBuffer<float> buffer(static_cast<int>(channels), block);
+    for (juce::int64 start = 0; start < frames; start += block) {
+        const auto count = static_cast<int>(std::min<juce::int64>(block, frames - start));
+        if (!reader->read(buffer.getArrayOfWritePointers(), static_cast<int>(channels), start, count))
+            throw Error(ErrorCode::format, "Audio decode failed");
+        for (int i = 0; i < count; ++i)
+            for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+                write(std::bit_cast<std::uint32_t>(buffer.getSample(channel, i)));
+    }
+    return wave;
+}
+
+inline const juce::String filter = "*.wav;*.wave;*.flac;*.mp3;*.ogg;*.aif;*.aiff";
+
+inline bool supported(const juce::String& name) {
+    for (const auto& pattern : juce::StringArray::fromTokens(filter, ";", ""))
+        if (name.matchesWildcard(pattern, true)) return true;
+    return false;
+}
+
+inline auto read(const std::filesystem::path& path) {
+    const auto ext = juce::String(path.extension().string()).toLowerCase();
+    if (ext == ".wav" || ext == ".wave") return AssetMedia::import(path);
+    return AssetMedia::import_converted(path, convert);
+}
+
+} // namespace kj::ui::audio_import

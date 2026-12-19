@@ -110,7 +110,7 @@ private:
     Theme& theme;
     juce::ListBox list;
     juce::TextEditor search, name;
-    juce::TextButton import{"Import WAV..."}, restore{"Restore..."}, preview{"Audition"}, place{"New Track at Playhead"}, remove{"Remove"};
+    juce::TextButton import{"Import Audio..."}, restore{"Restore..."}, preview{"Audition"}, place{"New Track at Playhead"}, remove{"Remove"};
     std::vector<AudioAssetId> items;
     std::shared_ptr<const Project> shown;
     AudioAssetId selection;

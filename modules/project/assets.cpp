@@ -21,7 +21,7 @@ void validate_audio_asset_metadata(const AudioAssetMetadata& value) {
     if (value.bytes == 0 || value.bytes > max_audio_asset_bytes ||
         value.rate < min_audio_asset_rate || value.rate > max_audio_asset_rate ||
         value.channels == 0 || value.channels > max_audio_asset_channels ||
-        value.frames == 0 || value.frames > max_audio_asset_seconds * value.rate ||
+        value.frames == 0 ||
         value.frames > max_audio_asset_samples / value.channels)
         throw Error(ErrorCode::limit, "Audio asset exceeds its media limits");
 }

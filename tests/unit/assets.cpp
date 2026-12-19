@@ -73,21 +73,36 @@ TEST_CASE("PCM decoding and SHA-256 are checked against known values", "[unit][a
     put(source, std::span(wave).first<47>());
     CHECK_THROWS_AS(AssetMedia::import(source), Error);
     auto invalid = wave;
-    invalid[20] = 3; // IEEE float is outside this decoder's contract.
+    invalid[20] = 3; // 16-bit IEEE float is invalid.
     put(source, invalid);
     CHECK_THROWS_AS(AssetMedia::import(source), Error);
     invalid = wave;
     invalid[32] = 1;
     put(source, invalid);
     CHECK_THROWS_AS(AssetMedia::import(source), Error);
-    const std::vector<std::uint8_t> oversized(max_audio_asset_bytes + 1);
-    put(source, oversized);
+    // Test the size guard without allocating or writing gigabytes.
+    std::filesystem::resize_file(source, max_audio_asset_bytes + 1);
     try {
         (void)AssetMedia::import(source);
         FAIL("Oversized input was admitted");
     } catch (const Error& error) {
         CHECK(error.code == ErrorCode::limit);
     }
+}
+
+TEST_CASE("Float WAV preserves headroom and rejects nonfinite samples", "[unit][assets]") {
+    TestDirectory dir;
+    const auto source = dir.path / "input.wav";
+    auto bytes = wave;
+    bytes[20] = 3;
+    bytes[28] = 0; bytes[29] = 125;
+    bytes[32] = 4; bytes[34] = 32;
+    bytes[44] = 0; bytes[45] = 0; bytes[46] = 192; bytes[47] = 63;
+    put(source, bytes);
+    CHECK(AssetMedia::import(source)->samples()[0] == 1.5f);
+    bytes[47] = 127;
+    put(source, bytes);
+    CHECK_THROWS_AS(AssetMedia::import(source), Error);
 }
 
 TEST_CASE("PCM widths and the extensible stereo layout preserve source samples", "[unit][assets]") {

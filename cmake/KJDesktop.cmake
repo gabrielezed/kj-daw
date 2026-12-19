@@ -23,7 +23,7 @@ add_dependencies(kj-desktop kj-desktop-identity)
 target_include_directories(kj-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(kj-desktop PRIVATE KJ_BUILD_CONFIGURATION="$<CONFIG>" KJ_VERSION="${KJ_PRODUCT_VERSION}")
 target_compile_features(kj-desktop PRIVATE cxx_std_20)
-target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
 target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
 set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
@@ -37,7 +37,7 @@ if(MSVC)
     set_source_files_properties(${KJ_DESKTOP_SOURCES} PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
 endif()
 target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio kj_application_devices
-    juce::juce_gui_basics juce::juce_audio_devices
+    juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats
 )
 if(WIN32)
     target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
@@ -129,9 +129,9 @@ if(BUILD_TESTING)
             "${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
         target_include_directories(kj-provider-test-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
-        target_compile_definitions(kj-provider-test-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+        target_compile_definitions(kj-provider-test-desktop PRIVATE JUCE_ASIO=0 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
         target_link_libraries(kj-provider-test-desktop PRIVATE kj_api kj_platform kj_persistence kj_media kj_audio
-            kj_application_devices kj_test_provider juce::juce_gui_basics juce::juce_audio_devices)
+            kj_application_devices kj_test_provider juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats)
         add_test(NAME device-provider-editor COMMAND kj-provider-test-desktop
             --verify-ui "${CMAKE_BINARY_DIR}/provider-editor-verification")
         set_tests_properties(device-provider-editor PROPERTIES LABELS "desktop;architecture" TIMEOUT 20)
