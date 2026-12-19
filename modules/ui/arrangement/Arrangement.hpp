@@ -474,8 +474,10 @@ public:
         if (const auto hit_audio = hit_region(e.x, e.y); hit_audio.region) {
             const auto id = hit_audio.region->id;
             const bool toggle = e.mods.isShiftDown() || e.mods.isCommandDown();
-            if (toggle || !state.selection.regions.contains(id)) state.selection.choose_region(track.id, id, toggle);
-            else state.selection.track = track.id;
+            if (toggle || !state.selection.regions.contains(id)) {
+                state.selection.choose_region(track.id, id, toggle);
+                select_group(*hit_audio.region, state.selection.regions.contains(id));
+            } else state.selection.track = track.id;
             state.publish();
             if (e.mods.isPopupMenu()) { region_menu(id, e.getPosition()); return; }
             if (toggle) return;
@@ -1165,6 +1167,7 @@ private:
             if (right - left > 36)
                 text(g, (asset->content ? juce::String(asset->name) : juce::String("Missing audio")) +
                         (region.muted ? "  [muted]" : "") + (region.reversed ? "  [reversed]" : "") +
+                        (region.group ? "  [group " + juce::String(static_cast<int>(region.group)) + "]" : juce::String()) +
                         (region.gain != 0 && !region.muted ? "  " + juce::String(region.gain / 100.0, 1) + " dB" : juce::String()),
                      {static_cast<int>(std::max(left, 0.0f)) + 5, static_cast<int>(y), 300, 15},
                      (asset->content ? p.ink : p.danger).withAlpha(opacity), 12, true);
@@ -1352,7 +1355,8 @@ public:
                 while (j < items.size()) {
                     const auto& next = items[j];
                     const bool same = next.asset == merged.asset && next.gain == merged.gain && next.muted == merged.muted &&
-                                      next.reversed == merged.reversed && next.colour == merged.colour;
+                                      next.reversed == merged.reversed && next.colour == merged.colour &&
+                                      next.group == merged.group;
                     const bool adjacent = c.frame(next.start).value == c.frame(merged.start).value + merged.frames;
                     const bool continuous = merged.reversed ? next.offset + next.frames == merged.offset
                                                             : merged.offset + merged.frames == next.offset;
@@ -1380,6 +1384,39 @@ public:
         return healed;
     }
 
+    // Adds or removes every item of the region's group in the selection.
+    void select_group(const AudioRegion& region, bool selected) {
+        if (!region.group) return;
+        for (const auto& track : state.view.project->tracks)
+            for (const auto& member : track.regions)
+                if (member.group == region.group) {
+                    if (selected) state.selection.regions.insert(member.id);
+                    else state.selection.regions.erase(member.id);
+                }
+    }
+
+    // Puts the selected audio items in a new group, or removes them from their groups. Returns the item count.
+    std::size_t group_selection(bool group) {
+        const auto& selected = state.selection.regions;
+        if (group && selected.size() < 2) {
+            if (report) report("Select two or more audio items to group them.");
+            return 0;
+        }
+        std::uint32_t next = 0;
+        for (const auto& track : state.view.project->tracks)
+            for (const auto& region : track.regions) next = std::max(next, region.group);
+        std::vector<Command> commands;
+        for (const auto id : selected)
+            if (const auto* region = find_region(*state.view.project, id); region && (group || region->group))
+                commands.emplace_back(SetRegionGroup{id, group ? next + 1 : 0});
+        if (commands.empty()) {
+            if (report) report("The selected items are not grouped.");
+            return 0;
+        }
+        state.commit(commands, state.view.revision);
+        return commands.size();
+    }
+
 private:
     template<class Action> void perform(Action action) {
         try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
@@ -1396,6 +1433,8 @@ private:
         m.addItem(2, "Duplicate Region");
         m.addItem(7, "Mute Item", true, item->muted);
         m.addItem(8, "Reverse Item", true, item->reversed);
+        m.addItem(10, "Group Items    Ctrl+G", state.selection.regions.size() > 1);
+        m.addItem(11, "Remove Items from Group    Ctrl+Shift+G", item->group != 0);
         juce::PopupMenu colours;
         for (std::size_t i = 0; i < ItemProperties::colours.size(); ++i)
             colours.addItem(100 + static_cast<int>(i), i == 0 ? juce::String("Track Colour") : "Colour " + juce::String(static_cast<int>(i)),
@@ -1435,6 +1474,7 @@ private:
                 else if (result == 7) w.commit({SetRegionProperties{region, found->gain, !found->muted, found->reversed, found->colour}});
                 else if (result == 8) w.commit({SetRegionProperties{region, found->gain, found->muted, !found->reversed, found->colour}});
                 else if (result == 9) guard->heal_splits(*owner);
+                else if (result == 10 || result == 11) guard->group_selection(result == 10);
                 else if (result >= 100 && result < 100 + static_cast<int>(ItemProperties::colours.size()))
                     w.commit({SetRegionProperties{region, found->gain, found->muted, found->reversed,
                                                   ItemProperties::colours[static_cast<std::size_t>(result - 100)]}});

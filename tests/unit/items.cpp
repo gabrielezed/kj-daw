@@ -109,18 +109,20 @@ TEST_CASE("Item properties survive save, load and the edit API", "[unit][items]"
     Session session(Project{"Persist", 120'000, 1, {}}, catalog);
     auto state = ramp(session);
     const auto region = state.project->tracks[0].regions[0].id.value;
-    std::istringstream edit("KJ-EDIT 1\naudio-regions.set-properties " + std::to_string(region) + " -350 1 1 16711680\n");
+    std::istringstream edit("KJ-EDIT 1\naudio-regions.set-properties " + std::to_string(region) + " -350 1 1 16711680\n"
+                            "audio-regions.set-group " + std::to_string(region) + " 7\n");
     state = session.commit(state.revision, read_batch(edit)).state;
     const auto& item = state.project->tracks[0].regions[0];
     CHECK(item.gain == -350);
     CHECK(item.muted);
     CHECK(item.reversed);
     CHECK(item.colour == 0xff0000);
+    CHECK(item.group == 7);
     std::stringstream file;
     write_project(file, *state.project);
     unsigned format{};
     const auto loaded = read_project(file, &format);
-    CHECK(format == 13);
+    CHECK(format == 14);
     CHECK(loaded.tracks[0].regions == state.project->tracks[0].regions);
 }
 
@@ -136,6 +138,16 @@ TEST_CASE("Amended edits undo as one step", "[unit][items]") {
     state = session.undo(state.revision);
     REQUIRE(state.project->tracks[0].regions.size() == 1);
     CHECK(state.project->tracks[0].regions[0].frames == 8000);
+}
+
+TEST_CASE("Split pieces stay in the item group", "[unit][items]") {
+    const auto catalog = empty();
+    Session session(Project{"Group", 120'000, 1, {}}, catalog);
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id;
+    state = session.commit(state.revision, std::array<Command, 2>{SetRegionGroup{region, 3}, SplitAudioRegion{region, {960}}}).state;
+    REQUIRE(state.project->tracks[0].regions.size() == 2);
+    CHECK(state.project->tracks[0].regions[1].group == 3);
 }
 
 } // namespace

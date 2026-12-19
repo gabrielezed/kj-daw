@@ -2,6 +2,7 @@
 
 ## 2026-12-19
 
+- AUDIO-002 item groups: project format 14, `audio-regions.set-group`, Control+G and Control+Shift+G.
 - AUDIO-002 area copy: Control+C/X copy or cut the time selection; pasted audio items keep their properties and fades.
 - AUDIO-002 time selection: ruler range selection, split/trim/delete contents of the range as one undo step (`Session::amend`) and arrow-key nudge of audio items.
 - AUDIO-002 (first part): region fade-in and fade-out with equal-power curves, crossfades of overlapping regions, project format 12 and `audio-regions.set-fades`. See the [interaction model](../design/interaction-model.md) and [project formats](../engineering/project-formats.md).

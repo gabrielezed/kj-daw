@@ -415,6 +415,7 @@ struct Apply {
         item.reversed = cmd.reversed;
         item.colour = cmd.colour;
     }
+    void operator()(const SetRegionGroup& cmd) { region(cmd.region).group = cmd.group; }
     void operator()(const SplitAudioRegion& cmd) {
         Track* owner{};
         auto& item = region(cmd.region, &owner);

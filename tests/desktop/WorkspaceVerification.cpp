@@ -836,6 +836,23 @@ bool Workspace::verify_production(const juce::File& folder) {
                         "Ctrl+X did not cut the time selection");
                 dispatch(undo);
                 state.commit({SetRegionProperties{item.id, 0, false, false, 0}});
+                // Ctrl+G groups the selected items; picking one selects the group; Ctrl+Shift+G ungroups.
+                state.commit({SplitAudioRegion{item.id, middle}});
+                const auto pieces = state.view.project->tracks[0].regions;
+                state.selection.regions = {pieces[0].id, pieces[1].id};
+                require(keyPressed(juce::KeyPress('g', ctrl, 0)) && state.view.project->tracks[0].regions[0].group != 0 &&
+                        state.view.project->tracks[0].regions[0].group == state.view.project->tracks[0].regions[1].group,
+                        "Ctrl+G did not group the selected items");
+                state.selection.choose_region(state.view.project->tracks[0].id, pieces[0].id, false);
+                arrangement.select_group(state.view.project->tracks[0].regions[0], true);
+                require(state.selection.regions.size() == 2, "Selecting a grouped item did not select its group");
+                require(keyPressed(juce::KeyPress('g', ctrl | juce::ModifierKeys::shiftModifier, 0)) &&
+                        state.view.project->tracks[0].regions[0].group == 0 && state.view.project->tracks[0].regions[1].group == 0,
+                        "Ctrl+Shift+G did not ungroup the items");
+                dispatch(undo);
+                dispatch(undo);
+                dispatch(undo);
+                require(state.view.project->tracks[0].regions.size() == 1, "Grouping did not undo");
                 require(keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !arrangement.time_selection,
                         "Escape did not clear the time selection");
             }

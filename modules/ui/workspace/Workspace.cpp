@@ -953,6 +953,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(split_time_selection, "Split at Time Selection    Shift+S", timed);
         m.addItem(trim_time_selection, "Trim Items to Time Selection", timed);
         m.addItem(delete_time_selection, "Delete Contents of Time Selection    Ctrl+Del", timed);
+        m.addItem(group_items, "Group Items    Ctrl+G", arranging && state.selection.regions.size() > 1);
+        m.addItem(ungroup_items, "Remove Items from Group    Ctrl+Shift+G", arranging && !state.selection.regions.empty());
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
@@ -1072,6 +1074,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
             case 'b': dispatch(pattern_library); return true;
             case 'r': dispatch(channel_rack); return true;
             case 'm': dispatch(show_mixer ? mixer_view : mixer_dock); return true;
+            case 'g': dispatch(shift ? ungroup_items : group_items); return true;
             default: break;
         }
     }
@@ -1243,7 +1246,10 @@ void Workspace::dispatch(int action) {
         else if (action == versions_view) show_versions();
         else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
             edit_time_selection(action);
-        else if (action == item_properties) {
+        else if (action == group_items || action == ungroup_items) {
+            if (const auto count = arrangement.group_selection(action == group_items))
+                report((action == group_items ? "Grouped " : "Ungrouped ") + juce::String(static_cast<int>(count)) + " items", false);
+        } else if (action == item_properties) {
             if (state.selection.regions.size() != 1) report("Select one audio item to edit its properties.", false);
             else {
                 const auto at = arrangement.getMouseXYRelative();
