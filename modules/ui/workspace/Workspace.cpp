@@ -364,7 +364,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         const auto* provider = state.devices.processor_effect(type);
         return provider && editor_available && editor_factory && editor_available(provider);
     };
-    fx_chain.scan = [this] { if (scan_external) scan_external(); else report("VST3 scanning is not available in this build"); };
+    fx_chain.scan = [this] { if (plugin_host.rescan) plugin_host.rescan(); else report("Plug-in scanning is not available in this build"); };
+    fx_chain.report = [this](const juce::String& error) { report(error); };
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
     roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
@@ -669,6 +670,9 @@ void Workspace::refresh() {
     if (current_generation != state.generation) {
         track_name.setVisible(false);
         current_generation = state.generation;
+        juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
+            if (guard) guard->load_project_plugins();
+        });
         close_properties();
         layout_revision = ~Revision{};
         effective_tempo.hideEditor(true);
@@ -921,7 +925,13 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     } else if (index == 3) {
         m.addItem(add_track, "Add Track    Ctrl+T");
         m.addItem(add_child, "Add Subtrack...    Ctrl+Shift+T", state.selection.track.value != 0);
-        if (scan_external) m.addItem(scan_instruments, "Manage Plugin Instruments...");
+        if (plugin_host.rescan) {
+            juce::PopupMenu plugins;
+            plugins.addItem(rescan_plugins, "Rescan Plug-ins");
+            plugins.addItem(add_plugin_folder, "Add Plug-in Folder...");
+            plugins.addItem(plugin_report, "Scan Report...");
+            m.addSubMenu("Plug-ins", plugins);
+        }
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
     } else if (index == 4) {
         m.addItem(play, transport.running() ? "Pause    Space" : "Play    Space");
@@ -1061,7 +1071,9 @@ void Workspace::dispatch(int action) {
                 }
             });
         }
-        else if (action == scan_instruments && scan_external) scan_external();
+        else if (action == rescan_plugins && plugin_host.rescan) plugin_host.rescan();
+        else if (action == add_plugin_folder && plugin_host.add_folder) plugin_host.add_folder();
+        else if (action == plugin_report && plugin_host.show_report) plugin_host.show_report();
         else if (action == split_items) split_at_playhead();
         else if (action == save || action == save_as) save_action(action == save_as);
         else if (action == import_tracks) choose_assets({}, transport.position());
@@ -1649,6 +1661,40 @@ void Workspace::set_device_editor(std::function<bool(const InstrumentProvider*)>
     instrument_editor.has_original = std::move(available);
     editor_factory = std::move(factory);
     instrument_editor.open_original = [this](TrackId track) { show_device_editor(track); };
+}
+
+void Workspace::set_plugin_host(PluginHost host) {
+    plugin_host = std::move(host);
+    state.offers = plugin_host.offers;
+}
+
+void Workspace::plugins_changed() {
+    load_project_plugins();
+    if (fx_window) fx_chain.refresh();
+    instrument_editor.refresh();
+}
+
+void Workspace::load_project_plugins() {
+    // Offered plug-ins that the open project uses load without asking. Missing ones keep their saved state.
+    if (!state.offers.list) return;
+    std::vector<std::string> types;
+    const auto& project = *state.view.project;
+    const auto add = [&](const std::string& type) {
+        if (!type.empty() && std::ranges::find(types, type) == types.end()) types.push_back(type);
+    };
+    const auto chain = [&](const std::vector<Insert>& inserts) { for (const auto& slot : inserts) add(slot.type); };
+    for (const auto& track : project.tracks) {
+        add(track.instrument.type);
+        chain(track.inserts);
+    }
+    for (const auto& group : project.groups) chain(group.inserts);
+    chain(project.master_inserts);
+    juce::StringArray failed;
+    for (const auto& type : types) {
+        try { state.offers.ensure(state.devices, type); }
+        catch (const std::exception& e) { failed.add(e.what()); }
+    }
+    if (!failed.isEmpty()) report("Some plug-ins in this project could not load: " + failed.joinIntoString("; "), true);
 }
 
 void Workspace::refresh_devices(std::string_view new_type) {

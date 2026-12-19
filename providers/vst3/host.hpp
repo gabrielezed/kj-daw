@@ -19,7 +19,16 @@ class Host {
 public:
     Host(DeviceCatalog&, std::function<void(std::string_view)> changed = {});
     ~Host();
-    void show_scan();
+    // Scans installed locations and added folders in the background, reusing the cache for unchanged modules.
+    // Status text goes to `status`; `offers_changed` runs on the message thread when a scan completes.
+    void start_library(std::function<void(juce::String, bool)> status, std::function<void()> offers_changed);
+    void rescan();
+    void add_folder();
+    juce::String report() const;
+    // Discovered classes, loaded or not.
+    std::vector<ScanEntry> offers() const;
+    // Loads a discovered class into the catalog unless it is loaded already. Throws when it cannot load.
+    void prepare(const std::string& type);
     bool has_editor(const InstrumentProvider*) const;
     std::pair<std::unique_ptr<juce::Component>, EditorSession> make_editor(const DeviceState&, std::function<void(DeviceState, std::optional<DeviceParameter>)>,
                                                   std::function<void()>, std::function<void(juce::String)>);

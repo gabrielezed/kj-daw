@@ -1,5 +1,5 @@
 #include "internal.hpp"
-#include "scan_panel.hpp"
+#include "library.hpp"
 
 #include <charconv>
 #include <map>
@@ -597,16 +597,40 @@ struct Host::Impl {
     DeviceCatalog& devices;
     std::function<void(std::string_view)> changed;
     std::vector<std::shared_ptr<const Registration>> registrations;
-    std::unique_ptr<juce::DocumentWindow> scanner;
+    std::unique_ptr<Library> library;
 };
 
 Host::Host(DeviceCatalog& devices, std::function<void(std::string_view)> changed) : impl(std::make_unique<Impl>(devices, std::move(changed))) {}
 Host::~Host() = default;
 
-void Host::show_scan() {
-    if (!impl->scanner) impl->scanner = std::make_unique<ScanWindow>(*this);
-    impl->scanner->setVisible(true);
-    impl->scanner->toFront(true);
+void Host::start_library(std::function<void(juce::String, bool)> status, std::function<void()> offers_changed) {
+    if (impl->library) return;
+    impl->library = std::make_unique<Library>(std::move(status), std::move(offers_changed));
+    impl->library->refresh(false);
+}
+
+void Host::rescan() { if (impl->library) impl->library->refresh(true); }
+
+void Host::add_folder() { if (impl->library) impl->library->add_folder(); }
+
+juce::String Host::report() const {
+    return impl->library ? impl->library->report() : juce::String("Plug-in scanning has not started.");
+}
+
+std::vector<ScanEntry> Host::offers() const {
+    return impl->library ? impl->library->offers() : std::vector<ScanEntry>{};
+}
+
+void Host::prepare(const std::string& type) {
+    if (std::ranges::any_of(impl->registrations, [&](const auto& entry) { return entry->provider.id == type; })) return;
+    const auto offered = offers();
+    const auto entry = std::ranges::find(offered, type, &ScanEntry::type);
+    if (entry == offered.end()) throw Error(ErrorCode::missing, "This plug-in was not found by the last scan");
+    try { admit(*entry); }
+    catch (const std::exception& error) {
+        if (impl->library) impl->library->failed_to_load(entry->description.name, error.what());
+        throw Error(ErrorCode::invalid, (entry->description.name + ": " + error.what()).toStdString());
+    }
 }
 
 std::string Host::admit(const ScanEntry& entry) {

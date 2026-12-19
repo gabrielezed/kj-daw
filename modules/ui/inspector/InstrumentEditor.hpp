@@ -19,8 +19,13 @@ public:
         addAndMakeVisible(original);
         original.onClick = [this] { if (open_original) open_original(track); };
         type.onChange = [this] {
-            if (const auto id = type.getSelectedId())
-                apply(AssignInstrument{track, std::string(available[static_cast<std::size_t>(id - 1)]->id)});
+            const auto id = static_cast<std::size_t>(type.getSelectedId());
+            if (id == 0 || id > available.size() + offered.size()) return;
+            auto chosen = id <= available.size() ? std::string(available[id - 1]->id) : offered[id - available.size() - 1].type;
+            // A discovered plug-in loads on first use.
+            try { state.offers.ensure(state.devices, chosen); }
+            catch (const std::exception& e) { if (report) report(e.what()); refresh(); return; }
+            apply(AssignInstrument{track, std::move(chosen)});
         };
         reset.onClick = [this] { apply(ResetDeviceParameters{track}); };
         preview.onClick = [this] { if (audition) audition(track); };
@@ -33,11 +38,16 @@ public:
 
     void refresh() {
         const auto instruments = state.devices.instruments();
-        if (instruments != available) {
+        auto pending = state.offers.pending(state.devices, true);
+        if (instruments != available || !std::ranges::equal(pending, offered, {}, &DeviceOffer::type, &DeviceOffer::type)) {
             available = instruments;
+            offered = std::move(pending);
             type.clear(juce::dontSendNotification);
             for (const auto* entry : available)
                 type.addItem(juce::String(std::string(entry->name)), type.getNumItems() + 1);
+            if (!offered.empty()) type.addSectionHeading("Plug-ins, load when chosen");
+            for (const auto& offer : offered)
+                type.addItem(juce::String(offer.name), type.getNumItems() + 1);
         }
         const auto& tracks = state.view.project->tracks;
         const auto found = std::ranges::find(tracks, track, &Track::id);
@@ -51,7 +61,7 @@ public:
                 catch (const Error&) { provider = nullptr; }
             }
         }
-        type.setEnabled(found != tracks.end() && !available.empty());
+        type.setEnabled(found != tracks.end() && (!available.empty() || !offered.empty()));
         if (provider) {
             const auto selected = std::ranges::find(available, provider);
             type.setSelectedId(static_cast<int>(selected - available.begin()) + 1, juce::dontSendNotification);
@@ -157,6 +167,7 @@ private:
     juce::Viewport scroll;
     const InstrumentProvider* showing{};
     std::vector<const InstrumentProvider*> available;
+    std::vector<DeviceOffer> offered;
     std::vector<std::unique_ptr<Field>> fields;
     std::vector<std::unique_ptr<BindingField>> bindings;
     std::shared_ptr<const Project> bound_project;
