@@ -80,3 +80,19 @@ Windows x64 Release, MSVC 19.44, JUCE 8.0.13. Clean revision 62f61fff154a1bbc5fe
 - PASS `KJ.exe --verify-assets-ui ROOT` on the verification build. Generate a 440 Hz stereo sine at 48 kHz under ROOT/codec-fixtures with FFmpeg. Use 180 s PCM16 long.wav and one second each of float.wav (pcm_f32le), tone.flac, tone.ogg (Vorbis), tone.mp3 and tone.aiff. The handler admitted six tracks, undid and redid the batch, saved and reopened. The initial early-bin assertion failed on MP3. The one-second MP3 decoded to 49,536 frames including delay and padding. The final signal assertion samples the middle of every file. No gapless claim.
 - PASS `kj-headless render asset-workspace.kj full.wav --stereo --rate 48000 --report` on the reopened project. The 34,560,078-byte input yielded 8,640,000 stereo frames. FFmpeg volumedetect over the final two seconds measured a peak of -21.1 dB. The retained analysis duration policy is independent of import and streamed export.
 - NOT RUN physical Explorer gesture, high-DPI hardware or owner listening. Review [memory, conversion and restoration](../engineering/audio-assets.md) before distributing projects to older clients.
+
+## Dark startup and track nesting
+
+Windows x64 Release, MSVC 19.44, JUCE 8.0.13. Source 9f5f906a46d01c48506c0ebdf10ee2fa455fe469 plus the MCP test correction committed with this record. The correction sends and expects the root parent as the canonical string ID `"0"`.
+
+| Local build under .local/build | KJ.exe SHA-256 |
+| --- | --- |
+| ux-tree-production, desktop-release with BUILD_TESTING=OFF | `303144edde11ab2efe01de1262b956839d1cbe7472339ee9eb26eef3e832dbea` |
+| route-ms, verification | `7b7aa1667dbfb2e12c06d915320c635d78d06e040f494aa3377d3de603d84f0b` |
+
+- PASS `cmake --build .local/build/route-ms --parallel 4` and `ctest --test-dir .local/build/route-ms --parallel 2 --output-on-failure`, 21/21. The desktop check asserts a dark start with Rack and Patterns closed, legacy settings with `dark=false`, `rackVisible` and the pattern browser that still open closed and dark, an explicit light choice that survives restart, pattern tools closing on project replacement, header-drag nesting, a rejected drop into a descendant, unnesting that keeps the subtree together, and undo.
+- PASS GCC Release core, 12/12 with `ctest --test-dir .local/build/route-gcc --parallel 1 --output-on-failure`. Unit coverage includes subtree moves in both directions, cycles, the eight-level limit, undo, redo and save round trip.
+- PASS `services/mcp/tests/channel_rack_workflow.py` against route-ms, including remote `tracks.set-parent` to the root and undo.
+- FAIL Windows CI MCP step since ed4982c: `pattern_workflow.py` added `"MIDI 1"` while the GUI now names new tracks `"Track 1"`, so the byte-parity check differed in one track name. The external composition now uses `"Track 1"`. PASS locally every MCP workflow of the CI step against route-ms, including pattern IPC and MCP byte parity.
+- PASS `KJ.exe --capture` on the verification build. empty-dark-1280x800.png shows the dark arrangement with no drop prompt and closed pattern tools.
+- NOT RUN physical mouse drag, high-DPI hardware and owner acceptance.

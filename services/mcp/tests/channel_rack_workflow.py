@@ -154,9 +154,9 @@ async def run(args):
             row = next(item for item in await page("routing", layered) if item["id"] == child_id)
             assert row["parent"] == percussion["id"] and row["audioAsset"] == media["id"]
             assert int(row["audioStart"]) == 960
-            detached = (await commit(layered, op("tracks.set-parent", track=child_id, parent=0)))["revision"]
+            detached = (await commit(layered, op("tracks.set-parent", track=child_id, parent="0")))["revision"]
             row = next(item for item in await page("routing", detached) if item["id"] == child_id)
-            assert row["parent"] == 0 and row["audioAsset"] == media["id"]
+            assert row["parent"] == "0" and row["audioAsset"] == media["id"]
             restored_layer = (await tool("undo", base=detached))["revision"]
             await tool("undo", base=restored_layer)
             await step(evidence, "rack-final", app)
