@@ -8,6 +8,8 @@
 #include <map>
 #include <mutex>
 #include <ranges>
+#include <span>
+#include <string_view>
 
 namespace kj {
 namespace {
@@ -111,6 +113,57 @@ std::map<std::string, std::weak_ptr<const AudioAssetContent>> retained;
 
 } // namespace
 
+std::shared_ptr<const AudioAssetContent> AssetMedia::admit(std::vector<std::uint8_t> bytes,
+                                                           const AudioAssetMetadata* expected) {
+    const auto wave = inspect(bytes);
+    AudioAssetMetadata metadata{sha256(bytes), "audio/wav", bytes.size(), wave.rate, wave.channels,
+                               wave.data.size() / (wave.width * wave.channels)};
+    validate_audio_asset_metadata(metadata);
+    if (expected && metadata != *expected)
+        throw Error(ErrorCode::format, "Media does not match the expected immutable audio object");
+    if (const auto found = retained.find(metadata.digest); found != retained.end())
+        if (auto content = found->second.lock()) return content;
+
+    std::uint64_t total = bytes.size() + wave.data.size() / wave.width * sizeof(float) + sizeof(AudioAssetContent);
+    for (auto entry = retained.begin(); entry != retained.end();) {
+        if (const auto content = entry->second.lock()) {
+            total += content->encoded().size() + content->samples().size_bytes() + sizeof(AudioAssetContent);
+            ++entry;
+        } else {
+            entry = retained.erase(entry);
+        }
+    }
+    if (total > retained_audio_asset_bytes) throw Error(ErrorCode::limit, "Audio memory budget exhausted (2 GiB including history)");
+    auto samples = decode(wave);
+    const auto digest = metadata.digest;
+    auto content = std::shared_ptr<const AudioAssetContent>(
+        new AudioAssetContent(std::move(metadata), std::move(bytes), std::move(samples)));
+    retained[digest] = content;
+    return content;
+}
+
+std::shared_ptr<const AudioAssetContent> AssetMedia::create(unsigned rate, unsigned channels,
+                                                            std::span<const float> interleaved) try {
+    if (channels == 0 || channels > max_audio_asset_channels || interleaved.empty() || interleaved.size() % channels)
+        throw Error(ErrorCode::invalid, "Rendered audio has no frames or an invalid channel count");
+    const auto data = interleaved.size() * sizeof(float);
+    if (data > max_audio_asset_bytes - 44) throw Error(ErrorCode::limit, "Rendered audio exceeds the asset size limit");
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(44 + data);
+    const auto put = [&](std::uint32_t value, unsigned width) {
+        for (unsigned i = 0; i < width; ++i) bytes.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
+    };
+    const auto text = [&](std::string_view word) { bytes.insert(bytes.end(), word.begin(), word.end()); };
+    text("RIFF"); put(static_cast<std::uint32_t>(36 + data), 4); text("WAVE");
+    text("fmt "); put(16, 4); put(3, 2); put(channels, 2); put(rate, 4); put(rate * channels * 4, 4); put(channels * 4, 2); put(32, 2);
+    text("data"); put(static_cast<std::uint32_t>(data), 4);
+    for (const auto sample : interleaved) put(std::bit_cast<std::uint32_t>(std::clamp(sample, -64.0f, 64.0f)), 4);
+    std::lock_guard lock(media_mutex);
+    return admit(std::move(bytes), nullptr);
+} catch (const std::bad_alloc&) {
+    throw Error(ErrorCode::limit, "Insufficient memory to render audio");
+}
+
 std::shared_ptr<const AudioAssetContent> AssetMedia::import(const std::filesystem::path& file) {
     return read(file, nullptr);
 }
@@ -142,31 +195,7 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem:
     if (expected && bytes.size() != expected->bytes)
         throw Error(ErrorCode::format, "Managed audio object has an unexpected length");
     if (convert) bytes = convert(bytes);
-    const auto wave = inspect(bytes);
-    AudioAssetMetadata metadata{sha256(bytes), "audio/wav", bytes.size(), wave.rate, wave.channels,
-                               wave.data.size() / (wave.width * wave.channels)};
-    validate_audio_asset_metadata(metadata);
-    if (expected && metadata != *expected)
-        throw Error(ErrorCode::format, "Media does not match the expected immutable audio object");
-    if (const auto found = retained.find(metadata.digest); found != retained.end())
-        if (auto content = found->second.lock()) return content;
-
-    std::uint64_t total = bytes.size() + wave.data.size() / wave.width * sizeof(float) + sizeof(AudioAssetContent);
-    for (auto entry = retained.begin(); entry != retained.end();) {
-        if (const auto content = entry->second.lock()) {
-            total += content->encoded().size() + content->samples().size_bytes() + sizeof(AudioAssetContent);
-            ++entry;
-        } else {
-            entry = retained.erase(entry);
-        }
-    }
-    if (total > retained_audio_asset_bytes) throw Error(ErrorCode::limit, "Audio memory budget exhausted (2 GiB including history)");
-    auto samples = decode(wave);
-    const auto digest = metadata.digest;
-    auto content = std::shared_ptr<const AudioAssetContent>(
-        new AudioAssetContent(std::move(metadata), std::move(bytes), std::move(samples)));
-    retained[digest] = content;
-    return content;
+    return admit(std::move(bytes), expected);
 } catch (const std::bad_alloc&) {
     throw Error(ErrorCode::limit, "Insufficient memory to import audio");
 } catch (const std::filesystem::filesystem_error& error) {

@@ -18,7 +18,10 @@ public:
     static std::shared_ptr<const AudioAssetContent> import_converted(const std::filesystem::path&, Converter);
     static std::shared_ptr<const AudioAssetContent> load(const std::filesystem::path&,
                                                         const AudioAssetMetadata&);
+    // Encodes rendered interleaved samples as a 32-bit float WAV asset, for example glued items.
+    static std::shared_ptr<const AudioAssetContent> create(unsigned rate, unsigned channels, std::span<const float> interleaved);
 private:
+    static std::shared_ptr<const AudioAssetContent> admit(std::vector<std::uint8_t> bytes, const AudioAssetMetadata*);
     static std::shared_ptr<const AudioAssetContent> read(const std::filesystem::path&,
                                                         const AudioAssetMetadata*, Converter = nullptr);
 };

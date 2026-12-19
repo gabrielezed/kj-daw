@@ -2,6 +2,7 @@
 
 ## 2026-12-19
 
+- AUDIO-002 glue: Alt+G renders selected items into a new asset (`glue_regions`, `AssetMedia::create`). Item gain now also applies during a fade-in.
 - AUDIO-002 item groups: project format 14, `audio-regions.set-group`, Control+G and Control+Shift+G.
 - AUDIO-002 area copy: Control+C/X copy or cut the time selection; pasted audio items keep their properties and fades.
 - AUDIO-002 time selection: ruler range selection, split/trim/delete contents of the range as one undo step (`Session::amend`) and arrow-key nudge of audio items.

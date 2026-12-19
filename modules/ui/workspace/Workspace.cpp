@@ -5,6 +5,7 @@
 
 #include <charconv>
 #include <kj/asset_media.hpp>
+#include <kj/playback.hpp>
 #include <fstream>
 
 namespace kj::ui {
@@ -955,6 +956,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(delete_time_selection, "Delete Contents of Time Selection    Ctrl+Del", timed);
         m.addItem(group_items, "Group Items    Ctrl+G", arranging && state.selection.regions.size() > 1);
         m.addItem(ungroup_items, "Remove Items from Group    Ctrl+Shift+G", arranging && !state.selection.regions.empty());
+        m.addItem(glue_items, "Glue Items    Alt+G", arranging && !state.selection.regions.empty());
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
@@ -1053,6 +1055,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         show_mixer = false;
         resized();
         name_track(shift ? state.selection.track : TrackId{}, ruler_height);
+        return true;
+    }
+    if (!ctrl && key.getModifiers().isAltDown() && (code == 'g' || code == 'G') && !state.selection.piano) {
+        dispatch(glue_items);
         return true;
     }
     if (ctrl && key.getModifiers().isAltDown()) {
@@ -1246,6 +1252,7 @@ void Workspace::dispatch(int action) {
         else if (action == versions_view) show_versions();
         else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
             edit_time_selection(action);
+        else if (action == glue_items) glue_selection();
         else if (action == group_items || action == ungroup_items) {
             if (const auto count = arrangement.group_selection(action == group_items))
                 report((action == group_items ? "Grouped " : "Ungrouped ") + juce::String(static_cast<int>(count)) + " items", false);
@@ -2696,6 +2703,39 @@ void Workspace::copy_time_selection(bool cut) {
                 " from the time selection";
     if (partial) text << " (MIDI clips crossing its edges are not copied)";
     report(text, false);
+}
+
+void Workspace::glue_selection() {
+    if (state.selection.regions.empty()) { report("Select audio items to glue.", false); return; }
+    rack.cancel(); roll.cancel(); arrangement.cancel();
+    std::vector<AudioRegionId> made;
+    bool first = true;
+    try {
+        const auto tracks = state.view.project->tracks;
+        for (const auto& track : tracks) {
+            std::vector<AudioRegion> picked;
+            for (const auto& region : track.regions)
+                if (state.selection.regions.contains(region.id)) picked.push_back(region);
+            if (picked.empty()) continue;
+            const auto glued = glue_regions(*state.view.project, picked);
+            const auto content = AssetMedia::create(glued.rate, glued.channels, glued.samples);
+            const auto* source = find_asset(*state.view.project, picked.front().asset);
+            const std::array<Command, 1> admit{AdmitAudioAsset{(source ? source->name : std::string("Audio")) + " (glued)", content}};
+            const auto result = first ? state.commit_result(admit, state.view.revision) : state.amend_result(admit);
+            first = false;
+            std::vector<Command> swap;
+            for (const auto& region : picked) swap.emplace_back(RemoveAudioRegion{region.id});
+            swap.emplace_back(AddAudioRegion{track.id, result.created_assets.front(), glued.start, 0,
+                                             glued.samples.size() / glued.channels});
+            const auto ids = state.amend(swap);
+            made.push_back(AudioRegionId{ids.back()});
+        }
+    } catch (const std::exception& e) { report(e.what()); return; }
+    state.selection.clips.clear();
+    state.selection.regions.clear();
+    for (const auto id : made) state.selection.regions.insert(id);
+    state.publish();
+    report("Glued items on " + juce::String(static_cast<int>(made.size())) + (made.size() == 1 ? " track" : " tracks"), false);
 }
 
 } // namespace kj::ui
