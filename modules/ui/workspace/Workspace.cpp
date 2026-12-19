@@ -49,11 +49,23 @@ void label(juce::Label& l, juce::String title, float size, bool bold = false) {
 
 class AudioSettings final : public juce::Component {
 public:
-        AudioSettings(Transport& playback, bool dark) : transport(playback) {
+        AudioSettings(Transport& playback, bool dark, std::function<void()> on_change)
+            : transport(playback), changed(std::move(on_change)) {
         appearance.apply(dark);
         setLookAndFeel(&appearance);
-        setSize(430, 284);
+        setSize(430, 324);
         for (auto* control : {&backend, &device, &channels, &rate, &buffer}) addAndMakeVisible(*control);
+        // ASIO drivers such as ASIO4ALL configure buffers and routing in their own panel.
+        addChildComponent(panel);
+        panel.setTitle("Open the driver's control panel");
+        panel.onClick = [this] {
+            if (auto* active = transport.manager.getCurrentAudioDevice(); active && active->hasControlPanel()) {
+                transport.stop();
+                if (active->showControlPanel()) transport.manager.restartLastAudioDevice();
+                sync();
+                if (changed) changed();
+            }
+        };
         auto& types = transport.manager.getAvailableDeviceTypes();
         for (auto* type : types) backend.addItem(type->getTypeName(), backend.getNumItems() + 1);
         backend.setTitle("Audio system");
@@ -65,6 +77,7 @@ public:
             transport.stop();
             transport.manager.setCurrentAudioDeviceType(backend.getText(), true);
             sync();
+            if (changed) changed();
         };
         device.onChange = [this] { configure(true); };
         channels.onChange = [this] { configure(false); };
@@ -81,6 +94,7 @@ public:
             control->setBounds(142, y, getWidth() - 158, 28);
             y += 43;
         }
+        panel.setBounds(142, y, 180, 28);
     }
     void paint(juce::Graphics& g) override {
         const auto color = findColour(juce::Label::textColourId);
@@ -89,13 +103,15 @@ public:
             text(g, name, {16, y, 122, 28}, color);
             y += 43;
         }
-        text(g, message.isEmpty() ? transport.device_text() : message, {16, 230, getWidth() - 32, 38}, color, 12);
+        text(g, message.isEmpty() ? transport.device_text() : message, {16, 270, getWidth() - 32, 38}, color, 12);
     }
 
 private:
     Transport& transport;
     Theme appearance;
     juce::ComboBox backend, device, channels, rate, buffer;
+    juce::TextButton panel{"Driver Control Panel..."};
+    std::function<void()> changed;
     juce::String message;
 
     void sync() {
@@ -140,6 +156,8 @@ private:
         channels.setEnabled(channels.getNumItems() > 1);
         rate.setEnabled(rate.getNumItems() > 0);
         buffer.setEnabled(buffer.getNumItems() > 0);
+        const auto* active = manager.getCurrentAudioDevice();
+        panel.setVisible(active && active->hasControlPanel());
         repaint();
     }
 
@@ -164,6 +182,7 @@ private:
         transport.stop();
         message = transport.manager.setAudioDeviceSetup(setup, true);
         sync();
+        if (changed) changed();
     }
 };
 } // namespace
@@ -175,6 +194,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
     if (preferences) {
+        if (!silent_audio) transport.device_state = preferences->getXmlValue("audioDevice");
         show_mixer = preferences->getBoolValue("mixing");
         browser_width = preferences->getIntValue("browserWidth", browser_width);
         rack_height = preferences->getIntValue("rackHeight", rack_height);
@@ -456,6 +476,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 
 Workspace::~Workspace() {
     settings_window.reset();
+    versions_window.reset();
     close_fx_editor();
     fx_window.reset();
     close_device_editor();
@@ -475,6 +496,7 @@ Workspace::~Workspace() {
         preferences->setValue("snapRestore", snap_restore);
         preferences->setValue("tool", tool.getSelectedId());
         preferences->setValue("laneHeight", lane_height.getSelectedId());
+        if (transport.attempted_open()) remember_audio_device();
         preferences->saveIfNeeded();
     }
     if (active_export) active_export->control.cancel();
@@ -679,6 +701,12 @@ void Workspace::refresh() {
         }
     }
     if (current_generation != state.generation) {
+        if (!keep_track_layout) {
+            arrangement.reset_track_heights();
+            version_base.clear();
+        }
+        keep_track_layout = false;
+        refresh_versions();
         track_name.setVisible(false);
         current_generation = state.generation;
         juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
@@ -895,6 +923,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
+        m.addItem(save_checkpoint, "Save Checkpoint    Ctrl+Alt+S", static_cast<bool>(state.writer()));
+        m.addItem(versions_view, "Versions...    Ctrl+Alt+V");
         m.addSeparator();
         m.addItem(import_tracks, "Import Audio as Tracks...", !asset_busy);
         m.addItem(import_audio, "Import Audio Assets...", !asset_busy);
@@ -917,6 +947,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
                   !state.selection.clips.empty() || state.selection.pattern_placement.value != 0);
         m.addItem(make_unique, "Make Unique", state.selection.clip.value != 0 || state.selection.pattern_placement.value != 0);
         m.addItem(split_items, "Split at Playhead    S");
+        m.addItem(item_properties, "Item Properties...    F2", arranging && state.selection.regions.size() == 1);
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
@@ -941,6 +972,12 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(dark_theme, "Dark Theme", true, dark);
         m.addItem(zoom_in, "Zoom In    +");
         m.addItem(zoom_out, "Zoom Out    -");
+        m.addSeparator();
+        const auto track = state.selection.track;
+        m.addItem(track_taller, "Taller Track    Alt+Up", track.value != 0);
+        m.addItem(track_shorter, "Shorter Track    Alt+Down", track.value != 0);
+        m.addItem(cycle_folder, "Expand, Compact or Collapse Folder    Alt+C", track.value != 0 && arrangement.has_children(track));
+        m.addItem(reset_track_layout, "Reset Track Heights and Folders");
     } else if (index == 3) {
         m.addItem(add_track, "Add Track    Ctrl+T");
         m.addItem(add_child, "Add Subtrack...    Ctrl+Shift+T", state.selection.track.value != 0);
@@ -989,6 +1026,11 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         if (code == 't' || code == 'T') { dispatch(tempo_at_playhead); return true; }
         if (code == 'm' || code == 'M') { dispatch(meter_at_playhead); return true; }
         if (code == 's' || code == 'S') { dispatch(toggle_snap); return true; }
+        if (code == 'c' || code == 'C') { dispatch(cycle_folder); return true; }
+        if (!state.selection.piano && (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey)) {
+            dispatch(code == juce::KeyPress::upKey ? track_taller : track_shorter);
+            return true;
+        }
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 'i' || code == 'I')) {
         dispatch(inspector_view);
@@ -1004,6 +1046,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         resized();
         name_track(shift ? state.selection.track : TrackId{}, ruler_height);
         return true;
+    }
+    if (ctrl && key.getModifiers().isAltDown()) {
+        if (code == 's' || code == 'S') { dispatch(save_checkpoint); return true; }
+        if (code == 'v' || code == 'V') { dispatch(versions_view); return true; }
     }
     if (ctrl) {
         switch (juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(code))) {
@@ -1032,6 +1078,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         dispatch(split_items);
         return true;
     }
+    if (code == juce::KeyPress::F2Key && !key.getModifiers().isAnyModifierKeyDown()) { dispatch(item_properties); return true; }
     if (code == juce::KeyPress::spaceKey) { dispatch(play); return true; }
     if (code == juce::KeyPress::homeKey && !key.getModifiers().isAnyModifierKeyDown()) { dispatch(go_start); return true; }
     if (code == juce::KeyPress::endKey && !key.getModifiers().isAnyModifierKeyDown()) { dispatch(go_end); return true; }
@@ -1171,6 +1218,34 @@ void Workspace::dispatch(int action) {
             if (isShowing()) arrangement.grabKeyboardFocus();
         }
         else if (action == layout_producer || action == layout_engineer) apply_layout(action == layout_producer ? 1 : 2);
+        else if (action == track_taller || action == track_shorter) {
+            if (state.selection.track.value) arrangement.resize_track(state.selection.track, action == track_taller);
+        } else if (action == cycle_folder) {
+            const auto selected = state.selection.track;
+            if (arrangement.has_children(selected)) {
+                arrangement.cycle_folder(selected);
+                const auto now = arrangement.folder(selected);
+                report(now == Arrangement::Folder::open ? "Folder expanded" : now == Arrangement::Folder::compact ? "Folder compacted"
+                                                                                                                 : "Folder collapsed", false);
+            }
+            else if (selected.value) report("Select a track that has subtracks to change its folder view.", false);
+        } else if (action == reset_track_layout) arrangement.reset_track_heights();
+        else if (action == versions_view) show_versions();
+        else if (action == item_properties) {
+            if (state.selection.regions.size() != 1) report("Select one audio item to edit its properties.", false);
+            else {
+                const auto at = arrangement.getMouseXYRelative();
+                arrangement.item_properties(*state.selection.regions.begin(),
+                    arrangement.getLocalBounds().contains(at) ? at : arrangement.getLocalBounds().getCentre());
+            }
+        }
+        else if (action == save_checkpoint) {
+            const auto name = "Checkpoint " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H:%M").toStdString();
+            if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
+                version_base.clear();
+                report("Checkpoint saved  /  " + juce::String(name), false);
+            }
+        }
         else if (action == automation_view) {
             arrangement.cancel();
             arrangement.automation = !arrangement.automation;
@@ -1484,6 +1559,13 @@ bool Workspace::load(const juce::File& file, bool as_copy) {
         if (!result.saved) throw Error(ErrorCode::missing, "The project file does not exist.");
         const auto migrate = result.saved_format < project_format_version;
         state.replace(std::move(*result.saved), owner->path(), owner, migrate);
+        if (!migrate) {
+            try {
+                if (const auto entries = owner->load_undo()) state.restore_history(*entries);
+            } catch (const std::exception&) {
+                report("The saved undo history could not be read. The project opened without it.", false);
+            }
+        }
         if (result.interrupted) report("An incomplete save was set aside. The last saved version is open.", false);
         else if (migrate) report("Opened an older project  /  Save As to keep the original", false);
         else report("Opened  /  " + file.getFileName(), false);
@@ -2074,6 +2156,122 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
     report(restore.value ? "Verifying original audio..." : "Importing audio...", false);
 }
 
+bool Workspace::version_action(const std::function<void(ProjectStorage&)>& action) {
+    const auto owner = state.writer();
+    if (!owner) {
+        report(state.read_only() ? "Save As to keep versions of this read-only project."
+                                 : "Save the project once to start keeping versions.");
+        return false;
+    }
+    // A plug-in editor may hold the latest change.
+    if (!synchronize_device(false)) return false;
+    try {
+        action(*owner);
+    } catch (const std::exception& e) {
+        report(e.what());
+        refresh_versions();
+        return false;
+    }
+    refresh_versions();
+    return true;
+}
+
+// The working state becomes a checkpoint first, so opening a version never loses work.
+void Workspace::open_version(ProjectStorage& owner, const std::string& id) {
+    owner.checkpoint(*state.view.project, "Before opening a version", "desktop");
+    auto project = owner.open_version(id);
+    keep_track_layout = true;
+    state.restore_version(std::move(project));
+    version_base = id;
+}
+
+void Workspace::refresh_versions() {
+    if (!versions_panel) return;
+    try {
+        const auto owner = state.writer();
+        versions_panel->show(owner ? owner->versions() : VersionHistory{});
+    } catch (const std::exception& e) {
+        versions_panel->show({});
+        report(e.what());
+    }
+}
+
+void Workspace::show_versions() {
+    if (versions_window) {
+        versions_window->toFront(true);
+        return;
+    }
+    juce::Component::SafePointer<Workspace> guard(this);
+    auto window = std::make_unique<DeviceWindow>("Versions", [guard] {
+        if (!guard) return;
+        guard->versions_panel = nullptr;
+        guard->versions_window.reset();
+    });
+    window->escape_closes = true;
+    window->setBackgroundColour(theme.colors.panel);
+    auto* panel = new VersionsPanel(theme);
+    const auto head = [this](ProjectStorage& owner) {
+        const auto history = owner.versions();
+        const auto current = std::ranges::find(history.variants, history.current, &Variant::name);
+        return current == history.variants.end() ? std::string{} : current->head;
+    };
+    panel->save_checkpoint = [this](const std::string& name) {
+        if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
+            version_base.clear();
+            if (versions_panel) versions_panel->clear_name();
+            report("Checkpoint saved  /  " + juce::String(name), false);
+        }
+    };
+    panel->open_version = [this](const std::string& id) {
+        if (version_action([&](ProjectStorage& owner) { open_version(owner, id); }))
+            report("Version opened  /  Save to keep it as the project file", false);
+    };
+    panel->select_variant = [this, head](const std::string& name) {
+        version_action([&](ProjectStorage& owner) {
+            owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
+            owner.select_variant(name);
+            version_base.clear();
+            if (const auto id = head(owner); !id.empty()) {
+                keep_track_layout = true;
+                state.restore_version(owner.open_version(id));
+            }
+            report("Variant  /  " + juce::String(name), false);
+        });
+    };
+    // A new variant continues from the open version, or from the current head, and keeps the working state.
+    panel->new_variant = [this](const std::string& name, const std::string&) {
+        if (version_action([&](ProjectStorage& owner) {
+            owner.create_variant(name, version_base);
+            owner.checkpoint(*state.view.project, name, "desktop");
+            version_base.clear();
+        })) {
+            if (versions_panel) versions_panel->clear_name();
+            report("New variant  /  " + juce::String(name), false);
+        }
+    };
+    panel->rename_variant = [this](const std::string& name, const std::string& to) {
+        if (version_action([&](ProjectStorage& owner) { owner.rename_variant(name, to); }) && versions_panel)
+            versions_panel->clear_name();
+    };
+    panel->remove_variant = [this](const std::string& name) {
+        version_action([&](ProjectStorage& owner) { owner.remove_variant(name); });
+    };
+    versions_panel = panel;
+    window->setContentOwned(panel, true);
+    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+    versions_window = std::move(window);
+    refresh_versions();
+    versions_window->setVisible(true);
+    versions_window->toFront(true);
+}
+
+void Workspace::remember_audio_device() {
+    if (!preferences) return;
+    if (auto xml = transport.manager.createStateXml()) preferences->setValue("audioDevice", xml.get());
+    else preferences->removeValue("audioDevice");
+    preferences->saveIfNeeded();
+}
+
 void Workspace::audio_settings() {
     transport.open();
     if (settings_window) {
@@ -2084,7 +2282,7 @@ void Workspace::audio_settings() {
     auto window = std::make_unique<DeviceWindow>("Audio Settings", [guard] { if (guard) guard->settings_window.reset(); }, false);
     window->escape_closes = true;
     window->setBackgroundColour(theme.colors.panel);
-    window->setContentOwned(new AudioSettings(transport, dark), true);
+    window->setContentOwned(new AudioSettings(transport, dark, [this] { remember_audio_device(); }), true);
     window->centreAroundComponent(this, window->getWidth(), window->getHeight());
     settings_window = std::move(window);
     settings_window->setVisible(true);

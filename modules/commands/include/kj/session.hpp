@@ -33,6 +33,7 @@ struct TrimAudioRegion { AudioRegionId region; Tick start; std::uint64_t offset,
 struct SplitAudioRegion { AudioRegionId region; Tick at; };
 struct RemoveAudioRegion { AudioRegionId region; };
 struct SetRegionFades { AudioRegionId region; std::uint64_t fade_in, fade_out; };
+struct SetRegionProperties { AudioRegionId region; int gain; bool muted, reversed; std::uint32_t colour; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
@@ -124,7 +125,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              RemovePatternPlacement,
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
-                             RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, SetRegionFades>;
+                             RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, SetRegionFades, SetRegionProperties>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
@@ -143,6 +144,11 @@ struct EditResult {
     std::vector<AudioAssetId> created_assets{};
 };
 
+// Undo and redo entries, oldest first. The last undo entry is the state before the current one.
+struct SessionHistory {
+    std::vector<std::shared_ptr<const Project>> undo, redo;
+};
+
 class Session {
 public:
     explicit Session(Project project, const DeviceCatalog& devices = empty_device_catalog);
@@ -155,6 +161,9 @@ public:
                       std::size_t creation_limit = std::numeric_limits<std::size_t>::max());
     Snapshot undo(Revision base);
     Snapshot redo(Revision base);
+    SessionHistory history() const;
+    // Installs saved undo and redo entries, for example after reopening a project. Invalid entries are rejected.
+    void restore_history(const SessionHistory& history);
 
 private:
     void check_base(Revision base) const;

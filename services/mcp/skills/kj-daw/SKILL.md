@@ -49,6 +49,7 @@ Common operations:
 | Audio | `audio-regions.add` (also copies a region: same asset, offset and frames), `audio-regions.move`, `audio-regions.trim`, `audio-regions.split`, `audio-regions.remove` |
 | Mix and routing | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `groups.add`, `routing.output`, `routing.send` |
 | Fades | `audio-regions.set-fades` (region, fadeIn, fadeOut in the region's asset frames; they must fit without overlapping). For a crossfade, overlap two regions on one track and give the earlier a fade-out and the later a fade-in equal to the overlap. |
+| Item properties | `audio-regions.set-properties` (region, gain in centi-dB, muted 0/1, reversed 0/1, colour as decimal 0xRRGGBB or 0 for the track colour). Send all four values; read the current ones from the arrangement first. |
 | Automation | `automation.set` (channel = track, group or `0` for the master; slot `0` for `gain` in centi-dB or track `pan` in permille, or an insert slot with a plug-in parameter ID and values 0–1000000; points as a list of `{"tick", "value"}` objects in ascending tick order, or an empty list to remove). Points are linear between ticks and hold before the first and after the last. |
 | Plug-ins | `inserts.add` (channel = track or group ID, `0` for the master; `type` from `plugins` or `effectTypes`; `value` 0 for processor effects), `inserts.set-parameter`, `inserts.bypass`, `inserts.move`, `inserts.remove`, `devices.assign-instrument` |
 

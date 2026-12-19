@@ -244,6 +244,9 @@ constexpr std::array operations{
     operation<[](Record& r) {
         return SetRegionFades{entity<AudioRegionId>(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
     }>("audio-regions.set-fades", "region:audioRegionId fadeIn:u32 fadeOut:u32"),
+    operation<[](Record& r) {
+        return SetRegionProperties{entity<AudioRegionId>(r), r.integer<int>(), flag(r), flag(r), r.integer<std::uint32_t>()};
+    }>("audio-regions.set-properties", "region:audioRegionId gain:i32 muted:u32 reversed:u32 colour:u32"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
@@ -309,7 +312,9 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"default\":0,\"silenceValue\":" << silent_gain;
         } else if (key == "pan") {
             out << ",\"unit\":\"permille\",\"minimum\":" << -pan_limit << ",\"maximum\":" << pan_limit << ",\"default\":0";
-        } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass") {
+        } else if (key == "colour") {
+            out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
+        } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
         } else if ((operation_name == "pattern-lanes.reorder" || operation_name == "tracks.move") && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;

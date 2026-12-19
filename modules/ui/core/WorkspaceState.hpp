@@ -187,6 +187,17 @@ public:
         publish();
     }
 
+    // HISTORY-001: puts a stored version in place of the working project. The file on disk is unchanged,
+    // so the workspace stays attached to it and reports unsaved changes against the saved state.
+    void restore_version(Project project) {
+        auto keep_path = path;
+        auto keep_storage = storage;
+        auto keep_saved = saved;
+        const auto migrate = needs_migration;
+        replace(std::move(project), std::move(keep_path), std::move(keep_storage), migrate);
+        saved = std::move(keep_saved);
+    }
+
     bool dirty() const {
         // Destructure every field so adding project state forces an explicit decision.
         // Undo preserves allocator high-water marks even when all musical changes are gone.
@@ -217,6 +228,11 @@ public:
         // Allocate the new path before publishing so workspace bookkeeping can finish without I/O.
         auto published_path = owner->path();
         owner->save(*snapshot);
+        // The undo history travels with the saved file. Losing it never fails the save itself.
+        try {
+            const auto entries = session->history();
+            owner->save_undo({entries.undo, entries.redo});
+        } catch (const std::exception&) {}
         saved = snapshot;
         path = std::move(published_path);
         storage = std::move(owner);
@@ -250,6 +266,12 @@ public:
         publish();
     }
     void history(bool redo) { history(redo, view.revision); }
+    // Reinstalls undo entries stored with the opened file.
+    void restore_history(const ProjectStorage::UndoEntries& entries) {
+        require_synchronized();
+        session->restore_history({entries.undo, entries.redo});
+        publish();
+    }
     bool history_available(bool redo) const { return redo ? session->can_redo() : session->can_undo(); }
     void publish() {
         if (indexed != view.project) {

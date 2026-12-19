@@ -205,6 +205,14 @@ Project read_records(std::istream& stream, unsigned format) {
                 track->regions.back().fade_in = record.integer<std::uint64_t>();
                 track->regions.back().fade_out = record.integer<std::uint64_t>();
             }
+            if (format >= 13) {
+                // Format 13 appends gain, muted, reversed and colour.
+                auto& item = track->regions.back();
+                item.gain = record.integer<int>();
+                item.muted = record.integer<int>() != 0;
+                item.reversed = record.integer<int>() != 0;
+                item.colour = record.integer<std::uint32_t>();
+            }
         } else if (format >= 8 && kind == "route" && track && !routed) {
             routed = true;
             track->output = {record.integer<std::uint64_t>()};
@@ -382,7 +390,8 @@ void write_project(std::ostream& stream, const Project& project) {
         for (const auto& region : track.regions)
             emit([&](auto& line) {
                 line << "region " << region.id.value << ' ' << region.asset.value << ' ' << region.start.value << ' '
-                     << region.offset << ' ' << region.frames << ' ' << region.fade_in << ' ' << region.fade_out << '\n';
+                     << region.offset << ' ' << region.frames << ' ' << region.fade_in << ' ' << region.fade_out << ' '
+                     << region.gain << ' ' << region.muted << ' ' << region.reversed << ' ' << region.colour << '\n';
             });
         if (track.output.value || track.send.value || track.send_gain)
             emit([&](auto& line) {

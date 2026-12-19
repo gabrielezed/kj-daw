@@ -74,20 +74,23 @@ juce::String Arrangement::automation_label(const Track& track, const AutomationT
     return name;
 }
 
-float Arrangement::automation_y(int value, std::pair<int, int> bounds, int top) const {
-    const auto height = static_cast<float>(lane_height - 2 * envelope_margin);
+float Arrangement::automation_y(int value, std::pair<int, int> bounds, int lane) const {
+    const auto top = row(lane);
+    const auto height = static_cast<float>(std::max(1, track_height(lane) - 2 * envelope_margin));
     const auto clamped = std::clamp(value, bounds.first, bounds.second);
     const auto fraction = static_cast<float>(clamped - bounds.first) / static_cast<float>(bounds.second - bounds.first);
     return static_cast<float>(top + envelope_margin) + (1.0f - fraction) * height;
 }
 
-int Arrangement::automation_value_at(int y, std::pair<int, int> bounds, int top) const {
-    const auto height = static_cast<double>(lane_height - 2 * envelope_margin);
+int Arrangement::automation_value_at(int y, std::pair<int, int> bounds, int lane) const {
+    const auto top = row(lane);
+    const auto height = static_cast<double>(std::max(1, track_height(lane) - 2 * envelope_margin));
     const auto fraction = std::clamp(1.0 - (y - top - envelope_margin) / height, 0.0, 1.0);
     return bounds.first + static_cast<int>(std::lround(fraction * (bounds.second - bounds.first)));
 }
 
 void Arrangement::paint_automation(juce::Graphics& g, const Palette& p, const Track& track, int lane) const {
+    if (track_height(lane) < 20) return;
     const auto top = row(lane);
     const auto target = automation_drag && automation_drag->track == track.id ? automation_drag->target : automation_target(track);
     const auto bounds = automation_bounds(track, target);
@@ -96,12 +99,12 @@ void Arrangement::paint_automation(juce::Graphics& g, const Palette& p, const Tr
                       : stored ? stored->points : std::vector<AutomationPoint>{};
     const auto width = static_cast<float>(getWidth() - header_width);
     g.setColour(p.well.withAlpha(0.45f));
-    g.fillRect(0.0f, static_cast<float>(top), width, static_cast<float>(lane_height - 1));
+    g.fillRect(0.0f, static_cast<float>(top), width, static_cast<float>(track_height(lane) - 1));
     const auto colour = p.accent;
     text(g, automation_label(track, target), {6, top + 2, 220, 14}, p.muted, 11, true);
     if (points.empty()) {
         // No lane yet: a dashed line at the static value.
-        const auto y = automation_y(automation_default(track, target), bounds, top);
+        const auto y = automation_y(automation_default(track, target), bounds, lane);
         const float dashes[]{5.0f, 4.0f};
         g.setColour(colour.withAlpha(0.6f));
         g.drawDashedLine({0.0f, y, width, y}, dashes, 2, 1.5f);
@@ -109,15 +112,15 @@ void Arrangement::paint_automation(juce::Graphics& g, const Palette& p, const Tr
     }
     juce::Path path;
     const auto x_of = [&](const AutomationPoint& point) { return static_cast<float>(timeline.x(point.at.value)); };
-    path.startNewSubPath(0.0f, automation_y(points.front().value, bounds, top));
-    for (const auto& point : points) path.lineTo(std::max(0.0f, x_of(point)), automation_y(point.value, bounds, top));
-    path.lineTo(width, automation_y(points.back().value, bounds, top));
+    path.startNewSubPath(0.0f, automation_y(points.front().value, bounds, lane));
+    for (const auto& point : points) path.lineTo(std::max(0.0f, x_of(point)), automation_y(point.value, bounds, lane));
+    path.lineTo(width, automation_y(points.back().value, bounds, lane));
     g.setColour(colour);
     g.strokePath(path, juce::PathStrokeType(2.0f));
     for (const auto& point : points) {
         const auto x = x_of(point);
         if (x < -point_radius || x > width + point_radius) continue;
-        const auto y = automation_y(point.value, bounds, top);
+        const auto y = automation_y(point.value, bounds, lane);
         g.setColour(p.panel);
         g.fillEllipse(x - point_radius, y - point_radius, 2.0f * point_radius, 2.0f * point_radius);
         g.setColour(colour);
@@ -133,14 +136,14 @@ void Arrangement::automation_mouse(const juce::MouseEvent& e, const Track& track
     // Read the row geometry before selecting the track: publishing the selection may relayout the workspace.
     const auto target = automation_target(track);
     const auto bounds = automation_bounds(track, target);
-    const auto top = row(lane);
+    const auto clicked = automation_value_at(e.y, bounds, lane);
     const auto* stored = find_automation(track, target);
     auto points = stored ? stored->points : std::vector<AutomationPoint>{};
     const auto x = e.x - header_width;
     std::optional<std::size_t> hit;
     for (std::size_t i = 0; i < points.size(); ++i) {
         const auto dx = timeline.x(points[i].at.value) - x;
-        const auto dy = automation_y(points[i].value, bounds, top) - static_cast<float>(e.y);
+        const auto dy = automation_y(points[i].value, bounds, lane) - static_cast<float>(e.y);
         if (dx * dx + dy * dy <= 49.0f) hit = i;
     }
     if (state.selection.track != track.id || !state.selection.clips.empty() || !state.selection.regions.empty()) {
@@ -159,7 +162,7 @@ void Arrangement::automation_mouse(const juce::MouseEvent& e, const Track& track
     if (!hit) {
         const auto raw = timeline.tick(x);
         const auto tick = std::clamp<std::int64_t>(e.mods.isAltDown() ? raw : snapped(raw), 0, max_tick - 1);
-        auto value = automation_value_at(e.y, bounds, top);
+        auto value = clicked;
         if (target.slot.value == 0 && target.parameter == "gain" && value <= bounds.first) value = silent_gain;
         points.push_back({{tick}, value});
         points = sorted(std::move(points));
@@ -185,7 +188,7 @@ void Arrangement::automation_move(const juce::MouseEvent& e) {
     const auto lower = d.index > 0 ? d.points[d.index - 1].at.value + 1 : std::int64_t{};
     const auto upper = d.index + 1 < d.points.size() ? d.points[d.index + 1].at.value - 1 : max_tick - 1;
     tick = std::clamp(tick, lower, std::max(lower, upper));
-    auto value = automation_value_at(e.y, bounds, row(lane));
+    auto value = automation_value_at(e.y, bounds, lane);
     if (d.target.slot.value == 0 && d.target.parameter == "gain" && value <= bounds.first) value = silent_gain;
     d.points[d.index] = {{tick}, value};
     d.changed = true;

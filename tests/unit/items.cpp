@@ -1,0 +1,127 @@
+// AUDIO-002 item properties: gain, mute, reverse and colour.
+#include <kj/api.hpp>
+#include <kj/asset_media.hpp>
+#include <kj/persistence.hpp>
+#include <kj/playback.hpp>
+#include <kj/session.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <fstream>
+#include <random>
+#include <sstream>
+
+namespace {
+using namespace kj;
+namespace fs = std::filesystem;
+
+// Mono PCM16 at 8 kHz from explicit samples.
+std::shared_ptr<const AudioAssetContent> wave(const std::vector<std::int16_t>& levels) {
+    const auto frames = static_cast<std::uint32_t>(levels.size());
+    const auto path = fs::current_path() / ("items-" + std::to_string(std::random_device{}()) + ".wav");
+    const std::uint32_t data = frames * 2;
+    std::vector<std::uint8_t> bytes{'R','I','F','F'};
+    const auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) bytes.push_back(static_cast<std::uint8_t>(v >> (8 * i))); };
+    const auto u16 = [&](std::uint16_t v) { bytes.push_back(static_cast<std::uint8_t>(v)); bytes.push_back(static_cast<std::uint8_t>(v >> 8)); };
+    u32(36 + data);
+    for (char c : std::string("WAVEfmt ")) bytes.push_back(static_cast<std::uint8_t>(c));
+    u32(16); u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16);
+    for (char c : std::string("data")) bytes.push_back(static_cast<std::uint8_t>(c));
+    u32(data);
+    for (std::uint32_t n = 0; n < frames; ++n) u16(static_cast<std::uint16_t>(levels[n]));
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    auto content = AssetMedia::import(path);
+    std::error_code ignored;
+    fs::remove(path, ignored);
+    return content;
+}
+
+DeviceCatalog empty() { return DeviceCatalog{std::span<const InstrumentProvider* const>{}, {}}; }
+
+std::vector<float> mix_left(const Project& project, std::size_t frames) {
+    const auto catalog = empty();
+    const auto plan = prepare_playback(project, 8000, catalog);
+    const auto mix = prepare_mix(project, plan, true);
+    auto scratch = std::make_unique<MixScratch>();
+    std::vector<float> out;
+    std::array<float, 64> l{}, r{};
+    for (std::uint64_t first = 0; first < frames; first += l.size()) {
+        mix_stereo(plan, mix, first, l, r, *scratch);
+        out.insert(out.end(), l.begin(), l.end());
+    }
+    return out;
+}
+
+// A rising ramp of 8000 frames at 8 kHz, 120 BPM: 960 ticks = 4000 frames.
+Snapshot ramp(Session& session) {
+    std::vector<std::int16_t> levels(8000);
+    for (std::size_t i = 0; i < levels.size(); ++i) levels[i] = static_cast<std::int16_t>(i * 4);
+    auto state = session.commit(0, std::array<Command, 2>{AdmitAudioAsset{"Ramp", wave(levels)}, AddTrack{"A"}}).state;
+    const auto track = state.project->tracks[0].id;
+    return session.commit(state.revision, std::array<Command, 1>{AddAudioRegion{track, {1}, {0}, 0, 8000}}).state;
+}
+
+TEST_CASE("Item gain, mute and reverse shape playback", "[unit][items][audio]") {
+    const auto catalog = empty();
+    Session session(Project{"Items", 120'000, 1, {}}, catalog);
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id;
+    const auto plain = mix_left(*state.project, 8000);
+    const auto set = [&](int gain, bool muted, bool reversed) {
+        state = session.commit(state.revision, std::array<Command, 1>{SetRegionProperties{region, gain, muted, reversed, 0x336699}}).state;
+        return mix_left(*state.project, 8000);
+    };
+    const auto quieter = set(-600, false, false);
+    CHECK(quieter[4000] == Catch::Approx(plain[4000] * 0.501187f).epsilon(1e-3));
+    const auto silent = set(0, true, false);
+    CHECK(std::ranges::all_of(silent, [](float v) { return v == 0.0f; }));
+    const auto backwards = set(0, false, true);
+    CHECK(backwards[0] == Catch::Approx(plain[7999]).margin(1e-4));
+    CHECK(backwards[7999] == Catch::Approx(plain[0]).margin(1e-4));
+    CHECK(state.project->tracks[0].regions[0].colour == 0x336699);
+    const Command bad = SetRegionProperties{region, max_gain + 1, false, false, 0};
+    CHECK_THROWS_AS(session.commit(state.revision, std::span(&bad, 1)), Error);
+}
+
+TEST_CASE("Splitting a reversed item keeps the audible order", "[unit][items][audio]") {
+    const auto catalog = empty();
+    Session session(Project{"Split", 120'000, 1, {}}, catalog);
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id;
+    state = session.commit(state.revision, std::array<Command, 1>{SetRegionProperties{region, 0, false, true, 0}}).state;
+    const auto whole = mix_left(*state.project, 8000);
+    state = session.commit(state.revision, std::array<Command, 1>{SplitAudioRegion{region, {960}}}).state;
+    const auto& parts = state.project->tracks[0].regions;
+    REQUIRE(parts.size() == 2);
+    CHECK(parts[0].offset == 4000);
+    CHECK(parts[1].offset == 0);
+    CHECK(parts[1].reversed);
+    const auto split = mix_left(*state.project, 8000);
+    for (std::size_t i = 0; i < 8000; i += 97) CHECK(split[i] == Catch::Approx(whole[i]).margin(1e-4));
+}
+
+TEST_CASE("Item properties survive save, load and the edit API", "[unit][items]") {
+    const auto catalog = empty();
+    Session session(Project{"Persist", 120'000, 1, {}}, catalog);
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id.value;
+    std::istringstream edit("KJ-EDIT 1\naudio-regions.set-properties " + std::to_string(region) + " -350 1 1 16711680\n");
+    state = session.commit(state.revision, read_batch(edit)).state;
+    const auto& item = state.project->tracks[0].regions[0];
+    CHECK(item.gain == -350);
+    CHECK(item.muted);
+    CHECK(item.reversed);
+    CHECK(item.colour == 0xff0000);
+    std::stringstream file;
+    write_project(file, *state.project);
+    unsigned format{};
+    const auto loaded = read_project(file, &format);
+    CHECK(format == 13);
+    CHECK(loaded.tracks[0].regions == state.project->tracks[0].regions);
+}
+
+} // namespace

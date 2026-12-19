@@ -32,6 +32,12 @@ bool image(juce::Component& workspace, const juce::File& destination, float scal
     return bitmap.isValid() && juce::PNGImageFormat().writeImageToStream(bitmap, *stream);
 }
 
+std::string text_of(const Project& project) {
+    std::ostringstream out;
+    write_project(out, project);
+    return out.str();
+}
+
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -763,6 +769,33 @@ bool Workspace::verify_production(const juce::File& folder) {
             const auto fx = state.devices.effects().front();
             state.commit({SetTrackAudio{drums, {1}, {0}}, SetTrackAudio{pad, {1}, {1920}},
                           AddInsert{drums.value, std::string(fx->id), fx->initial}, SetOutput{drums, state.view.project->groups.front().id}});
+            {
+                // Item properties: F2 opens them for the selected item; heal splits rejoins a split region.
+                const auto item = state.view.project->tracks[0].regions.front();
+                state.selection.choose_region(drums, item.id, false);
+                state.publish();
+                require(keyPressed(juce::KeyPress(juce::KeyPress::F2Key, 0, 0)) && arrangement.item_panel,
+                        "F2 did not open the item properties");
+                for (auto* toggle : {&arrangement.item_panel->mute, &arrangement.item_panel->reverse}) {
+                    toggle->setToggleState(true, juce::dontSendNotification);
+                    toggle->onClick();
+                }
+                arrangement.item_panel->gain.setValue(-6.0, juce::sendNotificationSync);
+                const auto edited = state.view.project->tracks[0].regions.front();
+                require(edited.muted && edited.reversed && edited.gain == -600, "Item properties did not apply");
+                if (auto* box = arrangement.item_panel->findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
+                const auto* media = find_asset(*state.view.project, item.asset);
+                const TempoIndex clock(state.view.project->tempos, media->metadata.rate);
+                const Tick middle{clock.tick({clock.frame(item.start).value + item.frames / 2}).value};
+                state.commit({SplitAudioRegion{item.id, middle}});
+                require(state.view.project->tracks[0].regions.size() == 2 && state.view.project->tracks[0].regions.back().reversed,
+                        "Splitting did not keep the item properties");
+                require(arrangement.heal_splits(state.view.project->tracks[0]) == 1 &&
+                        state.view.project->tracks[0].regions.size() == 1 &&
+                        state.view.project->tracks[0].regions.front().frames == item.frames &&
+                        state.view.project->tracks[0].regions.front().offset == item.offset, "Heal splits did not rejoin the item");
+                state.commit({SetRegionProperties{item.id, 0, false, false, 0}});
+            }
             state.selection.choose(drums, {}, false);
             state.publish();
             dark = true;
@@ -1240,6 +1273,11 @@ bool Workspace::verify(const juce::File& folder) {
         scripted_replace = scripted_replace.value_or(1);
         dispatch(new_project);
         require(load(pattern_saved) && *state.view.project == *pattern_snapshot, "Pattern project changed on reopen");
+        require(state.history_available(false), "Undo did not survive reopening the saved project");
+        dispatch(undo);
+        require(*state.view.project != *pattern_snapshot && state.dirty(), "Undo after reopening did not restore an earlier state");
+        dispatch(redo);
+        require(*state.view.project == *pattern_snapshot, "Redo after reopening did not return to the saved state");
         {
             // Arrangement clipboard: copy pastes an independent clip at the snapped playhead on the selected
             // track, cut removes and the next paste restores the same pattern data. Alt+S toggles snapping.
@@ -1307,8 +1345,70 @@ bool Workspace::verify(const juce::File& folder) {
             require(!lane(), "A double-click did not remove the automation point");
             dispatch(automation_view);
             require(!arrangement.automation, "Automation mode did not turn off");
+
+            // Track heights and folders: Alt+Up grows the selected track, Alt+C compacts then hides subtracks.
+            const auto child = state.commit({AddChildTrack{source_track, "Height Child"}}).front();
+            const auto child_id = TrackId{child};
+            state.selection.choose(source_track, {}, false);
+            state.publish();
+            arrangement.reveal(source_track);
+            const auto height_of = [&](TrackId id) {
+                const auto& list = state.view.project->tracks;
+                return arrangement.track_height(static_cast<int>(std::ranges::find(list, id, &Track::id) - list.begin()));
+            };
+            const auto height_before = height_of(source_track);
+            require(keyPressed(juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::altModifier, 0)) &&
+                    height_of(source_track) > height_before, "Alt+Up did not make the selected track taller");
+            require(keyPressed(juce::KeyPress(juce::KeyPress::downKey, juce::ModifierKeys::altModifier, 0)) &&
+                    height_of(source_track) == height_before, "Alt+Down did not restore the track height");
+            require(height_of(child_id) == arrangement.lane_height, "A new subtrack does not use the default height");
+            require(keyPressed(juce::KeyPress('c', juce::ModifierKeys::altModifier, 0)) &&
+                    height_of(child_id) == Arrangement::compact_height, "Alt+C did not compact the folder");
+            require(keyPressed(juce::KeyPress('c', juce::ModifierKeys::altModifier, 0)) && height_of(child_id) == 0 &&
+                    arrangement.row_of(child_id) == arrangement.row_of(target_track), "Alt+C did not collapse the folder");
+            require(image(*this, run.getChildFile("collapsed-folder.png"), 1.0f), "Cannot capture the collapsed folder");
+            arrangement.reveal(child_id);
+            require(height_of(child_id) == arrangement.lane_height, "Revealing a subtrack did not open its folder");
+            const auto resize_edge = *arrangement.row_of(source_track) + height_of(source_track) - 2;
+            arrangement.mouseDown(mouse(arrangement, {40, resize_edge}));
+            arrangement.mouseDrag(mouse(arrangement, {40, resize_edge + 30}, 1, {40, resize_edge}, true));
+            arrangement.mouseUp(mouse(arrangement, {40, resize_edge + 30}, 1, {40, resize_edge}, true));
+            require(height_of(source_track) == height_before + 30, "Dragging the header edge did not resize the track");
+            require(image(*this, run.getChildFile("track-heights.png"), 1.0f), "Cannot capture track heights");
+            dispatch(reset_track_layout);
+            require(height_of(source_track) == arrangement.lane_height, "Reset did not restore the default height");
+            state.commit({RemoveTrack{child_id}});
+
+            // Versions: Ctrl+Alt+V opens the panel, checkpoints stack on the variant, an older version opens
+            // as unsaved changes and a new variant starts from it.
+            require(keyPressed(juce::KeyPress('v', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
+                    versions_window && versions_panel, "Ctrl+Alt+V did not open Versions");
+            versions_panel->type("Arranged");
+            versions_panel->save_checkpoint("Arranged");
+            require(versions_panel->visible_checkpoints() == 1, "Saving a checkpoint did not list it");
+            const auto arranged = text_of(*state.view.project);
+            state.commit({AddTrack{"Version extra"}});
+            require(keyPressed(juce::KeyPress('s', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
+                    versions_panel->visible_checkpoints() == 2, "Ctrl+Alt+S did not add a checkpoint");
+            versions_panel->select(1);
+            const auto older = versions_panel->selected()->id;
+            versions_panel->open_version(older);
+            require(text_of(*state.view.project) == arranged && state.dirty() && state.writer(),
+                    "Opening a version did not restore it as unsaved changes");
+            require(versions_panel->visible_checkpoints() == 2, "Opening an unchanged state added a checkpoint");
+            const auto opened = older;
+            versions_panel->type("Sparse");
+            versions_panel->new_variant("Sparse", {});
+            const auto stored = state.writer()->versions();
+            require(stored.current == "Sparse" && stored.variants.size() == 2 && stored.checkpoints.size() == 2 &&
+                    stored.variants.back().head == opened, "A new variant did not start from the open version");
+            require(image(*versions_window, run.getChildFile("versions.png"), 1.0f), "Cannot capture Versions");
+            versions_panel->select_variant("Main");
+            require(state.view.project->tracks.back().name == "Version extra", "Switching variant did not open its latest version");
+            versions_window.reset();
+            versions_panel = nullptr;
         }
-        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle and automation points. Artifacts: " + run.getFileName());
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Desktop workflow: " << e.what() << '\n';
