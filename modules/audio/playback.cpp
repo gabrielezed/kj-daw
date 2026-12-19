@@ -735,7 +735,7 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
                     auto level = item.gain;
                     const auto from_start = at, to_end = item.frames - at;
                     if (from_start < item.fade_in)
-                        level = std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(from_start) + fraction) /
+                        level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(from_start) + fraction) /
                                          static_cast<float>(item.fade_in));
                     if (to_end <= item.fade_out)
                         level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(to_end) - fraction) /
@@ -846,6 +846,47 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
 Tick playback_tick(const PlaybackPlan& plan, std::uint64_t frame) noexcept {
     if (frame >= plan.frames) return plan.length;
     return std::min(plan.length, plan.timing.tick({frame}));
+}
+
+GluedAudio glue_regions(const Project& project, std::span<const AudioRegion> regions) {
+    if (regions.empty()) throw Error(ErrorCode::invalid, "Select audio items to glue");
+    GluedAudio glued;
+    glued.start = std::ranges::min(regions, {}, [](const AudioRegion& r) { return r.start.value; }).start;
+    for (const auto& region : regions) {
+        const auto* asset = find_asset(project, region.asset);
+        if (!asset || !asset->content) throw Error(ErrorCode::invalid, "Glued items need available audio");
+        const auto& meta = asset->content->metadata();
+        if (glued.rate && glued.rate != meta.rate) throw Error(ErrorCode::invalid, "Glued items must share one sample rate");
+        glued.rate = meta.rate;
+        glued.channels = std::max(glued.channels, meta.channels);
+    }
+    const TempoIndex clock(project.tempos, glued.rate);
+    const auto origin = clock.frame(glued.start).value;
+    std::uint64_t frames = 0;
+    for (const auto& region : regions) frames = std::max(frames, clock.frame(region.start).value - origin + region.frames);
+    if (frames * glued.channels > max_audio_asset_samples) throw Error(ErrorCode::limit, "Glued audio exceeds the asset size limit");
+    glued.samples.assign(static_cast<std::size_t>(frames * glued.channels), 0.0f);
+    for (const auto& region : regions) {
+        if (region.muted) continue;
+        const auto& content = *find_asset(project, region.asset)->content;
+        const auto& meta = content.metadata();
+        const auto samples = content.samples();
+        const auto begin = clock.frame(region.start).value - origin;
+        const auto gain = region.gain <= silent_gain ? 0.0f : std::pow(10.0f, static_cast<float>(region.gain) / 2000.0f);
+        for (std::uint64_t at = 0; at < region.frames; ++at) {
+            const auto source = region.reversed ? region.offset + region.frames - 1 - at : region.offset + at;
+            auto level = gain;
+            const auto to_end = region.frames - at;
+            if (at < region.fade_in)
+                level *= std::sin(std::numbers::pi_v<float> * 0.5f * static_cast<float>(at) / static_cast<float>(region.fade_in));
+            if (to_end <= region.fade_out)
+                level *= std::sin(std::numbers::pi_v<float> * 0.5f * static_cast<float>(to_end) / static_cast<float>(region.fade_out));
+            for (unsigned side = 0; side < glued.channels; ++side)
+                glued.samples[(begin + at) * glued.channels + side] +=
+                    samples[source * meta.channels + std::min(side, meta.channels - 1)] * level;
+        }
+    }
+    return glued;
 }
 
 } // namespace kj

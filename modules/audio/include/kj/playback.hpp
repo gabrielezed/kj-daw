@@ -255,6 +255,15 @@ bool uses_processor_effects(const Project&, const DeviceCatalog&);
 MixPlan prepare_mix(const Project&, const PlaybackPlan&, bool force_production, CompensationPool* pool = nullptr);
 float linear_gain(int gain) noexcept;
 Tick playback_extent(const Project&);
+
+// AUDIO-002 glue: audio items mixed into one buffer at their shared asset rate, from the earliest item start.
+// Gain, mute, reverse and fades are applied as in playback; a mono result is used only when every item is mono.
+struct GluedAudio {
+    unsigned rate{}, channels{};
+    Tick start;
+    std::vector<float> samples;
+};
+GluedAudio glue_regions(const Project&, std::span<const AudioRegion>);
 void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float> output) noexcept;
 // Equal-size output spans of at most playback_block frames. Track peaks accumulate at the post-pan tap.
 // With mix.latency D the output at frame F presents the arrangement at F - D and processing

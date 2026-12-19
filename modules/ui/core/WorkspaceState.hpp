@@ -255,15 +255,16 @@ public:
         return result;
     }
     // Adds dependent commands to the latest undo step, such as removals of pieces a split just created.
-    std::vector<std::uint64_t> amend(std::span<const Command> commands) {
-        if (commands.empty()) return {};
+    std::vector<std::uint64_t> amend(std::span<const Command> commands) { return amend_result(commands).created; }
+    EditResult amend_result(std::span<const Command> commands) {
+        if (commands.empty()) return {view, {}};
         check_edit(commands);
         auto result = session->amend(view.revision, commands);
         if (result.state.revision != view.revision) {
             view = result.state;
             publish();
         }
-        return result.created;
+        return result;
     }
     std::vector<std::uint64_t> commit(std::initializer_list<Command> commands) {
         return commit(commands, view.revision);

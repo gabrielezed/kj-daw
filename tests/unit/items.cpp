@@ -151,3 +151,36 @@ TEST_CASE("Split pieces stay in the item group", "[unit][items]") {
 }
 
 } // namespace
+
+namespace {
+using namespace kj;
+
+TEST_CASE("Glue renders items into one asset that plays the same", "[unit][items]") {
+    const auto catalog = empty();
+    Session session(Project{"Glue", 120'000, 1, {}}, catalog);
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id;
+    state = session.commit(state.revision, std::array<Command, 3>{SetRegionProperties{region, -600, false, true, 0},
+                                                                  SetRegionFades{region, 400, 800},
+                                                                  SplitAudioRegion{region, {960}}}).state;
+    const auto before = mix_left(*state.project, 8000);
+    const auto& parts = state.project->tracks[0].regions;
+    const auto glued = glue_regions(*state.project, parts);
+    CHECK(glued.rate == 8000);
+    CHECK(glued.channels == 1);
+    CHECK(glued.start == Tick{0});
+    REQUIRE(glued.samples.size() == 8000);
+    const auto content = AssetMedia::create(glued.rate, glued.channels, glued.samples);
+    CHECK(content->metadata().frames == 8000);
+    state = session.commit(state.revision, std::array<Command, 1>{AdmitAudioAsset{"Glued", content}}).state;
+    const auto asset = state.project->assets.back().id;
+    const auto track = state.project->tracks[0].id;
+    std::vector<Command> swap{RemoveAudioRegion{parts[0].id}, RemoveAudioRegion{parts[1].id},
+                              AddAudioRegion{track, asset, glued.start, 0, 8000}};
+    state = session.commit(state.revision, swap).state;
+    REQUIRE(state.project->tracks[0].regions.size() == 1);
+    const auto after = mix_left(*state.project, 8000);
+    for (std::size_t i = 0; i < 8000; i += 37) CHECK(after[i] == Catch::Approx(before[i]).margin(1e-4));
+}
+
+} // namespace

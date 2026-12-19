@@ -30,7 +30,7 @@ enum Action {
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, add_plugin_folder, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
-    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items,
+    split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items,
     example_action = 1000
 };
 
@@ -286,6 +286,8 @@ private:
     void copy_items(bool cut);
     // Copies the parts of audio items inside the time selection, and MIDI clips wholly inside it.
     void copy_time_selection(bool cut);
+    // Renders the selected audio items of each track into one new item and asset, as one undo step.
+    void glue_selection();
     void paste_items();
     juce::String message;
     bool warning{};

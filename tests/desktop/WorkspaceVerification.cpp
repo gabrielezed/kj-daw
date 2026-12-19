@@ -853,6 +853,19 @@ bool Workspace::verify_production(const juce::File& folder) {
                 dispatch(undo);
                 dispatch(undo);
                 require(state.view.project->tracks[0].regions.size() == 1, "Grouping did not undo");
+                // Alt+G glues the selected items into one new item and asset as one undo step.
+                state.commit({SplitAudioRegion{item.id, middle}});
+                state.selection.regions = {state.view.project->tracks[0].regions[0].id, state.view.project->tracks[0].regions[1].id};
+                const auto assets_before = state.view.project->assets.size();
+                require(keyPressed(juce::KeyPress('g', juce::ModifierKeys::altModifier, 0)) &&
+                        state.view.project->tracks[0].regions.size() == 1 && state.view.project->assets.size() == assets_before + 1 &&
+                        state.view.project->tracks[0].regions[0].frames == item.frames &&
+                        state.view.project->tracks[0].regions[0].asset != item.asset, "Alt+G did not glue the items");
+                dispatch(undo);
+                require(state.view.project->tracks[0].regions.size() == 2 && state.view.project->assets.size() == assets_before,
+                        "Glue was not one undo step");
+                dispatch(undo);
+                require(state.view.project->tracks[0].regions.size() == 1, "Splitting before glue did not undo");
                 require(keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !arrangement.time_selection,
                         "Escape did not clear the time selection");
             }
