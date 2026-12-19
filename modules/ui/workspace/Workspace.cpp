@@ -183,6 +183,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         dark = preferences->getBoolValue("darkTheme", true);
         show_piano = preferences->getBoolValue("piano", true);
         lower_height = preferences->getIntValue("editorHeight", lower_height);
+        dock_mixer = preferences->getBoolValue("mixerDocked", false);
+        dock_height = preferences->getIntValue("mixerDockHeight", dock_height);
     }
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
@@ -195,6 +197,19 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     for (auto* button : {&production_button, &mixing, &instruments_button, &rack_button, &notes_button})
         addAndMakeVisible(button);
     addChildComponent(divider);
+    addChildComponent(dock_splitter);
+    addAndMakeVisible(layout_choice);
+    layout_choice.setTitle("Workspace layout");
+    layout_choice.setTooltip("Workspace layout preset");
+    layout_choice.addItem("Producer", 1);
+    layout_choice.addItem("Sound Engineer", 2);
+    layout_choice.setTextWhenNothingSelected("Layout");
+    layout_choice.onChange = [this] {
+        const auto id = layout_choice.getSelectedId();
+        if (id == 1) dispatch(layout_producer);
+        else if (id == 2) dispatch(layout_engineer);
+    };
+    if (preferences) layout_choice.setSelectedId(preferences->getIntValue("workspaceLayout", 0), juce::dontSendNotification);
     addChildComponent(instruments.list);
     addAndMakeVisible(project_title);
     addAndMakeVisible(playback_target);
@@ -402,6 +417,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         lower_height = std::clamp(lower_height - dy, 202, std::max(202, getHeight() - 300));
         resized();
     };
+    dock_splitter.moved = [this](int dy) {
+        dock_height = std::clamp(dock_height - dy, 220, std::max(220, getHeight() - 260));
+        resized();
+    };
     if (preferences) {
         snap.setSelectedId(std::clamp(preferences->getIntValue("snap", 1), 1, 7), juce::dontSendNotification);
         tool.setSelectedId(std::clamp(preferences->getIntValue("tool", 1), 1, 2), juce::dontSendNotification);
@@ -428,6 +447,9 @@ Workspace::~Workspace() {
         preferences->setValue("browser", show_assets ? 2 : show_instruments ? 3 : 0);
         preferences->setValue("piano", show_piano);
         preferences->setValue("editorHeight", lower_height);
+        preferences->setValue("mixerDocked", dock_mixer);
+        preferences->setValue("mixerDockHeight", dock_height);
+        preferences->setValue("workspaceLayout", layout_choice.getSelectedId());
         preferences->setValue("snap", snap.getSelectedId());
         preferences->setValue("tool", tool.getSelectedId());
         preferences->setValue("laneHeight", lane_height.getSelectedId());
@@ -460,6 +482,7 @@ void Workspace::resized() {
     auto top = bounds.removeFromTop(menu_size);
     mixing.setBounds(top.removeFromRight(88).reduced(1));
     production_button.setBounds(top.removeFromRight(110).reduced(1));
+    layout_choice.setBounds(top.removeFromRight(getWidth() >= 1000 ? 150 : 0).reduced(4, 3));
     project_title.setBounds(top.removeFromRight(std::clamp(top.getWidth() - 470, 120, 330)));
     menu.setBounds(top);
     production_button.setToggleState(!show_mixer, juce::dontSendNotification);
@@ -493,7 +516,7 @@ void Workspace::resized() {
         export_progress.setBounds(row.removeFromRight(std::min(getWidth() / 4, 200)).reduced(6, 4));
         export_status.setBounds(row.reduced(4, 0));
     }
-    mixer.setVisible(show_mixer);
+    mixer.setVisible(show_mixer || dock_mixer);
     const auto target = state.selection.editing(*state.view.project);
     const bool piano = show_piano && target.source;
     for (juce::Component* part : std::initializer_list<juce::Component*>{
@@ -507,6 +530,8 @@ void Workspace::resized() {
                 &divider, &patterns, &assets, &instruments.list, &rack_window, &roll, &roll_scroll,
                 &splitter, &piano_button, &context, &roll_zoom_in, &roll_zoom_out})
             part->setVisible(false);
+        dock_splitter.setVisible(false);
+        mixer.set_docked(false);
         mixer.setBounds(bounds);
         return;
     }
@@ -536,6 +561,14 @@ void Workspace::resized() {
     rack_window.setVisible(show_rack);
     arrangement.show_pattern_lane = show_rack;
     instruments.list.setVisible(show_instruments);
+    dock_splitter.setVisible(dock_mixer);
+    if (dock_mixer) {
+        // The docked mixer spans the full window width beneath the browser, arrangement and editors.
+        const auto height = std::clamp(dock_height, 220, std::max(220, bounds.getHeight() - 200));
+        mixer.set_docked(true);
+        mixer.setBounds(bounds.removeFromBottom(height));
+        dock_splitter.setBounds(bounds.removeFromBottom(6));
+    }
     divider.setVisible(show_patterns || show_assets || show_instruments);
     if (divider.isVisible()) {
         const auto side = bounds.removeFromLeft(std::clamp(browser_width, 248, std::clamp(getWidth() - 760, 248, 420)));
@@ -682,7 +715,7 @@ void Workspace::refresh() {
     if (show_patterns) patterns.refresh();
     if (show_rack) rack.refresh();
     if (show_assets) assets.refresh();
-    if (show_mixer) mixer.refresh();
+    if (show_mixer || dock_mixer) mixer.refresh();
     refresh_fx();
     if (!delivered_edit || !transport.acknowledge_edit(checkpoint_source, edited_track, *delivered_edit, state.view.project, state.view.revision)) {
         if (applying_device) transport.cancel_parameter_preview();
@@ -738,7 +771,7 @@ void Workspace::timerCallback() {
         });
     }
     update_export_progress();
-    if (show_mixer) mixer.tick(transport);
+    if (mixer.isVisible()) mixer.tick(transport);
 #ifdef _WIN32
     live.tick();
     const auto connection_status = live.status();
@@ -848,7 +881,12 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(channel_rack, "Channel Rack    Ctrl+R", true, show_rack);
         m.addItem(assets_view, "Audio Assets", true, show_assets);
         m.addItem(conductor_view, "Conductor", true, arrangement.conductor);
-        m.addItem(mixer_view, "Mixer    Ctrl+M", true, show_mixer);
+        m.addItem(mixer_dock, "Mixer (docked)    Ctrl+M", true, dock_mixer && !show_mixer);
+        m.addItem(mixer_view, "Mixer (full view)", true, show_mixer);
+        juce::PopupMenu layouts;
+        layouts.addItem(layout_producer, "Producer", true, layout_choice.getSelectedId() == 1);
+        layouts.addItem(layout_engineer, "Sound Engineer", true, layout_choice.getSelectedId() == 2);
+        m.addSubMenu("Workspace Layout", layouts);
         m.addItem(tempo_at_playhead, "Tempo at playhead…    Alt+T");
         m.addItem(meter_at_playhead, "Meter at playhead…    Alt+M");
         m.addItem(inspector_view, "Inspector...    I");
@@ -922,7 +960,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
             case 'd': dispatch(shift ? duplicate_linked : duplicate); return true;
             case 'b': dispatch(pattern_library); return true;
             case 'r': dispatch(channel_rack); return true;
-            case 'm': dispatch(mixer_view); return true;
+            case 'm': dispatch(show_mixer ? mixer_view : mixer_dock); return true;
             default: break;
         }
     }
@@ -1056,6 +1094,16 @@ void Workspace::dispatch(int action) {
                 else arrangement.grabKeyboardFocus();
             }
         }
+        else if (action == mixer_dock) {
+            dock_mixer = !dock_mixer;
+            if (dock_mixer) {
+                rack.cancel();
+                mixer.refresh();
+            }
+            resized();
+            if (isShowing()) arrangement.grabKeyboardFocus();
+        }
+        else if (action == layout_producer || action == layout_engineer) apply_layout(action == layout_producer ? 1 : 2);
         else if (action == conductor_view) {
             arrangement.conductor = !arrangement.conductor;
             resized();
@@ -1134,6 +1182,37 @@ void Workspace::name_track(TrackId parent, int y) {
     track_name.toFront(true);
     track_name.grabKeyboardFocus();
     track_name.selectAll();
+}
+
+void Workspace::apply_layout(int preset) {
+    // Presets only change presentation. Project, selection, transport and history stay untouched.
+    rack.cancel();
+    show_mixer = false;
+    show_instruments = false;
+    if (preset == 1) {
+        // Producer: pattern browser, channel rack and piano roll; the mixer stays one shortcut away.
+        dock_mixer = false;
+        show_patterns = true;
+        show_assets = false;
+        show_piano = true;
+        arrangement.conductor = false;
+        layout_choice.setSelectedId(1, juce::dontSendNotification);
+        show_channel_rack();
+    } else {
+        // Sound Engineer: audio assets, arrangement and a tall docked mixer for recording, mixing and mastering.
+        dock_mixer = true;
+        dock_height = std::max(dock_height, getHeight() * 2 / 5);
+        show_patterns = false;
+        show_assets = true;
+        show_rack = false;
+        show_piano = false;
+        layout_choice.setSelectedId(2, juce::dontSendNotification);
+        mixer.refresh();
+        resized();
+        arrangement.grabKeyboardFocus();
+    }
+    if (preferences) preferences->setValue("workspaceLayout", preset);
+    report(preset == 1 ? "Producer layout" : "Sound Engineer layout", false);
 }
 
 void Workspace::show_channel_rack() {

@@ -6,6 +6,7 @@
 #include <kj/api.hpp>
 #include <kj/audio_jobs.hpp>
 #include <kj/analysis.hpp>
+#include <kj/asset_media.hpp>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -624,7 +625,7 @@ bool Workspace::verify_production(const juce::File& folder) {
             const auto playing_position = transport.position();
             const auto selection = state.selection.clip;
             production_button.onClick();
-            require(!mixer.isVisible() && arrangement.isVisible() && roll.isVisible(), "Production context lost");
+            require(!show_mixer && arrangement.isVisible() && roll.isVisible(), "Production context lost");
             mixing.onClick();
             require(mixer.isVisible() && !roll.isVisible() && state.view.project == playing.project &&
                     state.view.revision == playing.revision && state.selection.clip == selection &&
@@ -733,6 +734,64 @@ bool Workspace::verify_production(const juce::File& folder) {
         request_close([closed] { *closed = true; });
         require(!*closed, "Group bypass silently allowed close");
         require(state.dirty(), "Group bypass missed unsaved changes");
+        {
+            // Layout presets, the docked mixer, the FX chain window and the waveform display on real audio.
+            const auto source = run.getChildFile("layout-source.wav");
+            {
+                // Stereo PCM16 at 48 kHz: a decaying low hit on every beat over a slowly swelling pad.
+                constexpr std::uint32_t frames = 48000 * 6;
+                juce::MemoryOutputStream wav;
+                const auto u32 = [&](std::uint32_t v) { wav.writeInt(static_cast<int>(v)); };
+                const auto u16 = [&](std::uint16_t v) { wav.writeShort(static_cast<short>(v)); };
+                wav.write("RIFF", 4); u32(36 + frames * 4); wav.write("WAVEfmt ", 8);
+                u32(16); u16(1); u16(2); u32(48000); u32(48000 * 4); u16(4); u16(16);
+                wav.write("data", 4); u32(frames * 4);
+                for (std::uint32_t i = 0; i < frames; ++i) {
+                    const auto t = i / 48000.0;
+                    const auto hit = std::exp(-std::fmod(t, 0.5) * 9) * std::sin(juce::MathConstants<double>::twoPi * 110 * t);
+                    const auto pad = 0.25 * std::sin(juce::MathConstants<double>::twoPi * 220 * t) * (0.5 + 0.5 * std::sin(t * 1.7));
+                    u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround((0.8 * hit + 0.4 * pad) * 32000))));
+                    u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround((0.5 * hit + pad) * 32000))));
+                }
+                require(source.replaceWithData(wav.getData(), wav.getDataSize()), "Could not write the layout source");
+            }
+            const auto content = AssetMedia::import(std::filesystem::path(source.getFullPathName().toWideCharPointer()));
+            state.replace(Project{"Mix layout", 120'000, 1, {}});
+            state.commit({AdmitAudioAsset{"Loop", content}, AddTrack{"Drums"}, AddTrack{"Pad"}, AddGroup{"Drum bus"}});
+            const auto& tracks = state.view.project->tracks;
+            const auto drums = tracks[0].id, pad = tracks[1].id;
+            const auto fx = state.devices.effects().front();
+            state.commit({SetTrackAudio{drums, {1}, {0}}, SetTrackAudio{pad, {1}, {1920}},
+                          AddInsert{drums.value, std::string(fx->id), fx->initial}, SetOutput{drums, state.view.project->groups.front().id}});
+            state.selection.choose(drums, {}, false);
+            state.publish();
+            dark = true;
+            change_theme();
+            setSize(1440, 900);
+            lane_height.setSelectedId(3, juce::sendNotificationSync);
+            dispatch(layout_engineer);
+            require(dock_mixer && !show_mixer && mixer.isVisible() && arrangement.isVisible() && assets.isVisible(),
+                    "Sound Engineer layout did not dock the mixer beside the arrangement");
+            timerCallback();
+            require(image(*this, run.getChildFile("layout-engineer.png"), 1), "Sound Engineer capture failed");
+            show_fx(drums.value);
+            require(fx_window && fx_chain.isShowing(), "The FX chain window did not open");
+            require(image(fx_chain, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
+            fx_window.reset();
+            dispatch(layout_producer);
+            require(!dock_mixer && show_rack && show_patterns && !mixer.isVisible(), "Producer layout did not apply");
+            require(image(*this, run.getChildFile("layout-producer.png"), 1), "Producer capture failed");
+            rack.cancel();
+            show_rack = false;
+            show_patterns = false;
+            dispatch(mixer_dock);
+            require(dock_mixer && mixer.isVisible(), "Ctrl+M dock did not open");
+            for (int i = 0; i < 6; ++i) arrange_zoom_in.onClick();
+            resized();
+            require(image(*this, run.getChildFile("waveform-zoomed.png"), 1), "Zoomed waveform capture failed");
+            dispatch(mixer_dock);
+            require(!dock_mixer && !mixer.isVisible(), "Ctrl+M dock did not close");
+        }
         run.getChildFile("workflow.txt").replaceWithText(
             "PASS: instruments, fader drag, pan, mute, solo, master, GUI/API parity, undo/redo, save/reopen, "
             "group dirty state and close guard, stereo export.\n" + hardware);

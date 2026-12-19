@@ -268,15 +268,25 @@ public:
         resized();
     }
 
+    // A docked mixer hides the signal path inspector until it is tall enough to show it whole.
+    void set_docked(bool value) {
+        if (docked == value) return;
+        docked = value;
+        resized();
+    }
+
     void resized() override {
         auto area = getLocalBounds();
-        const int inspector = std::clamp(getWidth() / 5, 296, 336);
+        const bool inspect = !docked || getHeight() >= 470;
+        path.setVisible(inspect);
+        const int inspector = inspect ? std::clamp(getWidth() / 5, 296, 336) : 0;
         const int available = std::max(0, getWidth() - inspector);
         const int bank = std::max(1, available / 94);
         width = std::max(94, available / bank);
         master.setBounds(area.removeFromRight(width).withTrimmedBottom(scroll.getScrollBarThickness()));
         if (bus.isVisible()) bus.setBounds(area.removeFromRight(width).withTrimmedBottom(scroll.getScrollBarThickness()));
-        path.setBounds(area.removeFromLeft(getWidth() - width * bank));
+        if (inspect) path.setBounds(area.removeFromLeft(getWidth() - width * bank));
+        else area.removeFromLeft(getWidth() - width * bank);
         scroll.setBounds(area);
         const auto height = std::max(0, area.getHeight() - scroll.getScrollBarThickness());
         const auto length = static_cast<int>(strips.size()) * width;
@@ -302,6 +312,7 @@ public:
 
 private:
     int width{96};
+    bool docked{};
     WorkspaceState& state;
     Theme& theme;
     juce::Component channels;

@@ -25,7 +25,8 @@ enum Action {
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, import_tracks, add_child, split_items, example_action = 1000
+    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, import_tracks, add_child, split_items,
+    mixer_dock, layout_producer, layout_engineer, example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
@@ -208,7 +209,7 @@ private:
     };
     BrowserDivider divider{*this};
     int browser_width{256};
-    Splitter splitter;
+    Splitter splitter, dock_splitter{"Resize docked mixer"};
     class RackWindow final : public juce::DocumentWindow {
     public:
         RackWindow() : DocumentWindow("Channel Rack", juce::Colours::black, closeButton, false) {
@@ -255,6 +256,10 @@ private:
     bool show_patterns{};
     bool show_assets{};
     bool show_mixer{};
+    bool dock_mixer{};
+    int dock_height{360};
+    juce::ComboBox layout_choice;
+    void apply_layout(int preset);
     bool show_rack{};
     bool show_instruments{};
     Instruments instruments{*this};
