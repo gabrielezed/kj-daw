@@ -17,6 +17,7 @@ The [persistence specification](../specifications/07-persistence-and-assets.md) 
 | Format 11 | Format 10 plus AUTO-001 automation. After a track's clips, a group's inserts or the master inserts, each lane is `automation SLOT_ID "PARAMETER"` followed by its `point TICK VALUE` records in ascending tick order. Slot 0 is the channel mixer (`gain` in centi-dB, track `pan` in permille); a processor insert slot uses the parameter ID with values in millionths. The `master` record is also written when only master automation exists. At most 256 lanes and 65,536 points per project. |
 | Format 12 | Format 11 with `FADE_IN FADE_OUT` asset-frame lengths appended to every `region` record (AUDIO-002). Fades fit inside the region without overlapping; playback applies equal-power curves. |
 | Format 13 | Format 12 with `GAIN MUTED REVERSED COLOUR` appended to every `region` record (AUDIO-002 item properties). Gain is centi-dB within the mixer range, colour is `0xRRGGBB` as decimal with 0 for the track colour. A reversed region plays its source window backwards. |
+| Format 14 | Format 13 with `GROUP` appended to every `region` record (AUDIO-002 item groups), 0 for none. Split pieces keep the group. |
 
 Formats 1–7 load with master output, no send, no inserts and no groups. IDs share the project watermark. Values are signed descriptor integers. Absent effects retain type, value, ID, bypass and relative order. Installed active effects must prepare successfully before replacing a Session. [ADR-024](../decisions/0024-serial-routing.md)
 

@@ -213,6 +213,8 @@ Project read_records(std::istream& stream, unsigned format) {
                 item.reversed = record.integer<int>() != 0;
                 item.colour = record.integer<std::uint32_t>();
             }
+            // Format 14 appends the item group.
+            if (format >= 14) track->regions.back().group = record.integer<std::uint32_t>();
         } else if (format >= 8 && kind == "route" && track && !routed) {
             routed = true;
             track->output = {record.integer<std::uint64_t>()};
@@ -391,7 +393,7 @@ void write_project(std::ostream& stream, const Project& project) {
             emit([&](auto& line) {
                 line << "region " << region.id.value << ' ' << region.asset.value << ' ' << region.start.value << ' '
                      << region.offset << ' ' << region.frames << ' ' << region.fade_in << ' ' << region.fade_out << ' '
-                     << region.gain << ' ' << region.muted << ' ' << region.reversed << ' ' << region.colour << '\n';
+                     << region.gain << ' ' << region.muted << ' ' << region.reversed << ' ' << region.colour << ' ' << region.group << '\n';
             });
         if (track.output.value || track.send.value || track.send_gain)
             emit([&](auto& line) {

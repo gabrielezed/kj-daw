@@ -132,6 +132,8 @@ struct AudioRegion {
     int gain{};
     bool muted{}, reversed{};
     std::uint32_t colour{};
+    // Format 14 item group, 0 for none. Grouped items select and move together.
+    std::uint32_t group{};
     bool operator==(const AudioRegion&) const = default;
 };
 
