@@ -26,6 +26,14 @@ Candidate and committed jobs own disjoint graphs. Warm from zero for offline ran
 
 First prove epoch handoff, invalidation, admission failure, owner-affine retirement and loop starvation with deterministic fakes. Then compare stereo impulses and inverted correlated signals at block edges through native, retained and region paths, cascades, direct plus grouped sends and master. Require exact fixed-delay nulls across block sizes including final samples, no old tail on restart, dynamic timing rejection, candidate isolation, persistence and unchanged zero-delay hashes. Repeat controlled Windows VST3 and commercial checks. Reconsider the budget after measured deadline and memory results.
 
+### Gate status after phase 2 (December 19, 2026)
+
+- Deterministic fakes: epoch handoff, owner-affine clears, held silence, seek without stale tails, timing-change invalidation and rebuild ([transport workflow](../../tests/desktop/CompensationVerification.cpp)); pool admission failure without partial swap and per-stage context ([compensation tests](../../tests/unit/compensation.cpp)). Loop starvation no longer applies: the owner accepted continuous loop wrap and callback warm-up instead of prepared epochs.
+- Exact fixed-delay nulls across block sizes and ranges, including final samples, through region paths, cascades, direct plus grouped sends and master: PASS in the compensation unit tests. Zero-delay mixes allocate no delay state and run the unchanged summation (phase 1); the existing render and export tests still pass.
+- Controlled Windows VST3: the KJ ABI Effect fixture passes the effect workflow and the determinism probe in CI.
+- Commercial checks: the owner verified PR 20 and PR 22 on Windows. Pro-R 2 is nondeterministic between fresh instances (see [verification](../verification/mix-002-compensation.md#pro-r-2-determinism-result-december-19-2026)), so commercial plug-ins are checked for alignment, length and audibility, not bit exactness.
+- Open: extended owner listening across real projects, and measured deadline and memory figures to revisit the 48 MiB budget.
+
 ## Phase 1 implementation
 
 Implemented on `claude/project-thread-olyh7a` with [compensation tests](../../tests/unit/compensation.cpp) and a [transport fake](../../tests/desktop/CompensationVerification.cpp).

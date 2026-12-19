@@ -37,6 +37,8 @@ pwsh -File tools/check-docs.ps1
 
 ## Commercial effect
 
+Update December 19, 2026: the [determinism probe](mix-002-compensation.md#pro-r-2-determinism-result-december-19-2026) shows that fresh Pro-R 2 instances differ from each other at a fixed block size, so the variability below is internal to the plug-in.
+
 Ran `KJ.exe --verify-external-effect "<installed Pro-R 2 module>" "<disposable directory>"` three times with the verification binary. Default state, stereo one-second audio region, 100 ms decaying hit, 48 kHz. PASS measurable effect. First live-mode graph left input and output peaks 0.4777832 and 0.4482498, post-hit peak 0.0437639. Bypassed PCM tail zero. Wet render and streamed stereo WAV both reached 288000 frames with first-run tail peaks 1437 and 1581 respectively.
 
 FAIL exact wet render/export equality. Maximum PCM16 differences 407, 422 and 378. Repeated dry and wet retained renders matched their respective first runs. Streamed exports differed from the first by up to 486 and 386. Live tails varied too. Cause unassigned. Compare fresh instances at fixed order and vary block partition independently before attributing this to the sink. The earlier inaudible reverb was not reproduced. The separate owner report that effects work does not resolve it.
