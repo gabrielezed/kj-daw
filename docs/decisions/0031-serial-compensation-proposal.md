@@ -29,7 +29,7 @@ First prove epoch handoff, invalidation, admission failure, owner-affine retirem
 ### Gate status after phase 2 (December 19, 2026)
 
 - Deterministic fakes: epoch handoff, owner-affine clears, held silence, seek without stale tails, timing-change invalidation and rebuild ([transport workflow](../../tests/desktop/CompensationVerification.cpp)); pool admission failure without partial swap and per-stage context ([compensation tests](../../tests/unit/compensation.cpp)). Loop starvation no longer applies: the owner accepted continuous loop wrap and callback warm-up instead of prepared epochs.
-- Exact fixed-delay nulls across block sizes and ranges, including final samples, through region paths, cascades, direct plus grouped sends and master: PASS in the compensation unit tests. Zero-delay hashes unchanged: existing render hash tests PASS.
+- Exact fixed-delay nulls across block sizes and ranges, including final samples, through region paths, cascades, direct plus grouped sends and master: PASS in the compensation unit tests. Zero-delay mixes allocate no delay state and run the unchanged summation (phase 1); the existing render and export tests still pass.
 - Controlled Windows VST3: the KJ ABI Effect fixture passes the effect workflow and the determinism probe in CI.
 - Commercial checks: the owner verified PR 20 and PR 22 on Windows. Pro-R 2 is nondeterministic between fresh instances (see [verification](../verification/mix-002-compensation.md#pro-r-2-determinism-result-december-19-2026)), so commercial plug-ins are checked for alignment, length and audibility, not bit exactness.
 - Open: extended owner listening across real projects, and measured deadline and memory figures to revisit the 48 MiB budget.
