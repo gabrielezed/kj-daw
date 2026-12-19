@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- UX-002 and MIX-002 follow-up: Ctrl+wheel, the zoom buttons and View > Zoom keep the yellow play cursor in place. FX chains, plug-in editors, Audio Settings and alerts float over the main window, so KJ has one taskbar and Alt+Tab entry. VST3 plug-ins are discovered automatically in the background and load on first use or when a project needs them, replacing the approval window ([ADR-030](docs/decisions/0030-automatic-plugin-discovery.md)).
+
 - Added PLUGIN-001 Windows x64 VST3 instrument discovery, per-session admission, original editors, canonical sound checkpoints, playback and production stereo WAV output. See the [instrument workflow](docs/engineering/vst3-instruments.md).
 
 - Added RT-001 retained stereo processing with owner-thread lifecycle support, asynchronous preparation, pending transport intent, independent audition and coordinated shutdown. Verification of the retained foundation uses isolated instruments.

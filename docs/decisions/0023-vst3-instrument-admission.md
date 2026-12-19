@@ -1,6 +1,6 @@
 # ADR-023 Windows VST3 instrument admission and editor checkpoints
 
-Status: implemented as a PLUGIN-001 checkpoint. [ADR-016](0016-device-provider-boundaries.md), [ADR-021](0021-retained-processors.md) and [ADR-022](0022-processor-lifecycle.md) continue to own the generic contracts.
+Status: implemented as a PLUGIN-001 checkpoint. [ADR-030](0030-automatic-plugin-discovery.md) replaces the separate local permission step with automatic discovery and loading on first use. [ADR-016](0016-device-provider-boundaries.md), [ADR-021](0021-retained-processors.md) and [ADR-022](0022-processor-lifecycle.md) continue to own the generic contracts.
 
 The Windows x64 desktop explicitly composes the VST3 adapter. JUCE 8.0.13 supplies the ABI host, editor attachment and Steinberg preset codec. The desktop executable uses a dedicated startup mode as a disposable scanner process. Loading through the host requires separate local permission for a scanned binary. Stable identity uses the complete VST3 class ID. The adapter verifies the module SHA-256 at admission, pins a read handle to the x64 binary through the registration lifetime and preserves the digest in opaque configuration. Installation paths live in scanner metadata. Arbitrary binary replacement is excluded during a session.
 

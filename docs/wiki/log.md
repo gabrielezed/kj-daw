@@ -34,3 +34,7 @@ Reviewed workspace, storage and evidence at 62f61ff for active tempo editing and
 ## 2026-12-19 · Editing, effects and docked mixer
 
 Reconciled workspace, storage and playback with [ADR-028](../decisions/0028-audio-regions-and-track-order.md) and [ADR-029](../decisions/0029-processor-effects.md) on `claude/project-thread-l6hkr6`. Reviewed SHAs are unchanged until the branch is integrated. Owner review, listening and native input checks remain open.
+
+## 2026-12-19 · Automatic plug-in discovery and owned windows
+
+Reconciled instruments and storage with [ADR-030](../decisions/0030-automatic-plugin-discovery.md) on `claude/cloud-continuation`: discovery is automatic and a discovered plug-in loads without confirmation on first use or when a project uses it. Reviewed SHAs are unchanged until the branch is integrated. Windows checks are listed in the [cloud continuation record](../verification/cloud-continuation.md).

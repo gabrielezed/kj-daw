@@ -25,8 +25,9 @@ enum Action {
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, import_tracks, add_child, split_items,
-    mixer_dock, layout_producer, layout_engineer, go_start, go_end, example_action = 1000
+    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
+    mixer_dock, layout_producer, layout_engineer, go_start, go_end, add_plugin_folder, plugin_report,
+    example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
@@ -69,7 +70,16 @@ public:
     static juce::String build_details();
 
     std::function<void(juce::String)> title_changed;
-    std::function<void()> scan_external;
+    // Optional plug-in host registered at the composition root. It scans automatically and offers what it finds;
+    // offered plug-ins load when first chosen or when the open project needs them.
+    struct PluginHost {
+        DeviceOffers offers;
+        std::function<void()> rescan, add_folder, show_report;
+    };
+    void set_plugin_host(PluginHost);
+    // The host's offers changed: load the plug-ins the open project needs.
+    void plugins_changed();
+    void plugin_status(juce::String text, bool error) { report(std::move(text), error); }
     using EditorFactory = std::function<std::pair<std::unique_ptr<juce::Component>, EditorSession>(
         const DeviceState&, std::function<void(DeviceState, std::optional<DeviceParameter>)>, std::function<void()>, std::function<void(juce::String)>)>;
     void set_device_editor(std::function<bool(const InstrumentProvider*)>, EditorFactory);
@@ -179,7 +189,7 @@ private:
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, fx_editor_window;
+    std::unique_ptr<juce::DocumentWindow> fx_window, fx_editor_window, settings_window;
     EditorSession fx_session;
     std::uint64_t fx_owner{}, fx_editor_id{}, fx_generation{};
     SlotId fx_slot{};
@@ -189,6 +199,8 @@ private:
     void show_fx_editor(std::uint64_t channel, SlotId);
     void close_fx_editor();
     void refresh_fx();
+    PluginHost plugin_host;
+    void load_project_plugins();
     const Insert* find_insert(std::uint64_t channel, SlotId) const;
     juce::MenuBarComponent menu;
     class BrowserDivider final : public juce::Component {

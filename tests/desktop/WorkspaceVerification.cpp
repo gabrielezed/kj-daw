@@ -791,6 +791,9 @@ bool Workspace::verify_production(const juce::File& folder) {
             fx_window.reset();
             show_fx(drums.value);
             require(fx_window && fx_chain.isShowing(), "The FX chain window did not open");
+            require(fx_window->getPeer() &&
+                    !(fx_window->getPeer()->getStyleFlags() & juce::ComponentPeer::windowAppearsOnTaskbar),
+                    "The FX chain window has its own taskbar entry");
             require(image(fx_chain, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
             fx_window.reset();
             dispatch(layout_producer);
@@ -804,6 +807,13 @@ bool Workspace::verify_production(const juce::File& folder) {
             for (int i = 0; i < 6; ++i) arrange_zoom_in.onClick();
             resized();
             require(image(*this, run.getChildFile("waveform-zoomed.png"), 1), "Zoomed waveform capture failed");
+            arrangement.playhead = Tick{ticks_per_quarter};
+            const auto cursor = arrangement.timeline.x(arrangement.playhead.value);
+            arrangement.zoom_at_cursor(1.5);
+            require(std::abs(arrangement.timeline.x(arrangement.playhead.value) - cursor) < 1.0f,
+                    "Zoom did not keep the play cursor in place");
+            arrangement.zoom_at_cursor(1 / 1.5);
+            arrangement.playhead = Tick{};
             dispatch(mixer_dock);
             require(!dock_mixer && !mixer.isVisible(), "Ctrl+M dock did not close");
         }

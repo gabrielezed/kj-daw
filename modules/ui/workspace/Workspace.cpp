@@ -1,5 +1,6 @@
 #include "Workspace.hpp"
 #include "AudioImport.hpp"
+#include "../core/FloatingWindow.hpp"
 #include <kj_build_identity.hpp>
 
 #include <charconv>
@@ -262,10 +263,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     assets_button.onClick = [this] { dispatch(assets_view); };
     conductor_button.onClick = [this] { dispatch(conductor_view); };
     audio_button.onClick = [this] { dispatch(devices); };
-    arrange_zoom_in.onClick = [this] { arrangement.timeline.zoom(1.3, 0); arrangement.repaint(); };
-    arrange_zoom_out.onClick = [this] { arrangement.timeline.zoom(1 / 1.3, 0); arrangement.repaint(); };
-    roll_zoom_in.onClick = [this] { roll.timeline.zoom(1.3, 0); roll.repaint(); };
-    roll_zoom_out.onClick = [this] { roll.timeline.zoom(1 / 1.3, 0); roll.repaint(); };
+    arrange_zoom_in.onClick = [this] { arrangement.zoom_at_cursor(1.3); };
+    arrange_zoom_out.onClick = [this] { arrangement.zoom_at_cursor(1 / 1.3); };
+    roll_zoom_in.onClick = [this] { roll.zoom_at_cursor(1.3); };
+    roll_zoom_out.onClick = [this] { roll.zoom_at_cursor(1 / 1.3); };
 
     arrange_zoom_out.setTitle("Zoom arrangement out"); arrange_zoom_in.setTitle("Zoom arrangement in");
     roll_zoom_out.setTitle("Zoom piano roll out"); roll_zoom_in.setTitle("Zoom piano roll in");
@@ -363,7 +364,8 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         const auto* provider = state.devices.processor_effect(type);
         return provider && editor_available && editor_factory && editor_available(provider);
     };
-    fx_chain.scan = [this] { if (scan_external) scan_external(); else report("VST3 scanning is not available in this build"); };
+    fx_chain.scan = [this] { if (plugin_host.rescan) plugin_host.rescan(); else report("Plug-in scanning is not available in this build"); };
+    fx_chain.report = [this](const juce::String& error) { report(error); };
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
     roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
@@ -443,6 +445,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 }
 
 Workspace::~Workspace() {
+    settings_window.reset();
     close_fx_editor();
     fx_window.reset();
     close_device_editor();
@@ -667,6 +670,9 @@ void Workspace::refresh() {
     if (current_generation != state.generation) {
         track_name.setVisible(false);
         current_generation = state.generation;
+        juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
+            if (guard) guard->load_project_plugins();
+        });
         close_properties();
         layout_revision = ~Revision{};
         effective_tempo.hideEditor(true);
@@ -919,7 +925,13 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     } else if (index == 3) {
         m.addItem(add_track, "Add Track    Ctrl+T");
         m.addItem(add_child, "Add Subtrack...    Ctrl+Shift+T", state.selection.track.value != 0);
-        if (scan_external) m.addItem(scan_instruments, "Manage Plugin Instruments...");
+        if (plugin_host.rescan) {
+            juce::PopupMenu plugins;
+            plugins.addItem(rescan_plugins, "Rescan Plug-ins");
+            plugins.addItem(add_plugin_folder, "Add Plug-in Folder...");
+            plugins.addItem(plugin_report, "Scan Report...");
+            m.addSubMenu("Plug-ins", plugins);
+        }
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
     } else if (index == 4) {
         m.addItem(play, transport.running() ? "Pause    Space" : "Play    Space");
@@ -1059,7 +1071,9 @@ void Workspace::dispatch(int action) {
                 }
             });
         }
-        else if (action == scan_instruments && scan_external) scan_external();
+        else if (action == rescan_plugins && plugin_host.rescan) plugin_host.rescan();
+        else if (action == add_plugin_folder && plugin_host.add_folder) plugin_host.add_folder();
+        else if (action == plugin_report && plugin_host.show_report) plugin_host.show_report();
         else if (action == split_items) split_at_playhead();
         else if (action == save || action == save_as) save_action(action == save_as);
         else if (action == import_tracks) choose_assets({}, transport.position());
@@ -1168,11 +1182,9 @@ void Workspace::dispatch(int action) {
             resized();
         } else if (action == zoom_in || action == zoom_out) {
             if (state.selection.piano && show_piano) {
-                roll.timeline.zoom(action == zoom_in ? 1.3 : 1 / 1.3, 0);
-                roll.repaint();
+                roll.zoom_at_cursor(action == zoom_in ? 1.3 : 1 / 1.3);
             } else {
-                arrangement.timeline.zoom(action == zoom_in ? 1.3 : 1 / 1.3, 0);
-                arrangement.repaint();
+                arrangement.zoom_at_cursor(action == zoom_in ? 1.3 : 1 / 1.3);
             }
         } else edit_selection(action);
     } catch (const std::exception& e) { report(e.what()); }
@@ -1618,13 +1630,21 @@ void Workspace::show_properties(juce::Point<int> anchor) {
 }
 
 namespace {
-class DeviceWindow final : public juce::DocumentWindow {
+// FX chains and plug-in editors float over the main window without their own taskbar or Alt+Tab entry.
+class DeviceWindow final : public FloatingWindow {
 public:
-    DeviceWindow(juce::String title, std::function<void()> close)
-        : DocumentWindow(std::move(title), juce::Colours::lightgrey, closeButton), close(std::move(close)) {
+    DeviceWindow(juce::String title, std::function<void()> close, bool resizable = true)
+        : FloatingWindow(std::move(title), juce::Colours::lightgrey, closeButton), close(std::move(close)) {
         setUsingNativeTitleBar(true);
-        setResizable(true, true);
-        setResizeLimits(400, 180, 8192, 8192);
+        setResizable(resizable, resizable);
+        if (resizable) setResizeLimits(400, 180, 8192, 8192);
+        place_on_desktop();
+    }
+    bool escape_closes{};
+    bool keyPressed(const juce::KeyPress& key) override {
+        if (!escape_closes || key != juce::KeyPress::escapeKey) return FloatingWindow::keyPressed(key);
+        closeButtonPressed();
+        return true;
     }
     void closeButtonPressed() override {
         auto callback = close;
@@ -1641,6 +1661,40 @@ void Workspace::set_device_editor(std::function<bool(const InstrumentProvider*)>
     instrument_editor.has_original = std::move(available);
     editor_factory = std::move(factory);
     instrument_editor.open_original = [this](TrackId track) { show_device_editor(track); };
+}
+
+void Workspace::set_plugin_host(PluginHost host) {
+    plugin_host = std::move(host);
+    state.offers = plugin_host.offers;
+}
+
+void Workspace::plugins_changed() {
+    load_project_plugins();
+    if (fx_window) fx_chain.refresh();
+    instrument_editor.refresh();
+}
+
+void Workspace::load_project_plugins() {
+    // Offered plug-ins that the open project uses load without asking. Missing ones keep their saved state.
+    if (!state.offers.list) return;
+    std::vector<std::string> types;
+    const auto& project = *state.view.project;
+    const auto add = [&](const std::string& type) {
+        if (!type.empty() && std::ranges::find(types, type) == types.end()) types.push_back(type);
+    };
+    const auto chain = [&](const std::vector<Insert>& inserts) { for (const auto& slot : inserts) add(slot.type); };
+    for (const auto& track : project.tracks) {
+        add(track.instrument.type);
+        chain(track.inserts);
+    }
+    for (const auto& group : project.groups) chain(group.inserts);
+    chain(project.master_inserts);
+    juce::StringArray failed;
+    for (const auto& type : types) {
+        try { state.offers.ensure(state.devices, type); }
+        catch (const std::exception& e) { failed.add(e.what()); }
+    }
+    if (!failed.isEmpty()) report("Some plug-ins in this project could not load: " + failed.joinIntoString("; "), true);
 }
 
 void Workspace::refresh_devices(std::string_view new_type) {
@@ -1979,16 +2033,19 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
 
 void Workspace::audio_settings() {
     transport.open();
-    juce::DialogWindow::LaunchOptions options;
-    options.dialogTitle = "Audio Settings";
-    options.dialogBackgroundColour = theme.colors.panel;
-    options.componentToCentreAround = this;
-    options.content.setOwned(new AudioSettings(transport, dark));
-
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar = true;
-    options.resizable = false;
-    options.launchAsync();
+    if (settings_window) {
+        settings_window->toFront(true);
+        return;
+    }
+    juce::Component::SafePointer<Workspace> guard(this);
+    auto window = std::make_unique<DeviceWindow>("Audio Settings", [guard] { if (guard) guard->settings_window.reset(); }, false);
+    window->escape_closes = true;
+    window->setBackgroundColour(theme.colors.panel);
+    window->setContentOwned(new AudioSettings(transport, dark), true);
+    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+    settings_window = std::move(window);
+    settings_window->setVisible(true);
+    settings_window->toFront(true);
 }
 
 void Workspace::edit_selection(int action) {

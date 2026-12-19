@@ -13,6 +13,7 @@ public:
     std::function<void(std::uint64_t, SlotId)> open_editor;
     std::function<bool(std::string_view)> has_editor;
     std::function<void()> scan;
+    std::function<void(const juce::String&)> report;
 
     FxChain(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
         setTitle("FX chain");
@@ -218,29 +219,40 @@ private:
     void show_add_menu() {
         juce::PopupMenu menu;
         const auto statics = state.devices.effects();
-        const auto processors = state.devices.processor_effects();
+        // Loaded plug-in effects first, then discovered ones that load when chosen.
+        std::vector<std::pair<std::string, juce::String>> plugins;
+        const auto label = [](std::string_view name, std::string_view publisher) {
+            return juce::String(std::string(name)) +
+                   (publisher.empty() ? juce::String() : "   /   " + juce::String(std::string(publisher)));
+        };
+        for (const auto* p : state.devices.processor_effects()) plugins.emplace_back(p->id, label(p->name, p->publisher));
+        for (const auto& offer : state.offers.pending(state.devices, false))
+            plugins.emplace_back(offer.type, label(offer.name, offer.publisher));
+        std::ranges::stable_sort(plugins, [](const auto& a, const auto& b) {
+            return a.second.compareIgnoreCase(b.second) < 0;
+        });
         menu.addSectionHeader("Built-in");
         if (statics.empty()) menu.addItem(-1, "None", false);
         else for (std::size_t i = 0; i < statics.size(); ++i) menu.addItem(static_cast<int>(i + 1), juce::String(std::string(statics[i]->name)));
-        menu.addSectionHeader("VST3");
-        if (processors.empty()) menu.addItem(-1, "No effects allowed yet", false);
-        else for (std::size_t i = 0; i < processors.size(); ++i) {
-            const auto* p = processors[i];
-            menu.addItem(static_cast<int>(1000 + i), juce::String(std::string(p->name)) +
-                         (p->publisher.empty() ? juce::String() : "   /   " + juce::String(std::string(p->publisher))));
-        }
+        menu.addSectionHeader("Plug-ins");
+        if (plugins.empty()) menu.addItem(-1, "No plug-in effects found", false);
+        else for (std::size_t i = 0; i < plugins.size(); ++i) menu.addItem(static_cast<int>(1000 + i), plugins[i].second);
         if (scan) {
             menu.addSeparator();
-            menu.addItem(2000, "Scan for VST3 plug-ins...");
+            menu.addItem(100000, "Rescan plug-ins");
         }
         juce::Component::SafePointer<FxChain> guard(this);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&add),
-            [guard, statics, processors](int choice) {
+            [guard, statics, plugins](int choice) {
                 if (!guard || choice <= 0) return;
-                if (choice == 2000) { if (guard->scan) guard->scan(); return; }
-                if (choice >= 1000 && static_cast<std::size_t>(choice - 1000) < processors.size()) {
+                if (choice == 100000) { if (guard->scan) guard->scan(); return; }
+                if (choice >= 1000 && static_cast<std::size_t>(choice - 1000) < plugins.size()) {
+                    const auto& type = plugins[static_cast<std::size_t>(choice - 1000)].first;
+                    try { guard->state.offers.ensure(guard->state.devices, type); }
+                    catch (const std::exception& e) { if (guard->report) guard->report(e.what()); return; }
+                    if (!guard) return;
                     guard->active = guard->count;
-                    guard->submit(AddInsert{guard->owner, std::string(processors[static_cast<std::size_t>(choice - 1000)]->id), 0});
+                    guard->submit(AddInsert{guard->owner, type, 0});
                 } else if (choice < 1000 && static_cast<std::size_t>(choice - 1) < statics.size()) {
                     const auto* p = statics[static_cast<std::size_t>(choice - 1)];
                     guard->active = guard->count;

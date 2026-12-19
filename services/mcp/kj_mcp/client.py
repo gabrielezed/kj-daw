@@ -354,7 +354,8 @@ class LiveClient:
         for item in result["items"]:
             if not isinstance(item, dict):
                 raise LiveError("response")
-            decode_id(item.get("id"))
+            # routing.list ends with the master bus, the only channel with ID 0.
+            decode_id(item.get("id"), allow_empty=kind == "routing" and item.get("kind") == "master")
             for key in ("sourceId", "trackId", "patternId"):
                 if key in item:
                     decode_id(item[key])

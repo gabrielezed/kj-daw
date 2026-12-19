@@ -123,19 +123,21 @@ void ChannelRack::track_menu(bool rebind) {
     const auto& tracks = state.view.project->tracks;
     const auto count = static_cast<int>(tracks.size());
     juce::PopupMenu menu, new_track;
+    std::vector<std::pair<std::string, std::string>> choices;
     for (int i = 0; i < count; ++i) {
         const auto& track = tracks[static_cast<std::size_t>(i)];
         menu.addItem(i + 1, juce::String(track.name) + " / " + juce::String(device_label(state.devices, track.instrument)));
     }
     if (!rebind) {
+        for (const auto* provider : state.devices.instruments()) choices.emplace_back(provider->id, provider->name);
+        for (const auto& offer : state.offers.pending(state.devices, true)) choices.emplace_back(offer.type, offer.name);
         int next = count;
-        for (const auto* provider : state.devices.instruments())
-            new_track.addItem(++next, juce::String(std::string(provider->name)));
+        for (const auto& choice : choices) new_track.addItem(++next, juce::String(choice.second));
         menu.addSubMenu("New Instrument Track", new_track);
     }
     const SafePointer<ChannelRack> rack(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(rebind ? lane_actions : lane_add),
-        [rack, pattern_id, lane_id, base, project_generation, count, rebind](int item) {
+        [rack, pattern_id, lane_id, base, project_generation, count, rebind, choices](int item) {
             if (!rack || item == 0 || rack->state.generation != project_generation ||
                 rack->state.view.revision != base || rack->state.selection.pattern != pattern_id) return;
             rack->perform([&] {
@@ -151,11 +153,16 @@ void ChannelRack::track_menu(bool rebind) {
                     }
                     ids = state.commit({AddPatternLane{pattern_id, track.id, track.name}});
                 } else {
-                    const auto* provider = state.devices.instruments()[static_cast<std::size_t>(item - count - 1)];
-                    const auto name = std::string(provider->name) + " " + std::to_string(count + 1);
+                    const auto index = static_cast<std::size_t>(item - count - 1);
+                    if (index >= choices.size()) return;
+                    const auto& [type, label] = choices[index];
+                    // A discovered plug-in loads on first use.
+                    state.offers.ensure(state.devices, type);
+                    if (!rack) return;
+                    const auto name = label + " " + std::to_string(count + 1);
                     std::vector<Command> commands{AddTrack{name}};
                     created_track = {state.preview(commands, base, 1).created.front()};
-                    commands.emplace_back(AssignInstrument{created_track, std::string(provider->id)});
+                    commands.emplace_back(AssignInstrument{created_track, type});
                     commands.emplace_back(AddPatternLane{pattern_id, created_track, name});
                     ids = state.commit(commands, base);
                 }

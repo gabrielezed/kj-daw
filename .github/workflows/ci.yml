@@ -126,3 +126,31 @@ jobs:
           path: .local/reports/
           include-hidden-files: true
           if-no-files-found: warn
+
+  windows-package:
+    # A Release KJ.exe for owner testing of a branch, downloadable from the run's artifacts.
+    if: github.event_name == 'push'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - name: Build the Release desktop
+        shell: pwsh
+        run: |
+          cmake -S . -B .local/build/package -G 'Visual Studio 17 2022' -A x64 -DKJ_BUILD_DESKTOP=ON -DBUILD_TESTING=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build .local/build/package --config Release --target kj-desktop --parallel 3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = '.local/package/KJ'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item -Recurse .local/build/package/kj-desktop_artefacts/Release/* $out
+          git rev-parse HEAD | Set-Content "$out/source-revision.txt"
+          Get-FileHash "$out/KJ.exe" -Algorithm SHA256 | ForEach-Object Hash | Set-Content "$out/KJ.exe.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: KJ-windows-x64-release
+          path: .local/package/
+          retention-days: 14
+          if-no-files-found: error

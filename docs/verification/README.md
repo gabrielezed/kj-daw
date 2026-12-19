@@ -43,3 +43,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [ROUTE-001 serial stereo routing and mixer](windows-routing.md)
 
 [UX-001 Windows workspace](windows-workspace.md) records matched session comparisons, builds, native input and remaining acceptance.
+
+[Cloud continuation of UX-002 and MIX-002](cloud-continuation.md) records the Linux build, Xvfb desktop tests and the Windows checks still owed for cursor zoom, owned windows and automatic VST3 discovery.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../core/FloatingWindow.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 
@@ -37,7 +38,7 @@ inline void text(juce::Graphics& g, const juce::String& value, juce::Rectangle<i
     g.drawFittedText(value, r, align, 1, 0.9f);
 }
 
-class Theme final : public juce::LookAndFeel_V4 {
+class Theme final : public SecondaryAlerts<> {
 public:
     Theme() { apply(false); }
     void apply(bool dark) {

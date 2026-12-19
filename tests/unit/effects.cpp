@@ -249,3 +249,34 @@ TEST_CASE("The master bus keeps its own insert chain at channel zero", "[contrac
 }
 
 } // namespace
+
+#include "core/WorkspaceState.hpp"
+
+TEST_CASE("Discovered plug-ins load into the catalog on first use", "[unit][architecture]") {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    kj::ui::DeviceOffers offers;
+    CHECK(offers.pending(catalog, false).empty());
+    CHECK_FALSE(offers.ensure(catalog, "test.scale"));
+    int loads = 0;
+    offers.list = [] {
+        return std::vector<kj::ui::DeviceOffer>{{"test.scale", "Scale", "KJ Tests", false},
+                                                {"test.keys", "Keys", "KJ Tests", true}};
+    };
+    offers.prepare = [&](const std::string& type) {
+        if (type != "test.scale") throw Error(ErrorCode::invalid, "Keys cannot load");
+        ++loads;
+        catalog.admit_effect(scale_effect());
+    };
+    // Each menu lists the offers of its own kind until they load.
+    REQUIRE(offers.pending(catalog, false).size() == 1);
+    CHECK(offers.pending(catalog, true).front().type == "test.keys");
+    CHECK(offers.ensure(catalog, "test.scale"));
+    CHECK(catalog.processor_effect("test.scale"));
+    CHECK(offers.pending(catalog, false).empty());
+    // A loaded type does not load again, an unknown type is not offered and a failure propagates.
+    CHECK(offers.ensure(catalog, "test.scale"));
+    CHECK(loads == 1);
+    CHECK_FALSE(offers.ensure(catalog, "test.unknown"));
+    CHECK_THROWS_AS(offers.ensure(catalog, "test.keys"), Error);
+    CHECK(offers.pending(catalog, true).size() == 1);
+}

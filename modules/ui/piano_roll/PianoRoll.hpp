@@ -23,6 +23,18 @@ public:
     Tick playhead{};
     bool arrangement_context{true};
     std::optional<Tick> pattern_playhead;
+    // The drawn play cursor in this editor's source-relative ticks, the anchor for zooming. Without one, the start.
+    std::int64_t cursor_tick() const {
+        const auto v = state.selection.editing(*state.view.project);
+        if (v.clip && v.source && arrangement_context)
+            return std::clamp<std::int64_t>(playhead.value - v.clip->start.value, 0, v.source->length.value);
+        if (state.selection.editing_pattern_lane && pattern_playhead) return pattern_playhead->value;
+        return 0;
+    }
+    void zoom_at_cursor(double factor) {
+        timeline.zoom_at_tick(factor, cursor_tick(), std::max(1, getWidth() - keyboard_width));
+        repaint();
+    }
     std::int64_t snap{ticks_per_quarter / 4};
 
     void changed_clip() {
@@ -324,7 +336,7 @@ public:
             pitch_height = std::clamp(pitch_height + static_cast<int>(std::lround(wheel.deltaY * 7)), 9, 32);
             top_pitch = std::clamp(anchor + (e.y - ruler_height) / pitch_height, 0, 127);
         } else if (e.mods.isCommandDown() || e.mods.isCtrlDown()) {
-            timeline.zoom(std::pow(2.0, std::clamp(static_cast<double>(wheel.deltaY) * 3.0, -2.0, 2.0)), std::max(0, e.x - keyboard_width));
+            zoom_at_cursor(std::pow(2.0, std::clamp(static_cast<double>(wheel.deltaY) * 3.0, -2.0, 2.0)));
         } else if (e.mods.isShiftDown() || wheel.deltaX != 0.0f) {
             timeline.scroll(-300.0 * (wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY));
         } else {
