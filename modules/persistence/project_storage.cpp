@@ -369,6 +369,8 @@ struct ProjectStorage::Impl {
 
     fs::path target, folder;
     ProjectWriterLock lock;
+    // Document digests of undo entries already written, by entry identity.
+    std::map<const Project*, std::pair<std::weak_ptr<const Project>, std::string>> digests;
     fs::path intent, ready, pending, candidate, media_stage;
     std::string base, proposed;
     bool interrupted{};
@@ -744,6 +746,89 @@ void ProjectStorage::remove_variant(const std::string& name) {
     if (history.current == name) throw Error(ErrorCode::conflict, "Switch to another variant before removing this one");
     std::erase_if(history.variants, [&](const Variant& variant) { return variant.name == name; });
     write_variants(files, history);
+}
+
+
+// HISTORY-001 phase 2: undo entries beside the saved document. See ADR-032.
+namespace {
+constexpr std::size_t undo_record_bytes = 160 * 1024;
+constexpr std::size_t max_undo_entries = 64;
+
+std::string document_text(const Project& project) {
+    std::ostringstream out;
+    write_project(out, project);
+    return out.str();
+}
+} // namespace
+
+void ProjectStorage::save_undo(const UndoEntries& entries) {
+    if (entries.undo.size() > max_undo_entries || entries.redo.size() > max_undo_entries)
+        throw Error(ErrorCode::limit, "Too many undo entries");
+    const auto current = impl_->unchanged();
+    if (!current.saved) throw Error(ErrorCode::missing, "Save the project before keeping its undo history");
+    const HistoryFiles files(impl_->target);
+    files.create();
+    // Audio that only an undo entry still uses must stay restorable.
+    std::map<std::string, const AudioAsset*> media;
+    for (const auto* list : {&entries.undo, &entries.redo})
+        for (const auto& entry : *list)
+            for (const auto& asset : entry->assets)
+                if (asset.content && !std::ranges::any_of(current.saved->project.assets, [&](const AudioAsset& saved) {
+                        return saved.metadata.digest == asset.metadata.digest; }))
+                    media.try_emplace(asset.metadata.digest, &asset);
+    for (const auto& [digest, asset] : media) impl_->publish_object(asset->metadata, *asset->content, false);
+    std::ostringstream record;
+    record << "KJ-UNDO 1\nbase " << text_digest(read_bytes(impl_->target, project_bytes)) << '\n';
+    const auto store = [&](const char* kind, const std::vector<std::shared_ptr<const Project>>& list) {
+        for (const auto& entry : list) {
+            auto& digest = impl_->digests[entry.get()];
+            if (digest.first.expired() || digest.first.lock() != entry)
+                digest = {entry, text_digest(document_text(*entry))};
+            const auto object = files.objects / digest.second;
+            if (!regular_file_exists(object)) files.put(object, document_text(*entry), false);
+            record << kind << ' ' << digest.second << '\n';
+        }
+    };
+    store("undo", entries.undo);
+    store("redo", entries.redo);
+    std::erase_if(impl_->digests, [](const auto& item) { return item.second.first.expired(); });
+    auto body = record.str();
+    body += "check " + text_digest(body) + '\n';
+    const auto file = files.folder / "undo";
+    files.put(file, body, regular_file_exists(file));
+}
+
+std::optional<ProjectStorage::UndoEntries> ProjectStorage::load_undo() const {
+    const HistoryFiles files(impl_->target);
+    const auto file = files.folder / "undo";
+    if (!files.exists() || !regular_file_exists(file) || !regular_file_exists(impl_->target)) return {};
+    const auto bytes = files.get(file, undo_record_bytes);
+    const auto check = bytes.rfind("check ");
+    if (check == bytes.npos || bytes.substr(check) != "check " + text_digest(bytes.substr(0, check)) + "\n") damaged_history();
+    std::istringstream input(bytes.substr(0, check));
+    std::string line;
+    if (!read_record(input, line) || line != "KJ-UNDO 1" || !read_record(input, line)) damaged_history();
+    Record base(line);
+    if (base.word() != "base") damaged_history();
+    // Entries belong to one saved document. A file saved elsewhere starts without them.
+    if (base.word() != text_digest(read_bytes(impl_->target, project_bytes))) return {};
+    UndoEntries result;
+    while (read_record(input, line)) {
+        Record record(line);
+        const auto kind = record.word();
+        const auto digest = record.word();
+        record.end();
+        if ((kind != "undo" && kind != "redo") || !valid_version_id(digest)) damaged_history();
+        auto& list = kind == "undo" ? result.undo : result.redo;
+        if (list.size() == max_undo_entries) damaged_history();
+        const auto text = files.get(files.objects / digest, project_bytes);
+        if (text_digest(text) != digest) damaged_history();
+        std::istringstream document(text);
+        auto project = read_project(document);
+        resolve_assets(project, impl_->target);
+        list.push_back(std::make_shared<const Project>(std::move(project)));
+    }
+    return result;
 }
 
 Project load_project(const fs::path& path) {

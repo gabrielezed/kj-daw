@@ -1538,6 +1538,13 @@ bool Workspace::load(const juce::File& file, bool as_copy) {
         if (!result.saved) throw Error(ErrorCode::missing, "The project file does not exist.");
         const auto migrate = result.saved_format < project_format_version;
         state.replace(std::move(*result.saved), owner->path(), owner, migrate);
+        if (!migrate) {
+            try {
+                if (const auto entries = owner->load_undo()) state.restore_history(*entries);
+            } catch (const std::exception&) {
+                report("The saved undo history could not be read. The project opened without it.", false);
+            }
+        }
         if (result.interrupted) report("An incomplete save was set aside. The last saved version is open.", false);
         else if (migrate) report("Opened an older project  /  Save As to keep the original", false);
         else report("Opened  /  " + file.getFileName(), false);

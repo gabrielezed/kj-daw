@@ -3,6 +3,8 @@
 ## 2026-12-19
 
 - AUDIO-002 (first part): region fade-in and fade-out with equal-power curves, crossfades of overlapping regions, project format 12 and `audio-regions.set-fades`. See the [interaction model](../design/interaction-model.md) and [project formats](../engineering/project-formats.md).
+- AUDIO-002 item properties: gain, mute, reverse and colour (project format 13, `audio-regions.set-properties`), F2 Item Properties and Heal Splits.
+- HISTORY-001 phase 2: undo and redo saved with the project and restored on reopen.
 - HISTORY-001 phase 1: persistent checkpoints and variants in `PROJECT.kj.kj-history` ([ADR-032](../decisions/0032-checkpoints-and-variants.md)), the Versions panel and `kj-headless` version commands.
 - UI: per-track heights and REAPER-style folder compact/collapse in the arrangement ([interaction model](../design/interaction-model.md)).
 - AUTO-001: parameter automation for track volume and pan, group and master volume and processor plug-in parameters. Project format 11, `automation.set` and `automation.list`, automation mode in the [interaction model](../design/interaction-model.md), [project formats](../engineering/project-formats.md), [live protocol](../engineering/live-protocol.md) and the [agent skill](../../services/mcp/skills/kj-daw/SKILL.md).

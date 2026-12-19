@@ -138,4 +138,39 @@ TEST_CASE("Damaged history is reported and preserved", "[unit][history]") {
     CHECK(fs::exists(record));
 }
 
+TEST_CASE("Undo history survives reopening the saved project", "[unit][history]") {
+    Folder folder;
+    const auto file = folder.path / "Undo.kj";
+    const auto catalog = empty();
+    Session session(Project{"Undo", 120'000, 1, {}}, catalog);
+    auto state = session.commit(0, std::array<Command, 1>{AddTrack{"One"}}).state;
+    state = session.commit(state.revision, std::array<Command, 1>{AddTrack{"Two"}}).state;
+    state = session.undo(state.revision);
+    const auto expected_undo = text(*session.history().undo.back());
+    {
+        ProjectStorage storage(file);
+        storage.save(*state.project);
+        const auto history = session.history();
+        storage.save_undo({history.undo, history.redo});
+    }
+    ProjectStorage storage(file);
+    const auto opened = storage.open();
+    const auto entries = storage.load_undo();
+    REQUIRE(entries);
+    CHECK(entries->undo.size() == 1);
+    CHECK(entries->redo.size() == 1);
+    Session reopened(*opened.saved, catalog);
+    reopened.restore_history({entries->undo, entries->redo});
+    auto now = reopened.redo(0);
+    CHECK(now.project->tracks.size() == 2);
+    now = reopened.undo(now.revision);
+    now = reopened.undo(now.revision);
+    CHECK(now.project->tracks.empty());
+    CHECK(text(*session.history().undo.back()) == expected_undo);
+
+    // Saving a different document without entries detaches the stored ones.
+    storage.save(with_track(*opened.saved, "Three"));
+    CHECK_FALSE(storage.load_undo());
+}
+
 } // namespace

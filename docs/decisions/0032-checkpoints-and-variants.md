@@ -1,6 +1,6 @@
 # ADR-032 | Checkpoints and variants beside the project
 
-Status: phase 1 implemented on `claude/project-thread-olyh7a` for HISTORY-001, pending owner review.
+Status: phases 1 and 2 implemented on `claude/project-thread-olyh7a` for HISTORY-001, pending owner review.
 
 **Owner direction.** On December 19, 2026 the owner asked to start the git-like musical versioning from the [Project Vision](../reference/DAW_Project_Vision.md) (section 7, "Git senza Git") and asked how it relates to a cache of performed operations.
 
@@ -13,6 +13,8 @@ Status: phase 1 implemented on `claude/project-thread-olyh7a` for HISTORY-001, p
 `ProjectStorage` owns the operations because it already holds the writer lock and publishes managed audio. A checkpoint first publishes any unsaved audio objects, then the document, then the record, and moves the head last. An unchanged project returns the existing head. Opening a version decodes and validates the document, checks its digest and resolves audio from `.kj-assets`. A first history starts with the variant `Main`. Removing a variant removes only its reference. No checkpoint, document or audio object is deleted. Limits are 4,096 checkpoints, 64 variants and 160-byte names.
 
 The desktop never discards work. Opening a version, switching variant and creating a variant first checkpoint the working state. An opened version replaces the working project as unsaved changes while the workspace stays attached to the file. A new variant continues from the version that is open, or from the current head. `kj-headless` exposes `versions`, `checkpoint`, `restore-version`, `open-version` and `variant`.
+
+**Phase 2 (implemented): undo that survives reopening.** A save also writes `undo`: the digest of the saved document and the digests of up to 32 undo and 32 redo entries, oldest first, stored as objects. Audio used only by an entry is published too. Opening the project reinstalls them while the saved file still has that digest; a file saved elsewhere opens without them. A failure to write them never fails the save.
 
 **Relation to an operation log.** Linear undo stays in memory and per session. Phase 2 will record the typed operations between two checkpoints. That gives undo that survives reopening, the ability to revert one agent session, and provenance (actor, base, operation descriptors, script hash, seed). The semantic diff and three-way combination of [version history](../specifications/08-version-control.md) build on both. Snapshots come first because they restore plug-in state and audio exactly, without replaying operations across format or provider changes.
 

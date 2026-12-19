@@ -1273,6 +1273,11 @@ bool Workspace::verify(const juce::File& folder) {
         scripted_replace = scripted_replace.value_or(1);
         dispatch(new_project);
         require(load(pattern_saved) && *state.view.project == *pattern_snapshot, "Pattern project changed on reopen");
+        require(state.history_available(false), "Undo did not survive reopening the saved project");
+        dispatch(undo);
+        require(*state.view.project != *pattern_snapshot && state.dirty(), "Undo after reopening did not restore an earlier state");
+        dispatch(redo);
+        require(*state.view.project == *pattern_snapshot, "Redo after reopening did not return to the saved state");
         {
             // Arrangement clipboard: copy pastes an independent clip at the snapped playhead on the selected
             // track, cut removes and the next paste restores the same pattern data. Alt+S toggles snapping.

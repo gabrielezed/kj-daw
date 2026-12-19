@@ -844,6 +844,24 @@ Snapshot Session::restore(Revision base, History& source, History& destination) 
     return state_;
 }
 
+SessionHistory Session::history() const {
+    const std::scoped_lock lock(mutex_);
+    return {{undo_.begin(), undo_.end()}, {redo_.begin(), redo_.end()}};
+}
+
+void Session::restore_history(const SessionHistory& history) {
+    for (const auto* list : {&history.undo, &history.redo})
+        for (const auto& entry : *list) {
+            if (!entry) throw Error(ErrorCode::invalid, "Missing history entry");
+            validate(*entry);
+        }
+    const std::scoped_lock lock(mutex_);
+    undo_.clear();
+    redo_.clear();
+    for (const auto& entry : history.undo) remember(undo_, entry);
+    for (const auto& entry : history.redo) remember(redo_, entry);
+}
+
 Snapshot Session::undo(Revision base) {
     const std::scoped_lock lock(mutex_);
     return restore(base, undo_, redo_);

@@ -228,6 +228,11 @@ public:
         // Allocate the new path before publishing so workspace bookkeeping can finish without I/O.
         auto published_path = owner->path();
         owner->save(*snapshot);
+        // The undo history travels with the saved file. Losing it never fails the save itself.
+        try {
+            const auto entries = session->history();
+            owner->save_undo({entries.undo, entries.redo});
+        } catch (const std::exception&) {}
         saved = snapshot;
         path = std::move(published_path);
         storage = std::move(owner);
@@ -261,6 +266,12 @@ public:
         publish();
     }
     void history(bool redo) { history(redo, view.revision); }
+    // Reinstalls undo entries stored with the opened file.
+    void restore_history(const ProjectStorage::UndoEntries& entries) {
+        require_synchronized();
+        session->restore_history({entries.undo, entries.redo});
+        publish();
+    }
     bool history_available(bool redo) const { return redo ? session->can_redo() : session->can_undo(); }
     void publish() {
         if (indexed != view.project) {

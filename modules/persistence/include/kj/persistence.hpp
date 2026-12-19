@@ -83,6 +83,14 @@ public:
     // Removes the variant reference only. Its checkpoints stay readable.
     void remove_variant(const std::string& name);
 
+    // HISTORY-001 phase 2: undo and redo entries (oldest first) kept with the saved document, so a reopened
+    // project can still undo. They are read back only while the saved file is the one they were written for.
+    struct UndoEntries {
+        std::vector<std::shared_ptr<const Project>> undo, redo;
+    };
+    void save_undo(const UndoEntries& entries);
+    std::optional<UndoEntries> load_undo() const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
