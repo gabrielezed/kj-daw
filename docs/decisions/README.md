@@ -32,5 +32,6 @@
 | [ADR-027](0027-track-reparenting.md) | Atomic track subtree moves and routing discovery | UX-001 |
 | [ADR-028](0028-audio-regions-and-track-order.md) | Format 10 audio regions, clip splitting and track ordering | UX-002 |
 | [ADR-029](0029-processor-effects.md) | Processor effects with device state in insert chains | MIX-002 |
+| [ADR-030](0030-automatic-plugin-discovery.md) | Automatic VST3 discovery and loading on first use, replacing the permission step | MIX-002 |
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

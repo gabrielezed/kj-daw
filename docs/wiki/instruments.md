@@ -14,7 +14,7 @@
 
 ## Explanation
 
-Scanning executes code in a resource-limited child with ordinary user permissions. Admission is a separate local decision. Rehash and pin the selected binary, match full class ID and stored digest. An update with the same class may still fail restoration. Preserve its bytes until the matching binary is admitted. No signature or dependency guarantee follows from the hash. See [limits](../engineering/vst3-instruments.md).
+Scanning executes code in a resource-limited child with ordinary user permissions. Since [ADR-030](../decisions/0030-automatic-plugin-discovery.md) scanning is automatic and admission happens without a confirmation on first use. Rehash and pin the selected binary, match full class ID and stored digest. An update with the same class may still fail restoration. Preserve its bytes until the matching binary is admitted. No signature or dependency guarantee follows from the hash. See [limits](../engineering/vst3-instruments.md).
 
 1. An independent owner-thread editor works even before notes exist. [Workspace](../../modules/ui/workspace/Workspace.cpp) services bounded notifications. [Transport](../../modules/ui/transport/Transport.hpp) resolves a ready schedule, prepared snapshot, output epoch and track. An opted-in continuous value can reach the live instance at block granularity. During a touched preview activeRevision is zero. Session history still describes committed sound.
 2. At gesture end or after quiet for unbracketed edits, flush the presentation preset. Silent actions may need Apply. Commit one checked checkpoint. Never sample evolving live voices. Pending edits can block conflicting writes and renders.
