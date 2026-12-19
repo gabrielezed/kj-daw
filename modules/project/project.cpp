@@ -179,6 +179,8 @@ void validate(const Project& project) {
             require(region.start.value >= 0 && region.start.value < max_tick, "Invalid audio start");
             require(region.frames > 0 && region.offset < asset->metadata.frames &&
                     region.frames <= asset->metadata.frames - region.offset, "Audio region exceeds its asset");
+            require(region.fade_in <= region.frames && region.fade_out <= region.frames - region.fade_in,
+                    "Audio region fades exceed the region");
         }
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&

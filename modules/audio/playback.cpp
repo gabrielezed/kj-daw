@@ -183,7 +183,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             const auto begin = frame(region.start);
             const auto& meta = media->metadata;
             const auto end = begin + (region.frames * rate + meta.rate - 1) / meta.rate;
-            plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), region.offset, region.frames});
+            plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), region.offset, region.frames,
+                                    region.fade_in, region.fade_out});
             plan.frames = std::max(plan.frames, end);
         }
         if (missing) plan.unavailable.push_back(track.id);
@@ -726,8 +727,17 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
                     const auto sample = [&](unsigned side) {
                         return std::lerp(samples[source * meta.channels + side], samples[next * meta.channels + side], fraction);
                     };
-                    mono[frame - first] += sample(0);
-                    other[frame - first] += sample(meta.channels - 1);
+                    // AUDIO-002 equal-power fades, so overlapping fades crossfade at constant power.
+                    auto level = 1.0f;
+                    const auto from_start = source - item.offset, to_end = stop - source;
+                    if (from_start < item.fade_in)
+                        level = std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(from_start) + fraction) /
+                                         static_cast<float>(item.fade_in));
+                    if (to_end <= item.fade_out)
+                        level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(to_end) - fraction) /
+                                          static_cast<float>(item.fade_out));
+                    mono[frame - first] += sample(0) * level;
+                    other[frame - first] += sample(meta.channels - 1) * level;
                 }
             }
         }

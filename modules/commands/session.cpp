@@ -388,9 +388,22 @@ struct Apply {
     }
     void operator()(const TrimAudioRegion& cmd) {
         auto& item = region(cmd.region);
+        // Fades stay attached to their ends and shrink to fit a shorter region.
+        const auto removed_head = cmd.offset > item.offset ? cmd.offset - item.offset : 0;
+        const auto old_end = item.offset + item.frames, new_end = cmd.offset + cmd.frames;
+        const auto removed_tail = old_end > new_end ? old_end - new_end : 0;
         item.start = cmd.start;
         item.offset = cmd.offset;
         item.frames = cmd.frames;
+        item.fade_in = std::min(item.fade_in > removed_head ? item.fade_in - removed_head : 0, item.frames);
+        item.fade_out = std::min(item.fade_out > removed_tail ? item.fade_out - removed_tail : 0, item.frames - item.fade_in);
+    }
+    void operator()(const SetRegionFades& cmd) {
+        auto& item = region(cmd.region);
+        if (cmd.fade_in > item.frames || cmd.fade_out > item.frames - cmd.fade_in)
+            throw Error(ErrorCode::invalid, "Fades must fit inside the region without overlapping");
+        item.fade_in = cmd.fade_in;
+        item.fade_out = cmd.fade_out;
     }
     void operator()(const SplitAudioRegion& cmd) {
         Track* owner{};
@@ -400,8 +413,13 @@ struct Apply {
         if (cmd.at.value <= item.start.value) throw Error(ErrorCode::invalid, "Split position must be inside the region");
         const auto cut = clock.frame(cmd.at).value - clock.frame(item.start).value;
         if (cut == 0 || cut >= item.frames) throw Error(ErrorCode::invalid, "Split position must be inside the region");
-        AudioRegion tail{{allocate()}, item.asset, cmd.at, item.offset + cut, item.frames - cut};
-        region(cmd.region).frames = cut;
+        // The head keeps the fade-in and the tail the fade-out, each clipped to its part.
+        AudioRegion tail{{allocate()}, item.asset, cmd.at, item.offset + cut, item.frames - cut, 0,
+                         std::min(item.fade_out, item.frames - cut)};
+        auto& head = region(cmd.region);
+        head.frames = cut;
+        head.fade_in = std::min(head.fade_in, cut);
+        head.fade_out = 0;
         owner->regions.push_back(tail);
     }
     void operator()(const RemoveAudioRegion& cmd) {
