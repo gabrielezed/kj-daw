@@ -353,6 +353,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     };
     patterns.report = arrangement.report;
     arrangement.rackOpened = [this] { show_channel_rack(); };
+    arrangement.split = [this] { dispatch(split_items); };
     arrangement.placePattern = [this](Tick tick) { rack.place_at(tick); };
     rack.report = arrangement.report;
     rack.piano_opened = arrangement.pianoOpened;
@@ -821,6 +822,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(duplicate_linked, "Duplicate Linked    Ctrl+Shift+D",
                   !state.selection.clips.empty() || state.selection.pattern_placement.value != 0);
         m.addItem(make_unique, "Make Unique", state.selection.clip.value != 0 || state.selection.pattern_placement.value != 0);
+        m.addItem(split_items, "Split at Playhead    S");
         m.addItem(quantize_notes, "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(delete_selection, "Delete    Del");
@@ -913,6 +915,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         dispatch(quantize_notes);
         return true;
     }
+    if (!ctrl && !key.getModifiers().isAltDown() && (code == 's' || code == 'S')) {
+        dispatch(split_items);
+        return true;
+    }
     if (code == juce::KeyPress::spaceKey) { dispatch(play); return true; }
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { dispatch(delete_selection); return true; }
     if (code == '+' || code == '=') { dispatch(zoom_in); return true; }
@@ -934,7 +940,7 @@ void Workspace::dispatch(int action) {
         if (action == live_review) { review_connection(); return; }
 #endif
         if (action == new_project) {
-            request_close([this] {
+            request_replace([this] {
                 state.replace(Project{"Untitled", 120'000, 1, {}});
                 report({}, false);
             });
@@ -976,6 +982,7 @@ void Workspace::dispatch(int action) {
             });
         }
         else if (action == scan_instruments && scan_external) scan_external();
+        else if (action == split_items) split_at_playhead();
         else if (action == save || action == save_as) save_action(action == save_as);
         else if (action == import_tracks) choose_assets({}, transport.position());
         else if (action == add_child) {
@@ -1173,6 +1180,53 @@ void Workspace::request_close(std::function<void()> continuation) {
             if (button == 1) guard->save_action(false, continuation);
             else if (button == 2) continuation();
         });
+}
+
+void Workspace::request_replace(std::function<void()> continuation) {
+    const auto& project = *state.view.project;
+    const bool empty = project.tracks.empty() && project.assets.empty() && project.patterns.empty() && project.groups.empty();
+    if (state.dirty() || empty) { request_close(std::move(continuation)); return; }
+    if (!synchronize_device(true)) return;
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    if (scripted_replace) {
+        if (*scripted_replace == 1) continuation();
+        return;
+    }
+#endif
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+        .withIconType(juce::MessageBoxIconType::QuestionIcon)
+        .withTitle("Start a new project?")
+        .withMessage("Close " + juce::String(project.name) + " and start an empty project.")
+        .withButton("New Project").withButton("Cancel").withAssociatedComponent(this),
+        [guard, continuation = std::move(continuation)](int button) {
+            if (guard && button == 1) continuation();
+        });
+}
+
+void Workspace::split_at_playhead() {
+    const auto& project = *state.view.project;
+    const auto at = transport.position();
+    auto& chosen = state.selection;
+    const bool any = !chosen.clips.empty() || !chosen.regions.empty();
+    std::vector<Command> commands;
+    for (const auto& track : project.tracks) {
+        // With nothing selected, split what lies under the playhead on the selected track, or on every track.
+        const bool scoped = any || !chosen.track.value || chosen.track == track.id;
+        if (!scoped) continue;
+        for (const auto& clip : track.clips)
+            if ((!any || chosen.clips.contains(clip.id)) && clip.start.value < at.value && at.value < clip.start.value + clip.length.value)
+                commands.emplace_back(SplitClip{clip.id, at});
+        for (const auto& region : track.regions) {
+            if (any && !chosen.regions.contains(region.id)) continue;
+            if (region.start.value < at.value && at.value < region_end(project, region).value)
+                commands.emplace_back(SplitAudioRegion{region.id, at});
+        }
+    }
+    if (commands.empty()) { report("Nothing to split at the playhead.", false); return; }
+    rack.cancel(); roll.cancel(); arrangement.cancel();
+    state.commit(commands, state.view.revision);
+    report("Split " + juce::String(commands.size()) + (commands.size() == 1 ? " item" : " items"), false);
 }
 
 void Workspace::request_app_close(std::function<void()> continuation) {
@@ -1758,13 +1812,25 @@ void Workspace::edit_selection(int action) {
         }
     } else {
         if (action == select_all) {
-            for (const auto& track : state.view.project->tracks)
+            for (const auto& track : state.view.project->tracks) {
                 for (const auto& clip : track.clips) state.selection.clips.insert(clip.id);
+                for (const auto& region : track.regions) state.selection.regions.insert(region.id);
+            }
             state.publish();
             return;
         }
-        if (action == delete_selection && state.selection.clips.empty() && state.selection.track.value != 0)
+        if (action == delete_selection && state.selection.clips.empty() && state.selection.regions.empty() &&
+            state.selection.track.value != 0)
             commands.emplace_back(RemoveTrack{state.selection.track});
+        for (const auto id : state.selection.regions) {
+            const Track* owner{};
+            const auto* region = find_region(*state.view.project, id, &owner);
+            if (!region) continue;
+            if (action == delete_selection) commands.emplace_back(RemoveAudioRegion{id});
+            else if (action == duplicate)
+                commands.emplace_back(AddAudioRegion{owner->id, region->asset, region_end(*state.view.project, *region),
+                                                     region->offset, region->frames});
+        }
         for (const auto id : state.selection.clips) {
             const auto found = locate(*state.view.project, id);
             if (action == duplicate && found.clip)

@@ -16,7 +16,9 @@ inline constexpr int velocity_height = 70;
 struct Timeline {
     double offset{};
     double pixels_per_beat{56};
-    double minimum{18};
+    // From whole-hour overviews to individual samples at 192 kHz and 30 BPM.
+    double minimum{0.02};
+    double maximum{40'000};
 
     double pixels_per_tick() const { return pixels_per_beat / ticks_per_quarter; }
     float x(std::int64_t tick) const {
@@ -31,7 +33,7 @@ struct Timeline {
     }
     void zoom(double factor, double at) {
         const auto anchor = tick_at(at);
-        pixels_per_beat = std::clamp(pixels_per_beat * factor, minimum, 600.0);
+        pixels_per_beat = std::clamp(pixels_per_beat * factor, minimum, maximum);
         offset = std::clamp(anchor - at / pixels_per_tick(), 0.0, static_cast<double>(max_tick));
     }
 };

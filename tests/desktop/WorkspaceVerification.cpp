@@ -416,7 +416,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             return;
         }
         require(state.view.project->assets.size() == 1, "The selected WAV was not admitted");
-        require(state.view.project->tracks.size() == 1 && state.view.project->tracks.front().audio.value != 0,
+        require(state.view.project->tracks.size() == 1 && !state.view.project->tracks.front().regions.empty(),
                 "WAV drop did not create an audio region");
         require(image(*this, folder.getChildFile("dropped-wave.png"), 1), "Drop capture failed");
         dispatch(undo);
@@ -771,6 +771,7 @@ bool Workspace::verify(const juce::File& folder) {
         dispatch(pattern_library);
         show_channel_rack();
         require(rack_window.isVisible() && patterns.isVisible(), "Cannot open pattern tools");
+        scripted_replace = scripted_replace.value_or(1);
         dispatch(new_project);
         require(!rack_window.isVisible() && !patterns.isVisible(), "Pattern tools survived project replacement");
         arrangement.mouseDown(mouse(arrangement, {18, ruler_height + 12}, 2));
@@ -813,6 +814,7 @@ bool Workspace::verify(const juce::File& folder) {
         dispatch(undo);
         dispatch(undo);
         require(!state.dirty(), "Track creation did not undo cleanly");
+        scripted_replace = scripted_replace.value_or(1);
         dispatch(new_project);
         Session mirror(Project{"Untitled", 120'000, 1, {}}, state.devices);
         const auto api = [&](const std::string& line) {
@@ -1033,6 +1035,10 @@ bool Workspace::verify(const juce::File& folder) {
         const auto output_name = target.getFullPathName().toStdString();
         save_project_to(std::filesystem::path(std::u8string(output_name.begin(), output_name.end())));
         require(target.existsAsFile() && !state.dirty(), "Save failed or remained dirty");
+        scripted_replace = 0;
+        dispatch(new_project);
+        require(!state.view.project->tracks.empty(), "New Project replaced a saved project without confirmation");
+        scripted_replace = 1;
         dispatch(new_project);
         require(state.view.project->tracks.empty(), "Project reset failed");
         require(load(target), "Saved project could not reopen");
@@ -1132,6 +1138,7 @@ bool Workspace::verify(const juce::File& folder) {
         const auto pattern_saved = run.getChildFile("pattern-gui.kj");
         const auto pattern_snapshot = state.view.project;
         state.save(pattern_saved.getFullPathName().toWideCharPointer());
+        scripted_replace = scripted_replace.value_or(1);
         dispatch(new_project);
         require(load(pattern_saved) && *state.view.project == *pattern_snapshot, "Pattern project changed on reopen");
         folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures. Artifacts: " + run.getFileName());

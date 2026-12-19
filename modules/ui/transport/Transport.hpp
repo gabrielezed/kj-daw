@@ -192,7 +192,7 @@ public:
             const auto reuse = current && rate == prepared_rate && prepared &&
                 std::ranges::equal(prepared->tracks, project->tracks, [](const Track& a, const Track& b) {
                     return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips &&
-                           a.audio == b.audio && a.audio_start == b.audio_start;
+                           a.regions == b.regions;
                 }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 prepared->sources == project->sources &&
                 prepared->patterns == project->patterns && prepared->pattern_placements == project->pattern_placements &&

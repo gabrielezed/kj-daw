@@ -41,7 +41,7 @@ const AudioAsset* find_asset(const Project& project, AudioAssetId id) {
 
 bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
     return std::ranges::any_of(project.tracks, [&](const Track& track) {
-        return (track.audio.value && track.audio == id) || std::ranges::find(track.instrument.audio_bindings, id, &DeviceAudioBinding::asset) !=
+        return std::ranges::find(track.regions, id, &AudioRegion::asset) != track.regions.end() || std::ranges::find(track.instrument.audio_bindings, id, &DeviceAudioBinding::asset) !=
             track.instrument.audio_bindings.end();
     });
 }
@@ -58,6 +58,16 @@ std::size_t source_uses(const Project& project, SourceId id) {
     for (const auto& pattern : project.patterns)
         uses += static_cast<std::size_t>(std::ranges::count(pattern.lanes, id, &PatternLane::source));
     return uses;
+}
+
+Tick region_end(const Project& project, const AudioRegion& region) {
+    const auto* asset = find_asset(project, region.asset);
+    if (!asset || asset->metadata.rate == 0) return region.start;
+    const TempoIndex clock(project.tempos, asset->metadata.rate);
+    const auto end = clock.frame(region.start).value + region.frames;
+    auto tick = clock.tick({end});
+    if (clock.frame(tick).value < end && tick.value < max_tick) ++tick.value;
+    return tick;
 }
 
 const Pattern* find_pattern(const Project& project, PatternId id) {
@@ -145,7 +155,7 @@ void validate(const Project& project) {
     std::size_t device_bytes{};
     std::unordered_set<std::uint64_t> track_ids;
     std::vector<TrackId> ancestry;
-    unsigned audio_regions{};
+    std::size_t audio_regions{};
     for (const auto& track : project.tracks) {
         check_id(track.id);
         track_ids.insert(track.id.value);
@@ -153,11 +163,16 @@ void validate(const Project& project) {
         require(!track.parent.value || !ancestry.empty(), "A subtrack must follow its parent inside the same folder");
         require(ancestry.size() < 8, "Track nesting exceeds eight levels");
         ancestry.push_back(track.id);
-        if (track.audio.value) {
-            require(find_asset(project, track.audio) != nullptr, "Track audio is absent from the manifest");
-            require(track.audio_start.value >= 0 && track.audio_start.value < max_tick, "Invalid audio start");
-            require(++audio_regions <= 64, "Too many audio regions");
-        } else require(track.audio_start.value == 0, "Empty audio region has an offset");
+        audio_regions += track.regions.size();
+        if (audio_regions > max_audio_regions) throw Error(ErrorCode::limit, "Too many audio regions");
+        for (const auto& region : track.regions) {
+            check_id(region.id);
+            const auto* asset = find_asset(project, region.asset);
+            require(asset != nullptr, "Track audio is absent from the manifest");
+            require(region.start.value >= 0 && region.start.value < max_tick, "Invalid audio start");
+            require(region.frames > 0 && region.offset < asset->metadata.frames &&
+                    region.frames <= asset->metadata.frames - region.offset, "Audio region exceeds its asset");
+        }
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
                 track.mix.pan >= -pan_limit && track.mix.pan <= pan_limit, "Invalid track gain or pan");

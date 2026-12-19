@@ -173,6 +173,21 @@ constexpr std::array operations{
         "tracks.set-parent", "track:trackId parent:trackId"),
     operation<[](Record& r) { return SetTrackAudio{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r)}; }>(
         "tracks.set-audio", "track:trackId asset:audioAssetId start:tick"),
+    operation<[](Record& r) { return MoveTrack{entity<TrackId>(r), entity<TrackId>(r), r.integer<std::size_t>()}; }>(
+        "tracks.move", "track:trackId parent:trackId position:u32"),
+    operation<[](Record& r) { return SplitClip{entity<ClipId>(r), tick(r)}; }>("clips.split", "clip:clipId at:tick"),
+    operation<[](Record& r) {
+        return AddAudioRegion{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
+    }>("audio-regions.add", "track:trackId asset:audioAssetId start:tick offset:u32 frames:u32"),
+    operation<[](Record& r) { return MoveAudioRegion{entity<AudioRegionId>(r), entity<TrackId>(r), tick(r)}; }>(
+        "audio-regions.move", "region:audioRegionId track:trackId start:tick"),
+    operation<[](Record& r) {
+        return TrimAudioRegion{entity<AudioRegionId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
+    }>("audio-regions.trim", "region:audioRegionId start:tick offset:u32 frames:u32"),
+    operation<[](Record& r) { return SplitAudioRegion{entity<AudioRegionId>(r), tick(r)}; }>(
+        "audio-regions.split", "region:audioRegionId at:tick"),
+    operation<[](Record& r) { return RemoveAudioRegion{entity<AudioRegionId>(r)}; }>(
+        "audio-regions.remove", "region:audioRegionId"),
     operation<[](Record& r) { return AddGroup{r.name()}; }>(
         "groups.add", "name:string"),
     operation<[](Record& r) { return RemoveGroup{entity<GroupId>(r)}; }>(
@@ -220,8 +235,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         if (!first) out << ',';
         first = false;
         out << "{\"name\":\"" << key << "\",\"type\":\"" << type << "\",\"required\":true";
-        if (type == "tick") {
-            const auto unit = key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
+        if ((key == "offset" || key == "frames") && type == "u32") {
+            out << ",\"unit\":\"asset-frame\",\"minimum\":" << (key == "frames" ? 1 : 0)
+                << ",\"maximum\":" << max_audio_asset_samples;
+        } else if (type == "tick") {
+            const auto unit = key == "at" ? "project-tick" : key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
                               operation_name.starts_with("midi.") ? "clip-tick" : "project-tick";
             out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" ? 0 : 1)
                 << ",\"maximum\":" << max_tick;
@@ -249,10 +267,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"unit\":\"permille\",\"minimum\":" << -pan_limit << ",\"maximum\":" << pan_limit << ",\"default\":0";
         } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
-        } else if (operation_name == "pattern-lanes.reorder" && key == "position") {
+        } else if ((operation_name == "pattern-lanes.reorder" || operation_name == "tracks.move") && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
         } else {
-            const auto allows_zero = (operation_name == "tracks.set-parent" && key == "parent") ||
+            const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
                                      key == "destination" || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      (operation_name == "pattern-lanes.add" && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
@@ -311,6 +329,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     };
     for (const auto& op : operations) {
         if (!routing && (op.name == "tracks.set-parent" || op.name == "tracks.add-child" || op.name == "tracks.set-audio" ||
+                         op.name == "tracks.move" || op.name == "clips.split" || op.name.starts_with("audio-regions.") ||
                          op.name.starts_with("groups.") || op.name.starts_with("routing.") ||
                          op.name.starts_with("inserts."))) continue;
         if (op.name.starts_with("pattern") && !patterns) continue;

@@ -34,9 +34,9 @@ PreparedInstrument prepare_instrument(const InstrumentProvider& provider, const 
 bool same_audio_bindings(const Project& earlier, const Project& current) noexcept {
     // Called after comparing device states at the same track identities.
     for (const auto& track : current.tracks) {
-        if (track.audio.value) {
-            const auto* prior = find_asset(earlier, track.audio);
-            const auto* now = find_asset(current, track.audio);
+        for (const auto& region : track.regions) {
+            const auto* prior = find_asset(earlier, region.asset);
+            const auto* now = find_asset(current, region.asset);
             if (!prior || !now || prior->content != now->content) return false;
         }
         for (const auto& binding : track.instrument.audio_bindings) {
@@ -51,14 +51,14 @@ bool same_audio_bindings(const Project& earlier, const Project& current) noexcep
 Tick playback_extent(const Project& project) {
     Tick extent{};
     const TempoIndex clock(project.tempos, 192000);
-    for (const auto& track : project.tracks) {
-        if (!track.audio.value) continue;
-        const auto& meta = find_asset(project, track.audio)->metadata;
-        const auto end = clock.frame(track.audio_start).value + (meta.frames * 192000 + meta.rate - 1) / meta.rate;
-        auto tick = clock.tick({end});
-        if (clock.frame(tick).value < end && tick.value < max_tick) ++tick.value;
-        extent = std::max(extent, tick);
-    }
+    for (const auto& track : project.tracks)
+        for (const auto& region : track.regions) {
+            const auto& meta = find_asset(project, region.asset)->metadata;
+            const auto end = clock.frame(region.start).value + (region.frames * 192000 + meta.rate - 1) / meta.rate;
+            auto tick = clock.tick({end});
+            if (clock.frame(tick).value < end && tick.value < max_tick) ++tick.value;
+            extent = std::max(extent, tick);
+        }
     for (const auto& track : project.tracks)
         for (const auto& clip : track.clips)
             extent.value = std::max(extent.value, clip.start.value + clip.length.value);
@@ -132,19 +132,20 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             if (plan.voices.size() != initial) plan.tracks.push_back(track.id);
         };
         prepare_notes();
-        if (preview || !track.audio.value) continue;
-        const auto* media = find_asset(project, track.audio);
-        if (!media->content) {
-            plan.unavailable.push_back(track.id);
-            continue;
+        if (preview || track.regions.empty()) continue;
+        bool missing = false;
+        for (const auto& region : track.regions) {
+            const auto* media = find_asset(project, region.asset);
+            if (!media->content) { missing = true; continue; }
+            if (channel >= playback_max_tracks) throw Error(ErrorCode::limit, "Audio channel limit exceeded");
+            if (channel == plan.tracks.size()) plan.tracks.push_back(track.id);
+            const auto begin = frame(region.start);
+            const auto& meta = media->metadata;
+            const auto end = begin + (region.frames * rate + meta.rate - 1) / meta.rate;
+            plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), region.offset, region.frames});
+            plan.frames = std::max(plan.frames, end);
         }
-        if (channel >= playback_max_tracks) throw Error(ErrorCode::limit, "Audio channel limit exceeded");
-        if (channel == plan.tracks.size()) plan.tracks.push_back(track.id);
-        const auto begin = frame(track.audio_start);
-        const auto& meta = media->metadata;
-        const auto end = begin + (meta.frames * rate + meta.rate - 1) / meta.rate;
-        plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel)});
-        plan.frames = std::max(plan.frames, end);
+        if (missing) plan.unavailable.push_back(track.id);
     }
     std::stable_sort(plan.voices.begin(), plan.voices.end(), [&stop](const auto& a, const auto& b) {
         check_audio_stop(stop);
@@ -310,7 +311,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     const auto production = !mix.groups.empty() || force_production || plan.historical_type.empty() || project.master_gain != 0 ||
         std::ranges::any_of(project.tracks, [&plan](const Track& track) {
             const auto& type = track.instrument.type.empty() ? plan.default_type : track.instrument.type;
-            return track.audio.value || !track.inserts.empty() || track.mix != TrackMix{} || type != plan.historical_type;
+            return !track.regions.empty() || !track.inserts.empty() || track.mix != TrackMix{} || type != plan.historical_type;
         });
     mix.tracks.reserve(plan.tracks.size());
     const bool solo = std::ranges::any_of(project.tracks, [](const Track& track) { return track.mix.solo; });
@@ -326,7 +327,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             continue;
         }
         const auto gain = track.mix.mute || (solo && !track.mix.solo) ? 0.0f : linear_gain(track.mix.gain);
-        if ((!plan.regions.empty() && track.audio.value) || std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane->channel == mix.tracks.size(); })) {
+        if ((!plan.regions.empty() && !track.regions.empty()) || std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane->channel == mix.tracks.size(); })) {
             const auto balance = static_cast<float>(track.mix.pan) / pan_limit;
             mix.tracks.push_back({gain * std::min(1.0f, 1 - balance), gain * std::min(1.0f, 1 + balance)});
             continue;
@@ -362,10 +363,13 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
     }
     for (const auto& track : plan.processors) work.active[channels++] = track->channel;
     std::size_t processor = 0, region = 0;
+    // Regions are grouped by channel in track order. Admit each region-only channel once.
+    auto admitted = none;
     for (const auto& item : plan.regions) {
-        if (item.begin >= last || item.end <= first || work.first[item.channel] != none) continue;
+        if (item.begin >= last || item.end <= first || work.first[item.channel] != none || item.channel == admitted) continue;
         if (!std::ranges::any_of(plan.processors, [&](const auto& p) { return p->channel == item.channel; }))
             work.active[channels++] = item.channel;
+        admitted = item.channel;
     }
     std::sort(work.active.begin(), work.active.begin() + channels);
     const auto smoothing = ramp.elapsed < ramp.duration;
@@ -379,8 +383,9 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         const auto initial = smoothing ? ramp.from[channel] : gain;
         const bool plugin = processor < plan.processors.size() && plan.processors[processor]->channel == channel;
         while (region < plan.regions.size() && plan.regions[region].channel < channel) ++region;
-        const auto* audio = region < plan.regions.size() && plan.regions[region].channel == channel
-            ? &plan.regions[region] : nullptr;
+        auto last_region = region;
+        while (last_region < plan.regions.size() && plan.regions[last_region].channel == channel) ++last_region;
+        const bool audio = last_region != region;
         const bool stereo = plugin || audio;
         if (!stereo && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) continue;
         auto mono = std::span(work.mono).first(left.size());
@@ -400,18 +405,23 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         }
         if (audio) {
             if (!plugin) std::ranges::copy(mono, other.begin());
-            const auto& meta = audio->content->metadata();
-            const auto samples = audio->content->samples();
-            for (auto frame = std::max(first, audio->begin); frame < std::min(last, audio->end); ++frame) {
-                const auto position_numerator = (frame - audio->begin) * meta.rate;
-                const auto source = position_numerator / plan.rate;
-                const auto next = std::min(source + 1, meta.frames - 1);
-                const auto fraction = static_cast<float>(position_numerator % plan.rate) / static_cast<float>(plan.rate);
-                const auto sample = [&](unsigned side) {
-                    return std::lerp(samples[source * meta.channels + side], samples[next * meta.channels + side], fraction);
-                };
-                mono[frame - first] += sample(0);
-                other[frame - first] += sample(meta.channels - 1);
+            for (; region < last_region; ++region) {
+                const auto& item = plan.regions[region];
+                const auto& meta = item.content->metadata();
+                const auto samples = item.content->samples();
+                const auto stop = item.offset + item.frames;
+                for (auto frame = std::max(first, item.begin); frame < std::min(last, item.end); ++frame) {
+                    const auto position_numerator = (frame - item.begin) * meta.rate;
+                    const auto source = item.offset + position_numerator / plan.rate;
+                    if (source >= stop) break;
+                    const auto next = std::min(source + 1, stop - 1);
+                    const auto fraction = static_cast<float>(position_numerator % plan.rate) / static_cast<float>(plan.rate);
+                    const auto sample = [&](unsigned side) {
+                        return std::lerp(samples[source * meta.channels + side], samples[next * meta.channels + side], fraction);
+                    };
+                    mono[frame - first] += sample(0);
+                    other[frame - first] += sample(meta.channels - 1);
+                }
             }
         }
         const auto& route = mix.routes[channel];

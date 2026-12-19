@@ -24,7 +24,7 @@ enum Action {
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, import_tracks, add_child, example_action = 1000
+    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, import_tracks, add_child, split_items, example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
@@ -41,6 +41,8 @@ public:
     bool isInterestedInFileDrag(const juce::StringArray&) override;
     void filesDropped(const juce::StringArray&, int, int) override;
     void request_close(std::function<void()> continuation);
+    // Like request_close, but also confirms when a clean project with material would be replaced.
+    void request_replace(std::function<void()> continuation);
     void request_app_close(std::function<void()> continuation);
     void stop_live();
     bool load(const juce::File& file, bool as_copy = false);
@@ -288,6 +290,10 @@ private:
     void show_channel_rack();
     void audition_note(unsigned pitch, unsigned velocity, TrackId);
     void edit_selection(int action);
+    void split_at_playhead();
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    std::optional<int> scripted_replace;
+#endif
     bool nudge(const juce::KeyPress&);
 };
 

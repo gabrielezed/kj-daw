@@ -275,8 +275,139 @@ struct Apply {
     }
     void operator()(const SetTrackAudio& cmd) {
         auto& track = get(project.tracks, cmd.track);
-        track.audio = cmd.asset;
-        track.audio_start = cmd.start;
+        track.regions.clear();
+        if (!cmd.asset.value) return;
+        const auto* asset = find_asset(project, cmd.asset);
+        if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist");
+        track.regions.push_back({{allocate()}, cmd.asset, cmd.start, 0, asset->metadata.frames});
+    }
+    void operator()(const MoveTrack& cmd) {
+        auto& tracks = project.tracks;
+        const auto first = find(tracks, cmd.track);
+        if (first == tracks.end()) throw Error(ErrorCode::missing, "Track not found");
+        if (cmd.parent.value && find(tracks, cmd.parent) == tracks.end()) throw Error(ErrorCode::missing, "Parent track not found");
+        // A subtree is contiguous in project order. Detach it, then insert it among the new siblings.
+        std::set<TrackId> subtree{cmd.track};
+        auto last = first + 1;
+        while (last != tracks.end() && subtree.contains(last->parent)) {
+            subtree.insert(last->id);
+            ++last;
+        }
+        if (subtree.contains(cmd.parent)) throw Error(ErrorCode::invalid, "Cannot nest a track inside itself or a descendant");
+        std::vector<Track> moved(std::make_move_iterator(first), std::make_move_iterator(last));
+        tracks.erase(first, last);
+        moved.front().parent = cmd.parent;
+        std::size_t siblings = 0;
+        auto destination = tracks.end();
+        std::set<TrackId> inside{cmd.parent};
+        auto it = cmd.parent.value ? find(tracks, cmd.parent) + 1 : tracks.begin();
+        for (; it != tracks.end(); ++it) {
+            if (cmd.parent.value && !inside.contains(it->parent)) break;
+            inside.insert(it->id);
+            if (it->parent != cmd.parent) continue;
+            if (siblings++ == cmd.position) { destination = it; break; }
+        }
+        if (destination == tracks.end()) {
+            if (cmd.position > siblings) throw Error(ErrorCode::invalid, "Track position is out of range");
+            destination = it;
+        }
+        tracks.insert(destination, std::make_move_iterator(moved.begin()), std::make_move_iterator(moved.end()));
+    }
+    void operator()(const SplitClip& cmd) {
+        auto& owner = clips(cmd.clip);
+        auto& clip = get(owner, cmd.clip);
+        const auto cut = cmd.at.value - clip.start.value;
+        if (cut <= 0 || cut >= clip.length.value) throw Error(ErrorCode::invalid, "Split position must be inside the clip");
+        const auto original = clip.source;
+        auto left = source(original);
+        MidiSource right{{}, left.name, {clip.length.value - cut}, {}};
+        std::vector<Note> kept;
+        for (const auto& note : left.notes) {
+            if (note.data.start.value < cut) {
+                auto truncated = note;
+                truncated.data.duration.value = std::min(note.data.duration.value, cut - note.data.start.value);
+                kept.push_back(truncated);
+            } else {
+                auto shifted = note.data;
+                shifted.start.value -= cut;
+                right.notes.push_back({{allocate()}, shifted});
+            }
+        }
+        left.notes = std::move(kept);
+        left.length = {cut};
+        // Other placements of a linked source keep the original material unchanged.
+        const auto shared = source_uses(project, original) > 1;
+        SourceId left_id = original;
+        if (shared) {
+            for (auto& note : left.notes) note.id = {allocate()};
+            left_id = add_source(std::move(left));
+        } else {
+            source(original) = std::move(left);
+        }
+        const auto right_id = add_source(std::move(right));
+        auto& target = get(clips(cmd.clip), cmd.clip);
+        target.source = left_id;
+        target.length = {cut};
+        auto tail = target;
+        tail.id = {allocate()};
+        tail.start.value += cut;
+        tail.length = {source(right_id).length};
+        tail.source = right_id;
+        clips(cmd.clip).push_back(std::move(tail));
+    }
+    AudioRegion& region(AudioRegionId id, Track** owner = nullptr) {
+        for (auto& track : project.tracks)
+            for (auto& item : track.regions)
+                if (item.id == id) {
+                    if (owner) *owner = &track;
+                    return item;
+                }
+        throw Error(ErrorCode::missing, "Audio region does not exist");
+    }
+    const AudioAsset& region_asset(AudioAssetId id) const {
+        const auto* asset = find_asset(project, id);
+        if (!asset) throw Error(ErrorCode::missing, "Audio asset does not exist");
+        return *asset;
+    }
+    void operator()(const AddAudioRegion& cmd) {
+        auto& track = get(project.tracks, cmd.track);
+        region_asset(cmd.asset);
+        track.regions.push_back({{allocate()}, cmd.asset, cmd.start, cmd.offset, cmd.frames});
+    }
+    void operator()(const MoveAudioRegion& cmd) {
+        Track* owner{};
+        auto moved = region(cmd.region, &owner);
+        moved.start = cmd.start;
+        auto& target = get(project.tracks, cmd.track);
+        if (&target == owner) {
+            region(cmd.region) = moved;
+            return;
+        }
+        erase(owner->regions, cmd.region);
+        target.regions.push_back(moved);
+    }
+    void operator()(const TrimAudioRegion& cmd) {
+        auto& item = region(cmd.region);
+        item.start = cmd.start;
+        item.offset = cmd.offset;
+        item.frames = cmd.frames;
+    }
+    void operator()(const SplitAudioRegion& cmd) {
+        Track* owner{};
+        auto& item = region(cmd.region, &owner);
+        const auto& asset = region_asset(item.asset);
+        const TempoIndex clock(project.tempos, asset.metadata.rate);
+        if (cmd.at.value <= item.start.value) throw Error(ErrorCode::invalid, "Split position must be inside the region");
+        const auto cut = clock.frame(cmd.at).value - clock.frame(item.start).value;
+        if (cut == 0 || cut >= item.frames) throw Error(ErrorCode::invalid, "Split position must be inside the region");
+        AudioRegion tail{{allocate()}, item.asset, cmd.at, item.offset + cut, item.frames - cut};
+        region(cmd.region).frames = cut;
+        owner->regions.push_back(tail);
+    }
+    void operator()(const RemoveAudioRegion& cmd) {
+        Track* owner{};
+        region(cmd.region, &owner);
+        erase(owner->regions, cmd.region);
     }
     void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
     void operator()(const AssignInstrument& cmd) {

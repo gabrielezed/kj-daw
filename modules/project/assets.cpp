@@ -1,6 +1,8 @@
 #include <kj/assets.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <utility>
 
 namespace kj {
@@ -38,6 +40,100 @@ AudioAssetContent::AudioAssetContent(AudioAssetMetadata metadata, std::vector<st
         const auto bounds = std::minmax_element(from, to);
         waveform_[i] = {*bounds.first, *bounds.second};
     }
+    const auto channels = metadata_.channels;
+    if (channels == 0 || samples_.size() < static_cast<std::size_t>(frames) * channels) return;
+    std::vector<WaveformPeak> level((frames + waveform_peak_block - 1) / waveform_peak_block * channels);
+    for (std::size_t bin = 0; bin * waveform_peak_block < frames; ++bin) {
+        const auto first = bin * waveform_peak_block;
+        const auto last = std::min(frames, first + waveform_peak_block);
+        for (unsigned channel = 0; channel < channels; ++channel) {
+            auto low = std::numeric_limits<float>::max(), high = std::numeric_limits<float>::lowest();
+            double energy = 0;
+            for (auto frame = first; frame < last; ++frame) {
+                const auto value = samples_[frame * channels + channel];
+                low = std::min(low, value);
+                high = std::max(high, value);
+                energy += static_cast<double>(value) * value;
+            }
+            level[bin * channels + channel] = {low, high, static_cast<float>(energy / static_cast<double>(last - first))};
+        }
+    }
+    peaks_.push_back(std::move(level));
+    while (peaks_.back().size() > channels) {
+        const auto& below = peaks_.back();
+        const auto bins = below.size() / channels;
+        std::vector<WaveformPeak> above((bins + waveform_peak_fanout - 1) / waveform_peak_fanout * channels);
+        const auto block = waveform_peak_block * static_cast<std::size_t>(std::pow(waveform_peak_fanout, peaks_.size() - 1));
+        for (std::size_t bin = 0; bin < above.size() / channels; ++bin) {
+            for (unsigned channel = 0; channel < channels; ++channel) {
+                auto low = std::numeric_limits<float>::max(), high = std::numeric_limits<float>::lowest();
+                double energy = 0, weight = 0;
+                for (std::size_t child = bin * waveform_peak_fanout; child < std::min(bins, (bin + 1) * waveform_peak_fanout); ++child) {
+                    const auto& peak = below[child * channels + channel];
+                    const auto start = child * block;
+                    const auto count = static_cast<double>(std::min<std::size_t>(frames, start + block) - start);
+                    low = std::min(low, peak.low);
+                    high = std::max(high, peak.high);
+                    energy += peak.mean_square * count;
+                    weight += count;
+                }
+                above[bin * channels + channel] = {low, high, static_cast<float>(energy / weight)};
+            }
+        }
+        peaks_.push_back(std::move(above));
+    }
+}
+
+std::size_t AudioAssetContent::peak_bytes() const noexcept {
+    std::size_t bytes = 0;
+    for (const auto& level : peaks_) bytes += level.size() * sizeof(WaveformPeak);
+    return bytes;
+}
+
+void AudioAssetContent::accumulate(Accumulator& sum, unsigned channel, std::size_t level,
+                                   std::uint64_t first, std::uint64_t last) const noexcept {
+    const auto channels = metadata_.channels;
+    if (first >= last) return;
+    if (level == 0 || peaks_.empty()) {
+        for (auto frame = first; frame < last; ++frame) {
+            const auto value = samples_[static_cast<std::size_t>(frame * channels + channel)];
+            sum.low = std::min(sum.low, value);
+            sum.high = std::max(sum.high, value);
+            sum.energy += static_cast<double>(value) * value;
+        }
+        sum.count += last - first;
+        return;
+    }
+    // Level n (from 1) stores bins of waveform_peak_block * fanout^(n-1) frames.
+    std::uint64_t block = waveform_peak_block;
+    for (std::size_t i = 1; i < level; ++i) block *= waveform_peak_fanout;
+    const auto aligned_first = (first + block - 1) / block * block;
+    const auto aligned_last = std::max(aligned_first, last / block * block);
+    if (aligned_first >= last || aligned_first == aligned_last) {
+        accumulate(sum, channel, level - 1, first, last);
+        return;
+    }
+    accumulate(sum, channel, level - 1, first, aligned_first);
+    const auto& bins = peaks_[level - 1];
+    for (auto start = aligned_first; start < aligned_last; start += block) {
+        const auto& peak = bins[static_cast<std::size_t>(start / block) * channels + channel];
+        sum.low = std::min(sum.low, peak.low);
+        sum.high = std::max(sum.high, peak.high);
+        sum.energy += static_cast<double>(peak.mean_square) * static_cast<double>(block);
+        sum.count += block;
+    }
+    accumulate(sum, channel, level - 1, aligned_last, last);
+}
+
+WaveformSummary AudioAssetContent::summarize(unsigned channel, std::uint64_t first, std::uint64_t last) const noexcept {
+    last = std::min(last, metadata_.frames);
+    if (channel >= metadata_.channels || first >= last) return {};
+    Accumulator sum{std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest(), 0, 0};
+    std::size_t level = 0;
+    for (std::uint64_t block = waveform_peak_block; level < peaks_.size() && block * 2 <= last - first; block *= waveform_peak_fanout)
+        ++level;
+    accumulate(sum, channel, level, first, last);
+    return {sum.low, sum.high, static_cast<float>(std::sqrt(sum.energy / static_cast<double>(sum.count)))};
 }
 
 } // namespace kj

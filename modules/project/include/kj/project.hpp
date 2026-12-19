@@ -90,6 +90,19 @@ struct Group {
     bool operator==(const Group&) const = default;
 };
 
+inline constexpr std::size_t max_audio_regions = 4096;
+
+// A placement of a contiguous frame range of one audio asset. Offset and length are
+// counted in the asset's own frames so splits and trims stay sample-exact.
+struct AudioRegion {
+    AudioRegionId id;
+    AudioAssetId asset;
+    Tick start;
+    std::uint64_t offset{};
+    std::uint64_t frames{};
+    bool operator==(const AudioRegion&) const = default;
+};
+
 struct Track {
     TrackId id;
     std::string name;
@@ -100,8 +113,7 @@ struct Track {
     int send_gain{};
     std::vector<Insert> inserts{};
     TrackId parent{};
-    AudioAssetId audio{};
-    Tick audio_start{};
+    std::vector<AudioRegion> regions{};
     bool operator==(const Track&) const = default;
 };
 
@@ -140,5 +152,7 @@ MidiSource* find_source(Project&, SourceId);
 const MidiSource& source_of(const Project&, const MidiClip&);
 std::size_t source_uses(const Project&, SourceId);
 const Pattern* find_pattern(const Project&, PatternId);
+// Project tick just past the last frame of the region under the project's tempo map.
+Tick region_end(const Project&, const AudioRegion&);
 
 } // namespace kj

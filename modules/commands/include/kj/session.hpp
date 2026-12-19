@@ -24,6 +24,14 @@ struct AddTrack { std::string name; };
 struct AddChildTrack { TrackId parent; std::string name; };
 struct SetTrackParent { TrackId track, parent; };
 struct SetTrackAudio { TrackId track; AudioAssetId asset; Tick start; };
+// Places the track and its subtree at a sibling position below parent (zero for the top level).
+struct MoveTrack { TrackId track; TrackId parent; std::size_t position; };
+struct SplitClip { ClipId clip; Tick at; };
+struct AddAudioRegion { TrackId track; AudioAssetId asset; Tick start; std::uint64_t offset, frames; };
+struct MoveAudioRegion { AudioRegionId region; TrackId track; Tick start; };
+struct TrimAudioRegion { AudioRegionId region; Tick start; std::uint64_t offset, frames; };
+struct SplitAudioRegion { AudioRegionId region; Tick at; };
+struct RemoveAudioRegion { AudioRegionId region; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
@@ -109,7 +117,9 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,
                              PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
                              RemovePatternPlacement,
-                             AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert>;
+                             AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
+                             MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
+                             RemoveAudioRegion>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

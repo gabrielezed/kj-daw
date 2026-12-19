@@ -37,6 +37,7 @@ struct PreparedRegion {
     std::shared_ptr<const AudioAssetContent> content;
     std::uint64_t begin, end;
     std::uint16_t channel;
+    std::uint64_t offset{}, frames{};
 };
 
 struct PlaybackPlan {

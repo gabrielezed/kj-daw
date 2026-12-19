@@ -324,7 +324,7 @@ public:
             pitch_height = std::clamp(pitch_height + static_cast<int>(std::lround(wheel.deltaY * 7)), 9, 32);
             top_pitch = std::clamp(anchor + (e.y - ruler_height) / pitch_height, 0, 127);
         } else if (e.mods.isCommandDown() || e.mods.isCtrlDown()) {
-            timeline.zoom(std::pow(2.0, wheel.deltaY), std::max(0, e.x - keyboard_width));
+            timeline.zoom(std::pow(2.0, std::clamp(static_cast<double>(wheel.deltaY) * 3.0, -2.0, 2.0)), std::max(0, e.x - keyboard_width));
         } else if (e.mods.isShiftDown() || wheel.deltaX != 0.0f) {
             timeline.scroll(-300.0 * (wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY));
         } else {

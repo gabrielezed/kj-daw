@@ -774,8 +774,14 @@ juce::var LiveSession::dispatch(const Request& r) {
         return reply(page(snapshot.revision, Channels{project}, r.offset, r.count, [&](std::size_t index) {
             if (index < project.tracks.size()) {
                 const auto& t = project.tracks[index];
+                juce::Array<var> regions;
+                for (const auto& region : t.regions)
+                    regions.add(object({{"id", number(region.id.value)}, {"asset", number(region.asset.value)},
+                        {"start", tick_value(region.start)}, {"offsetFrames", number(region.offset)}, {"frames", number(region.frames)}}));
+                const auto* lead = t.regions.empty() ? nullptr : &t.regions.front();
                 return object({{"kind", "track"}, {"id", number(t.id.value)}, {"name", juce::String(t.name)},
-                    {"parent", number(t.parent.value)}, {"audioAsset", number(t.audio.value)}, {"audioStart", number(t.audio_start.value)},
+                    {"parent", number(t.parent.value)}, {"audioAsset", number(lead ? lead->asset.value : 0)},
+                    {"audioStart", number(lead ? static_cast<std::uint64_t>(lead->start.value) : 0)}, {"regions", regions},
                     {"output", number(t.output.value)}, {"send", number(t.send.value)}, {"sendGain", t.send_gain},
                     {"inserts", slots(t.inserts)}});
             }

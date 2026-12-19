@@ -111,7 +111,7 @@ Project read_records(std::istream& stream, unsigned format) {
     Pattern* pattern = nullptr;
     bool pattern_section = false;
     std::size_t device_bytes{};
-    const auto record_limit = format == 1 ? max_entities : (format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points;
+    const auto record_limit = format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points;
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -152,8 +152,22 @@ Project read_records(std::istream& stream, unsigned format) {
         } else if (format >= 9 && kind == "lane" && track && !arranged) {
             arranged = true;
             track->parent = {record.integer<std::uint64_t>()};
-            track->audio = {record.integer<std::uint64_t>()};
-            track->audio_start = {record.integer<std::int64_t>()};
+            if (format == 9) {
+                // Format 9 stored one whole-file placement per track. Map it to a region.
+                const AudioAssetId asset{record.integer<std::uint64_t>()};
+                const Tick start{record.integer<std::int64_t>()};
+                if (asset.value) {
+                    const auto* media = find_asset(project, asset);
+                    if (!media) throw Error(ErrorCode::invalid, "Track audio is absent from the manifest");
+                    if (project.next_id > max_entity_id) throw Error(ErrorCode::limit, "Entity ID space exhausted");
+                    track->regions.push_back({{project.next_id++}, asset, start, 0, media->metadata.frames});
+                } else if (start.value != 0) throw Error(ErrorCode::invalid, "Empty audio region has an offset");
+            }
+        } else if (format >= 10 && kind == "region" && track) {
+            if (track->regions.size() >= max_audio_regions) throw Error(ErrorCode::limit, "Too many audio regions");
+            track->regions.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()},
+                                      {record.integer<std::int64_t>()}, record.integer<std::uint64_t>(),
+                                      record.integer<std::uint64_t>()});
         } else if (format >= 8 && kind == "route" && track && !routed) {
             routed = true;
             track->output = {record.integer<std::uint64_t>()};
@@ -305,9 +319,12 @@ void write_project(std::ostream& stream, const Project& project) {
             });
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
-        if (track.parent.value || track.audio.value)
+        if (track.parent.value)
+            emit([&](auto& line) { line << "lane " << track.parent.value << '\n'; });
+        for (const auto& region : track.regions)
             emit([&](auto& line) {
-                line << "lane " << track.parent.value << ' ' << track.audio.value << ' ' << track.audio_start.value << '\n';
+                line << "region " << region.id.value << ' ' << region.asset.value << ' ' << region.start.value << ' '
+                     << region.offset << ' ' << region.frames << '\n';
             });
         if (track.output.value || track.send.value || track.send_gain)
             emit([&](auto& line) {

@@ -33,6 +33,7 @@ using SlotId = Id<struct SlotTag>;
 using PatternId = Id<struct PatternTag>;
 using PatternLaneId = Id<struct PatternLaneTag>;
 using PatternPlacementId = Id<struct PatternPlacementTag>;
+using AudioRegionId = Id<struct AudioRegionTag>;
 
 struct Tick {
     std::int64_t value{};

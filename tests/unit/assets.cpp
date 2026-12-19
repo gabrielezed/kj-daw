@@ -319,7 +319,7 @@ TEST_CASE("Version eight tracks migrate without implied media or ancestry", "[un
     const auto old = read_project(input, &version);
     REQUIRE(version == 8);
     CHECK(old.tracks.front().parent.value == 0);
-    CHECK(old.tracks.front().audio.value == 0);
+    CHECK(old.tracks.front().regions.empty());
 }
 
 TEST_CASE("Nested tracks and stereo timeline media use one history and round trip", "[unit][assets]") {

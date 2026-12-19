@@ -26,10 +26,21 @@ inline ClipView locate(const Project& project, ClipId id) {
     return {};
 }
 
+inline const AudioRegion* find_region(const Project& project, AudioRegionId id, const Track** owner = nullptr) {
+    for (const auto& track : project.tracks)
+        for (const auto& region : track.regions)
+            if (region.id == id) {
+                if (owner) *owner = &track;
+                return &region;
+            }
+    return nullptr;
+}
+
 struct Selection {
     TrackId track;
     ClipId clip;
     std::set<ClipId> clips;
+    std::set<AudioRegionId> regions;
     std::set<NoteId> notes;
     bool piano{};
     SourceId source;
@@ -46,13 +57,18 @@ struct Selection {
         track = trackId;
         if (clip != clipId) notes.clear();
         clip = clipId;
-        if (!toggle) clips.clear();
+        if (!toggle) { clips.clear(); regions.clear(); }
         if (clipId.value == 0) return;
         if (toggle && clips.erase(clipId)) {
             clip = clips.empty() ? ClipId{} : *clips.begin();
             return;
         }
         clips.insert(clipId);
+    }
+    void choose_region(TrackId trackId, AudioRegionId id, bool toggle) {
+        choose(trackId, {}, toggle);
+        if (toggle && regions.erase(id)) return;
+        regions.insert(id);
     }
     void choose_source(SourceId id) {
         clip = {};
@@ -97,6 +113,7 @@ struct Selection {
         }
         if (!find_source(project, source)) source = {};
         std::erase_if(clips, [&](ClipId id) { return !locate(project, id).clip; });
+        std::erase_if(regions, [&](AudioRegionId id) { return !find_region(project, id); });
         if (!locate(project, clip).clip) clip = clips.empty() ? ClipId{} : *clips.begin();
         const auto found = locate(project, clip);
         if (found.track) track = found.track->id;
