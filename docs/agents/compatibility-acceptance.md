@@ -19,7 +19,7 @@
 | Desktop actions | [Interaction inventory](../design/interaction-model.md), [shared API](../specifications/05-universal-api.md) and desktop workflow check for supported edits. Preserve command parity and document each action in the [coverage matrix](../engineering/api-coverage.md). Record component, OS-routed and owner interaction evidence separately. |
 | Plugin/session compatibility | Verify format/OS combinations individually and include missing-plugin reopen and restored state |
 
-The active project format is version 7. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
+The active project format is version 10. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
 
 API-004 keeps project and operation versions at 1. The additive [audio extension](../engineering/render-analysis.md) uses exact audio scopes and immutable sources. Existing WAV output, older desktop negotiation and legacy pairing remain covered by [Windows verification](../verification/windows-render-analysis.md).
 
@@ -34,3 +34,7 @@ Require preview withdrawal after failed capture and discard, conservative replac
 API 1 routing adds `tracks.add-child parent:trackId name:string` and `tracks.set-audio track:trackId asset:audioAssetId start:tick`. Use a manifest ID or clear with asset and start both zero. Read `parent`, `audioAsset` and `audioStart` via `routing.list`. `tracks.set-parent track:trackId parent:trackId` moves a track with its subtree under another track, or to the root end with parent zero, as one undoable edit. Cycles and hierarchies deeper than eight levels are rejected ([ADR-027](../decisions/0027-track-reparenting.md)). Remote calls cannot import local paths. Verify preview and revision checks, an atomic batch with undo and redo, rejected orphaning, format 8 migration and format 9 reopen. See [Windows evidence](../verification/windows-workspace.md).
 
 Check native float WAV, nonfinite sample rejection and mixed-codec import with undo, redo, reopen and full stereo export. Double-click BPM on a later segment, edit and undo without altering the initial point. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).
+
+## Audio regions and processor effects
+
+Format 10 ([ADR-028](../decisions/0028-audio-regions-and-track-order.md), [ADR-029](../decisions/0029-processor-effects.md)): migrate format 9 placements into one whole-file region and preserve their render. Reject overlapping, out-of-asset and unsorted regions. Verify region and clip splits, cross-track moves, trims and `tracks.move` with preview, undo, redo and reopen. For processor effects verify discovery, insert state round trips, missing providers as pass-through with preserved state, kernel/processor parameter separation, track and group lanes, bypass and reset, and a real VST3 effect through scan, admission, rendering and editor attachment (`vst3-effect-workflow`).

@@ -7,6 +7,8 @@ Main is `0ca9d303112a354f1f1bfd0a7de540b4e2537ab4` after owner-authorized [PR #1
 3. ROUTE-001 VERIFY integrated with [group-only close protection](../verification/windows-routing.md#group-only-close-regression). Preserve its remaining listening and device gates.
 4. Resume `codex/professional-workspace` for UX-001 VERIFY. [Windows evidence](../verification/windows-workspace.md#dark-startup-and-track-nesting) identifies the dark startup and header-drag nesting follow-up on [draft #14](https://github.com/gabrielezed/kj-daw/pull/14). Use ux-tree-production for review. Check dark startup with Rack and Patterns closed, dragging tracks into tracks, double-click BPM and full-song import including MP3 padding. Test Explorer drop, nesting, rack focus and Save As with disposable copies. No workspace merge or retirement authorized.
 
+5. UX-002 and MIX-002 on `claude/project-thread-l6hkr6` implement the owner editing, effects and docked mixer list. Await owner review before merging. Owner listening with real VST3 effects, native DPI, keyboard and physical drag checks remain open. Latency compensation and plug-in DSP reset on seek are not implemented.
+
 ## Next checks
 
 Review Concrete36 in Mixing and Arc in Production. Confirm long channel labels, keyboard focus after switches, screen-reader traversal, native DPI changes and listening with the owner. Keep physical evidence separate from synthetic captures. Dark is the default theme and light remains selectable. Defer engine expansion.

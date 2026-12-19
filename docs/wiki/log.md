@@ -30,3 +30,7 @@ PASS PowerShell 7.7.0 documentation workflow with 10 knowledge pages and 801 rel
 Reviewed model, playback, storage, clients, workspace and evidence against ed4982c for [track lanes](../decisions/0025-track-lanes.md) and routing discovery.
 
 Reviewed workspace, storage and evidence at 62f61ff for active tempo editing and desktop audio normalization. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).
+
+## 2026-12-19 · Editing, effects and docked mixer
+
+Reconciled workspace, storage and playback with [ADR-028](../decisions/0028-audio-regions-and-track-order.md) and [ADR-029](../decisions/0029-processor-effects.md) on `claude/project-thread-l6hkr6`. Reviewed SHAs are unchanged until the branch is integrated. Owner review, listening and native input checks remain open.

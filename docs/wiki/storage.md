@@ -22,6 +22,6 @@ An [asset manifest](../engineering/audio-assets.md) identifies bytes and metadat
 
 [Format 8](../engineering/project-formats.md) preserves group and slot IDs and ordered values even when the effect is absent. Earlier projects default to the direct path. Check [reader and writer](../../modules/persistence/persistence.cpp) before changing record order.
 
-Format 9 adds optional lane records. Migrate earlier files by copy. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).
+Format 9 adds optional lane records. Migrate earlier files by copy. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md). Format 10 replaces the whole-file placement with audio regions and adds stateful insert records ([ADR-028](../decisions/0028-audio-regions-and-track-order.md), [ADR-029](../decisions/0029-processor-effects.md)).
 
 Native WAV retains input bytes. Other supported formats are converted to float WAV for portable playback. Restore the exact managed bytes. See [audio assets](../engineering/audio-assets.md).

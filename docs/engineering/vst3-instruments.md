@@ -25,3 +25,7 @@ Explicit Apply, GUI Save, Save As, close, undo/redo and production export conser
 Authorized IPC/MCP clients refresh the bounded admitted descriptors on explicit device, asset or pattern discovery, assign instruments and mutate canonical parameters, and render committed revisions or transaction candidates with the production-stereo profile. The native editor and opaque capture are local. Headless compositions retain their native providers and can preserve unavailable device state in project files. Use the desktop for VST3 playback or stereo export.
 
 [Verification and limitations](../verification/windows-vst3-instruments.md)
+
+## Effects
+
+Scanning also lists effect classes. The adapter admits an effect with a stereo main input and output and disables auxiliary buses. Admitted effects join the catalog's processor effect inventory ([ADR-029](../decisions/0029-processor-effects.md)) and appear under VST3 in the FX chain's Add FX menu, beside the built-in kernels. Insert state uses the same provenance envelope, preset bound and parameter limits as instruments. The original editor opens from the FX chain with Edit or a double-click, and each gesture commits one insert checkpoint. `vst3-effect-workflow` verifies scan, admission, insertion, rendered gain at three parameter values, reopen and editor attachment with the KJ ABI effect fixture. Latency compensation and DSP reset on seek are not implemented.

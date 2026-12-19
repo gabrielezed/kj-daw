@@ -16,14 +16,22 @@ The File menu exposes full-arrangement stereo WAV export with destination confir
 
 ## Serial mixer
 
-Ctrl+M opens the mixer. Choose a track strip or select a group in the signal path selector. The selected group stays pinned alongside Master while tracks scroll. The ordered list shows ordinal and bypass state for each slot. Up and Down move the selected slot in one transaction. Escape cancels an active insert or send slider drag. Keyboard focus, device scaling and owner acceptance remain separate [verification gates](../verification/windows-routing.md).
+Ctrl+M docks the mixer below the browser, arrangement and editors at full window width, as in a console dock. Drag its splitter to resize it. The Mixing tab and View > Mixer (full view) dedicate the body to the mixer, and Ctrl+M closes it from there. Choose a track strip or select a group in the signal path selector. The selected group stays pinned alongside Master while tracks scroll. The ordered list shows ordinal and bypass state for each slot. Up and Down move the selected slot in one transaction. Escape cancels an active insert or send slider drag. Keyboard focus, device scaling and owner acceptance remain separate [verification gates](../verification/windows-routing.md).
 
 Group gain and ordered insert edits participate in unsaved state. Closing a changed project requires the same save decision as a track edit. Returning to the saved content through history clears the warning.
 
 ## UX-001 workspace contract
 
-Production and Mixing switch locally by tab or Ctrl+M. Retain the same Project, Session, transport, selection, history, editor host and pending operations. Keep project identity, playback target, time, tempo, meter and snap visible. Store presentation preferences separately. Retain the light default.
+Production and Mixing switch locally by tab. Retain the same Project, Session, transport, selection, history, editor host and pending operations. Keep project identity, playback target, time, tempo, meter and snap visible. Store presentation preferences separately. Retain the light default.
 
 Use one collapsible browser for Patterns, Assets and Instruments. Only allocate the Piano Roll when a source is available and the editor is enabled. Keep Rack and note zoom independent of arrangement navigation. Mixing dedicates the body to routing and a scrollable bank with pinned group and master. Display peaks only from telemetry. See [interaction map](../design/interaction-model.md) and [verification](../verification/windows-workspace.md).
 
 Use one track type. The track column accepts double-click for inline naming and Shift-double-click for a child. Enter confirms and Escape cancels. Dropping supported audio files creates named tracks as one undoable edit. Keep the movable, resizable Channel Rack inside the workspace and the play/pause and stop icons on the bottom strip. See [gestures](../design/interaction-model.md).
+
+## UX-002 editing, effects and layouts
+
+The top bar Layout selector and View > Workspace Layout apply a preset without changing the project. Producer shows Patterns, the Channel Rack and the Piano Roll with the mixer undocked. Sound Engineer shows Assets, the arrangement and a docked mixer at least two fifths of the window high. Users can still open, close and resize every panel afterwards. Dock state, height and the last preset are stored as presentation preferences.
+
+Each track header and mixer strip has an FX button. It is highlighted while active inserts exist, and the strip shows active over total slots. It opens the FX chain window for that track or group: Add FX lists built-in effects, admitted VST3 effects and a scan entry; Remove, Up, Down, Bypass and Edit act on the selected slot; Delete, Up/Down and Enter work from the keyboard and double-click opens a plug-in editor. Built-in effects show their scalar control in the window.
+
+Drag a track header between tracks to reorder it with its children, or onto a track to nest it. S splits the selected clips and audio regions at the playhead, also from Edit > Split. Audio regions can be dragged, moved to another track, trimmed from either edge and deleted. Waveforms show peak and RMS per channel and individual samples at high zoom. Ctrl+wheel zooms the arrangement from 0.02 to 40,000 pixels per beat around the pointer. New Project asks to save unsaved changes, like Close.
