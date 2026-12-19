@@ -225,6 +225,7 @@ var describe_render(const RenderDescription& render) {
             {"durationSeconds", static_cast<double>(render.frames) / render.sample_rate}})},
         {"scheduledNoteFrames", number(render.scheduled_note_frames)},
         {"compensationFrames", number(render.compensation_frames)},
+        {"effectTailFrames", number(render.effect_tail_frames)}, {"effectTailTruncated", render.effect_tail_truncated},
         {"wholeRenderPreClampOverRangeSamples", number(render.over_range_samples)}});
     if (stereo) {
         result["format"].getDynamicObject()->setProperty("layout", "left-right-interleaved");

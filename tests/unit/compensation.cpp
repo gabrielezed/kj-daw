@@ -253,3 +253,59 @@ TEST_CASE("Offline renders start from fresh history without owner clears", "[uni
 }
 
 } // namespace
+
+namespace {
+using namespace kj;
+
+// Fixed latency zero, fixed reported tail.
+class Tail final : public RetainedProcessor {
+public:
+    explicit Tail(std::int64_t frames) : frames(frames) {}
+    ProcessorTiming activate() override { return {0, frames}; }
+    void reset() noexcept override {}
+    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept override {}
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+private:
+    std::int64_t frames;
+};
+
+std::shared_ptr<const InstrumentProvider> tail_effect(std::string_view id, std::int64_t frames) {
+    auto provider = std::make_shared<InstrumentProvider>();
+    provider->id = id;
+    provider->name = "Tail";
+    provider->schema = 1;
+    provider->create_processor = [frames](const DeviceState&, ProcessorSetup) { return std::make_unique<Tail>(frames); };
+    return provider;
+}
+
+TEST_CASE("Effect tails add along serial paths and take the maximum at fan-in", "[unit][audio][compensation]") {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    for (const auto& [id, frames] : {std::pair{"test.t100", std::int64_t{100}}, {"test.t40", std::int64_t{40}},
+                                     {"test.t7", std::int64_t{7}}, {"test.unknown", std::int64_t{-1}}})
+        catalog.admit_effect(tail_effect(id, frames));
+    Session session(Project{"Tails", 120'000, 1, {}}, catalog);
+    auto [project, revision, a, b] = pair(session, "test.t100");
+    auto state = session.commit(revision, std::array<Command, 1>{AddGroup{"Bus"}}).state;
+    const auto group = state.project->groups[0].id;
+    // A: 100 then 40 in series, direct. B: no insert, through a 7-frame group. Master: 7.
+    state = session.commit(state.revision, std::array<Command, 4>{AddInsert{a.value, "test.t40", 0}, SetOutput{b, group},
+        AddInsert{group.value, "test.t7", 0}, AddInsert{0, "test.t7", 0}}).state;
+    auto plan = prepare_playback(*state.project, 8000, catalog);
+    CHECK(plan.effect_tail == 147);
+    CHECK(plan.frames == 400 + 147);
+    CHECK_FALSE(plan.effect_tail_truncated);
+
+    // Sending A to the group makes the group path 140 + 7 and the total 154.
+    state = session.commit(state.revision, std::array<Command, 1>{SetSend{a, group, 0}}).state;
+    plan = prepare_playback(*state.project, 8000, catalog);
+    CHECK(plan.effect_tail == 154);
+
+    // An unknown tail consumes the ten-second cap and flags truncation.
+    state = session.commit(state.revision, std::array<Command, 1>{AddInsert{b.value, "test.unknown", 0}}).state;
+    plan = prepare_playback(*state.project, 8000, catalog);
+    CHECK(plan.effect_tail == 8000 * playback_effect_tail_seconds);
+    CHECK(plan.effect_tail_truncated);
+}
+
+} // namespace

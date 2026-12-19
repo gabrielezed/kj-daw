@@ -76,6 +76,11 @@ struct PlaybackPlan {
     std::vector<const EffectProvider*> effects{};
     std::vector<PreparedRegion> regions{};
     std::vector<std::unique_ptr<EffectLane>> effect_lanes{};
+    // Arrangement extension for effect tails: the longest track, group and master path of summed
+    // serial insert tails, capped at playback_effect_tail_seconds. True when a reported tail was
+    // unknown or a path exceeded the cap.
+    std::uint64_t effect_tail{};
+    bool effect_tail_truncated{};
     std::vector<std::uint16_t> effect_channels{};
 };
 

@@ -109,7 +109,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
     plan.frames = frame(plan.length);
     const auto schedule = source_occurrences(project, playback_max_occurrences, stop, preview);
-    std::uint64_t effect_tail{};
+    // Summed serial insert tail per track that reaches the mix, in project track order.
+    std::vector<std::pair<const Track*, std::uint64_t>> track_tails;
     for (const auto& track : project.tracks) {
         check_audio_stop(stop);
         const auto channel = plan.tracks.size();
@@ -163,9 +164,11 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         };
         prepare_notes();
         const auto effects = [&] {
-            if (!plan.tracks.empty() && plan.tracks.back() == track.id)
-                prepare_effects(plan, project, track.id.value, track.inserts, devices, preview != nullptr, offline, stop,
-                                domain, effect_tail);
+            if (plan.tracks.empty() || plan.tracks.back() != track.id) return;
+            std::uint64_t chain{};
+            prepare_effects(plan, project, track.id.value, track.inserts, devices, preview != nullptr, offline, stop,
+                            domain, chain);
+            track_tails.emplace_back(&track, chain);
         };
         if (preview || track.regions.empty()) {
             effects();
@@ -186,11 +189,23 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         if (missing) plan.unavailable.push_back(track.id);
         effects();
     }
-    for (const auto& group : project.groups)
-        prepare_effects(plan, project, group.id.value, group.inserts, devices, preview != nullptr, offline, stop, domain,
-                        effect_tail);
-    prepare_effects(plan, project, 0, project.master_inserts, devices, preview != nullptr, offline, stop, domain, effect_tail);
-    if (!plan.effect_lanes.empty()) plan.frames += effect_tail;
+    // ADR-031 tails: sum serial chains and take the maximum at each fan-in, like compensation.
+    const auto cap = std::uint64_t{rate} * playback_effect_tail_seconds;
+    std::uint64_t master_input{};
+    for (const auto& [track, chain] : track_tails)
+        if (!track->output.value) master_input = std::max(master_input, chain);
+    for (const auto& group : project.groups) {
+        std::uint64_t input{}, chain{};
+        for (const auto& [track, tail] : track_tails)
+            if (track->output == group.id || track->send == group.id) input = std::max(input, tail);
+        prepare_effects(plan, project, group.id.value, group.inserts, devices, preview != nullptr, offline, stop, domain, chain);
+        master_input = std::max(master_input, input + chain);
+    }
+    std::uint64_t master_chain{};
+    prepare_effects(plan, project, 0, project.master_inserts, devices, preview != nullptr, offline, stop, domain, master_chain);
+    if (master_input + master_chain > cap) plan.effect_tail_truncated = true;
+    plan.effect_tail = std::min(cap, master_input + master_chain);
+    if (!plan.effect_lanes.empty()) plan.frames += plan.effect_tail;
     std::stable_sort(plan.voices.begin(), plan.voices.end(), [&stop](const auto& a, const auto& b) {
         check_audio_stop(stop);
         return a.begin < b.begin;

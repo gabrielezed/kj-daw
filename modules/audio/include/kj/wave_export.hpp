@@ -27,6 +27,8 @@ struct WaveExportResult {
     std::size_t sounding_occurrences{}, schedule_bytes{}, output_buffer_bytes{}, processing_scratch_bytes{};
     std::uint64_t decoded_asset_bytes{}, encoded_asset_bytes{};
     std::uint64_t compensation_frames{};
+    std::uint64_t effect_tail_frames{};
+    bool effect_tail_truncated{};
 };
 
 struct ExportBuffering {

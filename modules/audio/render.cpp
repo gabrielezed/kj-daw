@@ -115,6 +115,8 @@ ReferenceSignal render_production_signal(const Project& project, const RenderCon
     signal.right_over_range = levels.right_over;
     signal.over_range_samples = levels.left_over + levels.right_over;
     signal.compensation_frames = render.mix.latency;
+    signal.effect_tail_frames = render.plan.effect_tail;
+    signal.effect_tail_truncated = render.plan.effect_tail_truncated;
     return signal;
 }
 

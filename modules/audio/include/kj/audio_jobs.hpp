@@ -25,6 +25,8 @@ struct RenderDescription {
     unsigned channels{1};
     std::uint64_t left_over_range{}, right_over_range{};
     std::uint64_t compensation_frames{};
+    std::uint64_t effect_tail_frames{};
+    bool effect_tail_truncated{};
 };
 
 enum class AudioJobKind { render, analysis };

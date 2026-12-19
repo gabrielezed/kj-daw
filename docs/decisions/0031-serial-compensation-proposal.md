@@ -43,6 +43,6 @@ Phase 1 deviations, to be closed in later phases:
 - The owner clear waits for the 30 Hz desktop timer, so an epoch with hosted plug-ins starts up to about one timer period later.
 - A pattern loop wraps continuously: delay lines and plug-in state carry across the wrap, so the presented stream is the looped sources delayed by D. No independent loop-start epoch is primed.
 - Musical context passed to each stage is not yet offset by its upstream delay.
-- Tails still use the longest single reported tail capped at ten seconds. Serial tail sums and fan-in maxima remain open.
+- Closed in phase 2: tails now sum along serial chains and take the maximum at each group and master fan-in, capped at ten seconds in total. Unknown or infinite tails consume the cap and set `effect_tail_truncated`. Renders report `effectTailFrames` and `effectTailTruncated`.
 - No timing-invalid signal from processors yet. A latency change still requires replacement through existing metadata checks.
 - Capacity is checked per mix. A shared 48 MiB pool across active, pending and retiring graphs is not enforced.

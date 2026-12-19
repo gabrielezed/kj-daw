@@ -36,8 +36,10 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
         lane->slot = slot.id;
         const auto timing = lane->acquire(*provider, devices.effective_effect(slot.state),
                                           {plan.rate, playback_block, 2, offline}, domain, stop);
+        // Serial inserts add their tails. Unknown or infinite tails consume the whole cap.
         const auto cap = std::uint64_t{plan.rate} * playback_effect_tail_seconds;
-        tail = std::max(tail, timing.tail < 0 ? cap : std::min<std::uint64_t>(cap, static_cast<std::uint64_t>(timing.tail)));
+        tail = std::min(cap, tail + (timing.tail < 0 ? cap : std::min<std::uint64_t>(cap, static_cast<std::uint64_t>(timing.tail))));
+        if (timing.tail < 0 || static_cast<std::uint64_t>(timing.tail) > cap) plan.effect_tail_truncated = true;
         lane->latency = timing.latency;
         plan.effect_lanes.push_back(std::move(lane));
         any = true;
