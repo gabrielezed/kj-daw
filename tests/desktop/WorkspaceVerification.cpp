@@ -774,7 +774,22 @@ bool Workspace::verify_production(const juce::File& folder) {
                     "Sound Engineer layout did not dock the mixer beside the arrangement");
             // The master bus leads the docked bank and owns an FX chain at channel 0.
             const auto* kernel = state.devices.effects().front();
-            state.commit({AddInsert{0, std::string(kernel->id), kernel->initial}});
+            state.save(run.getChildFile("before-master.kj").getFullPathName().toWideCharPointer());
+            cancelled_save_prompts = 0;
+            editor_session.checkpoint = [&] {
+                state.commit({AddInsert{0, std::string(kernel->id), kernel->initial}});
+            };
+            dispatch(new_project);
+            require(*cancelled_save_prompts == 1 && state.dirty() && project_title.getText().endsWith("*"),
+                    "New missed the master checkpoint or unsaved marker");
+            dispatch(open_project);
+            require(*cancelled_save_prompts == 2, "Open missed master-only edits");
+            request_app_close([] {});
+            require(*cancelled_save_prompts == 3, "Close missed master-only edits");
+            cancelled_save_prompts.reset();
+            dispatch(undo);
+            require(!state.dirty() && !project_title.getText().endsWith("*"), "Master undo left a dirty title");
+            dispatch(redo);
             require(state.view.project->master_inserts.size() == 1, "Master insert was not added");
             dispatch(go_end);
             timerCallback();

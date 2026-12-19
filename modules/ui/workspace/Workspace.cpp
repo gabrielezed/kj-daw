@@ -1304,6 +1304,9 @@ void Workspace::review_connection() {
 void Workspace::request_close(std::function<void()> continuation) {
     if (!synchronize_device(true)) return;
     if (!state.dirty()) { continuation(); return; }
+#ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    if (cancelled_save_prompts) { ++*cancelled_save_prompts; return; }
+#endif
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     juce::AlertWindow::showAsync(juce::MessageBoxOptions()
         .withIconType(juce::MessageBoxIconType::WarningIcon)
@@ -1318,10 +1321,12 @@ void Workspace::request_close(std::function<void()> continuation) {
 }
 
 void Workspace::request_replace(std::function<void()> continuation) {
-    const auto& project = *state.view.project;
-    const bool empty = project.tracks.empty() && project.assets.empty() && project.patterns.empty() && project.groups.empty();
-    if (state.dirty() || empty) { request_close(std::move(continuation)); return; }
+    // A pending editor checkpoint may itself be the first unsaved change.
     if (!synchronize_device(true)) return;
+    const auto& project = *state.view.project;
+    const bool empty = project.master_inserts.empty() && project.tracks.empty() && project.assets.empty() &&
+                       project.patterns.empty() && project.groups.empty();
+    if (state.dirty() || empty) { request_close(std::move(continuation)); return; }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     if (scripted_replace) {
         if (*scripted_replace == 1) continuation();
