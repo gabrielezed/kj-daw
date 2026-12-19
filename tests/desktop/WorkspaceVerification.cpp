@@ -237,6 +237,8 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
         rack.resolution.setSelectedId(3, juce::dontSendNotification);
         rack.resolution.onChange();
         rack.open_roll();
+        dark = false;
+        change_theme();
         require(image(*this, evidence.getChildFile("rack-light-1280x800.png"), 1), "Light rack capture failed");
         dark = true;
         change_theme();
@@ -258,6 +260,19 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
     try {
         require(folder.createDirectory().wasOk(), "Cannot create screenshot directory");
         setSize(1280, 800);
+        const auto layers = folder.getChildFile("layers.kj");
+        if (layers.existsAsFile()) {
+            require(load(layers, true), "Cannot load audio arrangement");
+            dark = true;
+            change_theme();
+            require(image(*this, folder.getChildFile("tracks.png"), 1), "Audio view failed");
+            show_channel_rack();
+            require(image(*this, folder.getChildFile("floating.png"), 1), "Rack popup failed");
+            return true;
+        }
+        require(image(*this, folder.getChildFile("empty-dark-1280x800.png"), 1), "Empty dark screenshot failed");
+        dark = false;
+        change_theme();
         require(image(*this, folder.getChildFile("empty-light-1280x800.png"), 1), "Empty screenshot failed");
         const auto capture_matrix = [&](const juce::String& prefix) {
             for (const bool night : {false, true}) {
@@ -274,6 +289,27 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
                 }
             }
         };
+        const auto sessions = folder.getSiblingFile("sessions");
+        if (sessions.getChildFile("Concrete36.kj").existsAsFile()) {
+            capture_matrix("empty");
+            require(load(sessions.getChildFile("Concrete36.kj"), true), "Cannot load dense project");
+            const auto& channel = state.view.project->tracks.front();
+            state.selection.choose(channel.id, {}, false);
+            state.publish();
+            capture_matrix("production");
+            dispatch(mixer_view);
+            capture_matrix("mix");
+            dispatch(mixer_view);
+            state.selection.choose(channel.id, channel.clips.front().id, false);
+            state.selection.piano = true;
+            state.publish();
+            capture_matrix("notes");
+            require(load(sessions.getChildFile("Arc.kj"), true), "Cannot load Arc");
+            dispatch(pattern_library);
+            show_channel_rack();
+            capture_matrix("arc");
+            return true;
+        }
         dispatch(mixer_view);
         capture_matrix("empty-mixer");
         dispatch(mixer_view);
@@ -332,6 +368,8 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
 void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bool)> done, int step) {
     try {
         const auto source = folder.getChildFile("local-source.wav");
+        const auto inputs = folder.getParentDirectory().getChildFile("codec-fixtures");
+        const bool codecs = inputs.isDirectory();
         const auto saved = folder.getChildFile("asset-workspace.kj");
         const auto copied = folder.getChildFile("asset-copy.kj");
         if (step == 0) {
@@ -341,7 +379,15 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             require(objects.size() == 4 && objects[0].copyFileTo(source), "Cannot stage original WAV input");
             setSize(1280, 800);
             dispatch(assets_view);
-            import_assets({source}, {}, state.generation, state.view.revision);
+            require(!isInterestedInFileDrag({"demo.txt"}), "Unsupported file drag accepted");
+            require(isInterestedInFileDrag({"demo.MP3", "demo.flac", "demo.ogg", "demo.aiff", "demo.WAV"}),
+                    "Audio drop filter is inconsistent");
+            juce::StringArray paths;
+            if (codecs) {
+                for (const auto* name : {"long.wav", "float.wav", "tone.flac", "tone.ogg", "tone.mp3", "tone.aiff"})
+                    paths.add(inputs.getChildFile(name).getFullPathName());
+            } else paths.add(source.getFullPathName());
+            filesDropped(paths, arrangement.getX() + header_width, arrangement.getY() + 50);
         }
         if (asset_busy) {
             require(step < 500, "Desktop import did not complete");
@@ -350,7 +396,33 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             });
             return;
         }
+        if (codecs) {
+            require(state.view.project->tracks.size() == 6 && state.view.project->assets.size() == 6,
+                    "Mixed format drop failed");
+            dispatch(undo);
+            require(state.view.project->tracks.empty() && state.view.project->assets.empty(), "Partial batch undo");
+            dispatch(redo);
+            state.save(saved.getFullPathName().toWideCharPointer());
+            require(load(saved, true), "Cannot reopen converted audio");
+            for (const auto& asset : state.view.project->assets) {
+                require(asset.content && asset.metadata.channels == 2 && asset.metadata.rate == 48000 &&
+                        asset.metadata.frames >= 47000 && asset.content->waveform()[64].high > 0.01f,
+                        "Decoded audio is missing, silent or misaligned");
+            }
+            const auto& media = state.view.project->assets.front().metadata;
+            require(media.bytes > 16 * 1024 * 1024 && media.frames == 180 * 48000, "Long file was truncated");
+            require(image(*this, folder.getChildFile("audio.png"), 1), "Audio capture failed");
+            done(true);
+            return;
+        }
         require(state.view.project->assets.size() == 1, "The selected WAV was not admitted");
+        require(state.view.project->tracks.size() == 1 && state.view.project->tracks.front().audio.value != 0,
+                "WAV drop did not create an audio region");
+        require(image(*this, folder.getChildFile("dropped-wave.png"), 1), "Drop capture failed");
+        dispatch(undo);
+        require(state.view.project->tracks.empty() && state.view.project->assets.empty(), "Drop undo split the transaction");
+        dispatch(redo);
+        state.commit({RemoveTrack{state.view.project->tracks.front().id}});
         const auto id = state.view.project->assets.front().id;
         const auto* asset = find_asset(*state.view.project, id);
         require(asset && asset->content && !asset->content->waveform().empty(), "Missing decoded asset waveform");
@@ -405,6 +477,8 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
         require(analyze_signal(render.audio).peak > 0.02, "Imported sample was absent from the production render");
         dispatch(mixer_view);
         assets.select(id);
+        dark = false;
+        change_theme();
         require(image(*this, folder.getChildFile("asset-library.png"), 1), "Could not capture the asset library");
         dispatch(dark_theme);
         require(image(*this, folder.getChildFile("asset-library-dark.png"), 1.5f), "Could not capture dark assets at 150%");
@@ -492,6 +566,8 @@ bool Workspace::verify_production(const juce::File& folder) {
         require(device_value(instrument, "waveform") && *device_value(instrument, "waveform") == ParameterValue{std::int32_t{3}} &&
                 device_value(instrument, "release") && *device_value(instrument, "release") == ParameterValue{std::int32_t{295}},
                 "Waveform or envelope edit did not commit");
+        dark = false;
+        change_theme();
         require(image(*this, run.getChildFile("instrument-light.png"), 1), "Instrument capture failed");
         close_properties();
         auto* gain = control<juce::Slider>(mixer, "Track gain");
@@ -544,7 +620,16 @@ bool Workspace::verify_production(const juce::File& folder) {
             for (int i = 0; i < 80 && transport.meter(track).peak.left == 0; ++i) juce::Thread::sleep(5);
             const auto peak = transport.meter(track).peak;
             require(peak.left > 0 && peak.right == 0, "Hard-left track meter did not observe the routed signal");
-            hardware = "PASS: actual hard-left device callback meter. " + transport.profile();
+            const auto playing = state.view;
+            const auto playing_position = transport.position();
+            const auto selection = state.selection.clip;
+            production_button.onClick();
+            require(!mixer.isVisible() && arrangement.isVisible() && roll.isVisible(), "Production context lost");
+            mixing.onClick();
+            require(mixer.isVisible() && !roll.isVisible() && state.view.project == playing.project &&
+                    state.view.revision == playing.revision && state.selection.clip == selection &&
+                    transport.running() && transport.position().value >= playing_position.value, "Workspace switch interrupted playback");
+            hardware = "PASS: workspace switch during playback and hard-left device meter. " + transport.profile();
             timerCallback();
         }
         require(image(*this, run.getChildFile("mixer-light.png"), 1), "Mixer capture failed");
@@ -626,6 +711,8 @@ bool Workspace::verify_production(const juce::File& folder) {
         save_bus();
         dispatch(undo);
         require(state.dirty(), "Undo of saved group gain missed unsaved changes");
+        production_button.onClick();
+        mixing.onClick();
         dispatch(redo);
         require(!state.dirty(), "Redo did not restore saved group gain");
         const auto* fx = state.devices.effects().front();
@@ -662,6 +749,70 @@ bool Workspace::verify(const juce::File& folder) {
         const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
         require(run.createDirectory().wasOk(), "Cannot create verification directory");
         setSize(1280, 800);
+        require(dark && !rack_window.isVisible() && !patterns.isVisible(), "Unexpected startup workspace");
+        {
+            juce::PropertiesFile prefs(run.getChildFile("legacy.settings"), juce::PropertiesFile::Options{});
+            prefs.setValue("dark", false);
+            prefs.setValue("rackVisible", true);
+            prefs.setValue("browser", 1);
+            auto startup = std::make_unique<Workspace>(state.devices, &prefs, true);
+            startup->setSize(1280, 800);
+            require(startup->dark && !startup->rack_window.isVisible() && !startup->patterns.isVisible(),
+                    "Legacy workspace settings reopened the pattern editors");
+            startup->dispatch(dark_theme);
+            startup->dispatch(pattern_library);
+            startup->show_channel_rack();
+            startup.reset();
+            startup = std::make_unique<Workspace>(state.devices, &prefs, true);
+            startup->setSize(1280, 800);
+            require(!startup->dark && !startup->rack_window.isVisible() && !startup->patterns.isVisible(),
+                    "An explicit light theme or closed startup panes were lost");
+        }
+        dispatch(pattern_library);
+        show_channel_rack();
+        require(rack_window.isVisible() && patterns.isVisible(), "Cannot open pattern tools");
+        dispatch(new_project);
+        require(!rack_window.isVisible() && !patterns.isVisible(), "Pattern tools survived project replacement");
+        arrangement.mouseDown(mouse(arrangement, {18, ruler_height + 12}, 2));
+        require(track_name.isVisible(), "Double-click missed track naming");
+        track_name.setText("Band", false);
+        track_name.onReturnKey();
+        const auto band = state.selection.track;
+        dispatch(add_child);
+        track_name.setText("Guitar", false);
+        track_name.onReturnKey();
+        require(state.view.project->tracks.size() == 2 && state.view.project->tracks.back().parent == band,
+                "Subtrack was not linked");
+        const auto guitar = state.selection.track;
+        dispatch(add_track);
+        const auto layer = state.selection.track;
+        const auto drag_header = [&](int from, int to) {
+            const juce::Point<int> start{56, ruler_height + from * arrangement.lane_height + 12};
+            const juce::Point<int> finish{56, ruler_height + to * arrangement.lane_height + 12};
+            arrangement.mouseDown(mouse(arrangement, start));
+            arrangement.mouseDrag(mouse(arrangement, finish, 1, start, true));
+            arrangement.mouseUp(mouse(arrangement, finish));
+        };
+        drag_header(2, 1);
+        require(state.view.project->tracks.back().parent == guitar, "Nested header drop failed");
+        require(image(*this, run.getChildFile("nested.png"), 1), "Nested capture failed");
+        const auto before_cycle = state.view.revision;
+        drag_header(0, 2);
+        require(state.view.revision == before_cycle, "Cyclic header drop changed the project");
+        drag_header(1, 3);
+        require(!state.view.project->tracks[1].parent.value && state.view.project->tracks[2].id == layer &&
+                state.view.project->tracks[2].parent == guitar, "Unnest split the subtree");
+        dispatch(undo);
+        dispatch(undo);
+        dispatch(undo);
+        auto* mute_track = control<juce::TextButton>(arrangement, "Mute Guitar");
+        require(mute_track, "Missing arrangement mute");
+        mute_track->onClick();
+        require(state.view.project->tracks.back().mix.mute, "Mute changed the wrong track");
+        dispatch(undo);
+        dispatch(undo);
+        dispatch(undo);
+        require(!state.dirty(), "Track creation did not undo cleanly");
         dispatch(new_project);
         Session mirror(Project{"Untitled", 120'000, 1, {}}, state.devices);
         const auto api = [&](const std::string& line) {
@@ -670,7 +821,7 @@ bool Workspace::verify(const juce::File& folder) {
             require(*result.state.project == *state.view.project, ("GUI/API mismatch: " + line).c_str());
         };
         dispatch(add_track);
-        api("tracks.add \"MIDI 1\"");
+        api("tracks.add \"Track 1\"");
         const juce::Point<int> lane{header_width + 4, ruler_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane, 2));
         require(state.view.project->tracks.front().clips.size() == 1, "Arrangement create failed");
@@ -785,7 +936,7 @@ bool Workspace::verify(const juce::File& folder) {
         require(state.view.revision == quantized, "Quantize no-op created a revision");
         const auto clip_id = state.selection.clip;
         dispatch(add_track);
-        api("tracks.add \"MIDI 2\"");
+        api("tracks.add \"Track 2\"");
         const auto moved = juce::Point<int>{header_width + 56, ruler_height + arrangement.lane_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane));
         const auto move_base = state.view.revision;
@@ -810,8 +961,9 @@ bool Workspace::verify(const juce::File& folder) {
         dispatch(undo);
         require(*mirror.undo(mirror.snapshot().revision).project == *state.view.project, "Clip duplicate undo mismatch");
 
-        tempo.setText("132.5", false);
-        tempo_entered();
+        effective_tempo.showEditor();
+        effective_tempo.getCurrentTextEditor()->setText("132.5", false);
+        effective_tempo.hideEditor(false);
         require(state.view.project->initial_tempo() == 132'500, "Tempo entry failed");
         api("project.set-tempo 132500");
 
@@ -968,6 +1120,8 @@ bool Workspace::verify(const juce::File& folder) {
         arrangement.timeline.zoom(0.10, 0);
         choose({4}, true);
         patterns.show({1});
+        dark = false;
+        change_theme();
         require(image(*this, run.getChildFile("patterns-light.png"), 1), "Pattern light capture failed");
         dark = true;
         change_theme();
@@ -1038,6 +1192,16 @@ int Workspace::verify_native(const juce::File& folder) {
         click(grid.translated(96, 25));
         require(locate(*state.view.project, state.selection.clip).source->notes.size() == 2,
                 "Win32 dispatch did not place a second note");
+        const auto selected_clip = state.selection.clip;
+        const auto project_before_switch = state.view.project;
+        click(mixing.getBounds().getCentre());
+        require(mixer.isVisible() && !roll.isVisible(), "Win32 mixer tab failed");
+        click(production_button.getBounds().getCentre());
+        require(roll.isVisible() && state.view.project == project_before_switch && state.selection.clip == selected_clip,
+                "Win32 workspace switch lost selection");
+        click(instruments_button.getBounds().getCentre());
+        require(instruments.list.isVisible() && instruments.getNumRows() == 1, "Instrument browser failed");
+        click(instruments_button.getBounds().getCentre());
         const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
             .getSiblingFile("after-hours.kj");
         require(load(bundled, true), "Cannot load native asset fixture");
@@ -1352,9 +1516,9 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
             dispatch(add_track);
             conductor_button.onClick();
             require(arrangement.conductor && conductor_button.getToggleState(), "Conductor did not open");
-            tempo.setText("112.500", false);
-            tempo.onTextChange();
-            tempo.onReturnKey();
+            effective_tempo.showEditor();
+            effective_tempo.getCurrentTextEditor()->setText("112.500", false);
+            effective_tempo.hideEditor(false);
             verify_timeline_ui(run, std::move(done), 1);
             return;
         }
@@ -1398,6 +1562,21 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
         require(position.getText() == "2.1.1" && meter.getText() == "6/8" &&
                 effective_tempo.getText() == "156.250 BPM" && elapsed.getText() == "0:01.834",
                 "Transport is inconsistent with the timeline indexes");
+        static_cast<juce::Component&>(effective_tempo).mouseDoubleClick(mouse(effective_tempo, {12, 10}, 2));
+        require(effective_tempo.isBeingEdited(), "Double-click did not open the BPM editor");
+        effective_tempo.getCurrentTextEditor()->setText("135,5", false);
+        timerCallback();
+        effective_tempo.hideEditor(false);
+        require(state.view.project->tempos[1].milli_bpm == 135500 && state.view.project->initial_tempo() == 112500,
+                "Inline BPM changed the wrong tempo point");
+        dispatch(undo);
+        effective_tempo.showEditor();
+        effective_tempo.getCurrentTextEditor()->setText("90", false);
+        effective_tempo.hideEditor(true);
+        require(*state.view.project == *snapshot, "Cancelled tempo edit mutated the map");
+        timerCallback();
+        dark = false;
+        change_theme();
         require(image(*this, folder.getChildFile("timeline-light.png"), 1), "Timeline light capture failed");
         dark = true;
         change_theme();
@@ -1701,9 +1880,9 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             });
             checkpoint("audio-gui-edit", [&] {
                 dispatch(add_track);
-                tempo.setText("124.000", false);
-                tempo.onTextChange();
-                tempo.onReturnKey();
+                effective_tempo.showEditor();
+                effective_tempo.getCurrentTextEditor()->setText("124.000", false);
+                effective_tempo.hideEditor(false);
                 require(state.view.project->initial_tempo() == 124'000, "Live tempo edit was not published");
             });
             checkpoint("audio-during-play", [&] {

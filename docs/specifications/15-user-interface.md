@@ -2,7 +2,7 @@
 
 **Implemented Windows MIDI slice.** The desktop connects a native window, transport, arrangement, resizable piano roll, velocity lane, inspector and file lifecycle to the shared session. See the [interaction inventory](../design/interaction-model.md) and [Windows verification](../verification/windows-midi.md) for behavior and evidence.
 
-The arrangement has collapsible conductor lanes for tempo and meter with exact transactional editors and keyboard access. Its bars and beat grid follow the project meter. The transport displays elapsed time and active signature and separates the initial BPM edit from effective BPM at the playhead. The [timing walkthrough](../engineering/timing-maps.md#desktop-walkthrough) describes the edit scope and source-local piano-roll grid.
+The arrangement has collapsible conductor lanes for tempo and meter with exact transactional editors and keyboard access. Its bars and beat grid follow the project meter. The transport displays elapsed time and active signature and shows one BPM value editable by double-click at the active tempo point. The [timing walkthrough](../engineering/timing-maps.md#desktop-walkthrough) describes the edit scope and source-local piano-roll grid.
 
 The selected track opens an on-demand instrument editor. An admitted external instrument can open its original editor before MIDI content exists. See the [Windows VST3 workflow](../engineering/vst3-instruments.md). The Mixer command opens a collapsible horizontal track strip area and master strip. Gain and pan display editable values, meter levels come from the live signal path, and mouse gestures commit one transaction on release. The arrangement, pattern library and piano roll remain available. [Instrument and mixer walkthrough](../engineering/native-production.md#desktop-walkthrough)
 
@@ -16,6 +16,14 @@ The File menu exposes full-arrangement stereo WAV export with destination confir
 
 ## Serial mixer
 
-Ctrl+M opens the mixer. Choose a track strip or select a group in the signal path selector. The selected group stays pinned alongside Master while tracks scroll. The insert selector shows ordinal and bypass state. Up and Down move the selected slot in one transaction. Escape cancels an active insert or send slider drag. Keyboard focus, device scaling and owner acceptance remain separate [verification gates](../verification/windows-routing.md).
+Ctrl+M opens the mixer. Choose a track strip or select a group in the signal path selector. The selected group stays pinned alongside Master while tracks scroll. The ordered list shows ordinal and bypass state for each slot. Up and Down move the selected slot in one transaction. Escape cancels an active insert or send slider drag. Keyboard focus, device scaling and owner acceptance remain separate [verification gates](../verification/windows-routing.md).
 
 Group gain and ordered insert edits participate in unsaved state. Closing a changed project requires the same save decision as a track edit. Returning to the saved content through history clears the warning.
+
+## UX-001 workspace contract
+
+Production and Mixing switch locally by tab or Ctrl+M. Retain the same Project, Session, transport, selection, history, editor host and pending operations. Keep project identity, playback target, time, tempo, meter and snap visible. Store presentation preferences separately. Retain the light default.
+
+Use one collapsible browser for Patterns, Assets and Instruments. Only allocate the Piano Roll when a source is available and the editor is enabled. Keep Rack and note zoom independent of arrangement navigation. Mixing dedicates the body to routing and a scrollable bank with pinned group and master. Display peaks only from telemetry. See [interaction map](../design/interaction-model.md) and [verification](../verification/windows-workspace.md).
+
+Use one track type. The track column accepts double-click for inline naming and Shift-double-click for a child. Enter confirms and Escape cancels. Dropping supported audio files creates named tracks as one undoable edit. Keep the movable, resizable Channel Rack inside the workspace and the play/pause and stop icons on the bottom strip. See [gestures](../design/interaction-model.md).

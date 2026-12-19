@@ -41,3 +41,5 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 [PLUGIN-001 Windows VST3 instruments](windows-vst3-instruments.md)
 
 [ROUTE-001 serial stereo routing and mixer](windows-routing.md)
+
+[UX-001 Windows workspace](windows-workspace.md) records matched session comparisons, builds, native input and remaining acceptance.

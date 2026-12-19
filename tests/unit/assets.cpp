@@ -73,21 +73,36 @@ TEST_CASE("PCM decoding and SHA-256 are checked against known values", "[unit][a
     put(source, std::span(wave).first<47>());
     CHECK_THROWS_AS(AssetMedia::import(source), Error);
     auto invalid = wave;
-    invalid[20] = 3; // IEEE float is outside this decoder's contract.
+    invalid[20] = 3; // 16-bit IEEE float is invalid.
     put(source, invalid);
     CHECK_THROWS_AS(AssetMedia::import(source), Error);
     invalid = wave;
     invalid[32] = 1;
     put(source, invalid);
     CHECK_THROWS_AS(AssetMedia::import(source), Error);
-    const std::vector<std::uint8_t> oversized(max_audio_asset_bytes + 1);
-    put(source, oversized);
+    // Test the size guard without allocating or writing gigabytes.
+    std::filesystem::resize_file(source, max_audio_asset_bytes + 1);
     try {
         (void)AssetMedia::import(source);
         FAIL("Oversized input was admitted");
     } catch (const Error& error) {
         CHECK(error.code == ErrorCode::limit);
     }
+}
+
+TEST_CASE("Float WAV preserves headroom and rejects nonfinite samples", "[unit][assets]") {
+    TestDirectory dir;
+    const auto source = dir.path / "input.wav";
+    auto bytes = wave;
+    bytes[20] = 3;
+    bytes[28] = 0; bytes[29] = 125;
+    bytes[32] = 4; bytes[34] = 32;
+    bytes[44] = 0; bytes[45] = 0; bytes[46] = 192; bytes[47] = 63;
+    put(source, bytes);
+    CHECK(AssetMedia::import(source)->samples()[0] == 1.5f);
+    bytes[47] = 127;
+    put(source, bytes);
+    CHECK_THROWS_AS(AssetMedia::import(source), Error);
 }
 
 TEST_CASE("PCM widths and the extensible stereo layout preserve source samples", "[unit][assets]") {
@@ -252,5 +267,91 @@ TEST_CASE("An independent provider receives only its declared immutable resource
     CHECK(prepare_playback(restored, 8000, empty_device_catalog).unavailable == std::vector<TrackId>{{1}});
     const Command clear[]{BindDeviceAudio{{1}, "in", {}}, remove};
     CHECK(session.commit(1, clear).state.project->assets.empty());
+}
+TEST_CASE("Reparenting moves a contiguous subtree in either direction and rejects cycles", "[unit][assets]") {
+    Session session(Project{"Tree", 120'000, 1, {}});
+    const Command setup[]{AddTrack{"A"}, AddChildTrack{{1}, "B"}, AddChildTrack{{2}, "C"},
+                          AddTrack{"D"}, AddChildTrack{{4}, "E"}};
+    const auto original = session.commit(0, setup).state.project;
+    std::istringstream batch("KJ-EDIT 1\ntracks.set-parent 2 4\n");
+    const auto moved = session.commit(1, read_batch(batch)).state.project;
+    REQUIRE(moved->tracks[1].id == TrackId{4});
+    CHECK(moved->tracks[2].parent == TrackId{4});
+    CHECK(moved->tracks[3].parent == TrackId{2});
+    CHECK(moved->tracks[4].id == TrackId{5});
+    const Command cycle[]{RenameTrack{{1}, "Changed"}, SetTrackParent{{4}, {3}}};
+    CHECK_THROWS_AS(session.commit(2, cycle), Error);
+    const Command self[]{SetTrackParent{{2}, {2}}};
+    CHECK_THROWS_AS(session.commit(2, self), Error);
+    CHECK(session.snapshot().project == moved);
+    const Command back[]{SetTrackParent{{2}, {1}}};
+    CHECK_THROWS_AS(session.commit(1, back), Error);
+    CHECK(*session.commit(2, back).state.project == *original);
+    CHECK(*session.undo(3).project == *moved);
+    CHECK(*session.redo(4).project == *original);
+    std::istringstream root("KJ-EDIT 1\ntracks.set-parent 2 0\n");
+    const auto detached = session.commit(5, read_batch(root)).state.project;
+    CHECK(detached->tracks[3].parent == TrackId{});
+    CHECK(detached->tracks[4].parent == TrackId{2});
+    std::stringstream wire;
+    write_project(wire, *detached);
+    CHECK(read_project(wire) == *detached);
+}
+
+TEST_CASE("Reparenting respects the depth of every descendant", "[unit][assets]") {
+    Session session(Project{"Deep", 120'000, 1, {}});
+    std::vector<Command> setup{AddTrack{"Root"}};
+    for (std::uint64_t id = 1; id < 7; ++id) setup.emplace_back(AddChildTrack{{id}, "Folder"});
+    setup.emplace_back(AddTrack{"Band"});
+    setup.emplace_back(AddChildTrack{{8}, "Voice"});
+    const auto original = session.commit(0, setup).state.project;
+    const Command deep[]{SetTrackParent{{8}, {7}}};
+    CHECK_THROWS_AS(session.commit(1, deep), Error);
+    CHECK(session.snapshot().project == original);
+    const Command allowed[]{SetTrackParent{{8}, {6}}};
+    CHECK(session.commit(1, allowed).state.project->tracks[7].parent == TrackId{8});
+}
+
+TEST_CASE("Version eight tracks migrate without implied media or ancestry", "[unit][assets]") {
+    std::istringstream input("KJ-PROJECT 8\nproject \"Old\" 2 1 3 0\nassets 1 1 0\n"
+                             "tempo 1 0 120000\nmeter 2 0 4 4\ntrack 1 \"Old\" 0 0 0 0 \"kj.reference-sine\" 1 0 0\nend\n");
+    unsigned version{};
+    const auto old = read_project(input, &version);
+    REQUIRE(version == 8);
+    CHECK(old.tracks.front().parent.value == 0);
+    CHECK(old.tracks.front().audio.value == 0);
+}
+
+TEST_CASE("Nested tracks and stereo timeline media use one history and round trip", "[unit][assets]") {
+    TestDirectory dir;
+    auto stereo = wave;
+    stereo[22] = 2;
+    stereo[28] = 0;
+    stereo[29] = 125;
+    stereo[32] = 4;
+    put(dir.path / "input.wav", stereo);
+    Session session(Project{"Timeline", 120'000, 1, {}});
+    const Command setup[]{AdmitAudioAsset{"Stereo", AssetMedia::import(dir.path / "input.wav")}, AddTrack{"Band"}};
+    session.commit(0, setup);
+    std::istringstream batch("KJ-EDIT 1\ntracks.add-child 1 \"Drums\"\ntracks.set-audio 2 1 960\n");
+    const auto project = session.commit(1, read_batch(batch)).state.project;
+    REQUIRE(project->tracks.back().parent == TrackId{1});
+    auto plan = prepare_playback(*project, 8000, empty_device_catalog);
+    REQUIRE(plan.regions.size() == 1);
+    auto scratch = std::make_unique<MixScratch>();
+    std::array<float, 3> left{}, right{};
+    mix_stereo(plan, prepare_mix(*project, plan, true), 3999, left, right, *scratch);
+    CHECK(left[0] == 0.0f);
+    CHECK(left[1] == -1.0f);
+    CHECK(right[1] == 0.5f);
+    CHECK(right[2] == 0.0f);
+    std::stringstream wire;
+    write_project(wire, *project);
+    CHECK(read_project(wire) == *project);
+    const Command remove[]{RemoveTrack{{1}}};
+    CHECK_THROWS_AS(session.commit(2, remove), Error);
+    const Command erase[]{RemoveAudioAsset{{1}}};
+    CHECK_THROWS_AS(session.commit(2, erase), Error);
+    CHECK(session.snapshot().project == project);
 }
 } // namespace

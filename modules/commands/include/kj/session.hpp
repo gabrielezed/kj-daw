@@ -21,6 +21,9 @@ struct EditMeterPoint { MeterPointId point; Meter meter; };
 struct MoveMeterPoint { MeterPointId point; Tick start; };
 struct RemoveMeterPoint { MeterPointId point; };
 struct AddTrack { std::string name; };
+struct AddChildTrack { TrackId parent; std::string name; };
+struct SetTrackParent { TrackId track, parent; };
+struct SetTrackAudio { TrackId track; AudioAssetId asset; Tick start; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
@@ -92,7 +95,7 @@ using MoveSourceNotes = ShiftNotes<SourceId>;
 using QuantizeSourceNotes = SnapNotes<SourceId>;
 using DuplicateSourceNotes = CopyNotes<SourceId>;
 
-using Command = std::variant<SetTempo, AddTrack, RenameTrack, RemoveTrack, AddClip, MoveClip,
+using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, SetTrackAudio, RenameTrack, RemoveTrack, AddClip, MoveClip,
                              RemoveClip, AddNote, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip,
                              MoveNotes, QuantizeNotes, DuplicateNotes, AddSource, RenameSource, ResizeSource,
                              DuplicateSource, RemoveSource, PlaceSource, DuplicateLinked, MakeUnique, RebindClip,

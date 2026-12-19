@@ -2,6 +2,8 @@
 
 ## 2026-12-18
 
+- Compared 312dd7b with the routing candidate and inspected desktop tests, views and [evidence](../verification/windows-workspace.md). Updated [workspace](workspace.md) and [verification scope](evidence.md). No persistent or public change.
+
 - Reviewed [workspace](workspace.md) against 231b8c7, the serial mixer contract and [group-only regression](../verification/windows-routing.md#group-only-close-regression). Physical dialog interaction remains open.
 
 ## 2026-12-17
@@ -24,3 +26,7 @@
 Reviewed the routing changes since integrated 66e72f2 through 8ae4335 after [PR #12](https://github.com/gabrielezed/kj-daw/pull/12). Reconciled model, playback, storage, providers, render, clients, workspace and evidence with [ADR-024](../decisions/0024-serial-routing.md), command registration, execution paths and [observations](../verification/windows-routing.md). The design presets remain proposals. No update to owner direction or instrument checkpoint eligibility. Physical transition testing remains open.
 
 PASS PowerShell 7.7.0 documentation workflow with 10 knowledge pages and 801 relative link paths. Checked reviewed revisions against the routing branch. Native QA and owner listening remain open.
+
+Reviewed model, playback, storage, clients, workspace and evidence against ed4982c for [track lanes](../decisions/0025-track-lanes.md) and routing discovery.
+
+Reviewed workspace, storage and evidence at 62f61ff for active tempo editing and desktop audio normalization. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).

@@ -36,3 +36,7 @@ Only the empty, demo and inspector observations above are visual evidence. Rack,
 Workspace.cpp (1,600 lines) combines dialogs, selection refresh, live dispatch, export progress, layout and device checkpoint coordination. [Transport.hpp](../../modules/ui/transport/Transport.hpp) (786 lines) combines endpoint callbacks, preview delivery, preparation, revision acknowledgement and retirement. Their shared checkpoint path couples a UI refresh to a potentially audible replacement. Line counts indicate review scope only.
 
 For routing, extract a selected-channel presenter keyed by stable IDs and a pure pane sizing function when first needed. Keep Session publication singular. Later separate export progress presentation and editor checkpoint coordination from window layout. Split plan preparation and retirement from callback consumption only behind existing generation, owner and hazard tests. Never let a dock own an audio lease. Preserve the [lifecycle](../engineering/processor-lifecycle.md) through editor close, device change and cancellation.
+
+## 18 December · UX-001
+
+[Matched comparison](../verification/windows-workspace.md) replaces the fixed mixer and empty detail allocation. The initial candidate showed truncated bank edges and invalid arrow glyphs on Windows. The reviewed revision fits whole strips at the bank origin and uses explicit OUT labels.

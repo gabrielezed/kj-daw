@@ -74,7 +74,7 @@ TEST_CASE("Pattern variation clones each shared MIDI source once and keeps track
     write_project(storage, *redone.project);
     unsigned format{};
     CHECK(read_project(storage, &format) == *redone.project);
-    CHECK(format == 8);
+    CHECK(format == 9);
     auto invalid = *redone.project;
     invalid.patterns.back().lanes.front().id = second_lane;
     CHECK_THROWS_AS(validate(invalid), Error);

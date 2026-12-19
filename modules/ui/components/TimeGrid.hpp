@@ -47,7 +47,7 @@ inline void draw_grid(juce::Graphics& g, const Palette& p, const Timeline& t, in
 }
 
 inline void draw_playhead(juce::Graphics& g, const Palette& p, float x, int height) {
-    g.setColour(p.accent);
+    g.setColour(p.focus);
     g.fillRect(x, 0.0f, 1.3f, static_cast<float>(height));
     juce::Path marker;
     marker.addTriangle(x - 5, 0, x + 6, 0, x, 7);

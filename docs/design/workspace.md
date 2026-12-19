@@ -1,6 +1,12 @@
 # Desktop workspace study and design
 
-**Documented design proposal.** This is a manual-based workflow study. For subsequent implementation and offscreen evidence see the [December audit](audit.md). Owner visual acceptance remains open.
+**UX-001 implemented subset.** [Production and Mixing](../verification/windows-workspace.md) supersede earlier fixed dimensions. The studies below remain design context.
+
+[Theme](../../modules/ui/theme/Theme.hpp) uses Segoe UI, flat surfaces, restrained borders, teal selection and playback, amber focus and playhead, coral mute and overload, amber solo and bypass, reduced disabled contrast and a tinted pending transport. Track ID colors connect headers, clip bands and strips. Warm group and teal master bands distinguish pinned channels. Stereo readings use green, amber above −6 dB and red on overload. The displayed peak holds for 750 ms.
+
+[Layout](../../modules/ui/workspace/Workspace.cpp) keeps the menu, project, preset tabs and transport persistent. Production uses a 248–420 px local browser and resizable lower panes. The [mixer](../../modules/ui/workspace/Mixer.hpp) sizes whole strips around a fixed inspector and pins group and master. The bank takes priority over an optional compact duplicate. Compare [FL Studio mixer ergonomics](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer.htm) and [REAPER screensets](https://www.reaper.fm/videos.php) for navigation context.
+
+**Historical design proposal.** This is a manual-based workflow study. For subsequent implementation and offscreen evidence see the [December audit](audit.md). Owner visual acceptance remains open.
 
 | Reference | Observed convention and inference for KJ |
 | --- | --- |
@@ -14,7 +20,7 @@
 
 ## Workspace and behavior
 
-The top toolbar owns transport, position and project-level actions. The central ruler aligns track headers, clips, grid and cursors. The lower editor follows selected clip, notes/audio or automation and maintains a named focus target. Browser and inspector can collapse. Mixer and device chains share track selection; detached plugin editors remain subordinate to their project. Version comparison is visible in the affected lane or editor. Agent status appears only where relevant to connection and authorization.
+The bottom strip groups transport icons and position. Project actions stay above the arrangement. The central ruler aligns track headers, clips, grid and cursors. The lower editor follows selected clip, notes/audio or automation and maintains a named focus target. Browser and inspector can collapse. Mixer and device chains share track selection; detached plugin editors remain subordinate to their project. Version comparison is visible in the affected lane or editor. Agent status appears only where relevant to connection and authorization.
 
 Define track selection, time range and object selections distinctly. Zoom about pointer or playhead with a reversible keyboard action; scroll axes independently. Resize split panes within minimum sizes. Drag previews preserve anchor, offset and snap state. Escape cancels. Keyboard navigation and context menus respect focus, offer the same mapped actions and never leave the editor focus behind a hidden dock. Render waveform peak pyramids and virtualized note/clip items instead of sampling full content while painting. Accessibility exposes names, units, selected state and equivalent focused operations.
 

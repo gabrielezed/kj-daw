@@ -33,6 +33,12 @@ struct MusicalBoundary {
     Meter meter;
 };
 
+struct PreparedRegion {
+    std::shared_ptr<const AudioAssetContent> content;
+    std::uint64_t begin, end;
+    std::uint16_t channel;
+};
+
 struct PlaybackPlan {
     unsigned rate;
     TempoIndex timing;
@@ -49,6 +55,7 @@ struct PlaybackPlan {
     bool looping{};
     std::size_t processor_notes{};
     std::vector<const EffectProvider*> effects{};
+    std::vector<PreparedRegion> regions{};
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -102,7 +109,7 @@ PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);
 bool same_audio_bindings(const Project&, const Project&) noexcept;
 MixPlan prepare_mix(const Project&, const PlaybackPlan&, bool force_production);
 float linear_gain(int gain) noexcept;
-Tick playback_extent(const Project&) noexcept;
+Tick playback_extent(const Project&);
 void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float> output) noexcept;
 // Equal-size output spans of at most playback_block frames. Track peaks accumulate at the post-pan tap.
 void mix_stereo(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,

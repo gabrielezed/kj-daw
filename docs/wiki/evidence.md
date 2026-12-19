@@ -3,7 +3,7 @@
 - ID: evidence
 - Category: review
 - Scope: Evidence selection and unresolved gates
-- Reviewed: 8ae4335abcfa5e5fb364ade1cbf6e7c5a68794d8
+- Reviewed: 62f61fff154a1bbc5fe8c14f271b96341ed18e7e
 - Implementation: partial
 - Evidence: [Interactive gate](../verification/windows-vst3-instruments.md) identifies clean e811f2a binaries and test scope. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Test tiers](../agents/testing.md), [compatibility](../agents/compatibility-acceptance.md), [current state](../agents/current-state.md)
@@ -21,3 +21,9 @@ For a consequential claim start with the [requirement](../specifications/README.
 The original desktop foundation described mono export and no hosted processors. [Production export](../engineering/production-export.md) and [interactive admission](instruments.md) supersede that description for current Windows production. Reference mono still exists. Do not globally replace the term or rewrite old results.
 
 [Routing verification](../verification/windows-routing.md) extends the tested subset with mixed native and retained summation, independent SDK feedback, route changes during playback and historical WAV parity. The new effect is stateless. Physical transition quality, endpoint endurance and owner approval remain open.
+
+[Workspace evidence](../verification/windows-workspace.md) separates matched JUCE images, native 96 DPI messages and device playback from pending owner review.
+
+Windows component tests exercise WAV drops. An Explorer gesture and owner listening remain open. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).
+
+A three-minute stereo waveform and five shorter inputs exercised import, undo, redo and reopen. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import) for the separate streamed render and MP3 delay observation.

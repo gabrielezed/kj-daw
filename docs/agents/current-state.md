@@ -4,9 +4,9 @@
 | --- | --- | --- |
 | C++20 build | Implemented | Core and provider targets have independent links, with desktop-independent CLI and opt-in JUCE application. [Module graph](architecture.md) |
 | Musical state | Single-source clips and multi-instrument patterns | Reusable sources, ordered instrument bindings, linked and independent duplication, whole-pattern placements, stepped tempo and meter maps. [Patterns](../engineering/channel-rack.md), [timing](../engineering/timing-maps.md) |
-| API | Windows L3 and L5 for sample and MIDI production | Routing discovery has 73 operations. Pattern discovery retains 63. Earlier discovery keeps its 48-, 45-, 44-, 37- and 29-operation profiles. Preview, commit and history share the same transitions. [Coverage](../engineering/api-coverage.md) |
+| API | Windows L3 and L5 for sample and MIDI production | Routing discovery has 75 operations. Pattern discovery retains 63. Earlier discovery keeps its 48-, 45-, 44-, 37- and 29-operation profiles. Preview, commit and history share the same transitions. [Coverage](../engineering/api-coverage.md) |
 | Transactions and undo | Implemented for the slice | Preview, stale-base rejection, atomic commit and in-memory undo/redo. Persistent revisions, diff and variants are specified. |
-| Project storage | Format 8 with format 1–7 migration | Pattern relationships, SHA-256 audio objects, portable companion store, recovery and exact-content restore. [Assets](../engineering/audio-assets.md), [formats](../engineering/project-formats.md) |
+| Project storage | Format 9 with format 1–8 migration | Pattern relationships, SHA-256 audio objects, portable companion store, recovery and exact-content restore. [Assets](../engineering/audio-assets.md), [formats](../engineering/project-formats.md) |
 | Audio | Static device providers, [serial stereo routing](../verification/windows-routing.md) and streamed WAV | Reference Sine, Poly Synth and Sampler are separate providers. Long arrangement playback and export share the production mixer and a bounded tail-aware schedule. Retained analysis has independent budgets. [Local export](../engineering/production-export.md) |
 | Retained audio | RT-001 PARTIAL | [Owner-affine preparation, audition, offline jobs and shutdown verified](../verification/windows-processor-lifecycle.md). [Windows x64 VST3 hosting checkpoint](../verification/windows-vst3-instruments.md) enables the first admitted instruments. PLUGIN-001 VERIFY for admitted interactive instruments. Owner review remains open. |
 | Desktop | Windows sample and MIDI production workspace | Channel Rack and Piano Roll edit the same notes. The arrangement can repeat whole patterns, save independent fills and export through the stereo mixer. [Walkthrough](../engineering/channel-rack.md#desktop-walkthrough) |
@@ -16,6 +16,8 @@
 
 [Pending owner acceptance](../verification/owner-acceptance.md)
 
-[Engineering questions](../wiki/README.md) trace the integrated baseline and the separate ROUTE-001 candidate. The [desktop audit](../design/audit.md) and [proposed layouts](../design/layouts.md) add no application behavior, API or acceptance.
+[Engineering questions](../wiki/README.md) cover integrated ROUTE-001 including [group-only close checks](../verification/windows-routing.md#group-only-close-regression). [UX-001](../verification/windows-workspace.md) adds Production, Mixing, a floating rack and [nested tracks with WAV playback](../decisions/0025-track-lanes.md) on a dedicated branch. Owner review remains open.
 
-[Group-only save and close checks](../verification/windows-routing.md#group-only-close-regression) passed on the routing candidate. [UX-001](../roadmap/backlog.md) awaits integration.
+On 62f61ff, double-click the active BPM to edit. Desktop audio import supports PCM and float WAV, FLAC, MP3, Vorbis and AIFF under a shared 2 GiB resident budget. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).
+
+The workspace now starts dark with Rack and Patterns closed, also when older preferences saved them open, and closes both when a project is replaced. The empty grid has no drop prompt. Dragging a track header onto another track nests it with its subtree through `tracks.set-parent`. See [nesting checks](../verification/windows-workspace.md#dark-startup-and-track-nesting).

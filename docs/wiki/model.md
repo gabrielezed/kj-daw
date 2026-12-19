@@ -3,7 +3,7 @@
 - ID: model
 - Category: system
 - Scope: Time, ownership and transaction boundaries
-- Reviewed: 8ae4335abcfa5e5fb364ade1cbf6e7c5a68794d8
+- Reviewed: ed4982cfcb62d05188581135c9f8542686c5e61c
 - Implementation: implemented
 - Evidence: [Channel Rack checks](../verification/windows-channel-rack.md) cover shared notes and placement workflows. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Project](../../modules/project/project.cpp), [Session](../../modules/commands/session.cpp), [ADR-019](../decisions/0019-multi-instrument-patterns.md)
@@ -25,3 +25,5 @@ At 960 ticks per quarter a local offset of 480 at arrangement tick 3840 sounds a
 Read a snapshot, prepare typed commands against its revision, preview without publishing, then commit against the checked base. An invalid last command must leave the entire batch unpublished. Undo and redo restore content under a new revision. A stale writer must reread even when the notes look identical. Preserve the allocator watermark so an old selection cannot acquire a new meaning.
 
 The [project](../../modules/project/include/kj/project.hpp) owns group IDs, track destinations and ordered slots independently of pattern and clip links. Editing the track path reaches every use of its instrument. Delete a referenced group only with an atomic reroute.
+
+Parent IDs organize tracks independently of explicit routing. Each track can combine instrument events and one whole WAV. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).

@@ -3,12 +3,12 @@
 - ID: workspace
 - Category: system
 - Scope: Desktop selection, local navigation and proposed layouts
-- Reviewed: 231b8c7b75c3106fa902e002216c75d93f090bcb
+- Reviewed: 62f61fff154a1bbc5fe8c14f271b96341ed18e7e
 - Implementation: partial
 - Evidence: [MIDI exercises](../verification/windows-midi.md) and [offscreen audit](../design/audit.md) leave physical DPI open. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Workspace state](../../modules/ui/core/WorkspaceState.hpp), [desktop contract](../specifications/15-user-interface.md), [interactions](../design/interaction-model.md)
 - Related: [Model](model.md) · [Direction](direction.md)
-- Limits: Preset studies have no implementation or owner verdict.
+- Limits: Production and Mixing are implemented. The full studies and owner approval remain open.
 - Open: Can keyboard users recover the exact source, instance and focus after a remote deletion or dock collapse?
 - Currency: current
 
@@ -18,6 +18,10 @@ Resolve typed selection against each published snapshot. Track destination, sele
 
 Scroll, focus and split sizes belong to the workspace. A drag can preview locally, cancel on Escape or submit one transaction. Switching layout must never create a second undo stack. The [proposal](../design/layouts.md) keeps the playhead visible and separates the global ruler from local notes. A detached native editor must retain its owner relationship even when its strip scrolls out of view.
 
-Ctrl+M now shows the [signal path](../../modules/ui/workspace/SignalPath.hpp). The group selector pins one bus beside Master. Changing track selection returns the inspector to the arrangement track. The full preset study remains proposed.
+Ctrl+M now shows the [signal path](../../modules/ui/workspace/SignalPath.hpp). The group selector pins one bus beside Master. Changing track selection returns the inspector to the arrangement track. The ordered chain follows the selected channel. [Matched views](../verification/windows-workspace.md) show the shared transport and contextual lower pane. Closing a browser retains musical selection.
 
 A pinned bus is local context. Its gain and insert chain belong to the saved project. The [close guard](../verification/windows-routing.md#group-only-close-regression) compares group content even when tracks are unchanged.
+
+Double-click the track column to name a track. Shift-double-click a parent for a child. Ctrl+R opens the floating rack. Transport sits below the workspace. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).
+
+Double-click the displayed BPM to edit the active tempo point. Drop supported audio files as one batch. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).

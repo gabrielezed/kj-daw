@@ -23,16 +23,17 @@ public:
         name.onEscapeKey = [this] { update_selection(); list.grabKeyboardFocus(); };
         import.onClick = [this] { if (choose_files) choose_files({}); };
         restore.onClick = [this] { if (selected() && choose_files) choose_files(selection); };
+        place.onClick = [this] { if (selected() && place_audio) place_audio(*selected()); };
         preview.onClick = [this] { audition(); };
         remove.onClick = [this] { if (selected()) apply(RemoveAudioAsset{selection}); };
-        for (auto* component : std::initializer_list<juce::Component*>{&list, &search, &name, &import, &restore, &preview, &remove})
+        for (auto* component : std::initializer_list<juce::Component*>{&list, &search, &name, &import, &restore, &preview, &place, &remove})
             addAndMakeVisible(component);
     }
 
     ~AssetLibrary() override { list.setModel(nullptr); }
 
     std::function<void(AudioAssetId)> choose_files;
-    std::function<void(const AudioAsset&)> preview_audio;
+    std::function<void(const AudioAsset&)> preview_audio, place_audio;
     std::function<void(const juce::String&)> report;
 
     void refresh() {
@@ -78,6 +79,7 @@ public:
         row = bounds.removeFromBottom(27);
         preview.setBounds(row.removeFromLeft(row.getWidth() / 2).reduced(1));
         remove.setBounds(row.reduced(1));
+        place.setBounds(bounds.removeFromBottom(28).reduced(1));
         name.setBounds(bounds.removeFromBottom(27).reduced(0, 1));
         waveform_area = bounds.removeFromBottom(std::clamp(bounds.getHeight() / 3, 0, 72)).reduced(0, 3);
         list.setBounds(bounds);
@@ -108,7 +110,7 @@ private:
     Theme& theme;
     juce::ListBox list;
     juce::TextEditor search, name;
-    juce::TextButton import{"Import WAV..."}, restore{"Restore..."}, preview{"Audition"}, remove{"Remove"};
+    juce::TextButton import{"Import Audio..."}, restore{"Restore..."}, preview{"Audition"}, place{"New Track at Playhead"}, remove{"Remove"};
     std::vector<AudioAssetId> items;
     std::shared_ptr<const Project> shown;
     AudioAssetId selection;
@@ -172,6 +174,7 @@ private:
         import.setEnabled(!busy);
         restore.setEnabled(!busy && asset && !asset->content);
         preview.setEnabled(asset && asset->content);
+        place.setEnabled(asset && asset->content);
         remove.setEnabled(asset && !uses_audio_asset(*state.view.project, selection));
         name.setEnabled(asset != nullptr);
         name.setText(asset ? juce::String(asset->name) : juce::String{}, false);

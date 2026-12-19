@@ -99,6 +99,9 @@ struct Track {
     GroupId output{}, send{};
     int send_gain{};
     std::vector<Insert> inserts{};
+    TrackId parent{};
+    AudioAssetId audio{};
+    Tick audio_start{};
     bool operator==(const Track&) const = default;
 };
 

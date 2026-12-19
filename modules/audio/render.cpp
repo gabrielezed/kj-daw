@@ -149,6 +149,12 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
             throw Error(ErrorCode::limit, "Processor pre-roll exceeds the render budget");
         work = end * plan.processors.size();
     }
+    for (const auto& region : plan.regions) {
+        const auto first = std::max(start, region.begin);
+        const auto last = std::min(end, region.end);
+        if (last > first) work += last - first;
+        if (work > work_limit) throw Error(ErrorCode::limit, "Audio region render budget exceeded");
+    }
     for (const auto& voice : plan.voices) {
         check_audio_stop(stop);
         const auto first = plan.processors.empty() ? std::max(start, voice.begin) : voice.begin;

@@ -26,7 +26,7 @@ class Mixer final : public juce::Component {
             gain.setWantsKeyboardFocus(true);
             gain.setRange(silent_gain / 100.0, max_gain / 100.0, 0.01);
             gain.setDoubleClickReturnValue(true, 0);
-            gain.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 22);
+            gain.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 84, 23);
             gain.textFromValueFunction = [](double value) -> juce::String {
                 if (value < min_gain / 100.0) return "-inf dB";
                 return juce::String(value, 2) + " dB";
@@ -34,6 +34,7 @@ class Mixer final : public juce::Component {
             gain.valueFromTextFunction = [](const juce::String& value) {
                 return value.containsIgnoreCase("inf") ? silent_gain / 100.0 : value.getDoubleValue();
             };
+            gain.updateText();
             addAndMakeVisible(gain);
             bind(gain, gain_gesture, [this, track](double value) -> Command {
                 if (is_group) return SetGroupGain{group, static_cast<int>(std::lround(100 * value))};
@@ -47,7 +48,7 @@ class Mixer final : public juce::Component {
             pan.setRange(-100, 100, 0.1);
             pan.setTextValueSuffix("%");
             pan.setDoubleClickReturnValue(true, 0);
-            pan.setTextBoxStyle(juce::Slider::TextBoxRight, false, 58, 22);
+            pan.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 21);
             bind(pan, pan_gesture, [track](double value) -> Command {
                 return SetTrackPan{track, static_cast<int>(std::lround(value * 10))};
             });
@@ -61,7 +62,7 @@ class Mixer final : public juce::Component {
         }
 
         void title(const juce::String& full) {
-            name.setButtonText(full.length() > 18 ? full.substring(0, 17) + "…" : full);
+            name.setButtonText(full.length() > 12 ? full.substring(0, 10) + ".." : full);
             name.setTitle(full);
             name.setTooltip(full);
         }
@@ -72,17 +73,19 @@ class Mixer final : public juce::Component {
                 reading = {};
             }
             group = item.id;
-            title("Bus / " + juce::String(item.name));
+            title(juce::String(item.name));
+            describe(item.inserts, {});
             name.setToggleState(mixer.path.group() == group, juce::dontSendNotification);
             if (!gain_gesture) gain.setValue(item.gain / 100.0, juce::dontSendNotification);
         }
 
         void refresh(const Track* track, int master_gain) {
             title(track ? juce::String(track->name) : "Master");
-            name.setToggleState(track && mixer.state.selection.track == id, juce::dontSendNotification);
+            name.setToggleState(track && !mixer.path.group().value && mixer.state.selection.track == id, juce::dontSendNotification);
             if (!gain_gesture)
                 gain.setValue((track ? track->mix.gain : master_gain) / 100.0, juce::dontSendNotification);
             if (track) {
+                describe(track->inserts, track->output);
                 instrument.setButtonText(juce::String(device_label(mixer.state.devices, track->instrument)));
                 if (!pan_gesture) pan.setValue(track->mix.pan / 10.0, juce::dontSendNotification);
                 mute.setToggleState(track->mix.mute, juce::dontSendNotification);
@@ -91,38 +94,57 @@ class Mixer final : public juce::Component {
             repaint();
         }
 
+        void describe(const std::vector<Insert>& chain, GroupId output) {
+            const auto& groups = mixer.state.view.project->groups;
+            const auto target = std::ranges::find(groups, output, &Group::id);
+            route = target == groups.end() ? "Master" : juce::String(target->name);
+            const auto enabled = std::ranges::count_if(chain, [](const auto& item) { return !item.bypass; });
+            inserts = "FX   " + juce::String(static_cast<int>(enabled)) + " / " + juce::String(static_cast<int>(chain.size()));
+        }
+
         void resized() override {
-            auto area = getLocalBounds().reduced(6, 4);
-            name.setBounds(area.removeFromTop(25));
-            area.removeFromTop(4);
-            if (id.value != 0) {
-                instrument.setBounds(area.removeFromTop(24));
-                auto switches = area.removeFromBottom(24);
-                mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
-                solo.setBounds(switches.reduced(1, 0));
-                pan.setBounds(area.removeFromBottom(24));
-            } else {
-                area.removeFromBottom(24);
-            }
-            gain.setBounds(area.removeFromLeft(76));
-            meters = area.reduced(8, 6);
+            auto area = getLocalBounds().reduced(4, 5);
+            area.removeFromTop(19);
+            name.setBounds(area.removeFromTop(26));
+            area.removeFromTop(3);
+            instrument.setBounds(area.removeFromTop(24));
+            area.removeFromTop(49);
+            auto switches = area.removeFromTop(26);
+            mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
+            solo.setBounds(switches.reduced(1, 0));
+            pan.setBounds(area.removeFromTop(47));
+            peak_label = area.removeFromTop(22);
+            gain.setBounds(area);
+            meters = area.withTrimmedLeft(43).withTrimmedBottom(24).reduced(0, 8);
         }
 
         void paint(juce::Graphics& g) override {
             const auto& p = mixer.theme.colors;
-            g.fillAll(p.panel);
+            const bool master_strip = !id.value && !is_group;
+            const auto hue = master_strip ? p.accent : is_group ? p.focus : track_colour(id.value);
+            g.fillAll(p.panel.interpolatedWith(hue, name.getToggleState() ? 0.19f : master_strip || is_group ? 0.09f : 0.0f));
             g.setColour(p.line);
-            g.drawRect(getLocalBounds());
-            if (id.value == 0 && !is_group)
-                text(g, "Master", getLocalBounds().reduced(6, 4).removeFromTop(25), p.ink, 13, true,
-                     juce::Justification::centred);
+            g.drawVerticalLine(getWidth() - 1, 0, static_cast<float>(getHeight()));
+            g.setColour(hue);
+            g.fillRect(0, 0, getWidth() - 1, 4);
+            const auto line = [&](const juce::String& value, int y, juce::Colour ink) {
+                text(g, value, {4, y, getWidth() - 8, 20}, ink, 12, true, juce::Justification::centred);
+            };
+            line(master_strip ? "MAIN" : is_group ? "BUS" : "CH   " + juce::String(static_cast<juce::int64>(id.value)), 4, p.muted);
+            if (master_strip) line("Master", 27, p.ink);
+            else { line(inserts, 80, p.muted); line("OUT  " + route, 102, p.ink); }
+            if (master_strip) line("STEREO", 102, p.muted);
+            const auto high_water = std::max(held.left, held.right);
+            const bool overload = reading.clipping || high_water > 1.0f;
+            line(overload ? "CLIP" : high_water > 0.001f ? juce::String(20 * std::log10(high_water), 1) + " dB" : "-inf dB",
+                 peak_label.getY(), overload ? p.danger : p.muted);
             const auto display = [&](float level, float high, juce::Rectangle<int> r) {
                 const auto db = level > 0 ? 20 * std::log10(level) : -60.0f;
                 const auto height = static_cast<int>(std::lround(
                     std::clamp((db + 60) / 60, 0.0f, 1.0f) * static_cast<float>(r.getHeight())));
                 g.setColour(p.well);
                 g.fillRect(r);
-                g.setColour(level > 1 ? p.danger : p.accent);
+                g.setColour(level > 1 ? p.danger : db > -6 ? p.focus : p.meter);
                 const auto top = r.getY();
                 const auto bottom = r.getBottom();
                 g.fillRect(r.removeFromBottom(height));
@@ -136,9 +158,9 @@ class Mixer final : public juce::Component {
             auto box = meters;
             auto scale = box.removeFromRight(18);
             scale.removeFromBottom(15);
-            for (const int db : {0, -12, -24, -36, -48, -60}) {
+            for (const int db : {0, -6, -12, -18, -24, -36, -48, -60}) {
                 const auto y = scale.getY() - db * scale.getHeight() / 60;
-                text(g, juce::String(db), {scale.getX(), y - 6, 18, 12}, p.muted, 9, false, juce::Justification::centred);
+                text(g, juce::String(db), {scale.getX(), y - 6, 18, 12}, p.muted, 11, false, juce::Justification::centred);
             }
             auto labels = box.removeFromBottom(15);
             const auto meter_width = box.getWidth() / 2;
@@ -146,9 +168,7 @@ class Mixer final : public juce::Component {
             display(reading.peak.right, held.right, box.reduced(2, 0));
             text(g, "L", labels.removeFromLeft(meter_width), p.muted, 10, false, juce::Justification::centred);
             text(g, "R", labels, p.muted, 10, false, juce::Justification::centred);
-            if (id.value == 0 && reading.clipping)
-                text(g, "Clipping", getLocalBounds().removeFromBottom(24), p.danger, 12, true,
-                     juce::Justification::centred);
+
         }
 
         void tick(const Transport& transport) {
@@ -175,7 +195,8 @@ class Mixer final : public juce::Component {
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
             pan{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
         std::optional<Revision> gain_gesture, pan_gesture;
-        juce::Rectangle<int> meters;
+        juce::Rectangle<int> meters, peak_label;
+        juce::String inserts, route;
         Transport::MeterReading reading{};
         StereoLevel held{};
         double left_until{}, right_until{};
@@ -222,9 +243,9 @@ public:
             }
             resized();
         }
+        path.refresh();
         for (std::size_t i = 0; i < strips.size(); ++i) strips[i]->refresh(&project.tracks[i], 0);
         master.refresh(nullptr, project.master_gain);
-        path.refresh();
         const auto selected = path.group();
         if (selected.value) pinned = selected;
         const auto item = std::ranges::find(project.groups, pinned, &Group::id);
@@ -239,9 +260,13 @@ public:
 
     void resized() override {
         auto area = getLocalBounds();
-        master.setBounds(area.removeFromRight(width));
-        if (bus.isVisible()) bus.setBounds(area.removeFromRight(width));
-        path.setBounds(area.removeFromLeft(std::clamp(area.getWidth() - width, 260, 340)));
+        const int inspector = std::clamp(getWidth() / 5, 296, 336);
+        const int available = std::max(0, getWidth() - inspector);
+        const int bank = std::max(1, available / 94);
+        width = std::max(94, available / bank);
+        master.setBounds(area.removeFromRight(width).withTrimmedBottom(scroll.getScrollBarThickness()));
+        if (bus.isVisible()) bus.setBounds(area.removeFromRight(width).withTrimmedBottom(scroll.getScrollBarThickness()));
+        path.setBounds(area.removeFromLeft(getWidth() - width * bank));
         scroll.setBounds(area);
         const auto height = std::max(0, area.getHeight() - scroll.getScrollBarThickness());
         const auto length = static_cast<int>(strips.size()) * width;
@@ -265,7 +290,7 @@ public:
     std::function<void(const juce::String&)> report;
 
 private:
-    static constexpr int width = 145;
+    int width{96};
     WorkspaceState& state;
     Theme& theme;
     juce::Component channels;

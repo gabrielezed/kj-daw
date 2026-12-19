@@ -167,6 +167,12 @@ constexpr std::array operations{
         "pattern-placements.make-unique", "placement:patternPlacementId"),
     operation<[](Record& r) { return RemovePatternPlacement{entity<PatternPlacementId>(r)}; }>(
         "pattern-placements.remove", "placement:patternPlacementId"),
+    operation<[](Record& r) { return AddChildTrack{entity<TrackId>(r), r.name()}; }>(
+        "tracks.add-child", "parent:trackId name:string"),
+    operation<[](Record& r) { return SetTrackParent{entity<TrackId>(r), entity<TrackId>(r)}; }>(
+        "tracks.set-parent", "track:trackId parent:trackId"),
+    operation<[](Record& r) { return SetTrackAudio{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r)}; }>(
+        "tracks.set-audio", "track:trackId asset:audioAssetId start:tick"),
     operation<[](Record& r) { return AddGroup{r.name()}; }>(
         "groups.add", "name:string"),
     operation<[](Record& r) { return RemoveGroup{entity<GroupId>(r)}; }>(
@@ -246,7 +252,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (operation_name == "pattern-lanes.reorder" && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
         } else {
-            const auto allows_zero = key == "destination" || (operation_name == "devices.bind-audio" && key == "asset") ||
+            const auto allows_zero = (operation_name == "tracks.set-parent" && key == "parent") ||
+                                     key == "destination" || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      (operation_name == "pattern-lanes.add" && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
@@ -303,7 +310,8 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
     };
     for (const auto& op : operations) {
-        if (!routing && (op.name.starts_with("groups.") || op.name.starts_with("routing.") ||
+        if (!routing && (op.name == "tracks.set-parent" || op.name == "tracks.add-child" || op.name == "tracks.set-audio" ||
+                         op.name.starts_with("groups.") || op.name.starts_with("routing.") ||
                          op.name.starts_with("inserts."))) continue;
         if (op.name.starts_with("pattern") && !patterns) continue;
         if (profile == Discovery::legacy && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;

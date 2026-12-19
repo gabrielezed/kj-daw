@@ -140,7 +140,7 @@ std::size_t schedule_bytes(const ProductionRender& render) {
                     plan.processors.capacity() * sizeof(std::unique_ptr<ProcessorTrack>);
     for (const auto& lane : plan.processors)
         retained += sizeof(ProcessorTrack) + lane->events.capacity() * sizeof(ProcessorTrack::Event);
-    return retained + plan.voices.capacity() * sizeof(PlaybackVoice) +
+    return retained + plan.regions.capacity() * sizeof(PreparedRegion) + plan.voices.capacity() * sizeof(PlaybackVoice) +
            plan.subtree_end.capacity() * sizeof(std::uint64_t) +
            (plan.tracks.capacity() + plan.unavailable.capacity()) * sizeof(TrackId) +
            render.mix.tracks.capacity() * sizeof(StereoLevel);

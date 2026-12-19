@@ -24,12 +24,12 @@ enum Action {
     live_enable, live_review, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
-    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, example_action = 1000
+    mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, scan_instruments, import_tracks, add_child, example_action = 1000
 };
 
 struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
 
-class Workspace final : public juce::Component, private juce::MenuBarModel, private juce::Timer {
+class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::MenuBarModel, private juce::Timer {
 public:
     explicit Workspace(const DeviceCatalog&, juce::PropertiesFile* preferences = nullptr, bool silent_audio = false,
                        std::span<const ExampleProject> examples = {});
@@ -38,6 +38,8 @@ public:
     void paint(juce::Graphics&) override;
     bool keyPressed(const juce::KeyPress&) override;
 
+    bool isInterestedInFileDrag(const juce::StringArray&) override;
+    void filesDropped(const juce::StringArray&, int, int) override;
     void request_close(std::function<void()> continuation);
     void request_app_close(std::function<void()> continuation);
     void stop_live();
@@ -112,6 +114,31 @@ private:
         int previous{};
     };
 
+    class Instruments final : public juce::ListBoxModel {
+    public:
+        explicit Instruments(Workspace& owner) : host(owner) {
+            list.setRowHeight(44);
+            list.setTitle("Track instruments");
+        }
+        int getNumRows() override { return static_cast<int>(host.state.view.project->tracks.size()); }
+        void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) override {
+            if (row < 0 || row >= getNumRows()) return;
+            const auto& track = host.state.view.project->tracks[static_cast<std::size_t>(row)];
+            const auto& p = host.theme.colors;
+            g.fillAll(selected ? p.grid : p.panel);
+            g.setColour(track_colour(track.id.value));
+            g.fillRect(0, 1, 4, height - 2);
+            text(g, track.name, {12, 3, width - 18, 19}, p.ink, 14, true);
+            text(g, kj::device_label(host.state.devices, track.instrument), {12, 22, width - 18, 18}, p.muted);
+        }
+        void returnKeyPressed(int row) override {
+            if (row >= 0 && row < getNumRows())
+                host.show_instrument(host.state.view.project->tracks[static_cast<std::size_t>(row)].id);
+        }
+        void listBoxItemClicked(int row, const juce::MouseEvent&) override { returnKeyPressed(row); }
+        Workspace& host;
+        juce::ListBox list{"Track instruments", this};
+    };
     juce::PropertiesFile* preferences;
     std::span<const ExampleProject> examples;
     Theme theme;
@@ -147,16 +174,46 @@ private:
     void close_device_editor();
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     juce::MenuBarComponent menu;
+    class BrowserDivider final : public juce::Component {
+    public:
+        explicit BrowserDivider(Workspace& parent) : host(parent) {
+            setTitle("Resize browser");
+            setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+        }
+        void mouseDown(const juce::MouseEvent&) override { start = getX(); }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            host.browser_width = std::clamp(start + e.getDistanceFromDragStartX(), 248, 420);
+            host.resized();
+        }
+        void mouseDoubleClick(const juce::MouseEvent&) override { host.browser_width = 256; host.resized(); }
+    private:
+        Workspace& host;
+        int start{};
+    };
+    BrowserDivider divider{*this};
+    int browser_width{256};
     Splitter splitter;
-    Splitter rack_splitter{"Resize Channel Rack"};
+    class RackWindow final : public juce::DocumentWindow {
+    public:
+        RackWindow() : DocumentWindow("Channel Rack", juce::Colours::black, closeButton, false) {
+            setResizable(true, true);
+            setResizeLimits(720, 210, 2400, 1200);
+            setTitleBarHeight(27);
+        }
+        void closeButtonPressed() override { if (dismiss) dismiss(); }
+        std::function<void()> dismiss;
+    } rack_window;
+    juce::TextEditor track_name;
+    void name_track(TrackId parent, int y);
+    void select_track(TrackId);
     TimelineScroll arrange_scroll, roll_scroll;
-    juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ MIDI Track"},
+    juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
-    juce::TextEditor tempo;
+    TempoPoint tempo_point{};
     juce::ComboBox snap, tool, lane_height;
-    juce::Label position, elapsed, tempo_label, effective_tempo, meter, arrange_title, context, status, device_label;
+    juce::Label position, elapsed, effective_tempo, meter, arrange_title, context, status, device_label;
     juce::Label export_status;
     juce::TextButton export_cancel{"Cancel export"};
     double export_fraction{-1.0};
@@ -177,14 +234,20 @@ private:
     bool warning{};
     bool export_busy{};
     bool asset_busy{};
-    bool dark{};
+    bool dark{true};
     bool show_piano{true};
     bool show_patterns{};
     bool show_assets{};
     bool show_mixer{};
     bool show_rack{};
-    int lower_height{330};
-    int rack_height{245};
+    bool show_instruments{};
+    Instruments instruments{*this};
+    juce::TextButton production_button{"Production"}, mixing{"Mixing"}, instruments_button{"Instruments"},
+        rack_button{"Rack"}, notes_button{"Notes"};
+    juce::Label project_title, playback_target;
+    int lower_height{285};
+    int rack_height{320};
+    bool rack_positioned{};
     std::uint64_t current_generation{};
     Revision layout_revision{~Revision{}};
     std::optional<Revision> tempo_edit_base;
@@ -192,7 +255,13 @@ private:
 
     juce::StringArray getMenuBarNames() override;
     juce::PopupMenu getMenuForIndex(int index, const juce::String&) override;
-    void menuItemSelected(int action, int) override { dispatch(action); }
+    void menuItemSelected(int action, int) override {
+        if (action == add_track) {
+            show_mixer = false;
+            resized();
+            name_track({}, ruler_height);
+        } else dispatch(action);
+    }
     void timerCallback() override;
     void dispatch(int action);
     void refresh();
@@ -210,8 +279,8 @@ private:
     void start_wave_export(WaveDestination, bool stereo, bool replace);
     void cancel_wave_export();
     void update_export_progress();
-    void choose_assets(AudioAssetId restore = {});
-    void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base);
+    void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});
+    void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {});
     void audio_settings();
     void show_properties(juce::Point<int> anchor);
     void close_properties();
