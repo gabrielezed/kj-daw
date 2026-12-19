@@ -147,6 +147,19 @@ Project read_records(std::istream& stream, unsigned format) {
             auto& chain = track ? track->inserts : group->inserts;
             if (chain.size() >= max_chain) throw Error(ErrorCode::limit, "Too many inserts");
             chain.push_back({{record.integer<std::uint64_t>()}, record.name(), record.integer<int>(), flag(record)});
+            if (format >= 10) {
+                // Format 10 appends the processor effect configuration to every insert record.
+                const auto stateful = record.integer<unsigned>();
+                if (stateful > 1) throw Error(ErrorCode::format, "Expected an insert state flag");
+                if (stateful) {
+                    record.end();
+                    auto device = next(stream);
+                    if (device.word() != "insert-device") throw Error(ErrorCode::format, "Expected insert device state");
+                    chain.back().state = read_device(device, stream, device_bytes);
+                    device.end();
+                    continue;
+                }
+            }
         } else if (group) {
             throw Error(ErrorCode::format, "Unexpected record in group section");
         } else if (format >= 9 && kind == "lane" && track && !arranged) {
@@ -294,20 +307,7 @@ void write_project(std::ostream& stream, const Project& project) {
             });
         }
     }
-    const auto inserts = [&](const std::vector<Insert>& slots) {
-        for (const auto& slot : slots) emit([&](auto& line) {
-            line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
-                 << slot.value << ' ' << slot.bypass << '\n';
-        });
-    };
-    for (const auto& track : project.tracks) {
-        const auto& device = track.instrument;
-        emit([&](auto& line) {
-            line << "track " << track.id.value << ' ' << std::quoted(track.name)
-                 << ' ' << track.mix.gain << ' ' << track.mix.pan << ' ' << track.mix.mute << ' ' << track.mix.solo
-                 << ' ' << std::quoted(device.type) << ' ' << device.schema << ' ' << device.parameters.size()
-                 << ' ' << device.opaque.size() << '\n';
-        });
+    const auto device_body = [&](const DeviceState& device) {
         for (const auto& parameter : device.parameters)
             emit([&](auto& line) { line << "parameter " << parameter.id << ' ' << encode_parameter(parameter.value) << '\n'; });
         for (std::size_t offset = 0; offset < device.opaque.size(); offset += blob_chunk)
@@ -317,6 +317,32 @@ void write_project(std::ostream& stream, const Project& project) {
                     line << hex[byte >> 4] << hex[byte & 15];
                 line << '\n';
             });
+    };
+    const auto write_device = [&](std::string_view kind, const DeviceState& device) {
+        emit([&](auto& line) {
+            line << kind << ' ' << std::quoted(device.type) << ' ' << device.schema << ' ' << device.parameters.size()
+                 << ' ' << device.opaque.size() << '\n';
+        });
+        device_body(device);
+    };
+    const auto inserts = [&](const std::vector<Insert>& slots) {
+        for (const auto& slot : slots) {
+            emit([&](auto& line) {
+                line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
+                     << slot.value << ' ' << slot.bypass << ' ' << !slot.state.type.empty() << '\n';
+            });
+            if (!slot.state.type.empty()) write_device("insert-device", slot.state);
+        }
+    };
+    for (const auto& track : project.tracks) {
+        const auto& device = track.instrument;
+        emit([&](auto& line) {
+            line << "track " << track.id.value << ' ' << std::quoted(track.name)
+                 << ' ' << track.mix.gain << ' ' << track.mix.pan << ' ' << track.mix.mute << ' ' << track.mix.solo
+                 << ' ' << std::quoted(device.type) << ' ' << device.schema << ' ' << device.parameters.size()
+                 << ' ' << device.opaque.size() << '\n';
+        });
+        device_body(device);
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
         if (track.parent.value)

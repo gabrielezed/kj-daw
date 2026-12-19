@@ -163,7 +163,7 @@ const EffectProvider* DeviceCatalog::effect(std::string_view id) const noexcept 
 
 void DeviceCatalog::register_effect(const EffectProvider& p) {
     if (!valid_device_id(p.id) || !valid_name(p.name) || !valid_name(p.control) || !p.prepare ||
-        p.minimum > p.initial || p.maximum < p.initial || effect(p.id) || find(p.id))
+        p.minimum > p.initial || p.maximum < p.initial || effect(p.id) || find(p.id) || processor_effect(p.id))
         throw Error(ErrorCode::invalid, "Invalid or duplicate effect descriptor");
     effects_.push_back(&p);
 }
@@ -174,7 +174,95 @@ DeviceCatalog::DeviceCatalog(const DeviceCatalog& other) {
     owned_ = other.owned_;
     default_ = other.default_;
     effects_ = other.effects_;
+    processor_effects_ = other.processor_effects_;
+    owned_effects_ = other.owned_effects_;
     historical_ = other.historical_;
+}
+
+namespace {
+DeviceState provider_defaults(const InstrumentProvider& provider) {
+    DeviceState state{std::string(provider.id), provider.schema};
+    if (provider.initial_state) state = provider.initial_state();
+    validate_device_state(state);
+    if (state.type != provider.id || state.schema != provider.schema)
+        throw Error(ErrorCode::invalid, "Invalid default device identity");
+    if (provider.sparse_parameters) return state;
+    for (const auto& descriptor : provider.parameters)
+        state.parameters.push_back({std::string(descriptor.id), descriptor.initial});
+    std::ranges::sort(state.parameters, {}, &DeviceParameter::id);
+    return state;
+}
+
+const ParameterDescriptor& provider_parameter(const InstrumentProvider& provider, std::string_view id) {
+    const auto found = std::ranges::find(provider.parameters, id, &ParameterDescriptor::id);
+    if (found == provider.parameters.end()) throw Error(ErrorCode::invalid, "Unknown device parameter");
+    return *found;
+}
+}
+
+void DeviceCatalog::admit_effect(std::shared_ptr<const InstrumentProvider> provider) {
+    if (!provider || !provider->create_processor || !provider->audio_bindings.empty())
+        throw Error(ErrorCode::invalid, "Processor effects require a retained processor without audio bindings");
+    const DeviceCatalog validated({provider.get()}, {});
+    (void)validated;
+    std::unique_lock lock(mutex_);
+    const auto taken = [&](std::string_view id) {
+        return std::ranges::find(instruments_, id, &InstrumentProvider::id) != instruments_.end() ||
+               std::ranges::find(processor_effects_, id, &InstrumentProvider::id) != processor_effects_.end() ||
+               std::ranges::find(effects_, id, &EffectProvider::id) != effects_.end();
+    };
+    if (taken(provider->id))
+        throw Error(ErrorCode::conflict, "This effect identity is already registered for this session");
+    if (owned_effects_.size() == 64)
+        throw Error(ErrorCode::limit, "This session supports up to 64 additional effect registrations");
+    auto inventory = instruments_;
+    inventory.insert(inventory.end(), processor_effects_.begin(), processor_effects_.end());
+    inventory.push_back(provider.get());
+    check_inventory(inventory);
+    processor_effects_.reserve(processor_effects_.size() + 1);
+    owned_effects_.push_back(std::move(provider));
+    processor_effects_.push_back(owned_effects_.back().get());
+}
+
+const InstrumentProvider* DeviceCatalog::processor_effect(std::string_view type) const noexcept {
+    std::shared_lock lock(mutex_);
+    const auto found = std::ranges::find(processor_effects_, type, &InstrumentProvider::id);
+    return found == processor_effects_.end() ? nullptr : *found;
+}
+
+std::vector<const InstrumentProvider*> DeviceCatalog::processor_effects() const {
+    std::shared_lock lock(mutex_);
+    return processor_effects_;
+}
+
+DeviceState DeviceCatalog::effect_defaults(std::string_view type) const {
+    const auto* provider = processor_effect(type);
+    if (!provider) throw Error(ErrorCode::missing, "Effect provider is unavailable");
+    return provider_defaults(*provider);
+}
+
+DeviceState DeviceCatalog::effective_effect(const DeviceState& original) const {
+    const auto* provider = processor_effect(original.type);
+    if (!provider || (provider->schema != original.schema && !provider->migrate))
+        throw Error(ErrorCode::missing, "Effect provider or state schema is unavailable: " + original.type);
+    auto state = original.schema == provider->schema ? original : provider->migrate(original);
+    validate_device_state(state);
+    if (state.type != provider->id || state.schema != provider->schema || !state.audio_bindings.empty())
+        throw Error(ErrorCode::invalid, "Invalid migrated effect identity");
+    for (const auto& entry : state.parameters) validate_parameter(provider_parameter(*provider, entry.id), entry.value);
+    for (const auto& descriptor : provider->parameters)
+        if (!provider->sparse_parameters && !device_value(state, descriptor.id)) {
+            const auto position = std::ranges::lower_bound(state.parameters, descriptor.id, {}, &DeviceParameter::id);
+            state.parameters.insert(position, {std::string(descriptor.id), descriptor.initial});
+        }
+    if (provider->validate) provider->validate(state);
+    return state;
+}
+
+const ParameterDescriptor& DeviceCatalog::effect_parameter(const DeviceState& state, std::string_view id) const {
+    const auto* provider = processor_effect(state.type);
+    if (!provider) throw Error(ErrorCode::missing, "Effect provider is unavailable");
+    return provider_parameter(*provider, id);
 }
 
 std::vector<const InstrumentProvider*> DeviceCatalog::instruments() const {
@@ -186,11 +274,13 @@ void DeviceCatalog::admit(std::shared_ptr<const InstrumentProvider> provider) {
     const DeviceCatalog validated({provider.get()}, {});
     (void)validated;
     std::unique_lock lock(mutex_);
-    if (std::ranges::find(instruments_, provider->id, &InstrumentProvider::id) != instruments_.end())
+    if (std::ranges::find(instruments_, provider->id, &InstrumentProvider::id) != instruments_.end() ||
+        std::ranges::find(processor_effects_, provider->id, &InstrumentProvider::id) != processor_effects_.end())
         throw Error(ErrorCode::conflict, "This instrument identity is already registered for this session");
     if (owned_.size() == 32)
         throw Error(ErrorCode::limit, "This session supports up to 32 additional instrument registrations");
     auto next = instruments_;
+    next.insert(next.end(), processor_effects_.begin(), processor_effects_.end());
     next.push_back(provider.get());
     check_inventory(next);
     instruments_.reserve(instruments_.size() + 1);
@@ -212,16 +302,7 @@ const InstrumentProvider* DeviceCatalog::resolve(const DeviceState& state) const
 DeviceState DeviceCatalog::defaults(std::string_view type) const {
     const auto* provider = find(type);
     if (!provider) throw Error(ErrorCode::missing, "Instrument provider is unavailable");
-    DeviceState state{std::string(type), provider->schema};
-    if (provider->initial_state) state = provider->initial_state();
-    validate_device_state(state);
-    if (state.type != provider->id || state.schema != provider->schema)
-        throw Error(ErrorCode::invalid, "Invalid default device identity");
-    if (provider->sparse_parameters) return state;
-    for (const auto& descriptor : provider->parameters)
-        state.parameters.push_back({std::string(descriptor.id), descriptor.initial});
-    std::ranges::sort(state.parameters, {}, &DeviceParameter::id);
-    return state;
+    return provider_defaults(*provider);
 }
 
 DeviceState DeviceCatalog::effective(const DeviceState& original) const {

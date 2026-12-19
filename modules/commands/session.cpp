@@ -450,8 +450,16 @@ struct Apply {
     }
     void check_effect(std::string_view type, int value) const {
         const auto* effect = devices.effect(type);
-        if (!effect) throw Error(ErrorCode::missing, "Unavailable effect");
+        if (!effect) {
+            if (devices.processor_effect(type)) throw Error(ErrorCode::invalid, "This effect has no scalar control. Set its parameters instead");
+            throw Error(ErrorCode::missing, "Unavailable effect");
+        }
         effect->checked_kernel(value);
+    }
+    Insert& processor_slot(std::uint64_t channel, SlotId id) {
+        auto& slot = get(chain(channel), id);
+        if (slot.state.type.empty()) throw Error(ErrorCode::invalid, "This insert has no device parameters");
+        return slot;
     }
     void operator()(const AddGroup& cmd) { project.groups.push_back({{allocate()}, cmd.name}); }
     void operator()(const RemoveGroup& cmd) { erase(project.groups, cmd.group); }
@@ -463,8 +471,29 @@ struct Apply {
         track.send_gain = cmd.gain;
     }
     void operator()(const AddInsert& cmd) {
+        if (devices.processor_effect(cmd.type)) {
+            if (cmd.value != 0) throw Error(ErrorCode::invalid, "Processor effects take no scalar value");
+            auto state = devices.effective_effect(devices.effect_defaults(cmd.type));
+            chain(cmd.channel).push_back({{allocate()}, cmd.type, 0, false, std::move(state)});
+            return;
+        }
         check_effect(cmd.type, cmd.value);
         chain(cmd.channel).push_back({{allocate()}, cmd.type, cmd.value});
+    }
+    void operator()(const SetInsertParameter& cmd) {
+        auto& slot = processor_slot(cmd.channel, cmd.slot);
+        auto candidate = devices.effective_effect(slot.state);
+        validate_parameter(devices.effect_parameter(candidate, cmd.parameter), cmd.value);
+        auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
+        if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = cmd.value;
+        else candidate.parameters.insert(position, {cmd.parameter, cmd.value});
+        slot.state = devices.effective_effect(candidate);
+    }
+    void operator()(const CheckpointInsertState& cmd) {
+        auto& slot = processor_slot(cmd.channel, cmd.slot);
+        if (slot.state.type != cmd.state.type || slot.state.schema != cmd.state.schema)
+            throw Error(ErrorCode::conflict, "The checkpoint belongs to a different effect");
+        slot.state = devices.effective_effect(cmd.state);
     }
     void operator()(const RemoveInsert& cmd) { erase(chain(cmd.channel), cmd.slot); }
     void operator()(const MoveInsert& cmd) {

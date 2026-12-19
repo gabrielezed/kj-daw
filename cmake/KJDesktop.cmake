@@ -70,6 +70,18 @@ if(WIN32)
                 "${CMAKE_BINARY_DIR}/kj-vst3-abi-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Instrument.vst3"
                 "${CMAKE_BINARY_DIR}/vst3-verification")
             set_tests_properties(vst3-abi-workflow PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 65)
+            juce_add_plugin(kj-vst3-effect-fixture COMPANY_NAME "KJ Tests"
+                PLUGIN_MANUFACTURER_CODE KjTs PLUGIN_CODE AbE1 IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE
+                FORMATS VST3 PRODUCT_NAME "KJ ABI Effect" COPY_PLUGIN_AFTER_BUILD FALSE)
+            target_compile_features(kj-vst3-effect-fixture PRIVATE cxx_std_20)
+            target_compile_definitions(kj-vst3-effect-fixture PRIVATE JUCE_VST3_CAN_REPLACE_VST2=0
+                JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+            target_sources(kj-vst3-effect-fixture PRIVATE "${PROJECT_SOURCE_DIR}/tests/vst3/effect_fixture.cpp")
+            target_link_libraries(kj-vst3-effect-fixture PRIVATE juce::juce_audio_processors)
+            add_test(NAME vst3-effect-workflow COMMAND kj-desktop --verify-vst3-effect
+                "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
+                "${CMAKE_BINARY_DIR}/vst3-verification")
+            set_tests_properties(vst3-effect-workflow PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 65)
         endif()
     endif()
     target_link_libraries(kj-desktop PRIVATE kj_platform)

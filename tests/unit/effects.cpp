@@ -1,0 +1,190 @@
+#include <kj/api.hpp>
+#include <kj/asset_media.hpp>
+#include <kj/persistence.hpp>
+#include <kj/playback.hpp>
+#include <kj/render.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <cmath>
+#include <fstream>
+#include <random>
+#include <sstream>
+
+namespace {
+using namespace kj;
+namespace fs = std::filesystem;
+
+std::atomic<int> effect_resets{};
+
+// A retained stereo insert: scales by its gain parameter and swaps channels when "swap" is set.
+class Scale final : public RetainedProcessor {
+public:
+    explicit Scale(const DeviceState& state) {
+        if (const auto* value = device_value(state, "gain")) gain = static_cast<float>(std::get<double>(*value));
+        if (const auto* value = device_value(state, "swap")) swap = std::get<bool>(*value);
+    }
+    ProcessorTiming activate() override { return {0, 8}; }
+    void reset() noexcept override { ++effect_resets; }
+    void process(ProcessorContext, std::span<const ProcessorEvent> events, std::span<float> left,
+                 std::span<float> right) noexcept override {
+        if (!events.empty()) return;
+        for (std::size_t i = 0; i < left.size(); ++i) {
+            const auto l = left[i] * gain, r = right[i] * gain;
+            left[i] = swap ? r : l;
+            right[i] = swap ? l : r;
+        }
+    }
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+
+private:
+    float gain{0.5f};
+    bool swap{};
+};
+
+constexpr ParameterDescriptor scale_parameters[]{
+    {"gain", "Gain", "normalized", ParameterKind::continuous, 0, 1, 0, 0.5},
+    {"swap", "Swap", "", ParameterKind::boolean, 0, 1, 1, false},
+};
+
+std::shared_ptr<const InstrumentProvider> scale_effect() {
+    auto provider = std::make_shared<InstrumentProvider>();
+    provider->id = "test.scale";
+    provider->name = "Scale";
+    provider->schema = 1;
+    provider->parameters = scale_parameters;
+    provider->create_processor = [](const DeviceState& state, ProcessorSetup) { return std::make_unique<Scale>(state); };
+    return provider;
+}
+
+std::shared_ptr<const AudioAssetContent> constant(std::uint32_t frames, std::int16_t level) {
+    const auto path = fs::current_path() / ("effects-constant-" + std::to_string(std::random_device{}()) + ".wav");
+    const std::uint32_t data = frames * 2;
+    std::vector<std::uint8_t> bytes{'R','I','F','F'};
+    const auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) bytes.push_back(static_cast<std::uint8_t>(v >> (8 * i))); };
+    const auto u16 = [&](std::uint16_t v) { bytes.push_back(static_cast<std::uint8_t>(v)); bytes.push_back(static_cast<std::uint8_t>(v >> 8)); };
+    u32(36 + data);
+    for (char c : std::string("WAVEfmt ")) bytes.push_back(static_cast<std::uint8_t>(c));
+    u32(16); u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16);
+    for (char c : std::string("data")) bytes.push_back(static_cast<std::uint8_t>(c));
+    u32(data);
+    for (std::uint32_t n = 0; n < frames; ++n) u16(static_cast<std::uint16_t>(level));
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    auto content = AssetMedia::import(path);
+    std::error_code ignored;
+    fs::remove(path, ignored);
+    return content;
+}
+
+TEST_CASE("Processor effects register separately from instruments", "[contract][architecture]") {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    catalog.admit_effect(scale_effect());
+    CHECK(catalog.processor_effect("test.scale"));
+    CHECK_FALSE(catalog.find("test.scale"));
+    CHECK(catalog.instruments().empty());
+    CHECK_THROWS_AS(catalog.admit_effect(scale_effect()), Error);
+    CHECK_THROWS_AS(catalog.admit(scale_effect()), Error);
+    const auto defaults = catalog.effect_defaults("test.scale");
+    CHECK(defaults.parameters.size() == 2);
+    CHECK(std::get<double>(*device_value(defaults, "gain")) == 0.5);
+
+    std::ostringstream discovery;
+    write_discovery(discovery, catalog, Discovery::routing);
+    const auto text = discovery.str();
+    CHECK(text.find("\"id\":\"test.scale\",\"name\":\"Scale\",\"kind\":\"processor\"") != std::string::npos);
+    CHECK(text.find("\"name\":\"inserts.set-parameter\"") != std::string::npos);
+}
+
+TEST_CASE("Processor inserts keep validated state, persist and process tracks and groups", "[contract][audio][persistence]") {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    catalog.admit_effect(scale_effect());
+    const auto content = constant(800, 16384);
+    Session session(Project{"Effects", 120'000, 1, {}}, catalog);
+    const Command setup[]{AdmitAudioAsset{"Tone", content}, AddTrack{"Audio"}, AddGroup{"Bus"}};
+    auto state = session.commit(0, setup).state;
+    const auto track = state.project->tracks[0].id;
+    const auto group = state.project->groups[0].id;
+    const Command place[]{SetTrackAudio{track, {1}, {0}}};
+    state = session.commit(state.revision, place).state;
+
+    std::istringstream add("KJ-EDIT 1\ninserts.add " + std::to_string(track.value) + " \"test.scale\" 0\n");
+    state = session.commit(state.revision, read_batch(add)).state;
+    const auto& slot = state.project->tracks[0].inserts.at(0);
+    CHECK(slot.state.type == "test.scale");
+    CHECK(slot.value == 0);
+    const auto id = slot.id;
+
+    const Command scalar[]{SetInsert{track.value, id, 3}};
+    CHECK_THROWS_AS(session.commit(state.revision, scalar), Error);
+    const Command valued[]{AddInsert{track.value, "test.scale", 4}};
+    CHECK_THROWS_AS(session.commit(state.revision, valued), Error);
+    std::istringstream invalid("KJ-EDIT 1\ninserts.set-parameter " + std::to_string(track.value) + ' ' +
+                               std::to_string(id.value) + " \"gain\" \"f:2\"\n");
+    CHECK_THROWS_AS(session.commit(state.revision, read_batch(invalid)), Error);
+    std::istringstream quarter("KJ-EDIT 1\ninserts.set-parameter " + std::to_string(track.value) + ' ' +
+                               std::to_string(id.value) + " \"gain\" \"f:0.25\"\n");
+    state = session.commit(state.revision, read_batch(quarter)).state;
+    CHECK(std::get<double>(*device_value(state.project->tracks[0].inserts[0].state, "gain")) == 0.25);
+
+    const Command bus[]{AddInsert{group.value, "test.scale", 0}, SetOutput{track, group}, SetTrackPan{track, -pan_limit}};
+    state = session.commit(state.revision, bus).state;
+    const auto bus_slot = state.project->groups[0].inserts.at(0);
+    auto checkpoint = bus_slot.state;
+    checkpoint.parameters.back().value = true;
+    const Command swap[]{CheckpointInsertState{group.value, bus_slot.id, checkpoint}};
+    state = session.commit(state.revision, swap).state;
+    CHECK(std::get<bool>(*device_value(state.project->groups[0].inserts[0].state, "swap")));
+    auto foreign = checkpoint;
+    foreign.type = "test.other";
+    const Command wrong[]{CheckpointInsertState{track.value, id, foreign}};
+    CHECK_THROWS_AS(session.commit(state.revision, wrong), Error);
+
+    std::stringstream wire;
+    write_project(wire, *state.project);
+    CHECK(wire.str().find("insert-device \"test.scale\" 1 2 0") != std::string::npos);
+    CHECK(read_project(wire) == *state.project);
+    // Decoded media stays with the session, so playback uses the committed project.
+    const auto& reopened = *state.project;
+
+    // The track insert scales by 0.25 before the hard-left pan. The group insert halves and swaps the sides.
+    effect_resets = 0;
+    const auto plan = prepare_playback(reopened, 8000, catalog);
+    REQUIRE(plan.effect_lanes.size() == 2);
+    CHECK(plan.effect_channels == std::vector<std::uint16_t>{0});
+    CHECK(plan.frames == 800 + 8);
+    const auto mix = prepare_mix(reopened, plan, true);
+    auto scratch = std::make_unique<MixScratch>();
+    std::array<float, 16> left{}, right{};
+    mix_stereo(plan, mix, 0, left, right, *scratch);
+    CHECK(left[3] == 0.0f);
+    CHECK(std::abs(right[3] - 0.5f * 0.25f * 0.5f) < 1e-5f);
+    mix_stereo(plan, mix, 16, left, right, *scratch);
+    CHECK(effect_resets == 2);
+    mix_stereo(plan, mix, 400, left, right, *scratch);
+    CHECK(effect_resets == 4);
+    // The effect channel keeps running after its region ends, inside the reported tail.
+    mix_stereo(plan, mix, 800, std::span(left).first(8), std::span(right).first(8), *scratch);
+    CHECK(effect_resets == 6);
+
+    auto bypassed = reopened;
+    bypassed.groups[0].inserts[0].bypass = true;
+    CHECK_FALSE(same_effect_lanes(reopened, bypassed));
+    CHECK(same_effect_lanes(reopened, reopened));
+    CHECK(uses_processor_effects(reopened, catalog));
+    CHECK_FALSE(uses_processor_effects(reopened, empty_device_catalog));
+    const auto fewer = prepare_playback(bypassed, 8000, catalog);
+    CHECK(fewer.effect_lanes.size() == 1);
+
+    // An unavailable effect is retained in the project and skipped by playback.
+    const auto missing = prepare_playback(reopened, 8000, empty_device_catalog);
+    CHECK(missing.effect_lanes.empty());
+    const auto silent_mix = prepare_mix(reopened, missing, true);
+    CHECK(silent_mix.routes.at(0).chain.empty());
+}
+
+} // namespace

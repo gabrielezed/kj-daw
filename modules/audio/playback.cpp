@@ -8,6 +8,7 @@
 #include <cmath>
 #include <numbers>
 #include <queue>
+#include <ranges>
 
 namespace kj {
 namespace {
@@ -48,6 +49,31 @@ bool same_audio_bindings(const Project& earlier, const Project& current) noexcep
     return true;
 }
 
+namespace {
+template<class Owner>
+bool same_lanes(const std::vector<Owner>& a, const std::vector<Owner>& b) {
+    const auto active = [](const Insert& slot) { return !slot.bypass && !slot.state.type.empty(); };
+    return std::ranges::equal(a, b, [&](const Owner& x, const Owner& y) {
+        return x.id == y.id && std::ranges::equal(x.inserts | std::views::filter(active), y.inserts | std::views::filter(active),
+            [](const Insert& p, const Insert& q) { return p.id == q.id && p.state == q.state; });
+    });
+}
+}
+
+bool same_effect_lanes(const Project& earlier, const Project& current) {
+    return same_lanes(earlier.tracks, current.tracks) && same_lanes(earlier.groups, current.groups);
+}
+
+bool uses_processor_effects(const Project& project, const DeviceCatalog& devices) {
+    const auto chain = [&](const std::vector<Insert>& slots) {
+        return std::ranges::any_of(slots, [&](const Insert& slot) {
+            return !slot.bypass && !slot.state.type.empty() && devices.processor_effect(slot.type);
+        });
+    };
+    return std::ranges::any_of(project.tracks, [&](const Track& track) { return chain(track.inserts); }) ||
+           std::ranges::any_of(project.groups, [&](const Group& group) { return chain(group.inserts); });
+}
+
 Tick playback_extent(const Project& project) {
     Tick extent{};
     const TempoIndex clock(project.tempos, 192000);
@@ -80,6 +106,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
     plan.frames = frame(plan.length);
     const auto schedule = source_occurrences(project, playback_max_occurrences, stop, preview);
+    std::uint64_t effect_tail{};
     for (const auto& track : project.tracks) {
         check_audio_stop(stop);
         const auto channel = plan.tracks.size();
@@ -132,7 +159,15 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             if (plan.voices.size() != initial) plan.tracks.push_back(track.id);
         };
         prepare_notes();
-        if (preview || track.regions.empty()) continue;
+        const auto effects = [&] {
+            if (!plan.tracks.empty() && plan.tracks.back() == track.id)
+                prepare_effects(plan, project, track.id.value, track.inserts, devices, preview != nullptr, offline, stop,
+                                domain, effect_tail);
+        };
+        if (preview || track.regions.empty()) {
+            effects();
+            continue;
+        }
         bool missing = false;
         for (const auto& region : track.regions) {
             const auto* media = find_asset(project, region.asset);
@@ -146,7 +181,12 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             plan.frames = std::max(plan.frames, end);
         }
         if (missing) plan.unavailable.push_back(track.id);
+        effects();
     }
+    for (const auto& group : project.groups)
+        prepare_effects(plan, project, group.id.value, group.inserts, devices, preview != nullptr, offline, stop, domain,
+                        effect_tail);
+    if (!plan.effect_lanes.empty()) plan.frames += effect_tail;
     std::stable_sort(plan.voices.begin(), plan.voices.end(), [&stop](const auto& a, const auto& b) {
         check_audio_stop(stop);
         return a.begin < b.begin;
@@ -289,19 +329,26 @@ float linear_gain(int gain) noexcept {
 
 MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force_production) {
     MixPlan mix{{}, linear_gain(project.master_gain)};
-    const auto chain = [&](const std::vector<Insert>& slots) {
-        std::vector<StereoKernel> kernels;
+    const auto chain = [&](std::uint64_t owner, const std::vector<Insert>& slots) {
+        std::vector<EffectStage> stages;
         for (const auto& slot : slots) {
             if (slot.bypass) continue;
+            if (!slot.state.type.empty()) {
+                const auto lane = std::ranges::find_if(plan.effect_lanes, [&](const auto& item) {
+                    return item->owner == owner && item->slot == slot.id;
+                });
+                if (lane != plan.effect_lanes.end()) stages.push_back({{}, lane->get()});
+                continue;
+            }
             const auto found = std::ranges::find(plan.effects, slot.type, &EffectProvider::id);
             if (found == plan.effects.end()) continue;
-            kernels.push_back((*found)->checked_kernel(slot.value));
+            stages.push_back({(*found)->checked_kernel(slot.value), nullptr});
         }
-        return kernels;
+        return stages;
     };
     if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group budget exceeded");
     for (const auto& group : project.groups)
-        mix.groups.push_back({group.id, linear_gain(group.gain), chain(group.inserts)});
+        mix.groups.push_back({group.id, linear_gain(group.gain), chain(group.id.value, group.inserts)});
     const auto destination = [&](GroupId id) -> std::size_t {
         if (!id.value) return max_groups;
         auto found = std::ranges::find(mix.groups, id, &GroupMix::id);
@@ -319,7 +366,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         if (mix.tracks.size() == plan.tracks.size()) break;
         if (track.id != plan.tracks[mix.tracks.size()]) continue;
         mix.routes.push_back({destination(track.output), destination(track.send), linear_gain(track.send_gain),
-                              chain(track.inserts)});
+                              chain(track.id.value, track.inserts)});
         if (!production) {
             // Express the historical live level in the same coefficient domain as production
             // so the first mix edit can interpolate from the actual previous output.
@@ -371,7 +418,14 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
             work.active[channels++] = item.channel;
         admitted = item.channel;
     }
+    for (const auto channel : plan.effect_channels)
+        if (channels < work.active.size()) work.active[channels++] = channel;
     std::sort(work.active.begin(), work.active.begin() + channels);
+    channels = static_cast<std::size_t>(std::unique(work.active.begin(), work.active.begin() + channels) - work.active.begin());
+    const auto apply = [&](const EffectStage& stage, std::span<float> a, std::span<float> b) {
+        if (stage.lane) process_effect(plan, *stage.lane, first, a, b);
+        else stage.kernel.process(stage.kernel.coefficient, a, b);
+    };
     const auto smoothing = ramp.elapsed < ramp.duration;
     const auto position = [&ramp](std::size_t sample) {
         return static_cast<float>(std::min<std::size_t>(ramp.elapsed + sample, ramp.duration)) /
@@ -429,7 +483,7 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
             other = std::span(work.right).first(left.size());
             std::ranges::copy(mono, other.begin());
         }
-        for (const auto& kernel : route.chain) kernel.process(kernel.coefficient, mono, other);
+        for (const auto& stage : route.chain) apply(stage, mono, other);
         auto* out_l = route.output == max_groups ? left.data() : work.buses[route.output].left.data();
         auto* out_r = route.output == max_groups ? right.data() : work.buses[route.output].right.data();
         StereoLevel peak;
@@ -455,7 +509,7 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         const auto& group = mix.groups[index];
         auto a = std::span(work.buses[index].left).first(left.size());
         auto b = std::span(work.buses[index].right).first(right.size());
-        for (const auto& kernel : group.chain) kernel.process(kernel.coefficient, a, b);
+        for (const auto& stage : group.chain) apply(stage, a, b);
         StereoLevel peak;
         for (std::size_t j = 0; j < left.size(); ++j) {
             const auto l = a[j] * group.gain;

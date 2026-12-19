@@ -32,6 +32,7 @@ public:
     std::function<void(Tick)> placePattern;
     std::function<void(juce::Point<int>)> properties;
     std::function<void()> split;
+    std::function<void(std::uint64_t)> open_fx;
     Timeline timeline;
     std::int64_t snap{ticks_per_quarter / 4};
     Tick playhead{};
@@ -64,6 +65,8 @@ public:
             if (y < lane_top() || y + 24 > getHeight()) continue;
             if (visible == switches.size()) {
                 auto& pair = switches.emplace_back(std::make_unique<Switches>());
+                addChildComponent(pair->fx);
+                pair->fx.onClick = [this, controls = pair.get()] { if (open_fx) open_fx(controls->id.value); };
                 for (auto* button : {&pair->mute, &pair->solo}) {
                     addChildComponent(button);
                     button->onClick = [this, controls = pair.get(), button] {
@@ -91,10 +94,19 @@ public:
             };
             bind(pair.mute, false, track.mix.mute, header_width - 56);
             bind(pair.solo, true, track.mix.solo, header_width - 29);
+            const auto active = std::ranges::count_if(track.inserts, [](const Insert& slot) { return !slot.bypass; });
+            pair.fx.setBounds(header_width - 87, y, 28, 24);
+            pair.fx.setVisible(true);
+            pair.fx.setToggleState(active > 0, juce::dontSendNotification);
+            const auto summary = "FX chain " + juce::String(track.name) + ": " + juce::String(static_cast<int>(active)) + " of " +
+                                 juce::String(static_cast<int>(track.inserts.size())) + " active";
+            pair.fx.setTitle(summary);
+            pair.fx.setTooltip(summary);
         }
         for (; visible < switches.size(); ++visible) {
             switches[visible]->mute.setVisible(false);
             switches[visible]->solo.setVisible(false);
+            switches[visible]->fx.setVisible(false);
         }
         repaint();
     }
@@ -125,7 +137,7 @@ public:
             g.fillRect(0, y, 5, lane_height - 1);
             text(g, juce::String(i + 1).paddedLeft('0', 2), {10, y + 4, 22, 21}, p.muted, 12, true);
             const int indent = paint_ancestry(g, track.parent, y);
-            text(g, track.name, {35 + indent, y + 4, header_width - 95 - indent, 21}, p.ink, 14, true);
+            text(g, track.name, {35 + indent, y + 4, header_width - 125 - indent, 21}, p.ink, 14, true);
             if (lane_height >= 40)
                 text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
             g.setColour(p.line);
@@ -468,7 +480,7 @@ public:
 private:
     WorkspaceState& state;
     Theme& theme;
-    struct Switches { TrackId id{}; Revision base{}; juce::TextButton mute{"M"}, solo{"S"}; };
+    struct Switches { TrackId id{}; Revision base{}; juce::TextButton mute{"M"}, solo{"S"}, fx{"FX"}; };
     std::vector<std::unique_ptr<Switches>> switches;
     int scroll_y{};
     ClipId hover;

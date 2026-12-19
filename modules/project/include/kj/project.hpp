@@ -74,11 +74,14 @@ struct TrackMix {
 
 inline constexpr std::size_t max_groups = 16, max_chain = 8, max_inserts = 128;
 
+// A static kernel insert uses value. A retained processor effect keeps its complete
+// configuration in state, whose type equals the insert type, and ignores value.
 struct Insert {
     SlotId id;
     std::string type;
     int value{};
     bool bypass{};
+    DeviceState state{};
     bool operator==(const Insert&) const = default;
 };
 

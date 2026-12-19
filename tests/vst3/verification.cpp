@@ -336,3 +336,70 @@ int verify_external_vst3(const juce::File& bundle, juce::File directory) {
         return 1;
     }
 }
+
+// Insert effects: discovery, admission as an effect, chain state, persistence and audible processing.
+int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
+    directory = directory.getNonexistentChildFile("vst3-effect-run", "");
+    if (directory.createDirectory().failed()) return 1;
+    const auto report = [&](juce::String line) { directory.getChildFile("result.txt").appendText(line + "\n"); };
+    try {
+        auto catalog = make_application_devices();
+        vst3::Host host(catalog);
+        const auto scan = vst3::scan_isolated(bundle, {});
+        require(scan.size() == 1 && !scan.front().description.isInstrument, "Expected exactly one effect class");
+        const auto type = host.admit(scan.front());
+        const auto* provider = catalog.processor_effect(type);
+        require(provider && !catalog.find(type), "The effect was not admitted as an insert effect");
+        require(host.has_editor(provider), "The effect editor is unavailable");
+        report("Admitted effect " + juce::String(type) + " with " +
+               juce::String(static_cast<int>(provider->parameters.size())) + " parameters.");
+        const auto gain = std::ranges::find(provider->parameters, "Gain", &ParameterDescriptor::label);
+        require(gain != provider->parameters.end(), "Gain parameter missing from discovery");
+
+        Session session(Project{"Effect chain", 120'000, 1, {}}, catalog);
+        auto state = session.commit(0, std::array<Command, 1>{AddTrack{"Synth"}}).state;
+        const auto track = state.project->tracks.front().id;
+        const auto clip = ClipId{session.commit(state.revision, std::array<Command, 1>{AddClip{track, "Phrase", {}, {1920}}}).created.front()};
+        state = session.commit(state.revision + 1, std::array<Command, 1>{AddNote{clip, {{0}, {960}, 60, 100}}}).state;
+        state = session.commit(state.revision, std::array<Command, 1>{AddInsert{track.value, type, 0}}).state;
+        const auto slot = state.project->tracks.front().inserts.front();
+        require(slot.state.type == type && !slot.state.opaque.empty(), "Insert did not capture the plug-in state");
+
+        ProcessorDomain domain;
+        const RenderConfig config{48'000, {}, true, &domain};
+        const auto peak = [&](const Project& project) {
+            const auto signal = render_production_signal(project, config, catalog).audio;
+            int level = 0;
+            for (const auto sample : signal.stereo) level = std::max(level, std::abs(int(sample)));
+            return level;
+        };
+        const auto bypassed = session.preview(state.revision, std::array<Command, 1>{BypassInsert{track.value, slot.id, true}}).state;
+        const auto dry = peak(*bypassed.project);
+        const auto half = peak(*state.project);
+        require(dry > 1000 && std::abs(half * 2 - dry) <= 4, "The effect did not apply its default gain");
+        std::istringstream edit("KJ-EDIT 1\ninserts.set-parameter " + std::to_string(track.value) + ' ' +
+                                std::to_string(slot.id.value) + " \"" + std::string(gain->id) + "\" \"f:0.25\"\n");
+        state = session.commit(state.revision, read_batch(edit)).state;
+        const auto quarter = peak(*state.project);
+        require(std::abs(quarter * 4 - dry) <= 8, "The edited gain parameter did not reach processing");
+        report("Dry peak " + juce::String(dry) + ", default gain " + juce::String(half) + ", edited gain " + juce::String(quarter) + ".");
+
+        const auto path = std::filesystem::path(directory.getChildFile("effect.kj").getFullPathName().toWideCharPointer());
+        ProjectStorage(path).save(*state.project);
+        const auto reopened = load_project(path);
+        require(reopened.tracks.front().inserts == state.project->tracks.front().inserts, "Insert state did not round-trip");
+        require(peak(reopened) == quarter, "The reopened project rendered a different effect result");
+
+        bool committed = false;
+        auto editor = host.make_editor(slot.state, [&](DeviceState, auto) { committed = true; }, [] {}, [](auto) {});
+        juce::DocumentWindow window("VST3 effect editor", juce::Colours::white, 0);
+        window.setContentOwned(editor.first.release(), true);
+        window.setVisible(true);
+        window.setVisible(false);
+        report("PASS effect discovery, admission, chain parameters, persistence, render and editor attachment.");
+        return 0;
+    } catch (const std::exception& error) {
+        report("FAIL " + juce::String(error.what()));
+        return 1;
+    }
+}

@@ -196,11 +196,12 @@ public:
                 }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 prepared->sources == project->sources &&
                 prepared->patterns == project->patterns && prepared->pattern_placements == project->pattern_placements &&
-                same_audio_bindings(*prepared, *project);
+                same_audio_bindings(*prepared, *project) && same_effect_lanes(*prepared, *project) &&
+                prepared->groups.size() == project->groups.size();
             if (!reuse && previewing) cancel_parameter_preview();
             std::shared_ptr<const PlaybackPlan> schedule;
             if (reuse) schedule = current->schedule;
-            else if (std::ranges::any_of(project->tracks, [this](const Track& track) {
+            else if (uses_processor_effects(*project, devices) || std::ranges::any_of(project->tracks, [this](const Track& track) {
                 const auto* provider = devices.resolve(track.instrument);
                 return provider && provider->create_processor;
             })) {
@@ -710,6 +711,7 @@ private:
             if (!same_schedule || !position.processed) {
                 frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
                 for (auto& lane : plan.processors) lane->next = ~std::uint64_t{};
+                for (auto& lane : plan.effect_lanes) lane->next = ~std::uint64_t{};
             }
             used_request = request;
         }
@@ -755,7 +757,7 @@ private:
             !cursor.publish(position, playback_tick(plan, next_frame), !live.loop_frames && next_frame == plan.frames)) {
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.
-            if (!plan.processors.empty()) frame = next_frame;
+            if (!plan.processors.empty() || !plan.effect_lanes.empty()) frame = next_frame;
             std::ranges::fill(output, 0.0f);
             std::ranges::fill(right, 0.0f);
             return;

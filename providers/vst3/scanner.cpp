@@ -111,8 +111,13 @@ juce::String scan_child(const juce::File& bundle) {
     juce::XmlElement response("instruments");
     response.setAttribute("sha256", juce::String(binary.digest));
     for (const auto* description : descriptions) {
-        if (!description->isInstrument) continue;
-        auto plugin = create(*description, {48'000, 256, 2, false});
+        std::unique_ptr<juce::AudioPluginInstance> plugin;
+        // Instruments must instantiate. Effect classes without a stereo insert layout are skipped.
+        if (description->isInstrument) plugin = create(*description, {48'000, 256, 2, false});
+        else {
+            try { plugin = create(*description, {48'000, 256, 2, false}); }
+            catch (const Error&) { continue; }
+        }
         auto xml = description->createXml();
         xml->setAttribute("type", juce::String(identity(preset(*plugin))));
         response.addChildElement(xml.release());
@@ -157,11 +162,11 @@ std::vector<ScanEntry> scan_isolated(const juce::File& bundle, std::stop_token s
         entry.fingerprint = digest.toStdString();
         if (child->getNumChildElements() || child->getNumAttributes() > 24 ||
             !child->hasTagName("PLUGIN") || !entry.description.loadFromXml(*child) ||
-            !entry.description.isInstrument || entry.description.pluginFormatName != "VST3" ||
+            entry.description.pluginFormatName != "VST3" ||
             !valid_name(entry.description.name.toStdString()) || entry.type.size() != 37 ||
             !entry.type.starts_with("vst3.") || !juce::String(entry.type.substr(5)).containsOnly("abcdef0123456789") ||
             std::ranges::any_of(result, [&](const auto& other) { return entry.type == other.type; }))
-            throw Error(ErrorCode::format, "Invalid or duplicate instrument class in scanner metadata");
+            throw Error(ErrorCode::format, "Invalid or duplicate plug-in class in scanner metadata");
         entry.description.fileOrIdentifier = bundle.getFullPathName();
         result.push_back(std::move(entry));
     }

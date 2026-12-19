@@ -21,7 +21,7 @@ public:
         details.setMultiLine(true);
         details.setScrollbarsShown(true);
         list.setModel(this);
-        list.setTitle("Discovered instruments");
+        list.setTitle("Discovered instruments and effects");
         admit.setEnabled(false);
         cancel.setEnabled(false);
         standard.onClick = [this] { start(default_locations()); };
@@ -86,7 +86,7 @@ private:
             entry.type = row->getStringAttribute("type").toStdString();
             entry.fingerprint = row->getStringAttribute("sha256").toStdString();
             if (row->getNumChildElements() || !entry.description.loadFromXml(*row) ||
-                !entry.description.isInstrument || entry.description.pluginFormatName != "VST3" ||
+                entry.description.pluginFormatName != "VST3" ||
                 !entry.type.starts_with("vst3.") || entry.type.size() != 37 || !valid_device_id(entry.type) ||
                 !valid_name(entry.description.name.toStdString()) || entry.fingerprint.size() != 64) continue;
             entries.push_back(std::move(entry));
@@ -117,7 +117,8 @@ private:
         if (selected) graphics.fillAll(juce::Colours::lightblue);
         graphics.setColour(juce::Colours::black);
         const auto& entry = entries[static_cast<std::size_t>(row)].description;
-        graphics.drawFittedText(entry.name + "  /  " + entry.manufacturerName + "  " + entry.version,
+        graphics.drawFittedText(juce::String(entry.isInstrument ? "Instrument  " : "Effect  ") + entry.name + "  /  " +
+                                    entry.manufacturerName + "  " + entry.version,
                                 6, 0, width - 12, height, juce::Justification::centredLeft, 1);
     }
 
@@ -128,16 +129,16 @@ private:
         if (selected < 0 || selected >= getNumRows()) return;
         const auto entry = entries[static_cast<std::size_t>(selected)];
         juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
-            "Allow this instrument for this KJ session?",
+            entry.description.isInstrument ? "Allow this instrument for this KJ session?" : "Allow this effect for this KJ session?",
             entry.description.name + "\n" + entry.description.fileOrIdentifier +
             "\nSHA-256 " + juce::String(entry.fingerprint) +
-            "\n\nAllowing this instrument runs its code inside KJ. Only allow binaries you trust. Instruments reporting an infinite tail use a five-second export cutoff.",
+            "\n\nAllowing this plug-in runs its code inside KJ. Only allow binaries you trust. Instruments reporting an infinite tail use a five-second export cutoff.",
             "Allow for this session", "Cancel", this,
             juce::ModalCallbackFunction::create([guard = SafePointer<ScanPanel>(this), entry](int allow) {
                 if (!guard || allow != 1) return;
                 try {
                     guard->host.admit(entry);
-                    guard->summary.setText(entry.description.name + " is available in Track Instrument.", juce::dontSendNotification);
+                    guard->summary.setText(entry.description.name + (entry.description.isInstrument ? " is available in Track Instrument." : " is available in the FX chain of every track and group."), juce::dontSendNotification);
                 } catch (const std::exception& error) {
                     guard->summary.setText(error.what(), juce::dontSendNotification);
                 }
@@ -202,7 +203,7 @@ private:
                 }
                 check();
                 scanned.status = juce::String(static_cast<int>(scanned.entries.size())) +
-                    " instrument(s) discovered. Select one to review and allow it.";
+                    " plug-in(s) discovered. Select one to review and allow it.";
             } catch (const std::exception& error) {
                 scanned.cancelled = true;
                 scanned.status = error.what();
@@ -238,7 +239,7 @@ private:
 
     Host& host;
     juce::TextButton standard{"Scan installed locations"}, choose{"Select location..."}, cancel{"Cancel"},
-        admit{"Review and allow instrument..."};
+        admit{"Review and allow plug-in..."};
     juce::Label summary;
     juce::ListBox list;
     juce::TextEditor details;

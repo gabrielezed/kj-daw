@@ -12,6 +12,11 @@ class Mixer final : public juce::Component {
     public:
         Strip(Mixer& workspace, TrackId track, bool bus = false) : id(track), mixer(workspace), is_group(bus) {
             addAndMakeVisible(name);
+            fx.onClick = [this] {
+                const auto channel = is_group ? group.value : id.value;
+                if (channel && mixer.open_fx) mixer.open_fx(channel);
+            };
+            if (id.value || is_group) addAndMakeVisible(fx);
             name.onClick = [this] {
                 if (is_group) { mixer.path.inspect(group); return; }
                 if (id.value == 0) return;
@@ -100,6 +105,9 @@ class Mixer final : public juce::Component {
             route = target == groups.end() ? "Master" : juce::String(target->name);
             const auto enabled = std::ranges::count_if(chain, [](const auto& item) { return !item.bypass; });
             inserts = "FX   " + juce::String(static_cast<int>(enabled)) + " / " + juce::String(static_cast<int>(chain.size()));
+            fx.setButtonText(chain.empty() ? juce::String("FX") : inserts);
+            fx.setToggleState(enabled > 0, juce::dontSendNotification);
+            fx.setTooltip("Open the FX chain");
         }
 
         void resized() override {
@@ -108,7 +116,9 @@ class Mixer final : public juce::Component {
             name.setBounds(area.removeFromTop(26));
             area.removeFromTop(3);
             instrument.setBounds(area.removeFromTop(24));
-            area.removeFromTop(49);
+            area.removeFromTop(3);
+            fx.setBounds(area.removeFromTop(24));
+            area.removeFromTop(22);
             auto switches = area.removeFromTop(26);
             mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
             solo.setBounds(switches.reduced(1, 0));
@@ -132,7 +142,7 @@ class Mixer final : public juce::Component {
             };
             line(master_strip ? "MAIN" : is_group ? "BUS" : "CH   " + juce::String(static_cast<juce::int64>(id.value)), 4, p.muted);
             if (master_strip) line("Master", 27, p.ink);
-            else { line(inserts, 80, p.muted); line("OUT  " + route, 102, p.ink); }
+            else line("OUT  " + route, 106, p.ink);
             if (master_strip) line("STEREO", 102, p.muted);
             const auto high_water = std::max(held.left, held.right);
             const bool overload = reading.clipping || high_water > 1.0f;
@@ -191,7 +201,7 @@ class Mixer final : public juce::Component {
         Mixer& mixer;
         bool is_group{};
         GroupId group{};
-        juce::TextButton name, instrument, mute{"Mute"}, solo{"Solo"};
+        juce::TextButton name, instrument, fx{"FX"}, mute{"Mute"}, solo{"Solo"};
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
             pan{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
         std::optional<Revision> gain_gesture, pan_gesture;
@@ -287,6 +297,7 @@ public:
     }
 
     std::function<void(TrackId)> edit_instrument;
+    std::function<void(std::uint64_t)> open_fx;
     std::function<void(const juce::String&)> report;
 
 private:

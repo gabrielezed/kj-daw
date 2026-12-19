@@ -761,9 +761,20 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == routing_list) {
         const auto slots = [&](const std::vector<Insert>& chain) {
             juce::Array<var> values;
-            for (const auto& slot : chain)
-                values.add(object({{"id", number(slot.id.value)}, {"type", juce::String(slot.type)},
-                    {"value", slot.value}, {"bypass", slot.bypass}, {"available", state.devices.effect(slot.type) != nullptr}}));
+            for (const auto& slot : chain) {
+                const bool processor = !slot.state.type.empty();
+                const bool available = processor ? state.devices.processor_effect(slot.type) != nullptr
+                                                 : state.devices.effect(slot.type) != nullptr;
+                auto item = object({{"id", number(slot.id.value)}, {"type", juce::String(slot.type)},
+                    {"kind", processor ? "processor" : "kernel"}, {"value", slot.value}, {"bypass", slot.bypass},
+                    {"available", available}});
+                if (processor) {
+                    std::ostringstream data;
+                    write_effect_state(data, slot.state);
+                    item.getDynamicObject()->setProperty("device", juce::JSON::parse(juce::String(data.str())));
+                }
+                values.add(item);
+            }
             return values;
         };
         struct Channels {

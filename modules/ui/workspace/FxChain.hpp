@@ -1,0 +1,251 @@
+#pragma once
+
+#include "../core/WorkspaceState.hpp"
+#include "../theme/Theme.hpp"
+
+namespace kj::ui {
+
+// The insert chain of one track or group, in processing order. Every control maps to an insert
+// command against the displayed revision. Plug-in editors are opened by the workspace.
+class FxChain final : public juce::Component {
+public:
+    std::function<void(Command, Revision)> apply;
+    std::function<void(std::uint64_t, SlotId)> open_editor;
+    std::function<bool(std::string_view)> has_editor;
+    std::function<void()> scan;
+
+    FxChain(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
+        setTitle("FX chain");
+        setWantsKeyboardFocus(true);
+        for (auto* child : std::array<juce::Component*, 9>{&heading, &add, &remove, &up, &down, &bypass, &edit, &control, &value})
+            addAndMakeVisible(child);
+        heading.setFont(font(15, true));
+        add.setTooltip("Add an effect to the end of the chain");
+        edit.setTooltip("Open the plug-in editor (double-click a slot)");
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto& row = rows[i];
+            addChildComponent(row.power);
+            addChildComponent(row.name);
+            row.power.setClickingTogglesState(false);
+            row.power.setTooltip("Enable or bypass this effect");
+            row.power.onClick = [this, i] {
+                select(static_cast<int>(i));
+                toggle_bypass();
+            };
+            row.name.onClick = [this, i] {
+                const auto now = juce::Time::getMillisecondCounter();
+                const bool twice = active == static_cast<int>(i) && now - clicked < 400;
+                clicked = now;
+                select(static_cast<int>(i));
+                if (twice) open_selected();
+            };
+        }
+        add.onClick = [this] { show_add_menu(); };
+        remove.onClick = [this] { if (current()) submit(RemoveInsert{owner, current()->id}); };
+        up.onClick = [this] { move(-1); };
+        down.onClick = [this] { move(1); };
+        bypass.onClick = [this] { toggle_bypass(); };
+        edit.onClick = [this] { open_selected(); };
+        value.setSliderStyle(juce::Slider::LinearHorizontal);
+        value.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+        value.onDragStart = [this] { gesture = base; };
+        value.onDragEnd = [this] {
+            if (!gesture || !current()) return;
+            const auto start = *gesture;
+            gesture.reset();
+            if (apply) apply(SetInsert{owner, current()->id, static_cast<int>(value.getValue())}, start);
+        };
+        value.onValueChange = [this] {
+            if (!gesture && current()) submit(SetInsert{owner, current()->id, static_cast<int>(value.getValue())});
+        };
+    }
+
+    std::uint64_t channel() const noexcept { return owner; }
+
+    void show(std::uint64_t channel_id) {
+        if (owner != channel_id) active = 0;
+        owner = channel_id;
+        refresh();
+    }
+
+    // Returns false once the displayed channel no longer exists.
+    bool refresh() {
+        const auto* chain = slots();
+        base = state.view.revision;
+        generation = state.generation;
+        if (!chain) {
+            for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); }
+            return false;
+        }
+        heading.setText("FX  /  " + juce::String(label()), juce::dontSendNotification);
+        count = static_cast<int>(chain->size());
+        if (active >= count) active = count - 1;
+        if (active < 0 && count) active = 0;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto& row = rows[i];
+            const bool used = static_cast<int>(i) < count;
+            row.power.setVisible(used);
+            row.name.setVisible(used);
+            if (!used) continue;
+            const auto& slot = (*chain)[i];
+            const auto name = describe(slot);
+            row.name.setButtonText(juce::String(static_cast<int>(i + 1)) + "   " + name + (slot.bypass ? "   (bypassed)" : ""));
+            row.name.setTitle("Insert " + juce::String(static_cast<int>(i + 1)) + " " + name);
+            row.name.setToggleState(static_cast<int>(i) == active, juce::dontSendNotification);
+            row.power.setButtonText(slot.bypass ? "off" : "on");
+            row.power.setToggleState(!slot.bypass, juce::dontSendNotification);
+            row.power.setTitle((slot.bypass ? "Enable " : "Bypass ") + name);
+        }
+        const auto* slot = current();
+        add.setEnabled(count < static_cast<int>(max_chain));
+        remove.setEnabled(slot != nullptr);
+        bypass.setEnabled(slot != nullptr);
+        bypass.setButtonText(slot && slot->bypass ? "Enable" : "Bypass");
+        up.setEnabled(slot && active > 0);
+        down.setEnabled(slot && active + 1 < count);
+        const auto* kernel = slot ? state.devices.effect(slot->type) : nullptr;
+        edit.setEnabled(slot && !slot->state.type.empty() && has_editor && has_editor(slot->type));
+        value.setVisible(kernel != nullptr);
+        if (kernel) {
+            control.setText(juce::String(std::string(kernel->control)), juce::dontSendNotification);
+            value.setRange(kernel->minimum, kernel->maximum, 1);
+            if (!gesture) value.setValue(slot->value, juce::dontSendNotification);
+        } else if (slot && !slot->state.type.empty()) {
+            control.setText(state.devices.processor_effect(slot->type)
+                ? juce::String("Plug-in effect. Edit opens its own interface.")
+                : juce::String("This plug-in is not allowed in this session. Scan and allow it to hear it."),
+                juce::dontSendNotification);
+        } else {
+            control.setText(slot ? "Unavailable effect" : "The chain is empty. Add an effect.", juce::dontSendNotification);
+        }
+        resized();
+        repaint();
+        return true;
+    }
+
+    void paint(juce::Graphics& g) override {
+        g.fillAll(theme.colors.panel);
+        g.setColour(theme.colors.line);
+        g.drawHorizontalLine(42, 0, static_cast<float>(getWidth()));
+    }
+
+    void resized() override {
+        auto area = getLocalBounds().reduced(10, 8);
+        heading.setBounds(area.removeFromTop(26));
+        area.removeFromTop(10);
+        auto bar = area.removeFromTop(28);
+        const auto width = bar.getWidth() / 6;
+        for (auto* button : {&add, &remove, &up, &down, &bypass, &edit}) button->setBounds(bar.removeFromLeft(width).reduced(2, 0));
+        area.removeFromTop(8);
+        for (auto& row : rows) {
+            auto line = area.removeFromTop(30).reduced(0, 2);
+            row.power.setBounds(line.removeFromLeft(44));
+            line.removeFromLeft(4);
+            row.name.setBounds(line);
+        }
+        area.removeFromTop(6);
+        control.setBounds(area.removeFromTop(24));
+        value.setBounds(area.removeFromTop(28));
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override {
+        if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) { remove.triggerClick(); return true; }
+        if (key == juce::KeyPress::upKey) { select(std::max(0, active - 1)); return true; }
+        if (key == juce::KeyPress::downKey) { select(std::min(count - 1, active + 1)); return true; }
+        if (key == juce::KeyPress::returnKey) { open_selected(); return true; }
+        return false;
+    }
+
+private:
+    struct Row { juce::TextButton power, name; };
+    WorkspaceState& state;
+    Theme& theme;
+    std::array<Row, max_chain> rows;
+    juce::Label heading, control;
+    juce::TextButton add{"+ Add FX"}, remove{"Remove"}, up{"Up"}, down{"Down"}, bypass{"Bypass"}, edit{"Edit"};
+    juce::Slider value;
+    std::optional<Revision> gesture;
+    std::uint64_t owner{}, generation{};
+    Revision base{};
+    int count{}, active{};
+    juce::uint32 clicked{};
+
+    const std::vector<Insert>* slots() const {
+        const auto& project = *state.view.project;
+        for (const auto& group : project.groups) if (group.id.value == owner) return &group.inserts;
+        for (const auto& track : project.tracks) if (track.id.value == owner) return &track.inserts;
+        return nullptr;
+    }
+    std::string label() const {
+        const auto& project = *state.view.project;
+        for (const auto& group : project.groups) if (group.id.value == owner) return "Group " + group.name;
+        for (const auto& track : project.tracks) if (track.id.value == owner) return track.name;
+        return {};
+    }
+    juce::String describe(const Insert& slot) const {
+        if (const auto* kernel = state.devices.effect(slot.type)) return juce::String(std::string(kernel->name));
+        if (const auto* processor = state.devices.processor_effect(slot.type)) return juce::String(std::string(processor->name));
+        return "Unavailable  " + juce::String(slot.type);
+    }
+    const Insert* current() const {
+        const auto* chain = slots();
+        return chain && active >= 0 && active < static_cast<int>(chain->size()) ? &(*chain)[static_cast<std::size_t>(active)] : nullptr;
+    }
+    void submit(Command command) {
+        if (generation == state.generation && apply) apply(std::move(command), base);
+    }
+    void select(int index) {
+        active = index;
+        refresh();
+    }
+    void move(int delta) {
+        const auto* slot = current();
+        const auto position = active + delta;
+        if (!slot || position < 0 || position >= count) return;
+        const auto id = slot->id;
+        active = position;
+        submit(MoveInsert{owner, id, static_cast<unsigned>(position)});
+    }
+    void toggle_bypass() {
+        if (const auto* slot = current()) submit(BypassInsert{owner, slot->id, !slot->bypass});
+    }
+    void open_selected() {
+        const auto* slot = current();
+        if (slot && !slot->state.type.empty() && open_editor) open_editor(owner, slot->id);
+    }
+    void show_add_menu() {
+        juce::PopupMenu menu;
+        const auto statics = state.devices.effects();
+        const auto processors = state.devices.processor_effects();
+        menu.addSectionHeader("Built-in");
+        if (statics.empty()) menu.addItem(-1, "None", false);
+        else for (std::size_t i = 0; i < statics.size(); ++i) menu.addItem(static_cast<int>(i + 1), juce::String(std::string(statics[i]->name)));
+        menu.addSectionHeader("VST3");
+        if (processors.empty()) menu.addItem(-1, "No effects allowed yet", false);
+        else for (std::size_t i = 0; i < processors.size(); ++i) {
+            const auto* p = processors[i];
+            menu.addItem(static_cast<int>(1000 + i), juce::String(std::string(p->name)) +
+                         (p->publisher.empty() ? juce::String() : "   /   " + juce::String(std::string(p->publisher))));
+        }
+        if (scan) {
+            menu.addSeparator();
+            menu.addItem(2000, "Scan for VST3 plug-ins...");
+        }
+        juce::Component::SafePointer<FxChain> guard(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&add),
+            [guard, statics, processors](int choice) {
+                if (!guard || choice <= 0) return;
+                if (choice == 2000) { if (guard->scan) guard->scan(); return; }
+                if (choice >= 1000 && static_cast<std::size_t>(choice - 1000) < processors.size()) {
+                    guard->active = guard->count;
+                    guard->submit(AddInsert{guard->owner, std::string(processors[static_cast<std::size_t>(choice - 1000)]->id), 0});
+                } else if (choice < 1000 && static_cast<std::size_t>(choice - 1) < statics.size()) {
+                    const auto* p = statics[static_cast<std::size_t>(choice - 1)];
+                    guard->active = guard->count;
+                    guard->submit(AddInsert{guard->owner, std::string(p->id), p->initial});
+                }
+            });
+    }
+};
+
+} // namespace kj::ui

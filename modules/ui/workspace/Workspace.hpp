@@ -8,6 +8,7 @@
 #include "../patterns/ChannelRack.hpp"
 #include "../transport/Transport.hpp"
 #include "Mixer.hpp"
+#include "FxChain.hpp"
 #include "AssetLibrary.hpp"
 #include <kj/wave_export.hpp>
 #ifdef _WIN32
@@ -175,6 +176,19 @@ private:
     bool synchronize_device(bool close);
     void close_device_editor();
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
+    std::function<bool(const InstrumentProvider*)> editor_available;
+    FxChain fx_chain{state, theme};
+    std::unique_ptr<juce::DocumentWindow> fx_window, fx_editor_window;
+    EditorSession fx_session;
+    std::uint64_t fx_owner{}, fx_editor_id{}, fx_generation{};
+    SlotId fx_slot{};
+    DeviceState fx_base;
+    bool applying_fx{};
+    void show_fx(std::uint64_t channel);
+    void show_fx_editor(std::uint64_t channel, SlotId);
+    void close_fx_editor();
+    void refresh_fx();
+    const Insert* find_insert(std::uint64_t channel, SlotId) const;
     juce::MenuBarComponent menu;
     class BrowserDivider final : public juce::Component {
     public:

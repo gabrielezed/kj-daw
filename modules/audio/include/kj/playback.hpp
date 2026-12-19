@@ -12,6 +12,9 @@ inline constexpr std::size_t playback_max_tracks = 8192;
 inline constexpr std::size_t playback_max_occurrences = 262'144;
 inline constexpr std::size_t playback_max_simultaneous = 64;
 inline constexpr std::size_t playback_block = 256;
+inline constexpr std::size_t playback_max_effect_lanes = 64;
+// Reported effect tails beyond this bound do not extend the arrangement.
+inline constexpr unsigned playback_effect_tail_seconds = 10;
 
 struct PlaybackVoice {
     std::uint64_t begin, end, tail_end;
@@ -24,6 +27,13 @@ struct ProcessorTrack : ProcessorLease {
     struct Event { std::uint64_t frame; ProcessorEvent message; };
     std::vector<Event> events;
     std::uint16_t channel{};
+    unsigned latency{};
+    std::uint64_t next{~std::uint64_t{}};
+};
+// A retained processor insert on one track or group. Latency is reported, not compensated.
+struct EffectLane : ProcessorLease {
+    std::uint64_t owner{};
+    SlotId slot{};
     unsigned latency{};
     std::uint64_t next{~std::uint64_t{}};
 };
@@ -57,6 +67,13 @@ struct PlaybackPlan {
     std::size_t processor_notes{};
     std::vector<const EffectProvider*> effects{};
     std::vector<PreparedRegion> regions{};
+    std::vector<std::unique_ptr<EffectLane>> effect_lanes{};
+    std::vector<std::uint16_t> effect_channels{};
+};
+
+struct EffectStage {
+    StereoKernel kernel{};
+    EffectLane* lane{};
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -64,13 +81,13 @@ struct StereoLevel { float left{}, right{}; };
 struct ChannelRoute {
     std::size_t output{max_groups}, send{max_groups};
     float send_gain{};
-    std::vector<StereoKernel> chain{};
+    std::vector<EffectStage> chain{};
 };
 
 struct GroupMix {
     GroupId id;
     float gain;
-    std::vector<StereoKernel> chain;
+    std::vector<EffectStage> chain;
 };
 
 struct MixPlan {
@@ -108,6 +125,9 @@ PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned
                               const Project* = nullptr);
 PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);
 bool same_audio_bindings(const Project&, const Project&) noexcept;
+// True when both projects request the same retained effect processors, so prepared lanes can be reused.
+bool same_effect_lanes(const Project&, const Project&);
+bool uses_processor_effects(const Project&, const DeviceCatalog&);
 MixPlan prepare_mix(const Project&, const PlaybackPlan&, bool force_production);
 float linear_gain(int gain) noexcept;
 Tick playback_extent(const Project&);

@@ -139,6 +139,11 @@ void validate(const Project& project) {
         for (const auto& insert : inserts) {
             check_id(insert.id);
             require(valid_device_id(insert.type), "Invalid effect ID");
+            if (!insert.state.type.empty()) {
+                validate_device_state(insert.state);
+                require(insert.state.type == insert.type && insert.value == 0 && insert.state.audio_bindings.empty(),
+                        "Invalid processor effect state");
+            }
         }
     };
     GroupId previous{};

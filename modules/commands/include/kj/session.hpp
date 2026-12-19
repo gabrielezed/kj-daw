@@ -52,6 +52,8 @@ struct RemoveInsert { std::uint64_t channel; SlotId slot; };
 struct MoveInsert { std::uint64_t channel; SlotId slot; unsigned position; };
 struct BypassInsert { std::uint64_t channel; SlotId slot; bool bypass; };
 struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
+struct SetInsertParameter { std::uint64_t channel; SlotId slot; std::string parameter; ParameterValue value; };
+struct CheckpointInsertState { std::uint64_t channel; SlotId slot; DeviceState state; };
 struct SetMasterGain { int gain; };
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
 struct ReattachAudioAsset { AudioAssetId asset; std::shared_ptr<const AudioAssetContent> content; };
@@ -119,7 +121,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              RemovePatternPlacement,
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
-                             RemoveAudioRegion>;
+                             RemoveAudioRegion, SetInsertParameter, CheckpointInsertState>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
