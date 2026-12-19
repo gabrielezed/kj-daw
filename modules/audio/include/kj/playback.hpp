@@ -99,6 +99,9 @@ struct EffectTap {
 struct EffectStage {
     StereoKernel kernel{};
     EffectLane* lane{};
+    // ADR-031: frames of compensated delay ahead of this stage. Its musical context trails the
+    // mix frame by this amount.
+    std::uint64_t upstream{};
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -197,8 +200,9 @@ void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float>
 // Equal-size output spans of at most playback_block frames. Track peaks accumulate at the post-pan tap.
 // With mix.latency D the output at frame F presents the arrangement at F - D and processing
 // continues until plan.frames + D. Callers that want the arrangement at T start from T and
-// discard the first D frames.
-void mix_stereo(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
+// discard the first D frames. Returns false, with a silent block, when a processor reports a
+// latency change; the plan's compensation is then invalid and the caller must stop or abort.
+bool mix_stereo(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
                 std::span<float> right, MixScratch&, std::span<StereoLevel> peaks = {},
                 const MixRamp& ramp = {}, EffectTap* tap = nullptr) noexcept;
 Tick playback_tick(const PlaybackPlan&, std::uint64_t frame) noexcept;

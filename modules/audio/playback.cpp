@@ -347,9 +347,14 @@ float linear_gain(int gain) noexcept {
 }
 
 namespace {
-std::uint64_t chain_latency(const std::vector<EffectStage>& chain) noexcept {
+// Records the delay ahead of each stage, starting from the chain input delay, and returns the
+// chain's own latency.
+std::uint64_t chain_latency(std::vector<EffectStage>& chain, std::uint64_t input = 0) noexcept {
     std::uint64_t total = 0;
-    for (const auto& stage : chain) if (stage.lane) total += stage.lane->latency;
+    for (auto& stage : chain) {
+        stage.upstream = input + total;
+        if (stage.lane) total += stage.lane->latency;
+    }
     return total;
 }
 
@@ -358,8 +363,6 @@ std::uint64_t chain_latency(const std::vector<EffectStage>& chain) noexcept {
 // direct track or group path. The master chain then adds its own latency to give D.
 void compensate(MixPlan& mix) {
     for (auto& route : mix.routes) route.chain_latency = chain_latency(route.chain);
-    for (auto& group : mix.groups) group.chain_latency = chain_latency(group.chain);
-    mix.master_chain_latency = chain_latency(mix.master_chain);
     for (const auto& route : mix.routes) {
         if (route.output != max_groups)
             mix.groups[route.output].input_latency = std::max(mix.groups[route.output].input_latency, route.chain_latency);
@@ -367,10 +370,12 @@ void compensate(MixPlan& mix) {
             mix.groups[route.send].input_latency = std::max(mix.groups[route.send].input_latency, route.chain_latency);
     }
     std::uint64_t master = 0;
+    for (auto& group : mix.groups) group.chain_latency = chain_latency(group.chain, group.input_latency);
     for (const auto& route : mix.routes)
         if (route.output == max_groups) master = std::max(master, route.chain_latency);
     for (const auto& group : mix.groups) master = std::max(master, group.input_latency + group.chain_latency);
     mix.master_input_latency = master;
+    mix.master_chain_latency = chain_latency(mix.master_chain, master);
     mix.latency = master + mix.master_chain_latency;
     if (mix.latency > playback_max_compensation_frames)
         throw Error(ErrorCode::limit, "Plug-in latency exceeds the 65536-frame compensation limit");
@@ -512,14 +517,15 @@ std::size_t EffectTap::read(std::span<float> l, std::span<float> r) noexcept {
     return count;
 }
 
-void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
+bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
                 std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
                 EffectTap* tap) noexcept {
     std::ranges::fill(left, 0.0f);
     std::ranges::fill(right, 0.0f);
     // Sources end at plan.frames. Compensated paths drain for mix.latency more frames.
     const auto end = plan.frames + mix.latency;
-    if (first >= end) return;
+    if (first >= end) return true;
+    bool timing_valid = true;
     const auto last = first + std::min<std::uint64_t>(left.size(), end - first);
     constexpr auto none = std::numeric_limits<std::uint16_t>::max();
     static_assert(MixScratch::block_occurrences < none && playback_max_tracks < none);
@@ -558,7 +564,7 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
     const auto apply = [&](const EffectStage& stage, std::span<float> a, std::span<float> b) {
         if (stage.lane) {
             if (monitored && stage.lane->slot.value == monitored) tap->write(a, b);
-            process_effect(plan, *stage.lane, first, a, b);
+            if (!process_effect(plan, *stage.lane, first, stage.upstream, a, b)) timing_valid = false;
         }
         else stage.kernel.process(stage.kernel.coefficient, a, b);
     };
@@ -593,7 +599,8 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         if (plugin) {
             std::ranges::fill(other, 0.0f);
             const auto count = static_cast<std::size_t>(last - first);
-            process_track(plan, *plan.processors[processor++], first, mono.first(count), other.first(count), work);
+            if (!process_track(plan, *plan.processors[processor++], first, mono.first(count), other.first(count), work))
+                timing_valid = false;
         }
         if (audio) {
             if (!plugin) std::ranges::copy(mono, other.begin());
@@ -699,6 +706,12 @@ void mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         left[i] *= gain;
         right[i] *= gain;
     }
+    if (!timing_valid) {
+        // ADR-031: a processor whose latency changed misaligns every compensated edge. Suppress the block.
+        std::ranges::fill(left, 0.0f);
+        std::ranges::fill(right, 0.0f);
+    }
+    return timing_valid;
 }
 
 Tick playback_tick(const PlaybackPlan& plan, std::uint64_t frame) noexcept {

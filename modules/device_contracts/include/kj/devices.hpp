@@ -183,6 +183,9 @@ struct RetainedProcessor {
     virtual void clear() {}
     virtual void process(ProcessorContext, std::span<const ProcessorEvent>,
                          std::span<float> left, std::span<float> right) noexcept = 0;
+    // Audio thread, bounded, after process(): true once the reported latency differs from the
+    // value activate() returned. The plan that admitted this processor is then invalid.
+    virtual bool timing_changed() const noexcept { return false; }
     virtual void deactivate() noexcept = 0;
     virtual DeviceState capture() const = 0; // Quiescent owner only.
 };

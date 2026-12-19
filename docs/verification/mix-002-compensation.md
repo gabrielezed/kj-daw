@@ -40,7 +40,15 @@ Effect tails now add up along each serial path: a track tail feeds its group cha
 
 CTest `vst3-effect-determinism` runs it on the KJ ABI Effect fixture, which must be deterministic.
 
+## Phase 2: dynamic latency and per-stage musical context
+
+- A processor whose reported latency changes after activation invalidates the plan. The affected block is silent, playback stops and the compensation is rebuilt with the new latency; `transport.latency` counts it in `timingChanges` and the transport error reads "A plug-in changed its latency...". Renders and exports fail with a conflict instead of writing misaligned audio.
+- Each effect stage receives the musical position of the audio it actually hears: the mix frame minus the delay ahead of it.
+- PASS Linux release 11/11 CTests (new unit tests for the stage context and the timing change) and desktop Debug 16/16 under Xvfb (`compensation-transport-workflow` now also changes a fake plug-in from 300 to 200 frames during playback and checks the stop and the rebuild).
+
 ### Manual Windows checks for the owner
 
 1. Run the probe on Pro-R 2 and attach `result.txt`.
 2. Render a project with Pro-R 2 on a track routed to a group with a delay on the master. Expected: the export does not cut the reverb tail of the group or master chain.
+3. With a plug-in that changes latency when you switch a mode (for example a linear-phase or look-ahead option), switch it during playback. Expected: playback stops, the status reports the latency change, and pressing Play again plays aligned with the new delay.
+4. A tempo-synced delay on a group or the master behind a latent insert stays in time with the beat.
