@@ -22,6 +22,8 @@ inline constexpr unsigned playback_effect_tail_seconds = 10;
 // all compensation delay lines in one mix are rejected above these limits.
 inline constexpr std::uint64_t playback_max_compensation_frames = 65'536;
 inline constexpr std::uint64_t playback_max_compensation_line_frames = 2'097'152;
+// ADR-031: live delay rings of active, pending and retiring graphs share one budget.
+inline constexpr std::uint64_t playback_compensation_pool_bytes = 48ULL * 1024 * 1024;
 
 struct PlaybackVoice {
     std::uint64_t begin, end, tail_end;
@@ -76,6 +78,11 @@ struct PlaybackPlan {
     std::vector<const EffectProvider*> effects{};
     std::vector<PreparedRegion> regions{};
     std::vector<std::unique_ptr<EffectLane>> effect_lanes{};
+    // Arrangement extension for effect tails: the longest track, group and master path of summed
+    // serial insert tails, capped at playback_effect_tail_seconds. True when a reported tail was
+    // unknown or a path exceeded the cap.
+    std::uint64_t effect_tail{};
+    bool effect_tail_truncated{};
     std::vector<std::uint16_t> effect_channels{};
 };
 
@@ -94,6 +101,9 @@ struct EffectTap {
 struct EffectStage {
     StereoKernel kernel{};
     EffectLane* lane{};
+    // ADR-031: frames of compensated delay ahead of this stage. Its musical context trails the
+    // mix frame by this amount.
+    std::uint64_t upstream{};
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -112,8 +122,35 @@ struct DelayLine {
 
 // Mutable delay state shared by the publications of one compensation layout.
 // Only the audio callback (or a single offline consumer) processes it.
+class CompensationPool {
+public:
+    explicit CompensationPool(std::uint64_t capacity) noexcept : limit(capacity) {}
+    bool reserve(std::uint64_t bytes) noexcept {
+        auto used = in_use.load(std::memory_order_relaxed);
+        do {
+            if (bytes > limit - used) return false;
+        } while (!in_use.compare_exchange_weak(used, used + bytes, std::memory_order_relaxed));
+        return true;
+    }
+    void release(std::uint64_t bytes) noexcept { in_use.fetch_sub(bytes, std::memory_order_relaxed); }
+    std::uint64_t used() const noexcept { return in_use.load(std::memory_order_relaxed); }
+    std::uint64_t capacity() const noexcept { return limit; }
+
+private:
+    std::uint64_t limit;
+    std::atomic<std::uint64_t> in_use{};
+};
+// The process-wide pool for live playback. Offline jobs are charged by job admission instead.
+CompensationPool& live_compensation_pool() noexcept;
+
 struct Compensation {
     std::vector<DelayLine> lines;
+    CompensationPool* pool{};
+    std::uint64_t reserved{}; // Bytes held in pool until the graph is destroyed.
+    Compensation() = default;
+    Compensation(const Compensation&) = delete;
+    Compensation& operator=(const Compensation&) = delete;
+    ~Compensation() { if (pool) pool->release(reserved); }
     void reset() noexcept { for (auto& line : lines) line.reset(); }
 };
 
@@ -185,15 +222,17 @@ bool same_audio_bindings(const Project&, const Project&) noexcept;
 bool same_effect_lanes(const Project&, const Project&);
 bool uses_processor_effects(const Project&, const DeviceCatalog&);
 // Allocates compensation delay lines. Throws a limit error above the compensation bounds.
-MixPlan prepare_mix(const Project&, const PlaybackPlan&, bool force_production);
+// With a pool, the delay rings are charged to it and a full pool rejects the mix with a limit error.
+MixPlan prepare_mix(const Project&, const PlaybackPlan&, bool force_production, CompensationPool* pool = nullptr);
 float linear_gain(int gain) noexcept;
 Tick playback_extent(const Project&);
 void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float> output) noexcept;
 // Equal-size output spans of at most playback_block frames. Track peaks accumulate at the post-pan tap.
 // With mix.latency D the output at frame F presents the arrangement at F - D and processing
 // continues until plan.frames + D. Callers that want the arrangement at T start from T and
-// discard the first D frames.
-void mix_stereo(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
+// discard the first D frames. Returns false, with a silent block, when a processor reports a
+// latency change; the plan's compensation is then invalid and the caller must stop or abort.
+bool mix_stereo(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
                 std::span<float> right, MixScratch&, std::span<StereoLevel> peaks = {},
                 const MixRamp& ramp = {}, EffectTap* tap = nullptr) noexcept;
 Tick playback_tick(const PlaybackPlan&, std::uint64_t frame) noexcept;

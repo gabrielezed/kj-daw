@@ -233,7 +233,7 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
     return {config.sample_rate, 2, frames, render.start, render.work, levels.left_over, levels.right_over,
             render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
             sizeof(MixScratch) + playback_block * 2 * (sizeof(float) + sizeof(std::int16_t)),
-            assets.decoded, assets.encoded, render.mix.latency};
+            assets.decoded, assets.encoded, render.mix.latency, render.plan.effect_tail, render.plan.effect_tail_truncated};
 }
 
 void save_wave(const fs::path& path, const OfflineAudio& audio) {

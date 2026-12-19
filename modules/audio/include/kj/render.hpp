@@ -42,6 +42,8 @@ struct ReferenceSignal {
     std::uint64_t over_range_samples;
     std::uint64_t left_over_range{}, right_over_range{};
     std::uint64_t compensation_frames{}; // Plug-in delay drained and discarded beyond the range.
+    std::uint64_t effect_tail_frames{};  // Path-summed effect tail appended to a full render.
+    bool effect_tail_truncated{};
 };
 
 struct AudioCancelled {};

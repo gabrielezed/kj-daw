@@ -36,8 +36,10 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
         lane->slot = slot.id;
         const auto timing = lane->acquire(*provider, devices.effective_effect(slot.state),
                                           {plan.rate, playback_block, 2, offline}, domain, stop);
+        // Serial inserts add their tails. Unknown or infinite tails consume the whole cap.
         const auto cap = std::uint64_t{plan.rate} * playback_effect_tail_seconds;
-        tail = std::max(tail, timing.tail < 0 ? cap : std::min<std::uint64_t>(cap, static_cast<std::uint64_t>(timing.tail)));
+        tail = std::min(cap, tail + (timing.tail < 0 ? cap : std::min<std::uint64_t>(cap, static_cast<std::uint64_t>(timing.tail))));
+        if (timing.tail < 0 || static_cast<std::uint64_t>(timing.tail) > cap) plan.effect_tail_truncated = true;
         lane->latency = timing.latency;
         plan.effect_lanes.push_back(std::move(lane));
         any = true;
@@ -49,14 +51,28 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
     }
 }
 
-void process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t first,
+// The stage hears the arrangement `upstream` frames behind the mix frame (ADR-031), so its
+// musical context is offset by that delay and split at tempo and meter boundaries.
+bool process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t first, std::uint64_t upstream,
                     std::span<float> left, std::span<float> right) noexcept {
     if (first != lane.next) lane.instance->reset();
-    const auto boundary = std::ranges::upper_bound(plan.boundaries, first, {}, &MusicalBoundary::frame);
-    const auto& musical = *std::prev(boundary);
-    lane.instance->process({first, plan.timing.tick({first}), musical.tempo, musical.meter.numerator,
-                            musical.meter.denominator, plan.looping}, {}, left, right);
     lane.next = first + left.size();
+    for (auto mixed = first; !left.empty();) {
+        // Until the delayed signal arrives the stage processes silence at position zero.
+        const auto arrived = mixed >= upstream;
+        const auto frame = arrived ? mixed - upstream : 0;
+        const auto boundary = std::ranges::upper_bound(plan.boundaries, frame, {}, &MusicalBoundary::frame);
+        const auto& musical = *std::prev(boundary);
+        auto count = left.size();
+        if (!arrived) count = std::min(count, static_cast<std::size_t>(upstream - mixed));
+        else if (boundary != plan.boundaries.end()) count = std::min(count, static_cast<std::size_t>(boundary->frame - frame));
+        lane.instance->process({frame, plan.timing.tick({frame}), musical.tempo, musical.meter.numerator,
+                                musical.meter.denominator, plan.looping}, {}, left.first(count), right.first(count));
+        mixed += count;
+        left = left.subspan(count);
+        right = right.subspan(count);
+    }
+    return !lane.instance->timing_changed();
 }
 
 void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, const DeviceState& state,
@@ -127,7 +143,7 @@ void check_combined_polyphony(const PlaybackPlan& plan, std::stop_token stop) {
     }
 }
 
-void process_track(const PlaybackPlan& plan, ProcessorTrack& lane, std::uint64_t first,
+bool process_track(const PlaybackPlan& plan, ProcessorTrack& lane, std::uint64_t first,
                    std::span<float> left, std::span<float> right, MixScratch& work) noexcept {
     const auto run = [&](std::uint64_t frame, std::span<float> l, std::span<float> r) {
         auto event = std::ranges::lower_bound(lane.events, frame, {}, &ProcessorTrack::Event::frame);
@@ -159,6 +175,7 @@ void process_track(const PlaybackPlan& plan, ProcessorTrack& lane, std::uint64_t
     }
     run(first + lane.latency, left, right);
     lane.next = first + left.size();
+    return !lane.instance->timing_changed();
 }
 
 } // namespace

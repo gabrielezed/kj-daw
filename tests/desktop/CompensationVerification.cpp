@@ -17,12 +17,14 @@ namespace fs = std::filesystem;
 
 std::thread::id owner;
 std::atomic<int> clears{}, foreign_clears{};
+std::atomic<unsigned> reported{300}; // Latency the running plug-in reports now.
 
 // A fixed delay whose history can only be cleared on the host owner, like a hosted VST3.
 class OwnerDelay final : public RetainedProcessor {
 public:
     explicit OwnerDelay(unsigned frames) : left(frames), right(frames) {}
     ProcessorTiming activate() override { return {static_cast<unsigned>(left.size()), 0}; }
+    bool timing_changed() const noexcept override { return reported.load() != left.size(); }
     void reset() noexcept override {} // Notes only. Leaves the delay history in place.
     void clear() override {
         if (std::this_thread::get_id() != owner) ++foreign_clears;
@@ -81,7 +83,7 @@ int verify_compensation() {
         provider->name = "Owner delay";
         provider->schema = 1;
         provider->affinity = {false, false, false, false, false, true};
-        provider->create_processor = [](const DeviceState&, ProcessorSetup) { return std::make_unique<OwnerDelay>(300); };
+        provider->create_processor = [](const DeviceState&, ProcessorSetup) { return std::make_unique<OwnerDelay>(reported.load()); };
         DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
         catalog.admit_effect(provider);
 
@@ -154,7 +156,23 @@ int verify_compensation() {
         require(std::ranges::count_if(stream, [](float v) { return std::abs(v) > 1e-6f; }) == 1,
                 "The compensated paths did not sum into a single impulse");
         require(transport.position().value > 0, "The presented cursor did not advance");
-        std::cout << "PASS compensation transport: D=300, owner clears " << clears.load() << ", aligned impulse at 310\n";
+
+        // The plug-in changes its latency while playing: the block is suppressed, playback stops and the
+        // plan is rebuilt from a fresh instance with the new delay.
+        reported = 200;
+        stream.clear();
+        run(1);
+        require(std::ranges::all_of(stream, [](float v) { return v == 0.0f; }), "The block with a stale delay was not suppressed");
+        require(transport.latency_status().timing_faults == 1, "The timing change was not counted");
+        for (int i = 0; i < 400 && (transport.observation().mode == TransportMode::playing || !transport.plan_ready() ||
+                                    transport.latency_report().latency != 200); ++i) {
+            transport.update(project);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        require(transport.observation().mode != TransportMode::playing, "Playback continued after a timing change");
+        require(transport.latency_report().latency == 200, "The compensation was not rebuilt with the new latency");
+        require(transport.error().contains("latency"), "The timing change was not reported");
+        std::cout << "PASS compensation transport: D=300, owner clears " << clears.load() << ", aligned impulse at 310, timing change rebuilt D=200\n";
         transport.stop();
         transport.begin_shutdown();
         for (int i = 0; i < 400 && !transport.drained(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));

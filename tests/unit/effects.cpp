@@ -156,7 +156,10 @@ TEST_CASE("Processor inserts keep validated state, persist and process tracks an
     const auto plan = prepare_playback(reopened, 8000, catalog);
     REQUIRE(plan.effect_lanes.size() == 2);
     CHECK(plan.effect_channels == std::vector<std::uint16_t>{0});
-    CHECK(plan.frames == 800 + 8);
+    // The track insert feeds the group insert, so their 8-frame tails add along the path.
+    CHECK(plan.frames == 800 + 8 + 8);
+    CHECK(plan.effect_tail == 16);
+    CHECK_FALSE(plan.effect_tail_truncated);
     const auto mix = prepare_mix(reopened, plan, true);
     auto scratch = std::make_unique<MixScratch>();
     std::array<float, 16> left{}, right{};

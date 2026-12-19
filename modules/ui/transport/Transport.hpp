@@ -192,14 +192,14 @@ public:
     struct LatencyStatus {
         std::uint64_t latency{};
         const char* state{"idle"};
-        std::uint64_t clears{};
+        std::uint64_t clears{}, timing_faults{};
     };
     LatencyStatus latency_status() const {
         const auto ready = plan_ready();
         constexpr std::array states{"presenting", "clearing", "warming"};
         const auto playing = observation().mode == TransportMode::playing;
         return {ready ? current->mix.latency : 0, ready && playing ? states[std::min(2u, compensation_state.load())] : "idle",
-                clear_count.load()};
+                clear_count.load(), timing_faults.load()};
     }
 
     // The applied compensation of the published schedule and mix. Message thread.
@@ -232,6 +232,15 @@ public:
     void update(std::shared_ptr<const Project> project) {
         if (closing) return;
         service_clear();
+        if (timing_halt.load(std::memory_order_acquire)) {
+            // ADR-031: a processor changed its latency. Stop, rebuild the compensation from freshly
+            // activated processors and report it. The audio thread stays silent until then.
+            stop();
+            timing_rebuild = true;
+            prepared.reset();
+            ++requested;
+            timing_halt.store(false, std::memory_order_release);
+        }
         const auto epoch = device_epoch.load();
         if (epoch != observed_epoch) {
             observed_epoch = epoch;
@@ -269,7 +278,7 @@ public:
         if (rate == 0 || (prepared == project && prepared_rate == rate && prepared_epoch == epoch &&
                           (!current || current->generation == requested))) return;
         try {
-            const auto reuse = current && rate == prepared_rate && prepared &&
+            const auto reuse = current && !timing_rebuild && rate == prepared_rate && prepared &&
                 std::ranges::equal(prepared->tracks, project->tracks, [](const Track& a, const Track& b) {
                     return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips &&
                            a.regions == b.regions;
@@ -304,14 +313,15 @@ public:
             if (device_epoch.load() != epoch) return;
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
-            auto mix = prepare_mix(*project, *schedule, pattern != nullptr);
+            auto mix = prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
             // Same schedule and delay layout: keep the running delay lines so a gain or pan change stays continuous.
             if (reuse && mix.compensation && same_compensation(current->mix, mix)) mix.compensation = current->mix.compensation;
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
                 reuse ? current->schedule_id : ++schedule_generation, loop_frames, requested, epoch, source_revision});
             if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
             publish(std::move(next), reuse);
-            last_error.clear();
+            last_error = std::exchange(timing_rebuild, false)
+                ? "A plug-in changed its latency. Playback stopped and delay compensation was rebuilt." : "";
             plan_failed = false;
         } catch (const std::exception& e) {
             pause();
@@ -619,7 +629,7 @@ private:
                 auto ready = std::move(preview_job);
                 if (!ready->worker.get_stop_token().stop_requested() && epoch == preview_epoch) {
                     if (ready->failure) std::rethrow_exception(ready->failure);
-                    auto mix = prepare_mix(*ready->source, *ready->result, true);
+                    auto mix = prepare_mix(*ready->source, *ready->result, true, &live_compensation_pool());
                     auto preview = std::make_unique<Audition>(Audition{{}, ready->rate, ready->result, std::move(mix)});
                     preview->note.frames = std::min<std::uint64_t>(ready->result->frames, 2ULL * ready->rate) +
                                            preview->mix.latency;
@@ -677,6 +687,10 @@ private:
     std::atomic<const PlaybackPlan*> clear_schedule{};
     std::atomic<std::uint64_t> clear_count{};
     std::atomic<unsigned> compensation_state{}; // 0 presenting or idle, 1 clearing, 2 warming up
+    // Audio thread raises after a processor timing change; the message thread stops and rebuilds.
+    std::atomic<bool> timing_halt{};
+    std::atomic<std::uint64_t> timing_faults{};
+    bool timing_rebuild{};
     bool attempted{}, device_failed{}, plan_failed{};
     juce::String last_error;
     std::unique_ptr<Audition> current_preview;
@@ -823,6 +837,11 @@ private:
         const auto& plan = *live.schedule;
         const auto channels = plan.tracks.size();
         auto& work = *mixer;
+        if (timing_halt.load(std::memory_order_acquire)) {
+            std::ranges::fill(output, 0.0f);
+            std::ranges::fill(right, 0.0f);
+            return;
+        }
         const auto request = position.generation;
         const auto same_schedule = used_schedule == live.schedule_id;
         // ADR-031 transport epoch: play, seek, restart, schedule replacement and a changed
@@ -885,8 +904,17 @@ private:
             if (live.loop_frames) count = static_cast<std::size_t>(std::min<std::uint64_t>(count, live.loop_frames - next_frame));
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
-            mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
-                {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames}, tap.get());
+            if (!mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
+                    {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames}, tap.get())) {
+                // The compensation no longer matches the processors. Suppress the callback, hold the
+                // cursor and invalidate the epoch.
+                continuous = false;
+                timing_faults.fetch_add(1, std::memory_order_relaxed);
+                timing_halt.store(true, std::memory_order_release);
+                std::ranges::fill(output, 0.0f);
+                std::ranges::fill(right, 0.0f);
+                return;
+            }
             if (warmup) {
                 // The first D frames after a discontinuity precede the presented position.
                 const auto silent = static_cast<std::size_t>(std::min<std::uint64_t>(warmup, count));

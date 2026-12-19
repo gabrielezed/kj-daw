@@ -26,4 +26,30 @@ Record PASS, FAIL or NOT RUN for each step with the build hash.
 
 ## Boundaries
 
-Phase 1 deviations are listed in [ADR-031](../decisions/0031-serial-compensation-proposal.md#phase-1-implementation). The Pro-R 2 run-to-run variability in [MIX-002 Windows foundation](windows-mix-foundation.md) is not addressed here.
+Phase 1 deviations are listed in [ADR-031](../decisions/0031-serial-compensation-proposal.md#phase-1-implementation). The Pro-R 2 run-to-run variability in [MIX-002 Windows foundation](windows-mix-foundation.md) is not addressed here; phase 2 adds a probe for it (below).
+
+## Phase 2: cascaded tails and the determinism probe
+
+Effect tails now add up along each serial path: a track tail feeds its group chain and the master chain, fan-in takes the longest input, and the sum is capped at 10 seconds. An unknown or over-long tail is reported as truncated. Renders describe `effectTailFrames` and `effectTailTruncated`.
+
+`KJ.exe --verify-effect-determinism "<effect .vst3>" "<disposable directory>"` (verification build) renders the same wet hit project with fresh plug-in instances, three times at 256-frame blocks and once each at 64, 97 and 128. It writes `result.txt` and ends with one `RESULT` line:
+
+- `deterministic`: exit code 0.
+- `fresh instances differ at a fixed block size`: the plug-in carries internal state or randomness; exit code 2.
+- `block partitions differ`: processing depends on the host block size; exit code 2.
+
+CTest `vst3-effect-determinism` runs it on the KJ ABI Effect fixture, which must be deterministic.
+
+## Phase 2: dynamic latency and per-stage musical context
+
+- A processor whose reported latency changes after activation invalidates the plan. The affected block is silent, playback stops and the compensation is rebuilt with the new latency; `transport.latency` counts it in `timingChanges` and the transport error reads "A plug-in changed its latency...". Renders and exports fail with a conflict instead of writing misaligned audio.
+- Each effect stage receives the musical position of the audio it actually hears: the mix frame minus the delay ahead of it.
+- Live delay rings share a 48 MiB pool across all live graphs; `transport.latency` reports `poolBytes` and `poolCapacityBytes`.
+- PASS Linux release 11/11 CTests (new unit tests for the stage context and the timing change) and desktop Debug 16/16 under Xvfb (`compensation-transport-workflow` now also changes a fake plug-in from 300 to 200 frames during playback and checks the stop and the rebuild).
+
+### Manual Windows checks for the owner
+
+1. Run the probe on Pro-R 2 and attach `result.txt`.
+2. Render a project with Pro-R 2 on a track routed to a group with a delay on the master. Expected: the export does not cut the reverb tail of the group or master chain.
+3. With a plug-in that changes latency when you switch a mode (for example a linear-phase or look-ahead option), switch it during playback. Expected: playback stops, the status reports the latency change, and pressing Play again plays aligned with the new delay.
+4. A tempo-synced delay on a group or the master behind a latent insert stays in time with the beat.

@@ -225,6 +225,7 @@ var describe_render(const RenderDescription& render) {
             {"durationSeconds", static_cast<double>(render.frames) / render.sample_rate}})},
         {"scheduledNoteFrames", number(render.scheduled_note_frames)},
         {"compensationFrames", number(render.compensation_frames)},
+        {"effectTailFrames", number(render.effect_tail_frames)}, {"effectTailTruncated", render.effect_tail_truncated},
         {"wholeRenderPreClampOverRangeSamples", number(render.over_range_samples)}});
     if (stereo) {
         result["format"].getDynamicObject()->setProperty("layout", "left-right-interleaved");
@@ -750,6 +751,9 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"available", report.available}, {"sampleRateHz", int(report.rate)},
             {"latencyFrames", number(report.latency)}, {"maximumFrames", number(playback_max_compensation_frames)},
             {"state", status.state}, {"historyClears", number(status.clears)},
+            {"timingChanges", number(status.timing_faults)},
+            {"poolBytes", number(live_compensation_pool().used())},
+            {"poolCapacityBytes", number(live_compensation_pool().capacity())},
             {"master", object({{"inputFrames", number(report.master_input)}, {"chainFrames", number(report.master_chain)}})},
             {"tracks", tracks}, {"groups", groups}, {"inserts", inserts}}));
     }

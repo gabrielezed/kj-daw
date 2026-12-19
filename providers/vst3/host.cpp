@@ -254,6 +254,9 @@ public:
         std::transform(block.getReadPointer(1), block.getReadPointer(1) + right.size(), right.begin(), clean);
     }
 
+    // JUCE stores the reported latency in a plain field that restartComponent updates.
+    bool timing_changed() const noexcept override { return plugin->getLatencySamples() != fixed_latency; }
+
     void deactivate() noexcept override { plugin->releaseResources(); }
     DeviceState capture() const override { return definition->capture(*plugin); }
 

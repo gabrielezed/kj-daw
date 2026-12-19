@@ -115,6 +115,8 @@ ReferenceSignal render_production_signal(const Project& project, const RenderCon
     signal.right_over_range = levels.right_over;
     signal.over_range_samples = levels.left_over + levels.right_over;
     signal.compensation_frames = render.mix.latency;
+    signal.effect_tail_frames = render.plan.effect_tail;
+    signal.effect_tail_truncated = render.plan.effect_tail_truncated;
     return signal;
 }
 
@@ -187,7 +189,8 @@ ProductionLevels process_production_render(const ProductionRender& render, std::
         check_audio_stop(stop);
         const auto boundary = block < start ? start : end;
         const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, boundary - block));
-        mix_stereo(render.plan, render.mix, block, std::span(left).first(frames), std::span(right).first(frames), scratch);
+        if (!mix_stereo(render.plan, render.mix, block, std::span(left).first(frames), std::span(right).first(frames), scratch))
+            throw Error(ErrorCode::conflict, "A plug-in changed its latency during the render. Render again to use the new delay");
         if (block < start) { block += frames; continue; }
         const auto quantize = [](float sample, std::uint64_t& over) {
             over += sample < -1.0f || sample > 1.0f;

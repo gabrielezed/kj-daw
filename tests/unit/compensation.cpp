@@ -253,3 +253,158 @@ TEST_CASE("Offline renders start from fresh history without owner clears", "[uni
 }
 
 } // namespace
+
+namespace {
+using namespace kj;
+
+// Fixed latency zero, fixed reported tail.
+class Tail final : public RetainedProcessor {
+public:
+    explicit Tail(std::int64_t frames) : frames(frames) {}
+    ProcessorTiming activate() override { return {0, frames}; }
+    void reset() noexcept override {}
+    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept override {}
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+private:
+    std::int64_t frames;
+};
+
+std::shared_ptr<const InstrumentProvider> tail_effect(std::string_view id, std::int64_t frames) {
+    auto provider = std::make_shared<InstrumentProvider>();
+    provider->id = id;
+    provider->name = "Tail";
+    provider->schema = 1;
+    provider->create_processor = [frames](const DeviceState&, ProcessorSetup) { return std::make_unique<Tail>(frames); };
+    return provider;
+}
+
+TEST_CASE("Effect tails add along serial paths and take the maximum at fan-in", "[unit][audio][compensation]") {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    for (const auto& [id, frames] : {std::pair{"test.t100", std::int64_t{100}}, {"test.t40", std::int64_t{40}},
+                                     {"test.t7", std::int64_t{7}}, {"test.unknown", std::int64_t{-1}}})
+        catalog.admit_effect(tail_effect(id, frames));
+    Session session(Project{"Tails", 120'000, 1, {}}, catalog);
+    auto [project, revision, a, b] = pair(session, "test.t100");
+    auto state = session.commit(revision, std::array<Command, 1>{AddGroup{"Bus"}}).state;
+    const auto group = state.project->groups[0].id;
+    // A: 100 then 40 in series, direct. B: no insert, through a 7-frame group. Master: 7.
+    state = session.commit(state.revision, std::array<Command, 4>{AddInsert{a.value, "test.t40", 0}, SetOutput{b, group},
+        AddInsert{group.value, "test.t7", 0}, AddInsert{0, "test.t7", 0}}).state;
+    auto plan = prepare_playback(*state.project, 8000, catalog);
+    CHECK(plan.effect_tail == 147);
+    CHECK(plan.frames == 400 + 147);
+    CHECK_FALSE(plan.effect_tail_truncated);
+
+    // Sending A to the group makes the group path 140 + 7 and the total 154.
+    state = session.commit(state.revision, std::array<Command, 1>{SetSend{a, group, 0}}).state;
+    plan = prepare_playback(*state.project, 8000, catalog);
+    CHECK(plan.effect_tail == 154);
+
+    // An unknown tail consumes the ten-second cap and flags truncation.
+    state = session.commit(state.revision, std::array<Command, 1>{AddInsert{b.value, "test.unknown", 0}}).state;
+    plan = prepare_playback(*state.project, 8000, catalog);
+    CHECK(plan.effect_tail == 8000 * playback_effect_tail_seconds);
+    CHECK(plan.effect_tail_truncated);
+}
+
+// Records the context of every process call and can report a latency change on demand.
+std::vector<std::pair<std::uint64_t, std::size_t>> probe_calls;
+std::atomic<bool> probe_drifted{};
+class Probe final : public RetainedProcessor {
+public:
+    ProcessorTiming activate() override { return {0, 0}; }
+    void reset() noexcept override {}
+    void process(ProcessorContext time, std::span<const ProcessorEvent>, std::span<float> l, std::span<float>) noexcept override {
+        probe_calls.emplace_back(time.frame, l.size());
+    }
+    bool timing_changed() const noexcept override { return probe_drifted.load(); }
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+};
+
+DeviceCatalog probes() {
+    auto catalog = delays();
+    auto provider = std::make_shared<InstrumentProvider>();
+    provider->id = "test.probe";
+    provider->name = "Probe";
+    provider->schema = 1;
+    provider->create_processor = [](const DeviceState&, ProcessorSetup) { return std::make_unique<Probe>(); };
+    catalog.admit_effect(provider);
+    return catalog;
+}
+
+TEST_CASE("Each stage hears the arrangement behind its upstream delay", "[unit][audio][compensation]") {
+    const auto catalog = probes();
+    Session session(Project{"Context", 120'000, 1, {}}, catalog);
+    const auto [project, revision, a, b] = pair(session, "test.d19");
+    auto state = session.commit(revision, std::array<Command, 1>{AddGroup{"Bus"}}).state;
+    const auto group = state.project->groups[0].id;
+    // ADR-031 example with a probe first on the group (upstream 31) and last on the master (upstream 31 + 5).
+    state = session.commit(state.revision, std::array<Command, 6>{
+        AddInsert{b.value, "test.d31", 0}, SetOutput{b, group}, SetSend{a, group, 0},
+        AddInsert{group.value, "test.probe", 0}, AddInsert{0, "test.d5", 0}, AddInsert{0, "test.probe", 0}}).state;
+    const auto plan = prepare_playback(*state.project, 8000, catalog);
+    const auto mix = prepare_mix(*state.project, plan, true);
+    REQUIRE(mix.latency == 36);
+    REQUIRE(mix.groups[0].chain.front().upstream == 31);
+    REQUIRE(mix.master_chain.back().upstream == 36);
+    auto scratch = std::make_unique<MixScratch>();
+    std::array<float, 64> l{}, r{};
+    probe_calls.clear();
+    CHECK(mix_stereo(plan, mix, 100, l, r, *scratch));
+    CHECK(probe_calls == std::vector<std::pair<std::uint64_t, std::size_t>>{{69, 64}, {64, 64}});
+
+    // Before the delayed signal arrives the stage reports position zero, then continues from zero.
+    probe_calls.clear();
+    CHECK(mix_stereo(plan, mix, 10, l, r, *scratch));
+    CHECK(probe_calls == std::vector<std::pair<std::uint64_t, std::size_t>>{{0, 21}, {0, 43}, {0, 26}, {0, 38}});
+}
+
+TEST_CASE("A latency change suppresses the block and aborts renders", "[unit][audio][compensation]") {
+    const auto catalog = probes();
+    Session session(Project{"Drift", 120'000, 1, {}}, catalog);
+    const auto [project, revision, a, b] = pair(session, "test.probe");
+    probe_drifted = false;
+    const auto plan = prepare_playback(*project, 8000, catalog);
+    const auto mix = prepare_mix(*project, plan, true);
+    auto scratch = std::make_unique<MixScratch>();
+    std::array<float, 64> l{}, r{};
+    CHECK(mix_stereo(plan, mix, 0, l, r, *scratch));
+    CHECK(std::ranges::any_of(l, [](float v) { return v != 0; }));
+    probe_drifted = true;
+    CHECK_FALSE(mix_stereo(plan, mix, 0, l, r, *scratch));
+    CHECK(std::ranges::all_of(l, [](float v) { return v == 0; }));
+    CHECK(std::ranges::all_of(r, [](float v) { return v == 0; }));
+    try {
+        render_left(*project, catalog, 64);
+        FAIL("A render with a changed latency was published");
+    } catch (const Error& error) {
+        CHECK(error.code == ErrorCode::conflict);
+    }
+    probe_drifted = false;
+}
+
+TEST_CASE("Live delay rings share one bounded pool", "[unit][audio][compensation][limit]") {
+    const auto catalog = delays();
+    Session session(Project{"Pool", 120'000, 1, {}}, catalog);
+    const auto [project, revision, a, b] = pair(session, "test.d300");
+    const auto plan = prepare_playback(*project, 8000, catalog);
+    CompensationPool pool{4096};
+    {
+        // Track B is delayed by 300 frames: 300 * 2 channels * 4 bytes.
+        const auto mix = prepare_mix(*project, plan, true, &pool);
+        CHECK(pool.used() == 2400);
+        try {
+            (void)prepare_mix(*project, plan, true, &pool);
+            FAIL("A second graph exceeded the pool");
+        } catch (const Error& error) {
+            CHECK(error.code == ErrorCode::limit);
+        }
+        CHECK(pool.used() == 2400);
+    }
+    CHECK(pool.used() == 0);
+    CHECK(prepare_mix(*project, plan, true).compensation->pool == nullptr);
+}
+
+} // namespace
