@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <unordered_set>
 
 namespace kj {
@@ -218,12 +219,58 @@ void validate(const Project& project) {
             require(source && source->length == pattern.length, "Pattern lane requires a source of the pattern length");
         }
     }
+    std::size_t lanes{}, points{};
+    const auto automated = [&](const std::vector<Automation>& automation, const std::vector<Insert>& inserts, bool track) {
+        std::set<std::pair<std::uint64_t, std::string_view>> targets;
+        for (const auto& lane : automation) {
+            require(targets.emplace(lane.slot.value, lane.parameter).second, "Duplicate automation lane");
+            const auto range = automation_range(inserts, track, lane);
+            require(range.has_value(), "Automation targets a missing parameter");
+            require(!lane.points.empty(), "An automation lane needs at least one point");
+            points += lane.points.size();
+            if (++lanes > max_automation_lanes || points > max_automation_points)
+                throw Error(ErrorCode::limit, "Too much automation");
+            Tick previous{-1};
+            for (const auto& point : lane.points) {
+                require(point.at.value > previous.value && point.at.value < max_tick, "Automation points must be ordered ticks");
+                require(point.value >= range->first && point.value <= range->second, "Automation value out of range");
+                previous = point.at;
+            }
+        }
+    };
+    for (const auto& track : project.tracks) automated(track.automation, track.inserts, true);
+    for (const auto& group : project.groups) automated(group.automation, group.inserts, false);
+    automated(project.master_automation, project.master_inserts, false);
     for (const auto& placement : project.pattern_placements) {
         check_id(placement.id);
         const auto* pattern = find_pattern(project, placement.pattern);
         require(pattern != nullptr, "Pattern placement references a missing pattern");
         require(valid_range(placement.start, pattern->length, max_tick), "Invalid pattern placement range");
     }
+}
+
+std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation& lane) {
+    if (lane.slot.value == 0) {
+        if (lane.parameter == "gain") return std::pair{silent_gain, max_gain};
+        if (track && lane.parameter == "pan") return std::pair{-pan_limit, pan_limit};
+        return {};
+    }
+    const auto insert = std::ranges::find(chain, lane.slot, &Insert::id);
+    if (insert == chain.end() || insert->state.type.empty() || lane.parameter.empty() || lane.parameter.size() > 96 ||
+        std::ranges::any_of(lane.parameter, [](unsigned char c) { return c <= ' ' || c == '"'; }))
+        return {};
+    return std::pair{0, automation_normalized};
+}
+
+double automation_value(const Automation& lane, Tick at) noexcept {
+    const auto& points = lane.points;
+    if (points.empty()) return 0;
+    const auto next = std::ranges::upper_bound(points, at.value, {}, [](const AutomationPoint& p) { return p.at.value; });
+    if (next == points.begin()) return points.front().value;
+    if (next == points.end()) return points.back().value;
+    const auto& before = *std::prev(next);
+    const auto t = static_cast<double>(at.value - before.at.value) / static_cast<double>(next->at.value - before.at.value);
+    return before.value + t * (next->value - before.value);
 }
 
 } // namespace kj

@@ -927,6 +927,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(channel_rack, "Channel Rack    Ctrl+R", true, show_rack);
         m.addItem(assets_view, "Audio Assets", true, show_assets);
         m.addItem(conductor_view, "Tempo and Meter Lanes", true, arrangement.conductor);
+        m.addItem(automation_view, "Automation    A", true, arrangement.automation);
         m.addItem(mixer_dock, "Mixer (docked)    Ctrl+M", true, dock_mixer && !show_mixer);
         m.addItem(mixer_view, "Mixer (full view)", true, show_mixer);
         juce::PopupMenu layouts;
@@ -991,6 +992,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 'i' || code == 'I')) {
         dispatch(inspector_view);
+        return true;
+    }
+    if (!ctrl && !key.getModifiers().isAltDown() && (code == 'a' || code == 'A') && !state.selection.piano) {
+        dispatch(automation_view);
         return true;
     }
     if (ctrl && (code == 'T' || code == 't')) {
@@ -1166,6 +1171,13 @@ void Workspace::dispatch(int action) {
             if (isShowing()) arrangement.grabKeyboardFocus();
         }
         else if (action == layout_producer || action == layout_engineer) apply_layout(action == layout_producer ? 1 : 2);
+        else if (action == automation_view) {
+            arrangement.cancel();
+            arrangement.automation = !arrangement.automation;
+            arrangement.repaint();
+            report(arrangement.automation ? "Automation: click a track to add points, drag to move, double-click to remove, "
+                                            "right-click to choose the parameter" : "Automation hidden", false);
+        }
         else if (action == conductor_view) {
             arrangement.conductor = !arrangement.conductor;
             resized();

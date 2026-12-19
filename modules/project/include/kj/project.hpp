@@ -3,6 +3,8 @@
 #include <kj/timing.hpp>
 #include <kj/devices.hpp>
 #include <kj/assets.hpp>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace kj {
@@ -85,11 +87,31 @@ struct Insert {
     bool operator==(const Insert&) const = default;
 };
 
+// AUTO-001 parameter automation. A lane holds breakpoints in project ticks with linear
+// interpolation between them and the first and last values held outside. Slot zero addresses
+// the channel mixer: "gain" in centi-dB and, on tracks, "pan" in permille. A nonzero slot is a
+// processor insert of the same channel and the parameter is its stable ID, with values in
+// millionths of the normalized range.
+inline constexpr int automation_normalized = 1'000'000;
+inline constexpr std::size_t max_automation_lanes = 256, max_automation_points = 65'536;
+struct AutomationPoint {
+    Tick at;
+    int value{};
+    bool operator==(const AutomationPoint&) const = default;
+};
+struct Automation {
+    SlotId slot{};
+    std::string parameter;
+    std::vector<AutomationPoint> points;
+    bool operator==(const Automation&) const = default;
+};
+
 struct Group {
     GroupId id;
     std::string name;
     int gain{};
     std::vector<Insert> inserts{};
+    std::vector<Automation> automation{};
     bool operator==(const Group&) const = default;
 };
 
@@ -117,6 +139,7 @@ struct Track {
     std::vector<Insert> inserts{};
     TrackId parent{};
     std::vector<AudioRegion> regions{};
+    std::vector<Automation> automation{};
     bool operator==(const Track&) const = default;
 };
 
@@ -138,6 +161,7 @@ struct Project {
     std::vector<Group> groups{};
     // Inserts on the master bus, applied after group summing and before the master gain. Channel ID 0.
     std::vector<Insert> master_inserts{};
+    std::vector<Automation> master_automation{};
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -157,6 +181,10 @@ MidiSource* find_source(Project&, SourceId);
 const MidiSource& source_of(const Project&, const MidiClip&);
 std::size_t source_uses(const Project&, SourceId);
 const Pattern* find_pattern(const Project&, PatternId);
+// Range of an automation target, or nothing when the channel has no such parameter.
+std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation&);
+// Value of a lane at a tick: linear between breakpoints, held before the first and after the last.
+double automation_value(const Automation&, Tick) noexcept;
 // Project tick just past the last frame of the region under the project's tempo map.
 Tick region_end(const Project&, const AudioRegion&);
 

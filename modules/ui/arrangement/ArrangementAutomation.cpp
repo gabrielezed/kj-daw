@@ -1,0 +1,253 @@
+// AUTO-001 automation envelopes drawn over the arrangement rows. In automation mode a click adds
+// a breakpoint and drags it, a double-click removes one, and a right-click chooses the parameter.
+#include "Arrangement.hpp"
+
+namespace kj::ui {
+namespace {
+constexpr int point_radius = 4;
+constexpr int envelope_margin = 6;
+
+const Automation* find_automation(const Track& track, const Arrangement::AutomationTarget& target) {
+    const auto found = std::ranges::find_if(track.automation, [&](const Automation& lane) {
+        return lane.slot == target.slot && lane.parameter == target.parameter;
+    });
+    return found == track.automation.end() ? nullptr : &*found;
+}
+
+std::vector<AutomationPoint> sorted(std::vector<AutomationPoint> points) {
+    std::ranges::stable_sort(points, {}, [](const AutomationPoint& p) { return p.at.value; });
+    // One point per tick: the last one placed wins.
+    std::vector<AutomationPoint> unique;
+    for (const auto& point : points) {
+        if (!unique.empty() && unique.back().at == point.at) unique.back() = point;
+        else unique.push_back(point);
+    }
+    return unique;
+}
+} // namespace
+
+Arrangement::AutomationTarget Arrangement::automation_target(const Track& track) const {
+    const auto found = automation_targets.find(track.id.value);
+    if (found == automation_targets.end()) return {};
+    Automation probe{found->second.slot, found->second.parameter, {}};
+    if (!automation_range(track.inserts, true, probe)) return {};
+    return found->second;
+}
+
+std::pair<int, int> Arrangement::automation_bounds(const Track& track, const AutomationTarget& target) const {
+    Automation probe{target.slot, target.parameter, {}};
+    const auto range = automation_range(track.inserts, true, probe);
+    if (!range) return {0, 1};
+    // Show gain from -60 dB; dragging to the bottom edge writes silence.
+    return {range->first == silent_gain ? min_gain : range->first, range->second};
+}
+
+int Arrangement::automation_default(const Track& track, const AutomationTarget& target) const {
+    if (target.slot.value == 0) return target.parameter == "pan" ? track.mix.pan : track.mix.gain;
+    const auto slot = std::ranges::find(track.inserts, target.slot, &Insert::id);
+    if (slot == track.inserts.end()) return automation_normalized / 2;
+    try {
+        const auto& descriptor = state.devices.effect_parameter(slot->state, target.parameter);
+        auto value = descriptor.initial;
+        const auto stored = std::ranges::find(slot->state.parameters, target.parameter, &DeviceParameter::id);
+        if (stored != slot->state.parameters.end()) value = stored->value;
+        const auto scalar = std::visit([](auto item) { return static_cast<double>(item); }, value);
+        const auto span = descriptor.maximum - descriptor.minimum;
+        const auto normalized = span > 0 ? (scalar - descriptor.minimum) / span : 0.5;
+        return static_cast<int>(std::lround(std::clamp(normalized, 0.0, 1.0) * automation_normalized));
+    } catch (const std::exception&) {
+        return automation_normalized / 2;
+    }
+}
+
+juce::String Arrangement::automation_label(const Track& track, const AutomationTarget& target) const {
+    if (target.slot.value == 0) return target.parameter == "pan" ? "Pan" : "Volume";
+    const auto slot = std::ranges::find(track.inserts, target.slot, &Insert::id);
+    juce::String name = target.parameter;
+    if (slot != track.inserts.end()) {
+        try {
+            name = juce::String(std::string(state.devices.effect_parameter(slot->state, target.parameter).label));
+        } catch (const std::exception&) {}
+        const auto* provider = state.devices.processor_effect(slot->type);
+        if (provider) name = juce::String(std::string(provider->name)) + ": " + name;
+    }
+    return name;
+}
+
+float Arrangement::automation_y(int value, std::pair<int, int> bounds, int top) const {
+    const auto height = static_cast<float>(lane_height - 2 * envelope_margin);
+    const auto clamped = std::clamp(value, bounds.first, bounds.second);
+    const auto fraction = static_cast<float>(clamped - bounds.first) / static_cast<float>(bounds.second - bounds.first);
+    return static_cast<float>(top + envelope_margin) + (1.0f - fraction) * height;
+}
+
+int Arrangement::automation_value_at(int y, std::pair<int, int> bounds, int top) const {
+    const auto height = static_cast<double>(lane_height - 2 * envelope_margin);
+    const auto fraction = std::clamp(1.0 - (y - top - envelope_margin) / height, 0.0, 1.0);
+    return bounds.first + static_cast<int>(std::lround(fraction * (bounds.second - bounds.first)));
+}
+
+void Arrangement::paint_automation(juce::Graphics& g, const Palette& p, const Track& track, int lane) const {
+    const auto top = row(lane);
+    const auto target = automation_drag && automation_drag->track == track.id ? automation_drag->target : automation_target(track);
+    const auto bounds = automation_bounds(track, target);
+    const auto* stored = find_automation(track, target);
+    const auto points = automation_drag && automation_drag->track == track.id ? automation_drag->points
+                      : stored ? stored->points : std::vector<AutomationPoint>{};
+    const auto width = static_cast<float>(getWidth() - header_width);
+    g.setColour(p.well.withAlpha(0.45f));
+    g.fillRect(0.0f, static_cast<float>(top), width, static_cast<float>(lane_height - 1));
+    const auto colour = p.accent;
+    text(g, automation_label(track, target), {6, top + 2, 220, 14}, p.muted, 11, true);
+    if (points.empty()) {
+        // No lane yet: a dashed line at the static value.
+        const auto y = automation_y(automation_default(track, target), bounds, top);
+        const float dashes[]{5.0f, 4.0f};
+        g.setColour(colour.withAlpha(0.6f));
+        g.drawDashedLine({0.0f, y, width, y}, dashes, 2, 1.5f);
+        return;
+    }
+    juce::Path path;
+    const auto x_of = [&](const AutomationPoint& point) { return static_cast<float>(timeline.x(point.at.value)); };
+    path.startNewSubPath(0.0f, automation_y(points.front().value, bounds, top));
+    for (const auto& point : points) path.lineTo(std::max(0.0f, x_of(point)), automation_y(point.value, bounds, top));
+    path.lineTo(width, automation_y(points.back().value, bounds, top));
+    g.setColour(colour);
+    g.strokePath(path, juce::PathStrokeType(2.0f));
+    for (const auto& point : points) {
+        const auto x = x_of(point);
+        if (x < -point_radius || x > width + point_radius) continue;
+        const auto y = automation_y(point.value, bounds, top);
+        g.setColour(p.panel);
+        g.fillEllipse(x - point_radius, y - point_radius, 2.0f * point_radius, 2.0f * point_radius);
+        g.setColour(colour);
+        g.drawEllipse(x - point_radius, y - point_radius, 2.0f * point_radius, 2.0f * point_radius, 1.5f);
+    }
+}
+
+void Arrangement::automation_mouse(const juce::MouseEvent& e, const Track& track, int lane) {
+    if (e.mods.isPopupMenu()) {
+        automation_menu(track, e.getPosition());
+        return;
+    }
+    // Read the row geometry before selecting the track: publishing the selection may relayout the workspace.
+    const auto target = automation_target(track);
+    const auto bounds = automation_bounds(track, target);
+    const auto top = row(lane);
+    const auto* stored = find_automation(track, target);
+    auto points = stored ? stored->points : std::vector<AutomationPoint>{};
+    const auto x = e.x - header_width;
+    std::optional<std::size_t> hit;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto dx = timeline.x(points[i].at.value) - x;
+        const auto dy = automation_y(points[i].value, bounds, top) - static_cast<float>(e.y);
+        if (dx * dx + dy * dy <= 49.0f) hit = i;
+    }
+    if (state.selection.track != track.id || !state.selection.clips.empty() || !state.selection.regions.empty()) {
+        state.selection.choose(track.id, {}, false);
+        state.publish();
+    }
+    if (e.getNumberOfClicks() > 1) {
+        if (!hit) return;
+        points.erase(points.begin() + static_cast<std::ptrdiff_t>(*hit));
+        perform([&] {
+            const Command command = SetAutomation{track.id.value, target.slot, target.parameter, points};
+            state.commit(std::span(&command, 1), state.view.revision);
+        });
+        return;
+    }
+    if (!hit) {
+        const auto raw = timeline.tick(x);
+        const auto tick = std::clamp<std::int64_t>(e.mods.isAltDown() ? raw : snapped(raw), 0, max_tick - 1);
+        auto value = automation_value_at(e.y, bounds, top);
+        if (target.slot.value == 0 && target.parameter == "gain" && value <= bounds.first) value = silent_gain;
+        points.push_back({{tick}, value});
+        points = sorted(std::move(points));
+        hit = static_cast<std::size_t>(std::ranges::find(points, Tick{tick}, &AutomationPoint::at) - points.begin());
+    }
+    // A new point commits on release even without movement.
+    const bool added = points.size() != (stored ? stored->points.size() : 0);
+    automation_drag = AutomationDrag{state.view.revision, state.generation, track.id, target, std::move(points), *hit, added};
+    repaint();
+}
+
+void Arrangement::automation_move(const juce::MouseEvent& e) {
+    auto& d = *automation_drag;
+    if (d.generation != state.generation || d.base != state.view.revision) { cancel(); return; }
+    const auto& tracks = state.view.project->tracks;
+    const auto track = std::ranges::find(tracks, d.track, &Track::id);
+    if (track == tracks.end()) { cancel(); return; }
+    const auto lane = static_cast<int>(track - tracks.begin());
+    const auto bounds = automation_bounds(*track, d.target);
+    const auto raw = timeline.tick(e.x - header_width);
+    auto tick = e.mods.isAltDown() ? raw : snapped(raw);
+    // Keep the point between its neighbours.
+    const auto lower = d.index > 0 ? d.points[d.index - 1].at.value + 1 : std::int64_t{};
+    const auto upper = d.index + 1 < d.points.size() ? d.points[d.index + 1].at.value - 1 : max_tick - 1;
+    tick = std::clamp(tick, lower, std::max(lower, upper));
+    auto value = automation_value_at(e.y, bounds, row(lane));
+    if (d.target.slot.value == 0 && d.target.parameter == "gain" && value <= bounds.first) value = silent_gain;
+    d.points[d.index] = {{tick}, value};
+    d.changed = true;
+    repaint();
+}
+
+void Arrangement::automation_release() {
+    auto d = std::move(*automation_drag);
+    cancel();
+    if (!d.changed || d.generation != state.generation) return;
+    perform([&] {
+        const Command command = SetAutomation{d.track.value, d.target.slot, d.target.parameter, d.points};
+        state.commit(std::span(&command, 1), d.base);
+    });
+}
+
+void Arrangement::automation_menu(const Track& track, juce::Point<int>) {
+    juce::PopupMenu m;
+    std::vector<AutomationTarget> targets{{{}, "gain"}, {{}, "pan"}};
+    const auto current = automation_target(track);
+    const auto has = [&](const AutomationTarget& target) { return find_automation(track, target) != nullptr; };
+    const auto label = [&](const AutomationTarget& target) {
+        return automation_label(track, target) + (has(target) ? "  *" : "");
+    };
+    m.addSectionHeader("Show automation for");
+    m.addItem(1, label(targets[0]), true, current.slot.value == 0 && current.parameter == "gain");
+    m.addItem(2, label(targets[1]), true, current.slot.value == 0 && current.parameter == "pan");
+    for (const auto& slot : track.inserts) {
+        if (slot.state.type.empty()) continue;
+        const auto* provider = state.devices.processor_effect(slot.type);
+        if (!provider) continue;
+        juce::PopupMenu sub;
+        for (const auto& descriptor : provider->parameters) {
+            if (descriptor.kind != ParameterKind::continuous) continue;
+            AutomationTarget target{slot.id, std::string(descriptor.id)};
+            targets.push_back(target);
+            const auto id = static_cast<int>(targets.size());
+            sub.addItem(id, juce::String(std::string(descriptor.label)) + (has(target) ? "  *" : ""), true,
+                        current.slot == slot.id && current.parameter == descriptor.id);
+        }
+        if (sub.getNumItems() > 0) m.addSubMenu(juce::String(std::string(provider->name)), sub);
+    }
+    m.addSeparator();
+    const auto clear_id = static_cast<int>(targets.size()) + 1;
+    m.addItem(clear_id, "Clear " + automation_label(track, current) + " Automation", has(current));
+    const auto guard = juce::Component::SafePointer<Arrangement>(this);
+    const auto revision = state.view.revision;
+    const auto generation = state.generation;
+    const auto id = track.id;
+    m.showMenuAsync({}, [guard, targets, current, clear_id, id, revision, generation](int result) {
+        if (!guard || result <= 0) return;
+        if (result == clear_id) {
+            if (guard->state.generation != generation || guard->state.view.revision != revision) return;
+            guard->perform([&] {
+                const Command command = SetAutomation{id.value, current.slot, current.parameter, {}};
+                guard->state.commit(std::span(&command, 1), revision);
+            });
+            return;
+        }
+        guard->automation_targets[id.value] = targets[static_cast<std::size_t>(result - 1)];
+        guard->repaint();
+    });
+}
+
+} // namespace kj::ui

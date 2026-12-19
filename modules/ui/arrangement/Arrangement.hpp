@@ -25,6 +25,13 @@ public:
         scroll_y += std::min(0, y - lane_top()) + std::max(0, y + lane_height - getHeight());
         viewport_changed();
     }
+    // Top of a track's row in component coordinates, after reveal() when it may be scrolled away.
+    std::optional<int> row_of(TrackId id) const {
+        const auto& tracks = state.view.project->tracks;
+        const auto it = std::ranges::find(tracks, id, &Track::id);
+        if (it == tracks.end()) return {};
+        return row(static_cast<int>(it - tracks.begin()));
+    }
     std::function<void(Tick)> seek;
     std::function<void(const juce::String&)> report;
     std::function<void()> pianoOpened;
@@ -42,6 +49,10 @@ public:
     bool draw{};
     bool show_pattern_lane{};
     bool show_arrangement_playhead{true};
+    // AUTO-001: in automation mode every track row shows and edits one envelope.
+    bool automation{};
+    struct AutomationTarget { SlotId slot{}; std::string parameter{"gain"}; };
+    std::map<std::uint64_t, AutomationTarget> automation_targets;
     std::int64_t snapped(std::int64_t tick) const {
         return snap_bars ? state.meter().snap_bar({tick}).value : clamp_tick(snap_to(tick, snap));
     }
@@ -52,7 +63,9 @@ public:
         viewport_changed();
     }
     bool cancel() {
-        const bool in_progress = drag.has_value() || pattern_drag.has_value() || track_drag.has_value() || region_drag.has_value();
+        const bool in_progress = drag.has_value() || pattern_drag.has_value() || track_drag.has_value() || region_drag.has_value() ||
+                                 automation_drag.has_value();
+        automation_drag.reset();
         track_drag.reset();
         region_drag.reset();
         drag.reset();
@@ -171,6 +184,9 @@ public:
                                active, dragged ? 0.30f : 1.0f);
                 }
             }
+            if (automation)
+                for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i)
+                    paint_automation(g, p, tracks[static_cast<std::size_t>(i)], i);
             if (region_drag && region_drag->changed) {
                 for (const auto& item : region_drag->items) {
                     const Track* owner{};
@@ -278,6 +294,10 @@ public:
             return;
         }
         const auto& track = tracks[static_cast<std::size_t>(lane)];
+        if (automation && e.x >= header_width) {
+            automation_mouse(e, track, lane);
+            return;
+        }
         const auto hit = hit_clip(e.x, e.y);
         state.selection.piano = false;
         if (hit.clip) {
@@ -358,6 +378,10 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
+        if (automation_drag) {
+            automation_move(e);
+            return;
+        }
         if (track_drag) {
             if (track_drag->generation != state.generation || track_drag->base != state.view.revision) {
                 cancel();
@@ -422,6 +446,10 @@ public:
     }
 
     void mouseUp(const juce::MouseEvent& e) override {
+        if (automation_drag) {
+            automation_release();
+            return;
+        }
         if (track_drag) {
             const auto current = *track_drag;
             cancel();
@@ -743,6 +771,28 @@ private:
         }
         return {};
     }
+
+    struct AutomationDrag {
+        Revision base;
+        std::uint64_t generation;
+        TrackId track;
+        AutomationTarget target;
+        std::vector<AutomationPoint> points;
+        std::size_t index;
+        bool changed;
+    };
+    std::optional<AutomationDrag> automation_drag;
+    AutomationTarget automation_target(const Track&) const;
+    std::pair<int, int> automation_bounds(const Track&, const AutomationTarget&) const;
+    int automation_default(const Track&, const AutomationTarget&) const;
+    juce::String automation_label(const Track&, const AutomationTarget&) const;
+    float automation_y(int value, std::pair<int, int> bounds, int top) const;
+    int automation_value_at(int y, std::pair<int, int> bounds, int top) const;
+    void paint_automation(juce::Graphics&, const Palette&, const Track&, int lane) const;
+    void automation_mouse(const juce::MouseEvent&, const Track&, int lane);
+    void automation_move(const juce::MouseEvent&);
+    void automation_release();
+    void automation_menu(const Track&, juce::Point<int>);
 
     void paint_timing(juce::Graphics&, const Palette&) const;
     void paint_patterns(juce::Graphics&, const Palette&) const;

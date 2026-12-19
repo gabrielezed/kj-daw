@@ -192,9 +192,10 @@ public:
         // Undo preserves allocator high-water marks even when all musical changes are gone.
         const auto content = [](const Project& project) {
             const auto& [name, next_id, tracks, sources, next_source_id, tempos, meters, next_timing_id,
-                         master_gain, assets, next_asset_id, patterns, placements, groups, master_inserts] = project;
+                         master_gain, assets, next_asset_id, patterns, placements, groups, master_inserts,
+                         master_automation] = project;
             return std::tie(name, tracks, sources, tempos, meters, master_gain, assets, patterns, placements,
-                            groups, master_inserts);
+                            groups, master_inserts, master_automation);
         };
         return saved != view.project && content(*saved) != content(*view.project);
     }

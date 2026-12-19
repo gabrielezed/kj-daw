@@ -1280,8 +1280,35 @@ bool Workspace::verify(const juce::File& folder) {
                     arrangement.snap == 0 && !arrangement.snap_bars, "Alt+S did not turn snapping off");
             dispatch(toggle_snap);
             require(snap.getSelectedId() == resolution, "Toggling snap did not restore the last resolution");
+
+            // Automation mode: A shows envelopes, a click adds a volume point, a double-click removes it.
+            require(keyPressed(juce::KeyPress('a', 0, 0)) && arrangement.automation, "A did not show automation");
+            arrangement.reveal(target_track);
+            const auto top = arrangement.row_of(target_track);
+            require(top.has_value(), "Automation target row missing");
+            const juce::Point<int> point{header_width + static_cast<int>(arrangement.timeline.x(ticks_per_quarter * 2)),
+                                         *top + arrangement.lane_height / 2};
+            arrangement.mouseDown(mouse(arrangement, point));
+            arrangement.mouseUp(mouse(arrangement, point));
+            const auto lane = [&]() -> const Automation* {
+                const auto& automation = state.view.project->tracks.back().automation;
+                return automation.empty() ? nullptr : &automation.front();
+            };
+            require(lane() && lane()->slot.value == 0 && lane()->parameter == "gain" && lane()->points.size() == 1 &&
+                    lane()->points[0].at == Tick{arrangement.snapped(ticks_per_quarter * 2)},
+                    "A click in automation mode did not add a volume point");
+            // The value stays where it was clicked, so the point sits at the click height of its row.
+            arrangement.reveal(target_track);
+            const auto marked = arrangement.row_of(target_track).value_or(0);
+            const juce::Point<int> placed{header_width + static_cast<int>(arrangement.timeline.x(lane()->points[0].at.value)),
+                                          marked + arrangement.lane_height / 2};
+            arrangement.mouseDown(mouse(arrangement, placed, 2));
+            arrangement.mouseUp(mouse(arrangement, placed, 2));
+            require(!lane(), "A double-click did not remove the automation point");
+            dispatch(automation_view);
+            require(!arrangement.automation, "Automation mode did not turn off");
         }
-        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste and snap toggle. Artifacts: " + run.getFileName());
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle and automation points. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Desktop workflow: " << e.what() << '\n';

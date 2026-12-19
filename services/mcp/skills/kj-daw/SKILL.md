@@ -25,6 +25,7 @@ The `kj` MCP server (`services/mcp`, `python -m kj_mcp`) talks to one open KJ de
   - `ordinary_clips` (parent track) and `pattern_placements` together give the whole arrangement. `notes` (parent clip) or `source_notes` (parent source) give the notes.
   - `assets` lists audio files and `resources` lists what tracks use.
   - `plugins` lists discovered VST3 classes with `type`, `name`, `publisher`, `kind` and `loaded`.
+  - `automation` lists automation lanes per channel with their unit and points.
   - `timing` converts a project tick to bar, beat, milliseconds and sample frame. `selection` gives what the musician has selected (no base needed).
 - `kj_discover_operations` lists operation names. Pass one name to get its fields, units and bounds. Do not guess field names.
 - Time is in ticks at 960 per quarter note. Clip, region and placement starts are project ticks. Note starts are relative to their clip. IDs are decimal strings, never array positions.
@@ -47,6 +48,7 @@ Common operations:
 | MIDI | `clips.add`, `clips.move`, `clips.resize`, `clips.split`, `clips.duplicate` (independent copy), `clips.duplicate-linked`, `midi.add-note`, `midi.move-notes`, `midi.quantize-notes` |
 | Audio | `audio-regions.add` (also copies a region: same asset, offset and frames), `audio-regions.move`, `audio-regions.trim`, `audio-regions.split`, `audio-regions.remove` |
 | Mix and routing | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `groups.add`, `routing.output`, `routing.send` |
+| Automation | `automation.set` (channel = track, group or `0` for the master; slot `0` for `gain` in centi-dB or track `pan` in permille, or an insert slot with a plug-in parameter ID and values 0–1000000; points `tick:value,...` ascending, or `none` to remove). Points are linear between ticks and hold before the first and after the last. |
 | Plug-ins | `inserts.add` (channel = track or group ID, `0` for the master; `type` from `plugins` or `effectTypes`; `value` 0 for processor effects), `inserts.set-parameter`, `inserts.bypass`, `inserts.move`, `inserts.remove`, `devices.assign-instrument` |
 
 A plug-in type that is discovered but not loaded is loaded by KJ when a preview or commit adds it. This runs the plug-in's code inside KJ, so add a plug-in only when the musician asked for it. Plug-in editors and scanning stay in the desktop.

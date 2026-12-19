@@ -496,7 +496,32 @@ struct Apply {
             throw Error(ErrorCode::conflict, "The checkpoint belongs to a different effect");
         slot.state = devices.effective_effect(cmd.state);
     }
-    void operator()(const RemoveInsert& cmd) { erase(chain(cmd.channel), cmd.slot); }
+    std::vector<Automation>& automation(std::uint64_t channel) {
+        if (channel == 0) return project.master_automation;
+        for (auto& group : project.groups) if (group.id.value == channel) return group.automation;
+        return get(project.tracks, TrackId{channel}).automation;
+    }
+    void operator()(const RemoveInsert& cmd) {
+        erase(chain(cmd.channel), cmd.slot);
+        std::erase_if(automation(cmd.channel), [&](const Automation& lane) { return lane.slot == cmd.slot; });
+    }
+    void operator()(const SetAutomation& cmd) {
+        auto& lanes = automation(cmd.channel);
+        const auto existing = std::ranges::find_if(lanes, [&](const Automation& lane) {
+            return lane.slot == cmd.slot && lane.parameter == cmd.parameter;
+        });
+        if (cmd.points.empty()) {
+            if (existing == lanes.end()) throw Error(ErrorCode::missing, "No such automation lane");
+            lanes.erase(existing);
+            return;
+        }
+        const bool track = cmd.channel != 0 && std::ranges::none_of(project.groups, [&](const Group& g) { return g.id.value == cmd.channel; });
+        Automation lane{cmd.slot, cmd.parameter, cmd.points};
+        if (!automation_range(chain(cmd.channel), track, lane))
+            throw Error(ErrorCode::invalid, "This channel has no such automatable parameter");
+        if (existing != lanes.end()) *existing = std::move(lane);
+        else lanes.push_back(std::move(lane));
+    }
     void operator()(const MoveInsert& cmd) {
         auto& slots = chain(cmd.channel);
         if (cmd.position >= slots.size()) throw Error(ErrorCode::invalid, "Invalid insert position");

@@ -48,6 +48,33 @@ std::vector<NoteId> note_ids(Record& record) {
     return ids;
 }
 
+// "none" or comma-separated tick:value pairs in ascending tick order.
+std::vector<AutomationPoint> automation_points(Record& record) {
+    const auto token = record.word();
+    std::vector<AutomationPoint> points;
+    if (token == "none") return points;
+    std::string_view remaining(token);
+    for (;;) {
+        const auto delimiter = remaining.find(',');
+        const auto pair = remaining.substr(0, delimiter);
+        const auto colon = pair.find(':');
+        std::int64_t at{};
+        int value{};
+        const auto tick_text = pair.substr(0, colon);
+        const auto value_text = colon == std::string_view::npos ? std::string_view{} : pair.substr(colon + 1);
+        const auto a = std::from_chars(tick_text.data(), tick_text.data() + tick_text.size(), at);
+        const auto b = std::from_chars(value_text.data(), value_text.data() + value_text.size(), value);
+        if (colon == std::string_view::npos || a.ec != std::errc{} || a.ptr != tick_text.data() + tick_text.size() ||
+            b.ec != std::errc{} || b.ptr != value_text.data() + value_text.size())
+            throw Error(ErrorCode::format, "Expected none or comma-separated tick:value automation points");
+        points.push_back({{at}, value});
+        if (points.size() > max_batch) throw Error(ErrorCode::limit, "Too many automation points in one operation");
+        if (delimiter == std::string_view::npos) break;
+        remaining.remove_prefix(delimiter + 1);
+    }
+    return points;
+}
+
 struct Operation {
     std::string_view name;
     std::string_view input;
@@ -211,6 +238,9 @@ constexpr std::array operations{
     operation<[](Record& r) {
         return SetInsertParameter{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), decode_parameter(r.name())};
     }>("inserts.set-parameter", "channel:channelId slot:slotId parameter:string value:string"),
+    operation<[](Record& r) {
+        return SetAutomation{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), automation_points(r)};
+    }>("automation.set", "channel:channelId slot:slotId parameter:string points:automationPoints"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
@@ -255,6 +285,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"unit\":\"milli-BPM\",\"minimum\":" << min_tempo << ",\"maximum\":" << max_tempo;
         } else if (key == "numerator" || key == "denominator") {
             out << ",\"minimum\":1,\"maximum\":32";
+        } else if (type == "automationPoints") {
+            out << ",\"encoding\":\"none | tick:value,tick:value,... (ascending project ticks)\",\"maxItems\":" << max_batch
+                << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
+                << -pan_limit << ".." << pan_limit << "; plug-in parameter: millionths 0.." << automation_normalized << "\"";
         } else if (type == "noteIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "string") {
@@ -276,7 +310,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
-                                     key == "destination" || key == "channel" || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
+                                     key == "destination" || key == "channel" || (operation_name == "automation.set" && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      (operation_name == "pattern-lanes.add" && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
@@ -336,7 +370,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tracks.set-parent" || op.name == "tracks.add-child" || op.name == "tracks.set-audio" ||
                          op.name == "tracks.move" || op.name == "clips.split" || op.name.starts_with("audio-regions.") ||
                          op.name.starts_with("groups.") || op.name.starts_with("routing.") ||
-                         op.name.starts_with("inserts."))) continue;
+                         op.name.starts_with("inserts.") || op.name.starts_with("automation."))) continue;
         if (op.name.starts_with("pattern") && !patterns) continue;
         if (profile == Discovery::legacy && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;
         if (op.name == "tracks.set-gain") {
