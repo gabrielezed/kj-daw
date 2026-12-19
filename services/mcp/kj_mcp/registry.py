@@ -7,7 +7,8 @@ from .wire import MAX_BATCH, MAX_RECORD, LiveError, quote_text
 ENTITY_MAX = 9_007_199_254_740_991
 ID_TYPES = {"trackId", "clipId", "sourceId", "noteId", "tempoPointId", "meterPointId", "audioAssetId",
             "patternId", "patternLaneId", "patternPlacementId", "groupId", "channelId", "slotId", "audioRegionId"}
-FIELD_TYPES = ID_TYPES | {"noteIds", "tick", "u32", "i32", "string"}
+FIELD_TYPES = ID_TYPES | {"noteIds", "automationPoints", "tick", "u32", "i32", "string"}
+I32 = 2_147_483_647
 
 
 def entity_id(value: str, maximum: int = ENTITY_MAX) -> str:
@@ -39,6 +40,10 @@ def registry(result: dict) -> dict:
                         field["encoding"] = item["encoding"]
                 elif kind == "noteIds":
                     field.update(minItems=int(item["minItems"]), maxItems=int(item["maxItems"]))
+                elif kind == "automationPoints":
+                    # A list of {"tick", "value"} objects in ascending tick order; an empty list removes the lane.
+                    field.update(minItems=0, maxItems=int(item["maxItems"]), encoding=item["encoding"],
+                                 units=item["units"])
                 else:
                     field.update(minimum=int(item["minimum"]), maximum=int(item["maximum"]))
                     if "unit" in item:
@@ -77,6 +82,17 @@ def field_value(field: dict, value) -> str:
         if len(set(ids)) != len(ids):
             raise LiveError("arguments")
         return ",".join(ids)
+    if kind == "automationPoints":
+        if not isinstance(value, list) or len(value) > field["maxItems"]:
+            raise LiveError("arguments")
+        pairs = []
+        for point in value:
+            if (not isinstance(point, dict) or point.keys() != {"tick", "value"} or type(point["tick"]) is not int
+                    or type(point["value"]) is not int or not 0 <= point["tick"] <= ENTITY_MAX
+                    or not -I32 - 1 <= point["value"] <= I32):
+                raise LiveError("arguments")
+            pairs.append(f'{point["tick"]}:{point["value"]}')
+        return ",".join(pairs) if pairs else "none"
     if kind in ID_TYPES:
         if field.get("minimum", 1) == 0 and value == "0":
             return value

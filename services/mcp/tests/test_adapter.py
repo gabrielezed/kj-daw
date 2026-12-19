@@ -49,6 +49,17 @@ class WireTests(unittest.TestCase):
         with self.assertRaises(LiveError):
             encode_batch(schema, [{"name": "midi.test", "fields": {"clip": large, "notes": [str(i) for i in range(1, 600)]}}])
 
+    def test_automation_points_field(self):
+        fields = [{"name": "points", "type": "automationPoints", "maxItems": 65536, "encoding": "tick:value,... or none", "units": "lane"}]
+        schema = {"automation.test": {"name": "automation.test", "fields": fields}}
+        def encode(points):
+            return encode_batch(schema, [{"name": "automation.test", "fields": {"points": points}}])
+        self.assertEqual(encode([]), ("automation.test none",))
+        self.assertEqual(encode([{"tick": 0, "value": -600}, {"tick": 960, "value": 0}]), ("automation.test 0:-600,960:0",))
+        for invalid in ([{"tick": -1, "value": 0}], [{"tick": 0}], ["0:1"], [{"tick": True, "value": 0}]):
+            with self.assertRaises(LiveError):
+                encode(invalid)
+
 
 class DiscoveryTests(unittest.TestCase):
     def test_explicit_discovery_refreshes_instruments_within_a_grant(self):
