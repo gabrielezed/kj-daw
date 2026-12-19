@@ -820,6 +820,22 @@ bool Workspace::verify_production(const juce::File& folder) {
                 require(trimmed.size() == 1 && trimmed.front().start == selection_start &&
                         region_end(*state.view.project, trimmed.front()) == selection_end, "Trim did not keep only the selection");
                 dispatch(undo);
+                // Ctrl+C copies only the part inside the selection with its properties; a paste restores them
+                // in one undo step, and Ctrl+X removes the inside.
+                state.commit({SetRegionProperties{item.id, -300, false, false, 0}});
+                const auto ctrl = juce::ModifierKeys::ctrlModifier;
+                require(keyPressed(juce::KeyPress('c', ctrl, 0)) && items.regions.size() == 1 &&
+                        items.regions.front().data.frames < item.frames && items.regions.front().data.gain == -300 &&
+                        state.view.project->tracks[0].regions.size() == 1, "Ctrl+C did not copy the time selection");
+                require(keyPressed(juce::KeyPress('v', ctrl, 0)) && state.view.project->tracks[0].regions.size() == 2 &&
+                        std::ranges::all_of(state.view.project->tracks[0].regions, [](const auto& r) { return r.gain == -300; }),
+                        "Pasting the copied area did not keep its properties");
+                dispatch(undo);
+                require(state.view.project->tracks[0].regions.size() == 1, "Pasting was not one undo step");
+                require(keyPressed(juce::KeyPress('x', ctrl, 0)) && state.view.project->tracks[0].regions.size() == 2,
+                        "Ctrl+X did not cut the time selection");
+                dispatch(undo);
+                state.commit({SetRegionProperties{item.id, 0, false, false, 0}});
                 require(keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !arrangement.time_selection,
                         "Escape did not clear the time selection");
             }

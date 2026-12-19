@@ -276,13 +276,16 @@ private:
     // tracks to the topmost one, so a paste lands at the playhead on the selected track.
     struct ItemClipboard {
         struct Clip { ClipId id; SourceId source; std::string name; std::int64_t offset; std::size_t row; };
-        struct Region { AudioAssetId asset; std::uint64_t offset, frames; std::int64_t at; std::size_t row; };
+        // The whole region, so a paste keeps gain, mute, reverse, colour and fades.
+        struct Region { AudioRegion data; std::int64_t at; std::size_t row; };
         std::vector<Clip> clips;
         std::vector<Region> regions;
         bool empty() const { return clips.empty() && regions.empty(); }
     } items;
     int snap_restore{1}; // Last snap resolution, restored when snapping is toggled back on.
     void copy_items(bool cut);
+    // Copies the parts of audio items inside the time selection, and MIDI clips wholly inside it.
+    void copy_time_selection(bool cut);
     void paste_items();
     juce::String message;
     bool warning{};

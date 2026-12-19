@@ -936,7 +936,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addSeparator();
         m.addItem(select_all, "Select All    Ctrl+A");
         const auto arranging = !state.selection.piano;
-        const auto has_items = !state.selection.clips.empty() || !state.selection.regions.empty();
+        const auto has_items = !state.selection.clips.empty() || !state.selection.regions.empty() ||
+                               arrangement.time_selection.has_value();
         m.addItem(cut_items, "Cut    Ctrl+X", arranging && has_items);
         m.addItem(copy_notes, arranging ? "Copy    Ctrl+C" : "Copy Notes    Ctrl+C",
                   arranging ? has_items : !state.selection.notes.empty());
@@ -2522,6 +2523,7 @@ bool Workspace::nudge(const juce::KeyPress& key) {
 
 
 void Workspace::copy_items(bool cut) {
+    if (arrangement.time_selection) { copy_time_selection(cut); return; }
     const auto& project = *state.view.project;
     const auto row = [&](TrackId id) {
         return static_cast<std::size_t>(std::ranges::find(project.tracks, id, &Track::id) - project.tracks.begin());
@@ -2538,7 +2540,7 @@ void Workspace::copy_items(bool cut) {
         const Track* owner{};
         const auto* region = find_region(project, id, &owner);
         if (!region) continue;
-        copied.regions.push_back({region->asset, region->offset, region->frames, region->start.value, row(owner->id)});
+        copied.regions.push_back({*region, region->start.value, row(owner->id)});
         removal.emplace_back(RemoveAudioRegion{id});
     }
     if (copied.empty()) { report(cut ? "Select clips or audio regions to cut." : "Select clips or audio regions to copy."); return; }
@@ -2586,7 +2588,7 @@ void Workspace::paste_items() {
     for (const auto& region : items.regions) {
         const auto* track = target(region.row);
         if (!track) { report("Not enough tracks below the selected track to paste."); return; }
-        commands.emplace_back(AddAudioRegion{track->id, region.asset, {at + region.at}, region.offset, region.frames});
+        commands.emplace_back(AddAudioRegion{track->id, region.data.asset, {at + region.at}, region.data.offset, region.data.frames});
     }
     std::set<ClipId> clips_before;
     std::set<AudioRegionId> regions_before;
@@ -2608,8 +2610,86 @@ void Workspace::paste_items() {
         for (const auto& region : track.regions)
             if (!regions_before.contains(region.id)) state.selection.regions.insert(region.id);
     }
+    // Restore item properties and fades in the same undo step.
+    std::vector<Command> properties;
+    std::set<AudioRegionId> matched;
+    for (const auto& entry : items.regions) {
+        const auto& d = entry.data;
+        for (const auto& track : state.view.project->tracks)
+            for (const auto& region : track.regions) {
+                if (regions_before.contains(region.id) || matched.contains(region.id)) continue;
+                if (region.asset != d.asset || region.offset != d.offset || region.frames != d.frames ||
+                    region.start.value != at + entry.at) continue;
+                matched.insert(region.id);
+                if (d.gain || d.muted || d.reversed || d.colour)
+                    properties.emplace_back(SetRegionProperties{region.id, d.gain, d.muted, d.reversed, d.colour});
+                if (d.fade_in || d.fade_out) properties.emplace_back(SetRegionFades{region.id, d.fade_in, d.fade_out});
+                goto next;
+            }
+    next:;
+    }
+    try { state.amend(properties); } catch (const std::exception& e) { report(e.what()); }
     state.selection.clip = state.selection.clips.empty() ? ClipId{} : *state.selection.clips.begin();
     state.publish();
+}
+
+void Workspace::copy_time_selection(bool cut) {
+    const auto [from, to] = *arrangement.time_selection;
+    const auto& project = *state.view.project;
+    const auto& chosen = state.selection;
+    const bool any = !chosen.clips.empty() || !chosen.regions.empty();
+    const auto scoped = [&](const Track& track) { return any || !chosen.track.value || chosen.track == track.id; };
+    std::vector<Command> splits;
+    std::set<AudioRegionId> before, touched;
+    ItemClipboard copied;
+    std::size_t partial{};
+    for (std::size_t row = 0; row < project.tracks.size(); ++row) {
+        const auto& track = project.tracks[row];
+        for (const auto& clip : track.clips) {
+            if (!scoped(track) || (any && !chosen.clips.contains(clip.id))) continue;
+            const auto end = clip.start.value + clip.length.value;
+            if (clip.start.value >= from.value && end <= to.value)
+                copied.clips.push_back({clip.id, clip.source, clip.name, clip.start.value - from.value, row});
+            else if (clip.start.value < to.value && end > from.value) ++partial;
+        }
+        for (const auto& region : track.regions) {
+            before.insert(region.id);
+            if (!scoped(track) || (any && !chosen.regions.contains(region.id))) continue;
+            const auto end = region_end(project, region).value;
+            if (region.start.value >= to.value || end <= from.value) continue;
+            touched.insert(region.id);
+            for (const auto at : {to, from})
+                if (region.start.value < at.value && at.value < end) splits.emplace_back(SplitAudioRegion{region.id, at});
+        }
+    }
+    try {
+        // Split a preview of the project to read the pieces inside the selection without changing it.
+        const auto preview = state.preview(splits, state.view.revision, std::numeric_limits<std::size_t>::max());
+        const auto& pieces = *preview.state.project;
+        for (std::size_t row = 0; row < pieces.tracks.size(); ++row)
+            for (const auto& region : pieces.tracks[row].regions) {
+                if (before.contains(region.id) && !touched.contains(region.id)) continue;
+                if (region.start.value >= from.value && region_end(pieces, region).value <= to.value)
+                    copied.regions.push_back({region, region.start.value - from.value, row});
+            }
+    } catch (const std::exception& e) { report(e.what()); return; }
+    if (copied.empty()) { report("No items in the time selection.", false); return; }
+    if (cut && partial) {
+        report("Cut can't split MIDI clips at the time selection edges. Select the audio items to cut.");
+        return;
+    }
+    auto top = std::numeric_limits<std::size_t>::max();
+    for (const auto& clip : copied.clips) top = std::min(top, clip.row);
+    for (const auto& region : copied.regions) top = std::min(top, region.row);
+    for (auto& clip : copied.clips) clip.row -= top;
+    for (auto& region : copied.regions) region.row -= top;
+    const auto count = static_cast<int>(copied.clips.size() + copied.regions.size());
+    items = std::move(copied);
+    if (cut) edit_time_selection(delete_time_selection);
+    auto text = juce::String(cut ? "Cut " : "Copied ") + juce::String(count) + (count == 1 ? " item" : " items") +
+                " from the time selection";
+    if (partial) text << " (MIDI clips crossing its edges are not copied)";
+    report(text, false);
 }
 
 } // namespace kj::ui
