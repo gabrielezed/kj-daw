@@ -255,7 +255,7 @@ constexpr std::array operations{
     }>("audio-regions.set-take-gain", "region:audioRegionId gain:i32"),
     operation<[](Record& r) {
         return AddTake{entity<AudioRegionId>(r), entity<AudioAssetId>(r), r.integer<std::uint64_t>(), flag(r)};
-    }>("audio-regions.add-take", "region:audioRegionId asset:audioAssetId offset:u64 select:u32"),
+    }>("audio-regions.add-take", "region:audioRegionId asset:audioAssetId offset:u32 select:u32"),
     operation<[](Record& r) {
         return SelectTake{entity<AudioRegionId>(r), r.integer<std::uint32_t>()};
     }>("audio-regions.select-take", "region:audioRegionId index:u32"),
