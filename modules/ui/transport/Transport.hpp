@@ -8,6 +8,7 @@
 #include <chrono>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <thread>
 
 namespace kj::ui {
@@ -68,6 +69,24 @@ public:
         if (prepared != observed_project || prepared_epoch != device_epoch.load() ||
             (current && current->generation != requested)) return "preparing";
         return unavailable_tracks() ? "unavailable" : plan_ready() ? "ready" : "empty";
+    }
+
+    // Message thread only. Inspect immutable activation metadata, never the running plug-in.
+    struct EffectTiming { std::uint64_t insert{}, chain{}; };
+    std::optional<EffectTiming> effect_timing(const Project& project, std::uint64_t owner, SlotId slot) const {
+        if (!plan_ready() || prepared.get() != &project) return {};
+        EffectTiming result;
+        bool found = false;
+        for (const auto& lane : current->schedule->effect_lanes) {
+            if (lane->owner != owner) continue;
+            result.chain += lane->latency;
+            if (lane->slot == slot) {
+                result.insert = lane->latency;
+                found = true;
+            }
+        }
+        if (!found) return {};
+        return result;
     }
 
     // Withdraw the whole schedule. The last publication handle transfers the request

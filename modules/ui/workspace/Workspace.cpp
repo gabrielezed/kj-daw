@@ -354,6 +354,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     mixer.report = arrangement.report;
     mixer.edit_instrument = [this](TrackId track) { show_instrument(track); };
     mixer.open_fx = arrangement.open_fx = [this](std::uint64_t channel) { show_fx(channel); };
+    fx_chain.timing = [this](std::uint64_t owner, SlotId slot) {
+        const auto timing = transport.effect_timing(*state.view.project, owner, slot);
+        if (!timing) return juce::String("FX timing unavailable  /  ") + transport.preparation_status();
+        return juce::String("Prepared delay (samples)   Insert ") + juce::String(static_cast<juce::int64>(timing->insert)) +
+               "   Chain " + juce::String(static_cast<juce::int64>(timing->chain)) + "   PDC off";
+    };
     fx_chain.apply = [this](Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }
         catch (const std::exception& e) { report(e.what()); }
@@ -810,6 +816,7 @@ void Workspace::timerCallback() {
 #endif
     transport.update(state.view.project);
     transport.collect();
+    if (fx_window) fx_chain.refresh_timing();
     if (properties_popup && !properties_popup->isVisible()) properties_popup.reset();
     arrange_scroll.sync(arrangement.getWidth() - header_width, layout_end);
     if (show_piano) roll_scroll.sync(roll.getWidth() - keyboard_width, clip_end);
