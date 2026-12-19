@@ -165,6 +165,11 @@ def build_server(client: LiveClient) -> Server:
         "kj_transport_status": (Bound, "Observe the shared transport, project ticks and callback-processed or "
                                 "requested position. This is not audible position or audio analysis.",
                                 True, lambda a: client.runtime(a.session, "transport.status")),
+        "kj_transport_latency": (Bound, "Observe plug-in delay compensation of the published mix: total latency D in "
+                                 "frames, each insert's reported latency, chain sums and the delay applied on every "
+                                 "track, send and group edge, and whether playback is presenting, clearing plug-in "
+                                 "history or warming up after a seek. Requires transport.read and project.read.",
+                                 True, lambda a: client.runtime(a.session, "transport.latency")),
         "kj_device_status": (Bound, "Observe current output initialization, sample rate, block and channel count "
                              "without opening a device. Requires device.read.",
                              True, lambda a: client.runtime(a.session, "device.status")),

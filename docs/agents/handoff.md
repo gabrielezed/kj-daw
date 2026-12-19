@@ -11,7 +11,7 @@ Main is `e76c0cc38ed033eb5be71890da3372f1bc02939f` after owner-authorized [PR #1
 
 ## MIX-002 continuation
 
-Use `codex/mix-002-foundation` from integrated e76c0cc. PRs #13 through #17 are merged. PR #18 owns the integration history corrections. Disregard pre-integration instructions to resume UX-001 or merge the Claude branches. Preserve the clean release and [MIX-002 Windows checks](../verification/windows-mix-foundation.md). Review [ADR-031](../decisions/0031-serial-compensation-proposal.md) before implementing compensation or reset. First test fresh-lease publication on seek, loop starvation and timing invalidation. Investigate Pro-R 2 instance variability separately.
+Use `codex/mix-002-foundation` from integrated e76c0cc. PRs #13 through #17 are merged. PR #18 owns the integration history corrections. Disregard pre-integration instructions to resume UX-001 or merge the Claude branches. Preserve the clean release and [MIX-002 Windows checks](../verification/windows-mix-foundation.md). [ADR-031](../decisions/0031-serial-compensation-proposal.md) was accepted by the owner for phased work. Phase 1 (edge compensation, render drain, transport epochs with owner-thread clears) is on `claude/project-thread-olyh7a`; see [compensation](../verification/mix-002-compensation.md). Next phases: fresh-lease prepared epochs, loop-start priming, stage musical-context offsets, cascaded tails, timing invalidation and the shared ring pool. Investigate Pro-R 2 instance variability separately.
 
 ## Next checks
 

@@ -114,6 +114,7 @@ ReferenceSignal render_production_signal(const Project& project, const RenderCon
     signal.left_over_range = levels.left_over;
     signal.right_over_range = levels.right_over;
     signal.over_range_samples = levels.left_over + levels.right_over;
+    signal.compensation_frames = render.mix.latency;
     return signal;
 }
 
@@ -146,9 +147,11 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     // Retained instruments and effects carry state, so rendering always starts at frame zero.
     if (const auto lanes = plan.processors.size() + plan.effect_lanes.size()) {
         const auto duration = retain_pcm ? render_max_seconds : wave_export_max_seconds;
-        if (end > std::uint64_t(config.sample_rate) * duration || end > work_limit / lanes)
+        // Compensated paths drain mix.latency frames beyond the emitted range.
+        const auto consumed = end + mix.latency;
+        if (end > std::uint64_t(config.sample_rate) * duration || consumed > work_limit / lanes)
             throw Error(ErrorCode::limit, "Processor pre-roll exceeds the render budget");
-        work = end * lanes;
+        work = consumed * lanes;
     }
     for (const auto& region : plan.regions) {
         const auto first = std::max(start, region.begin);
@@ -175,12 +178,17 @@ ProductionLevels process_production_render(const ProductionRender& render, std::
     std::array<float, playback_block> left{}, right{};
     std::array<std::int16_t, playback_block * 2> pcm;
     const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
-    for (auto block = retained ? 0 : render.start; block < render.end;) {
+    // Mix output at frame F presents the arrangement at F - D. Consume [0, end + D), discard
+    // the first start + D frames and emit exactly end - start.
+    const auto delay = render.mix.latency;
+    if (render.mix.compensation) render.mix.compensation->reset();
+    const auto start = render.start + delay, end = render.end + delay;
+    for (auto block = retained ? 0 : start; block < end;) {
         check_audio_stop(stop);
-        const auto boundary = block < render.start ? render.start : render.end;
+        const auto boundary = block < start ? start : end;
         const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, boundary - block));
         mix_stereo(render.plan, render.mix, block, std::span(left).first(frames), std::span(right).first(frames), scratch);
-        if (block < render.start) { block += frames; continue; }
+        if (block < start) { block += frames; continue; }
         const auto quantize = [](float sample, std::uint64_t& over) {
             over += sample < -1.0f || sample > 1.0f;
             return static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767));

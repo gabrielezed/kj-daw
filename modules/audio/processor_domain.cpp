@@ -169,7 +169,7 @@ ProcessorTiming ProcessorLease::acquire(const InstrumentProvider& provider, cons
     if (host) {
         host->reserve();
         domain = host;
-    } else if (affinity.construct || affinity.activate || affinity.deactivate || affinity.destroy || affinity.capture)
+    } else if (affinity.construct || affinity.activate || affinity.deactivate || affinity.destroy || affinity.capture || affinity.clear)
         throw Error(ErrorCode::missing, "Instrument requires owner-domain services");
     auto construct = [&] { instance = provider.create_processor(state, setup); };
     if (affinity.construct) domain->invoke(stop, construct);
@@ -184,6 +184,12 @@ ProcessorTiming ProcessorLease::acquire(const InstrumentProvider& provider, cons
     else activate();
     check_audio_stop(stop);
     return timing;
+}
+
+void ProcessorLease::clear(std::stop_token stop) {
+    if (!instance || !active) return;
+    if (affinity.clear && domain) domain->invoke(stop, [this] { instance->clear(); });
+    else instance->clear();
 }
 
 ProcessorLease::~ProcessorLease() {

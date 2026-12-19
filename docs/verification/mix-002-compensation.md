@@ -1,0 +1,29 @@
+# MIX-002 plug-in delay compensation and seek reset, phase 1
+
+Implements phase 1 of [ADR-031](../decisions/0031-serial-compensation-proposal.md), accepted by the owner on December 19, 2026. Branch `claude/project-thread-olyh7a` from main `b61bb1a`.
+
+## Cloud results
+
+Ubuntu 24.04 container, GCC 13 with `-Werror`, CMake 3.28, Ninja, Catch2 3.8.1 and JUCE 8.0.13 from their release tags. Dependencies were cloned from GitHub because the archive host refused the download, then passed with `FETCHCONTENT_SOURCE_DIR_CATCH2` and `FETCHCONTENT_SOURCE_DIR_JUCE`.
+
+- PASS `release` preset, 11/11 CTests, including the new `[compensation]` cases in [compensation tests](../../tests/unit/compensation.cpp): the ADR example (19, 31, 7 and 5 frames give a 12-frame send edge, a 19-frame direct edge and D = 43), bypass at zero with no allocation, impulse alignment for block sizes 1, 7, 64 and 256, an exact `[A, B)` excerpt including its last sample, a direct track and a send against a delayed group, constant-time delay-line reset without replay and the 65,536-frame limit.
+- PASS `asan-ubsan` preset, all CTests.
+- PASS Linux desktop Debug build with tests under Xvfb, 16/16 CTests. The new `compensation-transport-workflow` drives the real transport callback with a fake device at 8 kHz and 64-frame blocks and an owner-affine 300-frame delay. Play holds explicitly silent output and the cursor until the owner clears history, exactly once and on the owner thread. A seek while both impulses are still inside the plug-in and the compensation line produces only silence afterwards. Restart presents the two paths as one impulse at output frame D + 10. A mutation that skipped the owner clear failed the workflow.
+- NOT RUN here: Windows MSVC builds, the MCP workflows (including the new `kj_transport_latency` checks in [transport workflow](../../services/mcp/tests/transport_workflow.py)), VST3 fixtures and hardware. CI covers the Windows builds and MCP workflows.
+
+## Manual Windows checks for the owner
+
+Use the `KJ-windows-x64-release` artifact of the PR head and a disposable project copy.
+
+1. Put a plug-in that reports latency (a linear-phase EQ or a look-ahead limiter) on one of two tracks that play the same drum loop. Open the FX chain: the readout shows the insert and chain delay and `PDC` with the total. Solo both and listen for flamming or comb filtering. Expected: none, identical to bypassing the plug-in apart from its processing.
+2. Same with the plug-in on a group fed by one track and a second track going directly to the master, then on the master.
+3. Put a long reverb (Pro-R 2) or a delay on a track. Play a hit, then seek or press Stop and Play while the tail rings. Expected: the old tail stops immediately and does not return after the seek. A short silence (D frames plus up to about 30 ms) before audio resumes is expected.
+4. Change gain or pan during playback with a latent plug-in active. Expected: no gap or restart.
+5. Export the full song and a selected range to WAV. Expected: the latent track aligns with the dry tracks, the file length matches the range and the end is not cut short.
+6. With MCP, call `kj_transport_latency` and check the per-insert latency and edge delays against the FX readout.
+
+Record PASS, FAIL or NOT RUN for each step with the build hash.
+
+## Boundaries
+
+Phase 1 deviations are listed in [ADR-031](../decisions/0031-serial-compensation-proposal.md#phase-1-implementation). The Pro-R 2 run-to-run variability in [MIX-002 Windows foundation](windows-mix-foundation.md) is not addressed here.

@@ -22,4 +22,4 @@ The [arrangement extent](../engineering/timing-maps.md) includes clips and whole
 
 Production stereo includes [prepared routes](../../modules/audio/playback.cpp), including the optional parallel send. Unavailable inserts pass through. Reference mono cannot verify their contribution.
 
-[Effect preparation](../../modules/audio/processor_track.hpp) takes the longest individual effect tail capped at ten seconds. Cascades may be truncated. Reported effect delay is uncompensated.
+[Effect preparation](../../modules/audio/processor_track.hpp) takes the longest individual effect tail capped at ten seconds. Cascades may be truncated. Reported effect delay is compensated. Renders drain D extra frames and report `compensationFrames`.

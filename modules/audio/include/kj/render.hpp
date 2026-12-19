@@ -41,6 +41,7 @@ struct ReferenceSignal {
     std::uint64_t scheduled_note_frames;
     std::uint64_t over_range_samples;
     std::uint64_t left_over_range{}, right_over_range{};
+    std::uint64_t compensation_frames{}; // Plug-in delay drained and discarded beyond the range.
 };
 
 struct AudioCancelled {};

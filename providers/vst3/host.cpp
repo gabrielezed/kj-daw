@@ -215,6 +215,10 @@ public:
         reset_pending = true;
     }
 
+    // Owner thread while the transport holds this processor: JUCE cycles setProcessing and
+    // setActive under its process lock, which flushes reverb, delay and look-ahead history.
+    void clear() override { plugin->reset(); }
+
     void process(ProcessorContext time, std::span<const ProcessorEvent> events,
                  std::span<float> left, std::span<float> right) noexcept override {
         context = time;
@@ -660,7 +664,7 @@ std::string Host::admit(const ScanEntry& entry) {
     provider.create_processor = [definition](const DeviceState& state, ProcessorSetup setup) {
         return std::make_unique<Processor>(definition, state, setup);
     };
-    provider.affinity = {true, true, true, true, true};
+    provider.affinity = {true, true, true, true, true, true};
     provider.validate = [definition](const DeviceState& state) { definition->validate(state); };
     provider.sparse_parameters = true;
     provider.initial_state = [definition] { return definition->defaults; };

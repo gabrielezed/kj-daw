@@ -4,8 +4,10 @@
 #include <kj/processor_domain.hpp>
 #include <array>
 #include <atomic>
+#include <memory>
 #include <span>
 #include <stop_token>
+#include <vector>
 
 namespace kj {
 
@@ -16,6 +18,10 @@ inline constexpr std::size_t playback_block = 256;
 inline constexpr std::size_t playback_max_effect_lanes = 64;
 // Reported effect tails beyond this bound do not extend the arrangement.
 inline constexpr unsigned playback_effect_tail_seconds = 10;
+// Plug-in delay compensation bounds (ADR-031). The total path delay and the summed length of
+// all compensation delay lines in one mix are rejected above these limits.
+inline constexpr std::uint64_t playback_max_compensation_frames = 65'536;
+inline constexpr std::uint64_t playback_max_compensation_line_frames = 2'097'152;
 
 struct PlaybackVoice {
     std::uint64_t begin, end, tail_end;
@@ -31,7 +37,8 @@ struct ProcessorTrack : ProcessorLease {
     unsigned latency{};
     std::uint64_t next{~std::uint64_t{}};
 };
-// A retained processor insert on one track or group. Latency is reported, not compensated.
+// A retained processor insert on one track, group or the master. Its reported latency is
+// compensated at mix edges (see MixPlan).
 struct EffectLane : ProcessorLease {
     std::uint64_t owner{};
     SlotId slot{};
@@ -91,16 +98,43 @@ struct EffectStage {
 
 struct StereoLevel { float left{}, right{}; };
 
+// A fixed stereo delay on one mix edge. Storage is allocated when the mix is prepared.
+// Reset is constant time: samples written before it are never read, because the line
+// outputs silence until it has been refilled with delay frames.
+struct DelayLine {
+    std::uint64_t delay{};
+    std::vector<float> left{}, right{};
+    std::size_t position{};
+    std::uint64_t filled{};
+    void reset() noexcept { position = 0; filled = 0; }
+    void process(std::span<float> l, std::span<float> r) noexcept;
+};
+
+// Mutable delay state shared by the publications of one compensation layout.
+// Only the audio callback (or a single offline consumer) processes it.
+struct Compensation {
+    std::vector<DelayLine> lines;
+    void reset() noexcept { for (auto& line : lines) line.reset(); }
+};
+
+inline constexpr std::size_t no_delay_line = ~std::size_t{};
+
 struct ChannelRoute {
     std::size_t output{max_groups}, send{max_groups};
     float send_gain{};
     std::vector<EffectStage> chain{};
+    std::uint64_t chain_latency{};
+    // Compensation applied after the channel gain on its main output and its post-fader send.
+    std::uint64_t output_delay{}, send_delay{};
+    std::size_t output_line{no_delay_line}, send_line{no_delay_line};
 };
 
 struct GroupMix {
     GroupId id;
     float gain;
     std::vector<EffectStage> chain;
+    std::uint64_t input_latency{}, chain_latency{}, output_delay{};
+    std::size_t output_line{no_delay_line};
 };
 
 struct MixPlan {
@@ -109,7 +143,14 @@ struct MixPlan {
     std::vector<ChannelRoute> routes{};
     std::vector<GroupMix> groups{};
     std::vector<EffectStage> master_chain{}; // Before the master gain.
+    // Total plug-in delay D: mix_stereo at frame F presents the arrangement at F - D.
+    std::uint64_t latency{}, master_input_latency{}, master_chain_latency{};
+    std::shared_ptr<Compensation> compensation{};
+    std::vector<std::uint16_t> compensated_channels{}; // Processed every block to advance their lines.
 };
+
+// True when both mixes delay the same edges by the same amounts, so delay state can carry over.
+bool same_compensation(const MixPlan&, const MixPlan&) noexcept;
 
 struct MixScratch {
     // Every overlapping occurrence occupies at least one frame in this block.
@@ -118,6 +159,7 @@ struct MixScratch {
     std::array<std::uint16_t, block_occurrences> next;
     std::array<std::uint32_t, block_occurrences> voice;
     std::array<float, playback_block> mono, right;
+    std::array<float, playback_block> edge_left, edge_right;
     std::array<ProcessorEvent, 512> events;
     struct Bus { std::array<float, playback_block> left, right; };
     std::array<Bus, max_groups> buses;
@@ -142,11 +184,15 @@ bool same_audio_bindings(const Project&, const Project&) noexcept;
 // True when both projects request the same retained effect processors, so prepared lanes can be reused.
 bool same_effect_lanes(const Project&, const Project&);
 bool uses_processor_effects(const Project&, const DeviceCatalog&);
+// Allocates compensation delay lines. Throws a limit error above the compensation bounds.
 MixPlan prepare_mix(const Project&, const PlaybackPlan&, bool force_production);
 float linear_gain(int gain) noexcept;
 Tick playback_extent(const Project&);
 void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float> output) noexcept;
 // Equal-size output spans of at most playback_block frames. Track peaks accumulate at the post-pan tap.
+// With mix.latency D the output at frame F presents the arrangement at F - D and processing
+// continues until plan.frames + D. Callers that want the arrangement at T start from T and
+// discard the first D frames.
 void mix_stereo(const PlaybackPlan&, const MixPlan&, std::uint64_t first, std::span<float> left,
                 std::span<float> right, MixScratch&, std::span<StereoLevel> peaks = {},
                 const MixRamp& ramp = {}, EffectTap* tap = nullptr) noexcept;

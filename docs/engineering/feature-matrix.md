@@ -1,6 +1,6 @@
 # Feature matrix
 
-MIX-002 exposes prepared insert and chain latency in the desktop FX chain. Master-only changes participate in the project dirty state. See [MIX-002 Windows checks](../verification/windows-mix-foundation.md). Compensation, dynamic timing rejection and DSP reset remain open.
+MIX-002 exposes prepared insert and chain latency in the desktop FX chain. Master-only changes participate in the project dirty state. See [MIX-002 Windows checks](../verification/windows-mix-foundation.md). Phase 1 of [ADR-031](../decisions/0031-serial-compensation-proposal.md) compensates plug-in delay on every mix edge and in renders, and clears hosted plug-in history on play and seek ([evidence](../verification/mix-002-compensation.md)). Dynamic timing rejection, prepared epochs and cascaded tails remain open.
 
 GUI and tests distinguish component, native and owner evidence. “Live” means authorized external access to the open application. NA means the dimension does not apply. See [coverage](api-coverage.md), [backlog](../roadmap/backlog.md) and [verification](../verification/windows-midi.md).
 

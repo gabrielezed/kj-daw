@@ -2,7 +2,7 @@
 
 **VERIFY · REQ-01, REQ-03, QA-001.** Owner-authorized [PR #13](https://github.com/gabrielezed/kj-daw/pull/13) integrated ROUTE-001 at 0ca9d30. PR #14 integrated [Production and Mixing](../design/workspace.md) before further engine expansion. Both share the running session and native editor ownership. Compare [Windows results](../verification/windows-workspace.md) with the same project and scale.
 
-[MIX-002 Windows checks](../verification/windows-mix-foundation.md) cover master-only save protection. Review [the proposed transport contract](../decisions/0031-serial-compensation-proposal.md) before implementation.
+[MIX-002 Windows checks](../verification/windows-mix-foundation.md) cover master-only save protection. The [transport contract](../decisions/0031-serial-compensation-proposal.md) is accepted and [phase 1](../verification/mix-002-compensation.md) is implemented.
 
 Keep owner visual and musical acceptance open. QA-001 still needs physical keyboard, mixed-DPI and assistive technology coverage. ROUTE-001 and PLUGIN-001 remain VERIFY and RT-001 remains PARTIAL. See [handoff](../agents/handoff.md).
 

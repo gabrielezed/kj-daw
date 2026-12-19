@@ -179,7 +179,7 @@ class LiveClient:
                 "audioVersion": 1 if binding.audio else None}
 
     async def runtime(self, session: str, method: str) -> dict:
-        if method not in ("runtime.discover", "transport.status", "device.status"):
+        if method not in ("runtime.discover", "transport.status", "device.status", "transport.latency"):
             raise LiveError("method")
         binding = self._bound(session)
         if not binding.runtime:
