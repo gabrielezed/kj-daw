@@ -221,9 +221,9 @@ Project read_records(std::istream& stream, unsigned format) {
             if (format >= 16) {
                 auto& item = track->regions.back();
                 item.take = record.integer<std::uint32_t>();
-                const auto count = record.integer<std::uint32_t>();
-                if (count >= max_audio_takes) throw Error(ErrorCode::limit, "Too many audio takes");
-                for (std::uint32_t i = 0; i < count; ++i)
+                const auto takes = record.integer<std::uint32_t>();
+                if (takes >= max_audio_takes) throw Error(ErrorCode::limit, "Too many audio takes");
+                for (std::uint32_t i = 0; i < takes; ++i)
                     item.takes.push_back({{record.integer<std::uint64_t>()}, record.integer<std::uint64_t>(), record.integer<int>()});
             }
         } else if (format >= 8 && kind == "route" && track && !routed) {
