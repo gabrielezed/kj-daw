@@ -752,6 +752,8 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"latencyFrames", number(report.latency)}, {"maximumFrames", number(playback_max_compensation_frames)},
             {"state", status.state}, {"historyClears", number(status.clears)},
             {"timingChanges", number(status.timing_faults)},
+            {"poolBytes", number(live_compensation_pool().used())},
+            {"poolCapacityBytes", number(live_compensation_pool().capacity())},
             {"master", object({{"inputFrames", number(report.master_input)}, {"chainFrames", number(report.master_chain)}})},
             {"tracks", tracks}, {"groups", groups}, {"inserts", inserts}}));
     }

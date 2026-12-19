@@ -44,6 +44,7 @@ CTest `vst3-effect-determinism` runs it on the KJ ABI Effect fixture, which must
 
 - A processor whose reported latency changes after activation invalidates the plan. The affected block is silent, playback stops and the compensation is rebuilt with the new latency; `transport.latency` counts it in `timingChanges` and the transport error reads "A plug-in changed its latency...". Renders and exports fail with a conflict instead of writing misaligned audio.
 - Each effect stage receives the musical position of the audio it actually hears: the mix frame minus the delay ahead of it.
+- Live delay rings share a 48 MiB pool across all live graphs; `transport.latency` reports `poolBytes` and `poolCapacityBytes`.
 - PASS Linux release 11/11 CTests (new unit tests for the stage context and the timing change) and desktop Debug 16/16 under Xvfb (`compensation-transport-workflow` now also changes a fake plug-in from 300 to 200 frames during playback and checks the stop and the rebuild).
 
 ### Manual Windows checks for the owner

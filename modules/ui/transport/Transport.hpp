@@ -313,7 +313,7 @@ public:
             if (device_epoch.load() != epoch) return;
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
-            auto mix = prepare_mix(*project, *schedule, pattern != nullptr);
+            auto mix = prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
             // Same schedule and delay layout: keep the running delay lines so a gain or pan change stays continuous.
             if (reuse && mix.compensation && same_compensation(current->mix, mix)) mix.compensation = current->mix.compensation;
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
@@ -629,7 +629,7 @@ private:
                 auto ready = std::move(preview_job);
                 if (!ready->worker.get_stop_token().stop_requested() && epoch == preview_epoch) {
                     if (ready->failure) std::rethrow_exception(ready->failure);
-                    auto mix = prepare_mix(*ready->source, *ready->result, true);
+                    auto mix = prepare_mix(*ready->source, *ready->result, true, &live_compensation_pool());
                     auto preview = std::make_unique<Audition>(Audition{{}, ready->rate, ready->result, std::move(mix)});
                     preview->note.frames = std::min<std::uint64_t>(ready->result->frames, 2ULL * ready->rate) +
                                            preview->mix.latency;

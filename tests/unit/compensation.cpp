@@ -385,4 +385,26 @@ TEST_CASE("A latency change suppresses the block and aborts renders", "[unit][au
     probe_drifted = false;
 }
 
+TEST_CASE("Live delay rings share one bounded pool", "[unit][audio][compensation][limit]") {
+    const auto catalog = delays();
+    Session session(Project{"Pool", 120'000, 1, {}}, catalog);
+    const auto [project, revision, a, b] = pair(session, "test.d300");
+    const auto plan = prepare_playback(*project, 8000, catalog);
+    CompensationPool pool{4096};
+    {
+        // Track B is delayed by 300 frames: 300 * 2 channels * 4 bytes.
+        const auto mix = prepare_mix(*project, plan, true, &pool);
+        CHECK(pool.used() == 2400);
+        try {
+            (void)prepare_mix(*project, plan, true, &pool);
+            FAIL("A second graph exceeded the pool");
+        } catch (const Error& error) {
+            CHECK(error.code == ErrorCode::limit);
+        }
+        CHECK(pool.used() == 2400);
+    }
+    CHECK(pool.used() == 0);
+    CHECK(prepare_mix(*project, plan, true).compensation->pool == nullptr);
+}
+
 } // namespace

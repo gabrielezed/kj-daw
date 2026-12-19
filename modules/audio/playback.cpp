@@ -361,7 +361,7 @@ std::uint64_t chain_latency(std::vector<EffectStage>& chain, std::uint64_t input
 // ADR-031 serial plan: every track enters its chain at residual delay zero. Each group input edge is
 // delayed up to the slowest of its main and send inputs, and each master input edge up to the slowest
 // direct track or group path. The master chain then adds its own latency to give D.
-void compensate(MixPlan& mix) {
+void compensate(MixPlan& mix, CompensationPool* pool) {
     for (auto& route : mix.routes) route.chain_latency = chain_latency(route.chain);
     for (const auto& route : mix.routes) {
         if (route.output != max_groups)
@@ -402,6 +402,13 @@ void compensate(MixPlan& mix) {
         group.output_delay = master - group.input_latency - group.chain_latency;
         if (group.output_delay) group.output_line = line(group.output_delay);
     }
+    if (pool) {
+        const auto bytes = total * 2 * sizeof(float);
+        if (!pool->reserve(bytes))
+            throw Error(ErrorCode::limit, "Plug-in delay compensation exceeds the 48 MiB shared playback budget");
+        state->pool = pool;
+        state->reserved = bytes;
+    }
     mix.compensation = std::move(state);
 }
 } // namespace
@@ -435,7 +442,12 @@ void DelayLine::process(std::span<float> l, std::span<float> r) noexcept {
     }
 }
 
-MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force_production) {
+CompensationPool& live_compensation_pool() noexcept {
+    static CompensationPool pool{playback_compensation_pool_bytes};
+    return pool;
+}
+
+MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force_production, CompensationPool* pool) {
     MixPlan mix{{}, linear_gain(project.master_gain)};
     const auto chain = [&](std::uint64_t owner, const std::vector<Insert>& slots) {
         std::vector<EffectStage> stages;
@@ -492,7 +504,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         mix.tracks.push_back({track.mix.pan == pan_limit ? 0.0f : gain * static_cast<float>(std::cos(angle)),
                               track.mix.pan == -pan_limit ? 0.0f : gain * static_cast<float>(std::sin(angle))});
     }
-    compensate(mix);
+    compensate(mix, pool);
     return mix;
 }
 
