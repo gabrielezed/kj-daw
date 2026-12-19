@@ -22,8 +22,17 @@ public:
         const auto& tracks = state.view.project->tracks;
         const auto it = std::ranges::find(tracks, id, &Track::id);
         if (it == tracks.end()) return;
-        const auto y = row(static_cast<int>(it - tracks.begin()));
-        scroll_y += std::min(0, y - lane_top()) + std::max(0, y + lane_height - getHeight());
+        // Open any collapsed or compact folder that hides the track.
+        bool opened = false;
+        for (auto parent = it->parent; parent.value;) {
+            opened = folders.erase(parent.value) > 0 || opened;
+            const auto owner = std::ranges::find(tracks, parent, &Track::id);
+            parent = owner == tracks.end() ? TrackId{} : owner->parent;
+        }
+        if (opened) ++layout_version;
+        const auto index = static_cast<int>(it - tracks.begin());
+        const auto y = row(index);
+        scroll_y += std::min(0, y - lane_top()) + std::max(0, y + track_height(index) - getHeight());
         viewport_changed();
     }
     // Top of a track's row in component coordinates, after reveal() when it may be scrolled away.
@@ -45,6 +54,66 @@ public:
     std::int64_t snap{ticks_per_quarter / 4};
     Tick playhead{};
     int lane_height{48};
+    // Workspace-local track layout. A track may override the default height; a folder track can show its
+    // descendants at full height, as thin compact rows or not at all.
+    enum class Folder { open, compact, collapsed };
+    static constexpr int min_track_height = 24, max_track_height = 360, compact_height = 8;
+    std::map<std::uint64_t, int> track_heights;
+    std::map<std::uint64_t, Folder> folders;
+    int track_height(int index) const {
+        const auto& o = offsets();
+        if (index < 0 || index + 1 >= static_cast<int>(o.size())) return lane_height;
+        return layout.heights[static_cast<std::size_t>(index)];
+    }
+    bool has_children(TrackId id) const {
+        return std::ranges::any_of(state.view.project->tracks, [&](const Track& t) { return t.parent == id; });
+    }
+    Folder folder(TrackId id) const {
+        const auto found = folders.find(id.value);
+        return found == folders.end() ? Folder::open : found->second;
+    }
+    // Open -> compact -> collapsed -> open, as REAPER's folder button.
+    void cycle_folder(TrackId id) {
+        if (!has_children(id)) return;
+        const auto next = folder(id) == Folder::open ? Folder::compact : folder(id) == Folder::compact ? Folder::collapsed : Folder::open;
+        if (next == Folder::open) folders.erase(id.value);
+        else folders[id.value] = next;
+        layout_changed();
+    }
+    // Steps through common heights; the step is relative to the track's current height.
+    static int next_height(int current, bool grow) {
+        constexpr std::array steps{24, 32, 48, 64, 80, 104, 136, 176, 232, 296, 360};
+        if (grow) {
+            for (const auto step : steps) if (step > current) return step;
+            return max_track_height;
+        }
+        for (auto it = steps.rbegin(); it != steps.rend(); ++it) if (*it < current) return *it;
+        return min_track_height;
+    }
+    void resize_track(TrackId id, bool grow) {
+        const auto& tracks = state.view.project->tracks;
+        const auto it = std::ranges::find(tracks, id, &Track::id);
+        if (it == tracks.end()) return;
+        const auto index = static_cast<int>(it - tracks.begin());
+        if (track_height(index) <= compact_height) return;
+        set_track_height(id, next_height(track_height(index), grow));
+        reveal(id);
+    }
+    void set_track_height(TrackId id, int height) {
+        height = std::clamp(height, min_track_height, max_track_height);
+        if (height == lane_height) track_heights.erase(id.value);
+        else track_heights[id.value] = height;
+        layout_changed();
+    }
+    void reset_track_heights() {
+        track_heights.clear();
+        folders.clear();
+        layout_changed();
+    }
+    void layout_changed() {
+        ++layout_version;
+        viewport_changed();
+    }
     bool snap_bars{};
     bool conductor{};
     bool draw{};
@@ -64,9 +133,10 @@ public:
         viewport_changed();
     }
     bool cancel() {
-        const bool in_progress = drag.has_value() || pattern_drag.has_value() || track_drag.has_value() || region_drag.has_value() ||
+        const bool in_progress = drag.has_value() || height_drag.has_value() || pattern_drag.has_value() || track_drag.has_value() || region_drag.has_value() ||
                                  automation_drag.has_value();
         automation_drag.reset();
+        height_drag.reset();
         track_drag.reset();
         region_drag.reset();
         drag.reset();
@@ -80,8 +150,9 @@ public:
         std::size_t visible = 0;
         for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
             const auto& track = tracks[static_cast<std::size_t>(i)];
-            const auto y = row(i) + (lane_height - 24) / 2;
-            if (y < lane_top() || y + 24 > getHeight()) continue;
+            const auto size = track_height(i);
+            const auto y = row(i) + (size - 24) / 2;
+            if (size < 26 || y < lane_top() || y + 24 > getHeight()) continue;
             if (visible == switches.size()) {
                 auto& pair = switches.emplace_back(std::make_unique<Switches>());
                 addChildComponent(pair->fx);
@@ -142,8 +213,9 @@ public:
         for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
             const auto& track = tracks[static_cast<std::size_t>(i)];
             const auto y = row(i);
+            const auto lane_height = track_height(i);
             g.setColour(i % 2 == 0 ? p.well : p.alternate);
-            if (y + lane_height <= lane_top()) continue;
+            if (lane_height == 0 || y + lane_height <= lane_top()) continue;
             g.fillRect(header_width, std::max(y, lane_top()), getWidth() - header_width, y + lane_height - std::max(y, lane_top()));
             juce::Graphics::ScopedSaveState guard(g);
             g.reduceClipRegion(0, lane_top(), getWidth(), getHeight() - lane_top());
@@ -154,9 +226,16 @@ public:
             const auto colour = track_colour(track.id.value);
             g.setColour(colour);
             g.fillRect(0, y, 5, lane_height - 1);
-            text(g, juce::String(i + 1).paddedLeft('0', 2), {10, y + 4, 22, 21}, p.muted, 12, true);
-            const int indent = paint_ancestry(g, track.parent, y);
-            text(g, track.name, {35 + indent, y + 4, header_width - 125 - indent, 21}, p.ink, 14, true);
+            const bool parent = has_children(track.id);
+            if (lane_height > compact_height) {
+                if (!parent || lane_height >= 44)
+                    text(g, juce::String(i + 1).paddedLeft('0', 2), {10, y + 4, 22, 21}, p.muted, 12, true);
+                if (parent) paint_folder_button(g, p, folder_button(i), folder(track.id));
+            }
+            const int indent = paint_ancestry(g, track.parent, y, lane_height);
+            if (lane_height > compact_height)
+                text(g, track.name, {35 + indent, y + std::min(4, (lane_height - 21) / 2), header_width - 125 - indent, 21}, p.ink,
+                     lane_height < 28 ? 12 : 14, true);
             if (lane_height >= 40)
                 text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
             g.setColour(p.line);
@@ -173,6 +252,7 @@ public:
             g.reduceClipRegion(0, lane_top(), getWidth() - header_width, getHeight() - lane_top());
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
                 const auto& track = tracks[static_cast<std::size_t>(i)];
+                if (track_height(i) == 0) continue;
                 for (const auto& region : track.regions) {
                     const bool moving = region_drag && region_drag->changed && state.selection.regions.contains(region.id);
                     paint_region(g, p, track, region, i, region.start, region.offset, region.frames,
@@ -212,7 +292,8 @@ public:
             if (target.nest) {
                 const auto it = std::ranges::find(tracks, target.parent, &Track::id);
                 if (it != tracks.end()) {
-                    auto bounds = juce::Rectangle<int>(2, row(static_cast<int>(it - tracks.begin())), header_width - 5, lane_height);
+                    auto bounds = juce::Rectangle<int>(2, row(static_cast<int>(it - tracks.begin())), header_width - 5,
+                                                         track_height(static_cast<int>(it - tracks.begin())));
                     bounds = bounds.getIntersection({0, lane_top(), header_width, getHeight() - lane_top()});
                     g.drawRoundedRectangle(bounds.reduced(2).toFloat(), 4.0f, 2.0f);
                 }
@@ -249,7 +330,8 @@ public:
             if (const auto region = hit_region(e.x, e.y); region.region)
                 edge = region_mode(*region.region, e.x, e.y) != RegionMode::move;
         }
-        setMouseCursor(edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        setMouseCursor(on_resize_band(e.x, e.y) ? juce::MouseCursor::UpDownResizeCursor
+                       : edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
         if (old != hover) repaint();
     }
 
@@ -257,6 +339,25 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override {
         cancel();
+        if (e.x < header_width && e.y >= lane_top() && e.mods.isLeftButtonDown()) {
+            const auto index = lane_at(e.y);
+            const auto& tracks = state.view.project->tracks;
+            if (index < static_cast<int>(tracks.size())) {
+                const auto& track = tracks[static_cast<std::size_t>(index)];
+                // Drag the bottom edge of a header to resize the track; double-click it to restore the default.
+                if (on_resize_band(e.x, e.y)) {
+                    if (e.getNumberOfClicks() > 1) {
+                        track_heights.erase(track.id.value);
+                        layout_changed();
+                    } else height_drag = HeightDrag{track.id, index, e.y, track_height(index)};
+                    return;
+                }
+                if (track_height(index) > compact_height && has_children(track.id) && folder_button(index).contains(e.getPosition())) {
+                    cycle_folder(track.id);
+                    return;
+                }
+            }
+        }
         if (e.x < header_width && e.getNumberOfClicks() > 1 && create_track) {
             const auto index = lane_at(e.y);
             const auto& items = state.view.project->tracks;
@@ -379,6 +480,10 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
+        if (height_drag) {
+            set_track_height(height_drag->id, height_drag->height + e.y - height_drag->y);
+            return;
+        }
         if (automation_drag) {
             automation_move(e);
             return;
@@ -461,6 +566,10 @@ public:
     }
 
     void mouseUp(const juce::MouseEvent& e) override {
+        if (height_drag) {
+            height_drag.reset();
+            return;
+        }
         if (automation_drag) {
             automation_release();
             return;
@@ -561,6 +670,30 @@ private:
     std::vector<std::unique_ptr<Switches>> switches;
     int scroll_y{};
     ClipId hover;
+    std::uint64_t layout_version{};
+    struct Layout {
+        const Project* project{};
+        Revision revision{};
+        std::uint64_t generation{};
+        int default_height{};
+        std::uint64_t version{};
+        std::vector<int> heights;
+        std::vector<int> offsets;
+    };
+    mutable Layout layout;
+    struct HeightDrag { TrackId id; int lane, y, height; };
+    std::optional<HeightDrag> height_drag;
+    // Folder button of a parent track header, and the resize band along the bottom of every header.
+    juce::Rectangle<int> folder_button(int index) const {
+        const auto y = row(index), h = track_height(index);
+        return h >= 44 ? juce::Rectangle<int>{10, y + 25, 20, 16} : juce::Rectangle<int>{10, y + (h - 16) / 2, 20, 16};
+    }
+    bool on_resize_band(int x, int y) const {
+        if (x >= header_width || y < lane_top()) return false;
+        const auto index = lane_at(y);
+        if (index >= static_cast<int>(state.view.project->tracks.size()) || track_height(index) <= compact_height) return false;
+        return row(index) + track_height(index) - y <= 4;
+    }
 
     struct Item { ClipId id; int lane; std::int64_t start, length, min_length; };
     struct Drag {
@@ -574,13 +707,25 @@ private:
         std::int64_t delta;
         int lanes;
     };
+    static void paint_folder_button(juce::Graphics& g, const Palette& p, juce::Rectangle<int> area, Folder state) {
+        const auto box = area.toFloat().reduced(2.0f);
+        g.setColour(p.muted);
+        g.drawRoundedRectangle(box, 2.0f, 1.0f);
+        const auto c = box.getCentre();
+        juce::Path arrow;
+        if (state == Folder::collapsed) arrow.addTriangle(c.x - 2.5f, c.y - 4.0f, c.x - 2.5f, c.y + 4.0f, c.x + 3.0f, c.y);
+        else arrow.addTriangle(c.x - 4.0f, c.y - 2.5f, c.x + 4.0f, c.y - 2.5f, c.x, c.y + 3.0f);
+        g.setColour(state == Folder::open ? p.ink : p.accent);
+        g.fillPath(arrow);
+        if (state == Folder::compact) g.fillRect(box.getX() + 3.0f, box.getBottom() - 3.0f, box.getWidth() - 6.0f, 1.0f);
+    }
     // The validated hierarchy is bounded. Draw root first so each guide stays in its column.
-    int paint_ancestry(juce::Graphics& g, TrackId parent, int y) const {
+    int paint_ancestry(juce::Graphics& g, TrackId parent, int y, int lane_height) const {
         if (!parent.value) return 0;
         const auto& tracks = state.view.project->tracks;
         const auto ancestor = std::ranges::find(tracks, parent, &Track::id);
         if (ancestor == tracks.end()) return 0;
-        const auto offset = paint_ancestry(g, ancestor->parent, y);
+        const auto offset = paint_ancestry(g, ancestor->parent, y, lane_height);
         g.setColour(track_colour(parent.value));
         g.fillRect(33 + offset, y, 2, lane_height - 1);
         return offset + 8;
@@ -636,6 +781,7 @@ private:
         const auto& target = tracks[index];
         if (inside(target.id, source)) return {};
         const auto within = point.y - row(static_cast<int>(index));
+        const auto lane_height = track_height(static_cast<int>(index));
         const auto edge = std::max(6, lane_height / 4);
         if (within >= edge && within < lane_height - edge) {
             if (from->parent == target.id) return {};
@@ -686,7 +832,7 @@ private:
         };
         curve(0, fade_in, true);
         curve(frames - fade_out, fade_out, false);
-        if (lane_height < 34) return;
+        if (box.getHeight() < 30) return;
         g.setColour(p.ink.withAlpha(0.8f * opacity));
         for (const auto x : {x_at(fade_in), x_at(frames - fade_out)})
             g.fillRect(juce::Rectangle<float>{x - 3, box.getY() + 1, 6, 6});
@@ -804,7 +950,7 @@ private:
             timeline.x(region_end_tick(region.start, region.frames, asset->metadata.rate).value);
         if (right - left < 24) return RegionMode::move;
         // AUDIO-002 fade handles sit in the region header at the end of each fade.
-        if (lane_height >= 34 && y - row(lane_at(y)) <= 18) {
+        if (track_height(lane_at(y)) >= 34 && y - row(lane_at(y)) <= 18) {
             const auto rate = asset->metadata.rate;
             const auto in = region_x(region, region.fade_in, rate);
             const auto out = region_x(region, region.frames - region.fade_out, rate);
@@ -834,12 +980,49 @@ private:
     bool pattern_lane() const { return show_pattern_lane || !state.view.project->pattern_placements.empty(); }
     int conductor_bottom() const { return ruler_height + (conductor ? 2 * timing_height : 0); }
     int lane_top() const { return conductor_bottom() + (pattern_lane() ? pattern_height : 0); }
-    int row(int index) const { return lane_top() + index * lane_height - scroll_y; }
-    int first_visible() const { return scroll_y / lane_height; }
-    int lane_at(int y) const { return (std::max(y, lane_top()) - lane_top() + scroll_y) / lane_height; }
+    // Row offsets from the per-track heights, rebuilt when the project or the layout changes.
+    const std::vector<int>& offsets() const {
+        const auto& project = state.view.project;
+        if (layout.project != project.get() || layout.revision != state.view.revision || layout.generation != state.generation ||
+            layout.default_height != lane_height || layout.version != layout_version) {
+            const auto& tracks = project->tracks;
+            layout = {project.get(), state.view.revision, state.generation, lane_height, layout_version, {}, {0}};
+            // Tracks are stored in preorder, so a parent's folder state is known before its children.
+            std::map<std::uint64_t, Folder> imposed;
+            layout.heights.reserve(tracks.size());
+            for (const auto& track : tracks) {
+                auto inherited = Folder::open;
+                if (const auto found = imposed.find(track.parent.value); track.parent.value && found != imposed.end())
+                    inherited = found->second;
+                const auto own = folders.find(track.id.value);
+                imposed[track.id.value] = std::max(inherited, own == folders.end() ? Folder::open : own->second);
+                const auto custom = track_heights.find(track.id.value);
+                const auto size = inherited == Folder::collapsed ? 0 : inherited == Folder::compact ? compact_height
+                                : custom == track_heights.end() ? lane_height : custom->second;
+                layout.heights.push_back(size);
+                layout.offsets.push_back(layout.offsets.back() + size);
+            }
+        }
+        return layout.offsets;
+    }
+    int row(int index) const {
+        const auto& o = offsets();
+        return lane_top() + o[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(o.size()) - 1))] - scroll_y;
+    }
+    int first_visible() const {
+        const auto& o = offsets();
+        const auto at = std::upper_bound(o.begin(), o.end() - 1, scroll_y) - o.begin() - 1;
+        return std::max(0, static_cast<int>(at));
+    }
+    // Index of the visible track under y, or the track count below the last row. Hidden rows have no height.
+    int lane_at(int y) const {
+        const auto& o = offsets();
+        const auto position = std::max(y, lane_top()) - lane_top() + scroll_y;
+        if (position >= o.back()) return static_cast<int>(o.size()) - 1;
+        return std::max(0, static_cast<int>(std::upper_bound(o.begin(), o.end() - 1, position) - o.begin()) - 1);
+    }
     void clamp_scroll() {
-        const auto height = static_cast<int>(state.view.project->tracks.size()) * lane_height;
-        scroll_y = std::clamp(scroll_y, 0, std::max(0, height - getHeight() + lane_top() + lane_height));
+        scroll_y = std::clamp(scroll_y, 0, std::max(0, offsets().back() - getHeight() + lane_top() + lane_height));
     }
     static std::int64_t clamp_tick(std::int64_t tick) { return std::clamp(tick, std::int64_t{}, max_tick); }
 
@@ -871,8 +1054,8 @@ private:
     std::pair<int, int> automation_bounds(const Track&, const AutomationTarget&) const;
     int automation_default(const Track&, const AutomationTarget&) const;
     juce::String automation_label(const Track&, const AutomationTarget&) const;
-    float automation_y(int value, std::pair<int, int> bounds, int top) const;
-    int automation_value_at(int y, std::pair<int, int> bounds, int top) const;
+    float automation_y(int value, std::pair<int, int> bounds, int lane) const;
+    int automation_value_at(int y, std::pair<int, int> bounds, int lane) const;
     void paint_automation(juce::Graphics&, const Palette&, const Track&, int lane) const;
     void automation_mouse(const juce::MouseEvent&, const Track&, int lane);
     void automation_move(const juce::MouseEvent&);
@@ -900,10 +1083,17 @@ private:
         const auto right = std::max(left + 3, timeline.x(region_end_tick(start, frames, meta.rate).value));
         const auto width = static_cast<float>(getWidth() - header_width);
         if (right < 0 || left >= width) return;
-        const auto y = static_cast<float>(row(lane) + 2);
-        const auto h = static_cast<float>(lane_height - 4);
+        const auto lane_height = track_height(lane);
+        if (lane_height == 0) return;
+        const auto y = static_cast<float>(row(lane) + (lane_height > compact_height ? 2 : 1));
+        const auto h = static_cast<float>(std::max(1, lane_height - (lane_height > compact_height ? 4 : 2)));
         const auto tint = track_colour(track.id.value);
         const juce::Rectangle<float> box{left, y, right - left, h};
+        if (lane_height <= compact_height) {
+            g.setColour(tint.withAlpha((active ? 0.9f : 0.6f) * opacity));
+            g.fillRect(box);
+            return;
+        }
         juce::Graphics::ScopedSaveState save(g);
         g.reduceClipRegion(box.getSmallestIntegerContainer());
         g.setColour(p.well.interpolatedWith(tint, active ? 0.34f : 0.22f).withAlpha(opacity));
@@ -986,15 +1176,22 @@ private:
         const auto x = timeline.x(start);
         const auto right = timeline.x(start + length);
         if (right < 0 || x >= getWidth() - header_width) return;
-        const auto y = static_cast<float>(row(lane) + 2);
-        const auto h = static_cast<float>(lane_height - 4);
+        const auto lane_height = track_height(lane);
+        if (lane_height == 0) return;
         const auto width = std::max(3.0f, right - x);
         const auto tint = track_colour(track.id.value);
+        if (lane_height <= compact_height) {
+            g.setColour(tint.withAlpha((active ? 0.9f : 0.6f) * opacity));
+            g.fillRect(juce::Rectangle<float>{x + 1, static_cast<float>(row(lane) + 1), width - 2, static_cast<float>(lane_height - 2)});
+            return;
+        }
+        const auto y = static_cast<float>(row(lane) + 2);
+        const auto h = static_cast<float>(lane_height - 4);
         const juce::Rectangle<float> box{x + 1, y, width - 2, h};
         g.setColour(p.well.interpolatedWith(tint, active ? 0.40f : hover == clip.id ? 0.31f : 0.24f).withAlpha(opacity));
         g.fillRect(box);
         g.setColour(tint.withAlpha(0.34f * opacity));
-        g.fillRect(box.withHeight(18.0f));
+        g.fillRect(box.withHeight(std::min(18.0f, h)));
         g.setColour(tint.withAlpha(opacity));
         g.fillRect(box.getX() + 1, box.getY() + 3, 2.0f, std::max(1.0f, h - 6));
         g.setColour((active ? p.accent : tint).withAlpha(active ? opacity : opacity * 0.75f));

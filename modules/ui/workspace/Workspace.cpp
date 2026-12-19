@@ -941,6 +941,12 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(dark_theme, "Dark Theme", true, dark);
         m.addItem(zoom_in, "Zoom In    +");
         m.addItem(zoom_out, "Zoom Out    -");
+        m.addSeparator();
+        const auto track = state.selection.track;
+        m.addItem(track_taller, "Taller Track    Alt+Up", track.value != 0);
+        m.addItem(track_shorter, "Shorter Track    Alt+Down", track.value != 0);
+        m.addItem(cycle_folder, "Expand, Compact or Collapse Folder    Alt+C", track.value != 0 && arrangement.has_children(track));
+        m.addItem(reset_track_layout, "Reset Track Heights and Folders");
     } else if (index == 3) {
         m.addItem(add_track, "Add Track    Ctrl+T");
         m.addItem(add_child, "Add Subtrack...    Ctrl+Shift+T", state.selection.track.value != 0);
@@ -989,6 +995,11 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
         if (code == 't' || code == 'T') { dispatch(tempo_at_playhead); return true; }
         if (code == 'm' || code == 'M') { dispatch(meter_at_playhead); return true; }
         if (code == 's' || code == 'S') { dispatch(toggle_snap); return true; }
+        if (code == 'c' || code == 'C') { dispatch(cycle_folder); return true; }
+        if (!state.selection.piano && (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey)) {
+            dispatch(code == juce::KeyPress::upKey ? track_taller : track_shorter);
+            return true;
+        }
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 'i' || code == 'I')) {
         dispatch(inspector_view);
@@ -1171,6 +1182,18 @@ void Workspace::dispatch(int action) {
             if (isShowing()) arrangement.grabKeyboardFocus();
         }
         else if (action == layout_producer || action == layout_engineer) apply_layout(action == layout_producer ? 1 : 2);
+        else if (action == track_taller || action == track_shorter) {
+            if (state.selection.track.value) arrangement.resize_track(state.selection.track, action == track_taller);
+        } else if (action == cycle_folder) {
+            const auto selected = state.selection.track;
+            if (arrangement.has_children(selected)) {
+                arrangement.cycle_folder(selected);
+                const auto now = arrangement.folder(selected);
+                report(now == Arrangement::Folder::open ? "Folder expanded" : now == Arrangement::Folder::compact ? "Folder compacted"
+                                                                                                                 : "Folder collapsed", false);
+            }
+            else if (selected.value) report("Select a track that has subtracks to change its folder view.", false);
+        } else if (action == reset_track_layout) arrangement.reset_track_heights();
         else if (action == automation_view) {
             arrangement.cancel();
             arrangement.automation = !arrangement.automation;

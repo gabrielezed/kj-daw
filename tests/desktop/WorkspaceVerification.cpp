@@ -1307,8 +1307,41 @@ bool Workspace::verify(const juce::File& folder) {
             require(!lane(), "A double-click did not remove the automation point");
             dispatch(automation_view);
             require(!arrangement.automation, "Automation mode did not turn off");
+
+            // Track heights and folders: Alt+Up grows the selected track, Alt+C compacts then hides subtracks.
+            const auto child = state.commit({AddChildTrack{source_track, "Height Child"}}).front();
+            const auto child_id = TrackId{child};
+            state.selection.choose(source_track, {}, false);
+            state.publish();
+            arrangement.reveal(source_track);
+            const auto height_of = [&](TrackId id) {
+                const auto& list = state.view.project->tracks;
+                return arrangement.track_height(static_cast<int>(std::ranges::find(list, id, &Track::id) - list.begin()));
+            };
+            const auto before = height_of(source_track);
+            require(keyPressed(juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::altModifier, 0)) &&
+                    height_of(source_track) > before, "Alt+Up did not make the selected track taller");
+            require(keyPressed(juce::KeyPress(juce::KeyPress::downKey, juce::ModifierKeys::altModifier, 0)) &&
+                    height_of(source_track) == before, "Alt+Down did not restore the track height");
+            require(height_of(child_id) == arrangement.lane_height, "A new subtrack does not use the default height");
+            require(keyPressed(juce::KeyPress('c', juce::ModifierKeys::altModifier, 0)) &&
+                    height_of(child_id) == Arrangement::compact_height, "Alt+C did not compact the folder");
+            require(keyPressed(juce::KeyPress('c', juce::ModifierKeys::altModifier, 0)) && height_of(child_id) == 0 &&
+                    arrangement.row_of(child_id) == arrangement.row_of(target_track), "Alt+C did not collapse the folder");
+            require(image(*this, run.getChildFile("collapsed-folder.png"), 1.0f), "Cannot capture the collapsed folder");
+            arrangement.reveal(child_id);
+            require(height_of(child_id) == arrangement.lane_height, "Revealing a subtrack did not open its folder");
+            const auto edge = *arrangement.row_of(source_track) + height_of(source_track) - 2;
+            arrangement.mouseDown(mouse(arrangement, {40, edge}));
+            arrangement.mouseDrag(mouse(arrangement, {40, edge + 30}, 1, {40, edge}, true));
+            arrangement.mouseUp(mouse(arrangement, {40, edge + 30}, 1, {40, edge}, true));
+            require(height_of(source_track) == before + 30, "Dragging the header edge did not resize the track");
+            require(image(*this, run.getChildFile("track-heights.png"), 1.0f), "Cannot capture track heights");
+            dispatch(reset_track_layout);
+            require(height_of(source_track) == arrangement.lane_height, "Reset did not restore the default height");
+            state.commit({RemoveTrack{child_id}});
         }
-        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle and automation points. Artifacts: " + run.getFileName());
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Desktop workflow: " << e.what() << '\n';
