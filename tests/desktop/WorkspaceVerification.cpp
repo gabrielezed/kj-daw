@@ -1506,7 +1506,7 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
         require(position.getText() == "2.1.1" && meter.getText() == "6/8" &&
                 effective_tempo.getText() == "156.250 BPM" && elapsed.getText() == "0:01.834",
                 "Transport is inconsistent with the timeline indexes");
-        effective_tempo.mouseDoubleClick(mouse(effective_tempo, {12, 10}, 2));
+        static_cast<juce::Component&>(effective_tempo).mouseDoubleClick(mouse(effective_tempo, {12, 10}, 2));
         require(effective_tempo.isBeingEdited(), "Double-click did not open the BPM editor");
         effective_tempo.getCurrentTextEditor()->setText("135,5", false);
         timerCallback();
