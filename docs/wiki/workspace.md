@@ -3,7 +3,7 @@
 - ID: workspace
 - Category: system
 - Scope: Desktop selection, local navigation and proposed layouts
-- Reviewed: 62f61fff154a1bbc5fe8c14f271b96341ed18e7e
+- Reviewed: e76c0cc38ed033eb5be71890da3372f1bc02939f
 - Implementation: partial
 - Evidence: [MIDI exercises](../verification/windows-midi.md) and [offscreen audit](../design/audit.md) leave physical DPI open. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Workspace state](../../modules/ui/core/WorkspaceState.hpp), [desktop contract](../specifications/15-user-interface.md), [interactions](../design/interaction-model.md)
@@ -25,3 +25,5 @@ A pinned bus is local context. Its gain and insert chain belong to the saved pro
 Double-click the track column to name a track. Shift-double-click a parent for a child. Ctrl+R opens the floating rack. Transport sits below the workspace. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).
 
 Double-click the displayed BPM to edit the active tempo point. Drop supported audio files as one batch. See [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import).
+
+[UX-002](../specifications/15-user-interface.md) adds Producer and Sound Engineer presets, Ctrl+M docking, cursor zoom and owned FX windows. Presets affect workspace preferences. Insert edits affect project history.

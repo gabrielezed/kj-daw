@@ -3,7 +3,7 @@
 - ID: evidence
 - Category: review
 - Scope: Evidence selection and unresolved gates
-- Reviewed: 62f61fff154a1bbc5fe8c14f271b96341ed18e7e
+- Reviewed: e76c0cc38ed033eb5be71890da3372f1bc02939f
 - Implementation: partial
 - Evidence: [Interactive gate](../verification/windows-vst3-instruments.md) identifies clean e811f2a binaries and test scope. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Test tiers](../agents/testing.md), [compatibility](../agents/compatibility-acceptance.md), [current state](../agents/current-state.md)
@@ -20,7 +20,7 @@ For a consequential claim start with the [requirement](../specifications/README.
 
 The original desktop foundation described mono export and no hosted processors. [Production export](../engineering/production-export.md) and [interactive admission](instruments.md) supersede that description for current Windows production. Reference mono still exists. Do not globally replace the term or rewrite old results.
 
-[Routing verification](../verification/windows-routing.md) extends the tested subset with mixed native and retained summation, independent SDK feedback, route changes during playback and historical WAV parity. The new effect is stateless. Physical transition quality, endpoint endurance and owner approval remain open.
+[Routing verification](../verification/windows-routing.md) extends the tested subset with mixed native and retained summation, independent SDK feedback, route changes during playback and historical WAV parity. That run covered a stateless kernel. [Processor inserts](../decisions/0029-processor-effects.md) require separate evidence. Physical transition quality, endpoint endurance and owner approval remain open.
 
 [Workspace evidence](../verification/windows-workspace.md) separates matched JUCE images, native 96 DPI messages and device playback from pending owner review.
 

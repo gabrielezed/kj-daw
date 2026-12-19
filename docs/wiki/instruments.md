@@ -3,12 +3,12 @@
 - ID: instruments
 - Category: system
 - Scope: Windows x64 VST3 trust and state transitions
-- Reviewed: 66e72f275ca6f628cd2716549a686a475f75fb3f
+- Reviewed: e76c0cc38ed033eb5be71890da3372f1bc02939f
 - Implementation: partial
 - Evidence: [December 15 fixture and FabFilter One](../verification/windows-vst3-instruments.md) distinguish measured preview from original-editor interaction.
 - Sources: [Scanner](../../providers/vst3/scanner.cpp), [adapter](../../providers/vst3/host.cpp), [ADR-023](../decisions/0023-vst3-instrument-admission.md)
 - Related: [Playback](playback.md) · [Storage](storage.md)
-- Limits: Cooperative instruments only. Hidden path dependence can defeat replay.
+- Limits: Live gesture reuse applies to eligible instruments. Hidden path dependence can defeat replay.
 - Open: Which additional instruments serialize deterministic presets and tolerate resets under load?
 - Currency: current
 
@@ -20,3 +20,5 @@ Scanning executes code in a resource-limited child with ordinary user permission
 2. At gesture end or after quiet for unbracketed edits, flush the presentation preset. Silent actions may need Apply. Commit one checked checkpoint. Never sample evolving live voices. Pending edits can block conflicting writes and renders.
 3. Require one unambiguous bracketed gesture with no concurrent writer, open gesture or intervening notification during capture and replay. Unbracketed notifications can trigger capture but cannot authorize reuse. Reject program, structural and metadata changes for this path. For one stable, path-independent automatable control, restore the previous flushed baseline on a private reference, replay the final value and process one private frame. Require full configuration equality and unchanged timing and layout. Only a verified single checkpoint with the same prior prepared project and successful final delivery may advance owner revision and generation without moving the cursor or publishing a replacement.
 4. Multiple controls, opaque differences or failed proof require ordinary replacement for accepted changes. Discard, failed capture or return to baseline withdraw touched audio and rebuild from canonical state. A reset can interrupt sustained voices. Mixer republication alone cannot certify an edit.
+
+[Retained effects](../decisions/0029-processor-effects.md) follow a separate path. The editor processes tapped input independently and a checkpoint prepares a replacement.

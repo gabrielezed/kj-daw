@@ -52,11 +52,11 @@ The [interaction inventory](../design/interaction-model.md) maps native controls
 
 The [retained fixture](../verification/windows-retained-processors.md) uses existing device assignment, parameter and preview transactions and stereo rendering in process. Format 7, API 1 and the 63-operation profile remain unchanged. No external scan, execution, native editor or state checkpoint authority is exposed. [Independent retained MCP verification passed](../verification/windows-processor-lifecycle.md). [Transport status](live-transport.md) adds preparation, pending intent and active/requested identity under the same permissions.
 
-The [workspace studies](../design/layouts.md) add no callable operations. ROUTE-001 destination, insert and send edits remain proposed. Review discovery, transaction parity and unavailable-state handling when they land.
+The [workspace studies](../design/layouts.md) add no callable operations. Destination, insert and send edits use the routing profile below.
 
 ## Routing profile
 
-`kj-headless discover-routing`, IPC `api.discover-routing` and MCP `routing: true` expose 84 operations including the 63 pattern operations. Read `effectTypes` for ID, display name and `kind`. Kernels add control, integer range and default. Processor effects add schema, publisher, version, fingerprint and parameter descriptors ([ADR-029](../decisions/0029-processor-effects.md)). Query `routing.list` or MCP kind `routing` with revision, offset and limit. Each track then group carries its ID, name and ordered inserts with availability. Tracks report output, send and sendGain. Groups report gain and master output. Headless `inspect` returns the persisted records. See [format 9](project-formats.md).
+`kj-headless discover-routing`, IPC `api.discover-routing` and MCP `routing: true` expose 84 operations including the 63 pattern operations. Read `effectTypes` for ID, display name and `kind`. Kernels add control, integer range and default. Processor effects add schema, publisher, version, fingerprint and parameter descriptors ([ADR-029](../decisions/0029-processor-effects.md)). Query `routing.list` or MCP kind `routing` with revision, offset and limit. Each track then group carries its ID, name and ordered inserts with availability. Tracks report output, send and sendGain. Groups report gain and master output. Headless `inspect` returns the persisted records. See [format 10](project-formats.md).
 
 | Desktop action | API 1 operation and fields |
 | --- | --- |

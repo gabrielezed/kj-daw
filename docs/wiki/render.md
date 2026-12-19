@@ -3,7 +3,7 @@
 - ID: render
 - Category: system
 - Scope: Profiles, immutable jobs and WAV publication
-- Reviewed: 8ae4335abcfa5e5fb364ade1cbf6e7c5a68794d8
+- Reviewed: e76c0cc38ed033eb5be71890da3372f1bc02939f
 - Implementation: implemented
 - Evidence: [Long WAV](../verification/windows-production-export.md) and [candidate isolation](../verification/windows-vst3-instruments.md) exercise different budgets. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Render](../../modules/audio/render.cpp), [ADR-020](../decisions/0020-streamed-production-export.md), [profiles](../engineering/render-analysis.md)
@@ -21,3 +21,5 @@ Live transport, production feedback and streamed export converge on [mix_stereo]
 The [arrangement extent](../engineering/timing-maps.md) includes clips and whole patterns. Full production output includes prepared tails even beyond that final tick. A bounded analysis request can reject a song longer than 120 seconds even when [streaming to local WAV](../engineering/production-export.md) succeeds. Compare matching sample windows and channel order before diagnosing DSP drift. Keep publish and cancel results separate from measured peaks.
 
 Production stereo includes [prepared routes](../../modules/audio/playback.cpp), including the optional parallel send. Unavailable inserts pass through. Reference mono cannot verify their contribution.
+
+[Effect preparation](../../modules/audio/processor_track.hpp) takes the longest individual effect tail capped at ten seconds. Cascades may be truncated. Reported effect delay is uncompensated.

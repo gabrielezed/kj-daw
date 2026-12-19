@@ -3,7 +3,7 @@
 - ID: storage
 - Category: system
 - Scope: Format, writer recovery and portable dependencies
-- Reviewed: 62f61fff154a1bbc5fe8c14f271b96341ed18e7e
+- Reviewed: e76c0cc38ed033eb5be71890da3372f1bc02939f
 - Implementation: implemented
 - Evidence: [Interrupted publication](../verification/windows-project-recovery.md) and [asset restoration](../verification/windows-audio-assets-sampler.md) cover controlled faults. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Storage](../../modules/persistence/project_storage.cpp), [records](../engineering/project-formats.md), [ADR-012](../decisions/0012-recoverable-project-publication.md)
@@ -25,3 +25,5 @@ An [asset manifest](../engineering/audio-assets.md) identifies bytes and metadat
 Format 9 adds optional lane records. Migrate earlier files by copy. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md). Format 10 replaces the whole-file placement with audio regions and adds stateful insert records ([ADR-028](../decisions/0028-audio-regions-and-track-order.md), [ADR-029](../decisions/0029-processor-effects.md)).
 
 Native WAV retains input bytes. Other supported formats are converted to float WAV for portable playback. Restore the exact managed bytes. See [audio assets](../engineering/audio-assets.md).
+
+[Format 10](../decisions/0028-audio-regions-and-track-order.md) stores region identities and source ranges. [Processor inserts](../decisions/0029-processor-effects.md) retain state on tracks, groups and master. Channel zero addresses the master.
