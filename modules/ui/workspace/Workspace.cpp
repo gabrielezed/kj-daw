@@ -262,10 +262,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     assets_button.onClick = [this] { dispatch(assets_view); };
     conductor_button.onClick = [this] { dispatch(conductor_view); };
     audio_button.onClick = [this] { dispatch(devices); };
-    arrange_zoom_in.onClick = [this] { arrangement.timeline.zoom(1.3, 0); arrangement.repaint(); };
-    arrange_zoom_out.onClick = [this] { arrangement.timeline.zoom(1 / 1.3, 0); arrangement.repaint(); };
-    roll_zoom_in.onClick = [this] { roll.timeline.zoom(1.3, 0); roll.repaint(); };
-    roll_zoom_out.onClick = [this] { roll.timeline.zoom(1 / 1.3, 0); roll.repaint(); };
+    arrange_zoom_in.onClick = [this] { arrangement.timeline.zoom_at_tick(1.3, arrangement.playhead.value, std::max(1, arrangement.getWidth() - header_width)); arrangement.repaint(); };
+    arrange_zoom_out.onClick = [this] { arrangement.timeline.zoom_at_tick(1 / 1.3, arrangement.playhead.value, std::max(1, arrangement.getWidth() - header_width)); arrangement.repaint(); };
+    roll_zoom_in.onClick = [this] { roll.timeline.zoom_at_tick(1.3, roll.cursor_tick(), std::max(1, roll.getWidth() - keyboard_width)); roll.repaint(); };
+    roll_zoom_out.onClick = [this] { roll.timeline.zoom_at_tick(1 / 1.3, roll.cursor_tick(), std::max(1, roll.getWidth() - keyboard_width)); roll.repaint(); };
 
     arrange_zoom_out.setTitle("Zoom arrangement out"); arrange_zoom_in.setTitle("Zoom arrangement in");
     roll_zoom_out.setTitle("Zoom piano roll out"); roll_zoom_in.setTitle("Zoom piano roll in");
@@ -1168,10 +1168,10 @@ void Workspace::dispatch(int action) {
             resized();
         } else if (action == zoom_in || action == zoom_out) {
             if (state.selection.piano && show_piano) {
-                roll.timeline.zoom(action == zoom_in ? 1.3 : 1 / 1.3, 0);
+                roll.timeline.zoom_at_tick(action == zoom_in ? 1.3 : 1 / 1.3, roll.cursor_tick(), std::max(1, roll.getWidth() - keyboard_width));
                 roll.repaint();
             } else {
-                arrangement.timeline.zoom(action == zoom_in ? 1.3 : 1 / 1.3, 0);
+                arrangement.timeline.zoom_at_tick(action == zoom_in ? 1.3 : 1 / 1.3, arrangement.playhead.value, std::max(1, arrangement.getWidth() - header_width));
                 arrangement.repaint();
             }
         } else edit_selection(action);

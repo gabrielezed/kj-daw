@@ -475,7 +475,7 @@ public:
     }
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override {
-        if (e.mods.isCommandDown() || e.mods.isCtrlDown()) timeline.zoom(wheel_zoom(wheel), std::max(0, e.x - header_width));
+        if (e.mods.isCommandDown() || e.mods.isCtrlDown()) timeline.zoom_at_tick(wheel_zoom(wheel), playhead.value, std::max(1, getWidth() - header_width));
         else if (e.mods.isShiftDown() || wheel.deltaX != 0.0f) timeline.scroll(-300.0 * (wheel.deltaX != 0.0f ? wheel.deltaX : wheel.deltaY));
         else scroll_y -= static_cast<int>(wheel.deltaY * 180);
         viewport_changed();

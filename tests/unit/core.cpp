@@ -406,6 +406,12 @@ TEST_CASE("MIDI viewport preserves time anchors and snaps signed deltas", "[unit
     const auto at = t.tick(183);
     t.zoom(1.7, 183);
     CHECK(t.tick(183) == at);
+    // Zooming around the playhead keeps it in place, or centres it when it was off screen.
+    const auto cursor_x = t.x(7680);
+    t.zoom_at_tick(2.0, 7680, 2000);
+    CHECK(std::abs(t.x(7680) - cursor_x) < 1.0f);
+    t.zoom_at_tick(0.5, 200'000, 1000);
+    CHECK(std::abs(t.x(200'000) - 500.0f) < 1.0f);
     CHECK(kj::snap_to(239, 240) == 240);
     CHECK(kj::snap_to(-121, 240) == -240);
     CHECK(kj::snap_to(119, 0) == 119);
