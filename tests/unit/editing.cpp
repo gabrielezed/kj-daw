@@ -193,7 +193,7 @@ TEST_CASE("Format nine whole-file audio migrates to one full region", "[persiste
 TEST_CASE("Peak summaries match a direct scan at every resolution", "[unit]") {
     const auto content = ramp(70'000, 1);
     const auto samples = content->samples();
-    for (const auto [first, last] : {std::pair<std::uint64_t, std::uint64_t>{0, 1}, {5, 70}, {63, 65}, {100, 9000},
+    for (const auto& [first, last] : {std::pair<std::uint64_t, std::uint64_t>{0, 1}, {5, 70}, {63, 65}, {100, 9000},
                                      {1, 69'999}, {4096, 20'480}, {33'333, 66'666}}) {
         float low = 1, high = -1;
         double energy = 0;

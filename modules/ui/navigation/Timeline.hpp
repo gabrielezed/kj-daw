@@ -36,15 +36,13 @@ struct Timeline {
         pixels_per_beat = std::clamp(pixels_per_beat * factor, minimum, maximum);
         offset = std::clamp(anchor - at / pixels_per_tick(), 0.0, static_cast<double>(max_tick));
     }
-    // Zoom around a cursor tick: it keeps its pixel while visible and is centred in a view of `width` otherwise.
+    // Zoom around the play cursor so it keeps its pixel while visible. A cursor outside the `width` pixels of the
+    // view is centred first. Positions use double precision, which stays exact at the widest zoom on long songs.
     void zoom_at_tick(double factor, std::int64_t cursor, double width) {
-        auto at = static_cast<double>(x(cursor));
-        if (at < 0 || at > width) {
-            at = width / 2;
-            offset = std::clamp(static_cast<double>(cursor) - at / pixels_per_tick(), 0.0, static_cast<double>(max_tick));
-            at = static_cast<double>(x(cursor));
-        }
-        zoom(factor, at);
+        const auto pixel = [&] { return (static_cast<double>(cursor) - offset) * pixels_per_tick(); };
+        if (const auto at = pixel(); at < 0 || at > width)
+            offset = std::clamp(static_cast<double>(cursor) - width / 2 / pixels_per_tick(), 0.0, static_cast<double>(max_tick));
+        zoom(factor, pixel());
     }
 };
 

@@ -412,6 +412,17 @@ TEST_CASE("MIDI viewport preserves time anchors and snaps signed deltas", "[unit
     CHECK(std::abs(t.x(7680) - cursor_x) < 1.0f);
     t.zoom_at_tick(0.5, 200'000, 1000);
     CHECK(std::abs(t.x(200'000) - 500.0f) < 1.0f);
+    t.offset = 300'000;
+    t.zoom_at_tick(1.3, 250'000, 1000);
+    CHECK(std::abs(t.x(250'000) - 500.0f) < 1.0f);
+    // At the widest zoom an hour-long position keeps its pixel through repeated steps.
+    kj::ui::Timeline deep;
+    deep.pixels_per_beat = 20'000;
+    const std::int64_t late = 7'200 * kj::ticks_per_quarter + 37;
+    deep.offset = static_cast<double>(late) - 400 / deep.pixels_per_tick();
+    for (int i = 0; i < 8; ++i) deep.zoom_at_tick(1.5, late, 1200);
+    CHECK(deep.pixels_per_beat == deep.maximum);
+    CHECK(std::abs((static_cast<double>(late) - deep.offset) * deep.pixels_per_tick() - 400.0) < 0.01);
     CHECK(kj::snap_to(239, 240) == 240);
     CHECK(kj::snap_to(-121, 240) == -240);
     CHECK(kj::snap_to(119, 0) == 119);
