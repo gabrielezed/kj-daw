@@ -234,7 +234,7 @@ private:
     bool warning{};
     bool export_busy{};
     bool asset_busy{};
-    bool dark{};
+    bool dark{true};
     bool show_piano{true};
     bool show_patterns{};
     bool show_assets{};

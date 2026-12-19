@@ -174,15 +174,13 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
     if (preferences) {
-        show_rack = preferences->getBoolValue("rackVisible");
         show_mixer = preferences->getBoolValue("mixing");
         browser_width = preferences->getIntValue("browserWidth", browser_width);
         rack_height = preferences->getIntValue("rackHeight", rack_height);
         const auto browser = preferences->getIntValue("browser", 0);
-        show_patterns = browser == 1;
         show_assets = browser == 2;
         show_instruments = browser == 3;
-        dark = preferences->getBoolValue("dark");
+        dark = preferences->getBoolValue("darkTheme", true);
         show_piano = preferences->getBoolValue("piano", true);
         lower_height = preferences->getIntValue("editorHeight", lower_height);
     }
@@ -409,12 +407,10 @@ Workspace::~Workspace() {
     stopTimer();
     close_properties();
     if (preferences) {
-        preferences->setValue("rackVisible", show_rack);
         preferences->setValue("mixing", show_mixer);
         preferences->setValue("browserWidth", browser_width);
         preferences->setValue("rackHeight", rack_window.getHeight() ? rack_window.getHeight() : rack_height);
-        preferences->setValue("browser", show_patterns ? 1 : show_assets ? 2 : show_instruments ? 3 : 0);
-        preferences->setValue("dark", dark);
+        preferences->setValue("browser", show_assets ? 2 : show_instruments ? 3 : 0);
         preferences->setValue("piano", show_piano);
         preferences->setValue("editorHeight", lower_height);
         preferences->setValue("snap", snap.getSelectedId());
@@ -617,6 +613,11 @@ void Workspace::refresh() {
         effective_tempo.hideEditor(true);
         tempo_edit_base.reset();
         arrangement.reset();
+        if (show_rack || show_patterns) {
+            rack.cancel();
+            show_rack = show_patterns = false;
+            resized();
+        }
         transport.replace_workspace();
         audition_track.reset();
     }
@@ -1012,7 +1013,11 @@ void Workspace::dispatch(int action) {
             timerCallback();
         } else if (action == stop) { transport.stop(); timerCallback(); }
         else if (action == devices) audio_settings();
-        else if (action == dark_theme) { dark = !dark; change_theme(); }
+        else if (action == dark_theme) {
+            dark = !dark;
+            if (preferences) preferences->setValue("darkTheme", dark);
+            change_theme();
+        }
         else if (action == inspector_view) show_properties({146, menu.getBottom()});
         else if (action == instrument_view) show_instrument(state.selection.track);
         else if (action == mixer_view) {

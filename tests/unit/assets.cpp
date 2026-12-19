@@ -268,6 +268,50 @@ TEST_CASE("An independent provider receives only its declared immutable resource
     const Command clear[]{BindDeviceAudio{{1}, "in", {}}, remove};
     CHECK(session.commit(1, clear).state.project->assets.empty());
 }
+TEST_CASE("Reparenting moves a contiguous subtree in either direction and rejects cycles", "[unit][assets]") {
+    Session session(Project{"Tree", 120'000, 1, {}});
+    const Command setup[]{AddTrack{"A"}, AddChildTrack{{1}, "B"}, AddChildTrack{{2}, "C"},
+                          AddTrack{"D"}, AddChildTrack{{4}, "E"}};
+    const auto original = session.commit(0, setup).state.project;
+    std::istringstream batch("KJ-EDIT 1\ntracks.set-parent 2 4\n");
+    const auto moved = session.commit(1, read_batch(batch)).state.project;
+    REQUIRE(moved->tracks[1].id == TrackId{4});
+    CHECK(moved->tracks[2].parent == TrackId{4});
+    CHECK(moved->tracks[3].parent == TrackId{2});
+    CHECK(moved->tracks[4].id == TrackId{5});
+    const Command cycle[]{RenameTrack{{1}, "Changed"}, SetTrackParent{{4}, {3}}};
+    CHECK_THROWS_AS(session.commit(2, cycle), Error);
+    const Command self[]{SetTrackParent{{2}, {2}}};
+    CHECK_THROWS_AS(session.commit(2, self), Error);
+    CHECK(session.snapshot().project == moved);
+    const Command back[]{SetTrackParent{{2}, {1}}};
+    CHECK_THROWS_AS(session.commit(1, back), Error);
+    CHECK(*session.commit(2, back).state.project == *original);
+    CHECK(*session.undo(3).project == *moved);
+    CHECK(*session.redo(4).project == *original);
+    std::istringstream root("KJ-EDIT 1\ntracks.set-parent 2 0\n");
+    const auto detached = session.commit(5, read_batch(root)).state.project;
+    CHECK(detached->tracks[3].parent == TrackId{});
+    CHECK(detached->tracks[4].parent == TrackId{2});
+    std::stringstream wire;
+    write_project(wire, *detached);
+    CHECK(read_project(wire) == *detached);
+}
+
+TEST_CASE("Reparenting respects the depth of every descendant", "[unit][assets]") {
+    Session session(Project{"Deep", 120'000, 1, {}});
+    std::vector<Command> setup{AddTrack{"Root"}};
+    for (std::uint64_t id = 1; id < 7; ++id) setup.emplace_back(AddChildTrack{{id}, "Folder"});
+    setup.emplace_back(AddTrack{"Band"});
+    setup.emplace_back(AddChildTrack{{8}, "Voice"});
+    const auto original = session.commit(0, setup).state.project;
+    const Command deep[]{SetTrackParent{{8}, {7}}};
+    CHECK_THROWS_AS(session.commit(1, deep), Error);
+    CHECK(session.snapshot().project == original);
+    const Command allowed[]{SetTrackParent{{8}, {6}}};
+    CHECK(session.commit(1, allowed).state.project->tracks[7].parent == TrackId{8});
+}
+
 TEST_CASE("Version eight tracks migrate without implied media or ancestry", "[unit][assets]") {
     std::istringstream input("KJ-PROJECT 8\nproject \"Old\" 2 1 3 0\nassets 1 1 0\n"
                              "tempo 1 0 120000\nmeter 2 0 4 4\ntrack 1 \"Old\" 0 0 0 0 \"kj.reference-sine\" 1 0 0\nend\n");

@@ -237,6 +237,8 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
         rack.resolution.setSelectedId(3, juce::dontSendNotification);
         rack.resolution.onChange();
         rack.open_roll();
+        dark = false;
+        change_theme();
         require(image(*this, evidence.getChildFile("rack-light-1280x800.png"), 1), "Light rack capture failed");
         dark = true;
         change_theme();
@@ -268,6 +270,9 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
             require(image(*this, folder.getChildFile("floating.png"), 1), "Rack popup failed");
             return true;
         }
+        require(image(*this, folder.getChildFile("empty-dark-1280x800.png"), 1), "Empty dark screenshot failed");
+        dark = false;
+        change_theme();
         require(image(*this, folder.getChildFile("empty-light-1280x800.png"), 1), "Empty screenshot failed");
         const auto capture_matrix = [&](const juce::String& prefix) {
             for (const bool night : {false, true}) {
@@ -472,6 +477,8 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
         require(analyze_signal(render.audio).peak > 0.02, "Imported sample was absent from the production render");
         dispatch(mixer_view);
         assets.select(id);
+        dark = false;
+        change_theme();
         require(image(*this, folder.getChildFile("asset-library.png"), 1), "Could not capture the asset library");
         dispatch(dark_theme);
         require(image(*this, folder.getChildFile("asset-library-dark.png"), 1.5f), "Could not capture dark assets at 150%");
@@ -559,6 +566,8 @@ bool Workspace::verify_production(const juce::File& folder) {
         require(device_value(instrument, "waveform") && *device_value(instrument, "waveform") == ParameterValue{std::int32_t{3}} &&
                 device_value(instrument, "release") && *device_value(instrument, "release") == ParameterValue{std::int32_t{295}},
                 "Waveform or envelope edit did not commit");
+        dark = false;
+        change_theme();
         require(image(*this, run.getChildFile("instrument-light.png"), 1), "Instrument capture failed");
         close_properties();
         auto* gain = control<juce::Slider>(mixer, "Track gain");
@@ -740,7 +749,30 @@ bool Workspace::verify(const juce::File& folder) {
         const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
         require(run.createDirectory().wasOk(), "Cannot create verification directory");
         setSize(1280, 800);
+        require(dark && !rack_window.isVisible() && !patterns.isVisible(), "Unexpected startup workspace");
+        {
+            juce::PropertiesFile prefs(run.getChildFile("legacy.settings"), juce::PropertiesFile::Options{});
+            prefs.setValue("dark", false);
+            prefs.setValue("rackVisible", true);
+            prefs.setValue("browser", 1);
+            auto startup = std::make_unique<Workspace>(state.devices, &prefs, true);
+            startup->setSize(1280, 800);
+            require(startup->dark && !startup->rack_window.isVisible() && !startup->patterns.isVisible(),
+                    "Legacy workspace settings reopened the pattern editors");
+            startup->dispatch(dark_theme);
+            startup->dispatch(pattern_library);
+            startup->show_channel_rack();
+            startup.reset();
+            startup = std::make_unique<Workspace>(state.devices, &prefs, true);
+            startup->setSize(1280, 800);
+            require(!startup->dark && !startup->rack_window.isVisible() && !startup->patterns.isVisible(),
+                    "An explicit light theme or closed startup panes were lost");
+        }
+        dispatch(pattern_library);
+        show_channel_rack();
+        require(rack_window.isVisible() && patterns.isVisible(), "Cannot open pattern tools");
         dispatch(new_project);
+        require(!rack_window.isVisible() && !patterns.isVisible(), "Pattern tools survived project replacement");
         arrangement.mouseDown(mouse(arrangement, {18, ruler_height + 12}, 2));
         require(track_name.isVisible(), "Double-click missed track naming");
         track_name.setText("Band", false);
@@ -751,6 +783,28 @@ bool Workspace::verify(const juce::File& folder) {
         track_name.onReturnKey();
         require(state.view.project->tracks.size() == 2 && state.view.project->tracks.back().parent == band,
                 "Subtrack was not linked");
+        const auto guitar = state.selection.track;
+        dispatch(add_track);
+        const auto layer = state.selection.track;
+        const auto drag_header = [&](int from, int to) {
+            const juce::Point<int> start{56, ruler_height + from * arrangement.lane_height + 12};
+            const juce::Point<int> finish{56, ruler_height + to * arrangement.lane_height + 12};
+            arrangement.mouseDown(mouse(arrangement, start));
+            arrangement.mouseDrag(mouse(arrangement, finish, 1, start, true));
+            arrangement.mouseUp(mouse(arrangement, finish));
+        };
+        drag_header(2, 1);
+        require(state.view.project->tracks.back().parent == guitar, "Nested header drop failed");
+        require(image(*this, run.getChildFile("nested.png"), 1), "Nested capture failed");
+        const auto before_cycle = state.view.revision;
+        drag_header(0, 2);
+        require(state.view.revision == before_cycle, "Cyclic header drop changed the project");
+        drag_header(1, 3);
+        require(!state.view.project->tracks[1].parent.value && state.view.project->tracks[2].id == layer &&
+                state.view.project->tracks[2].parent == guitar, "Unnest split the subtree");
+        dispatch(undo);
+        dispatch(undo);
+        dispatch(undo);
         auto* mute_track = control<juce::TextButton>(arrangement, "Mute Guitar");
         require(mute_track, "Missing arrangement mute");
         mute_track->onClick();
@@ -1066,6 +1120,8 @@ bool Workspace::verify(const juce::File& folder) {
         arrangement.timeline.zoom(0.10, 0);
         choose({4}, true);
         patterns.show({1});
+        dark = false;
+        change_theme();
         require(image(*this, run.getChildFile("patterns-light.png"), 1), "Pattern light capture failed");
         dark = true;
         change_theme();
@@ -1519,6 +1575,8 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
         effective_tempo.hideEditor(true);
         require(*state.view.project == *snapshot, "Cancelled tempo edit mutated the map");
         timerCallback();
+        dark = false;
+        change_theme();
         require(image(*this, folder.getChildFile("timeline-light.png"), 1), "Timeline light capture failed");
         dark = true;
         change_theme();

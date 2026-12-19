@@ -44,7 +44,8 @@ public:
     }
     void timing_at_playhead(bool tempo);
     bool cancel() {
-        const bool in_progress = drag.has_value() || pattern_drag.has_value();
+        const bool in_progress = drag.has_value() || pattern_drag.has_value() || track_drag.has_value();
+        track_drag.reset();
         drag.reset();
         pattern_drag.reset();
         repaint();
@@ -120,15 +121,7 @@ public:
             g.setColour(colour);
             g.fillRect(0, y, 5, lane_height - 1);
             text(g, juce::String(i + 1).paddedLeft('0', 2), {10, y + 4, 22, 21}, p.muted, 12, true);
-            int indent = 0;
-            for (auto parent = track.parent; parent.value;) {
-                const auto ancestor = std::ranges::find(tracks, parent, &Track::id);
-                if (ancestor == tracks.end()) break;
-                g.setColour(track_colour(parent.value));
-                g.fillRect(33 + indent, y + 1, 2, lane_height - 2);
-                indent += 8;
-                parent = ancestor->parent;
-            }
+            const int indent = paint_ancestry(g, track.parent, y);
             text(g, track.name, {35 + indent, y + 4, header_width - 95 - indent, 21}, p.ink, 14, true);
             if (lane_height >= 40)
                 text(g, track.audio.value && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
@@ -142,12 +135,6 @@ public:
             draw_grid(g, p, timeline, getWidth() - header_width, getHeight(), state.meter(), snap_bars ? 0 : snap);
             if (conductor) paint_timing(g, p);
             if (pattern_lane()) paint_patterns(g, p);
-            if (tracks.empty()) {
-                const auto banner = juce::Rectangle<int>{0, lane_top(), getWidth() - header_width, 44};
-                g.setColour(p.panel);
-                g.fillRect(banner);
-                text(g, "Drop audio here or double-click the track column", banner.reduced(16, 0), p.ink, 14);
-            }
             g.reduceClipRegion(0, lane_top(), getWidth() - header_width, getHeight() - lane_top());
             for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
                 const auto& track = tracks[static_cast<std::size_t>(i)];
@@ -166,6 +153,19 @@ public:
                         item.start + (drag->resize ? 0 : drag->delta),
                         item.length + (drag->resize ? drag->delta : 0), true, 0.83f);
                 }
+            }
+        }
+        if (track_drag && track_drag->target) {
+            g.setColour(p.accent);
+            if (track_drag->target->value) {
+                const auto it = std::ranges::find(tracks, *track_drag->target, &Track::id);
+                if (it != tracks.end()) {
+                    auto bounds = juce::Rectangle<int>(2, row(static_cast<int>(it - tracks.begin())), header_width - 5, lane_height);
+                    bounds = bounds.getIntersection({0, lane_top(), header_width, getHeight() - lane_top()});
+                    g.drawRoundedRectangle(bounds.reduced(2).toFloat(), 4.0f, 2.0f);
+                }
+            } else {
+                g.fillRect(0, std::min(getHeight() - 3, row(static_cast<int>(tracks.size()))), header_width, 3);
             }
         }
         if (conductor) {
@@ -266,6 +266,8 @@ public:
         state.selection.choose(track.id, {}, false);
         state.publish();
         if (e.mods.isPopupMenu()) { menu(track.id, {}, e.getPosition()); return; }
+        if (e.x < header_width && e.mods.isLeftButtonDown())
+            track_drag = TrackDrag{state.view.revision, state.generation, track.id, {}};
         if (e.x >= header_width && (draw || e.getNumberOfClicks() > 1)) {
             const auto tick = std::min(snapped(timeline.tick(e.x - header_width)), max_tick - 1);
             const auto length = std::min(state.meter().position({tick}).meter.bar_ticks(), max_tick - tick);
@@ -278,6 +280,24 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
+        if (track_drag) {
+            if (track_drag->generation != state.generation || track_drag->base != state.view.revision) {
+                cancel();
+                return;
+            }
+            if (e.getDistanceFromDragStart() < 5) { track_drag->target.reset(); repaint(); return; }
+            if (e.x >= 0 && e.x < header_width && e.y >= lane_top() && e.y < getHeight()) {
+                const int step = e.y < lane_top() + 10 ? -1 : e.y >= getHeight() - 10 ? 1 : 0;
+                if (step) {
+                    beginDragAutoRepeat(55);
+                    scroll_y += step * 12;
+                    viewport_changed();
+                }
+            }
+            track_drag->target = track_target(e.getPosition(), track_drag->id);
+            repaint();
+            return;
+        }
         if (pattern_drag) {
             auto& current = *pattern_drag;
             if (current.generation != state.generation || current.base != state.view.revision) { cancel(); return; }
@@ -305,7 +325,20 @@ public:
         repaint();
     }
 
-    void mouseUp(const juce::MouseEvent&) override {
+    void mouseUp(const juce::MouseEvent& e) override {
+        if (track_drag) {
+            const auto current = *track_drag;
+            cancel();
+            if (current.target && current.generation == state.generation && current.base == state.view.revision &&
+                current.target == track_target(e.getPosition(), current.id)) {
+                perform([&] {
+                    const std::array<Command, 1> commands{SetTrackParent{current.id, *current.target}};
+                    state.commit(commands, current.base);
+                    reveal(current.id);
+                });
+            }
+            return;
+        }
         if (pattern_drag) {
             const auto current = *pattern_drag;
             cancel();
@@ -371,6 +404,39 @@ private:
         std::int64_t delta;
         int lanes;
     };
+    // The validated hierarchy is bounded. Draw root first so each guide stays in its column.
+    int paint_ancestry(juce::Graphics& g, TrackId parent, int y) const {
+        if (!parent.value) return 0;
+        const auto& tracks = state.view.project->tracks;
+        const auto ancestor = std::ranges::find(tracks, parent, &Track::id);
+        if (ancestor == tracks.end()) return 0;
+        const auto offset = paint_ancestry(g, ancestor->parent, y);
+        g.setColour(track_colour(parent.value));
+        g.fillRect(33 + offset, y, 2, lane_height - 1);
+        return offset + 8;
+    }
+
+    struct TrackDrag {
+        Revision base;
+        std::uint64_t generation;
+        TrackId id;
+        std::optional<TrackId> target;
+    };
+    std::optional<TrackDrag> track_drag;
+    std::optional<TrackId> track_target(juce::Point<int> point, TrackId source) const {
+        if (!getLocalBounds().contains(point) || point.x >= header_width ||
+            (point.y >= ruler_height && point.y < lane_top())) return {};
+        const auto& tracks = state.view.project->tracks;
+        const auto index = static_cast<std::size_t>(lane_at(point.y));
+        const auto target = point.y < ruler_height || index >= tracks.size() ? TrackId{} : tracks[index].id;
+        const auto from = std::ranges::find(tracks, source, &Track::id);
+        if (from == tracks.end() || from->parent == target) return {};
+        for (auto id = target; id.value;) {
+            if (id == source) return {};
+            id = std::ranges::find(tracks, id, &Track::id)->parent;
+        }
+        return target;
+    }
     std::optional<Drag> drag;
     struct PatternDrag {
         Revision base;
@@ -502,6 +568,7 @@ private:
             m.addItem(8, "Add Subtrack...");
             const auto& tracks = state.view.project->tracks;
             const auto item = std::ranges::find(tracks, track, &Track::id);
+            if (item != tracks.end() && item->parent.value) m.addItem(10, "Move to Top Level");
             if (item != tracks.end() && item->audio.value) m.addItem(9, "Remove Audio from Track");
             m.addItem(5, "Track Properties...");
             m.addItem(4, "Delete Track");
@@ -528,6 +595,10 @@ private:
                 } else if (result == 3) w.commit({RemoveClip{clip}});
                 else if (result == 4) w.commit({RemoveTrack{track}});
                 else if (result == 5 && guard->properties) guard->properties(anchor);
+                else if (result == 10) {
+                    w.commit({SetTrackParent{track, {}}});
+                    guard->reveal(track);
+                }
                 else if (result == 9) w.commit({SetTrackAudio{track, {}, {}}});
                 else if (result == 8 && guard->create_track) guard->create_track(track, anchor.y);
                 else if (result == 7) w.commit({MakeUnique{clip}});

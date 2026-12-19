@@ -129,7 +129,7 @@ async def run(args):
             redone = await tool("redo", base=undone["revision"])
             assert await measure(redone["revision"], last["start"]) == changed_last_mix
             routing = await tool("discover_operations", routing=True)
-            assert len(routing["operations"]) == 75
+            assert len(routing["operations"]) == 76
             effect = routing["effectTypes"][0]
             base = redone["revision"]
             group = op("groups.add", name="Return")
@@ -154,7 +154,11 @@ async def run(args):
             row = next(item for item in await page("routing", layered) if item["id"] == child_id)
             assert row["parent"] == percussion["id"] and row["audioAsset"] == media["id"]
             assert int(row["audioStart"]) == 960
-            await tool("undo", base=layered)
+            detached = (await commit(layered, op("tracks.set-parent", track=child_id, parent=0)))["revision"]
+            row = next(item for item in await page("routing", detached) if item["id"] == child_id)
+            assert row["parent"] == 0 and row["audioAsset"] == media["id"]
+            restored_layer = (await tool("undo", base=detached))["revision"]
+            await tool("undo", base=restored_layer)
             await step(evidence, "rack-final", app)
             assert app.wait(timeout=5) == 0
             (evidence / "candidate-audio.json").write_text(json.dumps({

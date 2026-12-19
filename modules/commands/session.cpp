@@ -252,6 +252,27 @@ struct Apply {
         child.parent = cmd.parent;
         project.tracks.insert(parent + 1, std::move(child));
     }
+    void operator()(const SetTrackParent& cmd) {
+        auto& tracks = project.tracks;
+        const auto first = find(tracks, cmd.track);
+        if (first == tracks.end()) throw Error(ErrorCode::missing, "Track not found");
+        if (first->parent == cmd.parent) return;
+        const auto parent = cmd.parent.value ? find(tracks, cmd.parent) : tracks.end();
+        if (cmd.parent.value && parent == tracks.end()) throw Error(ErrorCode::missing, "Parent track not found");
+
+        // A subtree is contiguous in project order. Keep all descendant IDs and sibling order.
+        std::set<TrackId> subtree{cmd.track};
+        auto last = first + 1;
+        while (last != tracks.end() && subtree.contains(last->parent)) {
+            subtree.insert(last->id);
+            ++last;
+        }
+        if (subtree.contains(cmd.parent)) throw Error(ErrorCode::invalid, "Cannot nest a track inside itself or a descendant");
+        first->parent = cmd.parent;
+        const auto destination = cmd.parent.value ? parent + 1 : tracks.end();
+        if (destination < first) std::rotate(destination, first, last);
+        else if (destination > last) std::rotate(first, last, destination);
+    }
     void operator()(const SetTrackAudio& cmd) {
         auto& track = get(project.tracks, cmd.track);
         track.audio = cmd.asset;
