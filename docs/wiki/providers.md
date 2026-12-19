@@ -3,13 +3,13 @@
 - ID: providers
 - Category: system
 - Scope: Provider registration, DSP and dependency direction
-- Reviewed: 8ae4335abcfa5e5fb364ade1cbf6e7c5a68794d8
+- Reviewed: e76c0cc38ed033eb5be71890da3372f1bc02939f
 - Implementation: implemented
 - Evidence: [Provider checks](../verification/windows-device-providers.md) cover link isolation and extension. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Target graph](../../CMakeLists.txt), [ownership](../agents/architecture.md), [ADR-016](../decisions/0016-device-provider-boundaries.md)
 - Related: [Playback](playback.md) · [Admission](instruments.md)
 - Limits: New provider categories can require separate contract review.
-- Open: Which graph port and tail descriptors are needed for effects beyond memoryless stereo kernels?
+- Open: How should a retained effect signal changed timing?
 - Currency: current
 
 ## Explanation
@@ -20,4 +20,4 @@ Trace [Reference Sine](../../providers/native/reference_sine/reference_sine.cpp)
 
 For another provider in an existing category expect a module, explicit composition and verification. Inspect the diff for new names in API, MCP, transport, generic editors and format code. Exercise discovery with and without registration and link the core without concrete providers. Frozen numeric mappings stay in compatibility. A genuinely new port or lifecycle requirement needs its own ADR.
 
-[Drive](../../providers/native/drive/drive.cpp) demonstrates the static stereo effect category. The [composition root](../../apps/composition/devices.cpp) registers one descriptor. The mixer receives prepared coefficients and a function pointer. Stateful effects would require a separate lifecycle decision.
+[Drive](../../providers/native/drive/drive.cpp) demonstrates the static stereo effect category. The [composition root](../../apps/composition/devices.cpp) registers one descriptor. The mixer receives prepared coefficients and a function pointer. [ADR-029](../decisions/0029-processor-effects.md) adds retained processor effects with independent state and lifecycle.
