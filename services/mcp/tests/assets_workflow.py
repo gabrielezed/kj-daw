@@ -133,8 +133,9 @@ async def item_state(tool, base, track, asset):
         op("audio-regions.set-fades", region=region, fadeIn=100, fadeOut=200),
         op("audio-regions.set-properties", region=region, gain=-300, muted=1, reversed=1, colour=0x336699),
         op("audio-regions.set-group", region=region, group=7),
-        op("audio-regions.set-take-gain", region=region, gain=450),
-        op("audio-regions.add-take", region=region, asset=asset["id"], offset=1, select=1),
+        op("audio-regions.set-take-gain", region=region, gain=1450),
+        op("audio-regions.add-take", region=region, asset=asset["id"], offset=1, select=0),
+        op("audio-regions.select-take", region=region, index=1),
         op("audio-regions.set-take-gain", region=region, gain=-125),
     ])
     channel = next(row for row in await pages(tool, "routing", edited["revision"]) if row["id"] == track)
@@ -142,7 +143,12 @@ async def item_state(tool, base, track, asset):
     assert (item["fadeIn"], item["fadeOut"], item["gain"], item["muted"], item["reversed"]) == (100, 200, -300, True, True), item
     assert (item["asset"], item["start"], item["offsetFrames"], item["frames"]) == (asset["id"], 0, "1", str(frames)), item
     assert (item["colour"], item["group"], item["takeGain"], item["take"]) == (0x336699, 7, -125, 1), item
-    assert item["takes"] == [{"asset": asset["id"], "offsetFrames": "0", "gain": 450}], item
+    assert item["takes"] == [{"asset": asset["id"], "offsetFrames": "0", "gain": 1450}], item
+    await tool("preview_transaction", base=edited["revision"], operations=[
+        op("audio-regions.set-group", region=region, group=0),
+        op("audio-regions.select-take", region=region, index=0),
+        op("audio-regions.remove-take", region=region, index=1, others=0),
+    ])
 
 
 async def run(args):
