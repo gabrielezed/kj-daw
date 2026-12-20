@@ -355,6 +355,8 @@ class LiveClient:
                 args.append(quote_text(value, schema["nameBytes"]))
             elif kind == "digest" and isinstance(value, str) and re.fullmatch(OPAQUE_ID, value):
                 args.append(value)
+            elif kind == "target" and isinstance(value, str) and (value == "working" or re.fullmatch(OPAQUE_ID, value)):
+                args.append(value)
             elif kind in ("offset", "limit") and type(value) is int and value >= 0:
                 args.append(str(value))
             else:
