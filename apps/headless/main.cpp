@@ -34,6 +34,7 @@ constexpr auto usage =
     "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
+    "kj-headless item-levels PROJECT\n"
     "kj-headless import-audio PROJECT WAV NAME\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless preview PROJECT BATCH\n"
@@ -217,6 +218,9 @@ int run(const std::vector<std::string>& args) {
         const auto project = std::make_shared<const Project>(load_project(path(args[1])));
         write_asset_page(std::cout, {0, project}, {size == 4 ? number(args[2]) : 0},
                          static_cast<std::size_t>(limit));
+        std::cout << '\n';
+    } else if (size == 2 && op == "item-levels") {
+        write_project_item_levels(std::cout, load_project(path(args[1])));
         std::cout << '\n';
     } else if (size == 4 && op == "import-audio") {
         ProjectStorage project(path(args[1]));

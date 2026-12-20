@@ -7,6 +7,9 @@
 #include <charconv>
 #include <type_traits>
 #include <iomanip>
+#include <locale>
+#include <optional>
+#include <sstream>
 
 namespace kj {
 namespace {
@@ -461,6 +464,23 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
               "\"history\":\"in-process\"}}\n";
 }
 
+namespace {
+// Linear sample levels, 1.0 at full scale, with enough digits to round-trip a float.
+void write_levels(std::ostream& out, const AudioLevels& levels, std::optional<int> normalize = std::nullopt) {
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << std::setprecision(9) << "{\"peak\":" << levels.peak << ",\"rms\":" << levels.rms;
+    if (normalize) text << ",\"normalizeTakeGain\":" << *normalize;
+    text << ",\"channels\":[";
+    for (std::size_t i = 0; i < levels.channels.size(); ++i) {
+        const auto& channel = levels.channels[i];
+        text << (i ? "," : "") << "{\"low\":" << channel.low << ",\"high\":" << channel.high << ",\"rms\":" << channel.rms << '}';
+    }
+    text << "]}";
+    out << text.str();
+}
+} // namespace
+
 void write_asset_page(std::ostream& out, const Snapshot& snapshot, AudioAssetId after, std::size_t limit) {
     if (limit == 0 || limit > 100) throw Error(ErrorCode::limit, "Asset pages contain between 1 and 100 items");
     const auto& assets = snapshot.project->assets;
@@ -485,7 +505,34 @@ void write_audio_asset(std::ostream& out, const AudioAsset& asset) {
         << ",\"digest\":" << std::quoted(media.digest) << ",\"mediaType\":" << std::quoted(media.media_type)
         << ",\"bytes\":" << media.bytes << ",\"sampleRateHz\":" << media.rate << ",\"channels\":" << media.channels
         << ",\"frames\":" << media.frames << ",\"availability\":"
-        << std::quoted(statuses[static_cast<std::size_t>(asset.availability())]) << '}';
+        << std::quoted(statuses[static_cast<std::size_t>(asset.availability())]) << ",\"levels\":";
+    if (asset.content) write_levels(out, measure_levels(*asset.content, 0, media.frames));
+    else out << "null";
+    out << '}';
+}
+
+void write_item_levels(std::ostream& out, const Project& project, const AudioRegion& region) {
+    const auto* asset = find_asset(project, region.asset);
+    if (!asset || !asset->content) {
+        out << "null";
+        return;
+    }
+    const auto levels = measure_levels(*asset->content, region.offset, region.frames);
+    write_levels(out, levels, normalization_take_gain(levels.peak));
+}
+
+void write_project_item_levels(std::ostream& out, const Project& project) {
+    out << "{\"items\":[";
+    bool first = true;
+    for (const auto& track : project.tracks)
+        for (const auto& region : track.regions) {
+            if (!first) out << ',';
+            first = false;
+            out << "{\"track\":\"" << track.id.value << "\",\"region\":\"" << region.id.value << "\",\"levels\":";
+            write_item_levels(out, project, region);
+            out << '}';
+        }
+    out << "]}";
 }
 
 namespace {

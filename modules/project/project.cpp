@@ -1,6 +1,7 @@
 #include <kj/project.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -38,6 +39,26 @@ MidiSource* find_source(Project& project, SourceId id) { return locate_source(pr
 const AudioAsset* find_asset(const Project& project, AudioAssetId id) {
     const auto found = std::ranges::lower_bound(project.assets, id, {}, &AudioAsset::id);
     return found == project.assets.end() || found->id != id ? nullptr : &*found;
+}
+
+AudioLevels measure_levels(const AudioAssetContent& content, std::uint64_t offset, std::uint64_t frames) {
+    AudioLevels levels;
+    double energy = 0;
+    const auto channels = content.metadata().channels;
+    for (unsigned channel = 0; channel < channels; ++channel) {
+        const auto summary = content.summarize(channel, offset, offset + frames);
+        levels.channels.push_back(summary);
+        levels.peak = std::max({levels.peak, std::abs(summary.low), std::abs(summary.high)});
+        energy += static_cast<double>(summary.rms) * summary.rms;
+    }
+    if (channels) levels.rms = static_cast<float>(std::sqrt(energy / channels));
+    return levels;
+}
+
+int normalization_take_gain(float peak, int target) noexcept {
+    if (!(peak > 0)) return 0;
+    const auto gain = static_cast<int>(std::lround(target - 2000.0 * std::log10(static_cast<double>(peak))));
+    return std::clamp(gain, silent_gain + 1, max_take_gain);
 }
 
 bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {

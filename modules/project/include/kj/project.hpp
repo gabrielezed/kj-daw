@@ -201,6 +201,18 @@ inline constexpr std::size_t max_entities = 100'000;
 inline constexpr std::size_t max_project_device_bytes = 16 * 1024 * 1024;
 void validate(const Project& project);
 const AudioAsset* find_asset(const Project&, AudioAssetId);
+// API-009: exact levels of a frame range of loaded audio, before fades and gains. Reads the asset's
+// multi-resolution peak cache, so the cost grows with the logarithm of the range.
+struct AudioLevels {
+    float peak{}; // largest absolute sample; 1.0 is full scale
+    float rms{};  // over all channels
+    std::vector<WaveformSummary> channels;
+    bool operator==(const AudioLevels&) const = default;
+};
+AudioLevels measure_levels(const AudioAssetContent&, std::uint64_t offset, std::uint64_t frames);
+// The take gain in centi-dB that brings `peak` to `target` centi-dBFS, as Normalize Items sets it.
+// Silence needs no gain and returns 0.
+int normalization_take_gain(float peak, int target = 0) noexcept;
 bool uses_audio_asset(const Project&, AudioAssetId) noexcept;
 const MidiSource* find_source(const Project&, SourceId);
 MidiSource* find_source(Project&, SourceId);
