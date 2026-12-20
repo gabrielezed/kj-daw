@@ -1,6 +1,6 @@
 # ADR-038 | Host-rendered derived media for public commands
 
-Status: implemented for API-007, pending integration review. Extends [ADR-034](0034-item-takes.md) and the [Full API coverage invariant](../specifications/05-universal-api.md#full-api-coverage-invariant).
+Status: accepted by the owner on 20 December 2026, implemented for API-007, pending Windows CI. Extends [ADR-034](0034-item-takes.md) and the [Full API coverage invariant](../specifications/05-universal-api.md#full-api-coverage-invariant).
 
 ## Context
 

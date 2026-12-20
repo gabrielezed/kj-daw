@@ -39,7 +39,7 @@
 | [ADR-035](0035-sampler-editing.md) | Sampler schema 2 editing and audio position hints for generic editors | INST-002 |
 | [ADR-036](0036-provider-semantic-operations.md) | Provider-defined semantic operations discovered and invoked generically | Proposed, API-010, pending owner review |
 | [ADR-037](0037-live-musical-history.md) | Scoped musical history and historical observation | Implemented, API-008 review |
-| [ADR-038](0038-host-rendered-derived-media.md) | Host-rendered derived media: public glue rendered and admitted inside one command | Implemented, API-007 review |
+| [ADR-038](0038-host-rendered-derived-media.md) | Host-rendered derived media: public glue rendered and admitted inside one command | Accepted, implemented for API-007 |
 
 [ADR-031](0031-serial-compensation-proposal.md) defines serial compensation and transport epochs for MIX-002. Accepted by the owner for phased implementation. Phase 1 is implemented.
 
