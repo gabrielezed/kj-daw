@@ -11,7 +11,7 @@ namespace {
 constexpr std::array modes{ParameterChoice{0, "One-shot"}, ParameterChoice{1, "Note-gated"},
                            ParameterChoice{2, "Sustain loop"}};
 constexpr std::array interpolations{ParameterChoice{0, "Linear"}, ParameterChoice{1, "Cubic"}};
-constexpr unsigned schema = 2;
+constexpr unsigned schema = 3;
 
 // DEVICE-001 (ADR-039): semantics, the conditions under which a parameter acts, and the published
 // form of validate_bounds() below.
@@ -63,7 +63,9 @@ constexpr std::array parameters{
     describe({"crossfade", "Loop Crossfade", "ms", ParameterKind::integer, 0, 1000, 1, std::int32_t{0}, {}, {}, "Playback"},
              "Blends the loop end into the audio before the loop start to hide the seam", looping),
     describe({"slices", "Slices", "", ParameterKind::integer, 1, 64, 1, std::int32_t{1}, {}, {}, "Playback"},
-             "Splits the region into equal slices played by consecutive keys from the root; 1 plays it whole"),
+             "Divides the region equally unless custom markers are set. Clear markers before changing the count."),
+    describe({"velocity-slices", "Slice by Velocity", "", ParameterKind::boolean, 0, 1, 1, false, {}, {}, "Playback"},
+             "With multiple slices, velocity 1 to 127 selects the slice and keys transpose from root. Set Velocity Sensitivity to zero for uniform gain."),
     describe({"attack", "Attack", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{0}, {}, {}, "Envelope"},
              "Time to reach full level after note-on"),
     describe({"decay", "Decay", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{0}, {}, {}, "Envelope"},
@@ -91,7 +93,62 @@ bool flag(const DeviceState& state, std::string_view id) {
     return std::get<bool>(*device_value(state, id));
 }
 
+// Schema 3 stores interior boundaries as little-endian billionths of the selected region.
+// An empty blob retains exact integer division for historical equal slices.
+constexpr std::uint32_t scale = 1'000'000'000;
+using Cuts = std::vector<std::uint32_t>;
+Cuts boundaries(const DeviceState& state) {
+    const auto count = static_cast<unsigned>(integral(state, "slices"));
+    const auto bytes = state.opaque.view();
+    if (!bytes.empty() && bytes.size() != 4 * (count - 1))
+        throw Error(ErrorCode::invalid, "Clear custom markers before changing the slice count");
+    Cuts result{0};
+    for (unsigned i = 1; i < count; ++i) {
+        auto cut = static_cast<std::uint32_t>(std::uint64_t{scale} * i / count);
+        if (!bytes.empty()) {
+            cut = 0;
+            for (unsigned j = 0; j < 4; ++j)
+                cut |= std::uint32_t{bytes[(i - 1) * 4 + j]} << (8 * j);
+        }
+        if (cut <= result.back() || cut >= scale) throw Error(ErrorCode::invalid, "Slice markers must increase");
+        result.push_back(cut);
+    }
+    result.push_back(scale);
+    return result;
+}
+DeviceState marked(DeviceState state, const Cuts& cuts) {
+    std::vector<std::uint8_t> bytes;
+    for (size_t i = 1; i + 1 < cuts.size(); ++i)
+        for (unsigned j = 0; j < 4; ++j)
+            bytes.push_back(static_cast<std::uint8_t>(cuts[i] >> (8 * j)));
+    state.opaque = std::move(bytes);
+    for (auto& p : state.parameters)
+        if (p.id == "slices") p.value = static_cast<std::int32_t>(cuts.size() - 1);
+    (void)boundaries(state);
+    return state;
+}
+size_t marker_index(const DeviceOperationContext& context) {
+    const auto index = std::get<std::int32_t>(context.arguments[0].value);
+    if (index < 1 || index >= integral(context.state, "slices"))
+        throw Error(ErrorCode::invalid, "Marker must be between two existing slices");
+    return static_cast<size_t>(index);
+}
+std::vector<DeviceParameter> read_marker(const DeviceOperationContext& context) {
+    const auto index = marker_index(context);
+    return {{"position", boundaries(context.state)[index] / 1e7}, {"custom", !context.state.opaque.empty()}};
+}
+DeviceState edit_marker(const DeviceOperationContext& context) {
+    auto cuts = boundaries(context.state);
+    cuts[marker_index(context)] = static_cast<std::uint32_t>(std::llround(std::get<double>(context.arguments[1].value) * 1e7));
+    return marked(context.state, cuts);
+}
+DeviceState clear_markers(const DeviceOperationContext& context) {
+    auto state = context.state;
+    state.opaque = {};
+    return state;
+}
 void validate_bounds(const DeviceState& state) {
+    (void)boundaries(state);
     if (real(state, "start") >= real(state, "end"))
         throw Error(ErrorCode::invalid, "Sample start must be before sample end");
     if (real(state, "loop-start") >= real(state, "loop-end"))
@@ -100,6 +157,11 @@ void validate_bounds(const DeviceState& state) {
 
 // Schema 1 stored start and end in whole permille and always interpolated linearly.
 DeviceState migrate(const DeviceState& original) {
+    if (original.schema == 2) {
+        auto updated = original;
+        updated.schema = schema;
+        return updated;
+    }
     if (original.schema != 1) throw Error(ErrorCode::invalid, "Unsupported sampler state schema");
     auto state = original;
     state.schema = schema;
@@ -138,7 +200,8 @@ struct Settings {
     double transpose;
     float level, velocity, sustain;
     unsigned attack_ms, decay_ms, release_ms;
-    bool reverse, gated, looping, keytrack, cubic;
+    bool reverse, gated, looping, keytrack, cubic, velocity_slices;
+    Cuts markers;
 };
 
 // Owns one prepared configuration; notes share it through shared_from_this().
@@ -268,7 +331,7 @@ PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const R
         static_cast<float>(real(state, "sustain") / 100.0),
         static_cast<unsigned>(integral(state, "attack")), static_cast<unsigned>(integral(state, "decay")),
         static_cast<unsigned>(integral(state, "release")),
-        reverse, mode != 0, mode == 2, flag(state, "keytrack"), integral(state, "interpolation") == 1,
+        reverse, mode != 0, mode == 2, flag(state, "keytrack"), integral(state, "interpolation") == 1, flag(state, "velocity-slices"), state.opaque.empty() ? Cuts{} : boundaries(state),
     });
     // The prepared instrument owns the settings, which own a copy of the immutable media handle.
     // Each note pins the same settings and carries its per-note values by value.
@@ -279,10 +342,21 @@ PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const R
         std::uint64_t first = 0, length = data.length;
         double semitones = data.transpose;
         if (data.slices > 1) {
-            // Consecutive keys from the root play consecutive slices in source order.
-            if (offset < 0 || offset >= static_cast<int>(data.slices)) return PreparedNote{};
-            const auto index = static_cast<std::uint64_t>(offset);
-            const auto lower = data.length * index / data.slices, upper = data.length * (index + 1) / data.slices;
+            std::uint64_t index;
+            if (data.velocity_slices) {
+                if (!request.velocity || request.velocity > 127) return PreparedNote{};
+                index = (request.velocity - 1u) * data.slices / 127u;
+                semitones += offset;
+            } else {
+                if (offset < 0 || offset >= static_cast<int>(data.slices)) return PreparedNote{};
+                index = static_cast<std::uint64_t>(offset);
+            }
+            const auto boundary = [&](std::uint64_t i) {
+                if (data.markers.empty()) return data.length * i / data.slices;
+                return data.length / scale * data.markers[i] +
+                       ((data.length % scale) * data.markers[i] + scale / 2) / scale;
+            };
+            const auto lower = boundary(index), upper = boundary(index + 1);
             if (upper == lower) return PreparedNote{};
             first = data.reverse ? data.length - upper : lower;
             length = upper - lower;
@@ -415,7 +489,50 @@ constexpr std::array detected{
     ParameterDescriptor{"confidence", "Confidence", "%", ParameterKind::continuous, 0, 100, 0.01, 0.0},
 };
 constexpr std::string_view needs_pitch = "A sample is assigned and its played region holds a stable pitch";
+DeviceState detect_slices(const DeviceOperationContext& context) {
+    if (context.audio.size() != 1) throw Error(ErrorCode::missing, "Assign an available sample");
+    const auto& source = context.audio.front();
+    const auto frames = static_cast<std::uint64_t>(source.samples.size() / source.channels);
+    if (!frames) throw Error(ErrorCode::invalid, "Empty sample");
+    const auto begin = std::min(frame_at(frames, real(context.state, "start"), false), frames - 1);
+    const auto end = std::clamp(frame_at(frames, real(context.state, "end"), true), begin + 1, frames);
+    if (end - begin > std::uint64_t{source.rate} * 120)
+        throw Error(ErrorCode::limit, "Select at most 120 seconds for slicing");
+    const auto gap = std::max(1u, source.rate / 40);
+    const auto decay = std::exp(-25.0 / source.rate);
+    const auto threshold = std::get<double>(context.arguments[0].value);
+    Cuts cuts{0};
+    double envelope = 0;
+    auto last = begin;
+    for (auto i = begin; i + gap < end && cuts.size() < 64; ++i) {
+        double peak = 0;
+        for (unsigned c = 0; c < source.channels; ++c)
+            peak = std::max(peak, std::abs(static_cast<double>(source.samples[i * source.channels + c])));
+        if (i - last >= gap && peak >= threshold && peak > 2 * envelope) {
+            cuts.push_back(static_cast<std::uint32_t>(((i - begin) * scale + (end - begin) / 2) / (end - begin)));
+            last = i;
+        }
+        envelope = std::max(peak, envelope * decay);
+    }
+    if (cuts.size() == 1) throw Error(ErrorCode::invalid, "No distinct internal attacks found");
+    cuts.push_back(scale);
+    return marked(context.state, cuts);
+}
+constexpr ParameterDescriptor marker{"index", "Boundary", "", ParameterKind::integer, 1, 63, 1, std::int32_t{1}};
+constexpr ParameterDescriptor position{"position", "Region Position", "%", ParameterKind::continuous, 0, 100, .0000001, 50.};
+constexpr std::array marker_args{marker};
+constexpr std::array edit_args{marker, position};
+constexpr std::array marker_results{position, ParameterDescriptor{"custom", "Custom Markers", "", ParameterKind::boolean, 0, 1, 1, false}};
+constexpr std::array detection_args{ParameterDescriptor{"threshold", "Minimum Peak", "", ParameterKind::continuous, .001, 1, .001, .1}};
 constexpr std::array operations{
+    DeviceOperation{"slice-marker", "Slice Marker", "Reads a boundary as percent of the selected region in source order",
+                    DeviceOperationKind::query, marker_args, marker_results, "Index from 1 through Slices minus one", false, nullptr, read_marker},
+    DeviceOperation{"set-marker", "Set Marker", "Moves a boundary between neighboring slices",
+                    DeviceOperationKind::mutation, edit_args, {}, "Index from 1 through Slices minus one", false, edit_marker},
+    DeviceOperation{"clear-markers", "Clear Markers", "Restores equal divisions with the same slice count",
+                    DeviceOperationKind::mutation, {}, {}, {}, false, clear_markers},
+    DeviceOperation{"detect-slices", "Detect Slices", "Sets up to 64 slices from peak rises at least 25 ms apart",
+                    DeviceOperationKind::mutation, detection_args, {}, "Assigned region of at most 120 seconds", true, detect_slices},
     DeviceOperation{"detect-root", "Detect Root", "Estimates the pitch of the played region as a note and cent offset",
                     DeviceOperationKind::query, {}, detected, needs_pitch, true, nullptr, detect_root_query},
     DeviceOperation{"match-root", "Match Root",

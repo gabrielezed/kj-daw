@@ -12,6 +12,7 @@
 #include <ostream>
 
 namespace kj {
+extern const ListeningAnalyzer transients_analyzer;
 namespace {
 
 double linear(std::int16_t sample) { return static_cast<double>(sample) / (sample < 0 ? 32768.0 : 32767.0); }
@@ -550,13 +551,14 @@ constexpr MeasureInfo stereo_measures[]{
     {"correlation.brilliance", "", ""}, {"correlation.air", "", ""}, {"correlation.highAir", "", ""},
 };
 
-constexpr ListeningAnalyzer table[]{
+const ListeningAnalyzer table[]{
     {"loudness", 1, "BS.1770-4 loudness, EBU loudness range, true peak and crest", loudness_measures, false,
      begin_loudness, measure_loudness},
     {"bands", 1, "Energy in ten named frequency bands, spectral centroid and tilt", band_measures, false,
      begin_bands, measure_bands},
     {"stereo", 1, "Correlation, mid and side, width and mono fold-down loss, overall and per band", stereo_measures,
      true, begin_stereo, measure_stereo},
+    transients_analyzer,
 };
 
 void write_number(std::ostream& out, const std::optional<double>& value) {

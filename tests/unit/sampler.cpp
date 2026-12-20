@@ -87,7 +87,7 @@ TEST_CASE("Schema 1 sampler state migrates to identical playback", "[audio][samp
     DeviceState old{"kj.sampler", 1, {{"end", std::int32_t{333}}, {"level", 0.0}, {"mode", std::int32_t{1}},
         {"release", std::int32_t{30}}, {"root", std::int32_t{60}}, {"start", std::int32_t{250}}}};
     const auto state = catalog.effective(old);
-    CHECK(state.schema == 2);
+    CHECK(state.schema == 3);
     CHECK(std::get<double>(*device_value(state, "start")) == 25.0);
     CHECK(std::get<double>(*device_value(state, "end")) == Catch::Approx(33.3));
     CHECK(std::get<std::int32_t>(*device_value(state, "interpolation")) == 0);
@@ -238,3 +238,45 @@ TEST_CASE("Sampler descriptors expose positions within the sample binding", "[au
     CHECK_THROWS_AS(sample.note(), Error);
 }
 } // namespace
+
+TEST_CASE("Velocity selects a slice independently of pitch and schema 2 retains key slices", "[audio][sampler]") {
+    Sample sample{1, 2, 3, 4, 5, 6, 7, 8};
+    sample.set("slices", std::int32_t{2});
+    sample.set("velocity", std::int32_t{0});
+    sample.settings.schema = 2;
+    std::erase_if(sample.settings.parameters, [](const auto& p) { return p.id == "velocity-slices"; });
+    CHECK(signal(sample.note(61), 2) == std::vector<float>{5, 6});
+    sample.settings = sample.catalog.effective(sample.settings);
+    sample.set("velocity-slices", true);
+    CHECK(signal(sample.note(72, 8000, 1, 1), 2) == std::vector<float>{1, 3});
+    CHECK(signal(sample.note(72), 2) == std::vector<float>{5, 7});
+    CHECK(signal(sample.note(60), 2) == std::vector<float>{5, 6});
+}
+
+TEST_CASE("Custom and detected sampler markers round trip through provider operations", "[audio][contract][sampler]") {
+    Sample sample{1, 2, 3, 4, 5, 6, 7, 8};
+    sample.set("slices", std::int32_t{2});
+    const auto invoke = [&](std::string_view id, std::string_view args) {
+        const auto& op = provider_operation(sample.provider, id);
+        const auto values = decode_operation_arguments(op, args);
+        const std::array resources{ResolvedAudioAsset{"sample", sample.rate, 1, *sample.data, sample.data}};
+        sample.settings = run_mutation(sample.provider, op, {sample.settings, resources, values});
+    };
+    invoke("set-marker", "index=i:1,position=f:25");
+    CHECK(signal(sample.note(61), 2) == std::vector<float>{3, 4});
+    CHECK_THROWS_AS(invoke("set-marker", "index=i:1,position=f:100"), Error);
+    const auto& read = provider_operation(sample.provider, "slice-marker");
+    const auto args = decode_operation_arguments(read, "index=i:1");
+    const auto result = run_query(sample.provider, read, {sample.settings, {}, args});
+    CHECK(std::get<double>(result[0].value) == 25.);
+    CHECK(std::get<bool>(result[1].value));
+    invoke("clear-markers", "none");
+    CHECK(signal(sample.note(61), 2) == std::vector<float>{5, 6});
+    std::vector<float> hits(8000);
+    hits[0] = hits[3000] = hits[6000] = 1;
+    sample.data = std::make_shared<const std::vector<float>>(hits);
+    invoke("detect-slices", "none");
+    CHECK(sample.note(60).frames == 3000);
+    CHECK(sample.note(62).frames == 2000);
+    CHECK(signal(sample.note(61), 2) == std::vector<float>{1, 0});
+}

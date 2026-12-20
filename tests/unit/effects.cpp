@@ -320,3 +320,33 @@ TEST_CASE("Master-only edits protect unsaved content through history", "[persist
         }
     }
 }
+
+#include <kj/composition.hpp>
+TEST_CASE("Native mix effects accept automation and clear their histories", "[audio][contract]") {
+    auto devices = make_application_devices();
+    for (std::string_view id : {"kj.gate", "kj.compressor", "kj.filter", "kj.eq", "kj.delay", "kj.reverb"}) {
+        CAPTURE(id);
+        const auto* provider = devices.processor_effect(id);
+        REQUIRE(provider);
+        auto state = devices.effect_defaults(id);
+        auto fx = provider->create_processor(state, {8000, 4096, 2, true});
+        CHECK(fx->activate().latency == 0);
+        for (const auto& p : provider->parameters) {
+            REQUIRE(p.automatable);
+            REQUIRE(fx->deliver(p.id, p.initial));
+        }
+        if (id == "kj.eq") REQUIRE(fx->deliver("gain", 1.0));
+        std::vector<float> l(4096), r(4096);
+        l[0] = id == "kj.gate" ? .001f : 1.f;
+        fx->process({}, {}, l, r);
+        CHECK(l[0] != (id == "kj.gate" ? .001f : 1.f));
+        if (id == "kj.delay") CHECK(l[2008] == .25f);
+        if (id == "kj.reverb") CHECK(l[237] > 0.f);
+        CHECK(std::ranges::all_of(r, [](float x) { return x == 0; }));
+        fx->clear();
+        std::ranges::fill(l, 0.f);
+        fx->process({}, {}, l, r);
+        CHECK(l == r);
+        fx->deactivate();
+    }
+}

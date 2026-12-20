@@ -248,7 +248,7 @@ TEST_CASE("A complete sampler configuration round trips through public operation
         {"fade-in", std::int32_t{2}}, {"fade-out", std::int32_t{3}}, {"reverse", true},
         {"root", std::int32_t{57}}, {"tune", std::int32_t{3}}, {"fine", std::int32_t{-25}}, {"keytrack", false},
         {"mode", std::int32_t{2}}, {"loop-start", position(2000, frames)}, {"loop-end", position(6000, frames)},
-        {"crossfade", std::int32_t{5}}, {"slices", std::int32_t{4}},
+        {"crossfade", std::int32_t{5}}, {"slices", std::int32_t{4}}, {"velocity-slices", true},
         {"attack", std::int32_t{10}}, {"decay", std::int32_t{20}}, {"sustain", 50.0}, {"release", std::int32_t{40}},
         {"level", -3.0}, {"velocity", std::int32_t{50}}, {"interpolation", std::int32_t{0}},
     };
@@ -278,7 +278,7 @@ TEST_CASE("A complete sampler configuration round trips through public operation
     // Inspect: the public state query reports the provider, schema, binding and every value exactly.
     const auto& instrument = track_named(*committed.state.project, "Sampler").instrument;
     CHECK(instrument.type == "kj.sampler");
-    CHECK(instrument.schema == 2);
+    CHECK(instrument.schema == 3);
     CHECK(bound_audio_asset(instrument, "sample") == asset);
     std::ostringstream state;
     write_instrument_state(state, catalog, instrument, false, true);
