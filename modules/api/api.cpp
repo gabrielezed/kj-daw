@@ -323,16 +323,23 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (operation_name == "inserts.move" && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_chain - 1;
         } else if (key == "gain") {
-            out << ",\"unit\":\"centi-dB\",\"minimum\":" << silent_gain << ",\"maximum\":" << max_gain
+            // Take gain reaches +60 dB so quiet recordings can be normalized (ADR-034); other gains use the mixer range.
+            out << ",\"unit\":\"centi-dB\",\"minimum\":" << silent_gain << ",\"maximum\":"
+                << (operation_name == "audio-regions.set-take-gain" ? max_take_gain : max_gain)
                 << ",\"default\":0,\"silenceValue\":" << silent_gain;
         } else if (key == "pan") {
             out << ",\"unit\":\"permille\",\"minimum\":" << -pan_limit << ",\"maximum\":" << pan_limit << ",\"default\":0";
         } else if (key == "colour") {
             out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
-        } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed") {
+        } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
+                   key == "select" || key == "others") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
         } else if ((operation_name == "pattern-lanes.reorder" || operation_name == "tracks.move") && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
+        } else if (operation_name.starts_with("audio-regions.") && key == "index") {
+            out << ",\"minimum\":0,\"maximum\":" << max_audio_takes - 1;
+        } else if (operation_name == "audio-regions.set-group" && key == "group") {
+            out << ",\"minimum\":0,\"maximum\":4294967295,\"default\":0";
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
                                      key == "destination" || key == "channel" || (operation_name == "automation.set" && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||

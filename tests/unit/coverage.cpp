@@ -135,6 +135,28 @@ TEST_CASE("Every registered device parameter publishes a complete programmable c
     }
 }
 
+// Discovery bounds must admit every value the command accepts, or a schema-checking client such as the MCP
+// adapter cannot reach that state. Found by the MCP item workflow: take 0, ungrouping and take gain above +12 dB.
+TEST_CASE("Audio item discovery bounds admit every accepted value", "[contract][coverage]") {
+    std::ostringstream out;
+    write_discovery(out, application(), Discovery::routing);
+    const auto text = out.str();
+    const auto field = [&](std::string_view operation, std::string_view name) {
+        const auto at = text.find("{\"name\":\"" + std::string(operation) + "\"");
+        REQUIRE(at != std::string::npos);
+        const auto start = text.find("{\"name\":\"" + std::string(name) + "\"", at);
+        REQUIRE(start != std::string::npos);
+        return text.substr(start, text.find('}', start) - start);
+    };
+    CHECK(field("audio-regions.select-take", "index").find("\"minimum\":0,") != std::string::npos);
+    CHECK(field("audio-regions.remove-take", "index").find("\"minimum\":0,") != std::string::npos);
+    CHECK(field("audio-regions.remove-take", "others").find("\"minimum\":0,\"maximum\":1,") != std::string::npos);
+    CHECK(field("audio-regions.add-take", "select").find("\"minimum\":0,\"maximum\":1,") != std::string::npos);
+    CHECK(field("audio-regions.set-group", "group").find("\"minimum\":0,") != std::string::npos);
+    CHECK(field("audio-regions.set-take-gain", "gain").find("\"maximum\":" + std::to_string(max_take_gain)) != std::string::npos);
+    CHECK(field("audio-regions.set-properties", "gain").find("\"maximum\":" + std::to_string(max_gain)) != std::string::npos);
+}
+
 // Percentage of the source frames that selects frame `frame` exactly (ADR-035 snapping).
 double position(std::uint64_t frame, std::uint64_t frames) {
     return 100.0 * static_cast<double>(frame) / static_cast<double>(frames);
