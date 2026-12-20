@@ -22,13 +22,13 @@ Older profiles stay for older clients. New clients use the widest.
 | `discover-devices` | 45 | 1 |
 | `discover-assets` | 48 | 3 |
 | `discover-patterns` | 63 | 7 |
-| `discover-routing` | 93 | 8 |
+| `discover-routing` | 96 | 8 |
 
 ## Operations in `discover-routing`
 
 - **assets**: remove, rename
 - **audio-regions**: add, add-take, glue, move, remove, remove-take, select-take, set-fades, set-group, set-properties, set-take-gain, split, trim
-- **automation**: set
+- **automation**: add-points, remove-range, replace-range, set
 - **clips**: add, duplicate, duplicate-linked, make-unique, move, place-source, rebind-source, remove, rename, resize, split
 - **devices**: assign-instrument, bind-audio, reset-parameters, set-parameter
 - **groups**: add, remove, set-gain
@@ -68,7 +68,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless item-levels PROJECT`
 - `kj-headless import-audio PROJECT WAV NAME`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
-- `kj-headless preview PROJECT BATCH`
+- `kj-headless preview PROJECT BATCH [--report]`
 - `kj-headless apply PROJECT BATCH OUTPUT`
 - `kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]`
 - `kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]`

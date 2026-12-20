@@ -162,7 +162,8 @@ def build_server(client: LiveClient) -> Server:
                      "meters_live reports signal peaks with transport.read. plugins lists discovered VST3 classes "
                      "(type, name, publisher, kind, loaded); pass a type to inserts.add or devices.assign-instrument "
                      "and the desktop loads it on first use. automation lists parameter automation lanes "
-                     "(channelId, slotId, parameter, unit, points); edit them with automation.set.",
+                     "(channelId, slotId, parameter, unit, points); edit them with automation.set, "
+                     "automation.add-points, automation.replace-range and automation.remove-range.",
                      True, lambda a: client.query(**a.model_dump())),
         "kj_preview_transaction": (Transaction, "Validate an ordered batch against the exact session and base "
                                    "revision. Returns a receipt and provisional IDs without publishing. Editing "

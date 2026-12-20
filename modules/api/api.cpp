@@ -54,11 +54,13 @@ std::vector<Id> id_list(Record& record) {
 
 std::vector<NoteId> note_ids(Record& record) { return id_list<NoteId>(record); }
 
-// "none" or comma-separated tick:value pairs in ascending tick order.
-std::vector<AutomationPoint> automation_points(Record& record) {
+inline constexpr std::size_t max_record_automation_points = 128;
+
+// "none" (when allow_none is set) or comma-separated tick:value pairs in ascending tick order.
+std::vector<AutomationPoint> automation_points(Record& record, bool allow_none = true) {
     const auto token = record.word();
     std::vector<AutomationPoint> points;
-    if (token == "none") return points;
+    if (allow_none && token == "none") return points;
     std::string_view remaining(token);
     for (;;) {
         const auto delimiter = remaining.find(',');
@@ -72,9 +74,12 @@ std::vector<AutomationPoint> automation_points(Record& record) {
         const auto b = std::from_chars(value_text.data(), value_text.data() + value_text.size(), value);
         if (colon == std::string_view::npos || a.ec != std::errc{} || a.ptr != tick_text.data() + tick_text.size() ||
             b.ec != std::errc{} || b.ptr != value_text.data() + value_text.size())
-            throw Error(ErrorCode::format, "Expected none or comma-separated tick:value automation points");
+            throw Error(ErrorCode::format, allow_none
+                ? "Expected none or comma-separated tick:value automation points"
+                : "Expected comma-separated tick:value automation points");
         points.push_back({{at}, value});
-        if (points.size() > max_batch) throw Error(ErrorCode::limit, "Too many automation points in one operation");
+        if (points.size() > max_record_automation_points)
+            throw Error(ErrorCode::limit, "Too many automation points in one operation");
         if (delimiter == std::string_view::npos) break;
         remaining.remove_prefix(delimiter + 1);
     }
@@ -248,6 +253,15 @@ constexpr std::array operations{
         return SetAutomation{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), automation_points(r)};
     }>("automation.set", "channel:channelId slot:slotId parameter:string points:automationPoints"),
     operation<[](Record& r) {
+        return AddAutomationPoints{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), automation_points(r, false)};
+    }>("automation.add-points", "channel:channelId slot:slotId parameter:string points:automationPoints"),
+    operation<[](Record& r) {
+        return ReplaceAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r), automation_points(r)};
+    }>("automation.replace-range", "channel:channelId slot:slotId parameter:string start:tick end:tick points:automationPoints"),
+    operation<[](Record& r) {
+        return RemoveAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r)};
+    }>("automation.remove-range", "channel:channelId slot:slotId parameter:string start:tick end:tick"),
+    operation<[](Record& r) {
         return SetRegionFades{entity<AudioRegionId>(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
     }>("audio-regions.set-fades", "region:audioRegionId fadeIn:u32 fadeOut:u32"),
     operation<[](Record& r) {
@@ -303,7 +317,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"unit\":\"asset-frame\",\"minimum\":" << (key == "frames" ? 1 : 0)
                 << ",\"maximum\":" << max_audio_asset_samples;
         } else if (type == "tick") {
-            const auto unit = key == "at" ? "project-tick" : key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
+            const auto unit = (key == "at" || key == "end") ? "project-tick" : key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
                               operation_name.starts_with("midi.") ? "clip-tick" : "project-tick";
             out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" ? 0 : 1)
                 << ",\"maximum\":" << max_tick;
@@ -317,7 +331,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (key == "fadeIn" || key == "fadeOut") {
             out << ",\"unit\":\"asset-frame\",\"minimum\":0,\"maximum\":" << max_audio_asset_samples;
         } else if (type == "automationPoints") {
-            out << ",\"encoding\":\"none | tick:value,tick:value,... (ascending project ticks)\",\"maxItems\":" << max_batch
+            const bool allow_none = operation_name != "automation.add-points";
+            out << ",\"encoding\":\"" << (allow_none ? "none | " : "")
+                << "tick:value,tick:value,... (ascending project ticks; record must fit within maxRecordBytes)\""
+                << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_automation_points
                 << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
                 << -pan_limit << ".." << pan_limit << "; plug-in parameter: millionths 0.." << automation_normalized << "\"";
         } else if (type == "noteIds" || type == "audioRegionIds") {
@@ -350,7 +367,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":0,\"maximum\":4294967295,\"default\":0";
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
-                                     key == "destination" || key == "channel" || (operation_name == "automation.set" && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
+                                     key == "destination" || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      (operation_name == "pattern-lanes.add" && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
@@ -448,7 +465,9 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
             if (!p->version.empty()) stream << ",\"version\":" << std::quoted(p->version);
             if (!p->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(p->fingerprint);
             write_parameters(stream, *p, true);
-            stream << ",\"automation\":{\"operation\":\"automation.set\",\"rate\":\"block\",\"encoding\":"
+            stream << ",\"automation\":{\"operation\":\"automation.set\","
+                      "\"operations\":[\"automation.set\",\"automation.add-points\",\"automation.replace-range\",\"automation.remove-range\"],"
+                      "\"rate\":\"block\",\"encoding\":"
                       "\"millionths 0..1000000 of the range from minimum to maximum\",\"limits\":"
                       "\"continuous parameters the provider marks automatable\"}";
             stream << '}';
@@ -498,6 +517,29 @@ void write_asset_page(std::ostream& out, const Snapshot& snapshot, AudioAssetId 
     out << "],\"nextAfter\":";
     if (it != assets.end()) out << last.value;
     else out << "null";
+    out << '}';
+}
+
+void write_edit_receipt(std::ostream& out, Revision base, const EditResult& result, bool preview) {
+    const auto ids = [&](const auto& values) {
+        out << '[';
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (i) out << ',';
+            if constexpr (requires { values[i].value; }) out << '"' << values[i].value << '"';
+            else out << '"' << values[i] << '"';
+        }
+        out << ']';
+    };
+    out << "{\"revision\":\"" << (preview ? base : result.state.revision) << '"';
+    if (preview) out << ",\"candidateRevision\":\"" << result.state.revision << '"';
+    out << ",\"changed\":" << (result.state.revision != base ? "true" : "false") << ",\"created\":";
+    ids(result.created);
+    out << ",\"createdSources\":";
+    ids(result.created_sources);
+    out << ",\"createdTiming\":";
+    ids(result.created_timing);
+    out << ",\"createdAssets\":";
+    ids(result.created_assets);
     out << '}';
 }
 

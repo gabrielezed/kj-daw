@@ -42,9 +42,9 @@ def registry(result: dict) -> dict:
                 elif kind in ID_LISTS:
                     field.update(minItems=int(item["minItems"]), maxItems=int(item["maxItems"]))
                 elif kind == "automationPoints":
-                    # A list of {"tick", "value"} objects in ascending tick order; an empty list removes the lane.
-                    field.update(minItems=0, maxItems=int(item["maxItems"]), encoding=item["encoding"],
-                                 units=item["units"])
+                    # A list of {"tick", "value"} objects in ascending tick order; empty clears when minItems is 0.
+                    field.update(minItems=int(item.get("minItems", 0)), maxItems=int(item["maxItems"]),
+                                 encoding=item["encoding"], units=item["units"])
                 else:
                     field.update(minimum=int(item["minimum"]), maximum=int(item["maximum"]))
                     if "unit" in item:
@@ -84,7 +84,7 @@ def field_value(field: dict, value) -> str:
             raise LiveError("arguments")
         return ",".join(ids)
     if kind == "automationPoints":
-        if not isinstance(value, list) or len(value) > field["maxItems"]:
+        if not isinstance(value, list) or not field.get("minItems", 0) <= len(value) <= field["maxItems"]:
             raise LiveError("arguments")
         pairs = []
         for point in value:

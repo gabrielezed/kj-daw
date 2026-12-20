@@ -57,8 +57,34 @@ class WireTests(unittest.TestCase):
             encode_batch(schema, [{"name": "midi.test", "fields": {"clip": large, "notes": [str(i) for i in range(1, 600)]}}])
 
     def test_automation_points_field(self):
-        fields = [{"name": "points", "type": "automationPoints", "maxItems": 65536, "encoding": "tick:value,... or none", "units": "lane"}]
-        schema = {"automation.test": {"name": "automation.test", "fields": fields}}
+        fields = [{"name": "points", "type": "automationPoints", "minItems": 0, "maxItems": 128,
+                   "encoding": "none | tick:value,...", "units": "lane"}]
+        schema = {
+            "automation.test": {"name": "automation.test", "fields": fields},
+            "automation.add-points": {"name": "automation.add-points", "fields": [
+                {"name": "channel", "type": "channelId", "minimum": 0, "maximum": 9007199254740991},
+                {"name": "slot", "type": "slotId", "minimum": 0, "maximum": 9007199254740991},
+                {"name": "parameter", "type": "string", "maxUtf8Bytes": 160},
+                {"name": "points", "type": "automationPoints", "minItems": 1, "maxItems": 128,
+                 "encoding": "tick:value,...", "units": "lane"},
+            ]},
+            "automation.replace-range": {"name": "automation.replace-range", "fields": [
+                {"name": "channel", "type": "channelId", "minimum": 0, "maximum": 9007199254740991},
+                {"name": "slot", "type": "slotId", "minimum": 0, "maximum": 9007199254740991},
+                {"name": "parameter", "type": "string", "maxUtf8Bytes": 160},
+                {"name": "start", "type": "tick", "minimum": 0, "maximum": 1000000000},
+                {"name": "end", "type": "tick", "minimum": 1, "maximum": 1000000000},
+                {"name": "points", "type": "automationPoints", "minItems": 0, "maxItems": 128,
+                 "encoding": "none | tick:value,...", "units": "lane"},
+            ]},
+            "automation.remove-range": {"name": "automation.remove-range", "fields": [
+                {"name": "channel", "type": "channelId", "minimum": 0, "maximum": 9007199254740991},
+                {"name": "slot", "type": "slotId", "minimum": 0, "maximum": 9007199254740991},
+                {"name": "parameter", "type": "string", "maxUtf8Bytes": 160},
+                {"name": "start", "type": "tick", "minimum": 0, "maximum": 1000000000},
+                {"name": "end", "type": "tick", "minimum": 1, "maximum": 1000000000},
+            ]},
+        }
         def encode(points):
             return encode_batch(schema, [{"name": "automation.test", "fields": {"points": points}}])
         self.assertEqual(encode([]), ("automation.test none",))
@@ -66,6 +92,22 @@ class WireTests(unittest.TestCase):
         for invalid in ([{"tick": -1, "value": 0}], [{"tick": 0}], ["0:1"], [{"tick": True, "value": 0}]):
             with self.assertRaises(LiveError):
                 encode(invalid)
+        self.assertEqual(
+            encode_batch(schema, [
+                {"name": "automation.add-points", "fields": {
+                    "channel": "1", "slot": "0", "parameter": "gain", "points": [{"tick": 0, "value": 0}]}},
+                {"name": "automation.replace-range", "fields": {
+                    "channel": "1", "slot": "0", "parameter": "gain", "start": 0, "end": 960, "points": []}},
+                {"name": "automation.remove-range", "fields": {
+                    "channel": "0", "slot": "0", "parameter": "gain", "start": 0, "end": 960}},
+            ]),
+            ('automation.add-points 1 0 "gain" 0:0',
+             'automation.replace-range 1 0 "gain" 0 960 none',
+             'automation.remove-range 0 0 "gain" 0 960'),
+        )
+        with self.assertRaises(LiveError):
+            encode_batch(schema, [{"name": "automation.add-points", "fields": {
+                "channel": "1", "slot": "0", "parameter": "gain", "points": []}}])
 
 
 class DiscoveryTests(unittest.TestCase):

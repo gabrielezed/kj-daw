@@ -37,7 +37,7 @@ constexpr auto usage =
     "kj-headless item-levels PROJECT\n"
     "kj-headless import-audio PROJECT WAV NAME\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
-    "kj-headless preview PROJECT BATCH\n"
+    "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n";
@@ -297,20 +297,29 @@ int run(const std::vector<std::string>& args) {
         if (destination.open().saved)
             throw Error(ErrorCode::conflict, "Migration requires a new output file");
         destination.save(project);
-    } else if ((size == 3 && op == "preview") || (size == 4 && op == "apply")) {
+    } else if ((op == "preview" && (size == 3 || (size == 4 && args[3] == "--report"))) || (size == 4 && op == "apply")) {
         Session session(load_project(path(args[1])), devices, application_media_services());
         std::ifstream batch(path(args[2]), std::ios::binary);
         if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
         const auto commands = read_batch(batch);
         const auto revision = session.snapshot().revision;
         if (op == "preview") {
-            write_project(std::cout, *session.preview(revision, commands).state.project);
+            const auto result = session.preview(revision, commands);
+            if (size == 4) {
+                write_edit_receipt(std::cout, revision, result, true);
+                std::cout << '\n';
+            } else {
+                write_project(std::cout, *result.state.project);
+            }
         } else {
             const auto output = path(args[3]);
             if (same_file(path(args[1]), output) || same_file(path(args[2]), output)) {
                 throw Error(ErrorCode::invalid, "Apply requires a separate output file");
             }
-            save_project(output, *session.commit(revision, commands).state.project);
+            const auto result = session.commit(revision, commands);
+            save_project(output, *result.state.project);
+            write_edit_receipt(std::cout, revision, result, false);
+            std::cout << '\n';
         }
     } else if (op == "analyze" && size >= 2 &&
                (args.back() == "--stereo" ? size == 3 || size == 5 : size == 2 || size == 4)) {
