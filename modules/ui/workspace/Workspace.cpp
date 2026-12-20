@@ -298,7 +298,6 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     // The piano roll keeps keyboard focus so typed notes never reach workspace shortcuts.
     keys_button.setWantsKeyboardFocus(false);
     record_button.setWantsKeyboardFocus(false);
-    record_button.setColour(juce::TextButton::buttonOnColourId, juce::Colours::darkred);
 
     arrange_zoom_out.setTitle("Zoom arrangement out"); arrange_zoom_in.setTitle("Zoom arrangement in");
     roll_zoom_out.setTitle("Zoom piano roll out"); roll_zoom_in.setTitle("Zoom piano roll in");
@@ -696,6 +695,7 @@ void Workspace::change_theme() {
     rack_window.setBackgroundColour(theme.colors.panel);
     position.setColour(juce::Label::textColourId, theme.colors.accent);
     elapsed.setColour(juce::Label::textColourId, theme.colors.muted);
+    record_button.setColour(juce::TextButton::buttonOnColourId, theme.colors.danger);
     playback_target.setColour(juce::Label::textColourId, theme.colors.accent);
     inspector.apply_theme(theme.colors);
     patterns.apply_theme();

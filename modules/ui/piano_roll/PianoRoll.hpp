@@ -170,7 +170,7 @@ public:
             }
             if (recording && !(playing && playing()) && step_cursor <= v.source->length.value) {
                 const auto x = timeline.x(step_cursor);
-                g.setColour(juce::Colours::red.withAlpha(0.85f));
+                g.setColour(p.danger.withAlpha(0.9f));
                 g.fillRect(x, static_cast<float>(ruler_height), 1.5f, static_cast<float>(notes_bottom() - ruler_height));
                 juce::Path marker;
                 marker.addTriangle(x - 5, static_cast<float>(ruler_height - 8), x + 6, static_cast<float>(ruler_height - 8),
