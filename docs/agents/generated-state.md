@@ -19,10 +19,10 @@ Older profiles stay for older clients. New clients use the widest.
 | --- | --- | --- |
 | `discover` | 37 | 1 |
 | `discover-production` | 44 | 1 |
-| `discover-devices` | 45 | 1 |
-| `discover-assets` | 48 | 3 |
-| `discover-patterns` | 63 | 7 |
-| `discover-routing` | 96 | 8 |
+| `discover-devices` | 46 | 1 |
+| `discover-assets` | 49 | 3 |
+| `discover-patterns` | 64 | 7 |
+| `discover-routing` | 98 | 8 |
 
 ## Operations in `discover-routing`
 
@@ -30,9 +30,9 @@ Older profiles stay for older clients. New clients use the widest.
 - **audio-regions**: add, add-take, glue, move, remove, remove-take, select-take, set-fades, set-group, set-properties, set-take-gain, split, trim
 - **automation**: add-points, remove-range, replace-range, set
 - **clips**: add, duplicate, duplicate-linked, make-unique, move, place-source, rebind-source, remove, rename, resize, split
-- **devices**: assign-instrument, bind-audio, reset-parameters, set-parameter
+- **devices**: assign-instrument, bind-audio, invoke, reset-parameters, set-parameter
 - **groups**: add, remove, set-gain
-- **inserts**: add, bypass, move, remove, set, set-parameter
+- **inserts**: add, bypass, invoke, move, remove, set, set-parameter
 - **master**: set-gain
 - **meter**: add-point, edit-point, move-point, remove-point
 - **midi**: add-note, duplicate-notes, edit-note, move-notes, quantize-notes, remove-note
@@ -66,6 +66,8 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME`
 - `kj-headless list-assets PROJECT [AFTER_ID LIMIT]`
 - `kj-headless item-levels PROJECT`
+- `kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS`
+- `kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS`
 - `kj-headless import-audio PROJECT WAV NAME`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
 - `kj-headless preview PROJECT BATCH [--report]`

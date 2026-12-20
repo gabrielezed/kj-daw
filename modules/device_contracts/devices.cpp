@@ -125,6 +125,38 @@ void check_semantics(const InstrumentProvider& provider, const ParameterDescript
     }
 }
 
+bool valid_field(const ParameterDescriptor& field) {
+    return valid_device_id(field.id) && field.kind <= ParameterKind::choice && valid_name(field.label) &&
+           (field.unit.empty() || valid_name(field.unit)) && (field.description.empty() || valid_name(field.description)) &&
+           std::isfinite(field.minimum) && std::isfinite(field.maximum) && std::isfinite(field.step) && field.step >= 0 &&
+           field.minimum <= field.maximum && field.binding.empty() && field.active_when.empty() && field.constraints.empty() &&
+           std::ranges::all_of(field.choices, [](const auto& choice) { return valid_name(choice.label); });
+}
+
+// API-010: operation tables are data the catalog validates before anything can invoke them.
+void check_operations(const InstrumentProvider& provider) {
+    if (provider.operations.size() > device_max_operations) throw Error(ErrorCode::invalid, "Too many device operations");
+    for (const auto& operation : provider.operations) {
+        const bool mutation = operation.kind == DeviceOperationKind::mutation;
+        if (!valid_device_id(operation.id) || !valid_name(operation.label) || !valid_name(operation.description) ||
+            (!operation.preconditions.empty() && !valid_name(operation.preconditions)) ||
+            operation.kind > DeviceOperationKind::query || (mutation ? !operation.mutate || operation.query || !operation.results.empty()
+                                                                     : !operation.query || operation.mutate || operation.results.empty()) ||
+            operation.arguments.size() > 16 || operation.results.size() > 16 ||
+            (operation.reads_audio && provider.audio_bindings.empty()) ||
+            std::ranges::count(provider.operations, operation.id, &DeviceOperation::id) != 1)
+            throw Error(ErrorCode::invalid, "Invalid device operation descriptor");
+        for (const auto fields : {operation.arguments, operation.results}) {
+            std::unordered_set<std::string_view> ids;
+            for (const auto& field : fields) {
+                if (!valid_field(field) || !ids.insert(field.id).second)
+                    throw Error(ErrorCode::invalid, "Invalid device operation field");
+                validate_parameter(field, field.initial);
+            }
+        }
+    }
+}
+
 // Bound complete discovery, including JSON escaping, independently of project overrides.
 // Leave room in the 2 MiB response for operations and the live protocol envelope.
 void check_inventory(std::span<const InstrumentProvider* const> providers) {
@@ -142,6 +174,15 @@ void check_inventory(std::span<const InstrumentProvider* const> providers) {
             for (const auto& condition : field.active_when) charge(48 + 2 * condition.parameter.size() + 12 * condition.values.size());
             for (const auto& constraint : field.constraints) charge(64 + 2 * constraint.parameter.size());
             for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
+        }
+        for (const auto& operation : provider->operations) {
+            charge(256 + 2 * (operation.id.size() + operation.label.size() + operation.description.size() +
+                              operation.preconditions.size() + provider->id.size()));
+            for (const auto fields : {operation.arguments, operation.results})
+                for (const auto& field : fields) {
+                    charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.description.size()));
+                    for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
+                }
         }
     }
 }
@@ -183,6 +224,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
                 throw Error(ErrorCode::invalid, "Invalid parameter audio position");
             check_semantics(*instrument, parameter);
         }
+        check_operations(*instrument);
         for (const auto& binding : instrument->audio_bindings) {
             if (!valid_device_id(binding.id) || !valid_name(binding.label) || binding.max_channels == 0 ||
                 std::ranges::count(instrument->audio_bindings, binding.id, &AudioBindingDescriptor::id) != 1)
@@ -406,4 +448,74 @@ std::string device_label(const DeviceCatalog& catalog, const DeviceState& state)
     if (const auto* provider = catalog.resolve(state)) return std::string(provider->name);
     return state.type.empty() ? "No instrument available" : "Unavailable: " + state.type;
 }
+
+const DeviceOperation& provider_operation(const InstrumentProvider& provider, std::string_view id) {
+    const auto found = std::ranges::find(provider.operations, id, &DeviceOperation::id);
+    if (found == provider.operations.end()) throw Error(ErrorCode::invalid, "Unknown device operation");
+    return *found;
+}
+
+std::vector<DeviceParameter> decode_operation_arguments(const DeviceOperation& operation, std::string_view encoded) {
+    std::vector<DeviceParameter> given;
+    if (encoded != "none") {
+        for (;;) {
+            const auto comma = encoded.find(',');
+            const auto pair = encoded.substr(0, comma);
+            const auto equals = pair.find('=');
+            // Unknown and duplicate names are rejected below, which also bounds the count.
+            if (equals == std::string_view::npos)
+                throw Error(ErrorCode::format, "Expected none or comma-separated name=value operation arguments");
+            const auto name = pair.substr(0, equals);
+            const auto found = std::ranges::find(operation.arguments, name, &ParameterDescriptor::id);
+            if (found == operation.arguments.end()) throw Error(ErrorCode::invalid, "Unknown operation argument");
+            if (std::ranges::find(given, name, &DeviceParameter::id) != given.end())
+                throw Error(ErrorCode::invalid, "Duplicate operation argument");
+            auto value = decode_parameter(pair.substr(equals + 1));
+            validate_parameter(*found, value);
+            given.push_back({std::string(name), std::move(value)});
+            if (comma == std::string_view::npos) break;
+            encoded.remove_prefix(comma + 1);
+        }
+    }
+    std::vector<DeviceParameter> arguments;
+    for (const auto& descriptor : operation.arguments) {
+        const auto supplied = std::ranges::find(given, descriptor.id, &DeviceParameter::id);
+        arguments.push_back({std::string(descriptor.id), supplied == given.end() ? descriptor.initial : supplied->value});
+    }
+    return arguments;
+}
+
+std::string encode_operation_arguments(std::span<const DeviceParameter> arguments) {
+    if (arguments.empty()) return "none";
+    std::string text;
+    for (const auto& argument : arguments) {
+        if (!text.empty()) text += ',';
+        text += argument.id + '=' + encode_parameter(argument.value);
+    }
+    return text;
+}
+
+DeviceState run_mutation(const InstrumentProvider& provider, const DeviceOperation& operation,
+                         const DeviceOperationContext& context) {
+    if (operation.kind != DeviceOperationKind::mutation) throw Error(ErrorCode::invalid, "This device operation is a query");
+    auto state = operation.mutate(context);
+    validate_device_state(state);
+    if (state.type != provider.id || state.schema != provider.schema)
+        throw Error(ErrorCode::invalid, "A device operation must keep the device identity");
+    for (const auto& entry : state.parameters) validate_parameter(provider_parameter(provider, entry.id), entry.value);
+    return state;
+}
+
+std::vector<DeviceParameter> run_query(const InstrumentProvider&, const DeviceOperation& operation,
+                                       const DeviceOperationContext& context) {
+    if (operation.kind != DeviceOperationKind::query) throw Error(ErrorCode::invalid, "This device operation is a mutation");
+    auto results = operation.query(context);
+    if (results.size() != operation.results.size()) throw Error(ErrorCode::invalid, "Device operation returned invalid results");
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        if (results[i].id != operation.results[i].id) throw Error(ErrorCode::invalid, "Device operation returned invalid results");
+        validate_parameter(operation.results[i], results[i].value);
+    }
+    return results;
+}
+
 }

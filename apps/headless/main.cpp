@@ -35,6 +35,8 @@ constexpr auto usage =
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
     "kj-headless item-levels PROJECT\n"
+    "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
+    "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
     "kj-headless import-audio PROJECT WAV NAME\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless preview PROJECT BATCH [--report]\n"
@@ -221,6 +223,11 @@ int run(const std::vector<std::string>& args) {
         std::cout << '\n';
     } else if (size == 2 && op == "item-levels") {
         write_project_item_levels(std::cout, load_project(path(args[1])));
+        std::cout << '\n';
+    } else if ((size == 5 && op == "device-query") || (size == 6 && op == "insert-query")) {
+        const bool insert = op == "insert-query";
+        write_device_query(std::cout, load_project(path(args[1])), devices, number(args[2]), insert ? number(args[3]) : 0,
+                           args[insert ? 4 : 3], args[insert ? 5 : 4]);
         std::cout << '\n';
     } else if (size == 4 && op == "import-audio") {
         ProjectStorage project(path(args[1]));

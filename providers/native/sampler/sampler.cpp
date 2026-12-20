@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <vector>
 
 namespace kj::native {
 namespace {
@@ -306,11 +308,127 @@ PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const R
     }};
 }
 
+// API-010 (ADR-036): root detection. YIN (de Cheveigné and Kawahara, 2002) on a mono mix of up to
+// eight windows spread over the played region; the median of the confident windows wins. The work
+// is bounded by the window count and size, whatever the sample length.
+struct Pitch {
+    double frequency, confidence;
+};
+std::optional<Pitch> detect_pitch(const DeviceState& state, const ResolvedAudioAsset& resource) {
+    constexpr std::size_t window = 2048, windows = 8;
+    constexpr double threshold = 0.15, lowest = 30, highest = 4000;
+    const auto frames = static_cast<std::uint64_t>(resource.samples.size() / resource.channels);
+    if (frames == 0) return std::nullopt;
+    const auto begin = std::min(frame_at(frames, real(state, "start"), false), frames - 1);
+    const auto end = std::clamp(frame_at(frames, real(state, "end"), true), begin + 1, frames);
+    const auto lag_max = std::min<std::size_t>(window, static_cast<std::size_t>(resource.rate / lowest));
+    const auto lag_min = std::max<std::size_t>(2, static_cast<std::size_t>(resource.rate / highest));
+    const auto span = window + lag_max + 1;
+    if (end - begin < span || lag_min >= lag_max) return std::nullopt;
+    std::vector<float> mono(span);
+    std::vector<double> difference(lag_max + 1);
+    std::vector<Pitch> found;
+    for (std::size_t w = 0; w < windows; ++w) {
+        const auto first = begin + (end - begin - span) * (2 * w + 1) / (2 * windows);
+        double energy = 0;
+        for (std::size_t i = 0; i < span; ++i) {
+            float sum = 0;
+            for (unsigned c = 0; c < resource.channels; ++c) sum += resource.samples[(first + i) * resource.channels + c];
+            mono[i] = sum / static_cast<float>(resource.channels);
+            energy += static_cast<double>(mono[i]) * mono[i];
+        }
+        if (energy / static_cast<double>(span) < 1e-8) continue; // Silence carries no pitch.
+        for (std::size_t lag = 1; lag <= lag_max; ++lag) {
+            double sum = 0;
+            for (std::size_t i = 0; i < window; ++i) {
+                const double delta = static_cast<double>(mono[i]) - mono[i + lag];
+                sum += delta * delta;
+            }
+            difference[lag] = sum;
+        }
+        // Cumulative mean normalized difference, then the first dip under the threshold.
+        double running = 0;
+        difference[0] = 1;
+        for (std::size_t lag = 1; lag <= lag_max; ++lag) {
+            running += difference[lag];
+            difference[lag] = running > 0 ? difference[lag] * static_cast<double>(lag) / running : 1;
+        }
+        std::size_t chosen = 0;
+        for (auto lag = lag_min; lag < lag_max; ++lag) {
+            if (difference[lag] >= threshold) continue;
+            while (lag + 1 < lag_max && difference[lag + 1] < difference[lag]) ++lag;
+            chosen = lag;
+            break;
+        }
+        if (chosen == 0) continue;
+        // Parabolic interpolation refines the lag between samples.
+        const auto a = difference[chosen - 1], b = difference[chosen], c = difference[chosen + 1];
+        const auto curve = a - 2 * b + c;
+        const auto refined = static_cast<double>(chosen) + (curve > 0 ? 0.5 * (a - c) / curve : 0.0);
+        found.push_back({resource.rate / refined, 1 - b});
+    }
+    // At least half of the windows must agree that the region is pitched.
+    if (found.size() * 2 < windows) return std::nullopt;
+    std::ranges::sort(found, {}, &Pitch::frequency);
+    auto median = found[found.size() / 2];
+    // Confidence is the mean clarity over all windows, so unpitched windows lower it.
+    double clarity = 0;
+    for (const auto& pitch : found) clarity += pitch.confidence;
+    median.confidence = clarity / windows;
+    return median;
+}
+
+struct Detected {
+    std::int32_t note, cents;
+    double frequency, confidence;
+};
+Detected detect_root(const DeviceOperationContext& context) {
+    if (context.audio.size() != 1) throw Error(ErrorCode::missing, "Assign an available sample");
+    const auto pitch = detect_pitch(context.state, context.audio.front());
+    if (!pitch) throw Error(ErrorCode::invalid, "No stable pitch was found in the played region");
+    const auto exact = 69 + 12 * std::log2(pitch->frequency / 440.0);
+    const auto note = std::clamp(static_cast<std::int32_t>(std::lround(exact)), 0, 127);
+    const auto cents = std::clamp(static_cast<std::int32_t>(std::lround((exact - note) * 100)), -100, 100);
+    return {note, cents, std::clamp(pitch->frequency, 8.0, 20000.0), std::clamp(pitch->confidence * 100, 0.0, 100.0)};
+}
+
+std::vector<DeviceParameter> detect_root_query(const DeviceOperationContext& context) {
+    const auto found = detect_root(context);
+    return {{"note", found.note}, {"cents", found.cents}, {"frequency", found.frequency},
+            {"confidence", found.confidence}};
+}
+
+DeviceState match_root(const DeviceOperationContext& context) {
+    const auto found = detect_root(context);
+    auto state = context.state;
+    for (auto& parameter : state.parameters) {
+        if (parameter.id == "root") parameter.value = found.note;
+        if (parameter.id == "fine") parameter.value = -found.cents;
+    }
+    return state;
+}
+
+constexpr std::array detected{
+    ParameterDescriptor{"note", "Detected Note", "note", ParameterKind::integer, 0, 127, 1, std::int32_t{60}},
+    ParameterDescriptor{"cents", "Offset", "ct", ParameterKind::integer, -100, 100, 1, std::int32_t{0}},
+    ParameterDescriptor{"frequency", "Frequency", "Hz", ParameterKind::continuous, 8, 20000, 0.01, 440.0},
+    ParameterDescriptor{"confidence", "Confidence", "%", ParameterKind::continuous, 0, 100, 0.01, 0.0},
+};
+constexpr std::string_view needs_pitch = "A sample is assigned and its played region holds a stable pitch";
+constexpr std::array operations{
+    DeviceOperation{"detect-root", "Detect Root", "Estimates the pitch of the played region as a note and cent offset",
+                    DeviceOperationKind::query, {}, detected, needs_pitch, true, nullptr, detect_root_query},
+    DeviceOperation{"match-root", "Match Root",
+                    "Sets Root Note and Fine Tune so that the played region sounds at the key it was recorded at",
+                    DeviceOperationKind::mutation, {}, {}, needs_pitch, true, match_root},
+};
+
 } // namespace
 
 const InstrumentProvider& sampler() {
     static const InstrumentProvider provider{"kj.sampler", "Sampler", schema, parameters, nullptr, validate_bounds,
-                                             migrate, audio, prepare, device_max_tail_seconds};
+                                             migrate, audio, prepare, device_max_tail_seconds, {}, {}, {}, {}, {}, {},
+                                             {}, operations};
     return provider;
 }
 

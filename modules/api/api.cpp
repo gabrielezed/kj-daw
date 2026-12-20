@@ -169,6 +169,8 @@ constexpr std::array operations{
         "devices.assign-instrument", "track:trackId type:string"),
     operation<[](Record& r) { return SetDeviceParameter{entity<TrackId>(r), r.name(), decode_parameter(r.name())}; }>(
         "devices.set-parameter", "track:trackId parameter:string value:string"),
+    operation<[](Record& r) { return InvokeDeviceOperation{entity<TrackId>(r), r.name(), r.name()}; }>(
+        "devices.invoke", "track:trackId operation:string arguments:string"),
     operation<[](Record& r) { return ResetDeviceParameters{entity<TrackId>(r)}; }>(
         "devices.reset-parameters", "track:trackId"),
     operation<[](Record& r) { return RenameAudioAsset{entity<AudioAssetId>(r), r.name()}; }>(
@@ -249,6 +251,10 @@ constexpr std::array operations{
     operation<[](Record& r) {
         return SetInsertParameter{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), decode_parameter(r.name())};
     }>("inserts.set-parameter", "channel:channelId slot:slotId parameter:string value:string"),
+    // API-010 (ADR-036): provider-declared mutations, named by the operation IDs discovery lists per device type.
+    operation<[](Record& r) {
+        return InvokeInsertOperation{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), r.name()};
+    }>("inserts.invoke", "channel:channelId slot:slotId operation:string arguments:string"),
     operation<[](Record& r) {
         return SetAutomation{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), automation_points(r)};
     }>("automation.set", "channel:channelId slot:slotId parameter:string points:automationPoints"),
@@ -340,7 +346,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "string") {
-            out << ",\"maxUtf8Bytes\":" << (operation_name.starts_with("devices.") || operation_name.starts_with("inserts.") ? 96 : 160);
+            out << ",\"maxUtf8Bytes\":"
+                << (key == "arguments" ? 160 : operation_name.starts_with("devices.") || operation_name.starts_with("inserts.") ? 96 : 160);
+            if (key == "arguments")
+                out << ",\"encoding\":\"none | name=b:0|b:1|i:<integer>|f:<decimal>, comma-separated, as the operation declares\"";
             if ((operation_name == "devices.set-parameter" || operation_name == "inserts.set-parameter") && key == "value")
                 out << ",\"encoding\":\"b:0|b:1|i:<integer>|f:<decimal>\"";
         } else if (key == "value" && type == "i32") {
@@ -587,6 +596,42 @@ void write_value(std::ostream& stream, const ParameterValue& value) {
 }
 }
 
+void write_device_query(std::ostream& out, const Project& project, const DeviceCatalog& devices, std::uint64_t channel,
+                        std::uint64_t slot, std::string_view id, std::string_view encoded) {
+    const auto find = [](const auto& list, std::uint64_t value) -> const auto& {
+        const auto at = std::ranges::find_if(list, [&](const auto& item) { return item.id.value == value; });
+        if (at == list.end()) throw Error(ErrorCode::missing, "The device does not exist");
+        return *at;
+    };
+    DeviceState state;
+    const InstrumentProvider* provider = nullptr;
+    if (slot == 0) {
+        state = devices.effective(find(project.tracks, channel).instrument);
+        provider = devices.resolve(state);
+    } else {
+        const auto& chain = channel == 0 ? project.master_inserts
+            : std::ranges::any_of(project.groups, [&](const auto& group) { return group.id.value == channel; })
+            ? find(project.groups, channel).inserts : find(project.tracks, channel).inserts;
+        const auto& insert = find(chain, slot);
+        if (insert.state.type.empty()) throw Error(ErrorCode::invalid, "This insert has no device parameters");
+        state = devices.effective_effect(insert.state);
+        provider = devices.processor_effect(state.type);
+    }
+    if (!provider) throw Error(ErrorCode::missing, "The device provider is unavailable");
+    const auto& operation = provider_operation(*provider, id);
+    if (operation.kind != DeviceOperationKind::query)
+        throw Error(ErrorCode::invalid, "Mutations run through devices.invoke or inserts.invoke");
+    const auto arguments = decode_operation_arguments(operation, encoded);
+    const auto audio = operation.reads_audio ? resolve_device_audio(project, *provider, state) : std::vector<ResolvedAudioAsset>{};
+    const auto results = run_query(*provider, operation, {state, audio, arguments});
+    out << "{\"operation\":" << std::quoted(operation.id) << ",\"results\":{";
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        out << (i ? "," : "") << std::quoted(results[i].id) << ':';
+        write_value(out, results[i].value);
+    }
+    out << "}}";
+}
+
 void write_parameters(std::ostream& stream, const InstrumentProvider& provider, bool effect) {
     stream << ",\"parameters\":[";
     bool first = true;
@@ -634,6 +679,47 @@ void write_parameters(std::ostream& stream, const InstrumentProvider& provider, 
             stream << "{\"value\":" << choice.value << ",\"label\":" << std::quoted(choice.label) << '}';
         }
         stream << "]}";
+    }
+    stream << ']';
+    if (provider.operations.empty()) return;
+    // API-010 (ADR-036): provider-declared operations, invoked through devices.invoke, inserts.invoke or the
+    // generic device query. Fields use the parameter vocabulary.
+    constexpr std::string_view kinds[]{"boolean", "integer", "continuous", "choice"};
+    const auto fields = [&](std::span<const ParameterDescriptor> list) {
+        stream << '[';
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const auto& field = list[i];
+            stream << (i ? "," : "") << "{\"id\":" << std::quoted(field.id) << ",\"label\":" << std::quoted(field.label)
+                   << ",\"type\":" << std::quoted(kinds[static_cast<std::size_t>(field.kind)])
+                   << ",\"unit\":" << std::quoted(field.unit) << ",\"minimum\":" << field.minimum
+                   << ",\"maximum\":" << field.maximum << ",\"step\":" << field.step << ",\"default\":";
+            write_value(stream, field.initial);
+            if (!field.description.empty()) stream << ",\"description\":" << std::quoted(field.description);
+            stream << ",\"choices\":[";
+            for (std::size_t j = 0; j < field.choices.size(); ++j)
+                stream << (j ? "," : "") << "{\"value\":" << field.choices[j].value << ",\"label\":" << std::quoted(field.choices[j].label) << '}';
+            stream << "]}";
+        }
+        stream << ']';
+    };
+    stream << ",\"operations\":[";
+    for (std::size_t i = 0; i < provider.operations.size(); ++i) {
+        const auto& operation = provider.operations[i];
+        const bool mutation = operation.kind == DeviceOperationKind::mutation;
+        stream << (i ? "," : "") << "{\"id\":" << std::quoted(operation.id)
+               << ",\"name\":" << std::quoted("device:" + std::string(provider.id) + '/' + std::string(operation.id))
+               << ",\"label\":" << std::quoted(operation.label) << ",\"description\":" << std::quoted(operation.description)
+               << ",\"kind\":\"" << (mutation ? "mutation" : "query") << "\",\"invoke\":\""
+               << (effect ? (mutation ? "inserts.invoke" : "inserts.query") : (mutation ? "devices.invoke" : "devices.query")) << '"'
+               << ",\"readsAudio\":" << (operation.reads_audio ? "true" : "false");
+        if (!operation.preconditions.empty()) stream << ",\"preconditions\":" << std::quoted(operation.preconditions);
+        stream << ",\"arguments\":";
+        fields(operation.arguments);
+        if (!mutation) {
+            stream << ",\"results\":";
+            fields(operation.results);
+        }
+        stream << '}';
     }
     stream << ']';
 }

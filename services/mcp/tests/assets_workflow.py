@@ -105,6 +105,19 @@ async def sampler_configuration(tool, measure, base, provider, binding, assets):
     assert instrument["audioBindings"][binding["id"]] == assets[1]["id"]
     for key, value in wanted.items():
         assert close(instrument["parameters"][key], value), (key, instrument["parameters"][key], value)
+
+    # API-010: provider operations are discovered under the device type and invoked through transactions.
+    declared = {row["id"]: row for row in provider.get("operations", [])}
+    if provider["id"] == "kj.sampler":
+        assert declared["match-root"]["kind"] == "mutation" and declared["match-root"]["invoke"] == "devices.invoke"
+        assert declared["detect-root"]["kind"] == "query" and declared["detect-root"]["readsAudio"] is True
+        assert [row["id"] for row in declared["detect-root"]["results"]] == ["note", "cents", "frequency", "confidence"]
+        for name, arguments in (("detect-root", "none"), ("unknown", "none"), ("match-root", "strength=f:1")):
+            await tool("preview_transaction", base=current, error="invalid",
+                       operations=[op("devices.invoke", track=track, operation=name, arguments=arguments)])
+        # The configured snare window has no stable pitch, so matching fails without a new revision.
+        await tool("preview_transaction", base=current, error="invalid",
+                   operations=[op("devices.invoke", track=track, operation="match-root", arguments="none")])
     return {"track": track, "before": revision, "current": current, "expected": expected, "baseline": baseline,
             "parameters": instrument["parameters"]}
 
@@ -234,9 +247,9 @@ async def run(args):
                 return result["channelMeasurements"]
 
             schema = await tool("discover_operations", assets=True)
-            assert len(schema["operations"]) == 48
-            assert len((await tool("discover_operations", routing=True))["operations"]) == 96
-            assert len((await tool("discover_operations", devices=True))["operations"]) == 45
+            assert len(schema["operations"]) == 49
+            assert len((await tool("discover_operations", routing=True))["operations"]) == 98
+            assert len((await tool("discover_operations", devices=True))["operations"]) == 46
             provider = next(row for row in schema["instrumentTypes"] if row["audioBindings"])
             binding = provider["audioBindings"][0]
             assert binding["category"] == "audio-asset" and binding["required"]

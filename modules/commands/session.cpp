@@ -587,6 +587,32 @@ struct Apply {
         instrument = devices.effective(candidate, deferred);
         defer(cmd.track);
     }
+    // API-010: a provider-declared mutation is an ordinary device edit; its rules apply at the end of the batch.
+    DeviceState mutate(const InstrumentProvider& provider, const DeviceState& state, std::string_view id,
+                       std::string_view encoded) const {
+        const auto& operation = provider_operation(provider, id);
+        if (operation.kind != DeviceOperationKind::mutation)
+            throw Error(ErrorCode::invalid, "Query operations do not change the project");
+        const auto arguments = decode_operation_arguments(operation, encoded);
+        const auto audio = operation.reads_audio ? resolve_device_audio(project, provider, state) : std::vector<ResolvedAudioAsset>{};
+        return run_mutation(provider, operation, {state, audio, arguments});
+    }
+    void operator()(const InvokeDeviceOperation& cmd) {
+        auto& instrument = get(project.tracks, cmd.track).instrument;
+        const auto current = devices.effective(instrument, deferred);
+        const auto* provider = devices.resolve(current);
+        if (!provider) throw Error(ErrorCode::missing, "Instrument provider is unavailable");
+        instrument = devices.effective(mutate(*provider, current, cmd.operation, cmd.arguments), deferred);
+        defer(cmd.track);
+    }
+    void operator()(const InvokeInsertOperation& cmd) {
+        auto& slot = processor_slot(cmd.channel, cmd.slot);
+        const auto current = devices.effective_effect(slot.state, deferred);
+        const auto* provider = devices.processor_effect(current.type);
+        if (!provider) throw Error(ErrorCode::missing, "Effect provider is unavailable");
+        slot.state = devices.effective_effect(mutate(*provider, current, cmd.operation, cmd.arguments), deferred);
+        defer(cmd.channel, cmd.slot);
+    }
     void operator()(const SetTrackGain& cmd) { get(project.tracks, cmd.track).mix.gain = cmd.gain; }
     void operator()(const SetTrackPan& cmd) { get(project.tracks, cmd.track).mix.pan = cmd.pan; }
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }

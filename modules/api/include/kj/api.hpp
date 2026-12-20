@@ -40,6 +40,10 @@ void write_parameters(std::ostream&, const InstrumentProvider&, bool effect = fa
 // The stored configuration of a retained processor insert, for queries.
 void write_effect_state(std::ostream&, const DeviceState&);
 void write_audio_asset(std::ostream&, const AudioAsset&);
+// API-010: runs a provider-declared query on a track instrument (slot 0) or on a processor insert of a
+// channel (0 is master) and writes {"operation","results":{id:value}}. Queries never change the project.
+void write_device_query(std::ostream&, const Project&, const DeviceCatalog&, std::uint64_t channel, std::uint64_t slot,
+                        std::string_view operation, std::string_view arguments);
 // API-009: the item's source levels from its active take, before fades and gains, with the take gain that
 // Normalize Items would set; null when the audio is unavailable.
 void write_item_levels(std::ostream&, const Project&, const AudioRegion&);
