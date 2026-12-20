@@ -192,7 +192,7 @@ constexpr struct MethodInfo {
     {"render.describe", "audio.render", "jobId"},
     {"render.cancel", "audio.render", "jobId"},
     {"render.release", "audio.render", "jobId"},
-    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames [startFrame endFrame] [analyzers all|ID,... [bars] [compare renderId]]"},
+    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames [startFrame endFrame] [analyzers all|ID,... [bars] [compare renderId|stems trackId,...]]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
@@ -313,7 +313,7 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
         describe_channel(*out, a, job.requested_bins);
     }
     out->setProperty("range", range);
-    if (job.listening) out->setProperty(job.comparison ? "comparison" : "listening", juce::JSON::parse(juce::String::fromUTF8(job.listening->c_str())));
+    if (job.listening) out->setProperty(juce::String(std::string(job.listening_key)), juce::JSON::parse(juce::String::fromUTF8(job.listening->c_str())));
     return result;
 }
 
@@ -377,6 +377,7 @@ struct LiveSession::Request {
     RenderConfig render_config;
     AnalysisConfig analysis_config;
     ListeningRequest listening;
+    std::vector<TrackId> stem_tracks;
     std::string audio_id, checkpoint, action, token, name_arg, destination;
     const HistoryOperation* operation{};
 
@@ -489,9 +490,23 @@ struct LiveSession::Request {
                     listening.analyzers = parse_listening_analyzers(header.word());
                     for (bool bars_seen{}; header.more();) {
                         const auto option = header.word();
-                        if (option == "bars" && !bars_seen && listening.compare_render_id.empty()) {
+                        const bool chosen = !listening.compare_render_id.empty() || !stem_tracks.empty();
+                        if (option == "bars" && !bars_seen && !chosen) {
                             listening.bars = bars_seen = true;
-                        } else if (option == "compare" && listening.compare_render_id.empty()) {
+                        } else if (option == "stems" && !chosen) {
+                            std::istringstream list(header.word());
+                            for (std::string item; std::getline(list, item, ',');) {
+                                Record field(item);
+                                const TrackId track{field.integer<std::uint64_t>()};
+                                field.end();
+                                if (std::ranges::find(stem_tracks, track) != stem_tracks.end())
+                                    throw Error(ErrorCode::invalid, "Duplicate stem track");
+                                if (stem_tracks.size() == listening_max_stems)
+                                    throw Error(ErrorCode::limit, "Too many stems");
+                                stem_tracks.push_back(track);
+                            }
+                            if (stem_tracks.empty()) throw Error(ErrorCode::format, "Expected stem tracks");
+                        } else if (option == "compare" && !chosen) {
                             listening.compare_render_id = header.word();
                             if (!opaque_id(listening.compare_render_id))
                                 throw Error(ErrorCode::invalid, "Invalid audio job ID");
@@ -1233,6 +1248,8 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
     if (r.method == render_submit || r.method == analysis_submit) {
         if (r.candidate && !(grant.scopes & project_write))
             throw LiveError{"permission", "Candidate validation requires project.write"};
+        if (!r.stem_tracks.empty() && !(grant.scopes & audio_render_scope))
+            throw LiveError{"permission", "Stem analysis also requires audio.render"};
         if (r.id == grant.last_audio && r.raw == grant.audio_request && !grant.audio_response.isVoid())
             return grant.audio_response;
         if (r.id <= grant.last_audio) throw LiveError{"duplicate_request", "Audio submission ID was already used"};
@@ -1265,8 +1282,27 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                 config.domain = &transport.domain();
                 admitted = audio.submit_render(owner, platform::LocalPipe::random_id(), std::move(source), config);
             } else {
+                auto listening = r.listening;
+                if (!r.stem_tracks.empty()) {
+                    // Stems are new renders: each one is the source project as a validated candidate with only
+                    // that track soloed, so it plays through its own inserts, groups and master.
+                    const auto source = audio.render_project(owner, r.audio_id);
+                    for (const auto track : r.stem_tracks) {
+                        const auto found = std::ranges::find(source->tracks, track, &Track::id);
+                        if (found == source->tracks.end()) throw Error(ErrorCode::missing, "Unknown stem track");
+                        std::vector<Command> solo;
+                        for (const auto& each : source->tracks)
+                            if (each.mix.solo != (each.id == track)) solo.push_back(SetTrackSolo{each.id, each.id == track});
+                        auto project = source;
+                        if (!solo.empty()) {
+                            Session isolated(Project(*source), state.devices);
+                            project = isolated.preview(0, solo, creation_limit).state.project;
+                        }
+                        listening.stems.push_back({track.value, found->name, std::move(project)});
+                    }
+                }
                 admitted = audio.submit_analysis(owner, platform::LocalPipe::random_id(), r.audio_id, r.analysis_config,
-                                                 r.listening);
+                                                 std::move(listening));
             }
             grant.audio_response = reply(describe_job(admitted));
         } catch (const Error& error) {

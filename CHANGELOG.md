@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ANALYSIS-001: live `analysis.submit ... stems` and MCP `kj_analyze_audio(stems=...)` analyze tracks soloed through their own chain; they also require `audio.render`.
+
 - ANALYSIS-001: `kj-headless analyze --stems` measures each track soloed through its own chain and reports its band contribution to the mix and the band balance of every pair.
 
 - ANALYSIS-001: live clients and MCP agents run listening analyzers through `analysis.submit` and `kj_analyze_audio` (`analyzers`, `bars`, `compare_render_id`); `audio.discover` lists them.

@@ -35,8 +35,9 @@ struct JobWork {
     std::shared_ptr<const SignalAnalysis> analysis;
     std::shared_ptr<const SignalAnalysis> right_analysis;
     std::shared_ptr<const std::string> listening;
-    // Tempo and meter maps of the rendered project, for bar segments.
-    std::shared_ptr<const std::pair<std::vector<TempoPoint>, std::vector<MeterPoint>>> maps;
+    // The rendered project and its configuration, for bar segments and stems.
+    std::shared_ptr<const Project> project;
+    RenderConfig config{};
 };
 
 struct Job {
@@ -164,7 +165,8 @@ struct AudioJobs::Impl {
                     job->info.right_analysis = std::move(work.right_analysis);
                     job->info.listening = std::move(work.listening);
                     job->work.signal = std::move(work.signal);
-                    job->work.maps = std::move(work.maps);
+                    job->work.project = std::move(work.project);
+                    job->work.config = work.config;
                     job->work.reservation = std::move(work.reservation);
                 }
                 job->expires = published + lifetime;
@@ -209,22 +211,27 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
             signal->effect_tail_frames, signal->effect_tail_truncated, source.checkpoint};
         work.reservation->shrink(frames * sizeof(std::int16_t) * channels);
         work.signal = std::move(signal);
-        work.maps = std::make_shared<const std::pair<std::vector<TempoPoint>, std::vector<MeterPoint>>>(
-            source.project->tempos, source.project->meters);
+        work.project = source.project;
+        work.config = config;
     };
     return impl_->enqueue(std::move(job));
 }
 
 AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::string render_id, AnalysisConfig config,
                                         ListeningRequest listening) {
+    const DeviceCatalog catalog(devices_);
     std::scoped_lock lock(impl_->mutex);
     const auto& input = **impl_->find(owner, render_id, AudioJobKind::render);
     if (!input.work.signal) throw Error(ErrorCode::invalid, "Analysis requires a completed render");
     (void) analysis_range(input.work.signal->audio.frame_count(), config);
-    if (listening.analyzers.empty() && (listening.bars || !listening.compare_render_id.empty()))
-        throw Error(ErrorCode::invalid, "Bars and comparison need listening analyzers");
+    if (listening.analyzers.empty() &&
+        (listening.bars || !listening.compare_render_id.empty() || !listening.stems.empty()))
+        throw Error(ErrorCode::invalid, "Bars, comparison and stems need listening analyzers");
     if (!listening.analyzers.empty() && config.range)
         throw Error(ErrorCode::invalid, "Listening analyzers measure the whole render; choose the range when rendering");
+    if (!listening.compare_render_id.empty() && !listening.stems.empty())
+        throw Error(ErrorCode::invalid, "Choose a comparison or stems, not both");
+    if (listening.stems.size() > listening_max_stems) throw Error(ErrorCode::limit, "Too many stems");
     for (const auto* analyzer : listening.analyzers)
         if (analyzer->needs_stereo && !input.work.signal->audio.is_stereo)
             throw Error(ErrorCode::invalid, "The " + std::string(analyzer->id) + " analyzer requires a production-stereo render");
@@ -237,39 +244,62 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
             other->work.signal->audio.sample_rate != input.work.signal->audio.sample_rate)
             throw Error(ErrorCode::invalid, "Compared renders need the same length, channels and sample rate");
     }
+    // Stems render the source's tick range one at a time; reserve one such render up front.
+    auto stem_config = input.work.config;
+    stem_config.range = input.work.signal->ticks;
+    std::shared_ptr<Reservation> stem_reservation;
     impl_->check();
+    if (!listening.stems.empty()) {
+        const TempoIndex timing{input.work.project->tempos, stem_config.sample_rate};
+        const auto bytes = render_frame_budget(stem_config, timing) * sizeof(std::int16_t) *
+                           (stem_config.production_stereo ? 2 : 1);
+        if (bytes > pcm_limit - impl_->pcm.load()) throw Error(ErrorCode::limit, "Audio result memory budget exhausted");
+        stem_reservation = std::make_shared<Reservation>(impl_->pcm, bytes);
+        if (stem_config.production_stereo)
+            for (const auto& stem : listening.stems)
+                if (std::ranges::any_of(stem.project->tracks, [&catalog](const Track& track) {
+                        return !track.clips.empty() && !catalog.resolve(track.instrument);
+                    })) throw Error(ErrorCode::missing, "Production render requires an unavailable instrument");
+    }
     auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
     job.info.render_id = std::move(render_id);
     job.info.render = input.info.render;
     job.info.requested_bins = config.bins;
-    job.info.comparison = other != nullptr;
+    job.info.listening_key = other ? "comparison" : listening.stems.empty() ? "listening" : "stems";
     job.info.compare_render_id = listening.compare_render_id;
-    job.work.process = [signal = input.work.signal, reservation = input.work.reservation, maps = input.work.maps,
+    job.work.process = [signal = input.work.signal, reservation = input.work.reservation, project = input.work.project,
                         other_signal = other ? other->work.signal : nullptr,
                         other_reservation = other ? other->work.reservation : nullptr,
-                        other_maps = other ? other->work.maps : nullptr, config,
-                        listening = std::move(listening)](JobWork& work, std::stop_token stop) {
+                        other_project = other ? other->work.project : nullptr, config, stem_config, catalog,
+                        stem_reservation, listening = std::move(listening)](JobWork& work, std::stop_token stop) {
         // The reservations account for this shared PCM even if the render handles are released.
         (void) reservation;
         (void) other_reservation;
+        (void) stem_reservation;
         work.analysis = std::make_shared<SignalAnalysis>(analyze_signal(signal->audio, config, stop));
         if (signal->audio.is_stereo)
             work.right_analysis = std::make_shared<SignalAnalysis>(analyze_signal(signal->audio, config, stop, 1));
         if (listening.analyzers.empty()) return;
-        const auto measure = [&](const ReferenceSignal& audio, const auto& timing) {
-            auto segments = listening.bars ? listening_bars(timing->first, timing->second, audio)
-                                           : std::vector<ListeningSegment>{};
+        const auto measure = [&](const ReferenceSignal& audio, const Project& source) {
+            auto segments = listening.bars ? listening_bars(source, audio) : std::vector<ListeningSegment>{};
             auto result = listen(audio.audio, listening.analyzers, segments, stop);
             return std::pair{std::move(segments), std::move(result)};
         };
         try {
-            const auto [segments, result] = measure(*signal, maps);
+            const auto [segments, result] = measure(*signal, *project);
             std::ostringstream out;
             out.imbue(std::locale::classic());
             out << std::setprecision(10);
             if (other_signal) {
-                const auto [other_segments, other_result] = measure(*other_signal, other_maps);
+                const auto [other_segments, other_result] = measure(*other_signal, *other_project);
                 write_listening_comparison(out, result, segments, other_result, other_segments);
+            } else if (!listening.stems.empty()) {
+                std::vector<ListeningStem> stems;
+                for (const auto& stem : listening.stems) {
+                    const auto rendered = render_signal(*stem.project, stem_config, catalog, stop);
+                    stems.push_back({stem.track, stem.name, measure(rendered, *stem.project).second});
+                }
+                write_listening_stems(out, result, stems, segments);
             } else {
                 write_listening(out, result, segments);
             }
@@ -280,6 +310,13 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
         }
     };
     return impl_->enqueue(std::move(job));
+}
+
+std::shared_ptr<const Project> AudioJobs::render_project(const std::string& owner, const std::string& render_id) const {
+    std::scoped_lock lock(impl_->mutex);
+    const auto& input = **impl_->find(owner, render_id, AudioJobKind::render);
+    if (!input.work.signal) throw Error(ErrorCode::invalid, "Analysis requires a completed render");
+    return input.work.project;
 }
 
 AudioJobInfo AudioJobs::status(const std::string& owner, const std::string& id, AudioJobKind kind) const {

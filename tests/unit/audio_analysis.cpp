@@ -249,15 +249,28 @@ TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders
     const auto bars = finished(jobs, "bars", AudioJobKind::analysis);
     REQUIRE(bars.state == AudioJobState::completed);
     REQUIRE(bars.listening);
-    CHECK_FALSE(bars.comparison);
+    CHECK(bars.listening_key == "listening");
     CHECK(bars.analysis); // The time-domain measurements are unchanged.
     CHECK(bars.listening->find("\"bar\":1,") != std::string::npos);
     CHECK(bars.listening->find("\"bands.mid\"") != std::string::npos);
     const auto ab = finished(jobs, "ab", AudioJobKind::analysis);
     REQUIRE(ab.state == AudioJobState::completed);
     REQUIRE(ab.listening);
-    CHECK(ab.comparison);
+    CHECK(ab.listening_key == "comparison");
     CHECK(ab.compare_render_id == "quiet");
+    CHECK_THROWS_AS(jobs.submit_analysis("owner", "x", "base", {{}, 0},
+        {loudness, false, "quiet", {{1, "Instrument", base.project}}}), Error);
+    const auto source = jobs.render_project("owner", "base");
+    REQUIRE(source == base.project);
+    jobs.submit_analysis("owner", "stems", "base", {{}, 0}, {loudness, true, {}, {{1, "Instrument", source}}});
+    const auto stems = finished(jobs, "stems", AudioJobKind::analysis);
+    REQUIRE(stems.state == AudioJobState::completed);
+    CHECK(stems.listening_key == "stems");
+    // The only track is the whole mix: its contribution is 0 dB wherever the mix has energy.
+    CHECK(stems.listening->find("\"track\":1,\"name\":\"Instrument\"") != std::string::npos);
+    CHECK(stems.listening->find("\"contributionDb\":{\"sub\":") != std::string::npos);
+    CHECK(stems.listening->find("\"lowMid\":0,") != std::string::npos);
+
     // The edited 440 Hz note drops from velocity 100 to 25, a quarter of the amplitude: -12 dB in its band.
     const auto delta = ab.listening->substr(ab.listening->find("\"delta\""));
     CHECK(delta.find("\"bands.lowMid\":-12.0") != std::string::npos);
