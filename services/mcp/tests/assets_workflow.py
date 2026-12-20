@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import math
 import tempfile
 from pathlib import Path
 
@@ -144,6 +145,16 @@ async def item_state(tool, base, track, asset):
     assert (item["asset"], item["start"], item["offsetFrames"], item["frames"]) == (asset["id"], 0, "1", str(frames)), item
     assert (item["colour"], item["group"], item["takeGain"], item["take"]) == (0x336699, 7, -125, 1), item
     assert item["takes"] == [{"asset": asset["id"], "offsetFrames": "0", "gain": 1450}], item
+    # API-009: an agent reads what Normalize Items reads and can apply the same take gain.
+    levels = item["levels"]
+    assert 0 < levels["peak"] <= 1 and len(levels["channels"]) == asset["channels"], levels
+    assert abs(levels["normalizeTakeGain"] - min(6000, -2000 * math.log10(levels["peak"]))) <= 1, levels
+    normalized = await tool("commit_transaction", base=edited["revision"], operations=[
+        op("audio-regions.set-take-gain", region=region, gain=levels["normalizeTakeGain"])])
+    channel = next(row for row in await pages(tool, "routing", normalized["revision"]) if row["id"] == track)
+    item = next(row for row in channel["regions"] if row["id"] == region)
+    assert item["takeGain"] == levels["normalizeTakeGain"] and item["levels"] == levels, item
+    edited = await tool("undo", base=normalized["revision"])
     await tool("preview_transaction", base=edited["revision"], operations=[
         op("audio-regions.set-group", region=region, group=0),
         op("audio-regions.select-take", region=region, index=0),
@@ -236,6 +247,7 @@ async def run(args):
             assets = page["items"] + tail["items"]
             assert len(assets) == 4 and len({row["digest"] for row in assets}) == 4
             assert all(row["availability"] == "available" for row in assets)
+            assert all(0 < row["levels"]["peak"] <= 1 and len(row["levels"]["channels"]) == row["channels"] for row in assets)
             original = await tool("query", kind="resources", base=base)
             track = original["items"][0]
             assert track["instrument"]["audioBindings"][binding["id"]] == assets[0]["id"]

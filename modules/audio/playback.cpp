@@ -892,15 +892,8 @@ GluedAudio glue_regions(const Project& project, std::span<const AudioRegion> reg
 int normalized_take_gain(const Project& project, const AudioRegion& region, int target) {
     const auto* asset = find_asset(project, region.asset);
     if (!asset || !asset->content) throw Error(ErrorCode::invalid, "Normalizing needs available audio");
-    const auto& content = *asset->content;
-    float peak = 0;
-    for (unsigned channel = 0; channel < content.metadata().channels; ++channel) {
-        const auto summary = content.summarize(channel, region.offset, region.offset + region.frames);
-        peak = std::max({peak, std::abs(summary.low), std::abs(summary.high)});
-    }
-    if (peak <= 0) return 0;
-    const auto gain = static_cast<int>(std::lround(target - 2000.0 * std::log10(static_cast<double>(peak))));
-    return std::clamp(gain, silent_gain + 1, max_take_gain);
+    // Shares the level read that the public queries report (API-009).
+    return normalization_take_gain(measure_levels(*asset->content, region.offset, region.frames).peak, target);
 }
 
 } // namespace kj

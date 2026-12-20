@@ -204,6 +204,50 @@ TEST_CASE("Normalization sets the take gain from the item's own peak", "[unit][i
     CHECK(state.project->tracks[0].regions[1].take_gain == 0);
 }
 
+TEST_CASE("Item and asset levels are readable as Normalize Items reads them", "[unit][items][coverage]") {
+    const auto catalog = empty();
+    Session session(Project{"Levels", 120'000, 1, {}}, catalog);
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id;
+    state = session.commit(state.revision, std::array<Command, 1>{SplitAudioRegion{region, {960}}}).state;
+    const auto& project = *state.project;
+    const auto head = project.tracks[0].regions[0];
+    const auto levels = measure_levels(*project.assets[0].content, head.offset, head.frames);
+    // The first half of the ramp peaks at 15996 / 32768.
+    CHECK(levels.peak == Catch::Approx(15996.0f / 32768.0f).epsilon(1e-6));
+    REQUIRE(levels.channels.size() == 1);
+    CHECK(levels.channels[0].low == 0.0f);
+    CHECK(levels.rms == Catch::Approx(levels.channels[0].rms));
+    CHECK(levels.rms > 0.25f);
+    CHECK(levels.rms < levels.peak);
+    CHECK(normalization_take_gain(levels.peak) == normalized_take_gain(project, head));
+    CHECK(normalization_take_gain(levels.peak, -300) == normalized_take_gain(project, head, -300));
+    CHECK(normalization_take_gain(0.0f) == 0);
+
+    // The text API reports the same values and the take gain Normalize would set.
+    std::ostringstream item;
+    write_item_levels(item, project, head);
+    CHECK(item.str().starts_with("{\"peak\":0.48815918,\"rms\":"));
+    CHECK(item.str().find(",\"normalizeTakeGain\":623,\"channels\":[{\"low\":0,\"high\":0.48815918,") != std::string::npos);
+    std::ostringstream all;
+    write_project_item_levels(all, project);
+    CHECK(all.str().starts_with("{\"items\":[{\"track\":\"" + std::to_string(project.tracks[0].id.value) + "\",\"region\":\"" +
+                                std::to_string(head.id.value) + "\",\"levels\":" + item.str() + "},"));
+    std::ostringstream asset;
+    write_audio_asset(asset, project.assets[0]);
+    CHECK(asset.str().find(",\"levels\":{\"peak\":0.97644043,") != std::string::npos);
+
+    // Unavailable audio has no levels.
+    auto missing = project;
+    missing.assets[0].content = nullptr;
+    std::ostringstream absent;
+    write_item_levels(absent, missing, head);
+    CHECK(absent.str() == "null");
+    std::ostringstream absent_asset;
+    write_audio_asset(absent_asset, missing.assets[0]);
+    CHECK(absent_asset.str().ends_with(",\"levels\":null}"));
+}
+
 TEST_CASE("Alternate takes swap, follow splits and persist", "[unit][items]") {
     const auto catalog = empty();
     Session session(Project{"Takes", 120'000, 1, {}}, catalog);

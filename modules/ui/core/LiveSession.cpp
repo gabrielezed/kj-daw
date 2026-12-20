@@ -50,6 +50,13 @@ var success(std::uint64_t id, var result) {
     return object({{"protocol", int(protocol)}, {"id", number(id)}, {"ok", true}, {"result", result}});
 }
 
+// API-009: the shared level read, so live, headless and Normalize Items report the same values.
+var item_levels(const Project& project, const AudioRegion& region) {
+    std::ostringstream data;
+    write_item_levels(data, project, region);
+    return juce::JSON::parse(juce::String(data.str()));
+}
+
 var serialize_ids(const auto& ids) {
     juce::Array<var> values;
     values.ensureStorageAllocated(static_cast<int>(ids.size()));
@@ -1046,7 +1053,8 @@ juce::var LiveSession::dispatch(const Request& r) {
                         {"fadeIn", static_cast<juce::int64>(region.fade_in)}, {"fadeOut", static_cast<juce::int64>(region.fade_out)},
                         {"gain", region.gain}, {"muted", region.muted}, {"reversed", region.reversed},
                         {"colour", static_cast<juce::int64>(region.colour)}, {"group", static_cast<juce::int64>(region.group)},
-                        {"takeGain", region.take_gain}, {"take", static_cast<juce::int64>(region.take)}, {"takes", takes}}));
+                        {"takeGain", region.take_gain}, {"take", static_cast<juce::int64>(region.take)}, {"takes", takes},
+                        {"levels", item_levels(project, region)}}));
                 }
                 const auto* lead = t.regions.empty() ? nullptr : &t.regions.front();
                 return object({{"kind", "track"}, {"id", number(t.id.value)}, {"name", juce::String(t.name)},

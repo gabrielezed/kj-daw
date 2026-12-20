@@ -21,7 +21,7 @@ The `kj` MCP server (`services/mcp`, `python -m kj_mcp`) talks to one open KJ de
 
 - `kj_session_status` gives the current `revision`. Every query page and every transaction is pinned to one base revision, given as an exact decimal string.
 - Use `kj_query` with the same `base` for every page and follow `nextOffset` until it is null. Useful kinds:
-  - `tracks`, `routing` (tracks, groups and the master as channel `0`, with inserts, and each track's audio items with fades, gain, mute, reverse, colour, group, take gain and takes), `production` and `devices` (instruments and parameters)
+  - `tracks`, `routing` (tracks, groups and the master as channel `0`, with inserts, and each track's audio items with fades, gain, mute, reverse, colour, group, take gain, takes and source `levels`: peak, RMS and the normalize take gain), `production` and `devices` (instruments and parameters)
   - `ordinary_clips` (parent track) and `pattern_placements` together give the whole arrangement. `notes` (parent clip) or `source_notes` (parent source) give the notes.
   - `assets` lists audio files and `resources` lists what tracks use.
   - `plugins` lists discovered VST3 classes with `type`, `name`, `publisher`, `kind` and `loaded`.
@@ -50,7 +50,7 @@ Common operations:
 | Mix and routing | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `groups.add`, `routing.output`, `routing.send` |
 | Fades | `audio-regions.set-fades` (region, fadeIn, fadeOut in the region's asset frames; they must fit without overlapping). For a crossfade, overlap two regions on one track and give the earlier a fade-out and the later a fade-in equal to the overlap. |
 | Item properties | `audio-regions.set-properties` (region, gain in centi-dB, muted 0/1, reversed 0/1, colour as decimal 0xRRGGBB or 0 for the track colour). Send all four values; read the current ones from the arrangement first. |
-| Take gain | `audio-regions.set-take-gain` (region, centi-dB from -6001 to 6000). It is applied before the item gain and is what the desktop's Normalize Items sets. |
+| Take gain | `audio-regions.set-take-gain` (region, centi-dB from -6001 to 6000). It is applied before the item gain and is what the desktop's Normalize Items sets. To normalize, read the item's `levels` from `routing` and send its `normalizeTakeGain` (peak to 0 dBFS); for another target in centi-dBFS use target minus 2000 × log10(`peak`). |
 | Takes | `audio-regions.add-take` (region, asset, offset in asset frames aligned to the item start, select 0/1), `audio-regions.select-take` (region, 0-based index), `audio-regions.remove-take` (region, index, others 1 to keep only the active take). Takes share the item's length and sample rate. To comp, split the item and select a take per piece. |
 | Glue | `audio-regions.glue` (regions: list of 1 to 1,024 item IDs on one track). KJ renders them as they play into a new asset named "<first asset> (glued)" and replaces them with one item at the earliest start. The receipt's `created` holds the new item and `createdAssets` the new asset. Send one glue per track; several in one batch are one undo step. |
 | Item groups | `audio-regions.set-group` (region, group number, 0 to ungroup). Give items the same unused number to group them; grouped items select and move together in the desktop. |

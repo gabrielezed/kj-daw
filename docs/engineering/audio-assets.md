@@ -16,8 +16,9 @@ Local CLI workflow:
 kj-headless new Production.kj "Production"
 kj-headless import-audio Production.kj "C:\Samples\Hit.wav" "Hit"
 kj-headless list-assets Production.kj
+kj-headless item-levels Production.kj
 kj-headless migrate Production.kj Copy.kj
 kj-headless restore-audio Production.kj 1 "C:\Backup\Hit.wav"
 ```
 
-Batch edits can rename or remove manifest entries through `assets.rename` and `assets.remove`. The current headless discovery profile is `discover-assets`. File import and restore are authorized by explicit local CLI input. See [ADR-017](../decisions/0017-immutable-audio-assets.md).
+Asset rows include `levels`: the peak and RMS of the whole asset and of each channel, linear with 1.0 at full scale, or `null` when the audio is unavailable. `item-levels` reports the same for each audio item's active source range, with the `normalizeTakeGain` that Normalize Items would set (API-009). Batch edits can rename or remove manifest entries through `assets.rename` and `assets.remove`. The current headless discovery profile is `discover-assets`. File import and restore are authorized by explicit local CLI input. See [ADR-017](../decisions/0017-immutable-audio-assets.md).

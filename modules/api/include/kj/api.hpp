@@ -39,6 +39,11 @@ void write_parameters(std::ostream&, const InstrumentProvider&);
 // The stored configuration of a retained processor insert, for queries.
 void write_effect_state(std::ostream&, const DeviceState&);
 void write_audio_asset(std::ostream&, const AudioAsset&);
+// API-009: the item's source levels from its active take, before fades and gains, with the take gain that
+// Normalize Items would set; null when the audio is unavailable.
+void write_item_levels(std::ostream&, const Project&, const AudioRegion&);
+// Every audio item of the project with its track and levels, for headless clients.
+void write_project_item_levels(std::ostream&, const Project&);
 void write_asset_page(std::ostream&, const Snapshot&, AudioAssetId after, std::size_t limit);
 
 } // namespace kj
