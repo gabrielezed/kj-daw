@@ -482,7 +482,8 @@ class LiveClient:
                 raise LiveError("response", sent=True)
             try:
                 revision(result.get("revision"))
-                for values in (result["created"], result.get("createdSources", []), result.get("createdTiming", [])):
+                for values in (result["created"], result.get("createdSources", []), result.get("createdTiming", []),
+                               result.get("createdAssets", [])):
                     if not isinstance(values, list):
                         raise LiveError("response")
                     for created in values:

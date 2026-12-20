@@ -28,10 +28,11 @@ NoteData note(Record& record) {
     return {tick(record), tick(record), record.integer<unsigned>(), record.integer<unsigned>()};
 }
 
-std::vector<NoteId> note_ids(Record& record) {
+template <typename Id>
+std::vector<Id> id_list(Record& record) {
     auto token = record.word();
     std::string_view remaining(token);
-    std::vector<NoteId> ids;
+    std::vector<Id> ids;
     for (;;) {
         const auto delimiter = remaining.find(',');
         const auto value = remaining.substr(0, delimiter);
@@ -39,14 +40,16 @@ std::vector<NoteId> note_ids(Record& record) {
         const auto parsed = std::from_chars(value.data(), value.data() + value.size(), id);
         if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
             id == 0 || id > max_entity_id)
-            throw Error(ErrorCode::format, "Expected comma-separated positive note IDs");
+            throw Error(ErrorCode::format, "Expected comma-separated positive IDs");
         ids.push_back({id});
-        if (ids.size() > max_batch) throw Error(ErrorCode::limit, "Too many note IDs");
+        if (ids.size() > max_batch) throw Error(ErrorCode::limit, "Too many IDs");
         if (delimiter == std::string_view::npos) break;
         remaining.remove_prefix(delimiter + 1);
     }
     return ids;
 }
+
+std::vector<NoteId> note_ids(Record& record) { return id_list<NoteId>(record); }
 
 // "none" or comma-separated tick:value pairs in ascending tick order.
 std::vector<AutomationPoint> automation_points(Record& record) {
@@ -262,6 +265,8 @@ constexpr std::array operations{
     operation<[](Record& r) {
         return RemoveTake{entity<AudioRegionId>(r), r.integer<std::uint32_t>(), flag(r)};
     }>("audio-regions.remove-take", "region:audioRegionId index:u32 others:u32"),
+    operation<[](Record& r) { return GlueAudioRegions{id_list<AudioRegionId>(r)}; }>(
+        "audio-regions.glue", "regions:audioRegionIds"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
@@ -312,7 +317,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"encoding\":\"none | tick:value,tick:value,... (ascending project ticks)\",\"maxItems\":" << max_batch
                 << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
                 << -pan_limit << ".." << pan_limit << "; plug-in parameter: millionths 0.." << automation_normalized << "\"";
-        } else if (type == "noteIds") {
+        } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "string") {
             out << ",\"maxUtf8Bytes\":" << (operation_name.starts_with("devices.") || operation_name.starts_with("inserts.") ? 96 : 160);

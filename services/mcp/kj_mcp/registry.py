@@ -7,7 +7,8 @@ from .wire import MAX_BATCH, MAX_RECORD, LiveError, quote_text
 ENTITY_MAX = 9_007_199_254_740_991
 ID_TYPES = {"trackId", "clipId", "sourceId", "noteId", "tempoPointId", "meterPointId", "audioAssetId",
             "patternId", "patternLaneId", "patternPlacementId", "groupId", "channelId", "slotId", "audioRegionId"}
-FIELD_TYPES = ID_TYPES | {"noteIds", "automationPoints", "tick", "u32", "i32", "string"}
+ID_LISTS = {"noteIds", "audioRegionIds"}
+FIELD_TYPES = ID_TYPES | ID_LISTS | {"automationPoints", "tick", "u32", "i32", "string"}
 I32 = 2_147_483_647
 
 
@@ -38,7 +39,7 @@ def registry(result: dict) -> dict:
                     field["maxUtf8Bytes"] = int(item["maxUtf8Bytes"])
                     if "encoding" in item:
                         field["encoding"] = item["encoding"]
-                elif kind == "noteIds":
+                elif kind in ID_LISTS:
                     field.update(minItems=int(item["minItems"]), maxItems=int(item["maxItems"]))
                 elif kind == "automationPoints":
                     # A list of {"tick", "value"} objects in ascending tick order; an empty list removes the lane.
@@ -75,7 +76,7 @@ def field_value(field: dict, value) -> str:
     kind = field["type"]
     if kind == "string":
         return quote_text(value, field["maxUtf8Bytes"])
-    if kind == "noteIds":
+    if kind in ID_LISTS:
         if not isinstance(value, list) or not field["minItems"] <= len(value) <= field["maxItems"]:
             raise LiveError("arguments")
         ids = [entity_id(item) for item in value]

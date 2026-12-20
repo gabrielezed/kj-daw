@@ -19,7 +19,7 @@ INST-002 is integrated ([ADR-035](../decisions/0035-sampler-editing.md)). Engine
 
 ## Full API coverage
 
-The [December 20 direction](../reference/owner-direction-2026-12-20.md) makes the [coverage assessment](coverage-assessment.md) mandatory. API-COV-001 and API-006 passed Windows verification. After API-008 integration, start API-007 transactional glue, then API-009, DEVICE-001 and DEVICE-002. Follow the [remaining sequence](../roadmap/README.md#coverage-remediation-sequence). API-010 requires explicit approval of ADR-036.
+The [December 20 direction](../reference/owner-direction-2026-12-20.md) makes the [coverage assessment](coverage-assessment.md) mandatory. API-COV-001 and API-006 passed Windows verification. API-007 public glue is implemented as `audio-regions.glue` ([ADR-038](../decisions/0038-host-rendered-derived-media.md)) and awaits Windows CI and owner review. Next are API-009, DEVICE-001 and DEVICE-002. Follow the [remaining sequence](../roadmap/README.md#coverage-remediation-sequence). API-010 requires explicit approval of ADR-036.
 
 ## Next checks
 

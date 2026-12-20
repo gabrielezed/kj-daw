@@ -2,6 +2,7 @@
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
 #include <kj/composition.hpp>
+#include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
 #include <kj/wave_export.hpp>
 
@@ -293,7 +294,7 @@ int run(const std::vector<std::string>& args) {
             throw Error(ErrorCode::conflict, "Migration requires a new output file");
         destination.save(project);
     } else if ((size == 3 && op == "preview") || (size == 4 && op == "apply")) {
-        Session session(load_project(path(args[1])), devices);
+        Session session(load_project(path(args[1])), devices, application_media_services());
         std::ifstream batch(path(args[2]), std::ios::binary);
         if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
         const auto commands = read_batch(batch);

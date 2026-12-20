@@ -2777,32 +2777,21 @@ void Workspace::copy_time_selection(bool cut) {
 void Workspace::glue_selection() {
     if (state.selection.regions.empty()) { report("Select audio items to glue.", false); return; }
     rack.cancel(); roll.cancel(); arrangement.cancel();
-    std::vector<AudioRegionId> made;
-    bool first = true;
+    // Alt+G composes the public audio-regions.glue operation (API-007): one command per track, one undo step.
+    std::vector<Command> batch;
+    for (const auto& track : state.view.project->tracks) {
+        GlueAudioRegions glue;
+        for (const auto& region : track.regions)
+            if (state.selection.regions.contains(region.id)) glue.regions.push_back(region.id);
+        if (!glue.regions.empty()) batch.emplace_back(std::move(glue));
+    }
+    std::vector<std::uint64_t> made;
     try {
-        const auto tracks = state.view.project->tracks;
-        for (const auto& track : tracks) {
-            std::vector<AudioRegion> picked;
-            for (const auto& region : track.regions)
-                if (state.selection.regions.contains(region.id)) picked.push_back(region);
-            if (picked.empty()) continue;
-            const auto glued = glue_regions(*state.view.project, picked);
-            const auto content = AssetMedia::create(glued.rate, glued.channels, glued.samples);
-            const auto* source = find_asset(*state.view.project, picked.front().asset);
-            const std::array<Command, 1> admit{AdmitAudioAsset{(source ? source->name : std::string("Audio")) + " (glued)", content}};
-            const auto result = first ? state.commit_result(admit, state.view.revision) : state.amend_result(admit);
-            first = false;
-            std::vector<Command> swap;
-            for (const auto& region : picked) swap.emplace_back(RemoveAudioRegion{region.id});
-            swap.emplace_back(AddAudioRegion{track.id, result.created_assets.front(), glued.start, 0,
-                                             glued.samples.size() / glued.channels});
-            const auto ids = state.amend(swap);
-            made.push_back(AudioRegionId{ids.back()});
-        }
+        made = state.commit(batch, state.view.revision);
     } catch (const std::exception& e) { report(e.what()); return; }
     state.selection.clips.clear();
     state.selection.regions.clear();
-    for (const auto id : made) state.selection.regions.insert(id);
+    for (const auto id : made) state.selection.regions.insert(AudioRegionId{id});
     state.publish();
     report("Glued items on " + juce::String(static_cast<int>(made.size())) + (made.size() == 1 ? " track" : " tracks"), false);
 }

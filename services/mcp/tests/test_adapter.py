@@ -46,6 +46,13 @@ class WireTests(unittest.TestCase):
                 encode_batch(schema, [{"name": "midi.test", "fields": {"clip": large, "notes": invalid}}])
         with self.assertRaises(LiveError):
             encode_batch(schema, [edit] * 65)
+        glue = {"audio-regions.glue": {"name": "audio-regions.glue", "fields": [
+            {"name": "regions", "type": "audioRegionIds", "minItems": 1, "maxItems": 1024}]}}
+        self.assertEqual(encode_batch(glue, [{"name": "audio-regions.glue", "fields": {"regions": ["7", "9"]}}]),
+                         ("audio-regions.glue 7,9",))
+        for invalid in ([], ["7", "7"], [7], "7"):
+            with self.assertRaises(LiveError):
+                encode_batch(glue, [{"name": "audio-regions.glue", "fields": {"regions": invalid}}])
         with self.assertRaises(LiveError):
             encode_batch(schema, [{"name": "midi.test", "fields": {"clip": large, "notes": [str(i) for i in range(1, 600)]}}])
 

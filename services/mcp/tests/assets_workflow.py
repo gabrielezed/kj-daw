@@ -149,6 +149,40 @@ async def item_state(tool, base, track, asset):
         op("audio-regions.select-take", region=region, index=0),
         op("audio-regions.remove-take", region=region, index=1, others=0),
     ])
+    return edited["revision"]
+
+
+async def glue_items(tool, base, asset):
+    """API-007: glue renders items into a new asset inside the host and swaps them in one undoable step."""
+    frames = min(int(asset["frames"]) // 2, 2000)
+    made = await tool("commit_transaction", base=base, operations=[op("tracks.add", name="MCP Glue")])
+    track = made["created"][0]
+    added = await tool("commit_transaction", base=made["revision"], operations=[
+        op("audio-regions.add", track=track, asset=asset["id"], start=0, offset=0, frames=frames),
+        op("audio-regions.add", track=track, asset=asset["id"], start=240, offset=frames, frames=frames),
+    ])
+    parts, revision = added["created"], added["revision"]
+    assets_before = await pages(tool, "assets", revision)
+    glue = [op("audio-regions.glue", regions=parts)]
+    previewed = await tool("preview_transaction", base=revision, operations=glue)
+    assert len(previewed["created"]) == 1 and len(previewed["createdAssets"]) == 1, previewed
+    assert await pages(tool, "assets", revision) == assets_before
+    glued = await tool("commit_transaction", base=revision, operations=glue)
+    assert glued["revision"] == previewed["candidateRevision"]
+    channel = next(row for row in await pages(tool, "routing", glued["revision"]) if row["id"] == track)
+    assert [row["id"] for row in channel["regions"]] == glued["created"], channel
+    item = channel["regions"][0]
+    assert (item["asset"], item["start"], item["offsetFrames"]) == (glued["createdAssets"][0], 0, "0"), item
+    created = next(row for row in await pages(tool, "assets", glued["revision"]) if row["id"] == item["asset"])
+    assert created["name"].endswith(" (glued)") and created["availability"] == "available", created
+    assert int(created["frames"]) == int(item["frames"]) >= frames, (created, item)
+    await tool("preview_transaction", base=glued["revision"], operations=[
+        op("audio-regions.glue", regions=[item["id"], item["id"]])], error="invalid")
+    undone = await tool("undo", base=glued["revision"])
+    channel = next(row for row in await pages(tool, "routing", undone["revision"]) if row["id"] == track)
+    assert sorted(row["id"] for row in channel["regions"]) == sorted(parts), channel
+    redone = await tool("redo", base=undone["revision"])
+    return redone["revision"]
 
 
 async def run(args):
@@ -187,7 +221,7 @@ async def run(args):
 
             schema = await tool("discover_operations", assets=True)
             assert len(schema["operations"]) == 48
-            assert len((await tool("discover_operations", routing=True))["operations"]) == 92
+            assert len((await tool("discover_operations", routing=True))["operations"]) == 93
             assert len((await tool("discover_operations", devices=True))["operations"]) == 45
             provider = next(row for row in schema["instrumentTypes"] if row["audioBindings"])
             binding = provider["audioBindings"][0]
@@ -241,7 +275,9 @@ async def run(args):
             sampler = await sampler_configuration(tool, measure, original_again["revision"], provider, binding, assets)
             await step(directory, "assets-sampler-saved", app)
             current = await sampler_history(tool, measure, sampler)
-            await item_state(tool, current, sampler["track"], assets[1])
+            current = await item_state(tool, current, sampler["track"], assets[1])
+            await glue_items(tool, current, assets[1])
+            await step(directory, "assets-glued", app)
             await step(directory, "assets-sampler-done", app)
             assert app.wait(timeout=5) == 0
             (directory / "sample-measurements.json").write_text(json.dumps({

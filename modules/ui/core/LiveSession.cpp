@@ -54,7 +54,7 @@ var serialize_ids(const auto& ids) {
     juce::Array<var> values;
     values.ensureStorageAllocated(static_cast<int>(ids.size()));
     for (const auto id : ids) {
-        if constexpr (std::same_as<decltype(id), const SourceId>) values.add(number(id.value));
+        if constexpr (requires { id.value; }) values.add(number(id.value));
         else values.add(number(id));
     }
     return values;
@@ -1123,7 +1123,8 @@ juce::var LiveSession::dispatch(const Request& r) {
         const auto candidate = state.preview(r.commands, r.base, creation_limit);
         return reply(object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
             {"changed", candidate.state.revision != snapshot.revision}, {"created", serialize_ids(candidate.created)},
-            {"createdSources", serialize_ids(candidate.created_sources)}, {"createdTiming", serialize_ids(candidate.created_timing)}}));
+            {"createdSources", serialize_ids(candidate.created_sources)}, {"createdTiming", serialize_ids(candidate.created_timing)},
+            {"createdAssets", serialize_ids(candidate.created_assets)}}));
     }
     if (r.replayable()) {
         if (r.id == grant.last_write && r.raw == grant.last_request && !grant.last_response.isVoid())
@@ -1143,7 +1144,8 @@ juce::var LiveSession::dispatch(const Request& r) {
             else state.history(r.method == redo, r.base);
             grant.last_response = reply(object({{"revision", number(snapshot.revision)},
                 {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},
-                {"createdSources", serialize_ids(edited.created_sources)}, {"createdTiming", serialize_ids(edited.created_timing)}}));
+                {"createdSources", serialize_ids(edited.created_sources)}, {"createdTiming", serialize_ids(edited.created_timing)},
+                {"createdAssets", serialize_ids(edited.created_assets)}}));
         } catch (const Error& error) {
             grant.last_response = failure(r.id, code_name(error.code), error.what());
         }

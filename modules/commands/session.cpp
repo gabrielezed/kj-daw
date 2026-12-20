@@ -60,6 +60,7 @@ std::vector<std::size_t> note_indices(const MidiSource& clip, const std::vector<
 struct Apply {
     Project& project;
     const DeviceCatalog& devices;
+    const MediaServices& media;
     std::vector<std::uint64_t>& created;
     std::vector<SourceId>& created_sources;
     std::vector<std::uint64_t>& created_timing;
@@ -502,6 +503,29 @@ struct Apply {
         region(cmd.region, &owner);
         erase(owner->regions, cmd.region);
     }
+    void operator()(const GlueAudioRegions& cmd) {
+        if (cmd.regions.empty() || cmd.regions.size() > max_batch)
+            throw Error(ErrorCode::limit, "Glue takes between 1 and 1024 audio items");
+        Track* track{};
+        std::vector<AudioRegion> picked;
+        for (const auto id : cmd.regions) {
+            Track* owner{};
+            const auto& item = region(id, &owner);
+            if (track && owner != track) throw Error(ErrorCode::invalid, "Glued items must be on one track");
+            if (std::ranges::find(picked, id, &AudioRegion::id) != picked.end())
+                throw Error(ErrorCode::invalid, "Duplicate audio item");
+            track = owner;
+            picked.push_back(item);
+        }
+        if (!media.glue) throw Error(ErrorCode::invalid, "This client cannot render glued audio");
+        const auto rendered = media.glue(project, picked);
+        if (!rendered.content || rendered.content->metadata().frames == 0)
+            throw Error(ErrorCode::invalid, "Glue produced no audio");
+        const auto* source = find_asset(project, picked.front().asset);
+        operator()(AdmitAudioAsset{(source ? source->name : std::string("Audio")) + " (glued)", rendered.content});
+        for (const auto id : cmd.regions) erase(track->regions, id);
+        track->regions.push_back({{allocate()}, created_assets.back(), rendered.start, 0, rendered.content->metadata().frames});
+    }
     void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
     void operator()(const AssignInstrument& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
@@ -819,7 +843,8 @@ void remember(History& history, const std::shared_ptr<const Project>& project) {
 
 } // namespace
 
-Session::Session(Project project, const DeviceCatalog& devices) : devices_(devices) {
+Session::Session(Project project, const DeviceCatalog& devices, const MediaServices& media)
+    : devices_(devices), media_(media) {
     validate(project);
     // Check installed kernels before replacing the current session. Missing slots remain editable.
     const auto check_chain = [&](const std::vector<Insert>& slots) {
@@ -860,7 +885,7 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     std::vector<SourceId> created_sources;
     std::vector<std::uint64_t> created_timing;
     std::vector<AudioAssetId> created_assets;
-    Apply apply{*candidate, devices_, created, created_sources, created_timing, created_assets, creation_limit};
+    Apply apply{*candidate, devices_, media_, created, created_sources, created_timing, created_assets, creation_limit};
     for (const auto& command : commands) std::visit(apply, command);
     std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
     std::ranges::sort(candidate->meters, {}, &MeterPoint::start);

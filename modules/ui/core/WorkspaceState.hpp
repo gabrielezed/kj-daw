@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/persistence.hpp>
+#include <kj/media_services.hpp>
 #include <kj/session.hpp>
 
 #include <algorithm>
@@ -174,7 +175,7 @@ public:
     void replace(Project project, std::filesystem::path destination = {},
                  std::shared_ptr<ProjectStorage> owner = {}, bool migrate = false) {
         require_synchronized();
-        auto updated = std::make_unique<Session>(std::move(project), devices);
+        auto updated = std::make_unique<Session>(std::move(project), devices, application_media_services());
         auto initial = updated->snapshot();
         session = std::move(updated);
         version_base.clear();
@@ -192,7 +193,7 @@ public:
     // so the workspace stays attached to it and reports unsaved changes against the saved state.
     void restore_version(Project project, const std::string& variant = {}) {
         require_synchronized();
-        auto prepared = std::make_unique<Session>(std::move(project), devices);
+        auto prepared = std::make_unique<Session>(std::move(project), devices, application_media_services());
         auto initial = prepared->snapshot();
         // Leave the old session and head intact until preparation and reference publication succeed.
         if (!variant.empty()) storage->select_variant(variant);
