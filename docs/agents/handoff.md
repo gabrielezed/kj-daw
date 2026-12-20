@@ -6,12 +6,12 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 - **DEVICE-002** integrated in #47 (VERIFY): device rules apply once to the final state of each batch ([ADR-039](../decisions/0039-device-parameter-semantics.md#device-002-amendment), accepted with DEVICE-001 in #45).
 - **#38 and #41** in #48 (`fix/automation-chunks-and-headless-ids`): chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
-- **API-012** on `claude/project-thread-j5g56j` (PARTIAL): live method inventory compared with the MCP adapter, and every saved field compared with the MCP reads. API-010 and API-011 integrated in #49 and #50; API-008 is VERIFY.
+- **API-012** on `claude/project-thread-j5g56j` (VERIFY): desktop action manifest gate; the inventory and field checks were integrated in #51. API-010 and API-011 are done; API-008 is VERIFY.
 - **MIX-002** compensation: phase 1 done. Next are prepared epochs, loop-start priming, cascaded tails and timing invalidation ([ADR-031](../decisions/0031-serial-compensation-proposal.md)).
 
 ## Next candidates
 
-- API-012 desktop action manifest, then SCRIPT-001 runtime evaluation.
+- SCRIPT-001 runtime evaluation, which needs an owner decision on the candidate runtimes.
 - ANALYSIS-001 listening data for agents, structured JSON only ([issue #43](https://github.com/gabrielezed/kj-daw/issues/43)).
 - Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)), per-chop pitch and stretch ([issue #40](https://github.com/gabrielezed/kj-daw/issues/40)).
 

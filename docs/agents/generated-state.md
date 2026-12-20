@@ -78,3 +78,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 ## MCP tools
 
 21 tools in `services/mcp/kj_mcp/__main__.py`. Musical operations go through discovery and transactions, not one tool per operation: `kj_list_sessions`, `kj_connect`, `kj_session_status`, `kj_discover_operations`, `kj_history`, `kj_query`, `kj_preview_transaction`, `kj_commit_transaction`, `kj_undo`, `kj_redo`, `kj_resolve_write`, `kj_disconnect`, `kj_runtime_discover`, `kj_transport_status`, `kj_transport_latency`, `kj_device_status`, `kj_transport_control`, `kj_audio_discover`, `kj_render_audio`, `kj_analyze_audio`, `kj_audio_job`.
+
+## Desktop actions
+
+The desktop constructs 89 command types; 85 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.
