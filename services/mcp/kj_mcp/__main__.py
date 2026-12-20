@@ -122,6 +122,10 @@ class AnalyzeAudio(Bound):
     render_id: OpaqueId
     frame_range: FrameRange | None = None
     waveform_bins: int = Field(default=0, ge=0, le=256)
+    analyzers: Annotated[list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,31}$")]],
+                         Field(min_length=1, max_length=8)] | None = None
+    bars: bool = False
+    compare_render_id: OpaqueId | None = None
 
 
 class AudioJob(Bound):
@@ -216,7 +220,10 @@ def build_server(client: LiveClient) -> Server:
                             "via canonical validation and requires project.write. Poll the returned job ID.",
                             False, lambda a: client.render_audio(**a.model_dump())),
         "kj_analyze_audio": (AnalyzeAudio, "Queue PCM16 peak, RMS, saturation and optional waveform analysis of "
-                             "your completed render. Range is half-open and relative to the render in frames.",
+                             "your completed render. Range is half-open and relative to the render in frames. "
+                             "Name listening analyzers from kj_audio_discover (or [\"all\"]) for loudness, bands and "
+                             "stereo measures of the whole render, per bar with bars, or as deltas against "
+                             "compare_render_id, another completed render of the same length.",
                              False, lambda a: client.analyze_audio(**a.model_dump())),
         "kj_audio_job": (AudioJob, "List your jobs, or supply a job ID to read status or result, cancel work or "
                          "release a terminal job. Use list if a submission receipt is uncertain.",

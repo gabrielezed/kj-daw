@@ -49,7 +49,10 @@ struct ListeningSegment {
 
 // One segment per bar of a rendered signal, numbered from 1 as the meter map counts them. A partial first or
 // last bar is kept; the effect tail beyond the tick range is not a bar.
-std::vector<ListeningSegment> listening_bars(const Project&, const ReferenceSignal&);
+std::vector<ListeningSegment> listening_bars(std::span<const TempoPoint>, std::span<const MeterPoint>, const ReferenceSignal&);
+inline std::vector<ListeningSegment> listening_bars(const Project& project, const ReferenceSignal& signal) {
+    return listening_bars(project.tempos, project.meters, signal);
+}
 
 struct ListeningResult {
     std::vector<std::string_view> analyzers;

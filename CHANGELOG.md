@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ANALYSIS-001: live clients and MCP agents run listening analyzers through `analysis.submit` and `kj_analyze_audio` (`analyzers`, `bars`, `compare_render_id`); `audio.discover` lists them.
+
 - ANALYSIS-001 increment 1 ([ADR-040](docs/decisions/0040-listening-analysis.md)): versioned listening analyzers `loudness` (BS.1770-4 LUFS, EBU loudness range, true peak), `bands` (ten named bands, centroid, tilt) and `stereo` (correlation, mid/side, width, mono loss, per-band correlation), per bar and as an A/B comparison through `kj-headless analyze --analyzers` and `discover-analyzers`.
 
 - API-011: provider-declared device queries are available to live clients as `devices.query` and to MCP agents as `kj_query` kind `device_operation`, pinned to a revision; queries that read audio require `audio.analyze`.

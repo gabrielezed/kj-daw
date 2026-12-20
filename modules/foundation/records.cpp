@@ -30,6 +30,8 @@ std::string Record::name() {
     throw Error(ErrorCode::format, "Unclosed quoted name");
 }
 
+bool Record::more() { return (stream_ >> std::ws).peek() != std::char_traits<char>::eof(); }
+
 void Record::end() {
     if ((stream_ >> std::ws).peek() != std::char_traits<char>::eof()) {
         throw Error(ErrorCode::format, "Unexpected trailing field");

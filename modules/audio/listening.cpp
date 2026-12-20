@@ -516,9 +516,10 @@ const ListeningAnalyzer& listening_analyzer(std::string_view id) {
     return *found;
 }
 
-std::vector<ListeningSegment> listening_bars(const Project& project, const ReferenceSignal& signal) {
-    const TempoIndex tempo(project.tempos, signal.audio.sample_rate);
-    const MeterIndex meter(project.meters);
+std::vector<ListeningSegment> listening_bars(std::span<const TempoPoint> tempos, std::span<const MeterPoint> meters,
+                                            const ReferenceSignal& signal) {
+    const TempoIndex tempo(tempos, signal.audio.sample_rate);
+    const MeterIndex meter(meters);
     const auto frames = signal.audio.frame_count();
     const auto frame_of = [&](Tick tick) {
         const auto absolute = tempo.frame(tick).value;

@@ -218,9 +218,20 @@ class LiveClient:
             range_fields += " " + checkpoint
         return await self._submit_audio(binding, "render.submit", f"{kind} {base} {sample_rate_hz} {range_fields}", records)
 
-    async def analyze_audio(self, session: str, render_id: str, waveform_bins: int, frame_range) -> dict:
+    async def analyze_audio(self, session: str, render_id: str, waveform_bins: int, frame_range,
+                            analyzers=None, bars: bool = False, compare_render_id: str | None = None) -> dict:
         binding = self._audio_bound(session)
         range_fields = f"frames {frame_range['start']} {frame_range['end']}" if frame_range else "full"
+        if analyzers:
+            range_fields += " analyzers " + ",".join(analyzers)
+            if bars:
+                range_fields += " bars"
+            if compare_render_id:
+                if not re.fullmatch(OPAQUE_ID, compare_render_id):
+                    raise LiveError("arguments")
+                range_fields += " compare " + compare_render_id
+        elif bars or compare_render_id:
+            raise LiveError("arguments")
         return await self._submit_audio(binding, "analysis.submit", f"{render_id} {waveform_bins} {range_fields}")
 
     async def _submit_audio(self, binding: Binding, method: str, fields: str, records=()) -> dict:

@@ -223,3 +223,42 @@ TEST_CASE("Audio worker enforces aggregate reservations and cancels queued or ru
     }
 }
 } // namespace
+
+TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders", "[audio]") {
+    Session session(score());
+    const auto base = session.snapshot();
+    const std::vector<Command> edit{EditNote{{3}, {{0}, {3000}, 69, 25}}};
+    const auto quiet = session.preview(base.revision, edit);
+    AudioJobs jobs(kj::test::devices());
+    const RenderConfig full{48'000, {}};
+    jobs.submit_render("owner", "base", {base.project, "session", base.revision, {}}, full);
+    jobs.submit_render("owner", "quiet", {quiet.state.project, "session", base.revision, "proposal"}, full);
+    jobs.submit_render("owner", "short", {base.project, "session", base.revision, {}}, {48'000, TickRange{{0}, {960}}});
+    for (const auto* id : {"base", "quiet", "short"})
+        REQUIRE(finished(jobs, id, AudioJobKind::render).state == AudioJobState::completed);
+
+    const auto loudness = parse_listening_analyzers("loudness,bands");
+    CHECK_THROWS_AS(jobs.submit_analysis("owner", "x", "base", {{}, 0}, {parse_listening_analyzers("stereo")}), Error);
+    CHECK_THROWS_AS(jobs.submit_analysis("owner", "x", "base", {FrameRange{0, 10}, 0}, {loudness}), Error);
+    CHECK_THROWS_AS(jobs.submit_analysis("owner", "x", "base", {{}, 0}, {{}, true}), Error);
+    CHECK_THROWS_AS(jobs.submit_analysis("owner", "x", "base", {{}, 0}, {loudness, false, "short"}), Error);
+    CHECK_THROWS_AS(jobs.submit_analysis("unrelated", "x", "base", {{}, 0}, {loudness, false, "quiet"}), Error);
+
+    jobs.submit_analysis("owner", "bars", "base", {{}, 0}, {loudness, true});
+    jobs.submit_analysis("owner", "ab", "base", {{}, 0}, {loudness, false, "quiet"});
+    const auto bars = finished(jobs, "bars", AudioJobKind::analysis);
+    REQUIRE(bars.state == AudioJobState::completed);
+    REQUIRE(bars.listening);
+    CHECK_FALSE(bars.comparison);
+    CHECK(bars.analysis); // The time-domain measurements are unchanged.
+    CHECK(bars.listening->find("\"bar\":1,") != std::string::npos);
+    CHECK(bars.listening->find("\"bands.mid\"") != std::string::npos);
+    const auto ab = finished(jobs, "ab", AudioJobKind::analysis);
+    REQUIRE(ab.state == AudioJobState::completed);
+    REQUIRE(ab.listening);
+    CHECK(ab.comparison);
+    CHECK(ab.compare_render_id == "quiet");
+    // The edited 440 Hz note drops from velocity 100 to 25, a quarter of the amplitude: -12 dB in its band.
+    const auto delta = ab.listening->substr(ab.listening->find("\"delta\""));
+    CHECK(delta.find("\"bands.lowMid\":-12.0") != std::string::npos);
+}
