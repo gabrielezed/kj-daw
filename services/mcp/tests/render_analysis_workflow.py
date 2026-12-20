@@ -207,6 +207,11 @@ async def run_path(args, mcp):
             compared = await analyze(baseline_id, analyzers=["loudness"], compare_render_id=candidate_id)
             assert compared["compareRenderId"] == candidate_id
             assert compared["comparison"]["delta"]["whole"]["loudness.samplePeakDbfs"] < 0
+            split = await analyze(baseline_id, analyzers=["loudness", "bands"], stems=[int(tracks[0]["id"])])
+            assert split["stems"]["stems"][0]["track"] == int(tracks[0]["id"])
+            assert "contributionDb" in split["stems"]["stems"][0] and split["stems"]["pairs"] == []
+            await call(operator, "analyze_audio", session=session, render_id=baseline_id, analyzers=["loudness"],
+                       stems=[999999], error="missing")
             await call(operator, "analyze_audio", session=session, render_id=baseline_id, analyzers=["stereo"],
                        error="invalid")
             await call(operator, "analyze_audio", session=session, render_id=baseline_id, analyzers=["unknown"],
