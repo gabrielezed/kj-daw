@@ -249,14 +249,14 @@ TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders
     const auto bars = finished(jobs, "bars", AudioJobKind::analysis);
     REQUIRE(bars.state == AudioJobState::completed);
     REQUIRE(bars.listening);
-    CHECK(bars.listening_key == "listening");
+    CHECK(std::string(bars.listening_key) == "listening"); // A std::string: Catch2 cannot print string_view on MSVC.
     CHECK(bars.analysis); // The time-domain measurements are unchanged.
     CHECK(bars.listening->find("\"bar\":1,") != std::string::npos);
     CHECK(bars.listening->find("\"bands.mid\"") != std::string::npos);
     const auto ab = finished(jobs, "ab", AudioJobKind::analysis);
     REQUIRE(ab.state == AudioJobState::completed);
     REQUIRE(ab.listening);
-    CHECK(ab.listening_key == "comparison");
+    CHECK(std::string(ab.listening_key) == "comparison"); // A std::string: Catch2 cannot print string_view on MSVC.
     CHECK(ab.compare_render_id == "quiet");
     CHECK_THROWS_AS(jobs.submit_analysis("owner", "x", "base", {{}, 0},
         {loudness, false, "quiet", {{1, "Instrument", base.project}}}), Error);
@@ -265,7 +265,7 @@ TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders
     jobs.submit_analysis("owner", "stems", "base", {{}, 0}, {loudness, true, {}, {{1, "Instrument", source}}});
     const auto stems = finished(jobs, "stems", AudioJobKind::analysis);
     REQUIRE(stems.state == AudioJobState::completed);
-    CHECK(stems.listening_key == "stems");
+    CHECK(std::string(stems.listening_key) == "stems"); // A std::string: Catch2 cannot print string_view on MSVC.
     // The only track is the whole mix: its contribution is 0 dB wherever the mix has energy.
     CHECK(stems.listening->find("\"track\":1,\"name\":\"Instrument\"") != std::string::npos);
     CHECK(stems.listening->find("\"contributionDb\":{\"sub\":") != std::string::npos);
