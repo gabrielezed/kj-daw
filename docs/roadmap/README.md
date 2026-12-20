@@ -40,7 +40,7 @@ Each step is a separate reviewable increment with its own branch and acceptance.
 | 2 | API-008 | Live and MCP checkpoints and variants | Strategic priority 3 and agent-reachable persistence; the storage already exists |
 | 3 | API-007, API-009 | Public glue and item level observation | Remaining GUI-only audio item work |
 | 4 | DEVICE-001, DEVICE-002 | Richer parameter contract and batch-level device validation | Device depth for every provider before new sampler features |
-| 5 | API-010 | Provider-defined semantic operations ([ADR-036](../decisions/0036-provider-semantic-operations.md), accepted) | Needed before root detection, transient slicing and presets |
+| 5 | API-010, API-011 | Provider-defined semantic operations ([ADR-036](../decisions/0036-provider-semantic-operations.md)), then live and MCP queries | Needed before root detection, transient slicing and presets |
 | 6 | API-012 | Automated action manifest and inventory and field parity checks | Makes the gate mechanical |
 | 7 | SCRIPT-001, SDK-001 | Runtime evaluation on realistic original-algorithm tasks, then the chosen runtime and generated SDK | Strategic priority 2, built on a complete operation surface |
 | 8 | HISTORY-002, ANALYSIS-001 | Semantic comparison and combination; extended analysis | Strategic priorities 3 and 4 |

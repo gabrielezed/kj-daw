@@ -120,3 +120,82 @@ TEST_CASE("Dynamic catalog admission bounds escaped wire discovery", "[architect
     CHECK(wire.str().find("test.third") != std::string::npos);
     CHECK_FALSE(catalog.find("test.excess"));
 }
+
+TEST_CASE("A separately registered device declares semantic operations without core changes", "[architecture][contract]") {
+    using namespace kj;
+    const auto catalog = test::provider_test_catalog();
+    std::ostringstream declaration;
+    write_discovery(declaration, catalog, Discovery::devices);
+    CHECK(declaration.str().find("\"name\":\"device:test.pulse/scale\"") != std::string::npos);
+    CHECK(declaration.str().find("\"name\":\"device:test.pulse/duty\"") != std::string::npos);
+
+    Project project{"Operations", 120'000, 4, {}};
+    project.tracks.push_back({});
+    project.tracks.back().id = {1};
+    project.tracks.back().name = "Pulses";
+    Session session(project, catalog);
+    const auto edit = [](std::string text) {
+        std::istringstream input("KJ-EDIT 1\n" + text);
+        return read_batch(input);
+    };
+    const auto assigned = session.commit(0, edit("devices.assign-instrument 1 \"test.pulse\"\n")).state;
+    const auto amplitude = [](const Project& project) {
+        return std::get<double>(*device_value(project.tracks.front().instrument, "amplitude"));
+    };
+    // Defaults fill omitted arguments; arguments are typed, bounded and named.
+    auto state = session.preview(1, edit("devices.invoke 1 \"scale\" \"none\"\n")).state;
+    CHECK(amplitude(*state.project) == 0.125);
+    for (const auto* bad : {"\"factor=f:5\"", "\"factor=i:2\"", "\"gain=f:1\"", "\"factor=f:1,factor=f:1\"", "\"factor\"",
+                            "\"\""}) {
+        INFO(bad);
+        CHECK_THROWS_AS(session.preview(1, edit(std::string("devices.invoke 1 \"scale\" ") + bad + '\n')), Error);
+    }
+    CHECK_THROWS_AS(session.preview(1, edit("devices.invoke 1 \"missing\" \"none\"\n")), Error);
+    // A mutation composes with ordinary edits in one transaction and shares undo.
+    const auto committed = session.commit(1, edit("devices.invoke 1 \"scale\" \"factor=f:2\"\n"
+                                                  "devices.set-parameter 1 \"width\" \"i:32\"\n")).state;
+    CHECK(amplitude(*committed.project) == 0.5);
+    CHECK(*session.undo(committed.revision).project == *assigned.project);
+
+    std::ostringstream duty;
+    write_device_query(duty, *committed.project, catalog, 1, 0, "duty", "none");
+    CHECK(duty.str() == "{\"operation\":\"duty\",\"results\":{\"high\":24}}");
+    CHECK_THROWS_AS(write_device_query(duty, *committed.project, catalog, 1, 0, "scale", "none"), Error);
+    CHECK_THROWS_AS(write_device_query(duty, *committed.project, catalog, 1, 0, "duty", "factor=f:1"), Error);
+    CHECK_THROWS_AS(write_device_query(duty, *committed.project, catalog, 2, 0, "duty", "none"), Error);
+}
+
+TEST_CASE("Catalogs reject malformed operation declarations", "[architecture][contract]") {
+    using namespace kj;
+    const auto& pulse = test::pulse_fixture();
+    const auto admit = [&](std::span<const DeviceOperation> operations) {
+        auto provider = pulse;
+        provider.operations = operations;
+        const InstrumentProvider* providers[]{&provider};
+        return DeviceCatalog(providers, {});
+    };
+    const auto query = [](const DeviceOperationContext&) { return std::vector<DeviceParameter>{}; };
+    const auto mutate = [](const DeviceOperationContext& context) { return context.state; };
+    static constexpr ParameterDescriptor result[]{{"high", "High", "", ParameterKind::integer, 0, 32, 1, std::int32_t{8}}};
+    const DeviceOperation valid{"probe", "Probe", "Reports a value", DeviceOperationKind::query, {}, result, {}, false,
+                                nullptr, query};
+    CHECK_NOTHROW(admit(std::array{valid}));
+    auto bad = valid;
+    bad.id = "Probe!";
+    CHECK_THROWS_AS(admit(std::array{bad}), Error);
+    bad = valid;
+    bad.description = {};
+    CHECK_THROWS_AS(admit(std::array{bad}), Error);
+    bad = valid;
+    bad.mutate = mutate; // A query with a mutation function.
+    CHECK_THROWS_AS(admit(std::array{bad}), Error);
+    bad = valid;
+    bad.reads_audio = true; // The pulse has no audio bindings.
+    CHECK_THROWS_AS(admit(std::array{bad}), Error);
+    CHECK_THROWS_AS(admit(std::array{valid, valid}), Error);
+    bad = valid;
+    bad.kind = DeviceOperationKind::mutation;
+    bad.query = nullptr;
+    bad.mutate = mutate;
+    CHECK_THROWS_AS(admit(std::array{bad}), Error); // A mutation declares no results.
+}

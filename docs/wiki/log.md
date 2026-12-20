@@ -2,6 +2,7 @@
 
 ## 2026-12-20
 
+- Reconciled [coverage](coverage.md) with API-010 on `claude/project-thread-j5g56j`: providers declare operations ([ADR-036](../decisions/0036-provider-semantic-operations.md)), invoked by `devices.invoke`, `inserts.invoke` and headless queries. Windows CI remains open; live and MCP queries are API-011.
 - Reconciled [coverage](coverage.md) with the DEVICE-002 amendment of [ADR-039](../decisions/0039-device-parameter-semantics.md) on `claude/project-thread-j5g56j`: device rules apply once per touched device at the end of a batch. Windows CI remains open.
 - Reconciled [coverage](coverage.md) with [ADR-039](../decisions/0039-device-parameter-semantics.md) on `claude/project-thread-j5g56j`: device parameters publish descriptions, conditions, constraints and automation capability (DEVICE-001). Windows CI and owner review remain open.
 - Reconciled [coverage](coverage.md) with API-009 on `claude/project-thread-j5g56j`: routing items and asset rows report `levels` and `kj-headless item-levels` lists them. Windows CI remains open.

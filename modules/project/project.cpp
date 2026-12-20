@@ -55,6 +55,21 @@ AudioLevels measure_levels(const AudioAssetContent& content, std::uint64_t offse
     return levels;
 }
 
+std::vector<ResolvedAudioAsset> resolve_device_audio(const Project& project, const InstrumentProvider& provider,
+                                                     const DeviceState& state) {
+    std::vector<ResolvedAudioAsset> resources;
+    for (const auto& descriptor : provider.audio_bindings) {
+        const auto id = bound_audio_asset(state, descriptor.id);
+        if (id.value == 0 && !descriptor.required) continue;
+        const auto* asset = find_asset(project, id);
+        if (!asset || !asset->content || asset->metadata.channels > descriptor.max_channels)
+            throw Error(ErrorCode::missing, "Assign or restore audio for " + std::string(descriptor.label));
+        resources.push_back({descriptor.id, asset->metadata.rate, asset->metadata.channels, asset->content->samples(),
+                             asset->content});
+    }
+    return resources;
+}
+
 int normalization_take_gain(float peak, int target) noexcept {
     if (!(peak > 0)) return 0;
     const auto gain = static_cast<int>(std::lround(target - 2000.0 * std::log10(static_cast<double>(peak))));

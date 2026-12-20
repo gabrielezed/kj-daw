@@ -343,6 +343,82 @@ TEST_CASE("A complete sampler configuration round trips through public operation
     CHECK(render_production_signal(*redone.project, render, catalog).audio.stereo == expected);
 }
 
+// API-010 (ADR-036): the Sampler's declared operations read the bound sample through the public query and
+// write the pitch parameters through one ordinary, previewable and undoable transaction.
+TEST_CASE("Sampler root detection is a provider-declared query and mutation", "[contract][coverage][sampler]") {
+    const auto& catalog = application();
+    constexpr unsigned rate = 8000;
+    const auto tone = [](double frequency) {
+        std::vector<float> samples(16000);
+        for (std::size_t i = 0; i < samples.size(); ++i)
+            samples[i] = 0.5f * static_cast<float>(std::sin(2 * 3.141592653589793 * frequency * static_cast<double>(i) / rate));
+        return samples;
+    };
+    Session session(Project{"Root", 120'000, 1, {}}, catalog);
+    const Command admit[]{AdmitAudioAsset{"Sharp A3", AssetMedia::create(rate, 1, tone(220 * std::exp2(20 / 1200.0)))},
+                          AdmitAudioAsset{"Silence", AssetMedia::create(rate, 1, std::vector<float>(16000))}};
+    const auto assets = session.commit(0, admit).created_assets;
+    const auto setup = session.commit(1, batch("tracks.add \"Sampler\"\n"));
+    const TrackId track{setup.created.front()};
+    const auto t = std::to_string(track.value);
+    auto revision = session.commit(setup.state.revision, batch("devices.assign-instrument " + t + " \"kj.sampler\"\n")).state.revision;
+
+    // Discovery names both operations, their kinds, the results and the public entry points.
+    std::ostringstream discovery;
+    write_discovery(discovery, catalog, Discovery::assets);
+    const auto published = discovery.str();
+    CHECK(published.find("\"name\":\"device:kj.sampler/detect-root\"") != std::string::npos);
+    CHECK(published.find("\"kind\":\"query\",\"invoke\":\"devices.query\",\"readsAudio\":true") != std::string::npos);
+    CHECK(published.find("\"name\":\"device:kj.sampler/match-root\"") != std::string::npos);
+    CHECK(published.find("{\"id\":\"cents\",\"label\":\"Offset\"") != std::string::npos);
+
+    // Without an available sample the operations fail as missing and change nothing.
+    const auto query = [&](std::string_view operation) {
+        std::ostringstream out;
+        write_device_query(out, *session.snapshot().project, catalog, track.value, 0, operation, "none");
+        return out.str();
+    };
+    CHECK_THROWS_AS(query("detect-root"), Error);
+    CHECK_THROWS_AS(session.commit(revision, batch("devices.invoke " + t + " \"match-root\" \"none\"\n")), Error);
+    CHECK(session.snapshot().revision == revision);
+
+    const auto bind = [&](AudioAssetId asset) {
+        revision = session.commit(revision, batch("devices.bind-audio " + t + " \"sample\" " + std::to_string(asset.value) + '\n'))
+                       .state.revision;
+    };
+    bind(assets[1]);
+    try {
+        query("detect-root");
+        FAIL("silence has no pitch");
+    } catch (const Error& error) {
+        CHECK(error.code == ErrorCode::invalid);
+    }
+    bind(assets[0]);
+    const auto found = query("detect-root");
+    INFO(found);
+    const std::string prefix = "{\"operation\":\"detect-root\",\"results\":{\"note\":57,\"cents\":";
+    REQUIRE(found.starts_with(prefix));
+    // The tone is 20 cents sharp of A3; the estimate is within a cent.
+    const auto cents = std::stoi(found.substr(prefix.size()));
+    CHECK(std::abs(cents - 20) <= 1);
+    CHECK(found.find("\"confidence\":9") != std::string::npos);
+    // A query is not a mutation, and a mutation is not a query.
+    CHECK_THROWS_AS(session.preview(revision, batch("devices.invoke " + t + " \"detect-root\" \"none\"\n")), Error);
+    CHECK_THROWS_AS(query("match-root"), Error);
+    CHECK_THROWS_AS(session.preview(revision, batch("devices.invoke " + t + " \"match-root\" \"strength=f:1\"\n")), Error);
+
+    const auto before = session.snapshot();
+    const auto match = batch("devices.invoke " + t + " \"match-root\" \"none\"\n");
+    const auto candidate = session.preview(revision, match);
+    CHECK(session.snapshot().project == before.project);
+    const auto committed = session.commit(revision, match);
+    CHECK(*candidate.state.project == *committed.state.project);
+    const auto& instrument = track_named(*committed.state.project, "Sampler").instrument;
+    CHECK(*device_value(instrument, "root") == ParameterValue{std::int32_t{57}});
+    CHECK(*device_value(instrument, "fine") == ParameterValue{std::int32_t{-cents}});
+    CHECK(*session.undo(committed.state.revision).project == *before.project);
+}
+
 } // namespace
 
 namespace {
@@ -441,6 +517,53 @@ TEST_CASE("Effect rules apply once to the final state of a batch", "[contract][c
     state = session.commit(revision, std::array<Command, 2>{SetInsertParameter{track, slot, "high", 4000.0},
                                                             RemoveInsert{track, slot}}).state;
     CHECK(state.project->tracks[0].inserts.empty());
+}
+
+// API-010: processor effects declare operations through the same contract; inserts.invoke edits the slot.
+TEST_CASE("Insert operations run through inserts.invoke and the insert query", "[contract][coverage]") {
+    static constexpr ParameterDescriptor band[]{
+        {"low", "Low", "Hz", ParameterKind::continuous, 20, 20000, 1, 100.0, {}, {}, {}, "Lower edge"},
+        {"high", "High", "Hz", ParameterKind::continuous, 20, 20000, 1, 1000.0, {}, {}, {}, "Upper edge"}};
+    static constexpr ParameterDescriptor ratio[]{{"ratio", "Ratio", "", ParameterKind::continuous, 1, 1000, 0.01, 1.0}};
+    static constexpr DeviceOperation operations[]{
+        {"octave-up", "Octave Up", "Doubles both edges", DeviceOperationKind::mutation, {}, {}, {}, false,
+         [](const DeviceOperationContext& context) {
+             auto state = context.state;
+             for (auto& parameter : state.parameters) parameter.value = std::min(20000.0, std::get<double>(parameter.value) * 2);
+             return state;
+         }},
+        {"ratio", "Ratio", "Reports high over low", DeviceOperationKind::query, {}, ratio, {}, false, nullptr,
+         [](const DeviceOperationContext& context) {
+             return std::vector<DeviceParameter>{{"ratio", std::get<double>(*device_value(context.state, "high")) /
+                                                               std::get<double>(*device_value(context.state, "low"))}};
+         }}};
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    auto provider = std::make_shared<InstrumentProvider>();
+    provider->id = "test.band";
+    provider->name = "Band";
+    provider->schema = 1;
+    provider->parameters = band;
+    provider->operations = operations;
+    provider->create_processor = [](const DeviceState&, ProcessorSetup) { return std::make_unique<Band>(); };
+    catalog.admit_effect(provider);
+    std::ostringstream discovery;
+    write_discovery(discovery, catalog, Discovery::routing);
+    CHECK(discovery.str().find("\"kind\":\"mutation\",\"invoke\":\"inserts.invoke\"") != std::string::npos);
+    CHECK(discovery.str().find("\"kind\":\"query\",\"invoke\":\"inserts.query\"") != std::string::npos);
+    Session session(Project{"Band", 120'000, 1, {}}, catalog);
+    auto state = session.commit(0, std::array<Command, 1>{AddTrack{"A"}}).state;
+    const auto track = state.project->tracks[0].id.value;
+    state = session.commit(state.revision, std::array<Command, 1>{AddInsert{track, "test.band", 0}}).state;
+    const auto slot = state.project->tracks[0].inserts[0].id;
+    const auto before = state;
+    state = session.commit(state.revision, batch("inserts.invoke " + std::to_string(track) + ' ' + std::to_string(slot.value) +
+                                                 " \"octave-up\" \"none\"\n")).state;
+    CHECK(*device_value(state.project->tracks[0].inserts[0].state, "high") == ParameterValue{2000.0});
+    std::ostringstream out;
+    write_device_query(out, *state.project, catalog, track, slot.value, "ratio", "none");
+    CHECK(out.str() == "{\"operation\":\"ratio\",\"results\":{\"ratio\":10}}");
+    CHECK_THROWS_AS(write_device_query(out, *state.project, catalog, track, slot.value + 1, "ratio", "none"), Error);
+    CHECK(*session.undo(state.revision).project == *before.project);
 }
 
 } // namespace

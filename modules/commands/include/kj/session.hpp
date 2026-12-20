@@ -46,6 +46,10 @@ struct RemoveTake { AudioRegionId region; std::uint32_t index; bool others; };
 // API-007: renders items of one track into one new immutable asset and replaces them with one item
 // that plays it from the earliest item start. Needs MediaServices::glue (ADR-038).
 struct GlueAudioRegions { std::vector<AudioRegionId> regions; };
+// API-010 (ADR-036): runs a provider-declared mutation on a track instrument or a processor insert.
+// Arguments are complete and in declaration order once decoded.
+struct InvokeDeviceOperation { TrackId track; std::string operation; std::string arguments; };
+struct InvokeInsertOperation { std::uint64_t channel; SlotId slot; std::string operation; std::string arguments; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
@@ -145,7 +149,8 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
                              ReplaceAutomationRange, RemoveAutomationRange, SetRegionFades, SetRegionProperties,
-                             SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions>;
+                             SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
+                             InvokeDeviceOperation, InvokeInsertOperation>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

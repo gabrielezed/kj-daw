@@ -64,8 +64,8 @@ async def run(args):
                 return result["channelMeasurements"]
 
             discovered = await tool("discover_operations", patterns=True)
-            assert len(discovered["operations"]) == 63
-            assert len((await tool("discover_operations", assets=True))["operations"]) == 48
+            assert len(discovered["operations"]) == 64
+            assert len((await tool("discover_operations", assets=True))["operations"]) == 49
             base = initial["revision"]
             tracks = await page("resources", base)
             percussion, melody = tracks[0], tracks[-1]
@@ -129,7 +129,7 @@ async def run(args):
             redone = await tool("redo", base=undone["revision"])
             assert await measure(redone["revision"], last["start"]) == changed_last_mix
             routing = await tool("discover_operations", routing=True)
-            assert len(routing["operations"]) == 96
+            assert len(routing["operations"]) == 98
             effect = routing["effectTypes"][0]
             base = redone["revision"]
             group = op("groups.add", name="Return")

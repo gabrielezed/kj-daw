@@ -14,6 +14,8 @@ constexpr ParameterDescriptor parameters[]{
     {"width", "Pulse width", "", ParameterKind::choice, -4, 32, 1, std::int32_t{7}, patterns, {}, {},
      "Share of each 32-sample cycle that is high", unbypassed}};
 
+unsigned duty(std::int32_t width) { return width == 7 ? 8u : width == 32 ? 24u : 16u; }
+
 struct Pulse { float amplitude; unsigned duty; };
 
 void add(const Pulse& state, const void*, std::uint64_t offset, std::span<float> out) noexcept {
@@ -24,15 +26,38 @@ PreparedInstrument prepare(const DeviceState& state, unsigned) {
     const auto bypass = std::get<bool>(*device_value(state, "bypass"));
     const auto width = std::get<std::int32_t>(*device_value(state, "width"));
     const auto amplitude = static_cast<float>(std::get<double>(*device_value(state, "amplitude")));
-    auto pulse = std::make_shared<const Pulse>(Pulse{bypass ? 0.0f : amplitude, width == 7 ? 8u : width == 32 ? 24u : 16u});
+    auto pulse = std::make_shared<const Pulse>(Pulse{bypass ? 0.0f : amplitude, duty(width)});
     return {std::move(pulse), [](const void* configuration, NoteRequest note) {
         return PreparedNote::make<Pulse, add>(note.held_frames, *static_cast<const Pulse*>(configuration));
     }};
 }
+
+
+// API-010: an external provider declares a parameterized mutation and a query without core changes.
+constexpr ParameterDescriptor scale_arguments[]{
+    {"factor", "Factor", "", ParameterKind::continuous, 0, 4, 0.01, 0.5, {}, {}, {}, "Multiplies the amplitude"}};
+constexpr ParameterDescriptor duty_results[]{
+    {"high", "High samples", "samples", ParameterKind::integer, 0, 32, 1, std::int32_t{8}}};
+DeviceState scale(const DeviceOperationContext& context) {
+    auto state = context.state;
+    const auto factor = std::get<double>(context.arguments.front().value);
+    for (auto& parameter : state.parameters)
+        if (parameter.id == "amplitude") parameter.value = std::min(0.75, std::get<double>(parameter.value) * factor);
+    return state;
+}
+std::vector<DeviceParameter> high_samples(const DeviceOperationContext& context) {
+    return {{"high", static_cast<std::int32_t>(duty(std::get<std::int32_t>(*device_value(context.state, "width"))))}};
+}
+constexpr DeviceOperation operations[]{
+    {"scale", "Scale amplitude", "Multiplies the amplitude, limited to its maximum", DeviceOperationKind::mutation,
+     scale_arguments, {}, {}, false, scale},
+    {"duty", "Duty", "Reports how many samples of each cycle are high", DeviceOperationKind::query, {}, duty_results,
+     {}, false, nullptr, high_samples}};
 }
 
 const InstrumentProvider& pulse_fixture() {
-    static const InstrumentProvider provider{"test.pulse", "Test Pulse", 3, parameters, prepare};
+    static const InstrumentProvider provider{"test.pulse", "Test Pulse", 3, parameters, prepare, {}, {}, {}, {},
+                                             device_default_tail_seconds, {}, {}, {}, {}, {}, {}, {}, operations};
     return provider;
 }
 }

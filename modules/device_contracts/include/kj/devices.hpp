@@ -213,6 +213,28 @@ struct RetainedProcessor {
     virtual DeviceState capture() const = 0; // Quiescent owner only.
 };
 
+// API-010 (ADR-036): provider-defined operations, published in discovery and invoked generically.
+// A mutation returns a new state of the same device and runs inside a transaction; a query reads the
+// device state and its bound audio and returns typed results. Both are pure and bounded: no I/O,
+// no threads outliving the call, nothing outside the device's own state.
+enum class DeviceOperationKind { mutation, query };
+struct DeviceOperationContext {
+    const DeviceState& state;                  // Effective state of the target device
+    std::span<const ResolvedAudioAsset> audio; // Bound audio, when the operation reads it
+    std::span<const DeviceParameter> arguments; // Every declared argument, in declaration order
+};
+struct DeviceOperation {
+    std::string_view id, label, description;
+    DeviceOperationKind kind;
+    std::span<const ParameterDescriptor> arguments{};
+    std::span<const ParameterDescriptor> results{}; // Queries only
+    std::string_view preconditions{};
+    bool reads_audio{};
+    DeviceState (*mutate)(const DeviceOperationContext&){};
+    std::vector<DeviceParameter> (*query)(const DeviceOperationContext&){};
+};
+inline constexpr std::size_t device_max_operations = 32;
+
 struct InstrumentProvider {
     std::string_view id, name;
     unsigned schema;
@@ -229,7 +251,19 @@ struct InstrumentProvider {
     bool sparse_parameters{};
     std::function<DeviceState()> initial_state{};
     std::string_view publisher{}, version{}, fingerprint{};
+    std::span<const DeviceOperation> operations{};
 };
+
+// API-010: the declared operation, or an `invalid` error naming no internals.
+const DeviceOperation& provider_operation(const InstrumentProvider&, std::string_view id);
+// Decodes `none` or comma-separated `name=b:1|i:N|f:X` pairs into every declared argument, in
+// declaration order, filling defaults and rejecting unknown, duplicate or invalid values.
+std::vector<DeviceParameter> decode_operation_arguments(const DeviceOperation&, std::string_view encoded);
+std::string encode_operation_arguments(std::span<const DeviceParameter>);
+// Runs a declared operation and checks its output against the declaration: a mutation must return a
+// valid state of the same type and schema, a query exactly its declared results.
+DeviceState run_mutation(const InstrumentProvider&, const DeviceOperation&, const DeviceOperationContext&);
+std::vector<DeviceParameter> run_query(const InstrumentProvider&, const DeviceOperation&, const DeviceOperationContext&);
 
 // Explicit compatibility capability. Only the composition root installs one.
 struct HistoricalInstrument {
