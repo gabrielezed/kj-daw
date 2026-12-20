@@ -2,46 +2,46 @@
 
 | Record | Scope | Status |
 | --- | --- | --- |
-| [ADR-001](0001-build-framework-and-licensing.md) | Build, framework, desktop rendering and licensing | Baseline accepted; licensing updated by ADR-006 |
+| [ADR-001](0001-build-framework-and-licensing.md) | Build, framework, desktop rendering and licensing | Accepted. Licensing superseded by ADR-006 |
 | [ADR-002](0002-model-time-and-identity.md) | Canonical model, time, IDs and module ownership | Baseline accepted |
 | [ADR-003](0003-commands-transactions-and-persistence.md) | Command architecture, transactions and persistence | Baseline accepted |
 | [ADR-004](0004-audio-and-plugin-boundaries.md) | Audio domain, scheduler and plugin hosting | Reference accepted; host proposal |
-| [ADR-005](0005-scripting-and-mcp.md) | Runtime isolation and MCP | Proposal |
+| [ADR-005](0005-scripting-and-mcp.md) | Runtime isolation and MCP | Scripting proposal. MCP part superseded by ADR-009 |
 | [ADR-006](0006-agpl-licensing.md) | KJ license and JUCE open-source licensing option | Owner approved |
 | [ADR-007](0007-desktop-workspace-and-playback.md) | JUCE workspace, transaction routing and playback bridge | Implemented for MIDI |
 | [ADR-008](0008-authorized-local-session-access.md) | Same-session control, Windows IPC and scoped grants | Implemented for Windows |
 | [ADR-009](0009-mcp-same-session-adapter.md) | Official MCP SDK, stdio and authorized live client | Implemented for Windows |
 | [ADR-010](0010-authorized-live-transport.md) | Shared runtime controller, separate scopes and callback publication | Implemented for Windows |
-
 | [ADR-011](0011-immutable-offline-audio-jobs.md) | Revision/candidate ownership, asynchronous rendering and analysis | Implemented for Windows live IPC and core |
 | [ADR-012](0012-recoverable-project-publication.md) | Project writer ownership and recoverable publication | Implemented for local project files |
 | [ADR-013](0013-midi-sources-and-placements.md) | Reusable MIDI sources, placement identity and format 2 | Implemented for single-lane MIDI |
 | [ADR-014](0014-project-timing-maps.md) | Project tempo and meter maps, exact endpoints and format 3 | Implemented for stepped MIDI timing |
 | [ADR-015](0015-native-track-processing.md) | Typed instruments, serial track processing and reference compatibility | Implemented for native MIDI production |
-| [ADR-016](0016-device-provider-boundaries.md) | Explicit provider composition, generic device state and block dispatch | Supersedes concrete device ownership in ADR-015 |
+| [ADR-016](0016-device-provider-boundaries.md) | Explicit provider composition, generic device state and block dispatch | Accepted. Supersedes concrete device ownership in ADR-015 |
 | [ADR-017](0017-immutable-audio-assets.md) | Typed audio manifest and immutable companion store | Implemented for the local asset storage checkpoint |
 | [ADR-018](0018-device-audio-resources.md) | Declared immutable audio resource bindings and preparation | Implemented as a provider-independent contract |
-| [ADR-019](0019-multi-instrument-patterns.md) | Multi-instrument pattern ownership and placement | PATTERN-002 |
+| [ADR-019](0019-multi-instrument-patterns.md) | Multi-instrument pattern ownership and placement | Implemented, PATTERN-002 |
 | [ADR-020](0020-streamed-production-export.md) | Shared production blocks, long occurrence plans and local WAV publication | Implemented |
+| [ADR-021](0021-retained-processors.md) | Retained stereo processing and thread ownership | PARTIAL, RT-001. Admission boundary superseded by ADR-022 |
 | [ADR-022](0022-processor-lifecycle.md) | Owner dispatch, retirement and shutdown | Implemented |
-| [ADR-021](0021-retained-processors.md) | Retained stereo processing and thread ownership | PARTIAL |
-| [ADR-023](0023-vst3-instrument-admission.md) | Windows VST3 admission, immutable catalog views and editor checkpoints | PLUGIN-001 VERIFY |
-| [ADR-024](0024-serial-routing.md) | Serial stereo routing, format 8 and additive discovery | ROUTE-001 |
-| [ADR-025](0025-track-lanes.md) | Format 9 track hierarchy and whole-file audio placement | UX-001 |
-| [ADR-026](0026-desktop-audio-import.md) | Portable desktop audio conversion and shared media budget | ASSET-001 |
-| [ADR-027](0027-track-reparenting.md) | Atomic track subtree moves and routing discovery | UX-001 |
-| [ADR-028](0028-audio-regions-and-track-order.md) | Format 10 audio regions, clip splitting and track ordering | UX-002 |
-| [ADR-029](0029-processor-effects.md) | Processor effects with device state in insert chains | MIX-002 |
-| [ADR-030](0030-automatic-plugin-discovery.md) | Automatic VST3 discovery and loading on first use, replacing the permission step | MIX-002 |
-| [ADR-032](0032-checkpoints-and-variants.md) | Whole-project checkpoints and named variants in a sibling history directory | HISTORY-001 |
-| [ADR-033](0033-audio-device-systems.md) | ASIO and JACK device systems and remembered audio settings | AUDIO-003 |
-| [ADR-034](0034-item-takes.md) | Item takes: take gain and normalization, multiple takes for comping, take FX later | AUDIO-002 |
-| [ADR-035](0035-sampler-editing.md) | Sampler schema 2 editing and audio position hints for generic editors | INST-002 |
+| [ADR-023](0023-vst3-instrument-admission.md) | Windows VST3 admission, immutable catalog views and editor checkpoints | Implemented, PLUGIN-001 VERIFY. Permission step superseded by ADR-030 |
+| [ADR-024](0024-serial-routing.md) | Serial stereo routing, format 8 and additive discovery | Implemented, ROUTE-001 |
+| [ADR-025](0025-track-lanes.md) | Format 9 track hierarchy and whole-file audio placement | Implemented, UX-001 |
+| [ADR-026](0026-desktop-audio-import.md) | Portable desktop audio conversion and shared media budget | Implemented, ASSET-001 |
+| [ADR-027](0027-track-reparenting.md) | Atomic track subtree moves and routing discovery | Implemented, UX-001 |
+| [ADR-028](0028-audio-regions-and-track-order.md) | Format 10 audio regions, clip splitting and track ordering | Implemented, UX-002 |
+| [ADR-029](0029-processor-effects.md) | Processor effects with device state in insert chains | Implemented, MIX-002 |
+| [ADR-030](0030-automatic-plugin-discovery.md) | Automatic VST3 discovery and loading on first use, replacing the permission step | Implemented, MIX-002 |
+| [ADR-031](0031-serial-compensation-proposal.md) | Serial compensation and transport epochs | Owner accepted for phased work. Phase 1 implemented, MIX-002 |
+| [ADR-032](0032-checkpoints-and-variants.md) | Whole-project checkpoints and named variants in a sibling history directory | Implemented, HISTORY-001 |
+| [ADR-033](0033-audio-device-systems.md) | ASIO and JACK device systems and remembered audio settings | Implemented, AUDIO-003 |
+| [ADR-034](0034-item-takes.md) | Item takes: take gain and normalization, multiple takes for comping, take FX later | Implemented, AUDIO-002 |
+| [ADR-035](0035-sampler-editing.md) | Sampler schema 2 editing and audio position hints for generic editors | Implemented, INST-002 |
 | [ADR-036](0036-provider-semantic-operations.md) | Provider-defined semantic operations discovered and invoked generically | Proposed, API-010, pending owner review |
-| [ADR-037](0037-live-musical-history.md) | Scoped musical history and historical observation | Implemented, API-008 review |
-| [ADR-038](0038-host-rendered-derived-media.md) | Host-rendered derived media: public glue rendered and admitted inside one command | Accepted, implemented for API-007 |
-| [ADR-039](0039-device-parameter-semantics.md) | Device parameter semantics, published rules and automation capability | Implemented, DEVICE-001 review |
+| [ADR-037](0037-live-musical-history.md) | Scoped musical history and historical observation | Implemented, API-008 VERIFY |
+| [ADR-038](0038-host-rendered-derived-media.md) | Host-rendered derived media: public glue rendered and admitted inside one command | Implemented, API-007 |
+| [ADR-039](0039-device-parameter-semantics.md) | Device parameter semantics, published rules and automation capability | Implemented, DEVICE-001 VERIFY |
 
-[ADR-031](0031-serial-compensation-proposal.md) defines serial compensation and transport epochs for MIX-002. Accepted by the owner for phased implementation. Phase 1 is implemented.
+Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). None is fully replaced today: where a later record supersedes part of one, the Status column names it.
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

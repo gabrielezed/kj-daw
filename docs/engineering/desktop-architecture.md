@@ -8,7 +8,7 @@ The session controller stores a saved snapshot and compares musical content to r
 
 The Windows Session menu enables an optional [local access gateway](live-protocol.md). The message thread dispatches external edits through the same workspace and publication path as editor actions.
 
-Timeline mapping is common to ruler, painted data, scrolling and hit tests. Arrangement only paints visible track rows and horizontal intersections. Note and velocity data use one painted surface; there are no per-note widgets or subdivisions. Piano roll scans the selected clip per paint, so larger single-clip density and repaint profiling remain follow-up gates. Pattern and asset browsers and the mixer share workspace context. See the [audit](../design/audit.md).
+Timeline mapping is common to ruler, painted data, scrolling and hit tests. Arrangement only paints visible track rows and horizontal intersections. Note and velocity data use one painted surface; there are no per-note widgets or subdivisions. Piano roll scans the selected clip per paint, so larger single-clip density and repaint profiling remain follow-up gates. Pattern and asset browsers and the mixer share workspace context. See the [audit](../archive/desktop-audit-2026-12-17.md).
 
 ## Live playback
 

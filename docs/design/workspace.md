@@ -6,7 +6,7 @@
 
 [Layout](../../modules/ui/workspace/Workspace.cpp) keeps the menu, project, preset tabs and transport persistent. Production uses a 248–420 px local browser and resizable lower panes. The [mixer](../../modules/ui/workspace/Mixer.hpp) sizes whole strips around a fixed inspector and pins group and master. The bank takes priority over an optional compact duplicate. Compare [FL Studio mixer ergonomics](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer.htm) and [REAPER screensets](https://www.reaper.fm/videos.php) for navigation context.
 
-**Historical design proposal.** This is a manual-based workflow study. For subsequent implementation and offscreen evidence see the [December audit](audit.md). Owner visual acceptance remains open.
+**Historical design proposal.** This is a manual-based workflow study. For subsequent implementation and offscreen evidence see the [December audit](../archive/desktop-audit-2026-12-17.md). Owner visual acceptance remains open.
 
 | Reference | Observed convention and inference for KJ |
 | --- | --- |
@@ -47,7 +47,7 @@ The early Windows study recorded a 27 px menu, 52 px transport including inset, 
 
 ## December component specification · proposal
 
-Apply the role table above to the [three studies](layouts.md). Keep the approved light option and equivalent dark semantics. The implementation palette differs as [audited](audit.md). Evaluate both before choosing a default. Use Background for the canvas, Surface for controls and pane headers, secondary text for units, dividers for structure only. Reserve Accent for navigation and selection. Derive a quiet selection wash by mixing 16% accent over the canvas. Check text against the resulting surface. Use warning for pending, error for recording and overload with independent symbols. No gradients or card shadows.
+Apply the role table above to the [three studies](layouts.md). Keep the approved light option and equivalent dark semantics. The implementation palette differs as [audited](../archive/desktop-audit-2026-12-17.md). Evaluate both before choosing a default. Use Background for the canvas, Surface for controls and pane headers, secondary text for units, dividers for structure only. Reserve Accent for navigation and selection. Derive a quiet selection wash by mixing 16% accent over the canvas. Check text against the resulting surface. Use warning for pending, error for recording and overload with independent symbols. No gradients or card shadows.
 
 | Component | Proposed metrics and behavior in logical pixels |
 | --- | --- |
