@@ -192,7 +192,7 @@ constexpr struct MethodInfo {
     {"render.describe", "audio.render", "jobId"},
     {"render.cancel", "audio.render", "jobId"},
     {"render.release", "audio.render", "jobId"},
-    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames [startFrame endFrame]"},
+    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames [startFrame endFrame] [analyzers all|ID,... [bars] [compare renderId]]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
@@ -274,6 +274,13 @@ void describe_channel(juce::DynamicObject& out, const SignalAnalysis& a, unsigne
     }
 }
 
+// ANALYSIS-001: analyzer IDs, versions, stereo requirement and measures with units, from the analyzer table.
+var listening_discovery() {
+    std::ostringstream out;
+    write_listening_analyzers(out);
+    return juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
+}
+
 var describe_job(const AudioJobInfo& job, bool include_result = false) {
     constexpr std::array states{"queued", "running", "completed", "failed", "cancelled", "expired"};
     auto result = object({{"jobId", juce::String(job.id)}, {"kind", job.kind == AudioJobKind::render ? "render" : "analysis"},
@@ -282,6 +289,7 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
     auto* out = result.getDynamicObject();
     if (!job.error.empty()) out->setProperty("error", object({{"code", juce::String(job.error)}}));
     if (!job.render_id.empty()) out->setProperty("renderId", juce::String(job.render_id));
+    if (!job.compare_render_id.empty()) out->setProperty("compareRenderId", juce::String(job.compare_render_id));
     if (!include_result || job.state != AudioJobState::completed) return result;
     out->setProperty("render", describe_render(*job.render));
     if (!job.analysis) return result;
@@ -305,6 +313,7 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
         describe_channel(*out, a, job.requested_bins);
     }
     out->setProperty("range", range);
+    if (job.listening) out->setProperty(job.comparison ? "comparison" : "listening", juce::JSON::parse(juce::String::fromUTF8(job.listening->c_str())));
     return result;
 }
 
@@ -367,6 +376,7 @@ struct LiveSession::Request {
     bool candidate{};
     RenderConfig render_config;
     AnalysisConfig analysis_config;
+    ListeningRequest listening;
     std::string audio_id, checkpoint, action, token, name_arg, destination;
     const HistoryOperation* operation{};
 
@@ -474,6 +484,22 @@ struct LiveSession::Request {
                 if (range == "frames")
                     analysis_config.range = FrameRange{header.integer<std::uint64_t>(), header.integer<std::uint64_t>()};
                 else if (range != "full") throw Error(ErrorCode::invalid, "Invalid analysis range type");
+                if (header.more()) {
+                    if (header.word() != "analyzers") throw Error(ErrorCode::format, "Expected analyzers");
+                    listening.analyzers = parse_listening_analyzers(header.word());
+                    for (bool bars_seen{}; header.more();) {
+                        const auto option = header.word();
+                        if (option == "bars" && !bars_seen && listening.compare_render_id.empty()) {
+                            listening.bars = bars_seen = true;
+                        } else if (option == "compare" && listening.compare_render_id.empty()) {
+                            listening.compare_render_id = header.word();
+                            if (!opaque_id(listening.compare_render_id))
+                                throw Error(ErrorCode::invalid, "Invalid audio job ID");
+                        } else {
+                            throw Error(ErrorCode::format, "Expected bars or compare after analyzers");
+                        }
+                    }
+                }
             }
         }
         header.end();
@@ -1196,7 +1222,9 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                 {"entries", int(AudioJobs::entry_limit)}, {"resultSeconds", int(AudioJobs::lifetime.count() * 60)},
                 {"pcmBytes", number(AudioJobs::pcm_limit)}, {"maxSeconds", int(render_max_seconds)},
                 {"minSampleRateHz", int(render_min_rate)}, {"maxSampleRateHz", int(render_max_rate)},
-                {"maxNoteFrames", number(render_max_note_frames)}, {"maxWaveformBins", int(max_waveform_bins)}})},
+                {"maxNoteFrames", number(render_max_note_frames)}, {"maxWaveformBins", int(max_waveform_bins)},
+                {"maxListeningSegments", int(listening_max_segments)}})},
+            {"listening", listening_discovery()},
             {"checkpointRequires", scope_list(project_read | scope_for("history.read") | audio_render_scope)},
             {"candidateRequires", scope_list(project_read | project_write | audio_render_scope)}}));
 
@@ -1237,7 +1265,8 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                 config.domain = &transport.domain();
                 admitted = audio.submit_render(owner, platform::LocalPipe::random_id(), std::move(source), config);
             } else {
-                admitted = audio.submit_analysis(owner, platform::LocalPipe::random_id(), r.audio_id, r.analysis_config);
+                admitted = audio.submit_analysis(owner, platform::LocalPipe::random_id(), r.audio_id, r.analysis_config,
+                                                 r.listening);
             }
             grant.audio_response = reply(describe_job(admitted));
         } catch (const Error& error) {

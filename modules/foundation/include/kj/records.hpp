@@ -18,6 +18,7 @@ public:
     std::string word();
     std::string name();
     void end();
+    bool more(); // True while fields remain.
 
     template<class Integer>
     Integer integer() {

@@ -45,7 +45,7 @@ Transients, asset analysis and live analysis are deferred. Listening measures ar
 
 Segments: the whole render, or with `--bars` one segment per bar from the project's meter and tempo maps (at most 512), each with ticks, render-relative frames and its 1-based bar. A partial first or last bar is kept, the effect tail beyond the range is not a bar, and the 400 ms and 3 s windows only count when they fit inside a segment. A comparison renders two projects over the same range, requires equal frame counts and reports `a`, `b` and per-measure deltas `b - a`, per segment only when both have the same bars.
 
-Live and MCP exposure (`audio.discover` and `kj_analyze_audio` with an analyzer list), stems and streamed analysis of renders over 120 seconds are the next ANALYSIS-001 increments.
+Live clients find the same table under `listening` in `audio.discover` and add `analyzers all|ID,...`, then optionally `bars` and `compare renderId`, to `analysis.submit` with a `full` range. The compared render must belong to the same grant and have the same length, channels and rate; both stay pinned until the analysis finishes. The result keeps the time-domain fields and adds `listening`, or `comparison` with `compareRenderId`. MCP agents pass `analyzers`, `bars` and `compare_render_id` to `kj_analyze_audio`. Stems and streamed analysis of renders over 120 seconds are the next ANALYSIS-001 increment.
 
 ## Admission, ownership and budgets
 
@@ -76,7 +76,7 @@ Queued cancellation discards inputs without starting work. Running cancellation 
 | --- | --- |
 | `audio.discover` | — |
 | `render.submit` | `revision\|candidate baseRevision sampleRateHz full\|ticks [startTick endTick]` |
-| `analysis.submit` | `renderId waveformBins full\|frames [startFrame endFrame]` |
+| `analysis.submit` | `renderId waveformBins full\|frames [startFrame endFrame] [analyzers all\|ID,... [bars] [compare renderId]]` |
 | `render.list`, `analysis.list` | — |
 | `render.status`, `analysis.status` | `jobId` |
 | `render.describe`, `analysis.result` | `jobId` |

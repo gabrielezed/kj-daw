@@ -4,6 +4,9 @@
 #include <atomic>
 #include <condition_variable>
 #include <functional>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 #include <mutex>
 #include <thread>
 
@@ -31,6 +34,9 @@ struct JobWork {
     std::optional<RenderDescription> render;
     std::shared_ptr<const SignalAnalysis> analysis;
     std::shared_ptr<const SignalAnalysis> right_analysis;
+    std::shared_ptr<const std::string> listening;
+    // Tempo and meter maps of the rendered project, for bar segments.
+    std::shared_ptr<const std::pair<std::vector<TempoPoint>, std::vector<MeterPoint>>> maps;
 };
 
 struct Job {
@@ -45,6 +51,7 @@ struct Job {
         work = {};
         info.analysis.reset();
         info.right_analysis.reset();
+        info.listening.reset();
         info.render.reset();
     }
 };
@@ -155,7 +162,9 @@ struct AudioJobs::Impl {
                     if (work.render) job->info.render = std::move(work.render);
                     job->info.analysis = std::move(work.analysis);
                     job->info.right_analysis = std::move(work.right_analysis);
+                    job->info.listening = std::move(work.listening);
                     job->work.signal = std::move(work.signal);
+                    job->work.maps = std::move(work.maps);
                     job->work.reservation = std::move(work.reservation);
                 }
                 job->expires = published + lifetime;
@@ -200,26 +209,75 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
             signal->effect_tail_frames, signal->effect_tail_truncated, source.checkpoint};
         work.reservation->shrink(frames * sizeof(std::int16_t) * channels);
         work.signal = std::move(signal);
+        work.maps = std::make_shared<const std::pair<std::vector<TempoPoint>, std::vector<MeterPoint>>>(
+            source.project->tempos, source.project->meters);
     };
     return impl_->enqueue(std::move(job));
 }
 
-AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::string render_id, AnalysisConfig config) {
+AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::string render_id, AnalysisConfig config,
+                                        ListeningRequest listening) {
     std::scoped_lock lock(impl_->mutex);
     const auto& input = **impl_->find(owner, render_id, AudioJobKind::render);
     if (!input.work.signal) throw Error(ErrorCode::invalid, "Analysis requires a completed render");
     (void) analysis_range(input.work.signal->audio.frame_count(), config);
+    if (listening.analyzers.empty() && (listening.bars || !listening.compare_render_id.empty()))
+        throw Error(ErrorCode::invalid, "Bars and comparison need listening analyzers");
+    if (!listening.analyzers.empty() && config.range)
+        throw Error(ErrorCode::invalid, "Listening analyzers measure the whole render; choose the range when rendering");
+    for (const auto* analyzer : listening.analyzers)
+        if (analyzer->needs_stereo && !input.work.signal->audio.is_stereo)
+            throw Error(ErrorCode::invalid, "The " + std::string(analyzer->id) + " analyzer requires a production-stereo render");
+    const Job* other{};
+    if (!listening.compare_render_id.empty()) {
+        other = impl_->find(owner, listening.compare_render_id, AudioJobKind::render)->get();
+        if (!other->work.signal) throw Error(ErrorCode::invalid, "Comparison requires a completed render");
+        if (other->work.signal->audio.frame_count() != input.work.signal->audio.frame_count() ||
+            other->work.signal->audio.channels() != input.work.signal->audio.channels() ||
+            other->work.signal->audio.sample_rate != input.work.signal->audio.sample_rate)
+            throw Error(ErrorCode::invalid, "Compared renders need the same length, channels and sample rate");
+    }
     impl_->check();
     auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
     job.info.render_id = std::move(render_id);
     job.info.render = input.info.render;
     job.info.requested_bins = config.bins;
-    job.work.process = [signal = input.work.signal, reservation = input.work.reservation, config](JobWork& work, std::stop_token stop) {
-        // The reservation accounts for this shared PCM even if the render handle is released.
+    job.info.comparison = other != nullptr;
+    job.info.compare_render_id = listening.compare_render_id;
+    job.work.process = [signal = input.work.signal, reservation = input.work.reservation, maps = input.work.maps,
+                        other_signal = other ? other->work.signal : nullptr,
+                        other_reservation = other ? other->work.reservation : nullptr,
+                        other_maps = other ? other->work.maps : nullptr, config,
+                        listening = std::move(listening)](JobWork& work, std::stop_token stop) {
+        // The reservations account for this shared PCM even if the render handles are released.
         (void) reservation;
+        (void) other_reservation;
         work.analysis = std::make_shared<SignalAnalysis>(analyze_signal(signal->audio, config, stop));
         if (signal->audio.is_stereo)
             work.right_analysis = std::make_shared<SignalAnalysis>(analyze_signal(signal->audio, config, stop, 1));
+        if (listening.analyzers.empty()) return;
+        const auto measure = [&](const ReferenceSignal& audio, const auto& timing) {
+            auto segments = listening.bars ? listening_bars(timing->first, timing->second, audio)
+                                           : std::vector<ListeningSegment>{};
+            auto result = listen(audio.audio, listening.analyzers, segments, stop);
+            return std::pair{std::move(segments), std::move(result)};
+        };
+        try {
+            const auto [segments, result] = measure(*signal, maps);
+            std::ostringstream out;
+            out.imbue(std::locale::classic());
+            out << std::setprecision(10);
+            if (other_signal) {
+                const auto [other_segments, other_result] = measure(*other_signal, other_maps);
+                write_listening_comparison(out, result, segments, other_result, other_segments);
+            } else {
+                write_listening(out, result, segments);
+            }
+            work.listening = std::make_shared<const std::string>(out.str());
+        } catch (const Error&) {
+            check_audio_stop(stop);
+            throw;
+        }
     };
     return impl_->enqueue(std::move(job));
 }

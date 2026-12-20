@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/analysis.hpp>
+#include <kj/listening.hpp>
 
 #include <chrono>
 #include <memory>
@@ -31,6 +32,14 @@ struct RenderDescription {
     std::string checkpoint{};
 };
 
+// ANALYSIS-001 (ADR-040): listening analyzers for an analysis job. They measure the whole render, optionally per
+// bar, and optionally compare it with a second completed render of the same owner and length.
+struct ListeningRequest {
+    std::vector<const ListeningAnalyzer*> analyzers;
+    bool bars{};
+    std::string compare_render_id{};
+};
+
 enum class AudioJobKind { render, analysis };
 enum class AudioJobState { queued, running, completed, failed, cancelled, expired };
 
@@ -42,6 +51,9 @@ struct AudioJobInfo {
     std::optional<RenderDescription> render;
     std::shared_ptr<const SignalAnalysis> analysis;
     std::shared_ptr<const SignalAnalysis> right_analysis{};
+    std::shared_ptr<const std::string> listening{}; // JSON from write_listening or write_listening_comparison.
+    bool comparison{};
+    std::string compare_render_id{};
     std::string error;
     unsigned requested_bins{};
     std::uint64_t queue_us{}, run_us{};
@@ -65,7 +77,8 @@ public:
 
     void check_capacity() const;
     AudioJobInfo submit_render(std::string owner, std::string id, RenderSource source, RenderConfig config);
-    AudioJobInfo submit_analysis(std::string owner, std::string id, std::string render_id, AnalysisConfig config);
+    AudioJobInfo submit_analysis(std::string owner, std::string id, std::string render_id, AnalysisConfig config,
+                                 ListeningRequest listening = {});
     AudioJobInfo status(const std::string& owner, const std::string& id, AudioJobKind kind) const;
     std::vector<AudioJobInfo> list(const std::string& owner, AudioJobKind kind) const;
     AudioJobInfo cancel(const std::string& owner, const std::string& id, AudioJobKind kind);

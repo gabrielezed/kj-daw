@@ -126,6 +126,8 @@ async def run_path(args, mcp):
 
             discovery = await call(operator, "audio_discover", session=session)
             assert all(method["granted"] for method in discovery["methods"])
+            analyzer_ids = [analyzer["id"] for analyzer in discovery["listening"]["analyzers"]]
+            assert analyzer_ids[:3] == ["loudness", "bands", "stereo"], discovery["listening"]
             initial = await status()
             base = initial["revision"]
             assert initial["dirty"] and initial["canUndo"] and initial["canRedo"]
@@ -197,6 +199,18 @@ async def run_path(args, mcp):
             refined = await analyze(candidate_id, waveform_bins=16)
             assert refined["measurements"]["peakLinear"] <= objective + 1 / 32767
             assert refined["measurements"]["rmsLinear"] < first["measurements"]["rmsLinear"] < reference["rmsLinear"]
+            # ANALYSIS-001: listening analyzers per bar, and the candidate measured against the baseline.
+            heard = await analyze(baseline_id, analyzers=["loudness", "bands"], bars=True)
+            assert heard["listening"]["analyzers"][0] == {"id": "loudness", "version": 1}
+            assert heard["listening"]["segments"] and heard["listening"]["segments"][0]["bar"] >= 1
+            assert heard["measurements"] == reference
+            compared = await analyze(baseline_id, analyzers=["loudness"], compare_render_id=candidate_id)
+            assert compared["compareRenderId"] == candidate_id
+            assert compared["comparison"]["delta"]["whole"]["loudness.samplePeakDbfs"] < 0
+            await call(operator, "analyze_audio", session=session, render_id=baseline_id, analyzers=["stereo"],
+                       error="invalid")
+            await call(operator, "analyze_audio", session=session, render_id=baseline_id, analyzers=["unknown"],
+                       error="invalid")
             assert await status() == initial
             assert await call(operator, "query", session=session, kind="selection") == selection
             await desktop_step("invariants")

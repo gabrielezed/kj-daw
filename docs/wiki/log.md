@@ -2,6 +2,7 @@
 
 ## 2026-12-20
 
+- Reconciled [render](render.md) with live and MCP listening analyzers on `claude/project-thread-j5g56j`. Windows CI remains open.
 - Reconciled [render](render.md) with ANALYSIS-001 increment 1 on `claude/project-thread-j5g56j`: headless listening analyzers ([ADR-040](../decisions/0040-listening-analysis.md)). Live and MCP exposure remain open.
 - Reconciled [coverage](coverage.md) with the generated [desktop action manifest](../engineering/desktop-actions.md) (API-012) on `claude/project-thread-j5g56j`. Windows CI remains open.
 - Reconciled [coverage](coverage.md) with API-012 on `claude/project-thread-j5g56j`: adapter tests compare every live method with its MCP route and permission. Windows CI remains open.
