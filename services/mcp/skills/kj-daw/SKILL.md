@@ -21,7 +21,7 @@ The `kj` MCP server (`services/mcp`, `python -m kj_mcp`) talks to one open KJ de
 
 - `kj_session_status` gives the current `revision`. Every query page and every transaction is pinned to one base revision, given as an exact decimal string.
 - Use `kj_query` with the same `base` for every page and follow `nextOffset` until it is null. Useful kinds:
-  - `tracks`, `routing` (tracks, groups and the master as channel `0`, with inserts), `production` and `devices` (instruments and parameters)
+  - `tracks`, `routing` (tracks, groups and the master as channel `0`, with inserts, and each track's audio items with fades, gain, mute, reverse, colour, group, take gain and takes), `production` and `devices` (instruments and parameters)
   - `ordinary_clips` (parent track) and `pattern_placements` together give the whole arrangement. `notes` (parent clip) or `source_notes` (parent source) give the notes.
   - `assets` lists audio files and `resources` lists what tracks use.
   - `plugins` lists discovered VST3 classes with `type`, `name`, `publisher`, `kind` and `loaded`.

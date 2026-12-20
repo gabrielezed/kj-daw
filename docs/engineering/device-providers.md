@@ -38,3 +38,26 @@ The third-provider proof adds `tests/providers/test_provider.hpp`, `tests/provid
 [ADR-021](../decisions/0021-retained-processors.md) adds an exclusive stereo track factory with [optional stage affinity](processor-lifecycle.md). Only verification compositions register retained providers. The native production catalog remains unchanged.
 
 Static [stereo effects](../decisions/0024-serial-routing.md) register through DeviceCatalog before publication. Providers own their descriptor, initialization, checked range and memoryless sample kernel. See [Drive](../../providers/native/drive/drive.cpp) and [composition](../../apps/composition/devices.cpp). A second effect meeting this contract requires provider, registration and verification changes only.
+
+## Programmability contract
+
+Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md): an agent discovers and manipulates a device with the same musical depth as a musician, through stable musical semantics rather than private functions, DSP internals or code invocation. This applies to instruments, samplers, effects, analyzers and future third-party extensions. Every exposed mutable parameter must provide the fields below. The status column is the audit of the current `ParameterDescriptor` and discovery output at 79bfdad.
+
+| Required | Current contract | Status |
+| --- | --- | --- |
+| Stable identifier | `id`, unique per provider and schema | Met |
+| Human-readable name | `label` | Met |
+| Semantics | `group` and `binding` hints, the `note` unit; no description field | Gap: DEVICE-001 |
+| Data type | `type`: boolean, integer, continuous, choice | Met |
+| Current value | `devices.tracks` and `resources.tracks` instrument state; `routing.list` processor insert state | Met |
+| Default value | `default` | Met |
+| Valid range | `minimum`, `maximum` | Met |
+| Unit and resolution | `unit`, `step` | Met. Units are free text, not a closed vocabulary. |
+| Enumeration choices | `choices` with value and label | Met |
+| Validation constraints | Range and choice checks are discoverable; provider `validate` cross-field rules (for example Sampler start before end) are enforced but not published | Gap: DEVICE-001 |
+| Parameter dependencies | Not published (for example loop bounds only act in Sustain loop, slices replace key tracking) | Gap: DEVICE-001 |
+| Automation support and limitations | Not published. AUTO-001 automates only mixer levels, pan and continuous processor-effect parameters; instrument parameters cannot be automated. | Gap: DEVICE-001, AUTO-001 |
+
+Higher-level device operations that are more than parameter writes use the provider-defined operation contract proposed in [ADR-036](../decisions/0036-provider-semantic-operations.md). Reuse parameter transactions where they suffice: one atomic batch of `devices.set-parameter` commands already sets a frame-exact sample window or a pair of loop bounds. Every command in a batch is validated against the provider's cross-field rules as it applies, so an agent orders interdependent edits so that each intermediate state is valid (widen a window before narrowing it). DEVICE-002 tracks publishing these rules or validating at the end of the batch.
+
+`[coverage]` in `tests/unit/coverage.cpp` checks every registered parameter of the application catalog for the met rows above, and that each one is writable through the text API and readable through the public state. Extend it when DEVICE-001 adds fields.

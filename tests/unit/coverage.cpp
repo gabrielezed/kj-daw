@@ -1,0 +1,278 @@
+// API-COV-001: automated checks for the Full API Coverage invariant (owner direction of December 20, 2026).
+// The first test is generic over the application catalog: every registered device parameter must publish a
+// complete programmable contract and be writable and readable through the public text API. The sampler tests
+// exercise the native Sampler as the reference case: construct, inspect, validate, preview, render, persist and
+// restore a complete configuration through public operations only, without simulating desktop interaction.
+#include <kj/api.hpp>
+#include <kj/asset_media.hpp>
+#include <kj/composition.hpp>
+#include <kj/native/sampler.hpp>
+#include <kj/persistence.hpp>
+#include <kj/render.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <filesystem>
+#include <iomanip>
+#include <random>
+#include <set>
+#include <sstream>
+
+namespace {
+using namespace kj;
+namespace fs = std::filesystem;
+
+const DeviceCatalog& application() {
+    static const DeviceCatalog catalog = make_application_devices();
+    return catalog;
+}
+
+std::string quote_text(std::string_view text) {
+    std::ostringstream out;
+    out << std::quoted(std::string(text));
+    return out.str();
+}
+
+// The JSON spelling that discovery and instrument state use for a value.
+std::string json_value(const ParameterValue& value) {
+    if (const auto* boolean = std::get_if<bool>(&value)) return *boolean ? "true" : "false";
+    return encode_parameter(value).substr(2);
+}
+
+std::vector<Command> batch(const std::string& text) {
+    std::istringstream input("KJ-EDIT 1\n" + text);
+    return read_batch(input);
+}
+
+std::string set_parameter(TrackId track, std::string_view id, const ParameterValue& value) {
+    return "devices.set-parameter " + std::to_string(track.value) + ' ' + quote_text(id) + ' ' +
+           quote_text(encode_parameter(value)) + '\n';
+}
+
+const Track& track_named(const Project& project, std::string_view name) {
+    const auto found = std::ranges::find(project.tracks, name, &Track::name);
+    REQUIRE(found != project.tracks.end());
+    return *found;
+}
+
+TEST_CASE("Every registered device parameter publishes a complete programmable contract", "[contract][coverage]") {
+    const auto& catalog = application();
+    std::ostringstream discovery;
+    write_discovery(discovery, catalog, Discovery::routing);
+    const auto published = discovery.str();
+
+    for (const auto* provider : catalog.instruments()) {
+        INFO("provider " << provider->id);
+        CHECK(valid_device_id(provider->id));
+        CHECK(provider->id.find('.') != std::string_view::npos);
+        CHECK_FALSE(provider->name.empty());
+        CHECK(provider->schema > 0);
+        CHECK(published.find("\"id\":" + quote_text(provider->id)) != std::string::npos);
+        std::set<std::string_view> ids;
+        for (const auto& parameter : provider->parameters) {
+            INFO("parameter " << parameter.id);
+            CHECK(valid_device_id(parameter.id));
+            CHECK(ids.insert(parameter.id).second);
+            CHECK_FALSE(parameter.label.empty());
+            CHECK(parameter.minimum <= parameter.maximum);
+            CHECK_NOTHROW(validate_parameter(parameter, parameter.initial));
+            if (parameter.kind == ParameterKind::boolean) {
+                CHECK(parameter.minimum == 0);
+                CHECK(parameter.maximum == 1);
+            } else {
+                CHECK(parameter.step > 0);
+            }
+            if (parameter.kind == ParameterKind::choice) {
+                REQUIRE_FALSE(parameter.choices.empty());
+                for (const auto& choice : parameter.choices) {
+                    CHECK_FALSE(choice.label.empty());
+                    CHECK(choice.value >= parameter.minimum);
+                    CHECK(choice.value <= parameter.maximum);
+                }
+            } else {
+                CHECK(parameter.choices.empty());
+            }
+            if (!parameter.binding.empty())
+                CHECK(std::ranges::find(provider->audio_bindings, parameter.binding, &AudioBindingDescriptor::id) !=
+                      provider->audio_bindings.end());
+            // Discovery publishes identity, label, type, unit, range, resolution and default for every parameter.
+            const auto row = published.find("{\"id\":" + quote_text(parameter.id) + ",\"label\":" + quote_text(parameter.label),
+                                            published.find("\"id\":" + quote_text(provider->id)));
+            REQUIRE(row != std::string::npos);
+            const auto end = published.find("]}", row);
+            const auto text = published.substr(row, end - row);
+            CHECK(text.find("\"unit\":" + quote_text(parameter.unit)) != std::string::npos);
+            CHECK(text.find("\"step\":") != std::string::npos);
+            CHECK(text.find("\"default\":" + json_value(parameter.initial)) != std::string::npos);
+        }
+        for (const auto& binding : provider->audio_bindings) {
+            CHECK(valid_device_id(binding.id));
+            CHECK_FALSE(binding.label.empty());
+        }
+
+        // Every parameter is writable through the public text API and readable through the public state query.
+        Session session(Project{"Coverage", 120'000, 1, {}}, catalog);
+        const auto added = session.commit(0, batch("tracks.add \"Device\"\n"));
+        const TrackId track{added.created.front()};
+        std::string edit = "devices.assign-instrument " + std::to_string(track.value) + ' ' + quote_text(provider->id) + '\n';
+        for (const auto& parameter : provider->parameters) edit += set_parameter(track, parameter.id, parameter.initial);
+        const auto committed = session.commit(1, batch(edit));
+        std::ostringstream state;
+        write_instrument_state(state, catalog, committed.state.project->tracks.front().instrument, false, true);
+        for (const auto& parameter : provider->parameters)
+            CHECK(state.str().find(quote_text(parameter.id) + ':' + json_value(parameter.initial)) != std::string::npos);
+    }
+
+    for (const auto* effect : catalog.effects()) {
+        INFO("effect " << effect->id);
+        CHECK(valid_device_id(effect->id));
+        CHECK_FALSE(effect->name.empty());
+        CHECK_FALSE(effect->control.empty());
+        CHECK(effect->minimum <= effect->initial);
+        CHECK(effect->initial <= effect->maximum);
+        CHECK(published.find("\"id\":" + quote_text(effect->id)) != std::string::npos);
+    }
+}
+
+// Percentage of the source frames that selects frame `frame` exactly (ADR-035 snapping).
+double position(std::uint64_t frame, std::uint64_t frames) {
+    return 100.0 * static_cast<double>(frame) / static_cast<double>(frames);
+}
+
+TEST_CASE("Sampler windows address exact source frames for arbitrary lengths", "[contract][coverage][sampler]") {
+    const auto& provider = native::sampler();
+    const auto& catalog = application();
+    for (const std::uint64_t frames : {7919ull, 480'001ull}) {
+        auto data = std::make_shared<std::vector<float>>(frames);
+        for (std::uint64_t i = 0; i < frames; ++i) (*data)[i] = static_cast<float>(i % 1000) / 1000.0f - 0.5f;
+        const std::shared_ptr<const std::vector<float>> source = data;
+        for (const auto& [first, last] : {std::pair<std::uint64_t, std::uint64_t>{1, frames - 1}, {1234, 6789},
+                                          {frames / 3, frames / 3 + 1}, {0, frames}}) {
+            INFO(frames << " frames, window " << first << ".." << last);
+            auto state = catalog.defaults(provider.id);
+            for (auto& [id, value] : state.parameters) {
+                if (id == "start") value = position(first, frames);
+                else if (id == "end") value = position(last, frames);
+                else if (id == "level") value = 0.0;
+                else if (id == "interpolation") value = std::int32_t{0};
+            }
+            const std::array resources{ResolvedAudioAsset{"sample", 8000, 1, *source, source}};
+            const auto prepared = provider.prepare_with_audio(catalog.effective(state), 8000, resources);
+            const auto note = prepared.note({8000, 60, 127, 1});
+            REQUIRE(note.frames == last - first);
+            std::vector<float> output(static_cast<std::size_t>(note.frames));
+            note.add(0, output);
+            CHECK(output.front() == (*source)[first]);
+            CHECK(output.back() == (*source)[last - 1]);
+        }
+    }
+}
+
+struct TestDirectory {
+    fs::path path = fs::current_path() / ("sampler-coverage-" + std::to_string(std::random_device{}()));
+    TestDirectory() { REQUIRE(fs::create_directory(path)); }
+    ~TestDirectory() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+};
+
+TEST_CASE("A complete sampler configuration round trips through public operations, render, persistence and history",
+          "[contract][coverage][sampler]") {
+    const auto& catalog = application();
+    TestDirectory dir;
+    constexpr std::uint64_t frames = 7919;
+    std::vector<float> samples(frames);
+    for (std::uint64_t i = 0; i < frames; ++i) samples[i] = 0.5f * static_cast<float>(std::sin(0.031 * static_cast<double>(i)));
+    Session session(Project{"Sampler coverage", 120'000, 1, {}}, catalog);
+    const Command admit[]{AdmitAudioAsset{"Tone", AssetMedia::create(8000, 1, samples)}};
+    const auto asset = session.commit(0, admit).created_assets.front();
+
+    // Construct: a track and a phrase, then the complete instrument configuration as one atomic batch.
+    const auto setup = session.commit(1, batch("tracks.add \"Sampler\"\nsources.add \"Phrase\" 3840\n"));
+    const TrackId track{setup.created.front()};
+    const auto source = setup.created_sources.front();
+    const std::vector<std::pair<std::string_view, ParameterValue>> configuration{
+        {"start", position(1234, frames)}, {"end", position(6789, frames)},
+        {"fade-in", std::int32_t{2}}, {"fade-out", std::int32_t{3}}, {"reverse", true},
+        {"root", std::int32_t{57}}, {"tune", std::int32_t{3}}, {"fine", std::int32_t{-25}}, {"keytrack", false},
+        {"mode", std::int32_t{2}}, {"loop-start", position(2000, frames)}, {"loop-end", position(6000, frames)},
+        {"crossfade", std::int32_t{5}}, {"slices", std::int32_t{4}},
+        {"attack", std::int32_t{10}}, {"decay", std::int32_t{20}}, {"sustain", 50.0}, {"release", std::int32_t{40}},
+        {"level", -3.0}, {"velocity", std::int32_t{50}}, {"interpolation", std::int32_t{0}},
+    };
+    // The reference case covers every control the provider declares.
+    REQUIRE(configuration.size() == native::sampler().parameters.size());
+    const auto t = std::to_string(track.value);
+    const auto s = std::to_string(source.value);
+    std::string edit = "devices.assign-instrument " + t + " \"kj.sampler\"\n"
+                       "devices.bind-audio " + t + " \"sample\" " + std::to_string(asset.value) + '\n';
+    for (const auto& [id, value] : configuration) edit += set_parameter(track, id, value);
+    edit += "sources.add-note " + s + " 0 1920 57 100\n"
+            "sources.add-note " + s + " 1920 960 58 64\n"
+            "clips.place-source " + s + ' ' + t + " \"Phrase\" 0\n";
+    const auto operations = batch(edit);
+
+    // Preview equals commit, and candidate audio equals committed audio.
+    const RenderConfig render{8000, TickRange{{0}, {3840}}, true};
+    const auto before = session.snapshot();
+    const auto candidate = session.preview(before.revision, operations);
+    CHECK(session.snapshot().project == before.project);
+    const auto committed = session.commit(before.revision, operations);
+    CHECK(*candidate.state.project == *committed.state.project);
+    const auto expected = render_production_signal(*committed.state.project, render, catalog).audio.stereo;
+    CHECK(render_production_signal(*candidate.state.project, render, catalog).audio.stereo == expected);
+    CHECK(std::ranges::any_of(expected, [](std::int16_t sample) { return sample != 0; }));
+
+    // Inspect: the public state query reports the provider, schema, binding and every value exactly.
+    const auto& instrument = track_named(*committed.state.project, "Sampler").instrument;
+    CHECK(instrument.type == "kj.sampler");
+    CHECK(instrument.schema == 2);
+    CHECK(bound_audio_asset(instrument, "sample") == asset);
+    std::ostringstream state;
+    write_instrument_state(state, catalog, instrument, false, true);
+    CHECK(state.str().find("\"audioBindings\":{\"sample\":\"" + std::to_string(asset.value) + "\"}") != std::string::npos);
+    for (const auto& [id, value] : configuration) {
+        INFO("parameter " << id);
+        REQUIRE(device_value(instrument, id));
+        CHECK(*device_value(instrument, id) == value);
+        CHECK(state.str().find(quote_text(id) + ':' + json_value(value)) != std::string::npos);
+    }
+
+    // Validate: invalid values and cross-parameter violations fail atomically without a new revision.
+    const auto revision = session.snapshot().revision;
+    for (const auto* invalid : {"\"loop-start\" \"f:90\"", "\"root\" \"i:128\"", "\"root\" \"f:60\"", "\"mode\" \"i:3\"",
+                                "\"cutoff\" \"f:1\"", "\"start\" \"f:100\""}) {
+        INFO(invalid);
+        const auto rejected = batch(set_parameter(track, "level", -12.0) + "devices.set-parameter " + t + ' ' + invalid + '\n');
+        CHECK_THROWS_AS(session.preview(revision, rejected), Error);
+        CHECK_THROWS_AS(session.commit(revision, rejected), Error);
+        CHECK(session.snapshot().revision == revision);
+        CHECK(session.snapshot().project == committed.state.project);
+    }
+    // Interdependent loop bounds move to a disjoint window in one atomic batch when the batch widens first.
+    const auto moved = session.preview(revision, batch(set_parameter(track, "loop-start", position(500, frames)) +
+                                                      set_parameter(track, "loop-end", position(1500, frames))));
+    CHECK(*device_value(track_named(*moved.state.project, "Sampler").instrument, "loop-end") == ParameterValue{position(1500, frames)});
+
+    // Persist and reopen: identical device state, binding and audio.
+    const auto file = dir.path / "sampler.kj";
+    save_project(file, *committed.state.project);
+    const auto reopened = load_project(file);
+    CHECK(track_named(reopened, "Sampler").instrument == instrument);
+    REQUIRE(reopened.assets.front().availability() == AssetAvailability::available);
+    CHECK(render_production_signal(reopened, render, catalog).audio.stereo == expected);
+
+    // Restore through shared history.
+    const auto undone = session.undo(revision);
+    CHECK(undone.project->tracks == before.project->tracks);
+    CHECK(undone.project->sources == before.project->sources);
+    // Undo keeps the ID allocators, so identities are never reused; the musical state is the earlier one.
+    CHECK(undone.project->pattern_placements == before.project->pattern_placements);
+    const auto redone = session.redo(undone.revision);
+    CHECK(*redone.project == *committed.state.project);
+    CHECK(render_production_signal(*redone.project, render, catalog).audio.stereo == expected);
+}
+
+} // namespace

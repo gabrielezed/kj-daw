@@ -13,6 +13,136 @@ from conformance import parameters
 from live_workflow import desktop, invoke, marker, op, step
 
 
+async def pages(tool, kind, base):
+    items, offset = [], 0
+    while offset is not None:
+        page = await tool("query", kind=kind, base=base, offset=offset, limit=50)
+        items += page["items"]
+        offset = page["nextOffset"]
+    return items
+
+
+def close(left, right):
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    return abs(float(left) - float(right)) <= 1e-9 * max(1.0, abs(float(right)))
+
+
+def encoded(row, value):
+    """Encode a value for devices.set-parameter from its discovered parameter type."""
+    if row["type"] == "boolean":
+        return "b:1" if value else "b:0"
+    if row["type"] == "continuous":
+        return f"f:{float(value)!r}"
+    return f"i:{int(value)}"
+
+
+async def sampler_configuration(tool, measure, base, provider, binding, assets):
+    """API-COV-001: construct, validate, preview, render and inspect a complete Sampler through MCP only."""
+    rows = {row["id"]: row for row in provider["parameters"]}
+    frames = int(assets[1]["frames"])
+
+    def position(frame):
+        # A position parameter is a percentage of the bound asset's frames (ADR-035).
+        return 100.0 * frame / frames
+
+    first, last = frames // 7, frames - frames // 5
+    loop_first, loop_last = frames // 4, frames // 2
+    wanted = {
+        "start": position(first), "end": position(last), "fade-in": 2, "fade-out": 3, "reverse": True,
+        "root": 57, "tune": 3, "fine": -25, "keytrack": False, "mode": 2,
+        "loop-start": position(loop_first), "loop-end": position(loop_last), "crossfade": 5, "slices": 4,
+        "attack": 10, "decay": 20, "sustain": 50.0, "release": 40, "level": -3.0, "velocity": 50, "interpolation": 0,
+    }
+    # The workflow covers every control the provider publishes, and only values inside the published ranges.
+    assert set(wanted) == set(rows), sorted(set(rows) ^ set(wanted))
+    for key, value in wanted.items():
+        row = rows[key]
+        assert row["label"] and "unit" in row and "default" in row and "step" in row, row
+        if row["type"] != "boolean":
+            assert row["minimum"] <= value <= row["maximum"], (key, value, row)
+        if row["type"] == "choice":
+            assert value in [choice["value"] for choice in row["choices"]], (key, row)
+    assert all(rows[key].get("binding") == binding["id"] for key in ("start", "end", "loop-start", "loop-end"))
+
+    added = await tool("commit_transaction", base=base, operations=[op("tracks.add", name="MCP Sampler")])
+    track, revision = added["created"][0], added["revision"]
+    phrase = await tool("commit_transaction", base=revision,
+                        operations=[op("sources.add", name="MCP Sampler phrase", length=3840)])
+    source, revision = phrase["createdSources"][0], phrase["revision"]
+    edits = [
+        op("devices.assign-instrument", track=track, type=provider["id"]),
+        op("devices.bind-audio", track=track, binding=binding["id"], asset=assets[1]["id"]),
+        *[op("devices.set-parameter", track=track, parameter=key, value=encoded(rows[key], value))
+          for key, value in wanted.items()],
+        op("sources.add-note", source=source, start=0, duration=1920, pitch=57, velocity=100),
+        op("sources.add-note", source=source, start=1920, duration=960, pitch=58, velocity=64),
+        op("clips.place-source", source=source, track=track, name="MCP Sampler phrase", start=0),
+    ]
+    assert len(edits) <= 64
+
+    # Validation fails atomically and leaves the revision unchanged, including cross-parameter constraints.
+    level = op("devices.set-parameter", track=track, parameter="level", value="f:-12.0")
+    for invalid in (("loop-start", "f:99.0"), ("root", "i:128"), ("root", "f:60.0"), ("mode", "i:3"), ("cutoff", "f:1.0")):
+        rejected = edits[:2 + len(wanted)] + [level, op("devices.set-parameter", track=track, parameter=invalid[0],
+                                                       value=invalid[1])]
+        await tool("preview_transaction", base=revision, operations=rejected, error="invalid")
+    await tool("query", kind="assets", base=revision, limit=1)  # A changed revision would be a conflict.
+
+    preview = await tool("preview_transaction", base=revision, operations=edits)
+    baseline = await measure(revision)
+    expected = await measure(revision, edits)
+    assert expected != baseline
+    committed = await tool("commit_transaction", base=revision, operations=edits)
+    assert preview["candidateRevision"] == committed["revision"]
+    current = committed["revision"]
+    assert await measure(current) == expected
+
+    # Inspect: the device and resource queries report the provider, binding and every value.
+    instrument = next(row for row in await pages(tool, "resources", current) if row["id"] == track)["instrument"]
+    assert instrument["deviceType"] == provider["id"] and instrument["available"], instrument
+    assert instrument["audioBindings"][binding["id"]] == assets[1]["id"]
+    for key, value in wanted.items():
+        assert close(instrument["parameters"][key], value), (key, instrument["parameters"][key], value)
+    return {"track": track, "before": revision, "current": current, "expected": expected, "baseline": baseline,
+            "parameters": instrument["parameters"]}
+
+
+async def sampler_history(tool, measure, sampler):
+    """Undo and redo the MCP sampler configuration after the desktop saved and reopened it."""
+    undone = await tool("undo", base=sampler["current"])
+    assert await measure(undone["revision"]) == sampler["baseline"]
+    instrument = next(row for row in await pages(tool, "devices", undone["revision"])
+                      if row["id"] == sampler["track"])["instrument"]
+    assert instrument["deviceType"] != "kj.sampler" or instrument["parameters"] != sampler["parameters"]
+    redone = await tool("redo", base=undone["revision"])
+    assert await measure(redone["revision"]) == sampler["expected"]
+    instrument = next(row for row in await pages(tool, "devices", redone["revision"])
+                      if row["id"] == sampler["track"])["instrument"]
+    assert all(close(instrument["parameters"][key], value) for key, value in sampler["parameters"].items())
+    return redone["revision"]
+
+
+async def item_state(tool, base, track, asset):
+    """API-006: every persistent audio item property written through MCP is readable through routing."""
+    frames = min(int(asset["frames"]), 4000)
+    added = await tool("commit_transaction", base=base, operations=[
+        op("audio-regions.add", track=track, asset=asset["id"], start=0, offset=0, frames=frames)])
+    region, revision = added["created"][0], added["revision"]
+    edited = await tool("commit_transaction", base=revision, operations=[
+        op("audio-regions.set-fades", region=region, fadeIn=100, fadeOut=200),
+        op("audio-regions.set-properties", region=region, gain=-300, muted=1, reversed=1, colour=0x336699),
+        op("audio-regions.set-group", region=region, group=7),
+        op("audio-regions.set-take-gain", region=region, gain=450),
+        op("audio-regions.add-take", region=region, asset=asset["id"], offset=0, select=0),
+    ])
+    channel = next(row for row in await pages(tool, "routing", edited["revision"]) if row["id"] == track)
+    item = next(row for row in channel["regions"] if row["id"] == region)
+    assert (item["fadeIn"], item["fadeOut"], item["gain"], item["muted"], item["reversed"]) == (100, 200, -300, True, True), item
+    assert (item["colour"], item["group"], item["takeGain"], item["take"]) == (0x336699, 7, 450, 0), item
+    assert [(take["asset"], take["offsetFrames"]) for take in item["takes"]] == [(asset["id"], "0")], item
+
+
 async def run(args):
     args.reports.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="assets-mcp-", dir=args.reports))
@@ -99,6 +229,11 @@ async def run(args):
             original_again = await tool("undo", base=undone["revision"])
             assert await measure(original_again["revision"]) == baseline
             await step(directory, "assets-undone", app)
+            sampler = await sampler_configuration(tool, measure, original_again["revision"], provider, binding, assets)
+            await step(directory, "assets-sampler-saved", app)
+            current = await sampler_history(tool, measure, sampler)
+            await item_state(tool, current, sampler["track"], assets[1])
+            await step(directory, "assets-sampler-done", app)
             assert app.wait(timeout=5) == 0
             (directory / "sample-measurements.json").write_text(json.dumps({
                 "baseline": baseline, "candidateAndCommitted": expected, "assets": assets,

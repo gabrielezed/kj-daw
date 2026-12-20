@@ -855,9 +855,20 @@ juce::var LiveSession::dispatch(const Request& r) {
             if (index < project.tracks.size()) {
                 const auto& t = project.tracks[index];
                 juce::Array<var> regions;
-                for (const auto& region : t.regions)
+                for (const auto& region : t.regions) {
+                    // API-006: every persistent item property is readable, so agents can read before a write.
+                    // The active take is the region's own asset, offset and take gain; `takes` holds the alternates.
+                    juce::Array<var> takes;
+                    for (const auto& take : region.takes)
+                        takes.add(object({{"asset", number(take.asset.value)}, {"offsetFrames", number(take.offset)},
+                            {"gain", take.gain}}));
                     regions.add(object({{"id", number(region.id.value)}, {"asset", number(region.asset.value)},
-                        {"start", tick_value(region.start)}, {"offsetFrames", number(region.offset)}, {"frames", number(region.frames)}}));
+                        {"start", tick_value(region.start)}, {"offsetFrames", number(region.offset)}, {"frames", number(region.frames)},
+                        {"fadeIn", static_cast<juce::int64>(region.fade_in)}, {"fadeOut", static_cast<juce::int64>(region.fade_out)},
+                        {"gain", region.gain}, {"muted", region.muted}, {"reversed", region.reversed},
+                        {"colour", static_cast<juce::int64>(region.colour)}, {"group", static_cast<juce::int64>(region.group)},
+                        {"takeGain", region.take_gain}, {"take", static_cast<juce::int64>(region.take)}, {"takes", takes}}));
+                }
                 const auto* lead = t.regions.empty() ? nullptr : &t.regions.front();
                 return object({{"kind", "track"}, {"id", number(t.id.value)}, {"name", juce::String(t.name)},
                     {"parent", number(t.parent.value)}, {"audioAsset", number(lead ? lead->asset.value : 0)},

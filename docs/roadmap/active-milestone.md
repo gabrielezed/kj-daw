@@ -11,3 +11,5 @@ Owner follow-up on ed4982c extends UX-001 to named tracks and subtracks, bottom 
 UX-001 and ASSET-001 now include editable transport BPM, multi-format import and full-song [Windows checks](../verification/windows-workspace.md#inline-bpm-and-full-song-import). Review exact restoration and alignment with owner files.
 
 PR #16 includes #17. Verify format 10 region edits, automatic discovery and retained track, group and master effects. Prioritize master-only save protection, then bounded compensation, discontinuities and cascaded tails. See [backlog](backlog.md).
+
+From December 20, 2026 the [coverage assessment](../agents/coverage-assessment.md) is part of this milestone's acceptance for every new feature (API-COV-001), and the [remediation sequence](README.md#coverage-remediation-sequence) runs alongside it.

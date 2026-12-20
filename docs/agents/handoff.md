@@ -17,6 +17,10 @@ Use `codex/mix-002-foundation` from integrated e76c0cc. PRs #13 through #17 are 
 
 INST-002 continues on `claude/project-thread-aatrhr` ([ADR-035](../decisions/0035-sampler-editing.md)). Engine, migration and the generic waveform markers are covered by `[sampler]` unit tests and by the asset desktop workflow, run under Xvfb on Linux. Still needed on Windows: listening to loops, crossfades, slices and cubic interpolation, marker dragging with a real mouse and DPI scaling. Next candidates: a retained sampler processor for filter, choke, stereo output and pitch bend, then transient slicing and root detection as analysis extensions.
 
+## Full API coverage
+
+Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) is recorded in the charter, AGENTS.md, the [API contract](../specifications/05-universal-api.md#full-api-coverage-invariant) and the [coverage assessment](coverage-assessment.md) gate. Work is on `claude/project-thread-j5g56j`. Verify `assets_workflow.py` (complete Sampler configuration and `item_state`) on the Windows CI MCP step. Then follow the [remediation sequence](../roadmap/README.md#coverage-remediation-sequence): API-008, API-007 and API-009, DEVICE-001 and DEVICE-002, then API-010 after owner review of ADR-036. Every new feature records a coverage assessment in its PR.
+
 ## Next checks
 
 Review Concrete36 in Mixing and Arc in Production. Confirm long channel labels, keyboard focus after switches, screen-reader traversal, native DPI changes and listening with the owner. Keep physical evidence separate from synthetic captures. Dark is the default theme and light remains selectable. Continue MIX-002 from integrated main. Keep PR #18 documentation-only pending owner integration.

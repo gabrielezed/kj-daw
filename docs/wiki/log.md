@@ -1,5 +1,9 @@
 # Knowledge maintenance
 
+## 2026-12-20
+
+- Owner direction: [agent-native architecture and full API coverage](../reference/owner-direction-2026-12-20.md). Added [coverage](coverage.md) from the source audit at 79bfdad. Reconciled [clients](clients.md) with the 92-operation routing profile and the complete audio item read (API-006). Constraints live in the [charter](../../PROJECT_VISION.md) and [API contract](../specifications/05-universal-api.md#full-api-coverage-invariant), not in the wiki.
+
 ## 2026-12-19
 
 - AUDIO-002 takes and comping (ADR-034 phase 2), project format 16, `audio-regions.add-take`, `.select-take`, `.remove-take`.

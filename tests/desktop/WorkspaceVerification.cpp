@@ -2157,8 +2157,30 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 require(state.view.project->tracks == initial->tracks && state.view.project->sources == initial->sources &&
                         state.view.project->assets == initial->assets, "External undo did not restore the asset project");
             });
+            // API-COV-001: a complete Sampler configuration made only through MCP persists exactly.
+            const auto sampler_track = [&]() -> const Track& {
+                const auto& tracks = state.view.project->tracks;
+                const auto found = std::ranges::find(tracks, std::string("MCP Sampler"), &Track::name);
+                require(found != tracks.end(), "The MCP sampler track is absent from the workspace");
+                return *found;
+            };
+            DeviceState configured;
+            checkpoint("assets-sampler-saved", [&] {
+                configured = sampler_track().instrument;
+                require(configured.type == "kj.sampler" && configured.schema == 2 && !configured.audio_bindings.empty(),
+                        "The MCP sampler configuration did not reach the workspace");
+                state.save(saved.getFullPathName().toWideCharPointer());
+                const auto reopened = load_project(saved.getFullPathName().toWideCharPointer());
+                const auto found = std::ranges::find(reopened.tracks, std::string("MCP Sampler"), &Track::name);
+                require(found != reopened.tracks.end() && found->instrument == configured,
+                        "The saved sampler configuration differs after reopening");
+            });
+            checkpoint("assets-sampler-done", [&] {
+                require(sampler_track().instrument == configured, "External redo did not restore the sampler configuration");
+            });
             stop_live();
-            report_file.replaceWithText("PASS: resource-aware MCP edits updated the desktop workspace and shared undo.");
+            report_file.replaceWithText("PASS: resource-aware MCP edits updated the desktop workspace and shared undo. "
+                                        "A complete MCP sampler configuration saved, reopened and survived undo and redo.");
             return 0;
         }
         if (production) {
