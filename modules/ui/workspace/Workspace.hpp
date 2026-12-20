@@ -198,7 +198,6 @@ private:
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
     VersionsPanel* versions_panel{};
     bool keep_track_layout{};
-    std::string version_base; // Checkpoint the working state was opened from.
     void show_versions();
     void refresh_versions();
     bool version_action(const std::function<void(ProjectStorage&)>& action);

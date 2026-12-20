@@ -3,9 +3,9 @@
 - ID: render
 - Category: system
 - Scope: Profiles, immutable jobs and WAV publication
-- Reviewed: e76c0cc38ed033eb5be71890da3372f1bc02939f
+- Reviewed: b1fec5aa0fd391a1db218a954412c4197c60a605
 - Implementation: implemented
-- Evidence: [Long WAV](../verification/windows-production-export.md) and [candidate isolation](../verification/windows-vst3-instruments.md) exercise different budgets. [Routing checks](../verification/windows-routing.md) cover the serial subset.
+- Evidence: [Long WAV](../verification/windows-production-export.md) and [candidate isolation](../verification/windows-vst3-instruments.md) exercise different budgets. [Routing checks](../verification/windows-routing.md) cover the serial subset. [Windows history and sampler checks](../verification/windows-musical-history.md) cover the independent client.
 - Sources: [Render](../../modules/audio/render.cpp), [ADR-020](../decisions/0020-streamed-production-export.md), [profiles](../engineering/render-analysis.md)
 - Related: [Playback](playback.md) · [Clients](clients.md)
 - Limits: A retained analysis job has tighter limits than local export.
@@ -23,3 +23,5 @@ The [arrangement extent](../engineering/timing-maps.md) includes clips and whole
 Production stereo includes [prepared routes](../../modules/audio/playback.cpp), including the optional parallel send. Unavailable inserts pass through. Reference mono cannot verify their contribution.
 
 [Effect preparation](../../modules/audio/processor_track.hpp) sums serial insert tails along each track, group and master path and takes the longest path, capped at ten seconds in total. Unknown tails consume the cap and are reported as truncated. Reported effect delay is compensated. Renders drain D extra frames and report `compensationFrames`.
+
+Check the source identity too. A historical render carries its immutable checkpoint ID alongside the current base revision. A hypothetical edit also carries a candidate ID. [Historical jobs](../specifications/08-version-control.md#live-musical-history-v1) leave current music untouched.

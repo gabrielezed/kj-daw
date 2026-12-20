@@ -359,6 +359,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     label(status, "", 12);
     label(device_label, "Audio inactive", 12);
     state.changed = [this] { refresh(); };
+    state.history_changed = [this] { refresh_versions(); };
+    state.history_busy = [this] {
+        return asset_busy || export_busy || applying_device || applying_fx || fx_editor_window || state.editor_pending();
+    };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
@@ -729,13 +733,13 @@ void Workspace::refresh() {
     if (current_generation != state.generation) {
         if (!keep_track_layout) {
             arrangement.reset_track_heights();
-            version_base.clear();
+            state.version_base.clear();
         }
         keep_track_layout = false;
         refresh_versions();
         track_name.setVisible(false);
         current_generation = state.generation;
-        juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
+        if (!state.live_restore) juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
             if (guard) guard->load_project_plugins();
         });
         close_properties();
@@ -1316,7 +1320,7 @@ void Workspace::dispatch(int action) {
         else if (action == save_checkpoint) {
             const auto name = "Checkpoint " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H:%M").toStdString();
             if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
-                version_base.clear();
+                state.version_base.clear();
                 report("Checkpoint saved  /  " + juce::String(name), false);
             }
         }
@@ -2324,6 +2328,7 @@ bool Workspace::version_action(const std::function<void(ProjectStorage&)>& actio
     if (!synchronize_device(false)) return false;
     try {
         action(*owner);
+        ++state.history_epoch;
     } catch (const std::exception& e) {
         report(e.what());
         refresh_versions();
@@ -2339,7 +2344,7 @@ void Workspace::open_version(ProjectStorage& owner, const std::string& id) {
     auto project = owner.open_version(id);
     keep_track_layout = true;
     state.restore_version(std::move(project));
-    version_base = id;
+    state.version_base = id;
 }
 
 void Workspace::refresh_versions() {
@@ -2367,14 +2372,14 @@ void Workspace::show_versions() {
     window->escape_closes = true;
     window->setBackgroundColour(theme.colors.panel);
     auto* panel = new VersionsPanel(theme);
-    const auto head = [this](ProjectStorage& owner) {
+    const auto head = [](ProjectStorage& owner, const std::string& name) {
         const auto history = owner.versions();
-        const auto current = std::ranges::find(history.variants, history.current, &Variant::name);
+        const auto current = std::ranges::find(history.variants, name, &Variant::name);
         return current == history.variants.end() ? std::string{} : current->head;
     };
     panel->save_checkpoint = [this](const std::string& name) {
         if (version_action([&](ProjectStorage& owner) { owner.checkpoint(*state.view.project, name, "desktop"); })) {
-            version_base.clear();
+            state.version_base.clear();
             if (versions_panel) versions_panel->clear_name();
             report("Checkpoint saved  /  " + juce::String(name), false);
         }
@@ -2386,21 +2391,20 @@ void Workspace::show_versions() {
     panel->select_variant = [this, head](const std::string& name) {
         version_action([&](ProjectStorage& owner) {
             owner.checkpoint(*state.view.project, "Before switching variant", "desktop");
-            owner.select_variant(name);
-            version_base.clear();
-            if (const auto id = head(owner); !id.empty()) {
-                keep_track_layout = true;
-                state.restore_version(owner.open_version(id));
-            }
+            if (const auto id = head(owner, name); !id.empty()) {
+                auto project = owner.open_version(id);
+                const juce::ScopedValueSetter keep(keep_track_layout, true);
+                state.restore_version(std::move(project), name);
+            } else owner.select_variant(name);
             report("Variant  /  " + juce::String(name), false);
         });
     };
     // A new variant continues from the open version, or from the current head, and keeps the working state.
     panel->new_variant = [this](const std::string& name, const std::string&) {
         if (version_action([&](ProjectStorage& owner) {
-            owner.create_variant(name, version_base);
+            owner.create_variant(name, state.version_base);
             owner.checkpoint(*state.view.project, name, "desktop");
-            version_base.clear();
+            state.version_base.clear();
         })) {
             if (versions_panel) versions_panel->clear_name();
             report("New variant  /  " + juce::String(name), false);

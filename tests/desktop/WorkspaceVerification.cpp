@@ -2039,7 +2039,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const Note tone{{3}, {{0}, {7680}, 69, 100}};
         require(!fixture.exists() && !saved.exists(), "Use a fresh isolated live verification directory");
         const auto production = mode == "--verify-production-live";
-        const auto asset_workflow = mode == "--verify-assets-live";
+        const auto history_workflow = mode == "--verify-history-live";
+        const auto asset_workflow = history_workflow || mode == "--verify-assets-live";
         const auto rack_workflow = mode == "--verify-rack-live";
         const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                                  .getSiblingFile(asset_workflow || rack_workflow ? "after-hours.kj" :
@@ -2113,6 +2114,37 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             require(pending.has_value(), "Expected an IPC pairing request");
             live.decide(pending->ticket, true, write);
         };
+        if (history_workflow) {
+            checkpoint("ordinary", [&] { approve(false); });
+            checkpoint("historian", [&] { approve(false); });
+            checkpoint("save", [&] { state.save(saved.getFullPathName().toWideCharPointer()); });
+            checkpoint("peer", [&] { approve(false); });
+            const auto pending = state.editor_pending;
+            checkpoint("pending", [&] { state.editor_pending = [] { return true; }; });
+            checkpoint("settled", [&] { state.editor_pending = pending; });
+            checkpoint("returned", [&] {
+                require(*initial == *state.view.project && !state.history_available(false) && !state.dirty(),
+                        "Switching did not restore the clean original arrangement");
+                approve(false);
+            });
+            checkpoint("reopen", [&] {
+                state.replace(Project{"Empty", 120'000, 1, {}});
+                require(load(saved) && state.writer(), "Cannot reopen versioned project");
+            });
+            checkpoint("reopened", [&] { approve(false); });
+            checkpoint("opened", [&] {
+                require(state.dirty() && *initial != *state.view.project && !state.history_available(false),
+                        "Opening a checkpoint must be unsaved with fresh undo");
+                approve(false);
+            });
+            checkpoint("finish", [&] {
+                require(load_project(saved.getFullPathName().toWideCharPointer()) == *initial,
+                        "History modified the published file");
+            });
+            stop_live();
+            report_file.replaceWithText("PASS: authorized musical history, replacement and reopen");
+            return 0;
+        }
         if (rack_workflow) {
             checkpoint("rack-read", [&] { approve(false); });
             checkpoint("rack-write", [&] { approve(false); });

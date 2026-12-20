@@ -34,7 +34,7 @@ Example request:
 
 > Inspect the selected MIDI clip and propose a rhythmically varied arpeggio from its existing pitches. Preserve the original material. Explain the planned timing and accent pattern, preview the ordered changes, and wait for me to authorize the actual edit.
 
-To apply a variation, the agent can first create a separate clip, read the returned ID and new revision, then preview and commit notes in that clip as a second transaction. Choose an appropriate placement and preserve the original clip. Batch-local ID references and persistent semantic variants are future work. The preview receipt reports an observed revision, candidate revision and provisional allocated IDs. It is not a full diff or audio preview.
+To apply a variation, the agent can first create a separate clip, read the returned ID and new revision, then preview and commit notes in that clip as a second transaction. Choose an appropriate placement and preserve the original clip. Batch-local ID references and semantic combination remain future work. The preview receipt reports an observed revision, candidate revision and provisional allocated IDs. It is not a full diff or audio preview.
 
 After an approved edit, inspect the arrangement, play in KJ, press Ctrl+Z and check the restored state with the agent. Ctrl+Shift+Z redoes the edit. Save As to a disposable location and reopen to verify data and grant invalidation. End access with `kj_disconnect` or **Session → Revoke All Access**. **Disable Local Access** closes the endpoint. A pending request can be denied or allowed to expire. Closing a healthy adapter attempts a bounded disconnect. After hard termination use the desktop revoke action, or let its grant expire.
 
@@ -49,6 +49,7 @@ Use an interactive Codex session that can prompt you for approval of MCP tool ca
 | `kj_discover_operations` | List all operation names. Pass an operation name to retrieve its field schema, bounds, units, permission and errors. |
 | `kj_query` | Query `tracks`, `clips`, `notes`, `sources`, `source_notes`, `tempos`, `meters`, `timing` or `selection`. Use the same session and base for revisioned pages. Clips take a track ID, notes a clip ID, and source notes a source ID as `parent`. For `timing` pass an absolute `tick` and optional `sample_rate_hz` (defaults to 48,000). |
 | `kj_preview_transaction`, `kj_commit_transaction` | Submit a session, base revision, and ordered `{name, fields}` objects. Preview is isolated. Commit requires edit scope and publishes one atomic revision. |
+| `kj_history` | Discover and invoke [durable history actions](../specifications/08-version-control.md#live-musical-history-v1). Use optional `checkpoint` on project pages and renders. |
 | `kj_undo`, `kj_redo` | Move one step in shared desktop history against the supplied session and base. |
 | `kj_resolve_write` | Inspect status and musical state first. Choose `discard` to clear a pending receipt, or explicitly `retry` the same payload and ID. A retry can apply an originally unadmitted write. |
 

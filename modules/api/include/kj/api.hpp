@@ -8,6 +8,27 @@ namespace kj {
 
 inline constexpr unsigned api_version = 1;
 
+// Durable history operations live outside the musical command batch. Each wire
+// request also carries a working revision, and all except context pin the history token.
+struct HistoryOperation {
+    const char* name;
+    const char* permission;
+    const char* fields;
+    bool mutation;
+};
+inline constexpr HistoryOperation history_operations[]{
+    {"context", "history.read", "", false},
+    {"checkpoints", "history.read", "offset:offset limit:limit", false},
+    {"variants", "history.read", "offset:offset limit:limit", false},
+    {"inspect", "history.read", "checkpoint:digest", false},
+    {"checkpoint", "history.checkpoint", "name:string", true},
+    {"create", "history.manage", "name:string", true},
+    {"rename", "history.manage", "name:string to:string", true},
+    {"remove", "history.manage", "name:string", true},
+    {"select", "history.restore", "name:string", true},
+    {"open", "history.restore", "checkpoint:digest", true},
+};
+
 std::vector<Command> read_batch(std::istream& stream);
 enum class Discovery { legacy, timing, production, devices, assets, patterns, routing };
 void write_discovery(std::ostream&, const DeviceCatalog& = empty_device_catalog, Discovery = Discovery::timing);
