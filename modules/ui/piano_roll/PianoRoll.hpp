@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include <map>
 #include <optional>
 
 namespace kj::ui {
@@ -10,7 +11,9 @@ class PianoRoll final : public juce::Component {
 public:
     PianoRoll(WorkspaceState& model, Theme& appearance) : state(model), theme(appearance) {
         setTitle("Piano roll and velocity editor");
-        setDescription("Click the grid to create a note, or the keys to audition a pitch. Drag notes or their right edges. Shift-drag to select in a rectangle.");
+        setDescription("Click the grid to create a note, or the keys to audition a pitch. Drag notes or their right edges. "
+                       "Shift-drag to select in a rectangle. The computer keyboard plays notes: Z to / is the lower octave, "
+                       "Q to P the upper one, Page Up and Page Down change octave and Ctrl+E records the keys you play.");
         setWantsKeyboardFocus(true);
         setMouseClickGrabsKeyboardFocus(true);
     }
@@ -19,6 +22,10 @@ public:
     std::function<void(unsigned, unsigned)> audition;
     std::function<void(juce::Point<int>)> properties;
     std::function<void(const juce::String&)> report;
+    // True while the transport plays, so recorded keys follow the play cursor instead of the step cursor.
+    std::function<bool()> playing;
+    // Called when the typing keyboard, recording or octave state changes, so the toolbar can follow.
+    std::function<void()> modes_changed;
     Timeline timeline{0, 94, 18};
     Tick playhead{};
     bool arrangement_context{true};
@@ -45,6 +52,8 @@ public:
         shown_source = source;
         shown_generation = state.generation;
         cancel();
+        release_all_keys(false);
+        step_cursor = 0;
         timeline.offset = 0;
         int middle = 64;
         int highest = 64;
@@ -76,7 +85,8 @@ public:
             text(g, "Select a MIDI clip or pattern to edit its notes", {14, 42, getWidth() - 28, 22}, p.muted);
             return;
         }
-        text(g, "PITCH", {11, 0, keyboard_width - 12, ruler_height}, p.muted, 11, true);
+        text(g, typing_keyboard ? "KEYS " + pitch_name(keyboard_base) : juce::String("PITCH"),
+             {11, 0, keyboard_width - 12, ruler_height}, typing_keyboard ? p.accent : p.muted, 11, true);
         {
             juce::Graphics::ScopedSaveState guard(g);
             g.reduceClipRegion(0, ruler_height, getWidth(), notes_bottom() - ruler_height);
@@ -89,7 +99,7 @@ public:
                     g.setColour(p.muted.interpolatedWith(p.backdrop, 0.30f));
                     g.fillRect(0, top + 1, keyboard_width - 30, pitch_height - 2);
                 }
-                if (audition_key == pitch) {
+                if (audition_key == pitch || sounding(pitch)) {
                     g.setColour(p.accent.withAlpha(0.35f));
                     g.fillRect(0, top, keyboard_width, pitch_height);
                 }
@@ -158,6 +168,15 @@ public:
                 g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(notes_bottom() + 4), 40.0f, 19.0f, 3.0f);
                 text(g, juce::String(value), {x + 5, notes_bottom() + 4, 38, 19}, p.accent, 12, true);
             }
+            if (recording && !(playing && playing()) && step_cursor <= v.source->length.value) {
+                const auto x = timeline.x(step_cursor);
+                g.setColour(juce::Colours::red.withAlpha(0.85f));
+                g.fillRect(x, static_cast<float>(ruler_height), 1.5f, static_cast<float>(notes_bottom() - ruler_height));
+                juce::Path marker;
+                marker.addTriangle(x - 5, static_cast<float>(ruler_height - 8), x + 6, static_cast<float>(ruler_height - 8),
+                                   x, static_cast<float>(ruler_height - 1));
+                g.fillPath(marker);
+            }
             if (v.clip && arrangement_context) {
                 const auto relative = playhead.value - v.clip->start.value;
                 if (relative >= 0 && relative <= v.source->length.value)
@@ -181,6 +200,8 @@ public:
         const auto& clip = *v.source;
         const auto tick = timeline.tick(e.x - keyboard_width);
         if (e.y < ruler_height) {
+            step_cursor = std::clamp(snap_to(tick, snap), std::int64_t{}, std::max<std::int64_t>(0, clip.length.value - 1));
+            repaint();
             if (seek && v.clip) seek({v.clip->start.value + std::clamp(snap_to(tick, snap), std::int64_t{}, clip.length.value)});
             return;
         }
@@ -215,6 +236,8 @@ public:
                                                    : hit->data.start.value;
             for (const auto& note : clip.notes)
                 if (state.selection.notes.contains(note.id)) next.notes.push_back(note);
+            if (next.mode != Mode::velocity && audition) audition(hit->data.pitch, hit->data.velocity);
+            next.grabbed = next.heard = hit->data.pitch;
         } else if (e.y < notes_bottom() && !toggle) {
             if (timeline.tick_at(e.x - keyboard_width) >= static_cast<double>(clip.length.value)) return;
             const auto last_tick = clip.length.value - 1;
@@ -266,6 +289,12 @@ public:
                 d.pitch_delta = std::clamp(d.pitch_delta, -static_cast<int>(n.pitch), 127 - static_cast<int>(n.pitch));
             }
             d.changed = d.delta != 0 || d.pitch_delta != 0;
+            // Like FL Studio, a note dragged to another pitch sounds the new pitch once.
+            const auto heard = static_cast<unsigned>(static_cast<int>(d.grabbed) + d.pitch_delta);
+            if (d.mode == Mode::move && heard != d.heard) {
+                d.heard = heard;
+                if (audition) audition(heard, d.notes.empty() ? velocity : d.notes.front().data.velocity);
+            }
         }
         repaint();
     }
@@ -347,6 +376,7 @@ public:
     }
 
     bool keyPressed(const juce::KeyPress& key) override {
+        if (typing_key(key)) return true;
         if (key == juce::KeyPress::escapeKey) {
             if (cancel()) return true;
             if (!state.selection.notes.empty()) {
@@ -356,6 +386,108 @@ public:
             }
         }
         return false;
+    }
+
+    bool keyStateChanged(bool) override {
+        std::vector<int> released;
+        for (const auto& item : held_keys)
+            if (!juce::KeyPress::isKeyCurrentlyDown(item.first)) released.push_back(item.first);
+        for (const auto code : released) release_key(code);
+        return false;
+    }
+
+    void focusLost(FocusChangeType) override { release_all_keys(true); repaint(); }
+
+    // The computer keyboard as a piano, as in FL Studio. Z S X D C V G B H N J M , L . ; / play the lower octave
+    // from the keyboard base, Q 2 W 3 E R 5 T 6 Y 7 U I 9 O 0 P the octave above it.
+    static int typing_offset(int code) {
+        switch (juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(code))) {
+            case 'Z': return 0;  case 'S': return 1;  case 'X': return 2;  case 'D': return 3;  case 'C': return 4;
+            case 'V': return 5;  case 'G': return 6;  case 'B': return 7;  case 'H': return 8;  case 'N': return 9;
+            case 'J': return 10; case 'M': return 11; case ',': return 12; case 'L': return 13; case '.': return 14;
+            case ';': return 15; case '/': return 16;
+            case 'Q': return 12; case '2': return 13; case 'W': return 14; case '3': return 15; case 'E': return 16;
+            case 'R': return 17; case '5': return 18; case 'T': return 19; case '6': return 20; case 'Y': return 21;
+            case '7': return 22; case 'U': return 23; case 'I': return 24; case '9': return 25; case 'O': return 26;
+            case '0': return 27; case 'P': return 28;
+            default: return -1;
+        }
+    }
+
+    bool typing_keyboard{true};
+    bool recording{false};
+    int keyboard_base{48};
+    std::int64_t step_cursor{};
+
+    void set_typing_keyboard(bool enabled) {
+        if (typing_keyboard == enabled) return;
+        if (!enabled) release_all_keys(true);
+        typing_keyboard = enabled;
+        changed_modes();
+    }
+
+    void set_recording(bool enabled) {
+        if (recording == enabled) return;
+        release_all_keys(true);
+        recording = enabled;
+        if (recording) {
+            const auto v = state.selection.editing(*state.view.project);
+            const auto length = v.source ? v.source->length.value : 0;
+            step_cursor = std::clamp(snap > 0 ? cursor_tick() / snap * snap : cursor_tick(), std::int64_t{},
+                                     std::max<std::int64_t>(0, length - 1));
+            if (!typing_keyboard) typing_keyboard = true;
+        }
+        changed_modes();
+    }
+
+    void shift_octave(int octaves) {
+        const auto base = std::clamp(keyboard_base + 12 * octaves, 0, 96);
+        if (base == keyboard_base) return;
+        release_all_keys(true);
+        keyboard_base = base;
+        reveal(keyboard_base);
+        reveal(std::min(127, keyboard_base + 28));
+        changed_modes();
+    }
+
+    // Presses one computer key as a piano key. Returns false when the key is not part of the typing keyboard.
+    bool press_key(int code) {
+        code = static_cast<int>(juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(code)));
+        const auto offset = typing_offset(code);
+        if (offset < 0) return false;
+        if (held_keys.contains(code)) return true; // keyboard auto-repeat
+        const auto v = state.selection.editing(*state.view.project);
+        if (!v.source) return false;
+        const auto pitch = keyboard_base + offset;
+        if (pitch > 127) return true;
+        Held held{static_cast<unsigned>(pitch), v.source->id, std::nullopt};
+        if (audition) audition(held.pitch, velocity);
+        if (recording) {
+            if (playing && playing()) {
+                held.start = live_tick(*v.source);
+            } else if (step_insert(*v.source, held.pitch)) {
+                step_chord = true;
+            }
+        }
+        held_keys[code] = held;
+        reveal(pitch);
+        repaint();
+        return true;
+    }
+
+    // Releases one computer key. Recorded live notes end here and step input advances after the last key of a chord.
+    void release_key(int code) {
+        code = static_cast<int>(juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(code)));
+        const auto found = held_keys.find(code);
+        if (found == held_keys.end()) return;
+        const auto held = found->second;
+        held_keys.erase(found);
+        if (recording && held.start) commit_live(held);
+        if (held_keys.empty() && step_chord) {
+            step_chord = false;
+            step_cursor += step_length();
+        }
+        repaint();
     }
 
 private:
@@ -383,8 +515,93 @@ private:
         int pitch_delta, velocity_delta;
         bool changed, additive;
         std::int64_t anchor{};
+        unsigned grabbed{}, heard{};
     };
     std::optional<Gesture> gesture;
+    struct Held {
+        unsigned pitch{};
+        SourceId source;
+        std::optional<std::int64_t> start;
+    };
+    std::map<int, Held> held_keys;
+    bool step_chord{};
+
+    bool sounding(int pitch) const {
+        return std::ranges::any_of(held_keys, [pitch](const auto& item) { return static_cast<int>(item.second.pitch) == pitch; });
+    }
+
+    void changed_modes() {
+        repaint();
+        if (modes_changed) modes_changed();
+    }
+
+    bool typing_key(const juce::KeyPress& key) {
+        if (!typing_keyboard) return false;
+        const auto mods = key.getModifiers();
+        if (mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown() || mods.isShiftDown()) return false;
+        const auto code = key.getKeyCode();
+        if (code == juce::KeyPress::pageUpKey || code == juce::KeyPress::pageDownKey) {
+            shift_octave(code == juce::KeyPress::pageUpKey ? 1 : -1);
+            return true;
+        }
+        return press_key(code);
+    }
+
+    void release_all_keys(bool commit) {
+        if (!commit) held_keys.clear();
+        while (!held_keys.empty()) release_key(held_keys.begin()->first);
+        step_chord = false;
+    }
+
+    std::int64_t step_length() const { return snap > 0 ? snap : last_duration; }
+
+    // The play cursor inside the edited source, or nothing while it is outside the clip.
+    std::optional<std::int64_t> live_tick(const MidiSource& source) const {
+        const auto v = state.selection.editing(*state.view.project);
+        std::int64_t relative = 0;
+        if (v.clip && arrangement_context) relative = playhead.value - v.clip->start.value;
+        else if (state.selection.editing_pattern_lane && pattern_playhead) relative = pattern_playhead->value;
+        else return std::nullopt;
+        if (relative < 0 || relative >= source.length.value) return std::nullopt;
+        return relative;
+    }
+
+    bool step_insert(const MidiSource& source, unsigned pitch) {
+        if (step_cursor >= source.length.value) {
+            if (report) report("Step recording reached the end of the clip. Click the ruler to move the step cursor.");
+            return false;
+        }
+        const auto duration = std::min(step_length(), source.length.value - step_cursor);
+        return add_note(source.id, {{step_cursor}, {duration}, pitch, velocity});
+    }
+
+    void commit_live(const Held& held) {
+        const auto* source = find_source(*state.view.project, held.source);
+        if (!source || !held.start) return;
+        const auto start = *held.start;
+        const auto now = live_tick(*source);
+        // A cursor that wrapped around a pattern loop or left the clip ends the note at the source end.
+        const auto end = now && *now > start ? *now : source->length.value;
+        add_note(source->id, {{start}, {std::clamp<std::int64_t>(end - start, 1, source->length.value - start)},
+                              held.pitch, velocity});
+    }
+
+    bool add_note(SourceId source, NoteData note) {
+        try {
+            const std::array<Command, 1> commands{AddSourceNote{source, note}};
+            state.commit(commands, state.view.revision);
+            return true;
+        } catch (const std::exception& e) {
+            if (report) report(e.what());
+            return false;
+        }
+    }
+
+    void reveal(int pitch) {
+        const auto rows = visible_rows();
+        if (pitch > top_pitch) top_pitch = std::min(127, pitch);
+        else if (pitch <= top_pitch - rows) top_pitch = std::clamp(pitch + rows - 1, 0, 127);
+    }
 
     void play_key_at(int y_position) {
         const auto pitch = pitch_at(y_position);
