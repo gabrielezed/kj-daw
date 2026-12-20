@@ -2,6 +2,7 @@
 
 ## 2026-12-20
 
+- Reconciled [coverage](coverage.md) with API-012 on `claude/project-thread-j5g56j`: adapter tests compare every live method with its MCP route and permission. Windows CI remains open.
 - Reconciled [coverage](coverage.md) with API-011 on `claude/project-thread-j5g56j`: provider queries are a live `devices.query` read and an MCP `kj_query` kind. Windows CI remains open.
 - Reconciled [coverage](coverage.md) with API-010 on `claude/project-thread-j5g56j`: providers declare operations ([ADR-036](../decisions/0036-provider-semantic-operations.md)), invoked by `devices.invoke`, `inserts.invoke` and headless queries. Windows CI remains open; live and MCP queries are API-011.
 - Reconciled [coverage](coverage.md) with the DEVICE-002 amendment of [ADR-039](../decisions/0039-device-parameter-semantics.md) on `claude/project-thread-j5g56j`: device rules apply once per touched device at the end of a batch. Windows CI remains open.

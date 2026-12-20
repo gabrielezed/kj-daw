@@ -1,12 +1,42 @@
 import json
+import re
 import struct
 import unittest
+from pathlib import Path
 
 import anyio
 
 from kj_mcp.client import Binding, LiveClient
+from kj_mcp.inventory import LIVE_METHOD_TOOLS
 from kj_mcp.registry import encode_batch, entity_id
 from kj_mcp.wire import MAX_BATCH, MAX_RECORD, LiveError, decode_result, quote_text, request_frame
+
+
+class InventoryTests(unittest.TestCase):
+    """API-012: the desktop's live methods, the adapter's routes and the MCP tools stay in step."""
+
+    root = Path(__file__).resolve().parents[3]
+
+    def test_every_live_method_has_an_mcp_route(self):
+        source = (self.root / "modules/ui/core/LiveSession.cpp").read_text(encoding="utf-8")
+        table = re.search(r"\} methods\[\] = \{(.*?)\n\};", source, re.S)
+        self.assertIsNotNone(table)
+        live = dict(re.findall(r'^\s*\{"([a-z.-]+)", "([a-z.]+)"', table.group(1), re.M))
+        self.assertGreater(len(live), 50)
+        declared = {method: permission for method, (permission, _) in LIVE_METHOD_TOOLS.items()}
+        self.assertEqual(sorted(set(live) - set(declared)), [], "live methods without an MCP route")
+        self.assertEqual(sorted(set(declared) - set(live)), [], "MCP routes to methods the desktop lacks")
+        self.assertEqual(live, declared, "permissions differ between the desktop and the adapter")
+
+        server = (self.root / "services/mcp/kj_mcp/__main__.py").read_text(encoding="utf-8")
+        tools = set(re.findall(r'^\s*"(kj_[a-z_]+)": \(', server, re.M))
+        self.assertEqual(sorted({tool for _, tool in LIVE_METHOD_TOOLS.values()} - tools), [])
+        # The adapter names each method, or composes it from a family prefix and an action its schema accepts.
+        client = (self.root / "services/mcp/kj_mcp/client.py").read_text(encoding="utf-8") + server
+        for method in live:
+            family, _, action = method.partition(".")
+            composed = (f'"{family}."' in client or f'{{kind}}.' in client) and f'"{action}"' in client
+            self.assertTrue(f'"{method}"' in client or composed, method)
 
 
 class WireTests(unittest.TestCase):
