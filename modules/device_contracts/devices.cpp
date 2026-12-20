@@ -462,7 +462,8 @@ std::vector<DeviceParameter> decode_operation_arguments(const DeviceOperation& o
             const auto comma = encoded.find(',');
             const auto pair = encoded.substr(0, comma);
             const auto equals = pair.find('=');
-            if (equals == std::string_view::npos || given.size() >= operation.arguments.size())
+            // Unknown and duplicate names are rejected below, which also bounds the count.
+            if (equals == std::string_view::npos)
                 throw Error(ErrorCode::format, "Expected none or comma-separated name=value operation arguments");
             const auto name = pair.substr(0, equals);
             const auto found = std::ranges::find(operation.arguments, name, &ParameterDescriptor::id);

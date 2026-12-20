@@ -405,7 +405,15 @@ TEST_CASE("Sampler root detection is a provider-declared query and mutation", "[
     // A query is not a mutation, and a mutation is not a query.
     CHECK_THROWS_AS(session.preview(revision, batch("devices.invoke " + t + " \"detect-root\" \"none\"\n")), Error);
     CHECK_THROWS_AS(query("match-root"), Error);
-    CHECK_THROWS_AS(session.preview(revision, batch("devices.invoke " + t + " \"match-root\" \"strength=f:1\"\n")), Error);
+    for (const auto* bad : {"\"match-root\" \"strength=f:1\"", "\"unknown\" \"none\"", "\"detect-root\" \"none\""}) {
+        INFO(bad);
+        try {
+            session.preview(revision, batch("devices.invoke " + t + ' ' + bad + '\n'));
+            FAIL("accepted");
+        } catch (const Error& error) {
+            CHECK(error.code == ErrorCode::invalid); // MCP clients see the same code.
+        }
+    }
 
     const auto before = session.snapshot();
     const auto match = batch("devices.invoke " + t + " \"match-root\" \"none\"\n");
