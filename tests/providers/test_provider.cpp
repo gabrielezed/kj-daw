@@ -4,10 +4,15 @@
 namespace kj::test {
 namespace {
 constexpr ParameterChoice patterns[]{{7, "Quarter"}, {32, "Three quarters"}, {-4, "Half"}};
+// DEVICE-001: an external provider publishes semantics and conditions without core changes.
+constexpr std::int32_t sounding[]{0};
+constexpr ParameterCondition unbypassed[]{{"bypass", sounding}};
 constexpr ParameterDescriptor parameters[]{
-    {"bypass", "Bypass pulse", "", ParameterKind::boolean, 0, 1, 1, false},
-    {"amplitude", "Amplitude", "linear", ParameterKind::continuous, 0, 0.75, 0.005, 0.25},
-    {"width", "Pulse width", "", ParameterKind::choice, -4, 32, 1, std::int32_t{7}, patterns}};
+    {"bypass", "Bypass pulse", "", ParameterKind::boolean, 0, 1, 1, false, {}, {}, {}, "Silences the pulse"},
+    {"amplitude", "Amplitude", "linear", ParameterKind::continuous, 0, 0.75, 0.005, 0.25, {}, {}, {},
+     "Peak level of the pulse", unbypassed},
+    {"width", "Pulse width", "", ParameterKind::choice, -4, 32, 1, std::int32_t{7}, patterns, {}, {},
+     "Share of each 32-sample cycle that is high", unbypassed}};
 
 struct Pulse { float amplitude; unsigned duty; };
 

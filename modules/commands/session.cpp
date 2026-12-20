@@ -636,6 +636,15 @@ struct Apply {
         Automation lane{cmd.slot, cmd.parameter, cmd.points};
         if (!automation_range(chain(cmd.channel), track, lane))
             throw Error(ErrorCode::invalid, "This channel has no such automatable parameter");
+        if (cmd.slot.value != 0) {
+            // DEVICE-001: a registered effect accepts lanes only for parameters its discovery marks automatable.
+            const auto& insert = *std::ranges::find(chain(cmd.channel), cmd.slot, &Insert::id);
+            if (const auto* provider = devices.processor_effect(insert.state.type)) {
+                const auto found = std::ranges::find(provider->parameters, std::string_view(cmd.parameter), &ParameterDescriptor::id);
+                if (found == provider->parameters.end() || found->kind != ParameterKind::continuous || !found->automatable)
+                    throw Error(ErrorCode::invalid, "This effect parameter is not automatable");
+            }
+        }
         if (existing != lanes.end()) *existing = std::move(lane);
         else lanes.push_back(std::move(lane));
     }

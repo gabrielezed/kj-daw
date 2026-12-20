@@ -4,8 +4,8 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 ## In flight
 
-- **DEVICE-001**, [PR #45](https://github.com/gabrielezed/kj-daw/pull/45): parameter semantics, rules and automation capability. Then DEVICE-002 in the [remediation sequence](../roadmap/README.md#coverage-remediation-sequence).
-- **API-008 and API-009** are integrated and VERIFY. [ADR-036](../decisions/0036-provider-semantic-operations.md) needs owner approval before API-010 starts.
+- **DEVICE-001** integrated in #45 ([ADR-039](../decisions/0039-device-parameter-semantics.md)): parameter descriptions, conditions, constraints and automation capability. Awaits owner review. Next is DEVICE-002 in the [remediation sequence](../roadmap/README.md#coverage-remediation-sequence).
+- **API-008** is VERIFY; API-009 is DONE. [ADR-036](../decisions/0036-provider-semantic-operations.md) needs owner approval before API-010 starts.
 - **MIX-002** compensation: phase 1 done. Next are prepared epochs, loop-start priming, cascaded tails and timing invalidation ([ADR-031](../decisions/0031-serial-compensation-proposal.md)).
 
 ## Next candidates

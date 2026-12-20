@@ -1,6 +1,6 @@
 # Full API coverage and musical history
 
-**API-008 · VERIFY.** [PR #35](https://github.com/gabrielezed/kj-daw/pull/35) integrated API-COV-001 and API-006 at ced51b0. Check [Windows musical history](../verification/windows-musical-history.md) and the [authority contract](../decisions/0037-live-musical-history.md) before owner integration. **API-007 · VERIFY.** `audio-regions.glue` renders, admits and swaps items in one command ([ADR-038](../decisions/0038-host-rendered-derived-media.md)); Alt+G composes it; integrated in #42. **API-009 · VERIFY.** Item and asset `levels` expose what Normalize Items reads. Next is DEVICE-001 in the [remediation sequence](README.md#coverage-remediation-sequence). ADR-036 remains proposed.
+**API-008 · VERIFY.** [PR #35](https://github.com/gabrielezed/kj-daw/pull/35) integrated API-COV-001 and API-006 at ced51b0. Check [Windows musical history](../verification/windows-musical-history.md) and the [authority contract](../decisions/0037-live-musical-history.md) before owner integration. **API-007 · VERIFY.** `audio-regions.glue` renders, admits and swaps items in one command ([ADR-038](../decisions/0038-host-rendered-derived-media.md)); Alt+G composes it; integrated in #42. **API-009 · DONE** in #44. **DEVICE-001 · VERIFY.** Parameter descriptions, conditions, constraints and automation capability ([ADR-039](../decisions/0039-device-parameter-semantics.md)). Next is DEVICE-002 in the [remediation sequence](README.md#coverage-remediation-sequence). ADR-036 remains proposed.
 
 ## Retained acceptance gates
 

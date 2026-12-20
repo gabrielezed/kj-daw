@@ -83,7 +83,48 @@ void validate_parameter(const ParameterDescriptor& descriptor, const ParameterVa
         throw Error(ErrorCode::invalid, "Unknown device parameter option");
 }
 
+bool satisfies(ParameterRelation relation, const ParameterValue& value, const ParameterValue& other) {
+    const auto number = [](const ParameterValue& item) { return std::visit([](auto v) { return static_cast<double>(v); }, item); };
+    const auto a = number(value), b = number(other);
+    switch (relation) {
+    case ParameterRelation::less: return a < b;
+    case ParameterRelation::less_or_equal: return a <= b;
+    case ParameterRelation::greater: return a > b;
+    case ParameterRelation::greater_or_equal: return a >= b;
+    }
+    return false;
+}
+
 namespace {
+// DEVICE-001: published rules must name another parameter of the same provider with a usable kind.
+void check_semantics(const InstrumentProvider& provider, const ParameterDescriptor& parameter) {
+    const auto other = [&](std::string_view id) -> const ParameterDescriptor& {
+        const auto found = std::ranges::find(provider.parameters, id, &ParameterDescriptor::id);
+        if (found == provider.parameters.end() || found->id == parameter.id)
+            throw Error(ErrorCode::invalid, "A parameter rule names an unknown parameter");
+        return *found;
+    };
+    if (!parameter.description.empty() && !valid_name(parameter.description))
+        throw Error(ErrorCode::invalid, "Invalid parameter description");
+    if (parameter.constraints.size() > 8 || parameter.active_when.size() > 8)
+        throw Error(ErrorCode::invalid, "Too many parameter rules");
+    for (const auto& constraint : parameter.constraints) {
+        const auto& target = other(constraint.parameter);
+        const auto numeric = [](ParameterKind kind) { return kind == ParameterKind::integer || kind == ParameterKind::continuous; };
+        if (constraint.relation > ParameterRelation::greater_or_equal || !numeric(parameter.kind) || !numeric(target.kind))
+            throw Error(ErrorCode::invalid, "Constraints relate numeric parameters");
+    }
+    for (const auto& condition : parameter.active_when) {
+        const auto& target = other(condition.parameter);
+        if (target.kind == ParameterKind::continuous || condition.values.empty() || condition.values.size() > 64)
+            throw Error(ErrorCode::invalid, "Conditions need a boolean, integer or choice parameter and values");
+        for (const auto value : condition.values) {
+            if (target.kind != ParameterKind::boolean) validate_parameter(target, value);
+            else if (value != 0 && value != 1) throw Error(ErrorCode::invalid, "Boolean conditions use 0 or 1");
+        }
+    }
+}
+
 // Bound complete discovery, including JSON escaping, independently of project overrides.
 // Leave room in the 2 MiB response for operations and the live protocol envelope.
 void check_inventory(std::span<const InstrumentProvider* const> providers) {
@@ -95,7 +136,11 @@ void check_inventory(std::span<const InstrumentProvider* const> providers) {
     for (const auto* provider : providers) {
         charge(8192);
         for (const auto& field : provider->parameters) {
-            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() + field.group.size()));
+            // The base charge also covers the per-parameter `automatable` flag.
+            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() +
+                              field.group.size() + field.description.size()));
+            for (const auto& condition : field.active_when) charge(48 + 2 * condition.parameter.size() + 12 * condition.values.size());
+            for (const auto& constraint : field.constraints) charge(64 + 2 * constraint.parameter.size());
             for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
         }
     }
@@ -136,6 +181,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
                     std::ranges::find(instrument->audio_bindings, parameter.binding, &AudioBindingDescriptor::id) ==
                         instrument->audio_bindings.end()))
                 throw Error(ErrorCode::invalid, "Invalid parameter audio position");
+            check_semantics(*instrument, parameter);
         }
         for (const auto& binding : instrument->audio_bindings) {
             if (!valid_device_id(binding.id) || !valid_name(binding.label) || binding.max_channels == 0 ||

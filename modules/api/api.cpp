@@ -447,7 +447,10 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
             if (!p->publisher.empty()) stream << ",\"publisher\":" << std::quoted(p->publisher);
             if (!p->version.empty()) stream << ",\"version\":" << std::quoted(p->version);
             if (!p->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(p->fingerprint);
-            write_parameters(stream, *p);
+            write_parameters(stream, *p, true);
+            stream << ",\"automation\":{\"operation\":\"automation.set\",\"rate\":\"block\",\"encoding\":"
+                      "\"millionths 0..1000000 of the range from minimum to maximum\",\"limits\":"
+                      "\"continuous parameters the provider marks automatable\"}";
             stream << '}';
         }
         stream << ']';
@@ -542,7 +545,7 @@ void write_value(std::ostream& stream, const ParameterValue& value) {
 }
 }
 
-void write_parameters(std::ostream& stream, const InstrumentProvider& provider) {
+void write_parameters(std::ostream& stream, const InstrumentProvider& provider, bool effect) {
     stream << ",\"parameters\":[";
     bool first = true;
     for (const auto& parameter : provider.parameters) {
@@ -556,6 +559,31 @@ void write_parameters(std::ostream& stream, const InstrumentProvider& provider) 
         write_value(stream, parameter.initial);
         if (!parameter.binding.empty()) stream << ",\"binding\":" << std::quoted(parameter.binding);
         if (!parameter.group.empty()) stream << ",\"group\":" << std::quoted(parameter.group);
+        // DEVICE-001 (ADR-039): semantics, published rules and automation capability.
+        if (!parameter.description.empty()) stream << ",\"description\":" << std::quoted(parameter.description);
+        if (!parameter.active_when.empty()) {
+            stream << ",\"activeWhen\":[";
+            for (std::size_t i = 0; i < parameter.active_when.size(); ++i) {
+                const auto& condition = parameter.active_when[i];
+                stream << (i ? "," : "") << "{\"parameter\":" << std::quoted(condition.parameter) << ",\"values\":[";
+                for (std::size_t j = 0; j < condition.values.size(); ++j) stream << (j ? "," : "") << condition.values[j];
+                stream << "]}";
+            }
+            stream << ']';
+        }
+        if (!parameter.constraints.empty()) {
+            constexpr std::string_view relations[]{"less", "lessOrEqual", "greater", "greaterOrEqual"};
+            stream << ",\"constraints\":[";
+            for (std::size_t i = 0; i < parameter.constraints.size(); ++i) {
+                const auto& constraint = parameter.constraints[i];
+                stream << (i ? "," : "") << "{\"relation\":\"" << relations[static_cast<std::size_t>(constraint.relation)]
+                       << "\",\"parameter\":" << std::quoted(constraint.parameter) << '}';
+            }
+            stream << ']';
+        }
+        // The device type's `automation` entry states the encoding and limits once.
+        stream << ",\"automatable\":"
+               << (effect && parameter.kind == ParameterKind::continuous && parameter.automatable ? "true" : "false");
         stream << ",\"choices\":[";
         bool first_choice = true;
         for (const auto& choice : parameter.choices) {
@@ -599,6 +627,7 @@ void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, 
         if (!provider->version.empty()) stream << ",\"version\":" << std::quoted(provider->version);
         if (!provider->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(provider->fingerprint);
         write_parameters(stream, *provider);
+        stream << ",\"automation\":{\"limits\":\"Instrument parameters are not automatable yet (AUTO-001)\"}";
         if (include_audio) {
             stream << ",\"postNoteSeconds\":" << provider->post_note_seconds << ",\"audioBindings\":[";
             bool first_binding = true;
