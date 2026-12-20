@@ -207,12 +207,13 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         lower_height = preferences->getIntValue("editorHeight", lower_height);
         dock_mixer = preferences->getBoolValue("mixerDocked", false);
         dock_height = preferences->getIntValue("mixerDockHeight", dock_height);
+        roll.typing_keyboard = preferences->getBoolValue("typingKeyboard", true);
     }
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
     for (juce::Component* component : std::initializer_list<juce::Component*>{
          &menu, &arrangement, &roll, &splitter, &start_button, &end_button, &play_button, &stop_button, &add_button,
-         &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out,
+         &arrange_zoom_in, &arrange_zoom_out, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button,
          &piano_button, &patterns_button, &assets_button, &conductor_button, &audio_button, &snap, &tool, &lane_height,
          &position, &elapsed, &effective_tempo, &meter, &arrange_scroll, &roll_scroll,
          &arrange_title, &context, &status, &device_label}) addAndMakeVisible(component);
@@ -288,6 +289,15 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrange_zoom_out.onClick = [this] { arrangement.zoom_at_cursor(1 / 1.3); };
     roll_zoom_in.onClick = [this] { roll.zoom_at_cursor(1.3); };
     roll_zoom_out.onClick = [this] { roll.zoom_at_cursor(1 / 1.3); };
+    keys_button.onClick = [this] { dispatch(typing_keys); };
+    record_button.onClick = [this] { dispatch(record_keys); };
+    keys_button.setTitle("Typing keyboard to piano");
+    keys_button.setTooltip("Play notes with the computer keyboard: Z to / and Q to P, Page Up and Page Down change octave");
+    record_button.setTitle("Record keys");
+    record_button.setTooltip("Record played keys (Ctrl+E): step input while stopped, live input while playing");
+    // The piano roll keeps keyboard focus so typed notes never reach workspace shortcuts.
+    keys_button.setWantsKeyboardFocus(false);
+    record_button.setWantsKeyboardFocus(false);
 
     arrange_zoom_out.setTitle("Zoom arrangement out"); arrange_zoom_in.setTitle("Zoom arrangement in");
     roll_zoom_out.setTitle("Zoom piano roll out"); roll_zoom_in.setTitle("Zoom piano roll in");
@@ -398,6 +408,14 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
     roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
+    roll.playing = [this] { return transport.running(); };
+    roll.modes_changed = [this] {
+        keys_button.setToggleState(roll.typing_keyboard, juce::dontSendNotification);
+        record_button.setToggleState(roll.recording, juce::dontSendNotification);
+        if (preferences) preferences->setValue("typingKeyboard", roll.typing_keyboard);
+        if (roll.recording) report("Recording keys from " + pitch_name(roll.keyboard_base), false);
+    };
+    keys_button.setToggleState(roll.typing_keyboard, juce::dontSendNotification);
     roll.audition = [this](unsigned pitch, unsigned velocity) {
         const auto target = state.selection.editing(*state.view.project);
         audition_note(pitch, velocity, target.track ? target.track->id : TrackId{});
@@ -489,6 +507,7 @@ Workspace::~Workspace() {
         preferences->setValue("rackHeight", rack_window.getHeight() ? rack_window.getHeight() : rack_height);
         preferences->setValue("browser", show_assets ? 2 : show_instruments ? 3 : 0);
         preferences->setValue("piano", show_piano);
+        preferences->setValue("typingKeyboard", roll.typing_keyboard);
         preferences->setValue("editorHeight", lower_height);
         preferences->setValue("mixerDocked", dock_mixer);
         preferences->setValue("mixerDockHeight", dock_height);
@@ -577,7 +596,7 @@ void Workspace::resized() {
         track_name.setVisible(false);
         for (juce::Component* part : std::initializer_list<juce::Component*>{
                 &divider, &patterns, &assets, &instruments.list, &rack_window, &roll, &roll_scroll,
-                &splitter, &piano_button, &context, &roll_zoom_in, &roll_zoom_out})
+                &splitter, &piano_button, &context, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button})
             part->setVisible(false);
         dock_splitter.setVisible(false);
         mixer.set_docked(false);
@@ -648,6 +667,9 @@ void Workspace::resized() {
         place(piano_button, lower_bar, 108);
         roll_zoom_in.setBounds(lower_bar.removeFromRight(31).reduced(2, 1));
         roll_zoom_out.setBounds(lower_bar.removeFromRight(31).reduced(2, 1));
+        lower_bar.removeFromRight(6);
+        record_button.setBounds(lower_bar.removeFromRight(46).reduced(2, 1));
+        keys_button.setBounds(lower_bar.removeFromRight(50).reduced(2, 1));
         context.setBounds(lower_bar.reduced(4, 1));
         roll_scroll.setBounds(lower.removeFromBottom(12).withTrimmedLeft(keyboard_width));
         roll.setBounds(lower);
@@ -659,6 +681,8 @@ void Workspace::resized() {
     context.setVisible(piano);
     roll_zoom_in.setVisible(piano);
     roll_zoom_out.setVisible(piano);
+    keys_button.setVisible(piano);
+    record_button.setVisible(piano);
     arrange_scroll.setBounds(bounds.removeFromBottom(12).withTrimmedLeft(header_width));
     arrangement.setBounds(bounds);
     arrangement.viewport_changed();
@@ -671,6 +695,7 @@ void Workspace::change_theme() {
     rack_window.setBackgroundColour(theme.colors.panel);
     position.setColour(juce::Label::textColourId, theme.colors.accent);
     elapsed.setColour(juce::Label::textColourId, theme.colors.muted);
+    record_button.setColour(juce::TextButton::buttonOnColourId, theme.colors.danger);
     playback_target.setColour(juce::Label::textColourId, theme.colors.accent);
     inspector.apply_theme(theme.colors);
     patterns.apply_theme();
@@ -961,8 +986,10 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(next_take, "Next Take    T", arranging && !state.selection.regions.empty());
         m.addItem(implode_takes, "Implode Items into Takes", arranging && state.selection.regions.size() > 1);
         m.addItem(toggle_snap, "Snap to Grid    Alt+S", true, snap.getSelectedId() != 5);
-        m.addItem(quantize_notes, "Quantize Note Starts    Q",
+        m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
+        m.addItem(typing_keys, "Typing Keyboard to Piano", show_piano, roll.typing_keyboard);
+        m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
@@ -1084,6 +1111,11 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
             case 'r': dispatch(channel_rack); return true;
             case 'm': dispatch(show_mixer ? mixer_view : mixer_dock); return true;
             case 'g': dispatch(shift ? ungroup_items : group_items); return true;
+            case 'e': if (!roll.isVisible()) return false; dispatch(record_keys); return true;
+            case 'q':
+                if (!state.selection.piano || state.selection.notes.empty()) return false;
+                dispatch(quantize_notes);
+                return true;
             default: break;
         }
     }
@@ -1334,6 +1366,13 @@ void Workspace::dispatch(int action) {
                 roll.zoom_at_cursor(action == zoom_in ? 1.3 : 1 / 1.3);
             } else {
                 arrangement.zoom_at_cursor(action == zoom_in ? 1.3 : 1 / 1.3);
+            }
+        } else if (action == typing_keys || action == record_keys) {
+            if (action == typing_keys) roll.set_typing_keyboard(!roll.typing_keyboard);
+            else roll.set_recording(!roll.recording);
+            if (roll.isVisible()) {
+                state.selection.piano = true;
+                roll.grabKeyboardFocus();
             }
         } else if (action == toggle_snap) {
             snap.setSelectedId(snap.getSelectedId() == 5 ? snap_restore : 5, juce::sendNotificationSync);

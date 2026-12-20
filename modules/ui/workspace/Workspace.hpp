@@ -31,6 +31,7 @@ enum Action {
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
+    typing_keys, record_keys,
     example_action = 1000
 };
 
@@ -251,6 +252,7 @@ private:
     juce::TextButton start_button{"Start"}, end_button{"End"};
     juce::TextButton play_button{"Play"}, stop_button{"Stop"}, add_button{"+ Track"},
         arrange_zoom_out{"-"}, arrange_zoom_in{"+"}, roll_zoom_out{"-"}, roll_zoom_in{"+"},
+        keys_button{"Keys"}, record_button{"Rec"},
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
     TempoPoint tempo_point{};

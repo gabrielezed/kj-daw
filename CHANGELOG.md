@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Piano roll typing keyboard in the FL Studio layout with octave shift, held-key highlighting, step input and live key recording (Ctrl+E / Rec), Ctrl+Q quantize and note audition while grabbing or transposing notes by drag.
+
 - UX-002 and MIX-002 follow-up: Ctrl+wheel, the zoom buttons and View > Zoom keep the yellow play cursor in place. FX chains, plug-in editors, Audio Settings and alerts float over the main window, so KJ has one taskbar and Alt+Tab entry. VST3 plug-ins are discovered automatically in the background and load on first use or when a project needs them, replacing the approval window ([ADR-030](docs/decisions/0030-automatic-plugin-discovery.md)).
 
 - Added PLUGIN-001 Windows x64 VST3 instrument discovery, per-session admission, original editors, canonical sound checkpoints, playback and production stereo WAV output. See the [instrument workflow](docs/engineering/vst3-instruments.md).
