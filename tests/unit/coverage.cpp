@@ -100,12 +100,40 @@ TEST_CASE("Every registered device parameter publishes a complete programmable c
             const auto row = published.find("{\"id\":" + quote_text(parameter.id) + ",\"label\":" + quote_text(parameter.label),
                                             published.find("\"id\":" + quote_text(provider->id)));
             REQUIRE(row != std::string::npos);
-            const auto end = published.find("]}", row);
+            const auto end = published.find("\"choices\":", row);
             const auto text = published.substr(row, end - row);
             CHECK(text.find("\"unit\":" + quote_text(parameter.unit)) != std::string::npos);
             CHECK(text.find("\"step\":") != std::string::npos);
             CHECK(text.find("\"default\":" + json_value(parameter.initial)) != std::string::npos);
+            // DEVICE-001: semantics, conditions, constraints and automation capability are published.
+            CHECK_FALSE(parameter.description.empty());
+            CHECK(text.find("\"description\":" + quote_text(parameter.description)) != std::string::npos);
+            CHECK(text.find("\"automatable\":false") != std::string::npos);
+            for (const auto& condition : parameter.active_when) {
+                INFO("condition on " << condition.parameter);
+                CHECK(text.find("{\"parameter\":" + quote_text(condition.parameter) + ",\"values\":[") != std::string::npos);
+            }
+            for (const auto& constraint : parameter.constraints)
+                CHECK(text.find("\"parameter\":" + quote_text(constraint.parameter) + '}') != std::string::npos);
         }
+        // Published constraints are exactly the provider's own validation: defaults satisfy them and
+        // breaking any one of them is rejected.
+        auto defaults = catalog.defaults(provider->id);
+        for (const auto& parameter : provider->parameters)
+            for (const auto& constraint : parameter.constraints) {
+                INFO(parameter.id << " against " << constraint.parameter);
+                const auto other = *device_value(defaults, constraint.parameter);
+                CHECK(satisfies(constraint.relation, *device_value(defaults, parameter.id), other));
+                auto broken = defaults;
+                for (auto& entry : broken.parameters)
+                    if (entry.id == parameter.id) entry.value = other;
+                if (constraint.relation == ParameterRelation::less || constraint.relation == ParameterRelation::greater) {
+                    REQUIRE(provider->validate);
+                    CHECK_THROWS_AS(provider->validate(broken), Error);
+                }
+            }
+        CHECK(published.find("\"automation\":{\"limits\":\"Instrument parameters are not automatable yet (AUTO-001)\"}") !=
+              std::string::npos);
         for (const auto& binding : provider->audio_bindings) {
             CHECK(valid_device_id(binding.id));
             CHECK_FALSE(binding.label.empty());
@@ -295,6 +323,56 @@ TEST_CASE("A complete sampler configuration round trips through public operation
     const auto redone = session.redo(undone.revision);
     CHECK(*redone.project == *committed.state.project);
     CHECK(render_production_signal(*redone.project, render, catalog).audio.stereo == expected);
+}
+
+} // namespace
+
+namespace {
+using namespace kj;
+
+PreparedInstrument silent(const DeviceState&, unsigned) {
+    return {{}, [](const void*, NoteRequest) { return PreparedNote{}; }};
+}
+
+TEST_CASE("Catalogs reject parameter rules that name unusable parameters", "[contract][coverage]") {
+    static constexpr ParameterChoice options[]{{0, "Off"}, {1, "On"}};
+    static constexpr std::int32_t one[]{1}, two[]{2}, nine[]{9};
+    static constexpr ParameterCondition on_switch[]{{"switch", one}}, on_flag_two[]{{"flag", two}},
+        on_amount[]{{"amount", one}}, on_choice_nine[]{{"choice", nine}}, on_missing[]{{"missing", one}};
+    static constexpr ParameterConstraint below_amount[]{{ParameterRelation::less, "amount"}},
+        below_flag[]{{ParameterRelation::less, "flag"}}, below_self[]{{ParameterRelation::less, "level"}};
+    const auto catalog_with = [](ParameterDescriptor rule) {
+        const ParameterDescriptor fields[]{
+            {"flag", "Flag", "", ParameterKind::boolean, 0, 1, 1, false},
+            {"switch", "Switch", "", ParameterKind::integer, 0, 4, 1, std::int32_t{0}},
+            {"choice", "Choice", "", ParameterKind::choice, 0, 1, 1, std::int32_t{0}, options},
+            {"amount", "Amount", "", ParameterKind::continuous, 0, 1, 0.1, 0.5},
+            rule};
+        const InstrumentProvider provider{"test.rules", "Rules", 1, fields, silent};
+        const InstrumentProvider* providers[]{&provider};
+        return DeviceCatalog(providers, {});
+    };
+    const ParameterDescriptor level{"level", "Level", "", ParameterKind::continuous, 0, 1, 0.1, 0.25};
+    const auto with = [&](std::span<const ParameterCondition> when, std::span<const ParameterConstraint> rules) {
+        auto descriptor = level;
+        descriptor.description = "A level";
+        descriptor.active_when = when;
+        descriptor.constraints = rules;
+        return descriptor;
+    };
+    CHECK_NOTHROW(catalog_with(with(on_switch, below_amount)));
+    CHECK_THROWS_AS(catalog_with(with(on_flag_two, {})), Error);    // Booleans compare as 0 or 1.
+    CHECK_THROWS_AS(catalog_with(with(on_amount, {})), Error);      // Conditions need discrete parameters.
+    CHECK_THROWS_AS(catalog_with(with(on_choice_nine, {})), Error); // Not a choice of that parameter.
+    CHECK_THROWS_AS(catalog_with(with(on_missing, {})), Error);
+    CHECK_THROWS_AS(catalog_with(with({}, below_flag)), Error);     // Constraints relate numeric parameters.
+    CHECK_THROWS_AS(catalog_with(with({}, below_self)), Error);
+    auto unnamed = with({}, {});
+    unnamed.description = "\n";
+    CHECK_THROWS_AS(catalog_with(unnamed), Error);
+    CHECK(satisfies(ParameterRelation::less, 0.25, 0.5));
+    CHECK_FALSE(satisfies(ParameterRelation::greater, std::int32_t{2}, 2.0));
+    CHECK(satisfies(ParameterRelation::greater_or_equal, std::int32_t{2}, 2.0));
 }
 
 } // namespace

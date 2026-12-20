@@ -241,6 +241,13 @@ async def run(args):
             binding = provider["audioBindings"][0]
             assert binding["category"] == "audio-asset" and binding["required"]
             assert provider["parameters"]
+            # DEVICE-001: semantics, conditions, constraints and automation capability reach the agent.
+            assert all(row["description"] and row["automatable"] is False for row in provider["parameters"]), provider
+            assert "AUTO-001" in provider["automation"]["limits"]
+            rows = {row["id"]: row for row in provider["parameters"]}
+            if provider["id"] == "kj.sampler":
+                assert rows["start"]["constraints"] == [{"relation": "less", "parameter": "end"}], rows["start"]
+                assert {"parameter": "mode", "values": [2]} in rows["loop-start"]["activeWhen"], rows["loop-start"]
             base = status["revision"]
             page = await tool("query", kind="assets", base=base, limit=2)
             tail = await tool("query", kind="assets", base=base, offset=page["nextOffset"], limit=2)

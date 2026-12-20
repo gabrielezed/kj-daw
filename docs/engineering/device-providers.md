@@ -41,23 +41,23 @@ Static [stereo effects](../decisions/0024-serial-routing.md) register through De
 
 ## Programmability contract
 
-Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md): an agent discovers and manipulates a device with the same musical depth as a musician, through stable musical semantics rather than private functions, DSP internals or code invocation. This applies to instruments, samplers, effects, analyzers and future third-party extensions. Every exposed mutable parameter must provide the fields below. The status column is the audit of the current `ParameterDescriptor` and discovery output at 79bfdad.
+Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md): an agent discovers and manipulates a device with the same musical depth as a musician, through stable musical semantics rather than private functions, DSP internals or code invocation. This applies to instruments, samplers, effects, analyzers and future third-party extensions. Every exposed mutable parameter must provide the fields below. The status column was audited at 79bfdad and updated for DEVICE-001.
 
 | Required | Current contract | Status |
 | --- | --- | --- |
 | Stable identifier | `id`, unique per provider and schema | Met |
 | Human-readable name | `label` | Met |
-| Semantics | `group` and `binding` hints, the `note` unit; no description field | Gap: DEVICE-001 |
+| Semantics | `description`, plus `group` and `binding` hints and the `note` unit ([ADR-039](../decisions/0039-device-parameter-semantics.md)) | Met for native providers; hosted VST3 parameters have no description |
 | Data type | `type`: boolean, integer, continuous, choice | Met |
 | Current value | `devices.tracks` and `resources.tracks` instrument state; `routing.list` processor insert state | Met |
 | Default value | `default` | Met |
 | Valid range | `minimum`, `maximum` | Met |
 | Unit and resolution | `unit`, `step` | Met. Units are free text, not a closed vocabulary. |
 | Enumeration choices | `choices` with value and label | Met |
-| Validation constraints | Range and choice checks are discoverable; provider `validate` cross-field rules (for example Sampler start before end) are enforced but not published | Gap: DEVICE-001 |
-| Parameter dependencies | Not published (for example loop bounds only act in Sustain loop, slices replace key tracking) | Gap: DEVICE-001 |
-| Automation support and limitations | Not published. AUTO-001 automates only mixer levels, pan and continuous processor-effect parameters; instrument parameters cannot be automated. | Gap: DEVICE-001, AUTO-001 |
+| Validation constraints | Range and choice checks, plus `constraints` relating two numeric parameters (for example Sampler `start` less than `end`). The provider's `validate` enforces them; a `[coverage]` test checks that each published strict constraint is enforced | Met. Rules over more than two parameters stay unpublished |
+| Parameter dependencies | `activeWhen`: conditions on boolean, integer or choice parameters that must all hold (for example loop bounds act only in Sustain loop with one slice) | Met |
+| Automation support and limitations | `automatable` on every parameter and one `automation` entry per device type with encoding and limits. Instrument parameters are not automatable (AUTO-001); continuous processor-effect parameters are unless the provider opts out, and `automation.set` enforces the flag | Met; instrument automation remains AUTO-001 |
 
-Higher-level device operations that are more than parameter writes use the provider-defined operation contract proposed in [ADR-036](../decisions/0036-provider-semantic-operations.md). Reuse parameter transactions where they suffice: one atomic batch of `devices.set-parameter` commands already sets a frame-exact sample window or a pair of loop bounds. Every command in a batch is validated against the provider's cross-field rules as it applies, so an agent orders interdependent edits so that each intermediate state is valid (widen a window before narrowing it). DEVICE-002 tracks publishing these rules or validating at the end of the batch.
+Higher-level device operations that are more than parameter writes use the provider-defined operation contract proposed in [ADR-036](../decisions/0036-provider-semantic-operations.md). Reuse parameter transactions where they suffice: one atomic batch of `devices.set-parameter` commands already sets a frame-exact sample window or a pair of loop bounds. Every command in a batch is validated against the provider's cross-field rules as it applies, so an agent orders interdependent edits so that each intermediate state is valid (widen a window before narrowing it). Read the published `constraints` to choose the order. DEVICE-002 tracks validating at the end of the batch instead.
 
-`[coverage]` in `tests/unit/coverage.cpp` checks every registered parameter of the application catalog for the met rows above, and that each one is writable through the text API and readable through the public state. Extend it when DEVICE-001 adds fields.
+`[coverage]` in `tests/unit/coverage.cpp` checks every registered parameter of the application catalog for the met rows above, and that each one is writable through the text API and readable through the public state. It also requires a description on every parameter and checks published constraints against `validate`.
