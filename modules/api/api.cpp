@@ -597,7 +597,8 @@ void write_value(std::ostream& stream, const ParameterValue& value) {
 }
 
 void write_device_query(std::ostream& out, const Project& project, const DeviceCatalog& devices, std::uint64_t channel,
-                        std::uint64_t slot, std::string_view id, std::string_view encoded) {
+                        std::uint64_t slot, std::string_view id, std::string_view encoded,
+                        const std::function<void(const DeviceOperation&)>& admit) {
     const auto find = [](const auto& list, std::uint64_t value) -> const auto& {
         const auto at = std::ranges::find_if(list, [&](const auto& item) { return item.id.value == value; });
         if (at == list.end()) throw Error(ErrorCode::missing, "The device does not exist");
@@ -622,6 +623,7 @@ void write_device_query(std::ostream& out, const Project& project, const DeviceC
     if (operation.kind != DeviceOperationKind::query)
         throw Error(ErrorCode::invalid, "Mutations run through devices.invoke or inserts.invoke");
     const auto arguments = decode_operation_arguments(operation, encoded);
+    if (admit) admit(operation);
     const auto audio = operation.reads_audio ? resolve_device_audio(project, *provider, state) : std::vector<ResolvedAudioAsset>{};
     const auto results = run_query(*provider, operation, {state, audio, arguments});
     out << "{\"operation\":" << std::quoted(operation.id) << ",\"results\":{";
@@ -710,7 +712,7 @@ void write_parameters(std::ostream& stream, const InstrumentProvider& provider, 
                << ",\"name\":" << std::quoted("device:" + std::string(provider.id) + '/' + std::string(operation.id))
                << ",\"label\":" << std::quoted(operation.label) << ",\"description\":" << std::quoted(operation.description)
                << ",\"kind\":\"" << (mutation ? "mutation" : "query") << "\",\"invoke\":\""
-               << (effect ? (mutation ? "inserts.invoke" : "inserts.query") : (mutation ? "devices.invoke" : "devices.query")) << '"'
+               << (mutation ? (effect ? "inserts.invoke" : "devices.invoke") : "devices.query") << '"'
                << ",\"readsAudio\":" << (operation.reads_audio ? "true" : "false");
         if (!operation.preconditions.empty()) stream << ",\"preconditions\":" << std::quoted(operation.preconditions);
         stream << ",\"arguments\":";

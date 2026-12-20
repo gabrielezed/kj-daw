@@ -63,13 +63,17 @@ class Query(Bound):
     checkpoint: Annotated[str, Field(pattern=f"^{OPAQUE_ID}$")] | None = None
     kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "tempos", "meters", "timing", "selection",
                   "production", "meters_live", "devices", "assets", "resources", "patterns", "routing",
-                  "pattern_lanes", "pattern_placements", "ordinary_clips", "plugins", "automation"]
+                  "pattern_lanes", "pattern_placements", "ordinary_clips", "plugins", "automation", "device_operation"]
     base: Revision | None = None
     parent: Entity | None = None
     offset: int = Field(default=0, ge=0, le=100_000)
     limit: int = Field(default=MAX_PAGE, ge=1, le=MAX_PAGE)
     tick: Annotated[int, Field(ge=0, le=1_000_000_000)] | None = None
     sample_rate_hz: Annotated[int, Field(ge=8000, le=192000)] | None = None
+    channel: Annotated[str, Field(pattern=r"^(0|[1-9][0-9]{0,15})$")] | None = None
+    slot: Entity | None = None
+    operation: Annotated[str, Field(min_length=1, max_length=96)] | None = None
+    arguments: Annotated[str, Field(min_length=1, max_length=160)] | None = None
 
 
 class History(Bound):
@@ -163,7 +167,11 @@ def build_server(client: LiveClient) -> Server:
                      "(type, name, publisher, kind, loaded); pass a type to inserts.add or devices.assign-instrument "
                      "and the desktop loads it on first use. automation lists parameter automation lanes "
                      "(channelId, slotId, parameter, unit, points); edit them with automation.set, "
-                     "automation.add-points, automation.replace-range and automation.remove-range.",
+                     "automation.add-points, automation.replace-range and automation.remove-range. "
+                     "device_operation runs a query a device type declares under operations: supply base, channel "
+                     "(track, group or 0 for master), slot for a processor insert (omit for the track instrument), "
+                     "operation and arguments (none or name=f:1.5,...). It never changes the project; queries that "
+                     "read audio also require audio.analyze.",
                      True, lambda a: client.query(**a.model_dump())),
         "kj_preview_transaction": (Transaction, "Validate an ordered batch against the exact session and base "
                                    "revision. Returns a receipt and provisional IDs without publishing. Editing "

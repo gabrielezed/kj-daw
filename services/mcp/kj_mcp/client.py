@@ -347,10 +347,32 @@ class LiveClient:
             return await self._write(binding, "history.invoke", " ".join(args))
         return await self._bound_call(binding, "history.invoke", " ".join(args))
 
+    async def _device_query(self, binding: Binding, base, parent, offset, limit, tick, sample_rate_hz, checkpoint,
+                            channel, slot, operation, arguments) -> dict:
+        """API-011: one provider-declared device query (ADR-036) at an exact revision."""
+        current = revision(base)
+        if (parent is not None or offset != 0 or limit != 128 or tick is not None or sample_rate_hz is not None
+                or checkpoint is not None or not isinstance(channel, str) or operation is None or arguments is None
+                or not re.fullmatch(r"0|[1-9][0-9]{0,15}", channel)):
+            raise LiveError("arguments")
+        target = f"{channel} {entity_id(slot) if slot is not None else 0}"
+        result = await self._bound_call(binding, "devices.query",
+                                        f"{current} {target} {quote_text(operation, 96)} {quote_text(arguments, 160)}")
+        if (result.get("revision") != current or result.get("operation") != operation
+                or not isinstance(result.get("results"), dict)):
+            raise LiveError("response")
+        return result
+
     async def query(self, session: str, kind: str, base: str | None, parent: str | None,
                     offset: int, limit: int, tick: int | None = None, sample_rate_hz: int | None = None,
-                    checkpoint: str | None = None) -> dict:
+                    checkpoint: str | None = None, channel: str | None = None, slot: str | None = None,
+                    operation: str | None = None, arguments: str | None = None) -> dict:
         binding = self._bound(session)
+        if kind == "device_operation":
+            return await self._device_query(binding, base, parent, offset, limit, tick, sample_rate_hz, checkpoint,
+                                            channel, slot, operation, arguments)
+        if channel is not None or slot is not None or operation is not None or arguments is not None:
+            raise LiveError("arguments")
         if checkpoint is not None and (not re.fullmatch(OPAQUE_ID, checkpoint)
                                        or kind in ("timing", "selection", "plugins", "meters_live")):
             raise LiveError("arguments")
