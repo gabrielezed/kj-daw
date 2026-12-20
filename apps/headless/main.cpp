@@ -214,23 +214,26 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     }
     if (!list) throw Error(ErrorCode::invalid, "--bars, --compare and --stems need --analyzers");
     const auto analyzers = parse_listening_analyzers(*list);
-    const auto measure = [&](const std::string& file) {
-        const auto project = load_project(path(file));
-        auto signal = render_signal(project, config, devices);
+    // Production stereo streams block by block, so it is bounded by the local export limit rather than the
+    // retained 120-second analysis cap. The mono reference render stays retained.
+    const auto measure = [&](const Project& project, const RenderConfig& settings) {
+        if (settings.production_stereo) return listen_production(project, settings, devices, analyzers, bars);
+        const auto signal = render_signal(project, settings, devices);
         auto segments = bars ? listening_bars(project, signal) : std::vector<ListeningSegment>{};
         auto result = listen(signal.audio, analyzers, segments);
-        return std::tuple{std::move(signal), std::move(segments), std::move(result)};
+        return StreamedListening{signal.audio.sample_rate, signal.ticks, signal.start_frame, signal.audio.frame_count(),
+                                 std::move(segments), std::move(result)};
     };
-    const auto [signal, segments, result] = measure(args[1]);
+    const auto project = load_project(path(args[1]));
+    const auto mix = measure(project, config);
     std::cout << std::setprecision(10) << "{\"renderer\":\""
               << (config.production_stereo ? "native-stereo" : "reference-sine")
-              << "\",\"rendererVersion\":1,\"sampleRateHz\":" << signal.audio.sample_rate
-              << ",\"channels\":" << signal.audio.channels() << ",\"startTick\":" << signal.ticks.start.value
-              << ",\"endTick\":" << signal.ticks.end.value << ",\"absoluteStartFrame\":\"" << signal.start_frame
-              << "\",\"frameCount\":\"" << signal.audio.frame_count() << "\",";
+              << "\",\"rendererVersion\":1,\"sampleRateHz\":" << mix.sample_rate
+              << ",\"channels\":" << (config.production_stereo ? 2 : 1) << ",\"startTick\":" << mix.ticks.start.value
+              << ",\"endTick\":" << mix.ticks.end.value << ",\"absoluteStartFrame\":\"" << mix.start_frame
+              << "\",\"frameCount\":\"" << mix.frames << "\",";
     if (stems) {
         // Each stem is the same range rendered as a canonical candidate with only that track soloed.
-        const auto project = load_project(path(args[1]));
         std::vector<TrackId> chosen;
         for (std::string_view rest = *stems;;) {
             const auto comma = rest.find(',');
@@ -242,7 +245,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
             rest.remove_prefix(comma + 1);
         }
         auto stem_config = config;
-        stem_config.range = signal.ticks;
+        stem_config.range = mix.ticks;
         std::vector<ListeningStem> measured;
         for (const auto track : chosen) {
             const auto found = std::ranges::find(project.tracks, track, &Track::id);
@@ -253,21 +256,19 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
             Session session(project, devices);
             const auto candidate = solo.empty() ? session.snapshot().project
                                                 : session.preview(session.snapshot().revision, solo).state.project;
-            const auto stem = render_signal(*candidate, stem_config, devices);
-            const auto stem_segments = bars ? listening_bars(*candidate, stem) : std::vector<ListeningSegment>{};
-            measured.push_back({track.value, found->name, listen(stem.audio, analyzers, stem_segments)});
+            measured.push_back({track.value, found->name, measure(*candidate, stem_config).result});
         }
         std::cout << "\"stems\":";
-        write_listening_stems(std::cout, result, measured, segments);
+        write_listening_stems(std::cout, mix.result, measured, mix.segments);
     } else if (compare) {
-        const auto [other, other_segments, other_result] = measure(*compare);
-        if (other.audio.frame_count() != signal.audio.frame_count())
+        const auto other = measure(load_project(path(*compare)), config);
+        if (other.frames != mix.frames)
             throw Error(ErrorCode::invalid, "Compared renders must have the same length; pass the same tick range");
         std::cout << "\"comparison\":";
-        write_listening_comparison(std::cout, result, segments, other_result, other_segments);
+        write_listening_comparison(std::cout, mix.result, mix.segments, other.result, other.segments);
     } else {
         std::cout << "\"listening\":";
-        write_listening(std::cout, result, segments);
+        write_listening(std::cout, mix.result, mix.segments);
     }
     std::cout << "}\n";
 }

@@ -24,16 +24,25 @@ struct MeasureInfo {
     std::string_view name, unit, description;
 };
 
+// Consumes interleaved PCM16 in order, in chunks of any size, and keeps only compact per-block or per-frame data,
+// so a render of any length can stream through it.
+class ListeningAccumulator {
+public:
+    virtual ~ListeningAccumulator() = default;
+    virtual void feed(std::span<const std::int16_t> interleaved) = 0;
+    virtual std::shared_ptr<const void> finish() = 0;
+};
+
 struct ListeningAnalyzer {
     std::string_view id;
     unsigned version;
     std::string_view description;
     std::span<const MeasureInfo> measures;
     bool needs_stereo;
-    // Precomputes whatever every range shares, off the real-time thread, honoring the stop token.
-    std::shared_ptr<const void> (*prepare)(const OfflineAudio&, std::stop_token);
-    // Measures one half-open frame range of the prepared render; `whole` is the full render.
-    std::vector<Measure> (*measure)(const void* prepared, const OfflineAudio&, FrameRange, bool whole);
+    // Starts an accumulator for a render of this rate and channel count, off the real-time thread.
+    std::unique_ptr<ListeningAccumulator> (*begin)(unsigned rate, unsigned channels);
+    // Measures one half-open frame range of the finished data; `total` is the render's frame count.
+    std::vector<Measure> (*measure)(const void* prepared, FrameRange, std::uint64_t total);
 };
 
 std::span<const ListeningAnalyzer> listening_analyzers();
@@ -50,6 +59,8 @@ struct ListeningSegment {
 // One segment per bar of a rendered signal, numbered from 1 as the meter map counts them. A partial first or
 // last bar is kept; the effect tail beyond the tick range is not a bar.
 std::vector<ListeningSegment> listening_bars(std::span<const TempoPoint>, std::span<const MeterPoint>, const ReferenceSignal&);
+std::vector<ListeningSegment> listening_bars(std::span<const TempoPoint>, std::span<const MeterPoint>, TickRange,
+                                            std::uint64_t start_frame, std::uint64_t frames, unsigned rate);
 inline std::vector<ListeningSegment> listening_bars(const Project& project, const ReferenceSignal& signal) {
     return listening_bars(project.tempos, project.meters, signal);
 }
@@ -59,6 +70,35 @@ struct ListeningResult {
     std::vector<Measure> whole;
     std::vector<std::vector<Measure>> segments;
 };
+
+// Runs analyzers over PCM fed in order, for renders too long to retain. finish() may be called once.
+class ListeningStream {
+public:
+    ListeningStream(std::span<const ListeningAnalyzer* const>, unsigned rate, unsigned channels);
+    ~ListeningStream();
+    void feed(std::span<const std::int16_t> interleaved);
+    std::uint64_t frames() const noexcept { return frames_; }
+    ListeningResult finish(std::span<const ListeningSegment>);
+
+private:
+    std::vector<const ListeningAnalyzer*> analyzers_;
+    std::vector<std::unique_ptr<ListeningAccumulator>> accumulators_;
+    unsigned channels_;
+    std::uint64_t frames_{};
+};
+
+struct StreamedListening {
+    unsigned sample_rate;
+    TickRange ticks;
+    std::uint64_t start_frame, frames;
+    std::vector<ListeningSegment> segments;
+    ListeningResult result;
+};
+
+// Streams a production-stereo render block by block into the analyzers without retaining its PCM, so the
+// local export length limit applies instead of the retained 120-second cap.
+StreamedListening listen_production(const Project&, RenderConfig, const DeviceCatalog&,
+                                    std::span<const ListeningAnalyzer* const>, bool bars, std::stop_token = {});
 
 // Parses "all" or a comma-separated list of analyzer IDs.
 std::vector<const ListeningAnalyzer*> parse_listening_analyzers(std::string_view list);

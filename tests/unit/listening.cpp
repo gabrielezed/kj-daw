@@ -177,3 +177,29 @@ TEST_CASE("Listening stems report band contribution and pair balance", "[audio]"
     write_listening_stems(loudness_only, run(sines({{1, -6, -6}}), "loudness"), {}, {});
     CHECK(loudness_only.str().ends_with("\"stems\":[],\"pairs\":[]}"));
 }
+
+TEST_CASE("Listening streams give the same result for any chunking", "[audio]") {
+    OfflineAudio noise{rate, {}, {}, true};
+    std::mt19937 random(11);
+    std::normal_distribution<double> gauss(0, 0.2);
+    for (unsigned i = 0; i < rate * 5; ++i) {
+        noise.stereo.push_back(pcm(gauss(random)));
+        noise.stereo.push_back(pcm(gauss(random) * 0.5));
+    }
+    const auto analyzers = parse_listening_analyzers("all");
+    const auto whole = listen(noise, analyzers, {});
+    ListeningStream stream(analyzers, rate, 2);
+    const std::span<const std::int16_t> samples(noise.stereo);
+    for (std::size_t at = 0, step = 2; at < samples.size(); at += step, step = step * 3 % 20000 + 2)
+        stream.feed(samples.subspan(at, std::min(step, samples.size() - at)));
+    const auto chunked = stream.finish({});
+    REQUIRE(chunked.whole.size() == whole.whole.size());
+    for (std::size_t i = 0; i < whole.whole.size(); ++i) {
+        INFO(whole.whole[i].name);
+        REQUIRE(chunked.whole[i].value.has_value() == whole.whole[i].value.has_value());
+        if (whole.whole[i].value) CHECK_THAT(*chunked.whole[i].value, WithinAbs(*whole.whole[i].value, 1e-9));
+    }
+    CHECK_THROWS_AS(ListeningStream(analyzers, rate, 2).finish({}), Error);
+    ListeningStream odd(analyzers, rate, 2);
+    CHECK_THROWS_AS(odd.feed(samples.first(3)), Error);
+}
