@@ -82,6 +82,10 @@ jobs:
             ctest --preset $env:KJ_CI_PRESET --output-junit "$PWD/.local/reports/results.xml"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $binary = ".local/build/$env:KJ_CI_PRESET/bin/kj-headless"
+            if ($env:KJ_CI_PRESET -eq 'release') {
+              # The agent entry point trusts this file over prose, so it must match the build.
+              ./tools/generate-agent-state.ps1 -Headless $binary -Check
+            }
             $cache = ".local/build/$env:KJ_CI_PRESET/CMakeCache.txt"
           }
           ./tools/build-evidence.ps1 -Configuration $env:KJ_CI_PRESET -Artifact @($binary) -Output .local/reports/build.json

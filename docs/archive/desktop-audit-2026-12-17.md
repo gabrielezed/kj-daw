@@ -19,7 +19,7 @@ PASS offscreen capture, exit 0. Local run suffix ea104b94-ef31-4c73-bd81-47567cd
 
 ## Observed versus proposed
 
-| Observation | Risk or inference | [Design response](layouts.md) |
+| Observation | Risk or inference | [Design response](../design/layouts.md) |
 | --- | --- | --- |
 | Empty light view uses roughly y438–774 for an untargeted Piano Roll. Two instructions compete. | The prompt to add a track is far from its action. | Collapse untargeted detail until explicitly opened. Put Add MIDI Track beside its instruction and retain the user's split once edited. |
 | Six-track Evening Study fits six standard rows at 1280. In dark 1920 the short clip fills a small fraction of note width. At simulated 200% (960 × 640 logical) only two full arrangement rows plus part of a third remain. | A fixed split hides the musical overview in compact work. Blue clip borders, active pane and playhead compete. | Give each timeline independent fit and a named local scope. Retain one selection outline, cursor cap and focus ring. |
@@ -27,9 +27,9 @@ PASS offscreen capture, exit 0. Local run suffix ea104b94-ef31-4c73-bd81-47567cd
 | [Arrangement](../../modules/ui/arrangement/Arrangement.hpp) and [Piano Roll](../../modules/ui/piano_roll/PianoRoll.hpp) use painted lanes. The [inspector](../../modules/ui/inspector/Inspector.hpp) obscures both at 150% (1280 × 800 logical). | Precise edits can hide their target. Dense chord navigation and accessible item discovery require testing. | Prefer an edge inspector with reveal-target scrolling and a focus return anchor. Keep velocity and selected pitch aligned. |
 | [Pattern list](../../modules/ui/patterns/PatternLibrary.hpp), [asset search](../../modules/ui/workspace/AssetLibrary.hpp) and [instrument picker](../../modules/ui/inspector/InstrumentEditor.hpp) separate discovery. [Rack](../../modules/ui/patterns/ChannelRack.hpp) reserves 197 px headers and 32 px cells. | Two browsers plus editor compete for space. A source, placement and destination can look like one selection. | Single tabbed rail with independent filters. Show placement → source → destination and separate local admission from assignment. |
 | [Mixer](../../modules/ui/workspace/Mixer.hpp) reserves 145 px per strip including pinned master, 205 px height in Workspace. Rack and export also subtract height. | At most seven complete tracks plus master at 1280 before other insets. Appending insert rows would crush the fader. | Taller resizable mixer, narrower strips, selected chain at side. Fold inactive detail before reducing hit sizes. |
-| [Theme](../../modules/ui/theme/Theme.hpp) uses six cycling track colors, fitted type and amber focus. Actual light backdrop #E5EAF0 and dark #171B22 differ from [study](workspace.md). Mixer L/R labels use size 10, browser rows and editor controls vary from 24 to 28. | Repeated colors cannot identify ownership. Small labels and selected text require independent checks per theme. | Role tokens, visible group names, stable units and minimum targets. Test actual focus and announced values in both themes. |
+| [Theme](../../modules/ui/theme/Theme.hpp) uses six cycling track colors, fitted type and amber focus. Actual light backdrop #E5EAF0 and dark #171B22 differ from [study](../design/workspace.md). Mixer L/R labels use size 10, browser rows and editor controls vary from 24 to 28. | Repeated colors cannot identify ownership. Small labels and selected text require independent checks per theme. | Role tokens, visible group names, stable units and minimum targets. Test actual focus and announced values in both themes. |
 
-Only the empty, demo and inspector observations above are visual evidence. Rack, browser, mixer and picker findings come from source. Large multitrack behavior is a design exercise. The [interaction map](interaction-model.md) remains the starting point for regression.
+Only the empty, demo and inspector observations above are visual evidence. Rack, browser, mixer and picker findings come from source. Large multitrack behavior is a design exercise. The [interaction map](../design/interaction-model.md) remains the starting point for regression.
 
 ## Coordination pressure
 

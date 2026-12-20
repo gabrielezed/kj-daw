@@ -5,7 +5,7 @@
 - Scope: Desktop selection, local navigation and proposed layouts
 - Reviewed: e76c0cc38ed033eb5be71890da3372f1bc02939f
 - Implementation: partial
-- Evidence: [MIDI exercises](../verification/windows-midi.md) and [offscreen audit](../design/audit.md) leave physical DPI open. [Routing checks](../verification/windows-routing.md) cover the serial subset.
+- Evidence: [MIDI exercises](../verification/windows-midi.md) and [offscreen audit](../archive/desktop-audit-2026-12-17.md) leave physical DPI open. [Routing checks](../verification/windows-routing.md) cover the serial subset.
 - Sources: [Workspace state](../../modules/ui/core/WorkspaceState.hpp), [desktop contract](../specifications/15-user-interface.md), [interactions](../design/interaction-model.md)
 - Related: [Model](model.md) · [Direction](direction.md)
 - Limits: Production and Mixing are implemented. The full studies and owner approval remain open.

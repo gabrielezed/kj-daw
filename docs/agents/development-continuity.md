@@ -1,6 +1,6 @@
 # Development continuity
 
-Git owns engineering memory. Start with repository status, the [current state](current-state.md), [handoff](handoff.md), active milestone and relevant backlog tickets. Read the charter and the smallest applicable contracts before editing. Owner evidence is a report to reproduce. Record observed behavior, artifact identity, reproduction steps and confirmed causes separately from hypotheses and automation.
+Git owns engineering memory. Start with repository status, the [generated state](generated-state.md), the [current state](current-state.md), [handoff](handoff.md), active milestone and relevant backlog tickets. Read the charter and the smallest applicable contracts before editing. Owner evidence is a report to reproduce. Record observed behavior, artifact identity, reproduction steps and confirmed causes separately from hypotheses and automation.
 
 | Record | Canonical responsibility |
 | --- | --- |

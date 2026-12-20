@@ -24,7 +24,7 @@ Ubuntu 24.04 x64 container, GCC 13.3.0, CMake 3.28.3, Ninja, JUCE 8.0.13 and Cat
 
 ## Local Windows checks
 
-Historical pre-merge checklist. See [December 19 follow-up](windows-mix-foundation.md). Use disposable profiles and fixture binaries for all destructive scenarios. Record each as PASS, FAIL, NOT RUN or BLOCKED.
+Historical pre-merge checklist. See [December 19 follow-up](../verification/windows-mix-foundation.md). Use disposable profiles and fixture binaries for all destructive scenarios. Record each as PASS, FAIL, NOT RUN or BLOCKED.
 
 1. Build `desktop-release` and run `ctest --preset desktop-release`. Expect all tests, including `vst3-abi-workflow`, `vst3-effect-workflow`, the live suite and `production-desktop-workflow`, to pass.
 2. Zoom. Click in the arrangement to place the yellow cursor, then Ctrl+wheel up and down: the cursor stays at the same screen position. Scroll so the cursor is off screen and zoom: it is centred. Repeat with the + and − buttons, View > Zoom and in the piano roll, inside a clip and during pattern preview.

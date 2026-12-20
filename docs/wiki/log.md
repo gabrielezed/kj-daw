@@ -67,4 +67,4 @@ Reconciled workspace, storage and playback with [ADR-028](../decisions/0028-audi
 
 ## 2026-12-19 · Automatic plug-in discovery and owned windows
 
-Reconciled instruments and storage with [ADR-030](../decisions/0030-automatic-plugin-discovery.md) on `claude/cloud-continuation`: discovery is automatic and a discovered plug-in loads without confirmation on first use or when a project uses it. Reviewed SHAs are unchanged until the branch is integrated. Windows checks are listed in the [cloud continuation record](../verification/cloud-continuation.md).
+Reconciled instruments and storage with [ADR-030](../decisions/0030-automatic-plugin-discovery.md) on `claude/cloud-continuation`: discovery is automatic and a discovered plug-in loads without confirmation on first use or when a project uses it. Reviewed SHAs are unchanged until the branch is integrated. Windows checks are listed in the [cloud continuation record](../archive/cloud-continuation.md).
