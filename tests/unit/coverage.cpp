@@ -259,6 +259,7 @@ TEST_CASE("A complete sampler configuration round trips through public operation
     std::string edit = "devices.assign-instrument " + t + " \"kj.sampler\"\n"
                        "devices.bind-audio " + t + " \"sample\" " + std::to_string(asset.value) + '\n';
     for (const auto& [id, value] : configuration) edit += set_parameter(track, id, value);
+    edit += "devices.invoke " + t + " \"set-marker\" \"index=i:2,position=f:60\"\n";
     edit += "sources.add-note " + s + " 0 1920 57 100\n"
             "sources.add-note " + s + " 1920 960 58 64\n"
             "clips.place-source " + s + ' ' + t + " \"Phrase\" 0\n";
@@ -318,7 +319,8 @@ TEST_CASE("A complete sampler configuration round trips through public operation
     CHECK_THROWS_AS(session.preview(revision, inverted), Error);
     CHECK_THROWS_AS(session.commit(revision, inverted), Error);
     // Resetting and then narrowing in the same batch is checked against the final state only.
-    const auto reset = session.preview(revision, batch("devices.reset-parameters " + t + '\n' +
+    const auto reset = session.preview(revision, batch("devices.invoke " + t + " \"clear-markers\" \"none\"\n" +
+                                                       "devices.reset-parameters " + t + '\n' +
                                                        set_parameter(track, "end", position(10, frames)) +
                                                        set_parameter(track, "start", position(5, frames))));
     CHECK(*device_value(track_named(*reset.state.project, "Sampler").instrument, "start") == ParameterValue{position(5, frames)});

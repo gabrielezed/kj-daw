@@ -100,3 +100,5 @@ See [the repeatable feedback workflow](mcp.md) and [Windows verification](../ver
 ## Retained instruments
 
 The immutable candidate or current revision gets independent instances through the [processor domain](processor-lifecycle.md). The domain must outlive the render, its workers and all retirements. Cancellation can remove queued owner calls and interrupt cooperative preparation. Analysis reads completed audio. Job ownership, memory reservations, permissions and publication limits remain unchanged. Close drains jobs and local export with owner service still running.
+
+Request `transients` alone or alongside other analyzers for `transients.count`, `transients.perSecond` and `transients.firstFrame` (absolute render frame or null) over the whole render and each requested bar. See [ADR-040](../decisions/0040-listening-analysis.md) for detector limits.
