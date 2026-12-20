@@ -495,6 +495,8 @@ void write_parameters(std::ostream& stream, const InstrumentProvider& provider) 
             << ",\"unit\":" << std::quoted(parameter.unit) << ",\"minimum\":" << parameter.minimum
             << ",\"maximum\":" << parameter.maximum << ",\"step\":" << parameter.step << ",\"default\":";
         write_value(stream, parameter.initial);
+        if (!parameter.binding.empty()) stream << ",\"binding\":" << std::quoted(parameter.binding);
+        if (!parameter.group.empty()) stream << ",\"group\":" << std::quoted(parameter.group);
         stream << ",\"choices\":[";
         bool first_choice = true;
         for (const auto& choice : parameter.choices) {
