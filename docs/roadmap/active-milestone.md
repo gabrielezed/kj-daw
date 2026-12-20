@@ -1,6 +1,6 @@
 # Full API coverage and musical history
 
-**API-COV-001 and API-006 · VERIFY.** The baseline is 79bfdad after PRs #33 and #34. Verify [PR #35](https://github.com/gabrielezed/kj-daw/pull/35) against the [coverage assessment](../agents/coverage-assessment.md). After integration, API-008 extends the [existing version store](../decisions/0032-checkpoints-and-variants.md) to authorized clients. Follow the [remediation sequence](README.md#coverage-remediation-sequence). ADR-036 remains proposed.
+**API-008 · VERIFY.** [PR #35](https://github.com/gabrielezed/kj-daw/pull/35) integrated API-COV-001 and API-006 at ced51b0. Check [Windows musical history](../verification/windows-musical-history.md) and the [authority contract](../decisions/0037-live-musical-history.md) before owner integration. Next is API-007 transactional glue in the [remediation sequence](README.md#coverage-remediation-sequence). ADR-036 remains proposed.
 
 ## Retained acceptance gates
 

@@ -85,3 +85,17 @@ Preview never advances revision or history. Successful no-ops report `changed: f
 Request IDs, revisions and entity IDs in JSON are decimal strings. The response ID is null if it could not be decoded. Accept responses by ID and code. Error messages are for display. Canonical codes include `format`, `version`, `invalid`, `missing`, `limit`, `conflict` and `history`. Gateway codes add `method`, `session`, `pending`, `unauthorized`, `permission`, `busy`, `duplicate_request`, `timeout` and `internal`. I/O failure or an incomplete frame may close the connection without a response.
 
 The additive [audio extension](render-analysis.md#live-methods) is advertised by `audioVersion: 1` in hello. It defines separate render/analysis permissions and asynchronous submission sequencing within the existing framing and mailbox.
+
+## History version 1
+
+`session.hello` and API discovery advertise `historyVersion: 1`. The [operation contract](../specifications/08-version-control.md#live-musical-history-v1) defines grants, results and failure behavior. Header suffixes after the ticket follow these forms.
+
+```text
+history.discover
+history.invoke ACTION BASE [TOKEN] [FIELDS...]
+history.snapshot PAGE_METHOD CHECKPOINT BASE [PARENT] OFFSET LIMIT
+render.submit checkpoint-revision-stereo BASE HZ full CHECKPOINT
+render.submit checkpoint-candidate-stereo BASE HZ ticks START END CHECKPOINT
+```
+
+Use the ordinary method position for the first word. Only context omits TOKEN on invoke. Supply quoted names in discovery order. Mutations use the ordinary write replay window. Snapshot accepts project page methods, excluding the local plug-in inventory. Omit `-stereo` for reference mono. Candidate headers require a following KJ-EDIT batch. A lost replacement receipt can mean the session already ended. Re-pair and inspect before attempting any further write.
