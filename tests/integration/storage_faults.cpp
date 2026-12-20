@@ -14,6 +14,8 @@ std::filesystem::path checkpoint_file;
 
 namespace kj {
 void storage_checkpoint(std::string_view name) {
+    if (point == "history-full" && name == "history-before-head")
+        throw Error(ErrorCode::io, "Injected failure between checkpoint and head publication");
     if (point == "storage-full" && name == "partial-payload")
         throw Error(ErrorCode::io, "Injected storage write failure");
     if (point == "confirmation-error" && name == "after-publication")
@@ -35,7 +37,20 @@ int main(int argc, char** argv) {
         point = argv[3];
         checkpoint_file = argv[4];
         auto owner = std::make_shared<kj::ProjectStorage>(path);
-        if (mode == "asset-save") {
+        if (mode == "history-rollback") {
+            const auto saved = owner->open().saved;
+            if (!saved) return 2;
+            const auto before = kj::ProjectStorage::history_token(owner->versions(), 0);
+            auto changed = *saved;
+            changed.name = "Unpublished";
+            try {
+                owner->checkpoint(changed, "Failed", "test");
+                return 3;
+            } catch (const kj::Error& error) {
+                if (error.code != kj::ErrorCode::io || before != kj::ProjectStorage::history_token(owner->versions(), 0))
+                    return 4;
+            }
+        } else if (mode == "asset-save") {
             kj::Session session(kj::Project{"Asset recovery", 120'000, 1, {}}, kj::test::devices());
             const kj::Command changes[]{kj::AdmitAudioAsset{"Pulse",
                 kj::AssetMedia::import(path.parent_path() / "asset-input.wav")}};

@@ -115,6 +115,10 @@ jobs:
             --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
             --reports ../../.local/reports/assets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/history_workflow.py `
+            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
+            --reports ../../.local/reports/history
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/channel_rack_workflow.py `
             --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
             --reports ../../.local/reports/channel-rack

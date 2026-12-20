@@ -39,6 +39,14 @@ function Original([string]$Path) {
     Assert ((Get-FileHash -LiteralPath $Path).Hash -eq $original) "Original changed: $Path"
 }
 
+$historyFile = Fixture 'history-rollback'
+foreach ($phase in 'first', 'existing') {
+    & $Faults history-rollback $historyFile history-full "$root/unused"
+    Assert ($LASTEXITCODE -eq 0) "A failed checkpoint changed the $phase history"
+    Original $historyFile
+    Run @('checkpoint', $historyFile, 'Original') '[0-9a-f]{64}'
+}
+
 function Start-Checkpoint([string]$Mode, [string]$Path, [string]$Point) {
     $signal = Join-Path $root "signal-$([Guid]::NewGuid().ToString('N'))"
     $child = Start-Process -FilePath $Faults -ArgumentList ('{0} "{1}" {2} "{3}"' -f $Mode, $Path, $Point, $signal) -WindowStyle Hidden -PassThru -RedirectStandardError "$signal.stderr" -RedirectStandardOutput "$signal.stdout"

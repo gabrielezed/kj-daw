@@ -6,11 +6,12 @@ from dataclasses import dataclass, field
 import anyio
 
 from .registry import encode_batch, entity_id, registry
-from .wire import MAX_U64, OPAQUE_ID, LiveError, WindowsPipe, decode_result, request_frame
+from .wire import MAX_U64, OPAQUE_ID, LiveError, WindowsPipe, decode_result, quote_text, request_frame
 
 LOSS = {"unauthorized", "denied", "expired", "revoked", "session"}
 AUDIO_SCOPES = {"audio.render", "audio.analyze"}
-SCOPES = {"project.read", "project.write", "transport.read", "transport.control", "device.read"} | AUDIO_SCOPES
+HISTORY_SCOPES = {"history.read", "history.checkpoint", "history.manage", "history.restore"}
+SCOPES = HISTORY_SCOPES | {"project.read", "project.write", "transport.read", "transport.control", "device.read"} | AUDIO_SCOPES
 
 
 def revision(value: str) -> str:
@@ -96,6 +97,8 @@ class LiveClient:
         session = hello.get("session")
         if hello.get("endpoint") != endpoint or not isinstance(session, str) or not re.fullmatch(OPAQUE_ID, session):
             raise LiveError("response")
+        if scopes and HISTORY_SCOPES.intersection(scopes) and hello.get("historyVersion") != 1:
+            raise LiveError("unsupported")
         runtime = hello.get("runtimeVersion") == 1
         audio = hello.get("audioVersion") == 1
         if scopes and (not runtime or (AUDIO_SCOPES.intersection(scopes) and not audio)):
@@ -196,7 +199,7 @@ class LiveClient:
         return await self._bound_call(self._audio_bound(session), "audio.discover")
 
     async def render_audio(self, session: str, base: str, sample_rate_hz: int, tick_range, operations,
-                           profile: str = "reference-mono") -> dict:
+                           profile: str = "reference-mono", checkpoint: str | None = None) -> dict:
         binding = self._audio_bound(session)
         kind = "revision"
         records = ()
@@ -208,6 +211,11 @@ class LiveClient:
             await self.discover(session, None, production=True)
             kind += "-stereo"
         range_fields = f"ticks {tick_range['start']} {tick_range['end']}" if tick_range else "full"
+        if checkpoint is not None:
+            if not re.fullmatch(OPAQUE_ID, checkpoint):
+                raise LiveError("arguments")
+            kind = "checkpoint-" + kind
+            range_fields += " " + checkpoint
         return await self._submit_audio(binding, "render.submit", f"{kind} {base} {sample_rate_hz} {range_fields}", records)
 
     async def analyze_audio(self, session: str, render_id: str, waveform_bins: int, frame_range) -> dict:
@@ -305,9 +313,47 @@ class LiveClient:
             "operations": [operations[operation]] if operation else list(operations),
         }
 
-    async def query(self, session: str, kind: str, base: str | None, parent: str | None,
-                    offset: int, limit: int, tick: int | None = None, sample_rate_hz: int | None = None) -> dict:
+    async def versions(self, session, action, base, token, fields):
         binding = self._bound(session)
+        schema = await self._bound_call(binding, "history.discover")
+        if action is None:
+            if base is not None or token is not None or fields:
+                raise LiveError("arguments")
+            return schema
+        operation = next((op for op in schema["operations"] if op["name"] == action), None)
+        if not operation or not re.fullmatch(r"[a-z.-]+", action):
+            raise LiveError("method")
+        if operation["requiresToken"] != (token is not None):
+            raise LiveError("arguments")
+        args = [action, revision(base)]
+        if token is not None:
+            if not re.fullmatch(OPAQUE_ID, token):
+                raise LiveError("arguments")
+            args.append(token)
+        types = dict(field.split(":") for field in operation["fields"].split())
+        if types.keys() != fields.keys():
+            raise LiveError("arguments")
+        for key, kind in types.items():
+            value = fields[key]
+            if kind == "string":
+                args.append(quote_text(value, schema["nameBytes"]))
+            elif kind == "digest" and isinstance(value, str) and re.fullmatch(OPAQUE_ID, value):
+                args.append(value)
+            elif kind in ("offset", "limit") and type(value) is int and value >= 0:
+                args.append(str(value))
+            else:
+                raise LiveError("arguments")
+        if operation["mutation"]:
+            return await self._write(binding, "history.invoke", " ".join(args))
+        return await self._bound_call(binding, "history.invoke", " ".join(args))
+
+    async def query(self, session: str, kind: str, base: str | None, parent: str | None,
+                    offset: int, limit: int, tick: int | None = None, sample_rate_hz: int | None = None,
+                    checkpoint: str | None = None) -> dict:
+        binding = self._bound(session)
+        if checkpoint is not None and (not re.fullmatch(OPAQUE_ID, checkpoint)
+                                       or kind in ("timing", "selection", "plugins", "meters_live")):
+            raise LiveError("arguments")
         if kind == "timing":
             current = revision(base)
             rate = 48_000 if sample_rate_hz is None else sample_rate_hz
@@ -349,7 +395,12 @@ class LiveClient:
         if not needs_parent and parent is not None:
             raise LiveError("arguments")
         owner = " " + entity_id(parent) if needs_parent else ""
-        result = await self._bound_call(binding, method, f"{current}{owner} {offset} {limit}")
+        args = f"{current}{owner} {offset} {limit}"
+        if checkpoint is not None:
+            method, args = "history.snapshot", f"{method} {checkpoint} {args}"
+        result = await self._bound_call(binding, method, args)
+        if result.get("checkpoint") != checkpoint:
+            raise LiveError("response")
         if (result.get("revision") != current or not isinstance(result.get("items"), list)
                 or len(result["items"]) > limit):
             raise LiveError("response")

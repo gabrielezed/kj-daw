@@ -75,7 +75,7 @@ enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, selection, preview, commit, undo, redo,
+    timing_position, selection, preview, commit, undo, redo, history_discover, history_invoke, history_snapshot,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
@@ -83,7 +83,7 @@ enum Method {
 };
 
 constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
-    "audio.render", "audio.analyze"};
+    "audio.render", "audio.analyze", "history.read", "history.checkpoint", "history.manage", "history.restore"};
 constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u, audio_render_scope = 32u;
 
 unsigned scope_for(std::string_view name) {
@@ -105,6 +105,11 @@ unsigned parse_scopes(std::string_view fields) {
         ((scopes & transport_control) && !(scopes & transport_read)) ||
         ((scopes & audio_render_scope) && !(scopes & project_read)))
         throw Error(ErrorCode::invalid, "Write and render require project.read, and transport control requires transport.read");
+    if (((scopes & (scope_for("history.checkpoint") | scope_for("history.manage") | scope_for("history.restore"))) &&
+         !(scopes & scope_for("history.read"))) ||
+        ((scopes & scope_for("history.read")) && !(scopes & project_read)) ||
+        ((scopes & scope_for("history.restore")) && !(scopes & project_write)))
+        throw Error(ErrorCode::invalid, "History requires project.read and history.read, restore also requires project.write");
     return scopes;
 }
 
@@ -157,6 +162,9 @@ constexpr struct MethodInfo {
     {"transaction.commit", "project.write", "baseRevision + KJ-EDIT batch"},
     {"history.undo", "project.write", "baseRevision"},
     {"history.redo", "project.write", "baseRevision"},
+    {"history.discover", "project.read", ""},
+    {"history.invoke", "history.read", "action baseRevision [token] [fields]"},
+    {"history.snapshot", "history.read", "query checkpoint baseRevision [parent] offset limit"},
     {"runtime.discover", "authorized", ""},
     {"transport.status", "transport.read", ""},
     {"device.status", "device.read", ""},
@@ -168,7 +176,7 @@ constexpr struct MethodInfo {
     {"transport.meters", "transport.read", "revision offset limit"},
     {"transport.latency", "transport.read", ""},
     {"audio.discover", "authorized", ""},
-    {"render.submit", "audio.render", "revision|candidate|revision-stereo|candidate-stereo baseRevision sampleRateHz full|ticks [startTick endTick] [+ KJ-EDIT batch for candidate]"},
+    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo] baseRevision sampleRateHz full|ticks [startTick endTick] [checkpointId] [+ KJ-EDIT batch for candidate]"},
     {"render.list", "audio.render", ""},
     {"render.status", "audio.render", "jobId"},
     {"render.describe", "audio.render", "jobId"},
@@ -206,7 +214,7 @@ var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) 
     schema.getDynamicObject()->setProperty("live",
         object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
                 {"pageLimit", page_limit}, {"timingVersion", 1}, {"productionVersion", 1}, {"deviceVersion", 1},
-                {"assetVersion", 1}, {"patternVersion", 1}, {"routingVersion", 1},
+                {"assetVersion", 1}, {"patternVersion", 1}, {"routingVersion", 1}, {"historyVersion", 1},
                 {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
     return schema;
 }
@@ -214,8 +222,12 @@ var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) 
 var describe_render(const RenderDescription& render) {
     auto source = object({{"kind", render.candidate.empty() ? "revision" : "transaction-candidate"},
         {"session", juce::String(render.session)}, {"baseRevision", number(render.base_revision)}});
-    if (render.candidate.empty()) source.getDynamicObject()->setProperty("revision", number(render.base_revision));
-    else source.getDynamicObject()->setProperty("candidateId", juce::String(render.candidate));
+    if (!render.checkpoint.empty()) {
+        source.getDynamicObject()->setProperty("checkpoint", juce::String(render.checkpoint));
+        if (render.candidate.empty()) source.getDynamicObject()->setProperty("kind", "checkpoint");
+    }
+    if (render.candidate.empty() && render.checkpoint.empty()) source.getDynamicObject()->setProperty("revision", number(render.base_revision));
+    else if (!render.candidate.empty()) source.getDynamicObject()->setProperty("candidateId", juce::String(render.candidate));
     const auto stereo = render.channels == 2;
     auto result = object({{"source", source}, {"renderer", object({{"name", stereo ? "native-stereo" : "reference-sine"}, {"version", 1}})},
         {"format", object({{"sampleRateHz", int(render.sample_rate)}, {"channels", int(render.channels)}, {"samples", "pcm16"}})},
@@ -343,10 +355,11 @@ struct LiveSession::Request {
     bool candidate{};
     RenderConfig render_config;
     AnalysisConfig analysis_config;
-    std::string audio_id;
+    std::string audio_id, checkpoint, action, token, name_arg, destination;
+    const HistoryOperation* operation{};
 
     bool writing() const { return method >= preview && method <= redo; }
-    bool replayable() const { return method >= commit && method <= redo; }
+    bool replayable() const { return (method >= commit && method <= redo) || (operation && operation->mutation); }
 
     void parse() {
         if (raw.find('\0') != std::string::npos) throw Error(ErrorCode::format, "Embedded NUL");
@@ -373,6 +386,31 @@ struct LiveSession::Request {
             if (!valid_name(label) || label.size() > 64) throw Error(ErrorCode::invalid, "Invalid client label");
             if (method == request_scopes) scopes = parse_scopes(header.word());
         }
+        if (method == history_invoke) {
+            action = header.word();
+            operation = std::ranges::find(history_operations, action, &HistoryOperation::name);
+            if (operation == std::end(history_operations)) throw LiveError{"method", "Unknown history operation"};
+            base = header.integer<Revision>();
+            if (action != "context") token = header.word();
+            std::istringstream schema(operation->fields);
+            for (std::string field; schema >> field;) {
+                if (field == "offset:offset") offset = header.integer<std::size_t>();
+                else if (field == "limit:limit") count = header.integer<std::size_t>();
+                else if (field == "name:string") name_arg = header.name();
+                else if (field == "to:string") destination = header.name();
+                else if (field == "checkpoint:digest") checkpoint = header.word();
+                else throw LiveError{"method", "Unsupported history field"};
+            }
+        }
+        if (method == history_snapshot) {
+            const auto query = header.word();
+            const auto item = std::ranges::find(methods, query, &MethodInfo::name);
+            method = static_cast<Method>(item - methods);
+            if (method < tracks || method > automation_list || method == plugins_list)
+                throw LiveError{"method", "Expected a project page"};
+            checkpoint = header.word();
+            if (!opaque_id(checkpoint)) throw Error(ErrorCode::invalid, "Invalid checkpoint");
+        }
         if ((method >= tracks && method <= automation_list) || method == transport_meters) {
             base = header.integer<Revision>();
             if (method == clips || method == notes || method == source_notes || method == ordinary_clips ||
@@ -390,9 +428,10 @@ struct LiveSession::Request {
         if (method == transport_pattern_loop) parent = header.integer<std::uint64_t>();
         if (method == render_submit) {
             const auto source = header.word();
-            if (source != "revision" && source != "candidate" && source != "revision-stereo" && source != "candidate-stereo")
+            const auto kind = source.starts_with("checkpoint-") ? source.substr(11) : source;
+            if (kind != "revision" && kind != "candidate" && kind != "revision-stereo" && kind != "candidate-stereo")
                 throw Error(ErrorCode::invalid, "Invalid render source");
-            candidate = source == "candidate" || source == "candidate-stereo";
+            candidate = kind == "candidate" || kind == "candidate-stereo";
             render_config.production_stereo = source.ends_with("-stereo");
             base = header.integer<Revision>();
             render_config.sample_rate = header.integer<unsigned>();
@@ -400,6 +439,10 @@ struct LiveSession::Request {
             if (range == "ticks")
                 render_config.range = TickRange{{header.integer<std::int64_t>()}, {header.integer<std::int64_t>()}};
             else if (range != "full") throw Error(ErrorCode::invalid, "Invalid render range type");
+            if (source.starts_with("checkpoint")) {
+                checkpoint = header.word();
+                if (!opaque_id(checkpoint)) throw Error(ErrorCode::invalid, "Invalid checkpoint");
+            }
         } else if (method == analysis_submit || (method >= render_status && method <= render_release) ||
                    (method >= analysis_status && method <= analysis_release)) {
             audio_id = header.word();
@@ -427,7 +470,9 @@ juce::String LiveSession::Pairing::scope_description() const {
     constexpr std::array labels{"Read musical material", "Edit musical material and use shared undo",
         "Observe playback position and state", "Play, pause, stop and reposition playback",
         "Observe audio output status",
-        "Render temporary audio in memory", "Read signal measurements of temporary audio"};
+        "Render temporary audio in memory", "Read signal measurements of temporary audio",
+        "Read historical music and variants", "Save durable checkpoints", "Create, rename and remove variant references",
+        "Replace working music and reset undo, transport and connections"};
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
         if (scopes & (1u << i)) requested_labels.add(labels[i]);
@@ -591,12 +636,137 @@ void LiveSession::tick() {
     }
 }
 
+namespace {
+var checkpoint_info(const Checkpoint& entry) {
+    juce::Array<var> parents;
+    for (const auto& parent : entry.parents) parents.add(juce::String(parent));
+    return object({{"id", juce::String(entry.id)}, {"parents", parents}, {"snapshot", juce::String(entry.snapshot)},
+        {"name", juce::String(entry.name)}, {"author", juce::String(entry.author)},
+        {"createdUtcMs", juce::String(std::to_string(entry.created))}});
+}
+
+std::shared_ptr<ProjectStorage> history_writer(const WorkspaceState& state) {
+    auto writer = state.writer();
+    if (!writer) throw LiveError{"writer_required", "Save a writable project first"};
+    return writer;
+}
+
+void require_media(const Project& project) {
+    for (const auto& asset : project.assets)
+        if (asset.availability() != AssetAvailability::available)
+            throw Error(ErrorCode::missing, "Historical audio is unavailable");
+}
+} // namespace
+
+juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
+    if (r.method == history_discover) {
+        juce::Array<var> operations;
+        for (const auto& op : history_operations)
+            operations.add(object({{"name", op.name}, {"permission", op.permission}, {"mutation", op.mutation},
+                {"granted", (scopes & scope_for(op.permission)) != 0}, {"fields", op.fields},
+                {"requiresToken", std::string_view(op.name) != "context"}}));
+        return object({{"historyVersion", 1}, {"operations", operations}, {"pageLimit", page_limit},
+            {"nameBytes", int(max_version_name_bytes)}, {"maxVariants", int(max_variants)},
+            {"maxCheckpoints", int(max_checkpoints)}, {"snapshotQueries", true}, {"checkpointRender", true},
+            {"errors", juce::Array<var>{"permission", "writer_required", "checkpoint_required", "conflict", "busy",
+                                         "invalid", "missing", "limit", "format", "io"}},
+            {"preconditions", "Saved writer, working base and context token. Checkpoint before create/select/open. "
+                              "Open/select end the session and require new approval."}});
+    }
+    if (!(scopes & scope_for(r.operation->permission))) throw LiveError{"permission", "Missing history permission"};
+    if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "Working revision changed");
+    const auto writer = history_writer(state);
+    const auto history = writer->versions();
+    const auto token = ProjectStorage::history_token(history, state.history_epoch);
+    const auto& action = r.action;
+    if (action != "context" && token != r.token) throw Error(ErrorCode::conflict, "History changed");
+    const auto head = [&](const std::string& name) -> std::string {
+        const auto it = std::ranges::find(history.variants, name, &Variant::name);
+        if (it == history.variants.end()) throw Error(ErrorCode::missing, "Unknown variant");
+        return it->head;
+    };
+    const auto lookup = [&](const std::string& id) -> const Checkpoint& {
+        if (!opaque_id(id)) throw Error(ErrorCode::invalid, "Invalid checkpoint");
+        const auto it = std::ranges::find(history.checkpoints, id, &Checkpoint::id);
+        if (it == history.checkpoints.end()) throw Error(ErrorCode::missing, "Unknown checkpoint");
+        return *it;
+    };
+    const auto current = history.variants.empty() ? std::string{} : head(history.current);
+    const auto origin = state.version_base.empty() ? current : state.version_base;
+    const auto& working = *state.view.project;
+    if (action == "context")
+        return object({{"revision", number(r.base)}, {"token", juce::String(token)},
+            {"activeVariant", juce::String(history.current)}, {"head", juce::String(current)},
+            {"openedFrom", juce::String(state.version_base)}, {"workingSnapshot", juce::String(ProjectStorage::snapshot_id(working))},
+            {"dirty", state.dirty()}, {"generation", number(state.generation)}, {"busy", state.history_busy()}});
+    if (action == "checkpoints")
+        return page(r.base, history.checkpoints, r.offset, r.count, checkpoint_info);
+    if (action == "variants")
+        return page(r.base, history.variants, r.offset, r.count, [&](const Variant& line) {
+            return object({{"name", juce::String(line.name)}, {"head", juce::String(line.head)},
+                           {"active", line.name == history.current}});
+        });
+    if (action == "inspect") {
+        auto result = checkpoint_info(lookup(r.checkpoint));
+        const auto project = writer->open_version(r.checkpoint);
+        auto* info = result.getDynamicObject();
+        info->setProperty("projectName", juce::String(project.name));
+        info->setProperty("trackCount", int(project.tracks.size()));
+        info->setProperty("assetCount", int(project.assets.size()));
+        info->setProperty("mediaAvailable", std::ranges::all_of(project.assets, [](const AudioAsset& asset) {
+            return asset.availability() == AssetAvailability::available;
+        }));
+        return result;
+    }
+
+    state.require_synchronized();
+    if (state.history_busy()) throw LiveError{"busy", "Finish pending desktop edits first"};
+    const bool replacing = action == "select" || action == "open";
+    const auto protect = [&] {
+        if (origin.empty() || lookup(origin).snapshot != ProjectStorage::snapshot_id(working))
+            throw LiveError{"checkpoint_required", "Checkpoint the working revision before switching"};
+        // Check the actual stored document and media, not just the head metadata.
+        require_media(writer->open_version(origin));
+    };
+    std::string id;
+    bool changed = true;
+    if (action == "checkpoint") {
+        require_media(working);
+        id = writer->checkpoint(working, r.name_arg, "live").id;
+        changed = id != current || !state.version_base.empty();
+        state.version_base.clear();
+    } else if (action == "create") {
+        protect();
+        writer->create_variant(r.name_arg, origin);
+        state.version_base.clear();
+    } else if (action == "rename") writer->rename_variant(r.name_arg, r.destination);
+    else if (action == "remove") writer->remove_variant(r.name_arg);
+    else if (replacing) {
+        protect();
+        id = action == "select" ? head(r.name_arg) : r.checkpoint;
+        if (id.empty()) throw Error(ErrorCode::missing, "Variant has no checkpoint");
+        auto target = writer->open_version(id);
+        require_media(target);
+        const juce::ScopedValueSetter restoring(state.live_restore, true);
+        state.restore_version(std::move(target), r.name_arg);
+        if (action == "open") state.version_base = id;
+    } else throw LiveError{"method", "Unknown history operation"};
+    if (changed) ++state.history_epoch;
+    state.history_changed();
+    return object({{"revision", number(state.view.revision)}, {"changed", changed}, {"created", juce::Array<var>{}},
+        {"checkpoint", juce::String(id)}, {"sessionEnded", replacing}});
+}
+
 juce::var LiveSession::dispatch(const Request& r) {
-    const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
+    const auto reply = [&r](var result) {
+        if (!r.checkpoint.empty() && r.method != history_invoke)
+            result.getDynamicObject()->setProperty("checkpoint", juce::String(r.checkpoint));
+        return success(r.id, std::move(result));
+    };
     if (r.method == hello) {
         return reply(object({{"protocol", int(protocol)}, {"apiVersion", int(api_version)},
             {"session", juce::String(session_id)}, {"endpoint", juce::String(platform::LocalPipe::endpoint())},
-            {"runtimeVersion", 1}, {"audioVersion", 1}}));
+            {"runtimeVersion", 1}, {"audioVersion", 1}, {"historyVersion", 1}}));
     }
     if (r.session != session_id) throw LiveError{"session", "The requested session is no longer open"};
     if (r.method == request_access || r.method == request_scopes) {
@@ -625,9 +795,18 @@ juce::var LiveSession::dispatch(const Request& r) {
         grants.erase(found);
         return reply(object({{"disconnected", true}}));
     }
+    if (!r.checkpoint.empty() && !(grant.scopes & scope_for("history.read")))
+        throw LiveError{"permission", "Historical access requires history.read"};
+    if (r.method == history_discover || (r.operation && !r.operation->mutation))
+        return reply(history_result(r, grant.scopes));
     if (r.method >= audio_discover) return dispatch_audio(r, grant);
     const auto& snapshot = state.view;
-    const auto& project = *snapshot.project;
+    std::optional<Project> stored;
+    if (!r.checkpoint.empty() && r.method != history_invoke) {
+        if (r.base != snapshot.revision) throw Error(ErrorCode::conflict, "Working revision changed");
+        stored.emplace(history_writer(state)->open_version(r.checkpoint));
+    }
+    const auto& project = stored ? *stored : *snapshot.project;
     if (r.method == permissions)
         return reply(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
             {"runtimeVersion", 1}, {"permissions", scope_list(grant.scopes)}}));
@@ -812,11 +991,11 @@ juce::var LiveSession::dispatch(const Request& r) {
         // AUTO-001 lanes of every channel: tracks, then groups, then the master (channel 0).
         struct Lane { std::uint64_t channel; const char* kind; const Automation* lane; };
         std::vector<Lane> lanes;
-        for (const auto& track : snapshot.project->tracks)
+        for (const auto& track : project.tracks)
             for (const auto& lane : track.automation) lanes.push_back({track.id.value, "track", &lane});
-        for (const auto& group : snapshot.project->groups)
+        for (const auto& group : project.groups)
             for (const auto& lane : group.automation) lanes.push_back({group.id.value, "group", &lane});
-        for (const auto& lane : snapshot.project->master_automation) lanes.push_back({0, "master", &lane});
+        for (const auto& lane : project.master_automation) lanes.push_back({0, "master", &lane});
         return reply(page(snapshot.revision, lanes, r.offset, r.count, [&](const Lane& item) {
             juce::Array<var> points;
             for (const auto& point : item.lane->points)
@@ -917,9 +1096,16 @@ juce::var LiveSession::dispatch(const Request& r) {
         }));
     }
     if (r.method == sources) {
+        std::map<SourceId, std::size_t> uses;
+        if (stored) {
+            for (const auto& track : project.tracks)
+                for (const auto& clip : track.clips) ++uses[clip.source];
+            for (const auto& pattern : project.patterns)
+                for (const auto& lane : pattern.lanes) ++uses[lane.source];
+        }
         return reply(page(snapshot.revision, project.sources, r.offset, r.count, [&](const MidiSource& source) {
             return object({{"id", number(source.id.value)}, {"name", juce::String(source.name)},
-                           {"length", tick_value(source.length)}, {"uses", int(state.uses(source.id))},
+                           {"length", tick_value(source.length)}, {"uses", int(stored ? uses[source.id] : state.uses(source.id))},
                            {"noteCount", int(source.notes.size())}});
         }));
     }
@@ -948,6 +1134,10 @@ juce::var LiveSession::dispatch(const Request& r) {
         grant.last_write = r.id;
         const auto previous = snapshot.revision;
         try {
+            if (r.operation) {
+                grant.last_response = reply(history_result(r, grant.scopes));
+                return grant.last_response;
+            }
             EditResult edited{};
             if (r.method == commit) edited = state.commit_result(r.commands, r.base, creation_limit);
             else state.history(r.method == redo, r.base);
@@ -972,6 +1162,7 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                 {"pcmBytes", number(AudioJobs::pcm_limit)}, {"maxSeconds", int(render_max_seconds)},
                 {"minSampleRateHz", int(render_min_rate)}, {"maxSampleRateHz", int(render_max_rate)},
                 {"maxNoteFrames", number(render_max_note_frames)}, {"maxWaveformBins", int(max_waveform_bins)}})},
+            {"checkpointRequires", scope_list(project_read | scope_for("history.read") | audio_render_scope)},
             {"candidateRequires", scope_list(project_read | project_write | audio_render_scope)}}));
 
     const auto& owner = grant.client.ticket;
@@ -993,7 +1184,16 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                 if (r.base != current.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
                 audio.check_capacity();
                 RenderSource source{current.project, session_id, r.base, {}};
-                if (r.candidate) {
+                if (!r.checkpoint.empty()) {
+                    auto project = history_writer(state)->open_version(r.checkpoint);
+                    require_media(project);
+                    source.checkpoint = r.checkpoint;
+                    if (r.candidate) {
+                        Session isolated(std::move(project), state.devices);
+                        source.project = isolated.preview(0, r.commands, creation_limit).state.project;
+                        source.candidate = platform::LocalPipe::random_id();
+                    } else source.project = std::make_shared<const Project>(std::move(project));
+                } else if (r.candidate) {
                     load_offered(state, r.commands);
                     source.project = state.preview(r.commands, r.base, creation_limit).state.project;
                     source.candidate = platform::LocalPipe::random_id();

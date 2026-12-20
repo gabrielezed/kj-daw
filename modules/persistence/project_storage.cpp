@@ -632,7 +632,13 @@ VersionHistory read_history(const HistoryFiles& files) {
 
 void write_variants(const HistoryFiles& files, const VersionHistory& history) {
     files.create();
-    files.put(files.variants, variants_record(history), regular_file_exists(files.variants));
+    const auto bytes = variants_record(history);
+    try {
+        files.put(files.variants, bytes, regular_file_exists(files.variants));
+    } catch (...) {
+        // A directory flush can fail after the atomic move. Keep the workspace aligned with a confirmed publication.
+        if (!regular_file_exists(files.variants) || files.get(files.variants, variants_bytes) != bytes) throw;
+    }
 }
 
 // The history begins with one variant named Main.
@@ -654,13 +660,24 @@ VersionHistory ProjectStorage::versions() const {
     return read_history(HistoryFiles(impl_->target));
 }
 
+std::string ProjectStorage::snapshot_id(const Project& project) {
+    std::ostringstream document;
+    write_project(document, project);
+    return text_digest(document.str());
+}
+
+std::string ProjectStorage::history_token(const VersionHistory& history, std::uint64_t epoch) {
+    auto contents = variants_record(history) + std::to_string(epoch);
+    for (const auto& entry : history.checkpoints) contents += entry.id;
+    return text_digest(contents);
+}
+
 Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string& name, const std::string& author) {
     check_version_name(name, "Checkpoint");
     if (author.size() > max_version_name_bytes) throw Error(ErrorCode::invalid, "Checkpoint author is too long");
     validate(project);
     const HistoryFiles files(impl_->target);
     auto history = started(files);
-    if (history.checkpoints.size() >= max_checkpoints) throw Error(ErrorCode::limit, "The version history is full");
     const auto current = impl_->unchanged();
     std::ostringstream document;
     write_project(document, project);
@@ -671,6 +688,7 @@ Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string&
         const auto head = std::ranges::find(history.checkpoints, line.head, &Checkpoint::id);
         if (head->snapshot == snapshot) return *head;
     }
+    if (history.checkpoints.size() >= max_checkpoints) throw Error(ErrorCode::limit, "The version history is full");
     // Media first, then the document, the checkpoint and finally the moved head.
     impl_->ensure_assets(project, current.saved, true);
     files.create();
@@ -683,9 +701,18 @@ Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string&
                       static_cast<std::int64_t>(now)};
     const auto record = checkpoint_record(result);
     result.id = text_digest(record);
-    if (!regular_file_exists(files.checkpoints / result.id)) files.put(files.checkpoints / result.id, record, false);
+    const auto path = files.checkpoints / result.id;
+    const bool created = !regular_file_exists(path);
     line.head = result.id;
-    write_variants(files, history);
+    try {
+        if (created) files.put(path, record, false);
+        storage_checkpoint("history-before-head");
+        write_variants(files, history);
+    } catch (...) {
+        // A failed head move must not expose an orphan in versions(), even on the first checkpoint.
+        if (created) remove_record(path);
+        throw;
+    }
     return result;
 }
 
@@ -695,6 +722,7 @@ Project ProjectStorage::open_version(const std::string& id) const {
     const auto history = read_history(files);
     const auto found = std::ranges::find(history.checkpoints, id, &Checkpoint::id);
     if (found == history.checkpoints.end()) throw Error(ErrorCode::missing, "Checkpoint does not exist");
+    validate_recovery_directory(files.objects);
     const auto bytes = files.get(files.objects / found->snapshot, project_bytes);
     if (text_digest(bytes) != found->snapshot) damaged_history();
     std::istringstream input(bytes);
@@ -704,6 +732,7 @@ Project ProjectStorage::open_version(const std::string& id) const {
 }
 
 void ProjectStorage::create_variant(const std::string& name, const std::string& from) {
+    (void)impl_->unchanged();
     check_version_name(name, "Variant");
     const HistoryFiles files(impl_->target);
     auto history = started(files);
@@ -719,6 +748,7 @@ void ProjectStorage::create_variant(const std::string& name, const std::string& 
 }
 
 void ProjectStorage::select_variant(const std::string& name) {
+    (void)impl_->unchanged();
     const HistoryFiles files(impl_->target);
     auto history = started(files);
     variant_named(history, name);
@@ -727,6 +757,7 @@ void ProjectStorage::select_variant(const std::string& name) {
 }
 
 void ProjectStorage::rename_variant(const std::string& name, const std::string& to) {
+    (void)impl_->unchanged();
     check_version_name(to, "Variant");
     const HistoryFiles files(impl_->target);
     auto history = started(files);
@@ -740,6 +771,7 @@ void ProjectStorage::rename_variant(const std::string& name, const std::string& 
 }
 
 void ProjectStorage::remove_variant(const std::string& name) {
+    (void)impl_->unchanged();
     const HistoryFiles files(impl_->target);
     auto history = started(files);
     variant_named(history, name);

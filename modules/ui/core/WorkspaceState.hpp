@@ -177,6 +177,7 @@ public:
         auto updated = std::make_unique<Session>(std::move(project), devices);
         auto initial = updated->snapshot();
         session = std::move(updated);
+        version_base.clear();
         ++generation;
         view = initial;
         saved = initial.project;
@@ -189,13 +190,18 @@ public:
 
     // HISTORY-001: puts a stored version in place of the working project. The file on disk is unchanged,
     // so the workspace stays attached to it and reports unsaved changes against the saved state.
-    void restore_version(Project project) {
-        auto keep_path = path;
-        auto keep_storage = storage;
-        auto keep_saved = saved;
-        const auto migrate = needs_migration;
-        replace(std::move(project), std::move(keep_path), std::move(keep_storage), migrate);
-        saved = std::move(keep_saved);
+    void restore_version(Project project, const std::string& variant = {}) {
+        require_synchronized();
+        auto prepared = std::make_unique<Session>(std::move(project), devices);
+        auto initial = prepared->snapshot();
+        // Leave the old session and head intact until preparation and reference publication succeed.
+        if (!variant.empty()) storage->select_variant(variant);
+        session = std::move(prepared);
+        view = std::move(initial);
+        version_base.clear();
+        ++generation;
+        selection = {};
+        publish();
     }
 
     bool dirty() const {
@@ -235,6 +241,10 @@ public:
         } catch (const std::exception&) {}
         saved = snapshot;
         path = std::move(published_path);
+        if (storage != owner) {
+            ++history_epoch;
+            version_base.clear();
+        }
         storage = std::move(owner);
         needs_migration = false;
     }
@@ -318,6 +328,11 @@ public:
     Selection selection;
     std::filesystem::path path;
     std::uint64_t generation{};
+    std::string version_base;
+    std::uint64_t history_epoch{};
+    bool live_restore{};
+    std::function<bool()> history_busy = [] { return false; };
+    std::function<void()> history_changed = [] {};
     std::function<void()> changed;
     std::function<void(std::span<const Command>)> check_edit = [](auto) {};
     std::function<bool()> editor_pending = [] { return false; };

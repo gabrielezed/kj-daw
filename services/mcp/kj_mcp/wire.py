@@ -20,6 +20,9 @@ OPAQUE_ID = r"[0-9a-f]{64}"
 PIPE_ROOT = "\\\\.\\pipe\\"
 
 MESSAGES = {
+    "writer_required": "Save a writable copy in the desktop first.",
+    "checkpoint_required": "Checkpoint the working revision before switching.",
+    "io": "The project store could not complete the request.",
     "device": "KJ has no usable audio output.",
     "empty": "The project has no playback extent.",
     "plan": "KJ has no usable playback plan.",
