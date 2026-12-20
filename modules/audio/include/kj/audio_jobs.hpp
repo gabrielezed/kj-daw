@@ -12,7 +12,8 @@ struct RenderSource {
     std::shared_ptr<const Project> project;
     std::string session;
     std::uint64_t base_revision;
-    std::string candidate; // Empty for a committed snapshot.
+    std::string candidate; // Only for an uncommitted transaction.
+    std::string checkpoint{};
 };
 
 struct RenderDescription {
@@ -27,6 +28,7 @@ struct RenderDescription {
     std::uint64_t compensation_frames{};
     std::uint64_t effect_tail_frames{};
     bool effect_tail_truncated{};
+    std::string checkpoint{};
 };
 
 enum class AudioJobKind { render, analysis };

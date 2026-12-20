@@ -1,6 +1,6 @@
 # Current engineering handoff
 
-The integrated baseline is `79bfdad6d7653d4d3591a16c77c888cc52321d7d` after [#33](https://github.com/gabrielezed/kj-daw/pull/33) (Sampler schema 2) and [#34](https://github.com/gabrielezed/kj-daw/pull/34) (typing keyboard). Resume [#35](https://github.com/gabrielezed/kj-daw/pull/35) for API-COV-001 and API-006. Start API-008 on a dedicated branch only after verified integration. The owner tested the Windows Release artifact and confirmed that VST3 effects work. Retain all branches, owner projects, listening archives and identified builds; no branch retirement is authorized.
+The integrated baseline is `ced51b0bb4dadc22f1cd167dda804c2d5cbf2d78` after owner-authorized [PR #35](https://github.com/gabrielezed/kj-daw/pull/35), including PRs #33 and #34. Its tree equals a116fa7. API-008 continues on `codex/live-musical-history` at implementation `b1fec5aa0fd391a1db218a954412c4197c60a605`. Review [Windows evidence](../verification/windows-musical-history.md) and [ADR-037](../decisions/0037-live-musical-history.md). Integration needs separate owner authorization. Retain all branches, owner projects, listening archives and identified builds.
 
 1. [Merged PR #11](https://github.com/gabrielezed/kj-daw/pull/11) on codex/vst3-hosting extends the original retained fixture with [verified lifecycle source and results](../verification/windows-processor-lifecycle.md). Preserve both clean builds. Keep codex/vst3-hosting at ad44c89. No branch retirement authorized. Owner-authorized [PR #12](https://github.com/gabrielezed/kj-daw/pull/12) integrated both wiki checkpoints. Keep codex/wiki-workspace at 8467773.
 2. PLUGIN-001 VERIFY on clean source e811f2a. Preserve the [identified Windows builds, results and limitations](../verification/windows-vst3-instruments.md). [Owner interaction and listening](../verification/owner-acceptance.md) remain pending. RT-001 remains PARTIAL for endurance, device coverage, physical underruns, dynamic timing and audible transitions. Keep MUSIC-INTELLIGENCE independent.
@@ -19,7 +19,7 @@ INST-002 is integrated ([ADR-035](../decisions/0035-sampler-editing.md)). Engine
 
 ## Full API coverage
 
-Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) is recorded in the charter, AGENTS.md, the [API contract](../specifications/05-universal-api.md#full-api-coverage-invariant) and the [coverage assessment](coverage-assessment.md) gate. Work is on `claude/project-thread-j5g56j`. Verify `assets_workflow.py` (complete Sampler configuration and `item_state`) on the Windows CI MCP step. Then follow the [remediation sequence](../roadmap/README.md#coverage-remediation-sequence): API-008, API-007 and API-009, DEVICE-001 and DEVICE-002, then API-010 after owner review of ADR-036. Every new feature records a coverage assessment in its PR.
+The [December 20 direction](../reference/owner-direction-2026-12-20.md) makes the [coverage assessment](coverage-assessment.md) mandatory. API-COV-001 and API-006 passed Windows verification. After API-008 integration, start API-007 transactional glue, then API-009, DEVICE-001 and DEVICE-002. Follow the [remaining sequence](../roadmap/README.md#coverage-remediation-sequence). API-010 requires explicit approval of ADR-036.
 
 ## Next checks
 

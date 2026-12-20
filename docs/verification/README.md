@@ -1,5 +1,7 @@
 # Verification records
 
+[Windows musical history](windows-musical-history.md) covers API-008, the #35 sampler and item regression, and independent MCP verification.
+
 [MIX-002 Windows foundation](windows-mix-foundation.md) records master save protection, isolated scanner checks and render comparisons. [MIX-002 compensation](mix-002-compensation.md) records phase 1 plug-in delay compensation, seek reset and the manual Windows checks.
 
 [Windows baseline](windows-baseline.md) records the first host verification and evidence boundaries. [Test tiers](../agents/testing.md) explain what each result covers.

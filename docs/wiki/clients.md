@@ -3,9 +3,9 @@
 - ID: clients
 - Category: system
 - Scope: Access, scopes and shared transactions
-- Reviewed: 79bfdad6d7653d4d3591a16c77c888cc52321d7d
+- Reviewed: b1fec5aa0fd391a1db218a954412c4197c60a605
 - Implementation: implemented
-- Evidence: [IPC](../verification/windows-live-session.md), [transport](../verification/windows-transport.md) and [adapter](../verification/windows-mcp.md) cover distinct clients. [Routing checks](../verification/windows-routing.md) cover the serial subset.
+- Evidence: [IPC](../verification/windows-live-session.md), [transport](../verification/windows-transport.md) and [adapter](../verification/windows-mcp.md) cover distinct clients. [Routing checks](../verification/windows-routing.md) cover the serial subset. [Windows history and sampler checks](../verification/windows-musical-history.md) cover the independent client.
 - Sources: [Gateway](../../modules/ui/core/LiveSession.cpp), [API](../../modules/api/api.cpp), [adapter](../../services/mcp/kj_mcp/registry.py), [ADR-008](../decisions/0008-authorized-local-session-access.md)
 - Related: [Model](model.md) · [Rendering](render.md) · [Coverage](coverage.md)
 - Limits: Windows live slice. Host approval and script coverage are independent.
@@ -22,6 +22,6 @@ A transport request changes runtime intent without committing music. A candidate
 
 Request [routing discovery](../engineering/api-coverage.md#routing-profile) for 92 commands and effect descriptors. Query routing at a checked revision via [desktop dispatch](../../modules/ui/core/LiveSession.cpp). The pattern profile still returns 63 commands.
 
-Each audio item in the routing page carries its fades, properties, group and takes, so a client can read before it writes. Checkpoints and variants are not reachable from a client yet; see [coverage](coverage.md).
+Each audio item in the routing page carries its fades, properties, group and takes, so a client can read before it writes. Discover `kj_history` for separately authorized durable operations. Checkpoint before switching. Select and open reset undo and transport and end every grant. Reconnect for the new session. [Authority](../decisions/0037-live-musical-history.md).
 
 Routing clients can create a child or place an existing manifest asset at a tick. Local import stays with the desktop. See [track lanes](../decisions/0025-track-lanes.md) and [Windows checks](../verification/windows-workspace.md).

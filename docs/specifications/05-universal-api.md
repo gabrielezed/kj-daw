@@ -41,7 +41,7 @@ The additive API 1 [routing profile](../engineering/api-coverage.md#routing-prof
 | Validation and preview | Candidate transitions and candidate renders without publication |
 | Atomic transactions | Base revision, failure-atomic batches, one history step per changed batch |
 | Undo and redo | Shared with the desktop and every client |
-| Persistence | Saved and reopened identically; checkpoints and variants once exposed (API-008) |
+| Persistence | Saved and reopened identically; [scoped checkpoints and variants](08-version-control.md#live-musical-history-v1) (API-008) |
 | Observation | Queries, render and analysis that let a client verify the resulting musical or audio state |
 
 A desktop gesture composes public operations. A desktop path that changes the project through a local-only command, computes a value an agent cannot obtain, or admits new media without a public equivalent is a coverage gap.

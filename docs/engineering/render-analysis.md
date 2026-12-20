@@ -14,7 +14,7 @@ Render descriptions include a layout name, frame and channel sample counts and `
 
 ## Source and signal
 
-A committed request supplies the current session ID and expected revision. Admission checks the revision and retains its immutable project, including unsaved edits. Subsequent commits and undo cannot change that project. Earlier revisions can finish if they were already admitted. Arbitrary historical retrieval requires a future history service.
+A committed request supplies the current session ID and expected revision. Admission checks the revision and retains its immutable project, including unsaved edits. Subsequent commits and undo cannot change that project. Earlier revisions can finish if they were already admitted. A [stored checkpoint](../specifications/08-version-control.md#live-musical-history-v1) can also supply the immutable render base with history.read. Historical candidates run in an isolated Session and retain both checkpoint and candidate IDs.
 
 A candidate request supplies the current base revision and a canonical command batch. Admission calls the same `Session::preview` as transaction preview. The render owns the validated immutable candidate. Its separate opaque candidate ID identifies this evaluation. Provenance reports the base revision, and provisional IDs are internal to the preview. Rendering leaves project state, selection, allocator, dirty state, undo, redo, transport and device untouched. Applying a candidate requires the ordinary authorized transaction commit with the original base and operations. A stale base must be refreshed explicitly.
 

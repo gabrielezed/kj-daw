@@ -70,3 +70,7 @@ A plug-in type that is discovered but not loaded is loaded by KJ when a preview 
 - Keep the musician's material: create variations in new clips or tracks unless asked to replace.
 - Report what changed with track and clip names, positions in bars and beats, and the new revision.
 - End with `kj_disconnect` when the task is finished.
+
+## Musical variants
+
+Request only authorized history scopes. Discover `kj_history` with session alone. Read context at the current base, then pin its token and base for pages and writes. Checkpoint the exact working state before create, select or open. Inspect or render a checkpoint without switching by passing its ID to `kj_query` or `kj_render_audio`. Select and open end every grant and clear working undo. Obtain fresh approval afterward. Never assume a checkpoint updates the project file.

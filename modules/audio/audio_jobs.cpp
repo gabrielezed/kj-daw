@@ -197,7 +197,7 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
             signal->audio.sample_rate, tempo_at(source.project->tempos, signal->ticks.start),
             source.project->initial_tempo(), source.project->tempos.size() > 1,
             channels, signal->left_over_range, signal->right_over_range, signal->compensation_frames,
-            signal->effect_tail_frames, signal->effect_tail_truncated};
+            signal->effect_tail_frames, signal->effect_tail_truncated, source.checkpoint};
         work.reservation->shrink(frames * sizeof(std::int16_t) * channels);
         work.signal = std::move(signal);
     };

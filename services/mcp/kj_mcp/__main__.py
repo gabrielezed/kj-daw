@@ -18,7 +18,13 @@ MAX_MCP_LINE = 128 * 1024
 Revision = Annotated[str, Field(pattern=r"^(0|[1-9][0-9]{0,19})$")]
 Entity = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,15}$")]
 OperationName = Annotated[str, Field(pattern=r"^[a-z]+(?:[.-][a-z]+)+$", max_length=64)]
-FieldValue = int | Annotated[str, Field(max_length=160)] | Annotated[list[Entity], Field(max_length=1024)]
+class AutomationPoint(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    tick: int
+    value: int
+
+
+FieldValue = Annotated[list[AutomationPoint], Field(max_length=1024)] | int | Annotated[str, Field(max_length=160)] | Annotated[list[Entity], Field(max_length=1024)]
 
 
 class Args(BaseModel):
@@ -28,8 +34,9 @@ class Args(BaseModel):
 class Connect(Args):
     endpoint: Annotated[str, Field(pattern=f"^{ENDPOINT}$")]
     scopes: Annotated[list[Literal["project.read", "project.write", "transport.read", "transport.control", "device.read",
-                                    "audio.render", "audio.analyze"]],
-                      Field(min_length=1, max_length=7)] | None = None
+                                    "audio.render", "audio.analyze", "history.read", "history.checkpoint",
+                                    "history.manage", "history.restore"]],
+                      Field(min_length=1, max_length=11)] | None = None
 
 
 class Bound(Args):
@@ -45,7 +52,15 @@ class Discovery(Bound):
     routing: bool = False
 
 
+class Versions(Bound):
+    action: Annotated[str, Field(pattern=r"^[a-z.-]+$", max_length=64)] | None = None
+    base: Revision | None = None
+    token: Annotated[str, Field(pattern=f"^{OPAQUE_ID}$")] | None = None
+    fields: Annotated[dict[str, int | str], Field(max_length=4)] = Field(default_factory=dict)
+
+
 class Query(Bound):
+    checkpoint: Annotated[str, Field(pattern=f"^{OPAQUE_ID}$")] | None = None
     kind: Literal["tracks", "clips", "notes", "sources", "source_notes", "tempos", "meters", "timing", "selection",
                   "production", "meters_live", "devices", "assets", "resources", "patterns", "routing",
                   "pattern_lanes", "pattern_placements", "ordinary_clips", "plugins", "automation"]
@@ -92,6 +107,7 @@ class FrameRange(Args):
 
 
 class RenderAudio(History):
+    checkpoint: OpaqueId | None = None
     sample_rate_hz: int = Field(default=48_000, ge=8_000, le=192_000)
     tick_range: TickRange | None = None
     operations: Annotated[list[Operation], Field(min_length=1, max_length=MAX_BATCH)] | None = None
@@ -134,7 +150,10 @@ def build_server(client: LiveClient) -> Server:
                                    "Entity IDs are decimal strings, notes are clip-relative ticks and "
                                    "clip starts are project ticks.", True,
                                    lambda a: client.discover(**a.model_dump())),
-        "kj_query": (Query, "Read tracks, sources, clips, notes, tempos, or meters at one revision. Supply a source ID for source_notes, "
+        "kj_history": (Versions, "Omit action for durable history discovery. Call context with base, then supply "
+                       "base, token and discovered fields. Refresh context after writes. Select/open end all grants.",
+                       False, lambda a: client.versions(**a.model_dump())),
+        "kj_query": (Query, "Optional checkpoint reads a historical project page at the current base. Read tracks, sources, clips, notes, tempos, or meters at one revision. Supply a source ID for source_notes, "
                             "a track ID for clips and a clip ID "
                      "for notes. Follow nextOffset using the same base. For timing, supply a base and project tick, "
                      "and optionally a sample rate. For selection, supply only session and kind. "
@@ -183,7 +202,7 @@ def build_server(client: LiveClient) -> Server:
                                  False, lambda a: client.transport_control(**a.model_dump())),
         "kj_audio_discover": (Bound, "Discover rendering profiles, analysis, scopes and resource limits.",
                               True, lambda a: client.audio_discover(a.session)),
-        "kj_render_audio": (RenderAudio, "Queue temporary audio at an exact revision. Choose production-stereo for the mix. Optional "
+        "kj_render_audio": (RenderAudio, "Queue temporary audio at an exact revision, optionally from a checkpoint. Choose production-stereo for the mix. Optional "
                             "half-open project tick range. Adding operations renders an uncommitted candidate "
                             "via canonical validation and requires project.write. Poll the returned job ID.",
                             False, lambda a: client.render_audio(**a.model_dump())),

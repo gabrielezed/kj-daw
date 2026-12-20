@@ -3,9 +3,9 @@
 - ID: storage
 - Category: system
 - Scope: Format, writer recovery and portable dependencies
-- Reviewed: e76c0cc38ed033eb5be71890da3372f1bc02939f
+- Reviewed: b1fec5aa0fd391a1db218a954412c4197c60a605
 - Implementation: implemented
-- Evidence: [Interrupted publication](../verification/windows-project-recovery.md) and [asset restoration](../verification/windows-audio-assets-sampler.md) cover controlled faults. [Routing checks](../verification/windows-routing.md) cover the serial subset.
+- Evidence: [Interrupted publication](../verification/windows-project-recovery.md) and [asset restoration](../verification/windows-audio-assets-sampler.md) cover controlled faults. [Routing checks](../verification/windows-routing.md) cover the serial subset. [Windows history and sampler checks](../verification/windows-musical-history.md) cover the independent client.
 - Sources: [Storage](../../modules/persistence/project_storage.cpp), [records](../engineering/project-formats.md), [ADR-012](../decisions/0012-recoverable-project-publication.md)
 - Related: [Model](model.md) · [Admission](instruments.md)
 - Limits: Readable state and reproducible sound have different prerequisites.
@@ -27,3 +27,5 @@ Format 9 adds optional lane records. Migrate earlier files by copy. See [track l
 Native WAV retains input bytes. Other supported formats are converted to float WAV for portable playback. Restore the exact managed bytes. See [audio assets](../engineering/audio-assets.md).
 
 [Format 10](../decisions/0028-audio-regions-and-track-order.md) stores region identities and source ranges. [Processor inserts](../decisions/0029-processor-effects.md) retain state on tracks, groups and master. Channel zero addresses the master.
+
+A checkpoint can preserve unsaved music without replacing the saved document. Removing an inactive line keeps its snapshots and audio. A [live switch](../decisions/0037-live-musical-history.md) checks both the protected state and target media before replacing working music.

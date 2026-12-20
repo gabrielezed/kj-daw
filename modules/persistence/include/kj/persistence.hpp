@@ -72,6 +72,8 @@ public:
 
     // HISTORY-001 versions live in the sibling PROJECT.kj-history directory and need the writer.
     VersionHistory versions() const;
+    static std::string snapshot_id(const Project&);
+    static std::string history_token(const VersionHistory&, std::uint64_t epoch);
     // Stores the project as a child of the current variant's head and moves the head. An unchanged
     // project returns the head instead of a duplicate checkpoint.
     Checkpoint checkpoint(const Project& project, const std::string& name, const std::string& author);
