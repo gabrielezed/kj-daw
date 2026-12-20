@@ -2150,8 +2150,9 @@ void Workspace::show_instrument(TrackId track) {
     arrangement.cancel();
     roll.cancel();
     transport.cancel_audition();
-    instrument_editor.setSize(360, 340);
+    instrument_editor.max_height = getHeight() - menu.getBottom() - 48;
     instrument_editor.show(track);
+    instrument_editor.fit();
     properties_popup = std::make_unique<juce::CallOutBox>(instrument_editor,
         juce::Rectangle<int>(226, menu.getBottom(), 1, 1), this);
     instrument_editor.sendLookAndFeelChange();

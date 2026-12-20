@@ -95,7 +95,7 @@ void check_inventory(std::span<const InstrumentProvider* const> providers) {
     for (const auto* provider : providers) {
         charge(8192);
         for (const auto& field : provider->parameters) {
-            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size()));
+            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size()));
             for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
         }
     }
@@ -130,6 +130,11 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
                 std::ranges::any_of(parameter.choices, [](const auto& choice) { return !valid_name(choice.label); }))
                 throw Error(ErrorCode::invalid, "Invalid parameter descriptor");
             validate_parameter(parameter, parameter.initial);
+            if (!parameter.binding.empty() && (parameter.kind == ParameterKind::boolean ||
+                    parameter.kind == ParameterKind::choice || !(parameter.minimum < parameter.maximum) ||
+                    std::ranges::find(instrument->audio_bindings, parameter.binding, &AudioBindingDescriptor::id) ==
+                        instrument->audio_bindings.end()))
+                throw Error(ErrorCode::invalid, "Invalid parameter audio position");
         }
         for (const auto& binding : instrument->audio_bindings) {
             if (!valid_device_id(binding.id) || !valid_name(binding.label) || binding.max_channels == 0 ||

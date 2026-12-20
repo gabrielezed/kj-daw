@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "SourceMarkers.hpp"
 
 namespace kj::ui {
 
@@ -71,7 +72,10 @@ public:
                 type.setText(found->instrument.type.empty() ? "No instrument available" :
                     "Unavailable: " + juce::String(found->instrument.type), juce::dontSendNotification);
         }
-        if (provider != showing) rebuild(provider);
+        if (provider != showing) {
+            rebuild(provider);
+            fit();
+        }
         bool playable = provider != nullptr;
         if (bound_project != state.view.project) {
             const auto prior = std::exchange(bound_project, state.view.project);
@@ -89,6 +93,14 @@ public:
             const auto* asset = find_asset(*state.view.project, id);
             if ((field->descriptor.required || id.value != 0) && (!asset || !asset->content))
                 playable = false;
+            if (field->markers) {
+                std::vector<SourceMarkers::Marker> markers;
+                for (const auto& descriptor : provider->parameters)
+                    if (descriptor.binding == field->descriptor.id)
+                        if (const auto* value = device_value(effective, descriptor.id))
+                            markers.push_back({&descriptor, std::visit([](auto item) { return double(item); }, *value)});
+                field->markers->show(asset ? asset->content : nullptr, std::move(markers));
+            }
         }
         preview.setEnabled(playable);
         reset.setVisible(provider && !provider->sparse_parameters && !provider->parameters.empty());
@@ -98,6 +110,23 @@ public:
         }
         resized();
         repaint();
+    }
+
+    bool has_markers() const {
+        return std::ranges::any_of(bindings, [](const auto& field) { return field->markers != nullptr; });
+    }
+
+    // The tallest the editor may grow; set by the host before showing it.
+    int max_height{340};
+
+    void fit() {
+        setSize(has_markers() ? 560 : 360, std::clamp(content_height() + 112, 340, std::max(340, max_height)));
+    }
+
+    int content_height() const {
+        auto height = static_cast<int>(fields.size() + bindings.size()) * row_height;
+        for (const auto& field : bindings) if (field->markers) height += marker_height;
+        return height;
     }
 
     void resized() override {
@@ -111,18 +140,20 @@ public:
         original.setBounds(footer.removeFromLeft(140));
         bounds.removeFromBottom(4);
         scroll.setBounds(bounds);
-        const auto height = static_cast<int>(fields.size() + bindings.size()) * row_height;
+        const auto height = content_height();
         const auto width = std::max(0, bounds.getWidth() - (height > bounds.getHeight() ? scroll.getScrollBarThickness() : 0));
         rows.setSize(width, height);
         auto area = rows.getLocalBounds();
         for (auto& field : bindings) {
             auto row = area.removeFromTop(row_height).reduced(0, 3);
-            field->label.setBounds(row.removeFromLeft(82));
+            field->label.setBounds(row.removeFromLeft(getWidth() >= 500 ? 140 : 82));
             field->control.setBounds(row);
+            if (field->markers) field->markers->setBounds(area.removeFromTop(marker_height).reduced(0, 3));
         }
         for (auto& field : fields) {
             auto row = area.removeFromTop(row_height).reduced(0, 3);
-            if (field->descriptor.kind == ParameterKind::choice) field->label.setBounds(row.removeFromLeft(118));
+            const bool wide = getWidth() >= 500;
+            if (field->descriptor.kind == ParameterKind::choice || wide) field->label.setBounds(row.removeFromLeft(wide ? 140 : 118));
             else field->label.setBounds(row.removeFromLeft(82));
             field->control->setBounds(row);
         }
@@ -155,8 +186,10 @@ private:
         juce::Label label;
         juce::ComboBox control;
         std::vector<AudioAssetId> choices;
+        std::unique_ptr<SourceMarkers> markers;
+        std::optional<Gesture> gesture;
     };
-    static constexpr int row_height = 30;
+    static constexpr int row_height = 30, marker_height = 132;
     WorkspaceState& state;
     Theme& theme;
     TrackId track{};
@@ -191,6 +224,24 @@ private:
             };
             rows.addAndMakeVisible(field.label);
             rows.addAndMakeVisible(field.control);
+            if (std::ranges::any_of(provider->parameters, [&](const auto& p) { return p.binding == descriptor.id; })) {
+                field.markers = std::make_unique<SourceMarkers>(theme);
+                field.markers->setTitle(label + " markers");
+                field.markers->on_drag_start = [this, &field] {
+                    field.gesture = Gesture{track, state.view.revision, state.generation};
+                };
+                field.markers->on_commit = [this, &field, type_id = std::string(provider->id)]
+                                           (const ParameterDescriptor& parameter, double value) {
+                    const auto gesture = std::exchange(field.gesture, std::nullopt);
+                    if (!gesture || gesture->generation != state.generation) { refresh(); return; }
+                    const ParameterValue typed = parameter.kind == ParameterKind::integer ?
+                        ParameterValue(static_cast<std::int32_t>(value)) : ParameterValue(value);
+                    const std::array<Command, 1> commands{SetDeviceParameter{gesture->target,
+                        std::string(parameter.id), typed, type_id}};
+                    commit(commands, gesture->base);
+                };
+                rows.addAndMakeVisible(*field.markers);
+            }
         }
         if (!provider->sparse_parameters)
             for (const auto& descriptor : provider->parameters) add_field(descriptor, provider->id);

@@ -13,6 +13,10 @@ Main is `e76c0cc38ed033eb5be71890da3372f1bc02939f` after owner-authorized [PR #1
 
 Use `codex/mix-002-foundation` from integrated e76c0cc. PRs #13 through #17 are merged. PR #18 owns the integration history corrections. Disregard pre-integration instructions to resume UX-001 or merge the Claude branches. Preserve the clean release and [MIX-002 Windows checks](../verification/windows-mix-foundation.md). [ADR-031](../decisions/0031-serial-compensation-proposal.md) was accepted by the owner for phased work. Phase 1 (edge compensation, render drain, transport epochs with owner-thread clears) is on `claude/project-thread-olyh7a`; see [compensation](../verification/mix-002-compensation.md). Next phases: fresh-lease prepared epochs, loop-start priming, stage musical-context offsets, cascaded tails, timing invalidation and the shared ring pool. Investigate Pro-R 2 instance variability separately.
 
+## Sampler schema 2
+
+INST-002 continues on `claude/project-thread-aatrhr` ([ADR-035](../decisions/0035-sampler-editing.md)). Engine, migration and the generic waveform markers are covered by `[sampler]` unit tests and by the asset desktop workflow, run under Xvfb on Linux. Still needed on Windows: listening to loops, crossfades, slices and cubic interpolation, marker dragging with a real mouse and DPI scaling. Next candidates: a retained sampler processor for filter, choke, stereo output and pitch bend, then transient slicing and root detection as analysis extensions.
+
 ## Next checks
 
 Review Concrete36 in Mixing and Arc in Production. Confirm long channel labels, keyboard focus after switches, screen-reader traversal, native DPI changes and listening with the owner. Keep physical evidence separate from synthetic captures. Dark is the default theme and light remains selectable. Continue MIX-002 from integrated main. Keep PR #18 documentation-only pending owner integration.

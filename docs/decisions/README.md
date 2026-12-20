@@ -36,6 +36,7 @@
 | [ADR-032](0032-checkpoints-and-variants.md) | Whole-project checkpoints and named variants in a sibling history directory | HISTORY-001 |
 | [ADR-033](0033-audio-device-systems.md) | ASIO and JACK device systems and remembered audio settings | AUDIO-003 |
 | [ADR-034](0034-item-takes.md) | Item takes: take gain and normalization, multiple takes for comping, take FX later | AUDIO-002 |
+| [ADR-035](0035-sampler-editing.md) | Sampler schema 2 editing and audio position hints for generic editors | INST-002 |
 
 [ADR-031](0031-serial-compensation-proposal.md) defines serial compensation and transport epochs for MIX-002. Accepted by the owner for phased implementation. Phase 1 is implemented.
 

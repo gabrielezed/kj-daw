@@ -72,6 +72,10 @@ struct ParameterDescriptor {
     double minimum, maximum, step;
     ParameterValue initial;
     std::span<const ParameterChoice> choices{};
+    // Optional presentation hint: a numeric parameter that names one of the provider's audio
+    // bindings is a position within that source, where minimum is its first frame and maximum
+    // its end. Generic editors may draw it as a marker over the bound audio.
+    std::string_view binding{};
 };
 void validate_parameter(const ParameterDescriptor&, const ParameterValue&);
 
