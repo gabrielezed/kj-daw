@@ -33,7 +33,12 @@ public:
     DeviceState capture() const override { return {}; }
 };
 
-constexpr ParameterDescriptor knob_parameters[]{{"level", "Level", "normalized", ParameterKind::continuous, 0, 1, 0, 0.5}};
+constexpr ParameterChoice knob_modes[]{{0, "Soft"}, {1, "Hard"}};
+// DEVICE-001: only continuous parameters the provider marks automatable accept lanes.
+constexpr ParameterDescriptor knob_parameters[]{
+    {"level", "Level", "normalized", ParameterKind::continuous, 0, 1, 0, 0.5},
+    {"mode", "Mode", "", ParameterKind::choice, 0, 1, 1, std::int32_t{0}, knob_modes},
+    {"latch", "Latch", "normalized", ParameterKind::continuous, 0, 1, 0, 0.5, {}, {}, {}, "Fixed at activation", {}, {}, false}};
 
 DeviceCatalog knobs() {
     DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
@@ -117,6 +122,14 @@ TEST_CASE("Automation lanes validate their targets and points", "[unit][automati
     // Replacing, clearing and insert removal.
     state = session.commit(state.revision, std::array<Command, 1>{AddInsert{track, "test.knob", 0}}).state;
     const auto slot = state.project->tracks[0].inserts[0].id;
+    rejects(SetAutomation{track, slot, "mode", {{{0}, 0}}});                  // Choice parameters are not automatable.
+    rejects(SetAutomation{track, slot, "latch", {{{0}, 0}}});                 // The provider opted out.
+    rejects(SetAutomation{track, slot, "unknown", {{{0}, 0}}});               // Not a parameter of the effect.
+    std::ostringstream discovery;
+    write_discovery(discovery, catalog, Discovery::routing);
+    CHECK(discovery.str().find("\"id\":\"level\"") != std::string::npos);
+    CHECK(discovery.str().find("\"automatable\":true") != std::string::npos);
+    CHECK(discovery.str().find("\"description\":\"Fixed at activation\",\"automatable\":false") != std::string::npos);
     state = session.commit(state.revision, std::array<Command, 2>{
         SetAutomation{track, slot, "level", {{{0}, 0}, {{960}, automation_normalized}}},
         SetAutomation{track, {}, "gain", {{{0}, -600}}}}).state;

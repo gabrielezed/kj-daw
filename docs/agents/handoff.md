@@ -19,7 +19,7 @@ INST-002 is integrated ([ADR-035](../decisions/0035-sampler-editing.md)). Engine
 
 ## Full API coverage
 
-The [December 20 direction](../reference/owner-direction-2026-12-20.md) makes the [coverage assessment](coverage-assessment.md) mandatory. API-COV-001 and API-006 passed Windows verification. API-007 public glue (`audio-regions.glue`, [ADR-038](../decisions/0038-host-rendered-derived-media.md)) was integrated in #42. API-009 adds item and asset `levels` and awaits Windows CI. Next are DEVICE-001 and DEVICE-002. Follow the [remaining sequence](../roadmap/README.md#coverage-remediation-sequence). API-010 requires explicit approval of ADR-036.
+The [December 20 direction](../reference/owner-direction-2026-12-20.md) makes the [coverage assessment](coverage-assessment.md) mandatory. API-COV-001 and API-006 passed Windows verification. API-007 public glue (`audio-regions.glue`, [ADR-038](../decisions/0038-host-rendered-derived-media.md)) was integrated in #42. API-009 item and asset `levels` were integrated in #44. DEVICE-001 publishes parameter descriptions, conditions, constraints and automation capability ([ADR-039](../decisions/0039-device-parameter-semantics.md)) and awaits Windows CI and owner review. Next is DEVICE-002. Follow the [remaining sequence](../roadmap/README.md#coverage-remediation-sequence). API-010 requires explicit approval of ADR-036.
 
 ## Next checks
 

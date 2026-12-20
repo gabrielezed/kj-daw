@@ -11,31 +11,71 @@ constexpr std::array modes{ParameterChoice{0, "One-shot"}, ParameterChoice{1, "N
 constexpr std::array interpolations{ParameterChoice{0, "Linear"}, ParameterChoice{1, "Cubic"}};
 constexpr unsigned schema = 2;
 
+// DEVICE-001 (ADR-039): semantics, the conditions under which a parameter acts, and the published
+// form of validate_bounds() below.
+constexpr ParameterDescriptor describe(ParameterDescriptor descriptor, std::string_view text,
+                                       std::span<const ParameterCondition> when = {},
+                                       std::span<const ParameterConstraint> rules = {}) {
+    descriptor.description = text;
+    descriptor.active_when = when;
+    descriptor.constraints = rules;
+    return descriptor;
+}
+constexpr std::int32_t sustain_loop[]{2}, held_modes[]{1, 2}, unlooped_modes[]{0, 1}, one_slice[]{1};
+constexpr ParameterCondition looping[]{{"mode", sustain_loop}, {"slices", one_slice}};
+constexpr ParameterCondition releasing[]{{"mode", held_modes}};
+constexpr ParameterCondition unlooped[]{{"mode", unlooped_modes}};
+constexpr ParameterCondition unsliced[]{{"slices", one_slice}};
+constexpr ParameterConstraint before_end[]{{ParameterRelation::less, "end"}};
+constexpr ParameterConstraint after_start[]{{ParameterRelation::greater, "start"}};
+constexpr ParameterConstraint before_loop_end[]{{ParameterRelation::less, "loop-end"}};
+constexpr ParameterConstraint after_loop_start[]{{ParameterRelation::greater, "loop-start"}};
+
 // Positions are percentages of the source frames, so they stay valid for any sample length.
 // The `binding` hint lets generic editors draw them as markers over the bound sample.
 constexpr std::array parameters{
-    ParameterDescriptor{"start", "Sample Start", "%", ParameterKind::continuous, 0, 100, 0.0001, 0.0, {}, "sample", "Sample"},
-    ParameterDescriptor{"end", "Sample End", "%", ParameterKind::continuous, 0, 100, 0.0001, 100.0, {}, "sample", "Sample"},
-    ParameterDescriptor{"fade-in", "Fade In", "ms", ParameterKind::integer, 0, 1000, 1, std::int32_t{0}, {}, {}, "Sample"},
-    ParameterDescriptor{"fade-out", "Fade Out", "ms", ParameterKind::integer, 0, 1000, 1, std::int32_t{0}, {}, {}, "Sample"},
-    ParameterDescriptor{"reverse", "Reverse", "", ParameterKind::boolean, 0, 1, 1, false, {}, {}, "Sample"},
-    ParameterDescriptor{"root", "Root Note", "note", ParameterKind::integer, 0, 127, 1, std::int32_t{60}, {}, {}, "Pitch"},
-    ParameterDescriptor{"tune", "Transpose", "st", ParameterKind::integer, -48, 48, 1, std::int32_t{0}, {}, {}, "Pitch"},
-    ParameterDescriptor{"fine", "Fine Tune", "ct", ParameterKind::integer, -100, 100, 1, std::int32_t{0}, {}, {}, "Pitch"},
-    ParameterDescriptor{"keytrack", "Follow Keyboard", "", ParameterKind::boolean, 0, 1, 1, true, {}, {}, "Pitch"},
-    ParameterDescriptor{"mode", "Playback Mode", "", ParameterKind::choice, 0, 2, 1, std::int32_t{0}, modes, {}, "Playback"},
-    ParameterDescriptor{"loop-start", "Loop Start", "%", ParameterKind::continuous, 0, 100, 0.0001, 0.0, {}, "sample", "Playback"},
-    ParameterDescriptor{"loop-end", "Loop End", "%", ParameterKind::continuous, 0, 100, 0.0001, 100.0, {}, "sample", "Playback"},
-    ParameterDescriptor{"crossfade", "Loop Crossfade", "ms", ParameterKind::integer, 0, 1000, 1, std::int32_t{0}, {}, {}, "Playback"},
-    ParameterDescriptor{"slices", "Slices", "", ParameterKind::integer, 1, 64, 1, std::int32_t{1}, {}, {}, "Playback"},
-    ParameterDescriptor{"attack", "Attack", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{0}, {}, {}, "Envelope"},
-    ParameterDescriptor{"decay", "Decay", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{0}, {}, {}, "Envelope"},
-    ParameterDescriptor{"sustain", "Sustain", "%", ParameterKind::continuous, 0, 100, 0.1, 100.0, {}, {}, "Envelope"},
-    ParameterDescriptor{"release", "Release", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{30}, {}, {}, "Envelope"},
-    ParameterDescriptor{"level", "Output Level", "dB", ParameterKind::continuous, -60, 12, 0.1, -6.0, {}, {}, "Output"},
-    ParameterDescriptor{"velocity", "Velocity Sensitivity", "%", ParameterKind::integer, 0, 100, 1, std::int32_t{100}, {}, {}, "Output"},
-    ParameterDescriptor{"interpolation", "Interpolation", "", ParameterKind::choice, 0, 1, 1, std::int32_t{1},
-                        interpolations, {}, "Output"},
+    describe({"start", "Sample Start", "%", ParameterKind::continuous, 0, 100, 0.0001, 0.0, {}, "sample", "Sample"},
+             "Where playback begins in the sample, as a percentage of its length", {}, before_end),
+    describe({"end", "Sample End", "%", ParameterKind::continuous, 0, 100, 0.0001, 100.0, {}, "sample", "Sample"},
+             "Where playback ends in the sample, as a percentage of its length", {}, after_start),
+    describe({"fade-in", "Fade In", "ms", ParameterKind::integer, 0, 1000, 1, std::int32_t{0}, {}, {}, "Sample"},
+             "Linear fade from silence at the start of each note"),
+    describe({"fade-out", "Fade Out", "ms", ParameterKind::integer, 0, 1000, 1, std::int32_t{0}, {}, {}, "Sample"},
+             "Linear fade to silence before the end of the played region; not used while looping", unlooped),
+    describe({"reverse", "Reverse", "", ParameterKind::boolean, 0, 1, 1, false, {}, {}, "Sample"},
+             "Plays the region between start and end backwards"),
+    describe({"root", "Root Note", "note", ParameterKind::integer, 0, 127, 1, std::int32_t{60}, {}, {}, "Pitch"},
+             "MIDI note that plays the sample at its original pitch, or the first slice"),
+    describe({"tune", "Transpose", "st", ParameterKind::integer, -48, 48, 1, std::int32_t{0}, {}, {}, "Pitch"},
+             "Pitch shift in semitones, applied to every note"),
+    describe({"fine", "Fine Tune", "ct", ParameterKind::integer, -100, 100, 1, std::int32_t{0}, {}, {}, "Pitch"},
+             "Pitch shift in cents, added to Transpose"),
+    describe({"keytrack", "Follow Keyboard", "", ParameterKind::boolean, 0, 1, 1, true, {}, {}, "Pitch"},
+             "When on, notes above and below the root play the sample higher and lower", unsliced),
+    describe({"mode", "Playback Mode", "", ParameterKind::choice, 0, 2, 1, std::int32_t{0}, modes, {}, "Playback"},
+             "One-shot plays the whole region; note-gated stops at note-off; sustain loop repeats the loop while held"),
+    describe({"loop-start", "Loop Start", "%", ParameterKind::continuous, 0, 100, 0.0001, 0.0, {}, "sample", "Playback"},
+             "Start of the sustain loop, as a percentage of the sample length", looping, before_loop_end),
+    describe({"loop-end", "Loop End", "%", ParameterKind::continuous, 0, 100, 0.0001, 100.0, {}, "sample", "Playback"},
+             "End of the sustain loop, as a percentage of the sample length", looping, after_loop_start),
+    describe({"crossfade", "Loop Crossfade", "ms", ParameterKind::integer, 0, 1000, 1, std::int32_t{0}, {}, {}, "Playback"},
+             "Blends the loop end into the audio before the loop start to hide the seam", looping),
+    describe({"slices", "Slices", "", ParameterKind::integer, 1, 64, 1, std::int32_t{1}, {}, {}, "Playback"},
+             "Splits the region into equal slices played by consecutive keys from the root; 1 plays it whole"),
+    describe({"attack", "Attack", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{0}, {}, {}, "Envelope"},
+             "Time to reach full level after note-on"),
+    describe({"decay", "Decay", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{0}, {}, {}, "Envelope"},
+             "Time to fall from full level to the sustain level"),
+    describe({"sustain", "Sustain", "%", ParameterKind::continuous, 0, 100, 0.1, 100.0, {}, {}, "Envelope"},
+             "Level held after the decay, as a percentage of full level"),
+    describe({"release", "Release", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{30}, {}, {}, "Envelope"},
+             "Time to fall to silence after note-off; one-shot notes ignore note-off", releasing),
+    describe({"level", "Output Level", "dB", ParameterKind::continuous, -60, 12, 0.1, -6.0, {}, {}, "Output"},
+             "Overall output gain"),
+    describe({"velocity", "Velocity Sensitivity", "%", ParameterKind::integer, 0, 100, 1, std::int32_t{100}, {}, {}, "Output"},
+             "How much note velocity scales the level; 0 plays every note at full level"),
+    describe({"interpolation", "Interpolation", "", ParameterKind::choice, 0, 1, 1, std::int32_t{1}, interpolations, {}, "Output"},
+             "Resampling quality when the pitch changes: linear or cubic"),
 };
 constexpr std::array audio{AudioBindingDescriptor{"sample", "Sample", true, 2}};
 

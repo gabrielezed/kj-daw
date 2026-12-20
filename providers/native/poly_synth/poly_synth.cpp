@@ -8,12 +8,13 @@ enum class Shape : std::int32_t { sine, triangle, saw, square };
 using enum ParameterKind;
 constexpr ParameterChoice waveform_options[]{{0, "Sine"}, {1, "Triangle"}, {2, "Saw"}, {3, "Square"}};
 constexpr ParameterDescriptor parameters[]{
-    {"waveform", "Oscillator waveform", "enum", choice, 0, 3, 1, std::int32_t{1}, waveform_options},
-    {"level", "Level", "permille", integer, 0, 1000, 1, std::int32_t{180}},
-    {"attack", "Attack", "ms", integer, 0, 2000, 1, std::int32_t{8}},
-    {"decay", "Decay", "ms", integer, 0, 2000, 1, std::int32_t{120}},
-    {"sustain", "Sustain", "permille", integer, 0, 1000, 1, std::int32_t{650}},
-    {"release", "Release", "ms", integer, 0, 2000, 1, std::int32_t{160}},
+    {"waveform", "Oscillator waveform", "enum", choice, 0, 3, 1, std::int32_t{1}, waveform_options, {}, {},
+     "Oscillator shape: sine, triangle, saw or square"},
+    {"level", "Level", "permille", integer, 0, 1000, 1, std::int32_t{180}, {}, {}, {}, "Output level of each voice"},
+    {"attack", "Attack", "ms", integer, 0, 2000, 1, std::int32_t{8}, {}, {}, {}, "Time to reach full level after note-on"},
+    {"decay", "Decay", "ms", integer, 0, 2000, 1, std::int32_t{120}, {}, {}, {}, "Time to fall from full level to the sustain level"},
+    {"sustain", "Sustain", "permille", integer, 0, 1000, 1, std::int32_t{650}, {}, {}, {}, "Level held while the note is down"},
+    {"release", "Release", "ms", integer, 0, 2000, 1, std::int32_t{160}, {}, {}, {}, "Time to fall to silence after note-off"},
 };
 
 struct Patch { Shape waveform; unsigned attack, decay, release; int level; double sustain; };

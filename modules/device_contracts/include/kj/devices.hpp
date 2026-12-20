@@ -66,6 +66,13 @@ ParameterValue decode_parameter(std::string_view);
 
 enum class ParameterKind { boolean, integer, continuous, choice };
 struct ParameterChoice { std::int32_t value; std::string_view label; };
+// DEVICE-001 (ADR-039): published cross-parameter rules. The provider's validate() enforces them;
+// discovery publishes them so clients can order interdependent edits.
+enum class ParameterRelation { less, less_or_equal, greater, greater_or_equal };
+struct ParameterConstraint { ParameterRelation relation; std::string_view parameter; };
+// The parameter affects the sound only while `parameter` (boolean, integer or choice) holds one of
+// `values`; booleans compare as 0 and 1. Every condition of a descriptor must hold.
+struct ParameterCondition { std::string_view parameter; std::span<const std::int32_t> values; };
 struct ParameterDescriptor {
     std::string_view id, label, unit;
     ParameterKind kind;
@@ -79,8 +86,17 @@ struct ParameterDescriptor {
     // Optional presentation hint: editors show parameters with the same group together, in
     // descriptor order. Two positions within one binding and group bound a region of the source.
     std::string_view group{};
+    // DEVICE-001: what the parameter does, in one musical sentence.
+    std::string_view description{};
+    std::span<const ParameterCondition> active_when{};
+    std::span<const ParameterConstraint> constraints{};
+    // False when the provider cannot follow automation of this parameter. The host decides which device
+    // roles and kinds it automates at all (AUTO-001); this flag only narrows that.
+    bool automatable{true};
 };
 void validate_parameter(const ParameterDescriptor&, const ParameterValue&);
+// True when `value` and `other` satisfy the relation, for numeric parameter values.
+bool satisfies(ParameterRelation, const ParameterValue& value, const ParameterValue& other);
 
 // Each operation adds its block at the supplied absolute offset from note-on.
 // A provider reconstructs at any offset with bounded work and owns its immutable resources.
