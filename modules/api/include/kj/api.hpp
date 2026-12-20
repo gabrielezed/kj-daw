@@ -2,6 +2,7 @@
 
 #include <kj/session.hpp>
 
+#include <functional>
 #include <iosfwd>
 
 namespace kj {
@@ -42,8 +43,10 @@ void write_effect_state(std::ostream&, const DeviceState&);
 void write_audio_asset(std::ostream&, const AudioAsset&);
 // API-010: runs a provider-declared query on a track instrument (slot 0) or on a processor insert of a
 // channel (0 is master) and writes {"operation","results":{id:value}}. Queries never change the project.
+// `admit`, when set, sees the declared operation before it runs, so a caller can require permissions.
 void write_device_query(std::ostream&, const Project&, const DeviceCatalog&, std::uint64_t channel, std::uint64_t slot,
-                        std::string_view operation, std::string_view arguments);
+                        std::string_view operation, std::string_view arguments,
+                        const std::function<void(const DeviceOperation&)>& admit = {});
 // API-009: the item's source levels from its active take, before fades and gains, with the take gain that
 // Normalize Items would set; null when the audio is unavailable.
 void write_item_levels(std::ostream&, const Project&, const AudioRegion&);

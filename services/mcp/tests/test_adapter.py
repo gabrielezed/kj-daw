@@ -199,6 +199,41 @@ class ReceiptTests(unittest.TestCase):
 
         anyio.run(run)
 
+    def test_device_query_is_one_bounded_read(self):
+        class QueryPipe:
+            def __init__(self):
+                self.frames = []
+
+            async def exchange(self, endpoint, frame):
+                self.frames.append(frame[4:].decode())
+                sequence = frame[4:].decode().split()[2]
+                result = {"revision": "4", "operation": "detect-root", "results": {"note": 57}}
+                return json.dumps({"protocol": 1, "id": sequence, "ok": True, "result": result}).encode()
+
+        async def run():
+            pipe = QueryPipe()
+            client = LiveClient(pipe)
+            session = "a" * 64
+            client.binding = Binding("kj-live-v1-123", session, "b" * 64)
+            query = dict(session=session, kind="device_operation", base="4", parent=None, offset=0, limit=128)
+            result = await client.query(**query, channel="7", operation="detect-root", arguments="none")
+            self.assertEqual(result["results"], {"note": 57})
+            self.assertIn('devices.query', pipe.frames[0])
+            self.assertTrue(pipe.frames[0].rstrip("\n").endswith(' 4 7 0 "detect-root" "none"'))
+            await client.query(**query, channel="0", slot="3", operation="detect-root", arguments="none")
+            self.assertTrue(pipe.frames[1].rstrip("\n").endswith(' 4 0 3 "detect-root" "none"'))
+            for invalid in (dict(channel="07", operation="x", arguments="none"), dict(channel="7", arguments="none"),
+                            dict(channel="7", operation="x\n", arguments="none"), dict(operation="x", arguments="none")):
+                with self.assertRaises(LiveError):
+                    await client.query(**query, **invalid)
+            with self.assertRaises(LiveError):
+                await client.query(**query, channel="7", operation="other", arguments="none")  # Mismatched reply.
+            with self.assertRaises(LiveError):
+                await client.query(**{**query, "kind": "tracks"}, channel="7")
+            self.assertEqual(len(pipe.frames), 3)
+
+        anyio.run(run)
+
     def test_uncertain_write_replays_original_id_and_payload_once(self):
         class LostReceiptPipe:
             def __init__(self):

@@ -557,7 +557,7 @@ TEST_CASE("Insert operations run through inserts.invoke and the insert query", "
     std::ostringstream discovery;
     write_discovery(discovery, catalog, Discovery::routing);
     CHECK(discovery.str().find("\"kind\":\"mutation\",\"invoke\":\"inserts.invoke\"") != std::string::npos);
-    CHECK(discovery.str().find("\"kind\":\"query\",\"invoke\":\"inserts.query\"") != std::string::npos);
+    CHECK(discovery.str().find("\"kind\":\"query\",\"invoke\":\"devices.query\"") != std::string::npos);
     Session session(Project{"Band", 120'000, 1, {}}, catalog);
     auto state = session.commit(0, std::array<Command, 1>{AddTrack{"A"}}).state;
     const auto track = state.project->tracks[0].id.value;

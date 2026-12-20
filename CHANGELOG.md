@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- API-011: provider-declared device queries are available to live clients as `devices.query` and to MCP agents as `kj_query` kind `device_operation`, pinned to a revision; queries that read audio require `audio.analyze`.
+
 - API-010 provider-defined semantic operations ([ADR-036](docs/decisions/0036-provider-semantic-operations.md)): providers declare typed mutations and queries, published in discovery and run through `devices.invoke`, `inserts.invoke`, `kj-headless device-query` and `insert-query`. The Sampler detects the root note of its sample and can match Root Note and Fine Tune to it.
 
 - Piano roll typing keyboard in the FL Studio layout with octave shift, held-key highlighting, step input and live key recording (Ctrl+E / Rec), Ctrl+Q quantize and note audition while grabbing or transposing notes by drag.

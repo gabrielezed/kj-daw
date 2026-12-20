@@ -82,7 +82,7 @@ enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, selection, preview, commit, undo, redo, history_discover, history_invoke, history_snapshot,
+    timing_position, device_query, selection, preview, commit, undo, redo, history_discover, history_invoke, history_snapshot,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
@@ -164,6 +164,9 @@ constexpr struct MethodInfo {
     {"plugins.list", "project.read", "revision offset limit"},
     {"automation.list", "project.read", "revision offset limit"},
     {"timing.position", "project.read", "revision tick sampleRateHz"},
+    // API-011: a provider-declared query (ADR-036); slot 0 addresses the track instrument. Operations that
+    // read audio also require audio.analyze.
+    {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\""},
     {"ui.selection.get", "project.read", ""},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
     {"transaction.commit", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -358,6 +361,8 @@ struct LiveSession::Request {
     unsigned scopes{};
     Tick position{};
     unsigned sample_rate{};
+    std::uint64_t slot{};
+    std::string device_operation, device_arguments;
     std::vector<Command> commands;
     bool candidate{};
     RenderConfig render_config;
@@ -424,6 +429,15 @@ struct LiveSession::Request {
                 method == lanes_list) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
+        }
+        if (method == device_query) {
+            base = header.integer<Revision>();
+            parent = header.integer<std::uint64_t>();
+            slot = header.integer<std::uint64_t>();
+            device_operation = header.name();
+            device_arguments = header.name();
+            if (device_operation.size() > 96 || device_arguments.size() > 160)
+                throw Error(ErrorCode::limit, "Device query fields are too long");
         }
         if (method == timing_position) {
             base = header.integer<Revision>();
@@ -893,7 +907,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"sourceId", number(state.selection.editing(project).source ? state.selection.editing(project).source->id.value : 0)},
             {"truncated", state.selection.notes.size() > page_limit || state.selection.clips.size() > page_limit}}));
     }
-    if (((r.method >= tracks && r.method <= timing_position) || r.method == transport_meters) &&
+    if (((r.method >= tracks && r.method <= device_query) || r.method == transport_meters) &&
         r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
     if (r.method == asset_list) {
@@ -978,6 +992,17 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"milliBpm", int(index.tempo_at(r.position))}, {"elapsedMillis", number(state.elapsed().frame(r.position).value)},
             {"sampleRateHz", int(r.sample_rate)}, {"sampleFrame", number(index.frame(r.position).value)},
             {"musicalPosition", musical_location(state.meter().position(r.position))}}));
+    }
+    if (r.method == device_query) {
+        std::ostringstream data;
+        write_device_query(data, project, state.devices, r.parent, r.slot, r.device_operation, r.device_arguments,
+                           [&](const DeviceOperation& operation) {
+                               if (operation.reads_audio && !(grant.scopes & scope_for("audio.analyze")))
+                                   throw LiveError{"permission", "This device query reads audio and requires audio.analyze"};
+                           });
+        auto result = juce::JSON::parse(juce::String(data.str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
     }
     if (r.method == tracks) {
         return reply(page(snapshot.revision, project.tracks, r.offset, r.count, [](const Track& track) {

@@ -271,6 +271,13 @@ async def run(args):
             original = await tool("query", kind="resources", base=base)
             track = original["items"][0]
             assert track["instrument"]["audioBindings"][binding["id"]] == assets[0]["id"]
+            # API-011: a declared device query reads the bound kick at the pinned revision without changing it.
+            if provider["id"] == "kj.sampler":
+                root = await tool("query", kind="device_operation", base=base, channel=track["id"],
+                                  operation="detect-root", arguments="none")
+                assert root["revision"] == base and root["results"]["note"] == 33, root
+                await tool("query", kind="device_operation", base=base, channel=track["id"], operation="match-root",
+                           arguments="none", error="invalid")
             await tool("preview_transaction", base=base,
                        operations=[op("assets.remove", asset=assets[0]["id"])], error="invalid")
 
