@@ -1,0 +1,304 @@
+#include <kj/project_diff.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <iomanip>
+#include <map>
+#include <ostream>
+#include <sstream>
+
+namespace kj {
+namespace {
+
+std::string json_text(std::string_view text) {
+    std::string out = "\"";
+    for (const auto c : text) {
+        if (c == '"' || c == '\\') out += '\\', out += c;
+        else if (static_cast<unsigned char>(c) < 0x20) {
+            std::array<char, 8> code{};
+            std::snprintf(code.data(), code.size(), "\\u%04x", static_cast<unsigned>(c));
+            out += code.data();
+        } else out += c;
+    }
+    return out + '"';
+}
+
+std::string number(std::int64_t value) { return std::to_string(value); }
+std::string number(std::uint64_t value) { return std::to_string(value); }
+std::string number(int value) { return std::to_string(value); }
+std::string number(unsigned value) { return std::to_string(value); }
+std::string boolean(bool value) { return value ? "true" : "false"; }
+
+std::string parameter(const ParameterValue& value) {
+    return std::visit([](auto v) -> std::string {
+        using T = decltype(v);
+        if constexpr (std::is_same_v<T, bool>) return boolean(v);
+        else if constexpr (std::is_same_v<T, std::int32_t>) return number(int{v});
+        else {
+            std::ostringstream out;
+            out.imbue(std::locale::classic());
+            out << std::setprecision(17) << v;
+            return out.str();
+        }
+    }, value);
+}
+
+// FNV-1a 64 of opaque plug-in state: detects change, it is not a content address.
+std::string opaque(const DeviceBlob& blob) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (const auto byte : blob.view()) hash = (hash ^ byte) * 1099511628211ULL;
+    std::ostringstream out;
+    out << '"' << blob.size() << ':' << std::hex << std::setw(16) << std::setfill('0') << hash << '"';
+    return out.str();
+}
+
+class Builder {
+public:
+    ProjectEntity& add(std::string kind, std::string key) {
+        entities_.push_back({std::move(key), std::move(kind), {}});
+        return entities_.back();
+    }
+
+    static void set(ProjectEntity& entity, std::string name, std::string value) {
+        entity.fields.push_back({std::move(name), std::move(value)});
+    }
+
+    // Typed parameters, bindings and opaque state of an instrument or insert, prefixed.
+    static void device(ProjectEntity& entity, const std::string& prefix, const DeviceState& state) {
+        set(entity, prefix + "type", json_text(state.type));
+        set(entity, prefix + "schema", number(state.schema));
+        if (!state.opaque.empty()) set(entity, prefix + "opaque", opaque(state.opaque));
+        for (const auto& p : state.parameters) set(entity, prefix + "parameter." + p.id, parameter(p.value));
+        for (const auto& b : state.audio_bindings) set(entity, prefix + "audio." + b.id, number(b.asset.value));
+    }
+
+    void inserts(const std::string& owner, const std::vector<Insert>& chain) {
+        for (std::size_t i = 0; i < chain.size(); ++i) {
+            const auto& insert = chain[i];
+            auto& e = add("insert", owner + "/slot:" + number(insert.id.value));
+            set(e, "position", number(std::uint64_t{i}));
+            set(e, "type", json_text(insert.type));
+            set(e, "value", number(insert.value));
+            set(e, "bypass", boolean(insert.bypass));
+            if (insert.state != DeviceState{}) device(e, "state.", insert.state);
+        }
+    }
+
+    void automation(const std::string& owner, const std::vector<Automation>& lanes) {
+        for (const auto& lane : lanes) {
+            auto& e = add("automation", owner + "/automation:" + number(lane.slot.value) + ':' + lane.parameter);
+            for (const auto& point : lane.points) set(e, "at." + number(point.at.value), number(point.value));
+        }
+    }
+
+    std::vector<ProjectEntity> finish() && {
+        for (auto& entity : entities_) std::ranges::sort(entity.fields, {}, &EntityField::name);
+        std::ranges::sort(entities_, [](const ProjectEntity& a, const ProjectEntity& b) {
+            return std::tie(a.kind, a.key) < std::tie(b.kind, b.key);
+        });
+        return std::move(entities_);
+    }
+
+private:
+    std::vector<ProjectEntity> entities_;
+};
+
+std::string_view change_name(EntityChangeKind kind) {
+    constexpr std::array names{"added", "removed", "changed"};
+    return names[static_cast<std::size_t>(kind)];
+}
+
+} // namespace
+
+std::vector<ProjectEntity> project_entities(const Project& project) {
+    Builder b;
+    auto& root = b.add("project", "project");
+    Builder::set(root, "name", json_text(project.name));
+    Builder::set(root, "masterGain", number(project.master_gain));
+    for (const auto& tempo : project.tempos) {
+        auto& e = b.add("tempo", "tempo:" + number(tempo.id.value));
+        Builder::set(e, "start", number(tempo.start.value));
+        Builder::set(e, "milliBpm", number(tempo.milli_bpm));
+    }
+    for (const auto& meter : project.meters) {
+        auto& e = b.add("meter", "meter:" + number(meter.id.value));
+        Builder::set(e, "start", number(meter.start.value));
+        Builder::set(e, "numerator", number(meter.meter.numerator));
+        Builder::set(e, "denominator", number(meter.meter.denominator));
+    }
+    for (const auto& asset : project.assets) {
+        auto& e = b.add("asset", "asset:" + number(asset.id.value));
+        Builder::set(e, "name", json_text(asset.name));
+        Builder::set(e, "digest", json_text(asset.metadata.digest));
+        Builder::set(e, "mediaType", json_text(asset.metadata.media_type));
+        Builder::set(e, "bytes", number(asset.metadata.bytes));
+        Builder::set(e, "sampleRate", number(asset.metadata.rate));
+        Builder::set(e, "channels", number(asset.metadata.channels));
+        Builder::set(e, "frames", number(asset.metadata.frames));
+    }
+    for (const auto& source : project.sources) {
+        auto& e = b.add("source", "source:" + number(source.id.value));
+        Builder::set(e, "name", json_text(source.name));
+        Builder::set(e, "length", number(source.length.value));
+        for (const auto& note : source.notes) {
+            auto& n = b.add("note", "note:" + number(note.id.value));
+            Builder::set(n, "source", number(source.id.value));
+            Builder::set(n, "start", number(note.data.start.value));
+            Builder::set(n, "duration", number(note.data.duration.value));
+            Builder::set(n, "pitch", number(note.data.pitch));
+            Builder::set(n, "velocity", number(note.data.velocity));
+        }
+    }
+    for (std::size_t i = 0; i < project.tracks.size(); ++i) {
+        const auto& track = project.tracks[i];
+        const auto owner = "track:" + number(track.id.value);
+        auto& e = b.add("track", owner);
+        Builder::set(e, "position", number(std::uint64_t{i}));
+        Builder::set(e, "name", json_text(track.name));
+        Builder::set(e, "parent", number(track.parent.value));
+        Builder::set(e, "output", number(track.output.value));
+        Builder::set(e, "send", number(track.send.value));
+        Builder::set(e, "sendGain", number(track.send_gain));
+        Builder::set(e, "gain", number(track.mix.gain));
+        Builder::set(e, "pan", number(track.mix.pan));
+        Builder::set(e, "mute", boolean(track.mix.mute));
+        Builder::set(e, "solo", boolean(track.mix.solo));
+        Builder::device(e, "instrument.", track.instrument);
+        for (const auto& clip : track.clips) {
+            auto& c = b.add("clip", "clip:" + number(clip.id.value));
+            Builder::set(c, "track", number(track.id.value));
+            Builder::set(c, "name", json_text(clip.name));
+            Builder::set(c, "start", number(clip.start.value));
+            Builder::set(c, "length", number(clip.length.value));
+            Builder::set(c, "source", number(clip.source.value));
+        }
+        for (const auto& region : track.regions) {
+            auto& r = b.add("audioItem", "audioItem:" + number(region.id.value));
+            Builder::set(r, "track", number(track.id.value));
+            Builder::set(r, "asset", number(region.asset.value));
+            Builder::set(r, "start", number(region.start.value));
+            Builder::set(r, "offset", number(region.offset));
+            Builder::set(r, "frames", number(region.frames));
+            Builder::set(r, "fadeIn", number(region.fade_in));
+            Builder::set(r, "fadeOut", number(region.fade_out));
+            Builder::set(r, "gain", number(region.gain));
+            Builder::set(r, "muted", boolean(region.muted));
+            Builder::set(r, "reversed", boolean(region.reversed));
+            Builder::set(r, "colour", number(std::uint64_t{region.colour}));
+            Builder::set(r, "group", number(std::uint64_t{region.group}));
+            Builder::set(r, "takeGain", number(region.take_gain));
+            Builder::set(r, "take", number(std::uint64_t{region.take}));
+            for (std::size_t t = 0; t < region.takes.size(); ++t) {
+                const auto& take = region.takes[t];
+                Builder::set(r, "takes." + number(std::uint64_t{t}),
+                             json_text(number(take.asset.value) + ':' + number(take.offset) + ':' + number(take.gain)));
+            }
+        }
+        b.inserts(owner, track.inserts);
+        b.automation(owner, track.automation);
+    }
+    for (const auto& pattern : project.patterns) {
+        auto& e = b.add("pattern", "pattern:" + number(pattern.id.value));
+        Builder::set(e, "name", json_text(pattern.name));
+        Builder::set(e, "length", number(pattern.length.value));
+        for (std::size_t i = 0; i < pattern.lanes.size(); ++i) {
+            const auto& lane = pattern.lanes[i];
+            auto& l = b.add("patternLane", "patternLane:" + number(lane.id.value));
+            Builder::set(l, "pattern", number(pattern.id.value));
+            Builder::set(l, "position", number(std::uint64_t{i}));
+            Builder::set(l, "name", json_text(lane.name));
+            Builder::set(l, "track", number(lane.track.value));
+            Builder::set(l, "source", number(lane.source.value));
+        }
+    }
+    for (const auto& placement : project.pattern_placements) {
+        auto& e = b.add("patternPlacement", "patternPlacement:" + number(placement.id.value));
+        Builder::set(e, "pattern", number(placement.pattern.value));
+        Builder::set(e, "start", number(placement.start.value));
+    }
+    for (std::size_t i = 0; i < project.groups.size(); ++i) {
+        const auto& group = project.groups[i];
+        const auto owner = "group:" + number(group.id.value);
+        auto& e = b.add("group", owner);
+        Builder::set(e, "position", number(std::uint64_t{i}));
+        Builder::set(e, "name", json_text(group.name));
+        Builder::set(e, "gain", number(group.gain));
+        b.inserts(owner, group.inserts);
+        b.automation(owner, group.automation);
+    }
+    b.inserts("master", project.master_inserts);
+    b.automation("master", project.master_automation);
+    return std::move(b).finish();
+}
+
+ProjectDiff diff_projects(const Project& before, const Project& after) {
+    const auto a = project_entities(before), b = project_entities(after);
+    const auto order = [](const ProjectEntity& x, const ProjectEntity& y) {
+        return std::tie(x.kind, x.key) < std::tie(y.kind, y.key);
+    };
+    const auto all = [](const ProjectEntity& entity, bool added) {
+        std::vector<FieldChange> fields;
+        for (const auto& field : entity.fields)
+            fields.push_back({field.name, added ? std::nullopt : std::optional{field.value},
+                              added ? std::optional{field.value} : std::nullopt});
+        return fields;
+    };
+    ProjectDiff diff;
+    auto i = a.begin(), j = b.begin();
+    while (i != a.end() || j != b.end()) {
+        if (j == b.end() || (i != a.end() && order(*i, *j))) {
+            diff.changes.push_back({i->key, i->kind, EntityChangeKind::removed, all(*i, false)});
+            ++i;
+        } else if (i == a.end() || order(*j, *i)) {
+            diff.changes.push_back({j->key, j->kind, EntityChangeKind::added, all(*j, true)});
+            ++j;
+        } else {
+            std::vector<FieldChange> fields;
+            auto f = i->fields.begin(), g = j->fields.begin();
+            while (f != i->fields.end() || g != j->fields.end()) {
+                if (g == j->fields.end() || (f != i->fields.end() && f->name < g->name)) {
+                    fields.push_back({f->name, f->value, std::nullopt});
+                    ++f;
+                } else if (f == i->fields.end() || g->name < f->name) {
+                    fields.push_back({g->name, std::nullopt, g->value});
+                    ++g;
+                } else {
+                    if (f->value != g->value) fields.push_back({f->name, f->value, g->value});
+                    ++f, ++g;
+                }
+            }
+            if (!fields.empty()) diff.changes.push_back({i->key, i->kind, EntityChangeKind::changed, std::move(fields)});
+            ++i, ++j;
+        }
+    }
+    return diff;
+}
+
+void write_project_diff(std::ostream& out, const ProjectDiff& diff) {
+    std::map<std::string, std::array<std::size_t, 3>> summary;
+    for (const auto& change : diff.changes) ++summary[change.kind][static_cast<std::size_t>(change.change)];
+    out << "{\"changeCount\":" << diff.changes.size() << ",\"summary\":{";
+    bool first = true;
+    for (const auto& [kind, counts] : summary) {
+        out << (first ? "" : ",") << json_text(kind) << ":{\"added\":" << counts[0] << ",\"removed\":" << counts[1]
+            << ",\"changed\":" << counts[2] << '}';
+        first = false;
+    }
+    const auto shown = std::min(diff.changes.size(), project_diff_max_entities);
+    out << "},\"truncated\":" << boolean(shown < diff.changes.size()) << ",\"changes\":[";
+    for (std::size_t c = 0; c < shown; ++c) {
+        const auto& change = diff.changes[c];
+        out << (c ? "," : "") << "{\"entity\":" << json_text(change.key) << ",\"kind\":" << json_text(change.kind)
+            << ",\"change\":\"" << change_name(change.change) << "\",\"fields\":{";
+        for (std::size_t f = 0; f < change.fields.size(); ++f) {
+            const auto& field = change.fields[f];
+            out << (f ? "," : "") << json_text(field.name) << ":{\"before\":" << field.before.value_or("null")
+                << ",\"after\":" << field.after.value_or("null") << '}';
+        }
+        out << "}}";
+    }
+    out << "]}";
+}
+
+} // namespace kj
