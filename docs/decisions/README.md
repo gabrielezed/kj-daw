@@ -37,7 +37,7 @@
 | [ADR-033](0033-audio-device-systems.md) | ASIO and JACK device systems and remembered audio settings | Implemented, AUDIO-003 |
 | [ADR-034](0034-item-takes.md) | Item takes: take gain and normalization, multiple takes for comping, take FX later | Implemented, AUDIO-002 |
 | [ADR-035](0035-sampler-editing.md) | Sampler schema 2 editing and audio position hints for generic editors | Implemented, INST-002 |
-| [ADR-036](0036-provider-semantic-operations.md) | Provider-defined semantic operations discovered and invoked generically | Proposed, API-010, pending owner review |
+| [ADR-036](0036-provider-semantic-operations.md) | Provider-defined semantic operations discovered and invoked generically | Owner accepted, API-010 ready |
 | [ADR-037](0037-live-musical-history.md) | Scoped musical history and historical observation | Implemented, API-008 VERIFY |
 | [ADR-038](0038-host-rendered-derived-media.md) | Host-rendered derived media: public glue rendered and admitted inside one command | Accepted, implemented, API-007 |
 | [ADR-039](0039-device-parameter-semantics.md) | Device parameter semantics, published rules and automation capability; batch-level device validation | Accepted, implemented, DEVICE-001; DEVICE-002 VERIFY |

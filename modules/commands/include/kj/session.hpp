@@ -71,6 +71,12 @@ struct CheckpointInsertState { std::uint64_t channel; SlotId slot; DeviceState s
 struct SetMasterGain { int gain; };
 // Replaces one automation lane of a channel (0 master, a group or a track). No points removes it.
 struct SetAutomation { std::uint64_t channel; SlotId slot; std::string parameter; std::vector<AutomationPoint> points; };
+// Adds or updates breakpoints in one lane without removing other ticks; creates the lane when absent.
+struct AddAutomationPoints { std::uint64_t channel; SlotId slot; std::string parameter; std::vector<AutomationPoint> points; };
+// Replaces breakpoints in the half-open tick range [start, end) of one lane; empty points clear the range and remove an empty lane.
+struct ReplaceAutomationRange { std::uint64_t channel; SlotId slot; std::string parameter; Tick start, end; std::vector<AutomationPoint> points; };
+// Removes breakpoints in the half-open tick range [start, end) of one lane; removes the lane when no points remain.
+struct RemoveAutomationRange { std::uint64_t channel; SlotId slot; std::string parameter; Tick start, end; };
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
 struct ReattachAudioAsset { AudioAssetId asset; std::shared_ptr<const AudioAssetContent> content; };
 struct RenameAudioAsset { AudioAssetId asset; std::string name; };
@@ -137,7 +143,8 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              RemovePatternPlacement,
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
-                             RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, SetRegionFades, SetRegionProperties,
+                             RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
+                             ReplaceAutomationRange, RemoveAutomationRange, SetRegionFades, SetRegionProperties,
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions>;
 using Revision = std::uint64_t;
 

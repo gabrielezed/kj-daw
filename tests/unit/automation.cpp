@@ -214,4 +214,157 @@ TEST_CASE("Plug-in parameter automation is delivered at block rate", "[unit][aut
     CHECK(delivered.size() == 4);
 }
 
+TEST_CASE("Chunked automation builds and edits lanes beyond one 1024-byte record", "[unit][automation][coverage]") {
+    const auto catalog = knobs();
+    Session session(Project{"Chunked", 120'000, 1, {}}, catalog);
+    auto state = audio_track(session);
+    const auto track = state.project->tracks[0].id.value;
+    state = session.commit(state.revision, std::array<Command, 1>{AddInsert{track, "test.knob", 0}}).state;
+    const auto slot = state.project->tracks[0].inserts[0].id.value;
+
+    // Build a 1,200-point trance gate in one atomic batch where every wire record stays within 1024 bytes.
+    std::ostringstream batch_text;
+    batch_text << "KJ-EDIT 1\n";
+    std::vector<AutomationPoint> expected;
+    std::string line;
+    const std::string prefix = "automation.add-points " + std::to_string(track) + " 0 \"gain\" ";
+    for (int i = 0; i < 1200; ++i) {
+        const Tick at{i * 60};
+        const int value = (i % 4 < 2) ? 0 : silent_gain;
+        expected.push_back({at, value});
+        const std::string token = std::to_string(at.value) + ':' + std::to_string(value);
+        if (line.empty()) line = prefix + token;
+        else if (line.size() + 1 + token.size() <= 960) line += ',' + token;
+        else {
+            REQUIRE(line.size() <= 1024);
+            batch_text << line << '\n';
+            line = prefix + token;
+        }
+    }
+    if (!line.empty()) {
+        REQUIRE(line.size() <= 1024);
+        batch_text << line << '\n';
+    }
+    std::istringstream stream(batch_text.str());
+    const auto commands = read_batch(stream);
+    REQUIRE(commands.size() > 10);
+    const auto previewed = session.preview(state.revision, commands);
+    const auto committed = session.commit(state.revision, commands);
+    REQUIRE(*previewed.state.project == *committed.state.project);
+    REQUIRE(committed.state.project->tracks[0].automation.size() == 1);
+    CHECK(committed.state.project->tracks[0].automation[0].points == expected);
+
+    // Save/reopen round-trip and single-step undo/redo.
+    std::stringstream saved;
+    write_project(saved, *committed.state.project);
+    const auto reopened = read_project(saved);
+    CHECK(reopened.tracks[0].automation[0].points == expected);
+    const auto undone = session.undo(committed.state.revision);
+    CHECK(undone.project->tracks[0].automation.empty());
+    state = session.redo(undone.revision);
+    CHECK(state.project->tracks[0].automation[0].points == expected);
+
+    // Upsert updates existing ticks and inserts new ticks without dropping neighbors.
+    {
+        std::istringstream upsert("KJ-EDIT 1\nautomation.add-points " + std::to_string(track) +
+                                  " 0 \"gain\" 30:-300,60:-600\n");
+        state = session.commit(state.revision, read_batch(upsert)).state;
+        const auto& pts = state.project->tracks[0].automation[0].points;
+        REQUIRE(pts.size() == 1201);
+        CHECK(pts[0] == AutomationPoint{{0}, 0});
+        CHECK(pts[1] == AutomationPoint{{30}, -300});
+        CHECK(pts[2] == AutomationPoint{{60}, -600});
+        CHECK(pts[3] == AutomationPoint{{120}, silent_gain});
+    }
+
+    // replace-range uses half-open [start, end): tick at start is replaced, tick at end is preserved.
+    {
+        std::istringstream rep("KJ-EDIT 1\nautomation.replace-range " + std::to_string(track) +
+                               " 0 \"gain\" 30 120 45:-150,90:-450\n");
+        state = session.commit(state.revision, read_batch(rep)).state;
+        const auto& pts = state.project->tracks[0].automation[0].points;
+        REQUIRE(pts.size() == 1201);
+        CHECK(pts[0] == AutomationPoint{{0}, 0});
+        CHECK(pts[1] == AutomationPoint{{45}, -150});
+        CHECK(pts[2] == AutomationPoint{{90}, -450});
+        CHECK(pts[3] == AutomationPoint{{120}, silent_gain});
+    }
+
+    // remove-range removes [start, end) and leaves end intact; clearing every point deletes the lane.
+    {
+        std::istringstream rem("KJ-EDIT 1\nautomation.remove-range " + std::to_string(track) + " 0 \"gain\" 0 120\n");
+        state = session.commit(state.revision, read_batch(rem)).state;
+        const auto& pts = state.project->tracks[0].automation[0].points;
+        REQUIRE(pts.size() == 1198);
+        CHECK(pts[0] == AutomationPoint{{120}, silent_gain});
+
+        std::istringstream clear_all("KJ-EDIT 1\nautomation.remove-range " + std::to_string(track) +
+                                     " 0 \"gain\" 0 1000000000\n");
+        state = session.commit(state.revision, read_batch(clear_all)).state;
+        CHECK(state.project->tracks[0].automation.empty());
+
+        // Clearing an absent lane on a valid target is a no-op; replace-range creates a lane when non-empty.
+        const auto noop_rev = state.revision;
+        std::istringstream noop("KJ-EDIT 1\nautomation.replace-range " + std::to_string(track) +
+                                " 0 \"gain\" 0 960 none\nautomation.remove-range " + std::to_string(track) +
+                                " 0 \"gain\" 0 960\n");
+        state = session.commit(state.revision, read_batch(noop)).state;
+        CHECK(state.revision == noop_rev);
+
+        std::istringstream create_fx("KJ-EDIT 1\nautomation.replace-range " + std::to_string(track) + " " +
+                                     std::to_string(slot) + " \"level\" 0 960 0:100000,480:900000\n");
+        state = session.commit(state.revision, read_batch(create_fx)).state;
+        REQUIRE(state.project->tracks[0].automation.size() == 1);
+        CHECK(state.project->tracks[0].automation[0].points ==
+              std::vector<AutomationPoint>{{{0}, 100000}, {{480}, 900000}});
+    }
+
+    // Rejects invalid inputs and preserves failure atomicity.
+    {
+        std::istringstream empty_add("KJ-EDIT 1\nautomation.add-points " + std::to_string(track) + " 0 \"gain\" none\n");
+        CHECK_THROWS_AS(read_batch(empty_add), Error);
+        const auto rejects = [&](const std::string& text) {
+            std::istringstream in("KJ-EDIT 1\n" + text + "\n");
+            CHECK_THROWS_AS(session.commit(state.revision, read_batch(in)), Error);
+        };
+        rejects("automation.replace-range " + std::to_string(track) + " 0 \"gain\" 960 960 none");
+        rejects("automation.replace-range " + std::to_string(track) + " 0 \"gain\" 100 200 200:0");
+        rejects("automation.replace-range " + std::to_string(track) + " 0 \"gain\" 100 200 50:0");
+        rejects("automation.remove-range " + std::to_string(track) + " 0 \"gain\" 500 400");
+        rejects("automation.add-points " + std::to_string(track) + " " + std::to_string(slot) + " \"latch\" 0:100");
+        rejects("automation.remove-range " + std::to_string(track) + " " + std::to_string(slot) + " \"mode\" 0 960");
+        rejects("automation.remove-range 999 0 \"gain\" 0 960");
+    }
+
+    // Discovery publishes the chunked operations with reachable maxItems and slot minimum 0.
+    std::ostringstream discovery;
+    write_discovery(discovery, catalog, Discovery::routing);
+    const auto json = discovery.str();
+    CHECK(json.find("\"name\":\"automation.add-points\"") != std::string::npos);
+    CHECK(json.find("\"name\":\"automation.replace-range\"") != std::string::npos);
+    CHECK(json.find("\"name\":\"automation.remove-range\"") != std::string::npos);
+    CHECK(json.find("\"minItems\":1,\"maxItems\":128") != std::string::npos);
+    CHECK(json.find("\"minItems\":0,\"maxItems\":128") != std::string::npos);
+    CHECK(json.find("\"operations\":[\"automation.set\",\"automation.add-points\",\"automation.replace-range\",\"automation.remove-range\"]") != std::string::npos);
+}
+
+TEST_CASE("Edit receipt JSON reports revision, changed and created IDs", "[unit][api]") {
+    Session session(Project{"Receipt", 120'000, 1, {}});
+    std::istringstream batch("KJ-EDIT 1\ntracks.add \"Lead\"\nsources.add \"Riff\" 960\ntempo.add-point 960 140000\n");
+    const auto commands = read_batch(batch);
+    const auto base = session.snapshot().revision;
+    const auto previewed = session.preview(base, commands);
+    const auto committed = session.commit(base, commands);
+
+    std::ostringstream preview_json, commit_json;
+    write_edit_receipt(preview_json, base, previewed, true);
+    write_edit_receipt(commit_json, base, committed, false);
+    CHECK(preview_json.str() ==
+          "{\"revision\":\"0\",\"candidateRevision\":\"1\",\"changed\":true,\"created\":[\"1\"],"
+          "\"createdSources\":[\"1\"],\"createdTiming\":[\"3\"],\"createdAssets\":[]}");
+    CHECK(commit_json.str() ==
+          "{\"revision\":\"1\",\"changed\":true,\"created\":[\"1\"],"
+          "\"createdSources\":[\"1\"],\"createdTiming\":[\"3\"],\"createdAssets\":[]}");
+}
+
 } // namespace

@@ -653,6 +653,33 @@ struct Apply {
         erase(chain(cmd.channel), cmd.slot);
         std::erase_if(automation(cmd.channel), [&](const Automation& lane) { return lane.slot == cmd.slot; });
     }
+    std::pair<int, int> automation_target_range(std::uint64_t channel, SlotId slot, const std::string& parameter) {
+        const auto& slots = chain(channel);
+        const bool track = channel != 0 && std::ranges::none_of(project.groups, [&](const Group& g) { return g.id.value == channel; });
+        const auto range = automation_range(slots, track, Automation{slot, parameter, {}});
+        if (!range) throw Error(ErrorCode::invalid, "This channel has no such automatable parameter");
+        if (slot.value != 0) {
+            // DEVICE-001: a registered effect accepts lanes only for parameters its discovery marks automatable.
+            const auto& insert = *std::ranges::find(slots, slot, &Insert::id);
+            if (const auto* provider = devices.processor_effect(insert.state.type)) {
+                const auto found = std::ranges::find(provider->parameters, std::string_view(parameter), &ParameterDescriptor::id);
+                if (found == provider->parameters.end() || found->kind != ParameterKind::continuous || !found->automatable)
+                    throw Error(ErrorCode::invalid, "This effect parameter is not automatable");
+            }
+        }
+        return *range;
+    }
+    static void check_automation_points(std::span<const AutomationPoint> points, std::pair<int, int> range,
+                                        Tick min_tick, Tick limit_tick) {
+        Tick previous{min_tick.value - 1};
+        for (const auto& point : points) {
+            if (point.at.value <= previous.value || point.at.value < min_tick.value || point.at.value >= limit_tick.value)
+                throw Error(ErrorCode::invalid, "Automation points must be ordered ticks within the target range");
+            if (point.value < range.first || point.value > range.second)
+                throw Error(ErrorCode::invalid, "Automation value out of range");
+            previous = point.at;
+        }
+    }
     void operator()(const SetAutomation& cmd) {
         auto& lanes = automation(cmd.channel);
         const auto existing = std::ranges::find_if(lanes, [&](const Automation& lane) {
@@ -663,21 +690,67 @@ struct Apply {
             lanes.erase(existing);
             return;
         }
-        const bool track = cmd.channel != 0 && std::ranges::none_of(project.groups, [&](const Group& g) { return g.id.value == cmd.channel; });
+        const auto range = automation_target_range(cmd.channel, cmd.slot, cmd.parameter);
+        check_automation_points(cmd.points, range, Tick{0}, Tick{max_tick});
         Automation lane{cmd.slot, cmd.parameter, cmd.points};
-        if (!automation_range(chain(cmd.channel), track, lane))
-            throw Error(ErrorCode::invalid, "This channel has no such automatable parameter");
-        if (cmd.slot.value != 0) {
-            // DEVICE-001: a registered effect accepts lanes only for parameters its discovery marks automatable.
-            const auto& insert = *std::ranges::find(chain(cmd.channel), cmd.slot, &Insert::id);
-            if (const auto* provider = devices.processor_effect(insert.state.type)) {
-                const auto found = std::ranges::find(provider->parameters, std::string_view(cmd.parameter), &ParameterDescriptor::id);
-                if (found == provider->parameters.end() || found->kind != ParameterKind::continuous || !found->automatable)
-                    throw Error(ErrorCode::invalid, "This effect parameter is not automatable");
-            }
-        }
         if (existing != lanes.end()) *existing = std::move(lane);
         else lanes.push_back(std::move(lane));
+    }
+    void operator()(const AddAutomationPoints& cmd) {
+        if (cmd.points.empty()) throw Error(ErrorCode::invalid, "Add automation points requires at least one point");
+        const auto range = automation_target_range(cmd.channel, cmd.slot, cmd.parameter);
+        check_automation_points(cmd.points, range, Tick{0}, Tick{max_tick});
+        auto& lanes = automation(cmd.channel);
+        const auto existing = std::ranges::find_if(lanes, [&](const Automation& lane) {
+            return lane.slot == cmd.slot && lane.parameter == cmd.parameter;
+        });
+        if (existing == lanes.end()) {
+            lanes.push_back(Automation{cmd.slot, cmd.parameter, cmd.points});
+            return;
+        }
+        std::vector<AutomationPoint> merged;
+        merged.reserve(existing->points.size() + cmd.points.size());
+        auto a = existing->points.begin();
+        auto b = cmd.points.begin();
+        while (a != existing->points.end() && b != cmd.points.end()) {
+            if (a->at.value < b->at.value) merged.push_back(*a++);
+            else if (b->at.value < a->at.value) merged.push_back(*b++);
+            else { merged.push_back(*b++); ++a; }
+        }
+        merged.insert(merged.end(), a, existing->points.end());
+        merged.insert(merged.end(), b, cmd.points.end());
+        existing->points = std::move(merged);
+    }
+    void replace_automation_range(std::uint64_t channel, SlotId slot, const std::string& parameter,
+                                  Tick start, Tick end, std::span<const AutomationPoint> points) {
+        const auto range = automation_target_range(channel, slot, parameter);
+        if (start.value < 0 || start.value >= end.value || end.value > max_tick)
+            throw Error(ErrorCode::invalid, "Automation range requires 0 <= start < end <= max_tick");
+        check_automation_points(points, range, start, end);
+        auto& lanes = automation(channel);
+        const auto existing = std::ranges::find_if(lanes, [&](const Automation& lane) {
+            return lane.slot == slot && lane.parameter == parameter;
+        });
+        if (existing == lanes.end()) {
+            if (!points.empty()) lanes.push_back(Automation{slot, parameter, {points.begin(), points.end()}});
+            return;
+        }
+        const auto first = std::ranges::lower_bound(existing->points, start.value, {}, [](const AutomationPoint& p) { return p.at.value; });
+        const auto last = std::ranges::lower_bound(existing->points, end.value, {}, [](const AutomationPoint& p) { return p.at.value; });
+        std::vector<AutomationPoint> updated;
+        updated.reserve(static_cast<std::size_t>(first - existing->points.begin()) + points.size() +
+                        static_cast<std::size_t>(existing->points.end() - last));
+        updated.insert(updated.end(), existing->points.begin(), first);
+        updated.insert(updated.end(), points.begin(), points.end());
+        updated.insert(updated.end(), last, existing->points.end());
+        if (updated.empty()) lanes.erase(existing);
+        else existing->points = std::move(updated);
+    }
+    void operator()(const ReplaceAutomationRange& cmd) {
+        replace_automation_range(cmd.channel, cmd.slot, cmd.parameter, cmd.start, cmd.end, cmd.points);
+    }
+    void operator()(const RemoveAutomationRange& cmd) {
+        replace_automation_range(cmd.channel, cmd.slot, cmd.parameter, cmd.start, cmd.end, {});
     }
     void operator()(const MoveInsert& cmd) {
         auto& slots = chain(cmd.channel);

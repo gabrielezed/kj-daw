@@ -1,10 +1,10 @@
 # ADR-036 | Provider-defined semantic operations
 
-Status: proposed for API-010, from the owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md), section 4. No implementation yet. Owner review of the contract is pending before code.
+Status: accepted by the owner on December 20, 2026 for API-010, from the owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md), section 4. Ready for implementation; no code yet.
 
 **Context.** Device programmability today is a type assignment, audio bindings and individual parameter writes (`devices.assign-instrument`, `devices.bind-audio`, `devices.set-parameter`, `devices.reset-parameters`, `inserts.set-parameter`). That covers every current native control, including the whole Sampler ([ADR-035](0035-sampler-editing.md)). Some musically meaningful device actions are not a parameter write: detecting a sample's root note, slicing at transients, building a key map from several assets, capturing an analyzer measurement or applying a preset. Without a generic mechanism they would either stay desktop-only, which breaks Full API Coverage, or be added to the core registry and MCP adapter by name, which breaks ARCH-001.
 
-**Decision (proposed).** A provider may declare operations in its descriptor, beside its parameters. The core treats them as data.
+**Decision.** A provider may declare operations in its descriptor, beside its parameters. The core treats them as data.
 
 - **Identity.** `id` unique within the provider and stable across schemas, versioned with the provider schema. The public name is `device:<provider type>/<operation id>`; clients never construct it from labels.
 - **Description.** Label and a one-sentence musical meaning, published in discovery.
