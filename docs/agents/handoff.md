@@ -6,7 +6,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 - **DEVICE-002** integrated in #47 (VERIFY): device rules apply once to the final state of each batch ([ADR-039](../decisions/0039-device-parameter-semantics.md#device-002-amendment), accepted with DEVICE-001 in #45).
 - **#38 and #41** in #48 (`fix/automation-chunks-and-headless-ids`): chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
-- **ANALYSIS-001**: [ADR-040](../decisions/0040-listening-analysis.md) accepted by the owner; increment 1 analyzers (loudness, bands, stereo), bar segments and A/B comparison work in `kj-headless analyze --analyzers`, live `analysis.submit` and MCP `kj_analyze_audio`; increment 2 (stems, streamed long renders) is next. API-010, API-011 and API-012 are done (#49 to #52); API-008 is VERIFY.
+- **ANALYSIS-001**: [ADR-040](../decisions/0040-listening-analysis.md) accepted by the owner; increment 1 analyzers (loudness, bands, stereo), bar segments and A/B comparison work in `kj-headless analyze --analyzers`, live `analysis.submit` and MCP `kj_analyze_audio`; increment 2: headless `--stems` done; live and MCP stems and streamed long renders next. API-010, API-011 and API-012 are done (#49 to #52); API-008 is VERIFY.
 - **MIX-002** compensation: phase 1 done. Next are prepared epochs, loop-start priming, cascaded tails and timing invalidation ([ADR-031](../decisions/0031-serial-compensation-proposal.md)).
 
 ## Next candidates

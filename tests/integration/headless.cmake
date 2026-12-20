@@ -189,6 +189,21 @@ string(JSON same_delta GET "${same}" comparison delta whole "loudness.integrated
 if(NOT same_delta EQUAL 0)
     message(FATAL_ERROR "Comparing a render with itself must give zero deltas: ${same}")
 endif()
+run(stems analyze "${FIXTURES}/copper-coast.kj" --stereo --analyzers loudness,bands --stems 86,96)
+string(JSON stem_count LENGTH "${stems}" stems stems)
+string(JSON pair_count LENGTH "${stems}" stems pairs)
+string(JSON stem_name GET "${stems}" stems stems 0 name)
+string(JSON bass_share GET "${stems}" stems stems 0 contributionDb bass)
+string(JSON lead_share GET "${stems}" stems stems 1 contributionDb bass)
+if(NOT stem_count EQUAL 2 OR NOT pair_count EQUAL 1 OR NOT stem_name STREQUAL "Bass"
+    OR bass_share LESS -1 OR NOT lead_share LESS -20)
+    message(FATAL_ERROR "Unexpected stem analysis: ${stems}")
+endif()
+execute_process(COMMAND "${KJ}" analyze "${FIXTURES}/copper-coast.kj" --analyzers loudness --stems 999
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+if(status EQUAL 0 OR NOT error MATCHES "^missing:")
+    message(FATAL_ERROR "An unknown stem track must be refused: ${error}")
+endif()
 execute_process(COMMAND "${KJ}" analyze "${FIXTURES}/copper-coast.kj" --analyzers stereo
     RESULT_VARIABLE status ERROR_VARIABLE error)
 if(status EQUAL 0 OR NOT error MATCHES "^invalid: The stereo analyzer requires a production-stereo render")

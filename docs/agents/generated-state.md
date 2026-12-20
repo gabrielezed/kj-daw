@@ -75,7 +75,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless apply PROJECT BATCH OUTPUT`
 - `kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]`
 - `kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]`
-- `kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B]`
+- `kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B | --stems TRACK[,TRACK...]]`
 
 ## MCP tools
 

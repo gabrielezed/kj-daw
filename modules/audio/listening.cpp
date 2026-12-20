@@ -610,6 +610,50 @@ void write_listening_comparison(std::ostream& out, const ListeningResult& a, std
     out << "]}}";
 }
 
+void write_listening_stems(std::ostream& out, const ListeningResult& mix, std::span<const ListeningStem> stems,
+                           std::span<const ListeningSegment> segments) {
+    const auto level = [](const ListeningResult& result, const Band& band) -> std::optional<double> {
+        const auto name = "bands." + std::string(band.name);
+        const auto found = std::ranges::find(result.whole, name, &Measure::name);
+        return found == result.whole.end() ? std::nullopt : found->value;
+    };
+    const bool has_bands = std::ranges::find(mix.analyzers, std::string_view("bands")) != mix.analyzers.end();
+    const auto write_difference = [&](const ListeningResult& a, const ListeningResult& b) {
+        out << '{';
+        for (std::size_t i = 0; i < bands.size(); ++i) {
+            const auto x = level(a, bands[i]), y = level(b, bands[i]);
+            out << (i ? "," : "") << std::quoted(bands[i].name) << ':';
+            write_number(out, x && y ? std::optional{*x - *y} : std::nullopt);
+        }
+        out << '}';
+    };
+    out << "{\"mix\":";
+    write_body(out, mix, segments);
+    out << ",\"stems\":[";
+    for (std::size_t i = 0; i < stems.size(); ++i) {
+        out << (i ? "," : "") << "{\"track\":" << stems[i].track << ",\"name\":" << std::quoted(stems[i].name)
+            << ",\"listening\":";
+        write_body(out, stems[i].result, segments);
+        if (has_bands) {
+            out << ",\"contributionDb\":";
+            write_difference(stems[i].result, mix);
+        }
+        out << '}';
+    }
+    out << "],\"pairs\":[";
+    bool first = true;
+    if (has_bands)
+        for (std::size_t i = 0; i < stems.size(); ++i)
+            for (auto j = i + 1; j < stems.size(); ++j) {
+                out << (first ? "" : ",") << "{\"a\":" << stems[i].track << ",\"b\":" << stems[j].track
+                    << ",\"balanceDb\":";
+                write_difference(stems[i].result, stems[j].result);
+                out << '}';
+                first = false;
+            }
+    out << "]}";
+}
+
 void write_listening_analyzers(std::ostream& out) {
     out << "{\"analyzers\":[";
     for (std::size_t i = 0; i < std::size(table); ++i) {

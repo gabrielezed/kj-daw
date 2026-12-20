@@ -161,3 +161,19 @@ TEST_CASE("Listening segments measure their own ranges and comparisons report de
     CHECK(analyzers.str().find("\"name\":\"stereo.monoLossLu\"") != std::string::npos);
     CHECK(analyzers.str().find("\"requiresStereo\":true") != std::string::npos);
 }
+
+TEST_CASE("Listening stems report band contribution and pair balance", "[audio]") {
+    const auto mix = run(sines({{4, -6, -6, 700}}), "bands");
+    std::vector<ListeningStem> stems{{1, "Low", run(sines({{4, -12, -12, 80}}), "bands")},
+                                     {2, "High", run(sines({{4, -6, -6, 700}}), "bands")}};
+    std::ostringstream out;
+    write_listening_stems(out, mix, stems, {});
+    const auto text = out.str();
+    CHECK(text.find("\"track\":2,\"name\":\"High\"") != std::string::npos);
+    CHECK(text.find("\"contributionDb\":{\"sub\"") != std::string::npos);
+    CHECK(text.find("\"mid\":0,") != std::string::npos); // The High stem is the whole mix in its band.
+    CHECK(text.find("\"pairs\":[{\"a\":1,\"b\":2,\"balanceDb\":{") != std::string::npos);
+    std::ostringstream loudness_only;
+    write_listening_stems(loudness_only, run(sines({{1, -6, -6}}), "loudness"), {}, {});
+    CHECK(loudness_only.str().ends_with("\"stems\":[],\"pairs\":[]}"));
+}
