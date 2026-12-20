@@ -5,6 +5,7 @@
 #include <kj/session.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <map>
 #include <ostream>
 #include <set>
@@ -32,13 +33,23 @@ std::optional<std::string> at(const Entities& entities, const std::string& key, 
     return value == entity->second.end() ? std::nullopt : std::optional{value->second};
 }
 
+// Entity keys and field values come from the extractor; a malformed one is an internal error, reported as such.
+template <typename Number>
+Number parse(std::string_view text, int base = 10) {
+    Number value{};
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value, base);
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size())
+        throw Error(ErrorCode::invalid, "Malformed entity key or value in combination");
+    return value;
+}
+
 std::string unquote(std::string_view json) {
     std::string out;
     for (std::size_t i = 1; i + 1 < json.size(); ++i) {
         if (json[i] == '\\' && i + 2 < json.size()) {
             ++i;
             if (json[i] == 'u') {
-                out += static_cast<char>(std::stoi(std::string(json.substr(i + 1, 4)), nullptr, 16));
+                out += static_cast<char>(parse<unsigned>(json.substr(i + 1, 4), 16));
                 i += 4;
                 continue;
             }
@@ -61,7 +72,7 @@ std::string record_text(std::string_view text) {
 std::uint64_t id_of(const std::string& key) {
     const auto colon = key.rfind(':');
     if (colon == std::string::npos || key.find('/') != std::string::npos) return 0;
-    return std::stoull(key.substr(colon + 1));
+    return parse<std::uint64_t>(std::string_view(key).substr(colon + 1));
 }
 
 class Planner {
@@ -97,8 +108,8 @@ private:
             const auto kind = kind_of(key);
             if ((kind != "track" && kind != "insert") || !theirs_.contains(key)) continue;
             const auto owner = kind == "track" ? std::string("tracks") : key.substr(0, key.find('/'));
-            before[owner].emplace_back(std::stoull(fields.at("position")), key);
-            after[owner].emplace_back(std::stoull(theirs_.at(key).at("position")), key);
+            before[owner].emplace_back(parse<std::uint64_t>(fields.at("position")), key);
+            after[owner].emplace_back(parse<std::uint64_t>(theirs_.at(key).at("position")), key);
         }
         for (auto& [owner, order] : before) {
             std::ranges::sort(order);
@@ -235,6 +246,11 @@ private:
             return;
         }
         if (removed_with_owner(key)) return; // Removing the owner removes it.
+        // Removing a track or source also removes what ours added to or changed in it: that is a conflict too.
+        if (const auto content = changed_content(key); content && !take_.contains(key)) {
+            plan_.conflicts.push_back({key, *content, std::nullopt, json_quote("changed in ours"), std::nullopt});
+            return;
+        }
         const auto id = std::to_string(id_of(key));
         static const std::map<std::string, std::pair<std::string, std::string>> removals{
             {"tempo", {"tempo.remove-point", "point"}}, {"meter", {"meter.remove-point", "point"}},
@@ -245,6 +261,30 @@ private:
         const auto removal = removals.find(kind);
         if (removal == removals.end()) return issue(key, "", "Removing this kind of entity is not combined yet");
         step(key, removal->second.first, {number(removal->second.second, id)});
+    }
+
+    // The first entity of ours inside a track or source (its clips, notes, inserts, lanes, audio items or child
+    // tracks) that base does not hold as it is.
+    std::optional<std::string> changed_content(const std::string& owner) const {
+        const auto kind = owner.substr(0, owner.find(':'));
+        if (kind != "track" && kind != "source") return std::nullopt;
+        const auto id = std::to_string(id_of(owner));
+        for (const auto& [key, fields] : ours_) {
+            if (key == owner) continue;
+            const bool inside = key.starts_with(owner + '/') || at(ours_, key, kind) == id ||
+                                (kind == "track" && kind_of(key) == "track" && at(ours_, key, "parent") == id);
+            if (!inside) continue;
+            const auto in_base = base_.find(key);
+            if (in_base == base_.end() || in_base->second != fields) return key;
+        }
+        return std::nullopt;
+    }
+
+    // Theirs added something inside a track or source that ours removed: a conflict, not a silent drop.
+    bool owner_removed_by_ours(const std::string& key, const std::string& owner) {
+        if (!base_.contains(owner) || ours_.contains(owner)) return false;
+        plan_.conflicts.push_back({key, owner, std::nullopt, std::nullopt, json_quote("added in theirs")});
+        return true;
     }
 
     // True when theirs removed the entity's track or source as well.
@@ -284,6 +324,7 @@ private:
                 r && !r->created_sources.empty()) created(key, "source", r->created_sources.front().value);
         } else if (kind == "note") {
             const auto source = mapped("source", get("source"));
+            if (owner_removed_by_ours(key, "source:" + get("source"))) return;
             if (!source) return issue(key, "source", "The note's source is not in ours");
             if (const auto r = step(key, "sources.add-note", {number("source", *source), number("start", get("start")),
                                                                number("duration", get("duration")), number("pitch", get("pitch")),
@@ -291,6 +332,8 @@ private:
                 r && !r->created.empty()) created(key, "note", r->created.front());
         } else if (kind == "clip") {
             const auto source = mapped("source", get("source")), track = mapped("track", get("track"));
+            if (owner_removed_by_ours(key, "source:" + get("source")) || owner_removed_by_ours(key, "track:" + get("track")))
+                return;
             if (!source || !track) return issue(key, "", "The clip's source or track is not in ours");
             const auto r = step(key, "clips.place-source", {number("source", *source), number("track", *track),
                                                             text("name", get("name")), number("start", get("start"))});
@@ -301,7 +344,10 @@ private:
             if (std::to_string(clip->length.value) != get("length"))
                 step(key, "clips.resize", {number("clip", r->created.front()), number("length", get("length"))});
         } else if (kind == "patternPlacement") {
-            if (const auto r = step(key, "pattern-placements.add", {number("pattern", get("pattern")), number("start", get("start"))});
+            // Patterns are not combined yet, so only a pattern that base, ours and theirs share can be placed.
+            const auto pattern = mapped("pattern", get("pattern"));
+            if (!pattern) return issue(key, "pattern", "The placement's pattern is not shared with ours");
+            if (const auto r = step(key, "pattern-placements.add", {number("pattern", *pattern), number("start", get("start"))});
                 r && !r->created.empty()) created(key, "patternPlacement", r->created.front());
         } else if (kind == "automation") {
             automation(key);
@@ -314,7 +360,7 @@ private:
     static std::string sorted_points(const Fields& fields) {
         std::vector<std::pair<std::int64_t, std::string>> list;
         for (const auto& [name, value] : fields)
-            if (name.starts_with("at.")) list.emplace_back(std::stoll(name.substr(3)), value);
+            if (name.starts_with("at.")) list.emplace_back(parse<std::int64_t>(std::string_view(name).substr(3)), value);
         std::ranges::sort(list);
         std::string text;
         for (const auto& [tick, value] : list) text += (text.empty() ? "" : ",") + std::to_string(tick) + ':' + value;
@@ -342,7 +388,9 @@ private:
         return mapped(owner);
     }
 
-    static std::uint64_t id_of_slot(const std::string& key) { return std::stoull(key.substr(key.find("/slot:") + 6)); }
+    static std::uint64_t id_of_slot(const std::string& key) {
+        return parse<std::uint64_t>(std::string_view(key).substr(key.find("/slot:") + 6));
+    }
 
     // The device state an entity of theirs holds: a track's instrument or an insert's state.
     const DeviceState* theirs_state(const std::string& key) const {
@@ -481,15 +529,6 @@ private:
 
 void write_optional(std::ostream& out, const std::optional<std::string>& value) { out << value.value_or("null"); }
 
-std::string json_string(std::string_view text) {
-    std::string out = "\"";
-    for (const auto c : text) {
-        if (c == '"' || c == '\\') out += '\\', out += c;
-        else if (c == '\n') out += "\\n";
-        else out += c;
-    }
-    return out + '"';
-}
 
 // Device states as their providers read them: a sparse or older stored state and its expanded defaults are
 // the same music, so they must not differ in the three-way comparison.
@@ -531,10 +570,10 @@ void write_combine_plan(std::ostream& out, const CombinePlan& plan) {
     out << "{\"stepCount\":" << plan.steps.size() << ",\"operations\":[";
     for (std::size_t i = 0; i < plan.steps.size(); ++i) {
         const auto& step = plan.steps[i];
-        out << (i ? "," : "") << "{\"name\":" << json_string(step.operation) << ",\"from\":" << json_string(step.from)
+        out << (i ? "," : "") << "{\"name\":" << json_quote(step.operation) << ",\"from\":" << json_quote(step.from)
             << ",\"fields\":{";
         for (std::size_t f = 0; f < step.fields.size(); ++f)
-            out << (f ? "," : "") << json_string(step.fields[f].name) << ':' << step.fields[f].value;
+            out << (f ? "," : "") << json_quote(step.fields[f].name) << ':' << step.fields[f].value;
         out << "}}";
     }
     // Batches of at most max_batch operations, committed in order against successive revisions.
@@ -542,16 +581,16 @@ void write_combine_plan(std::ostream& out, const CombinePlan& plan) {
     for (std::size_t first = 0; first < plan.steps.size() || first == 0; first += max_batch) {
         std::string batch = "KJ-EDIT 1\n";
         for (std::size_t i = first; i < std::min(plan.steps.size(), first + max_batch); ++i) batch += plan.steps[i].record + '\n';
-        out << (first ? "," : "") << json_string(batch);
+        out << (first ? "," : "") << json_quote(batch);
     }
     out << "],\"created\":[";
     for (std::size_t i = 0; i < plan.created.size(); ++i)
-        out << (i ? "," : "") << "{\"from\":" << json_string(plan.created[i].first) << ",\"to\":"
-            << json_string(plan.created[i].second) << '}';
+        out << (i ? "," : "") << "{\"from\":" << json_quote(plan.created[i].first) << ",\"to\":"
+            << json_quote(plan.created[i].second) << '}';
     out << "],\"conflicts\":[";
     for (std::size_t i = 0; i < plan.conflicts.size(); ++i) {
         const auto& c = plan.conflicts[i];
-        out << (i ? "," : "") << "{\"entity\":" << json_string(c.entity) << ",\"field\":" << json_string(c.field)
+        out << (i ? "," : "") << "{\"entity\":" << json_quote(c.entity) << ",\"field\":" << json_quote(c.field)
             << ",\"base\":";
         write_optional(out, c.base);
         out << ",\"ours\":";
@@ -563,8 +602,8 @@ void write_combine_plan(std::ostream& out, const CombinePlan& plan) {
     out << "],\"unsupported\":[";
     for (std::size_t i = 0; i < plan.unsupported.size(); ++i) {
         const auto& u = plan.unsupported[i];
-        out << (i ? "," : "") << "{\"entity\":" << json_string(u.entity) << ",\"field\":" << json_string(u.field)
-            << ",\"reason\":" << json_string(u.reason) << '}';
+        out << (i ? "," : "") << "{\"entity\":" << json_quote(u.entity) << ",\"field\":" << json_quote(u.field)
+            << ",\"reason\":" << json_quote(u.reason) << '}';
     }
     out << "]}";
 }
