@@ -45,7 +45,9 @@ Transients, asset analysis and live analysis are deferred. Listening measures ar
 
 Segments: the whole render, or with `--bars` one segment per bar from the project's meter and tempo maps (at most 512), each with ticks, render-relative frames and its 1-based bar. A partial first or last bar is kept, the effect tail beyond the range is not a bar, and the 400 ms and 3 s windows only count when they fit inside a segment. A comparison renders two projects over the same range, requires equal frame counts and reports `a`, `b` and per-measure deltas `b - a`, per segment only when both have the same bars.
 
-Live clients find the same table under `listening` in `audio.discover` and add `analyzers all|ID,...`, then optionally `bars` and `compare renderId`, to `analysis.submit` with a `full` range. The compared render must belong to the same grant and have the same length, channels and rate; both stay pinned until the analysis finishes. The result keeps the time-domain fields and adds `listening`, or `comparison` with `compareRenderId`. MCP agents pass `analyzers`, `bars` and `compare_render_id` to `kj_analyze_audio`. Stems and streamed analysis of renders over 120 seconds are the next ANALYSIS-001 increment.
+Live clients find the same table under `listening` in `audio.discover` and add `analyzers all|ID,...`, then optionally `bars` and `compare renderId`, to `analysis.submit` with a `full` range. The compared render must belong to the same grant and have the same length, channels and rate; both stay pinned until the analysis finishes. The result keeps the time-domain fields and adds `listening`, or `comparison` with `compareRenderId`. MCP agents pass `analyzers`, `bars` and `compare_render_id` to `kj_analyze_audio`.
+
+Stems: `kj-headless analyze ... --analyzers LIST --stems TRACK[,TRACK...]` (at most 8) renders the mix's tick range once per track as a canonical candidate where only that track is soloed, so it passes through its own inserts, groups and master as in the mix. The result holds the mix, each stem's listening result and, with `bands`, `contributionDb` (stem band level minus mix band level, near 0 where the stem dominates) and `balanceDb` for every pair (a minus b). Live and MCP stems and streamed analysis of renders over 120 seconds are next.
 
 ## Admission, ownership and budgets
 
@@ -91,7 +93,7 @@ Submission uses a shared increasing request-ID sequence across render and analys
 
 Use `kj_audio_discover`, `kj_render_audio`, `kj_analyze_audio` and `kj_audio_job`. The latter accepts render/analysis and list/status/result/cancel/release. Tool schemas use snake_case, explicit range objects and the registry command schema. An older desktop produces `unsupported` for the audio capability.
 
-Run `kj-headless analyze PROJECT [START_TICK END_TICK]` for full-window peak, RMS and saturation JSON at 48 kHz on a file. Add `--analyzers all|ID[,ID...]` with optional `--stereo`, `--bars` and `--compare PROJECT_B` for [listening analyzers](#listening-analyzers). The synchronous C++ DSP additionally supports explicit frame windows, bins and cancellation. GUI and headless WAV commands keep their existing output contract. Durable external export is tracked by PERSIST-001 and API-004-EXPORT.
+Run `kj-headless analyze PROJECT [START_TICK END_TICK]` for full-window peak, RMS and saturation JSON at 48 kHz on a file. Add `--analyzers all|ID[,ID...]` with optional `--stereo`, `--bars` and `--compare PROJECT_B` or `--stems TRACKS` for [listening analyzers](#listening-analyzers). The synchronous C++ DSP additionally supports explicit frame windows, bins and cancellation. GUI and headless WAV commands keep their existing output contract. Durable external export is tracked by PERSIST-001 and API-004-EXPORT.
 
 See [the repeatable feedback workflow](mcp.md) and [Windows verification](../verification/windows-render-analysis.md).
 

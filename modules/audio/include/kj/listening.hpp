@@ -70,6 +70,18 @@ void write_listening(std::ostream&, const ListeningResult&, std::span<const List
 // results have the same segments.
 void write_listening_comparison(std::ostream&, const ListeningResult& a, std::span<const ListeningSegment>,
                                 const ListeningResult& b, std::span<const ListeningSegment>);
+inline constexpr std::size_t listening_max_stems = 8;
+
+struct ListeningStem {
+    std::uint64_t track;
+    std::string name;
+    ListeningResult result;
+};
+
+// Writes {"mix":<result>,"stems":[{track,name,listening,contributionDb}],"pairs":[{a,b,balanceDb}]}. A stem's
+// contribution is its band level minus the mix's; a pair's balance is a's band level minus b's. Both need `bands`.
+void write_listening_stems(std::ostream&, const ListeningResult& mix, std::span<const ListeningStem>,
+                           std::span<const ListeningSegment>);
 // Discovery: every analyzer with its version, description and measures.
 void write_listening_analyzers(std::ostream&);
 

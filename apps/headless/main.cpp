@@ -45,7 +45,7 @@ constexpr auto usage =
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B]\n";
+    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n";
 
 std::filesystem::path path(const std::string& value) {
     return std::filesystem::path(std::u8string(value.begin(), value.end()));
@@ -201,17 +201,18 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         config.range = TickRange{tick(args[2]), tick(args[3])};
         index = 4;
     }
-    std::optional<std::string> list, compare;
+    std::optional<std::string> list, compare, stems;
     bool bars{};
     for (; index < args.size(); ++index) {
         const auto& option = args[index];
         if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
         else if (option == "--bars" && !bars) bars = true;
         else if (option == "--analyzers" && !list && index + 1 < args.size()) list = args[++index];
-        else if (option == "--compare" && !compare && index + 1 < args.size()) compare = args[++index];
+        else if (option == "--compare" && !compare && !stems && index + 1 < args.size()) compare = args[++index];
+        else if (option == "--stems" && !stems && !compare && index + 1 < args.size()) stems = args[++index];
         else throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete analyze option: " + option);
     }
-    if (!list) throw Error(ErrorCode::invalid, "--bars and --compare need --analyzers");
+    if (!list) throw Error(ErrorCode::invalid, "--bars, --compare and --stems need --analyzers");
     const auto analyzers = parse_listening_analyzers(*list);
     const auto measure = [&](const std::string& file) {
         const auto project = load_project(path(file));
@@ -227,7 +228,38 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
               << ",\"channels\":" << signal.audio.channels() << ",\"startTick\":" << signal.ticks.start.value
               << ",\"endTick\":" << signal.ticks.end.value << ",\"absoluteStartFrame\":\"" << signal.start_frame
               << "\",\"frameCount\":\"" << signal.audio.frame_count() << "\",";
-    if (compare) {
+    if (stems) {
+        // Each stem is the same range rendered as a canonical candidate with only that track soloed.
+        const auto project = load_project(path(args[1]));
+        std::vector<TrackId> chosen;
+        for (std::string_view rest = *stems;;) {
+            const auto comma = rest.find(',');
+            const TrackId track{number(std::string(rest.substr(0, comma)))};
+            if (std::ranges::find(chosen, track) != chosen.end()) throw Error(ErrorCode::invalid, "Duplicate stem track");
+            if (chosen.size() == listening_max_stems) throw Error(ErrorCode::limit, "Too many stems");
+            chosen.push_back(track);
+            if (comma == std::string_view::npos) break;
+            rest.remove_prefix(comma + 1);
+        }
+        auto stem_config = config;
+        stem_config.range = signal.ticks;
+        std::vector<ListeningStem> measured;
+        for (const auto track : chosen) {
+            const auto found = std::ranges::find(project.tracks, track, &Track::id);
+            if (found == project.tracks.end()) throw Error(ErrorCode::missing, "Unknown stem track");
+            std::vector<Command> solo;
+            for (const auto& each : project.tracks)
+                if (each.mix.solo != (each.id == track)) solo.push_back(SetTrackSolo{each.id, each.id == track});
+            Session session(project, devices);
+            const auto candidate = solo.empty() ? session.snapshot().project
+                                                : session.preview(session.snapshot().revision, solo).state.project;
+            const auto stem = render_signal(*candidate, stem_config, devices);
+            const auto stem_segments = bars ? listening_bars(*candidate, stem) : std::vector<ListeningSegment>{};
+            measured.push_back({track.value, found->name, listen(stem.audio, analyzers, stem_segments)});
+        }
+        std::cout << "\"stems\":";
+        write_listening_stems(std::cout, result, measured, segments);
+    } else if (compare) {
         const auto [other, other_segments, other_result] = measure(*compare);
         if (other.audio.frame_count() != signal.audio.frame_count())
             throw Error(ErrorCode::invalid, "Compared renders must have the same length; pass the same tick range");
