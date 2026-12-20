@@ -73,9 +73,10 @@ public:
 
     CombinePlan run() && {
         // Order matters: containers before contents, so created IDs are known when contents refer to them.
-        for (const auto* kind : {"tempo", "meter", "project", "group", "track", "source", "note", "clip",
+        for (const auto* kind : {"tempo", "meter", "project", "group", "track", "insert", "source", "note", "clip",
                                  "patternPlacement", "automation"})
             for (const auto& key : keys(kind)) entity(kind, key);
+        reordered();
         for (const auto& [key, fields] : theirs_)
             if (!handled_.contains(key)) {
                 const auto base = base_.find(key);
@@ -87,6 +88,29 @@ public:
     }
 
 private:
+    // Positions shift when entities are added or removed, so only a change in the relative order of the
+    // tracks or inserts that base and theirs share counts as a reordering, which is not combined yet.
+    void reordered() {
+        std::map<std::string, std::vector<std::pair<std::uint64_t, std::string>>> before, after;
+        for (const auto& [key, fields] : base_) {
+            const auto kind = kind_of(key);
+            if ((kind != "track" && kind != "insert") || !theirs_.contains(key)) continue;
+            const auto owner = kind == "track" ? std::string("tracks") : key.substr(0, key.find('/'));
+            before[owner].emplace_back(std::stoull(fields.at("position")), key);
+            after[owner].emplace_back(std::stoull(theirs_.at(key).at("position")), key);
+        }
+        for (auto& [owner, order] : before) {
+            std::ranges::sort(order);
+            std::ranges::sort(after[owner]);
+            const auto keys = [](const auto& list) {
+                std::vector<std::string> result;
+                for (const auto& [position, key] : list) result.push_back(key);
+                return result;
+            };
+            if (keys(order) != keys(after[owner])) issue(owner, "position", "Reordering is not combined yet");
+        }
+    }
+
     std::vector<std::string> keys(std::string_view kind) const {
         std::set<std::string> result;
         const auto collect = [&](const Entities& entities) {
@@ -171,6 +195,7 @@ private:
                 for (const auto& [name, value] : e->second) names.insert(name);
         bool conflict = false;
         for (const auto& name : names) {
+            if (name == "position") continue; // Order follows from additions and removals; see reordered().
             const auto b = at(base_, key, name), o = at(ours_, key, name), t = at(theirs_, key, name);
             if (t == b || t == o) continue;
             if (o != b && !take) {
@@ -297,16 +322,58 @@ private:
 
     void automation(const std::string& key) {
         // key: owner/automation:slot:parameter, where owner is track:N, group:N or master.
-        const auto owner = key.substr(0, key.find('/'));
         const auto rest = key.substr(key.find("/automation:") + 12);
         const auto slot = rest.substr(0, rest.find(':')), parameter = rest.substr(rest.find(':') + 1);
-        std::optional<std::uint64_t> channel = owner == "master" ? std::optional<std::uint64_t>{0} : mapped(owner);
+        const auto channel = channel_of(key);
         if (!channel) return issue(key, "", "The lane's channel is not in ours");
-        if (slot != "0") return issue(key, "", "Insert automation is not combined yet");
+        if (slot != "0" && !ours_.contains(key.substr(0, key.find('/')) + "/slot:" + slot))
+            return issue(key, "", "The lane's insert is not in ours");
         const auto lane = theirs_.find(key);
         const auto list = lane == theirs_.end() ? std::string("none") : sorted_points(lane->second);
         step(key, "automation.set", {number("channel", *channel), number("slot", slot),
                                      text("parameter", record_text(parameter)), {{"points", '"' + list + '"'}, list}});
+    }
+
+    // The channel of an insert or automation key in ours: 0 for master, else the track or group ID.
+    std::optional<std::uint64_t> channel_of(const std::string& key) const {
+        const auto owner = key.substr(0, key.find('/'));
+        if (owner == "master") return 0;
+        return mapped(owner);
+    }
+
+    static std::uint64_t id_of_slot(const std::string& key) { return std::stoull(key.substr(key.find("/slot:") + 6)); }
+
+    // The device state an entity of theirs holds: a track's instrument or an insert's state.
+    const DeviceState* theirs_state(const std::string& key) const {
+        const auto owner = key.substr(0, key.find('/'));
+        const std::vector<Insert>* chain = &theirs_project_.master_inserts;
+        if (owner.starts_with("track:")) {
+            const auto track = std::ranges::find(theirs_project_.tracks, id_of(owner), [](const Track& t) { return t.id.value; });
+            if (track == theirs_project_.tracks.end()) return nullptr;
+            if (key == owner) return &track->instrument;
+            chain = &track->inserts;
+        } else if (owner.starts_with("group:")) {
+            const auto group = std::ranges::find(theirs_project_.groups, id_of(owner), [](const Group& g) { return g.id.value; });
+            if (group == theirs_project_.groups.end()) return nullptr;
+            chain = &group->inserts;
+        }
+        const auto insert = std::ranges::find(*chain, id_of_slot(key), [](const Insert& i) { return i.id.value; });
+        return insert == chain->end() ? nullptr : &insert->state;
+    }
+
+    // Device parameters among the fields, encoded from theirs' model so value types survive.
+    template <typename Set>
+    void parameters(const std::string& key, const Fields& fields, std::set<std::string>& left, const std::string& prefix, Set set) {
+        for (const auto& [name, v] : fields) {
+            if (!name.starts_with(prefix)) continue;
+            left.erase(name);
+            const auto parameter = name.substr(prefix.size());
+            const auto* state = theirs_state(key);
+            if (!state) { issue(key, name, "The device is not in theirs"); continue; }
+            const auto found = std::ranges::find(state->parameters, parameter, &DeviceParameter::id);
+            if (found == state->parameters.end()) { issue(key, name, "Parameter removed by theirs"); continue; }
+            set(parameter, encode_parameter(found->value));
+        }
     }
 
     void change(const std::string& kind, const std::string& key, const Fields& fields, bool fresh = false) {
@@ -341,18 +408,39 @@ private:
             if (use({"pan"})) step(key, "tracks.set-pan", {number("track", *id), number("pan", value("pan"))});
             if (use({"mute"})) step(key, "tracks.set-mute", {number("track", *id), flag("mute", value("mute"))});
             if (use({"solo"})) step(key, "tracks.set-solo", {number("track", *id), flag("solo", value("solo"))});
-            for (const auto& [name, v] : fields) {
-                if (!name.starts_with("instrument.parameter.")) continue;
-                left.erase(name);
-                const auto parameter = name.substr(21);
-                const auto theirs = std::ranges::find(theirs_project_.tracks, id_of(key), [](const Track& t) { return t.id.value; });
-                const auto& parameters = theirs->instrument.parameters;
-                const auto found = std::ranges::find(parameters, parameter, &DeviceParameter::id);
-                if (found == parameters.end()) { issue(key, name, "Parameter removed by theirs"); continue; }
-                const auto encoded = encode_parameter(found->value);
+            if (use({"parent"})) {
+                const auto parent = mapped("track", value("parent"));
+                if (parent) step(key, "tracks.set-parent", {number("track", *id), number("parent", *parent)});
+                else issue(key, "parent", "The parent track is not in ours");
+            }
+            if (use({"output"})) {
+                const auto group = mapped("group", value("output"));
+                if (group) step(key, "routing.output", {number("track", *id), number("destination", *group)});
+                else issue(key, "output", "The output group is not in ours");
+            }
+            if (use({"send", "sendGain"})) {
+                const auto group = mapped("group", value("send"));
+                if (group)
+                    step(key, "routing.send", {number("track", *id), number("destination", *group), number("gain", value("sendGain"))});
+                else issue(key, "send", "The send group is not in ours");
+            }
+            parameters(key, fields, left, "instrument.parameter.", [&](const std::string& parameter, const std::string& encoded) {
                 step(key, "devices.set-parameter", {number("track", *id), text("parameter", record_text(parameter)),
                                                     {{"value", record_text(encoded)}, record_text(encoded)}});
-            }
+            });
+        } else if (kind == "insert") {
+            const auto slot = std::to_string(id_of_slot(key));
+            const auto channel = channel_of(key);
+            if (!channel) return issue(key, "", "The insert's channel is not in ours");
+            if (use({"value"}))
+                step(key, "inserts.set", {number("channel", *channel), number("slot", slot), number("value", value("value"))});
+            if (use({"bypass"}))
+                step(key, "inserts.bypass", {number("channel", *channel), number("slot", slot), flag("bypass", value("bypass"))});
+            parameters(key, fields, left, "state.parameter.", [&](const std::string& parameter, const std::string& encoded) {
+                step(key, "inserts.set-parameter", {number("channel", *channel), number("slot", slot),
+                                                    text("parameter", record_text(parameter)),
+                                                    {{"value", record_text(encoded)}, record_text(encoded)}});
+            });
         } else if (kind == "source") {
             if (use({"name"})) step(key, "sources.rename", {number("source", *id), text("name", value("name"))});
             if (use({"length"})) step(key, "sources.resize", {number("source", *id), number("length", value("length"))});
@@ -420,9 +508,14 @@ void write_combine_plan(std::ostream& out, const CombinePlan& plan) {
             out << (f ? "," : "") << json_string(step.fields[f].name) << ':' << step.fields[f].value;
         out << "}}";
     }
-    std::string batch = "KJ-EDIT 1\n";
-    for (const auto& step : plan.steps) batch += step.record + '\n';
-    out << "],\"batch\":" << json_string(batch) << ",\"created\":[";
+    // Batches of at most max_batch operations, committed in order against successive revisions.
+    out << "],\"batches\":[";
+    for (std::size_t first = 0; first < plan.steps.size() || first == 0; first += max_batch) {
+        std::string batch = "KJ-EDIT 1\n";
+        for (std::size_t i = first; i < std::min(plan.steps.size(), first + max_batch); ++i) batch += plan.steps[i].record + '\n';
+        out << (first ? "," : "") << json_string(batch);
+    }
+    out << "],\"created\":[";
     for (std::size_t i = 0; i < plan.created.size(); ++i)
         out << (i ? "," : "") << "{\"from\":" << json_string(plan.created[i].first) << ",\"to\":"
             << json_string(plan.created[i].second) << '}';

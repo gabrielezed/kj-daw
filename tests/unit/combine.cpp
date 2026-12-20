@@ -9,8 +9,35 @@
 namespace {
 using namespace kj;
 
+class Knob final : public RetainedProcessor {
+public:
+    ProcessorTiming activate() override { return {0, 0}; }
+    void reset() noexcept override {}
+    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept override {}
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+};
+
+constexpr ParameterDescriptor knob_parameters[]{
+    {"level", "Level", "normalized", ParameterKind::continuous, 0, 1, 0, 0.5}};
+
+const DeviceCatalog& knobs() {
+    static const auto catalog = [] {
+        DeviceCatalog result{std::span<const InstrumentProvider* const>{}, {}};
+        auto provider = std::make_shared<InstrumentProvider>();
+        provider->id = "test.knob";
+        provider->name = "Knob";
+        provider->schema = 1;
+        provider->parameters = knob_parameters;
+        provider->create_processor = [](const DeviceState&, ProcessorSetup) { return std::make_unique<Knob>(); };
+        result.admit_effect(provider);
+        return result;
+    }();
+    return catalog;
+}
+
 Project edited(const Project& project, const std::string& records) {
-    Session session(project, empty_device_catalog);
+    Session session(project, knobs());
     std::istringstream batch("KJ-EDIT 1\n" + records);
     const auto commands = read_batch(batch);
     return *session.commit(session.snapshot().revision, commands).state.project;
@@ -54,7 +81,7 @@ TEST_CASE("Combination takes changes made only by theirs and keeps ours", "[unit
     const std::string low = std::to_string(theirs.tracks.back().id.value);
     const auto theirs_final = edited(theirs, "clips.place-source " + bass + " " + low + " \"Line\" 1920\n");
 
-    const auto plan = combine_projects(b, ours, theirs_final, {});
+    const auto plan = combine_projects(b, ours, theirs_final, {}, knobs());
     INFO(plan_text(plan));
     CHECK(plan.conflicts.empty());
     CHECK(plan.unsupported.empty());
@@ -150,4 +177,36 @@ TEST_CASE("Combination carries automation lanes", "[unit]") {
     const auto cleared = combine_projects(theirs, theirs, b, {});
     REQUIRE(cleared.steps.size() == 1);
     CHECK(cleared.steps[0].record == "automation.set " + track + " 0 \"pan\" none");
+}
+
+TEST_CASE("Combination carries routing and insert settings", "[unit]") {
+    auto b = edited(base(), "groups.add \"Bus\"\n");
+    const auto track = std::to_string(first_track(b)), group = std::to_string(b.groups.front().id.value);
+    b = edited(b, "inserts.add " + track + " \"test.knob\" 0\n");
+    const auto slot = std::to_string(b.tracks.front().inserts.front().id.value);
+    const auto theirs = edited(b, "routing.output " + track + " " + group + "\n"
+                                  "routing.send " + track + " " + group + " -600\n"
+                                  "inserts.bypass " + track + " " + slot + " 1\n"
+                                  "inserts.set-parameter " + track + " " + slot + " \"level\" \"f:0.25\"\n");
+    const auto plan = combine_projects(b, b, theirs, {}, knobs());
+    INFO(plan_text(plan));
+    CHECK(plan.unsupported.empty());
+    REQUIRE(plan.steps.size() == 4);
+    Session session(b, knobs());
+    std::string text = "KJ-EDIT 1\n";
+    for (const auto& step : plan.steps) text += step.record + '\n';
+    std::istringstream batch(text);
+    CHECK(*session.commit(session.snapshot().revision, read_batch(batch)).state.project == theirs);
+}
+
+TEST_CASE("Combination ignores shifted positions and reports reordering", "[unit]") {
+    const auto b = edited(base(), "tracks.add \"Second\"\ntracks.add \"Third\"\n");
+    const auto first = std::to_string(first_track(b)), third = std::to_string(b.tracks[2].id.value);
+    const auto removed = combine_projects(b, b, edited(b, "tracks.remove " + first + "\n"), {}, knobs());
+    CHECK(removed.unsupported.empty());
+    CHECK(removed.steps.size() == 1);
+    const auto moved = combine_projects(b, b, edited(b, "tracks.move " + third + " 0 0\n"), {}, knobs());
+    REQUIRE(moved.unsupported.size() == 1);
+    CHECK(moved.unsupported[0].entity == "tracks");
+    CHECK(moved.steps.empty());
 }
