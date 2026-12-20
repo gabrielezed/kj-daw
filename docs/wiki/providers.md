@@ -21,3 +21,5 @@ Trace [Reference Sine](../../providers/native/reference_sine/reference_sine.cpp)
 For another provider in an existing category expect a module, explicit composition and verification. Inspect the diff for new names in API, MCP, transport, generic editors and format code. Exercise discovery with and without registration and link the core without concrete providers. Frozen numeric mappings stay in compatibility. A genuinely new port or lifecycle requirement needs its own ADR.
 
 [Drive](../../providers/native/drive/drive.cpp) demonstrates the static stereo effect category. The [composition root](../../apps/composition/devices.cpp) registers one descriptor. The mixer receives prepared coefficients and a function pointer. [ADR-029](../decisions/0029-processor-effects.md) adds retained processor effects with independent state and lifecycle.
+
+The [native mix processors](../../providers/native/mix/mix.cpp) use the retained lifecycle for dynamics, filters and time effects. The [Sampler](../engineering/native-sampler.md) keeps marker encoding private and publishes indexed reads and edits.
