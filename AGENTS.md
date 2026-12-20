@@ -1,27 +1,80 @@
 # Instructions for KJ coding agents
 
-## Extension boundaries
+KJ is a native C++20 DAW for musicians, built so that AI agents can work on a session through the same operations as the GUI: discovery, preview, revisioned commits, shared undo and audio feedback. Agents write the code. Their decisions must rest on the build, the tests and these files, in that order.
 
-Generic infrastructure must depend on stable extension contracts, registered descriptors and capability discovery. The project model, commands, queries, storage, audio host, transport, mixer, generic editors and MCP adapter must not embed concrete identities, enumerations, parameters, factories, algorithms, editor layouts or feature inventories for extensible capabilities.
+## Read first
 
-Own concrete instruments, samplers, effects, plugin adapters, generators, presets, scripts, demonstration content and analysis extensions in independent modules or packages. Keep provider implementations, DSP, defaults and optional dedicated editors in those modules. Keep fixtures and experiments isolated, including temporary milestone work. Explicit registration belongs at a composition root. Historical concrete mappings belong in a narrow, versioned compatibility adapter.
+1. [Generated state](docs/agents/generated-state.md): versions, operations, queries, providers, CLI and MCP tools, produced from the build. It beats any prose.
+2. [Current state](docs/agents/current-state.md): what works, what is partial and what is unverified.
+3. [Handoff](docs/agents/handoff.md): work in flight and the next steps.
+4. The backlog rows you were assigned in [backlog](docs/roadmap/backlog.md), and [Project Vision](PROJECT_VISION.md) before designing a feature.
 
-Adding a provider to an existing category must require only provider, verification and explicit registration changes. Justify and document genuine contract evolution separately. Verify dependency direction, ownership and extensibility before calling an extension complete. See [ownership and dependencies](docs/agents/architecture.md).
+Then read only the contracts your task needs, from the table at the end. Owner direction and approved specifications outrank ADRs and milestones. Material in `docs/archive/` is history: do not use it to decide anything.
 
-## Full API coverage
+## Repository map
 
-KJ is musician-first in its experience and agent-native in its architecture ([owner direction](docs/reference/owner-direction-2026-12-20.md)). Never introduce GUI-only musical functionality. Every meaningful project operation the desktop offers needs an equivalent public operation, and every state it can change needs a complete public read, with preview, atomic transactions, shared undo and redo, persistence and observable results. Devices expose their musical controls and operations through discoverable contracts, never private functions or DSP internals. Exceptions are limited to the [justified categories](docs/specifications/05-universal-api.md#full-api-coverage-invariant) and never weaken a security boundary. A significant feature is not complete without a [coverage assessment](docs/agents/coverage-assessment.md); missing coverage becomes a backlog row, never a silent deferral.
+| Path | Contents |
+| --- | --- |
+| `modules/` | Core libraries: `foundation`, `device_contracts`, `project` (model), `commands` (edits, history), `api` (discovery, batches), `persistence`, `media`, `audio`, `platform` (OS adapters), `ui` (JUCE desktop) |
+| `providers/` | Instruments and effects (`native/`), Windows VST3 hosting (`vst3/`) |
+| `apps/` | `headless` CLI, `desktop` JUCE app, `composition` roots that register providers |
+| `services/mcp/` | Python MCP adapter, its tests and the `kj-daw` agent skill |
+| `tests/` | Catch2 unit and contract tests, integration probes, desktop verification, fixtures |
+| `tools/` | CI, documentation and live-session scripts (PowerShell 7) |
 
-## Working rules
+## Build and test
 
-Check the branch, working tree and relevant artifact. Read [current state](docs/agents/current-state.md), [handoff](docs/agents/handoff.md), [active milestone](docs/roadmap/active-milestone.md) and the assigned rows of the [backlog](docs/roadmap/backlog.md). Read the [Project Vision](PROJECT_VISION.md) before designing a feature, then use the [task index](docs/agents/README.md) to select contracts and checks. Owner direction and approved specifications take precedence over ADRs and milestones. Treat implementation and test results as evidence.
+Linux, core and headless CLI (no desktop; macOS is not yet built in CI):
 
-- Inspect branch, changes and local artifacts before editing. Preserve owner projects and locally approved artifacts. Read [workspace hygiene](docs/agents/workspace-hygiene.md) before cleanup or fixture runs.
-- Follow the canonical [Git workflow](docs/agents/git-workflow.md) for branch reuse, publication, pull requests and integration.
-- Model ownership is in `project`. Change entity invariants, validation and format compatibility together. Never derive identity from array positions. Add migrations and old-file fixtures when a previous schema must remain readable.
-- Put musical operations in `commands` and register their public semantics in `api`. GUI, scripts, MCP and CLI consume the same operations, and a desktop gesture may only compose public operations. A base revision and failure-atomic state transition are mandatory for persistent mutations. Update [coverage and acceptance](docs/agents/compatibility-acceptance.md) and the [API coverage matrix](docs/engineering/api-coverage.md) for new actions, reads as carefully as writes.
-- Respect the [dependency graph](docs/agents/architecture.md). Put devices, framework types and operating-system adapters at the edges. Keep callbacks bounded and allocate, block, load plugins or destroy graph resources off the real-time thread.
-- Use the [desktop contract](docs/specifications/15-user-interface.md) when changing UI. Map each active control to a real operation. Verify keyboard interaction, layout and scaling in an isolated runtime and report owner acceptance separately.
-- Read [workflow](docs/agents/workflow.md), [testing](docs/agents/testing.md) and [versioning](docs/agents/versioning-policy.md) before claiming completion. Preserve relevant regressions, review the actual diff and attach source revision, configuration, commands, results and artifact SHA-256. Differentiate PASS, FAIL, NOT RUN and BLOCKED.
-- Before ending significant work, update affected backlog, feature and API coverage entries, current state and handoff. See [development continuity](docs/agents/development-continuity.md). Use the [wiki index](docs/wiki/README.md) selectively and [reconcile affected pages](docs/agents/wiki.md) as derived knowledge.
-- Record changes to module boundaries and persistent/public contracts in [ADRs](docs/decisions/README.md). Request owner approval for changes to product direction, license or fundamental workflows. Use English for repository content, commits and PRs. Communicate with the owner in Italian. Preserve primary-source wording and language.
+```sh
+cmake --preset debug && cmake --build --preset debug && ctest --preset debug
+pwsh -File tools/check-docs.ps1
+```
+
+Use the `asan-ubsan` preset for memory and undefined-behavior checks. Windows x64 with MSVC builds the desktop: `cmake --preset desktop-release`, then build and `ctest` with the same preset. CI runs Linux release, Linux ASan/UBSan and Windows MSVC debug with desktop, MCP and live-session tests. When you change an operation, provider, CLI command or MCP tool, regenerate the state file:
+
+```sh
+pwsh -File tools/generate-agent-state.ps1 -Headless .local/build/debug/bin/kj-headless
+```
+
+Test labels and evidence levels are in [testing](docs/agents/testing.md). Report each check as PASS, FAIL, NOT RUN or BLOCKED. A passing build, a screenshot and a listening test answer different questions: an export with the right length and no clipping can still sound bad, as the [Black Voltage failure](docs/verification/black-voltage-listening-failure.md) showed.
+
+## Invariants
+
+**Full API coverage.** Never add GUI-only musical functionality. Every project operation the desktop offers needs a public operation, and every state it can change needs a complete public read, with preview, atomic transactions, shared undo and redo, persistence and observable results. A desktop gesture may only compose public operations. Exceptions are limited to the [justified categories](docs/specifications/05-universal-api.md#full-api-coverage-invariant). A significant feature needs a [coverage assessment](docs/agents/coverage-assessment.md); missing coverage becomes a backlog row.
+
+**Extension boundaries.** Generic code (model, commands, storage, audio host, mixer, generic editors, MCP adapter) depends only on extension contracts, descriptors and discovery. It never names a concrete instrument, effect, parameter or algorithm. Providers own their DSP, defaults and dedicated editors and are registered explicitly at a composition root. Adding a provider must need only provider, test and registration changes. See [ownership and dependencies](docs/agents/architecture.md).
+
+**Model and commands.** The model lives in `project`. Change invariants, validation and format compatibility together, never derive identity from array positions, and add a migration plus an old-file fixture when the format changes. Musical operations live in `commands` and are registered in `api`. Persistent mutations need a base revision and a failure-atomic transition.
+
+**Real-time thread.** The audio callback never allocates, locks, logs, loads plugins or destroys graph resources. Prepare on a worker and publish at block boundaries.
+
+**UI.** Follow the [desktop contract](docs/specifications/15-user-interface.md) and the knob, fader and LED panel style of the Sampler editor. Every active control maps to a real operation.
+
+## Keeping the documentation useful
+
+Documentation is context for the next agent. Stale text is worse than none.
+
+- Update [current state](docs/agents/current-state.md) and [handoff](docs/agents/handoff.md) by replacing rows, not by appending paragraphs. Git and the CHANGELOG keep history. `tools/check-docs.ps1` enforces word budgets on the reading path.
+- Never hand-write counts or inventories that the build can report. Extend the generator instead.
+- Record changes to module boundaries and public or persistent contracts in an [ADR](docs/decisions/README.md). When a decision is fully replaced, move it to `docs/archive/` and update the index.
+- Name only paths and ADRs that exist. The documentation check fails on missing ones.
+- Follow the [Git workflow](docs/agents/git-workflow.md) and [workspace hygiene](docs/agents/workspace-hygiene.md). Preserve owner projects and artifacts.
+- Ask the owner before changing product direction, license or fundamental workflows. Write repository content, commits and PRs in English. Talk to the owner in Italian. Quote primary sources in their original language.
+
+## Where to look
+
+| Task | Read |
+| --- | --- |
+| Project model, MIDI, musical time | [Object model](docs/specifications/03-project-object-model.md), [time](docs/specifications/04-musical-time-and-events.md), [transactions](docs/specifications/06-command-and-transaction-model.md) |
+| File format or migration | [Persistence](docs/specifications/07-persistence-and-assets.md), [formats](docs/engineering/project-formats.md), [compatibility](docs/agents/compatibility-acceptance.md) |
+| Undo, checkpoints, variants, merge | [History](docs/specifications/08-version-control.md), [ADR-032](docs/decisions/0032-checkpoints-and-variants.md), [ADR-037](docs/decisions/0037-live-musical-history.md) |
+| Audio engine, routing, analysis | [Engine](docs/specifications/09-audio-engine.md), [graph](docs/specifications/10-processing-graph.md), [analysis](docs/specifications/14-audio-analysis.md), [render and analysis](docs/engineering/render-analysis.md) |
+| Instruments and effects | [Provider contract](docs/engineering/device-providers.md), [Sampler](docs/engineering/native-sampler.md) |
+| Plugin hosting | [Host lifecycle](docs/specifications/11-plugin-hosting.md), [VST3](docs/engineering/vst3-instruments.md) |
+| Public API and coverage | [API](docs/specifications/05-universal-api.md), [coverage matrix](docs/engineering/api-coverage.md) |
+| MCP, live session, security | [MCP reference](docs/engineering/mcp.md), [live protocol](docs/engineering/live-protocol.md), [security](docs/specifications/16-security-model.md) |
+| Desktop GUI | [Desktop contract](docs/specifications/15-user-interface.md), [workspace design](docs/design/workspace.md), [interactions](docs/design/interaction-model.md), [desktop architecture](docs/engineering/desktop-architecture.md) |
+| Build environment, versions | [Environment](docs/agents/environment.md), [versioning](docs/agents/versioning-policy.md) |
+| Completion and evidence | [Workflow](docs/agents/workflow.md), [testing](docs/agents/testing.md), [verification records](docs/verification/README.md) |
+| Cross-cutting questions | [Wiki](docs/wiki/README.md) (derived, check its sources) |
