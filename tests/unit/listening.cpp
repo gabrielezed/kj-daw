@@ -84,7 +84,9 @@ TEST_CASE("Listening reports null for silence and rejects bad requests", "[audio
     CHECK_FALSE(value(result.whole, "bands.mid"));
     CHECK_FALSE(value(result.whole, "bands.centroidHz"));
     CHECK_FALSE(value(result.whole, "stereo.correlation"));
-    CHECK(result.analyzers == std::vector<std::string_view>{"loudness", "bands", "stereo"});
+    // Compared as a bool: Catch2's string_view printer is not linked in every configuration.
+    const bool all_in_order = result.analyzers == std::vector<std::string_view>{"loudness", "bands", "stereo"};
+    CHECK(all_in_order);
 
     CHECK_THROWS_AS(parse_listening_analyzers("loudness,nope"), Error);
     CHECK_THROWS_AS(parse_listening_analyzers("loudness,loudness"), Error);
