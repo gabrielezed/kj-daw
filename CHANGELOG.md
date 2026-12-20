@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ANALYSIS-001 increment 1 ([ADR-040](docs/decisions/0040-listening-analysis.md)): versioned listening analyzers `loudness` (BS.1770-4 LUFS, EBU loudness range, true peak), `bands` (ten named bands, centroid, tilt) and `stereo` (correlation, mid/side, width, mono loss, per-band correlation), per bar and as an A/B comparison through `kj-headless analyze --analyzers` and `discover-analyzers`.
+
 - API-011: provider-declared device queries are available to live clients as `devices.query` and to MCP agents as `kj_query` kind `device_operation`, pinned to a revision; queries that read audio require `audio.analyze`.
 
 - API-010 provider-defined semantic operations ([ADR-036](docs/decisions/0036-provider-semantic-operations.md)): providers declare typed mutations and queries, published in discovery and run through `devices.invoke`, `inserts.invoke`, `kj-headless device-query` and `insert-query`. The Sampler detects the root note of its sample and can match Root Note and Fine Tune to it.
