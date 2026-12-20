@@ -16,4 +16,5 @@ Start with [current state](current-state.md), the [Project Vision](../../PROJECT
 | Configure or verify the MCP adapter | [MCP engineering reference](../engineering/mcp.md), [verification](../verification/windows-mcp.md) |
 | Live transport and audio device observation | [Runtime contract](../engineering/live-transport.md), [verification](../verification/windows-transport.md) |
 | GUI | [Desktop contract](../specifications/15-user-interface.md), [design study](../design/workspace.md), [MIDI interactions](../design/interaction-model.md), [desktop architecture](../engineering/desktop-architecture.md) |
+| Full API coverage and device programmability | [Invariant](../specifications/05-universal-api.md#full-api-coverage-invariant), [assessment gate](coverage-assessment.md), [provider contract](../engineering/device-providers.md#programmability-contract), [audit](../engineering/api-coverage.md#full-coverage-audit-december-20-2026) |
 | Architecture, completion and release | [Ownership](architecture.md), [workflow](workflow.md), [test levels](testing.md), [documentation policy](documentation-policy.md), [ADRs](../decisions/README.md) |

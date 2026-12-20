@@ -28,3 +28,29 @@ midi.duplicate-notes 2 3,4
 The [audio extension](../engineering/render-analysis.md) exposes separately authorized and revision-pinned reference jobs in L3 and L5. It reuses canonical transaction preview for candidate sources. Core C++ jobs and file-based headless analysis are independent entry points.
 
 The additive API 1 [routing profile](../engineering/api-coverage.md#routing-profile) advertises static effects and ten checked mixer operations. Historical inventories remain selectable.
+
+## Full API coverage invariant
+
+**Approved owner direction, [December 20, 2026](../reference/owner-direction-2026-12-20.md). Binding for REQ-03 and every later contract.** Every meaningful native project operation available through the desktop has an equivalent programmatic capability. Where applicable this covers:
+
+| Capability | Meaning in KJ |
+| --- | --- |
+| Discovery and introspection | Registry-derived operation and query inventories with fields, units, bounds, defaults, permissions, errors and history effects; device and provider descriptors |
+| Complete state inspection | A revision-pinned read reports every persistent field an operation can write. A write without a complete read is incomplete coverage. |
+| Create, modify, delete and parameters | Registered operations in the shared command layer, addressed by stable IDs |
+| Validation and preview | Candidate transitions and candidate renders without publication |
+| Atomic transactions | Base revision, failure-atomic batches, one history step per changed batch |
+| Undo and redo | Shared with the desktop and every client |
+| Persistence | Saved and reopened identically; checkpoints and variants once exposed (API-008) |
+| Observation | Queries, render and analysis that let a client verify the resulting musical or audio state |
+
+A desktop gesture composes public operations. A desktop path that changes the project through a local-only command, computes a value an agent cannot obtain, or admits new media without a public equivalent is a coverage gap.
+
+**Justified exceptions.** Only these categories may stay outside the public surface, and each instance is listed in the [coverage matrix](../engineering/api-coverage.md) with its reason:
+
+1. Workspace-local presentation: viewport, zoom, focus, pane layout, theme, snap, clipboard and selection writes. Selection remains readable.
+2. Private implementation details: DSP state, prepared schedules, caches and C++ functions. Their musical effect stays observable through render and analysis.
+3. Security-sensitive operations: local file selection and import paths, plug-in scanning and code loading, opaque plug-in editor checkpoints, local project file authority and grant management. Remote equivalents need a separate authority contract and never weaken the existing boundary.
+4. Intrinsically physical interactions: audio endpoint audition and configuration, physical MIDI or computer-keyboard input. Their results enter the project only through public operations.
+
+The gate is the [coverage assessment](../agents/coverage-assessment.md). Device programmability is defined in the [provider contract](../engineering/device-providers.md#programmability-contract), and provider-defined operations in [ADR-036](../decisions/0036-provider-semantic-operations.md) (proposed). A large or unbounded static tool inventory is not required: generic discovery and typed invocation are the preferred shape for MCP.

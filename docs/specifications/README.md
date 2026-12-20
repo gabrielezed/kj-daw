@@ -6,7 +6,7 @@ Stable IDs below link approved product requirements to contracts and evidence. B
 | --- | --- | --- |
 | REQ-01 | [Product](01-product-requirements.md), [Desktop](15-user-interface.md) | Windows desktop MIDI workflow exercised synthetically, owner and physical DPI checks pending |
 | REQ-02 | [System](02-system-architecture.md), [Model](03-project-object-model.md), [Time](04-musical-time-and-events.md) | `foundation`, `project`; unit, audio timing and reopen |
-| REQ-03 | [API](05-universal-api.md), [Transactions](06-command-and-transaction-model.md) | `api`, `commands`; stale writer, rollback, preview and CLI discovery |
+| REQ-03 | [API](05-universal-api.md), [Transactions](06-command-and-transaction-model.md), [coverage invariant](05-universal-api.md#full-api-coverage-invariant) | `api`, `commands`; stale writer, rollback, preview and CLI discovery; `[coverage]` contract tests |
 | REQ-04 | [Persistence](07-persistence-and-assets.md) | `persistence`, `platform`; round trip, failure and malformed fixture tests |
 | REQ-05 | [Musical history](08-version-control.md) | Session undo/redo tested; persistent branching, revisions and merge NOT RUN |
 | REQ-06 | [Audio engine](09-audio-engine.md), [Graph](10-processing-graph.md) | `audio`; offline PCM/WAV and reference playback tests. Device callback smoke PASS on one Windows endpoint; deadlines and graph checks NOT RUN |

@@ -16,3 +16,32 @@ Dependency order: verified project slice → namespace/time and persistence deci
 | Production release | Agreed support targets plus compatibility, packaging and end-to-end workflows. | Clean-device install, long sessions, musician acceptance and regression evidence at matching provenance. |
 
 Update the domain contracts, compatibility rows, working-state map and verification at each milestone. Prioritize identity, file recovery and callback plan handoff before broader editor and host work. Product scope remains governed by the [charter](../../PROJECT_VISION.md).
+
+## Strategic priorities
+
+Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md). The differentiating goals are first-class roadmap objectives in this order, alongside the approved professional mixing, recording, mastering and electronic production work:
+
+1. Complete universal API and MCP coverage.
+2. General-purpose musical scripting and a developer-friendly SDK.
+3. Agent-accessible musical checkpoints, variants, semantic comparison and combination.
+4. Revision-scoped audio analysis and feedback.
+5. Advanced dependency-aware multicore audio processing.
+6. A complete professional DAW experience without mandatory AI.
+
+Conventional DAW features continue, but each one passes the [coverage assessment](../agents/coverage-assessment.md) before it is complete, so the gap does not grow while the differentiating goals advance.
+
+## Coverage remediation sequence
+
+Each step is a separate reviewable increment with its own branch and acceptance.
+
+| Step | Backlog | Deliverable | Why this order |
+| --- | --- | --- | --- |
+| 1 | API-COV-001, API-006 | Coverage invariant, gate, audit, `[coverage]` checks, complete audio item reads | Stops new gaps and closes the read gap the agent skill already depended on |
+| 2 | API-008 | Live and MCP checkpoints and variants | Strategic priority 3 and agent-reachable persistence; the storage already exists |
+| 3 | API-007, API-009 | Public glue and item level observation | Remaining GUI-only audio item work |
+| 4 | DEVICE-001, DEVICE-002 | Richer parameter contract and batch-level device validation | Device depth for every provider before new sampler features |
+| 5 | API-010 | Provider-defined semantic operations ([ADR-036](../decisions/0036-provider-semantic-operations.md)) after owner review | Needed before root detection, transient slicing and presets |
+| 6 | API-012 | Automated action manifest and inventory and field parity checks | Makes the gate mechanical |
+| 7 | SCRIPT-001, SDK-001 | Runtime evaluation on realistic original-algorithm tasks, then the chosen runtime and generated SDK | Strategic priority 2, built on a complete operation surface |
+| 8 | HISTORY-002, ANALYSIS-001 | Semantic comparison and combination; extended analysis | Strategic priorities 3 and 4 |
+| 9 | ENGINE-001 | Dependency-aware multicore scheduling | Strategic priority 5, after RT-001 robustness |
