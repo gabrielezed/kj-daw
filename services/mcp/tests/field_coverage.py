@@ -1,0 +1,211 @@
+"""API-012: every persistent project field must be readable through public live reads.
+
+`compare` walks the saved project text, record by record, and checks each stored value against the pages an
+MCP client reads at the same revision. A record type or a field count that this table does not know fails, so
+a new persistent field cannot ship without a public read or a stated exemption.
+"""
+
+import math
+import shlex
+
+# Stored values that are deliberately not public, with the reason.
+EXEMPT = {
+    "project.next-ids": "identity allocators; clients receive created IDs in receipts",
+    "assets.next-id": "identity allocator; clients receive created asset IDs in receipts",
+    "device-blob": "opaque provider checkpoint; its size is public as opaqueBytes, its content is provider-owned",
+}
+
+PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation")
+
+
+async def collect(tool, base, status):
+    """Read every public page of the project at one revision; `status` is the kj_session_status reply."""
+
+    async def pages(kind, parent=None):
+        items, offset = [], 0
+        while offset is not None:
+            extra = {"parent": parent} if parent is not None else {}
+            page = await tool("query", kind=kind, base=base, offset=offset, limit=128, **extra)
+            assert page["revision"] == base, page
+            items += page["items"]
+            offset = page["nextOffset"]
+        return items
+
+    reads = {kind: await pages(kind) for kind in PAGED}
+    reads["status"] = status
+    reads["source_notes"] = {row["id"]: await pages("source_notes", row["id"]) for row in reads["sources"]}
+    reads["ordinary_clips"] = {row["id"]: await pages("ordinary_clips", row["id"]) for row in reads["resources"]}
+    reads["pattern_lanes"] = {row["id"]: await pages("pattern_lanes", row["id"]) for row in reads["patterns"]}
+    return reads
+
+
+def parameter_value(encoded):
+    kind, _, text = encoded.partition(":")
+    return {"b": lambda: text == "1", "i": lambda: int(text), "f": lambda: float(text)}[kind]()
+
+
+def same(stored, read):
+    if isinstance(stored, float) or isinstance(read, float):
+        return not isinstance(read, bool) and math.isclose(float(stored), float(read), rel_tol=1e-9, abs_tol=1e-12)
+    return stored == read
+
+
+def compare(text, reads):
+    """Return a list of mismatches between the stored records and the public reads."""
+    problems = []
+    by_id = lambda rows: {str(row["id"]): row for row in rows}
+    assets, tempos, meters = by_id(reads["assets"]), by_id(reads["tempos"]), by_id(reads["meters"])
+    sources, resources, patterns = by_id(reads["sources"]), by_id(reads["resources"]), by_id(reads["patterns"])
+    channels = {(row["kind"], str(row["id"])): row for row in reads["routing"]}
+    placements = by_id(reads["pattern_placements"])
+    lanes = {(str(row["channelId"]), str(row["slotId"]), row["parameter"]): row for row in reads["automation"]}
+    counts = {}
+
+    def check(where, stored, read):
+        if not same(stored, read):
+            problems.append(f"{where}: stored {stored!r}, read {read!r}")
+
+    def arity(fields, expected, record):
+        if len(fields) != expected:
+            problems.append(f"{record} has {len(fields)} fields, the coverage table expects {expected}")
+            return False
+        return True
+
+    source = channel = device = lane = pattern = None
+    for line in text.splitlines():
+        if not line or line.startswith("KJ-PROJECT"):
+            continue
+        record, *fields = shlex.split(line, posix=True)
+        counts[record] = counts.get(record, 0) + 1
+        where = f"{record} {' '.join(fields[:1])}"
+        if record == "project" and arity(fields, 5, record):
+            check(where + " name", fields[0], reads["status"]["projectName"])
+            check(where + " master gain", int(fields[4]), channels[("master", "0")]["gain"])
+        elif record == "assets" and arity(fields, 3, record):
+            check(where + " count", int(fields[2]), len(assets))
+        elif record == "audio-asset" and arity(fields, 8, record):
+            row = assets.get(fields[0], {})
+            for key, value in zip(("name", "digest", "mediaType", "bytes", "sampleRateHz", "channels", "frames"),
+                                  (fields[1], fields[2], fields[3], *map(int, fields[4:]))):
+                check(f"{where} {key}", value, row.get(key))
+        elif record == "tempo" and arity(fields, 3, record):
+            row = tempos.get(fields[0], {})
+            check(where + " start", int(fields[1]), row.get("start"))
+            check(where + " milliBpm", int(fields[2]), row.get("milliBpm"))
+        elif record == "meter" and arity(fields, 4, record):
+            row = meters.get(fields[0], {})
+            for key, value in zip(("start", "numerator", "denominator"), map(int, fields[1:])):
+                check(f"{where} {key}", value, row.get(key))
+        elif record == "source" and arity(fields, 3, record):
+            source = fields[0]
+            row = sources.get(source, {})
+            check(where + " name", fields[1], row.get("name"))
+            check(where + " length", int(fields[2]), row.get("length"))
+        elif record == "note" and arity(fields, 5, record):
+            row = by_id(reads["source_notes"].get(source, [])).get(fields[0], {})
+            for key, value in zip(("start", "duration", "pitch", "velocity"), map(int, fields[1:])):
+                check(f"{where} {key}", value, row.get(key))
+        elif record == "track" and arity(fields, 10, record):
+            channel = ("track", fields[0])
+            row = resources.get(fields[0], {})
+            mixer, device = row.get("mixer", {}), row.get("instrument", {})
+            check(where + " name", fields[1], row.get("name"))
+            for key, value in zip(("gain", "pan"), map(int, fields[2:4])):
+                check(f"{where} {key}", value, mixer.get(key))
+            for key, value in zip(("mute", "solo"), fields[4:6]):
+                check(f"{where} {key}", value == "1", mixer.get(key))
+            check(where + " device type", fields[6], device.get("deviceType"))
+            check(where + " opaque bytes", int(fields[9]), device.get("opaqueBytes"))
+            # Reads report the effective state: an older stored schema is read migrated to the current one.
+            if device.get("schema") != int(fields[7]):
+                if not isinstance(device.get("schema"), int) or device["schema"] < int(fields[7]):
+                    problems.append(f"{where} schema: stored {fields[7]}, read {device.get('schema')!r}")
+                device = {"migrated": True, "audioBindings": device.get("audioBindings", {})}
+        elif record == "parameter" and arity(fields, 2, record):
+            if (device or {}).get("migrated"):
+                continue
+            check(f"{where} value", parameter_value(fields[1]), (device or {}).get("parameters", {}).get(fields[0]))
+        elif record == "device-blob":
+            pass  # EXEMPT["device-blob"]
+        elif record == "audio-binding" and arity(fields, 2, record):
+            check(where + " asset", fields[1], (device or {}).get("audioBindings", {}).get(fields[0]))
+        elif record == "lane" and arity(fields, 1, record):
+            check(where + " parent", fields[0], channels.get(channel, {}).get("parent"))
+        elif record == "region" and len(fields) >= 15 and arity(fields, 15 + 3 * int(fields[14]), record):
+            row = by_id(channels.get(channel, {}).get("regions", [])).get(fields[0], {})
+            names = ("asset", "start", "offsetFrames", "frames", "fadeIn", "fadeOut", "gain", "muted", "reversed",
+                     "colour", "group", "takeGain", "take")
+            for key, value in zip(names, fields[1:14]):
+                read = row.get(key)
+                stored = value == "1" if isinstance(read, bool) else value if key == "asset" else int(value)
+                check(f"{where} {key}", str(stored) if key in ("offsetFrames", "frames") else stored,
+                      str(read) if key in ("offsetFrames", "frames") else read)
+            takes = row.get("takes", [])
+            check(where + " take count", int(fields[14]), len(takes))
+            for index, take in enumerate(takes[:int(fields[14])]):
+                asset, offset, gain = fields[15 + 3 * index:18 + 3 * index]
+                check(f"{where} take {index}", (asset, offset, int(gain)),
+                      (take["asset"], str(take["offsetFrames"]), take["gain"]))
+        elif record == "route" and arity(fields, 3, record):
+            row = channels.get(channel, {})
+            check(where + " output", fields[0], row.get("output"))
+            check(where + " send", fields[1], row.get("send"))
+            check(where + " send gain", int(fields[2]), row.get("sendGain"))
+        elif record == "insert" and arity(fields, 5, record):
+            row = by_id(channels.get(channel, {}).get("inserts", [])).get(fields[0], {})
+            check(where + " type", fields[1], row.get("type"))
+            check(where + " value", int(fields[2]), row.get("value"))
+            check(where + " bypass", fields[3] == "1", row.get("bypass"))
+            check(where + " kind", "processor" if fields[4] == "1" else "kernel", row.get("kind"))
+            device = row.get("device")
+        elif record == "insert-device" and arity(fields, 4, record):
+            check(where + " device type", fields[0], (device or {}).get("deviceType"))
+            check(where + " schema", int(fields[1]), (device or {}).get("schema"))
+            check(where + " opaque bytes", int(fields[3]), (device or {}).get("opaqueBytes"))
+        elif record == "clip" and arity(fields, 5, record):
+            row = by_id(reads["ordinary_clips"].get(channel[1] if channel else "", [])).get(fields[0], {})
+            check(where + " name", fields[1], row.get("name"))
+            check(where + " start", int(fields[2]), row.get("start"))
+            check(where + " length", int(fields[3]), row.get("length"))
+            check(where + " source", fields[4], row.get("sourceId"))
+        elif record == "automation" and arity(fields, 2, record):
+            lane = lanes.get((channel[1] if channel[0] != "master" else "0", fields[0], fields[1]), {})
+            check(where + " lane", fields[1], lane.get("parameter"))
+            lane = {"points": iter(lane.get("points", []))}
+        elif record == "point" and arity(fields, 2, record):
+            read = next(lane["points"], {}) if lane else {}
+            check(where + " point", (fields[0], int(fields[1])), (str(read.get("tick")), read.get("value")))
+        elif record == "group" and arity(fields, 3, record):
+            channel = ("group", fields[0])
+            row = channels.get(channel, {})
+            check(where + " name", fields[1], row.get("name"))
+            check(where + " gain", int(fields[2]), row.get("gain"))
+        elif record == "master" and arity(fields, 0, record):
+            channel = ("master", "0")
+        elif record == "pattern" and arity(fields, 3, record):
+            pattern = fields[0]
+            row = patterns.get(pattern, {})
+            check(where + " name", fields[1], row.get("name"))
+            check(where + " length", int(fields[2]), row.get("length"))
+        elif record == "pattern-lane" and arity(fields, 4, record):
+            row = by_id(reads["pattern_lanes"].get(pattern, [])).get(fields[0], {})
+            check(where + " name", fields[1], row.get("name"))
+            check(where + " track", fields[2], row.get("trackId"))
+            check(where + " source", fields[3], row.get("sourceId"))
+        elif record == "pattern-placement" and arity(fields, 3, record):
+            row = placements.get(fields[0], {})
+            check(where + " pattern", fields[1], row.get("patternId"))
+            check(where + " start", int(fields[2]), row.get("start"))
+        elif record == "end":
+            break
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "source", "note", "track",
+                            "parameter", "audio-binding", "lane", "region", "route", "insert", "insert-device",
+                            "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
+                            "pattern-placement"):
+            problems.append(f"persistent record {record!r} has no public-read mapping")
+    # Every stored entity is read, and the reads hold no entity the file lacks.
+    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("source", sources),
+                         ("track", resources), ("pattern", patterns), ("pattern-placement", placements)):
+        if counts.get(record, 0) != len(rows):
+            problems.append(f"{counts.get(record, 0)} {record} records but {len(rows)} public rows")
+    return problems
