@@ -125,7 +125,7 @@ async def sampler_history(tool, measure, sampler):
 
 async def item_state(tool, base, track, asset):
     """API-006: every persistent audio item property written through MCP is readable through routing."""
-    frames = min(int(asset["frames"]), 4000)
+    frames = min(int(asset["frames"]) - 1, 4000)
     added = await tool("commit_transaction", base=base, operations=[
         op("audio-regions.add", track=track, asset=asset["id"], start=0, offset=0, frames=frames)])
     region, revision = added["created"][0], added["revision"]
@@ -134,13 +134,15 @@ async def item_state(tool, base, track, asset):
         op("audio-regions.set-properties", region=region, gain=-300, muted=1, reversed=1, colour=0x336699),
         op("audio-regions.set-group", region=region, group=7),
         op("audio-regions.set-take-gain", region=region, gain=450),
-        op("audio-regions.add-take", region=region, asset=asset["id"], offset=0, select=0),
+        op("audio-regions.add-take", region=region, asset=asset["id"], offset=1, select=1),
+        op("audio-regions.set-take-gain", region=region, gain=-125),
     ])
     channel = next(row for row in await pages(tool, "routing", edited["revision"]) if row["id"] == track)
     item = next(row for row in channel["regions"] if row["id"] == region)
     assert (item["fadeIn"], item["fadeOut"], item["gain"], item["muted"], item["reversed"]) == (100, 200, -300, True, True), item
-    assert (item["colour"], item["group"], item["takeGain"], item["take"]) == (0x336699, 7, 450, 0), item
-    assert [(take["asset"], take["offsetFrames"]) for take in item["takes"]] == [(asset["id"], "0")], item
+    assert (item["asset"], item["start"], item["offsetFrames"], item["frames"]) == (asset["id"], 0, "1", str(frames)), item
+    assert (item["colour"], item["group"], item["takeGain"], item["take"]) == (0x336699, 7, -125, 1), item
+    assert item["takes"] == [{"asset": asset["id"], "offsetFrames": "0", "gain": 450}], item
 
 
 async def run(args):
@@ -179,6 +181,7 @@ async def run(args):
 
             schema = await tool("discover_operations", assets=True)
             assert len(schema["operations"]) == 48
+            assert len((await tool("discover_operations", routing=True))["operations"]) == 92
             assert len((await tool("discover_operations", devices=True))["operations"]) == 45
             provider = next(row for row in schema["instrumentTypes"] if row["audioBindings"])
             binding = provider["audioBindings"][0]
