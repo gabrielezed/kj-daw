@@ -210,3 +210,22 @@ TEST_CASE("Combination ignores shifted positions and reports reordering", "[unit
     CHECK(moved.unsupported[0].entity == "tracks");
     CHECK(moved.steps.empty());
 }
+
+TEST_CASE("Combination compares device states as their providers read them", "[unit]") {
+    auto b = edited(base(), "inserts.add 1 \"test.knob\" 0\n");
+    for (const auto& state : {DeviceState{}, DeviceState{"test.knob", 1, {}}}) {
+        auto sparse = b;
+        sparse.tracks[0].inserts[0].state = state;
+        const auto slot = std::to_string(sparse.tracks[0].inserts[0].id.value);
+        const auto ours = edited(b, "inserts.set-parameter 1 " + slot + " \"level\" \"f:0.25\"\n");
+        const auto plan = combine_projects(sparse, ours, sparse, {}, knobs());
+        INFO(plan_text(plan));
+        CHECK(plan.unsupported.empty());
+        CHECK(plan.steps.empty());
+        const auto back = combine_projects(ours, ours, sparse, {}, knobs());
+        INFO(plan_text(back));
+        CHECK(back.unsupported.empty());
+        REQUIRE(back.steps.size() == 1);
+        CHECK(back.steps[0].record == "inserts.set-parameter 1 " + slot + " \"level\" \"f:0.5\"");
+    }
+}

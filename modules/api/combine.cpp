@@ -66,10 +66,11 @@ std::uint64_t id_of(const std::string& key) {
 
 class Planner {
 public:
-    Planner(const Project& base, const Project& ours, const Project& theirs, std::span<const std::string> take,
-            const DeviceCatalog& devices)
+    // `stored` is ours as committed; the scratch session applies the plan to it.
+    Planner(const Project& base, const Project& ours, const Project& theirs, const Project& stored,
+            std::span<const std::string> take, const DeviceCatalog& devices)
         : base_(index(base)), ours_(index(ours)), theirs_(index(theirs)), theirs_project_(theirs),
-          take_(take.begin(), take.end()), scratch_(ours, devices) {}
+          take_(take.begin(), take.end()), scratch_(stored, devices) {}
 
     CombinePlan run() && {
         // Order matters: containers before contents, so created IDs are known when contents refer to them.
@@ -490,12 +491,40 @@ std::string json_string(std::string_view text) {
     return out + '"';
 }
 
+// Device states as their providers read them: a sparse or older stored state and its expanded defaults are
+// the same music, so they must not differ in the three-way comparison.
+Project effective(Project project, const DeviceCatalog& devices) {
+    const auto normalize = [&](DeviceState& state, bool effect) {
+        try {
+            if (effect ? devices.processor_effect(state.type) != nullptr : devices.resolve(state) != nullptr)
+                state = effect ? devices.effective_effect(state) : devices.effective(state);
+        } catch (const Error&) {
+            // An invalid or unavailable state stays as stored; the comparison then reports it as it is.
+        }
+    };
+    const auto chain = [&](std::vector<Insert>& inserts) {
+        for (auto& insert : inserts) {
+            if (insert.state == DeviceState{} && devices.processor_effect(insert.type))
+                insert.state = devices.effect_defaults(insert.type);
+            else normalize(insert.state, true);
+        }
+    };
+    for (auto& track : project.tracks) {
+        normalize(track.instrument, false);
+        chain(track.inserts);
+    }
+    for (auto& group : project.groups) chain(group.inserts);
+    chain(project.master_inserts);
+    return project;
+}
+
 } // namespace
 
 CombinePlan combine_projects(const Project& base, const Project& ours, const Project& theirs,
                              std::span<const std::string> take, const DeviceCatalog& devices) {
     if (take.size() > combine_max_take) throw Error(ErrorCode::limit, "Too many entities to take");
-    return Planner(base, ours, theirs, take, devices).run();
+    const auto b = effective(base, devices), t = effective(theirs, devices);
+    return Planner(b, effective(ours, devices), t, ours, take, devices).run();
 }
 
 void write_combine_plan(std::ostream& out, const CombinePlan& plan) {
