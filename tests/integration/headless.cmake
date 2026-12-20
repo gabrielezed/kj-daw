@@ -235,6 +235,22 @@ if(NOT change_count EQUAL 4 OR NOT added_note EQUAL 1 OR NOT first_entity STREQU
     OR NOT moved_from EQUAL 480 OR NOT moved_to EQUAL 960 OR NOT none EQUAL 0)
     message(FATAL_ERROR "Unexpected semantic diff: ${changes}")
 endif()
+# HISTORY-002 (ADR-042): combining theirs into an unchanged base reproduces theirs through public operations.
+run(plan combine "${source}" "${source}" "${variation}")
+string(JSON plan_steps GET "${plan}" stepCount)
+string(JSON plan_conflicts LENGTH "${plan}" conflicts)
+string(JSON plan_unsupported LENGTH "${plan}" unsupported)
+string(JSON plan_batch GET "${plan}" batch)
+file(WRITE "${WORK}/combined.kje" "${plan_batch}")
+run(combined_report apply "${source}" "${WORK}/combined.kje" "${WORK}/combined.kj")
+run(combined_diff diff "${WORK}/combined.kj" "${variation}")
+string(JSON combined_left GET "${combined_diff}" changeCount)
+run(nothing combine "${source}" "${variation}" "${variation}")
+string(JSON nothing_steps GET "${nothing}" stepCount)
+if(NOT plan_steps EQUAL 4 OR NOT plan_conflicts EQUAL 0 OR NOT plan_unsupported EQUAL 0
+    OR NOT combined_left EQUAL 0 OR NOT nothing_steps EQUAL 0)
+    message(FATAL_ERROR "Unexpected combination: ${plan} ${combined_diff}")
+endif()
 # Issue #41: apply and preview --report return the live transaction receipt shape with created IDs.
 string(JSON preview_rev GET "${preview_report}" revision)
 string(JSON preview_candidate GET "${preview_report}" candidateRevision)
