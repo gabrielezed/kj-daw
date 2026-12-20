@@ -263,7 +263,10 @@ public:
     const InstrumentProvider* processor_effect(std::string_view type) const noexcept;
     std::vector<const InstrumentProvider*> processor_effects() const;
     DeviceState effect_defaults(std::string_view type) const;
-    DeviceState effective_effect(const DeviceState&) const;
+    // DEVICE-002: `deferred` skips the provider's cross-field validate(); the caller must run the
+    // complete check before the state is published, as a batch does once at its end.
+    enum class Check { complete, deferred };
+    DeviceState effective_effect(const DeviceState&, Check = Check::complete) const;
     const ParameterDescriptor& effect_parameter(const DeviceState&, std::string_view id) const;
     DeviceCatalog(std::initializer_list<const InstrumentProvider*> instruments, std::string_view default_type,
                   HistoricalInstrument historical = {})
@@ -278,7 +281,7 @@ public:
     const InstrumentProvider* find(std::string_view type) const noexcept;
     const InstrumentProvider* resolve(const DeviceState&) const noexcept;
     DeviceState defaults(std::string_view type) const;
-    DeviceState effective(const DeviceState&) const;
+    DeviceState effective(const DeviceState&, Check = Check::complete) const;
     const ParameterDescriptor& parameter(const DeviceState&, std::string_view id) const;
     const AudioBindingDescriptor& audio_binding(const DeviceState&, std::string_view id) const;
     const HistoricalInstrument& historical() const noexcept { return historical_; }
