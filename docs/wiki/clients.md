@@ -20,7 +20,7 @@ Enable local access explicitly. The local user pipe limits connections. Review t
 
 A transport request changes runtime intent without committing music. A candidate render needs its own authority and immutable inputs. Neither grants arbitrary file access or executable admission. Consult [protocol](../engineering/live-protocol.md) and [coverage levels](../engineering/api-coverage.md) before assuming an operation exists. L5 does not imply L4.
 
-Request [routing discovery](../engineering/api-coverage.md#routing-profile) for 92 commands and effect descriptors. Query routing at a checked revision via [desktop dispatch](../../modules/ui/core/LiveSession.cpp). The pattern profile still returns 63 commands.
+Request [routing discovery](../engineering/api-coverage.md#routing-profile) for 93 commands and effect descriptors. Query routing at a checked revision via [desktop dispatch](../../modules/ui/core/LiveSession.cpp). The pattern profile still returns 63 commands.
 
 Each audio item in the routing page carries its fades, properties, group and takes, so a client can read before it writes. Discover `kj_history` for separately authorized durable operations. Checkpoint before switching. Select and open reset undo and transport and end every grant. Reconnect for the new session. [Authority](../decisions/0037-live-musical-history.md).
 

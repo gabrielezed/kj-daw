@@ -10,7 +10,7 @@ Acceptance covers divergent copies, delete/edit, move/rename, plugin state confl
 
 ## Live musical history v1
 
-[ADR-037](../decisions/0037-live-musical-history.md) extends API 1 and live protocol 1 without adding project commands to the 92-operation routing profile. A saved project and its exclusive writer are required. The session, grant and working revision must still match. Use `history.discover` or `kj_history` with only `session` to obtain the permitted operations, typed field order and limits. Read `context` with `base`. For every subsequent call pass the same working base and its context `token` plus `fields`. Refresh context after changes. Never concatenate pages from different bases or tokens.
+[ADR-037](../decisions/0037-live-musical-history.md) extends API 1 and live protocol 1 without adding project commands to the routing profile. A saved project and its exclusive writer are required. The session, grant and working revision must still match. Use `history.discover` or `kj_history` with only `session` to obtain the permitted operations, typed field order and limits. Read `context` with `base`. For every subsequent call pass the same working base and its context `token` plus `fields`. Refresh context after changes. Never concatenate pages from different bases or tokens.
 
 | Action | Fields | Scope | Result |
 | --- | --- | --- | --- |

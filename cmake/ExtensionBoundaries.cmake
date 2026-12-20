@@ -21,6 +21,7 @@ kj_check_direct_links(kj_platform kj_foundation advapi32 bcrypt Threads::Threads
 kj_check_direct_links(kj_media kj_project kj_platform Threads::Threads)
 kj_check_direct_links(kj_persistence kj_project kj_media kj_platform kj_compatibility)
 kj_check_direct_links(kj_audio kj_project kj_platform Threads::Threads)
+kj_check_direct_links(kj_media_services kj_commands kj_audio kj_media)
 kj_check_direct_links(kj_reference_sine kj_device_contracts)
 kj_check_direct_links(kj_poly_synth kj_device_contracts)
 kj_check_direct_links(kj_sampler kj_device_contracts)

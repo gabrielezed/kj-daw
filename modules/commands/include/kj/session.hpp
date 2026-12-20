@@ -3,6 +3,7 @@
 #include <kj/project.hpp>
 
 #include <deque>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -42,6 +43,9 @@ struct AddTake { AudioRegionId region; AudioAssetId asset; std::uint64_t offset;
 struct SelectTake { AudioRegionId region; std::uint32_t index; };
 // Removes take `index`; with `others` set, removes every take except the active one instead.
 struct RemoveTake { AudioRegionId region; std::uint32_t index; bool others; };
+// API-007: renders items of one track into one new immutable asset and replaces them with one item
+// that plays it from the earliest item start. Needs MediaServices::glue (ADR-038).
+struct GlueAudioRegions { std::vector<AudioRegionId> regions; };
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
@@ -134,7 +138,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, SetRegionFades, SetRegionProperties,
-                             SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake>;
+                             SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
@@ -158,9 +162,23 @@ struct SessionHistory {
     std::vector<std::shared_ptr<const Project>> undo, redo;
 };
 
+// Derived media for commands that create audio from immutable project audio (ADR-038). The commands module
+// stays free of audio and media dependencies: a composition root supplies the implementation.
+struct DerivedAudio {
+    Tick start;
+    std::shared_ptr<const AudioAssetContent> content;
+};
+struct MediaServices {
+    // Renders the items, as the arrangement plays them, into new content that starts at `start`.
+    // Pure and bounded: reads only the supplied project and its loaded audio.
+    std::function<DerivedAudio(const Project&, std::span<const AudioRegion>)> glue;
+};
+inline const MediaServices no_media_services{};
+
 class Session {
 public:
-    explicit Session(Project project, const DeviceCatalog& devices = empty_device_catalog);
+    explicit Session(Project project, const DeviceCatalog& devices = empty_device_catalog,
+                     const MediaServices& media = no_media_services);
     Snapshot snapshot() const;
     bool can_undo() const;
     bool can_redo() const;
@@ -184,6 +202,7 @@ private:
                      std::deque<std::shared_ptr<const Project>>& destination);
 
     const DeviceCatalog& devices_;
+    const MediaServices& media_;
     mutable std::mutex mutex_;
     Snapshot state_;
     std::deque<std::shared_ptr<const Project>> undo_;

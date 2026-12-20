@@ -2207,6 +2207,20 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 require(found != reopened.tracks.end() && found->instrument == configured,
                         "The saved sampler configuration differs after reopening");
             });
+            // API-007: items glued through MCP reach the workspace as one item that plays a new, saved asset.
+            checkpoint("assets-glued", [&] {
+                const auto& tracks = state.view.project->tracks;
+                const auto glued = std::ranges::find(tracks, std::string("MCP Glue"), &Track::name);
+                require(glued != tracks.end() && glued->regions.size() == 1, "The MCP glue did not reach the workspace");
+                const auto* asset = find_asset(*state.view.project, glued->regions.front().asset);
+                require(asset && asset->name.ends_with(" (glued)") && asset->content,
+                        "The glued asset is not available in the workspace");
+                state.save(saved.getFullPathName().toWideCharPointer());
+                const auto reopened = load_project(saved.getFullPathName().toWideCharPointer());
+                const auto* stored = find_asset(reopened, asset->id);
+                require(stored && stored->availability() == AssetAvailability::available &&
+                        stored->metadata == asset->metadata, "The glued asset did not persist");
+            });
             checkpoint("assets-sampler-done", [&] {
                 require(sampler_track().instrument == configured, "External redo did not restore the sampler configuration");
             });

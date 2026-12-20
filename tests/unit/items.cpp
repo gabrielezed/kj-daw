@@ -1,6 +1,7 @@
 // AUDIO-002 item properties: gain, mute, reverse and colour.
 #include <kj/api.hpp>
 #include <kj/asset_media.hpp>
+#include <kj/media_services.hpp>
 #include <kj/persistence.hpp>
 #include <kj/playback.hpp>
 #include <kj/session.hpp>
@@ -245,6 +246,111 @@ TEST_CASE("Alternate takes swap, follow splits and persist", "[unit][items]") {
     CHECK(state.project->tracks[0].regions[1].asset == second);
     CHECK(state.project->tracks[0].regions[1].takes.empty());
     CHECK_THROWS(session.commit(state.revision, std::array<Command, 1>{RemoveTake{tail.id, 0, false}}));
+}
+
+} // namespace
+
+namespace {
+using namespace kj;
+
+std::vector<Command> text_batch(const std::string& text) {
+    std::istringstream input("KJ-EDIT 1\n" + text);
+    return read_batch(input);
+}
+
+std::string id_text(std::uint64_t value) { return std::to_string(value); }
+
+TEST_CASE("Public glue renders, swaps and restores items in one transaction", "[unit][items][coverage]") {
+    const auto catalog = empty();
+    Session session(Project{"Glue API", 120'000, 1, {}}, catalog, application_media_services());
+    auto state = ramp(session);
+    const auto region = state.project->tracks[0].regions[0].id;
+    state = session.commit(state.revision, std::array<Command, 4>{SetRegionProperties{region, -600, false, true, 0},
+                                                                  SetRegionFades{region, 400, 800},
+                                                                  SplitAudioRegion{region, {960}}, AddTrack{"B"}}).state;
+    const auto other = state.project->tracks[1].id;
+    state = session.commit(state.revision, std::array<Command, 1>{AddAudioRegion{other, {1}, {480}, 0, 2000}}).state;
+    const auto before = state;
+    const auto head = state.project->tracks[0].regions[0].id;
+    const auto tail = state.project->tracks[0].regions[1].id;
+    const auto lone = state.project->tracks[1].regions[0].id;
+    const auto expected = mix_left(*state.project, 8000);
+    // The desktop helper and the public command render the same audio.
+    const auto reference = glue_regions(*state.project, state.project->tracks[0].regions);
+    const auto glue = text_batch("audio-regions.glue " + id_text(head.value) + ',' + id_text(tail.value) + '\n');
+
+    // Preview reports the outcome without changing the session.
+    const auto previewed = session.preview(state.revision, glue);
+    CHECK(previewed.created.size() == 1);
+    CHECK(previewed.created_assets.size() == 1);
+    CHECK(session.snapshot().project == before.project);
+    CHECK(session.snapshot().revision == before.revision);
+
+    const auto committed = session.commit(state.revision, glue);
+    const auto& project = *committed.state.project;
+    REQUIRE(project.tracks[0].regions.size() == 1);
+    REQUIRE(project.tracks[1].regions.size() == 1);
+    REQUIRE(committed.created.size() == 1);
+    REQUIRE(committed.created_assets.size() == 1);
+    const auto& glued = project.tracks[0].regions[0];
+    CHECK(glued.id.value == committed.created.front());
+    CHECK(glued.asset == committed.created_assets.front());
+    CHECK(glued.start == Tick{0});
+    CHECK(glued.offset == 0);
+    CHECK(glued.frames == 8000);
+    const auto* asset = find_asset(project, glued.asset);
+    REQUIRE(asset);
+    CHECK(asset->name == "Ramp (glued)");
+    REQUIRE(asset->content);
+    const auto samples = asset->content->samples();
+    REQUIRE(samples.size() == reference.samples.size());
+    for (std::size_t i = 0; i < samples.size(); i += 53) CHECK(samples[i] == Catch::Approx(reference.samples[i]).margin(1e-4));
+    const auto after = mix_left(project, 8000);
+    for (std::size_t i = 0; i < 8000; i += 37) CHECK(after[i] == Catch::Approx(expected[i]).margin(1e-4));
+
+    // One undo step restores the items; the asset table keeps its allocator so identities are not reused.
+    const auto undone = session.undo(committed.state.revision);
+    CHECK(undone.project->tracks == before.project->tracks);
+    CHECK(undone.project->assets.size() == before.project->assets.size());
+    const auto redone = session.redo(undone.revision);
+    CHECK(*redone.project == project);
+
+    // Persisted glued audio reopens with the same sound.
+    const auto directory = fs::current_path() / ("glue-" + std::to_string(std::random_device{}()));
+    REQUIRE(fs::create_directory(directory));
+    save_project(directory / "glued.kj", project);
+    const auto reopened = load_project(directory / "glued.kj");
+    REQUIRE(reopened.tracks[0].regions.size() == 1);
+    REQUIRE(find_asset(reopened, reopened.tracks[0].regions[0].asset)->availability() == AssetAvailability::available);
+    const auto restored = mix_left(reopened, 8000);
+    for (std::size_t i = 0; i < 8000; i += 37) CHECK(restored[i] == Catch::Approx(expected[i]).margin(1e-4));
+    std::error_code ignored;
+    fs::remove_all(directory, ignored);
+
+    // Rejections leave the session unchanged.
+    const auto revision = redone.revision;
+    const auto glued_id = id_text(glued.id.value);
+    for (const auto& invalid : {"audio-regions.glue " + glued_id + ',' + id_text(lone.value) + '\n',
+                                "audio-regions.glue " + glued_id + ',' + glued_id + '\n',
+                                "audio-regions.glue " + id_text(head.value) + '\n'}) {
+        const auto commands = text_batch(invalid);
+        CHECK_THROWS_AS(session.commit(revision, commands), Error);
+        CHECK(session.snapshot().revision == revision);
+    }
+    for (const auto* malformed : {"audio-regions.glue 0\n", "audio-regions.glue \n", "audio-regions.glue 5,,6\n"})
+        CHECK_THROWS_AS(text_batch(malformed), Error);
+
+    // A client without derived media cannot glue, and says so.
+    Session bare(Project{project}, catalog);
+    const auto bare_glue = text_batch("audio-regions.glue " + glued_id + '\n');
+    CHECK_THROWS_AS(bare.preview(bare.snapshot().revision, bare_glue), Error);
+
+    // Discovery publishes the item list with its bounds.
+    std::ostringstream discovery;
+    write_discovery(discovery, catalog, Discovery::routing);
+    CHECK(discovery.str().find("\"name\":\"audio-regions.glue\",\"input\":\"regions:audioRegionIds\"") != std::string::npos);
+    CHECK(discovery.str().find("{\"name\":\"regions\",\"type\":\"audioRegionIds\",\"required\":true,"
+                               "\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":1024}") != std::string::npos);
 }
 
 } // namespace
