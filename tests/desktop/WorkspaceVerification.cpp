@@ -1164,49 +1164,6 @@ bool Workspace::verify(const juce::File& folder) {
         const auto quantized = state.view.revision;
         dispatch(quantize_notes);
         require(state.view.revision == quantized, "Quantize no-op created a revision");
-        {
-            // The computer keyboard plays the piano roll in the FL Studio layout and records step input.
-            std::vector<unsigned> heard;
-            roll.audition = [&](unsigned value, unsigned) { heard.push_back(value); };
-            const auto typed_base = state.view.revision;
-            require(roll.typing_keyboard && roll.keyPressed(juce::KeyPress('z')) && heard == std::vector<unsigned>{48} &&
-                    state.view.revision == typed_base, "Typing Z did not play C3 without editing");
-            require(roll.press_key('Z') && heard.size() == 1, "Keyboard auto-repeat replayed a held key");
-            roll.release_key('Z');
-            require(roll.keyPressed(juce::KeyPress('q')) && heard.back() == 60, "Typing Q did not play C4");
-            roll.release_key('Q');
-            require(!roll.keyPressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)) && heard.size() == 2,
-                    "Ctrl shortcuts were captured as notes");
-            require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageUpKey)) && roll.keyboard_base == 60,
-                    "Page Up did not raise the typing keyboard octave");
-            require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageDownKey)) && roll.keyboard_base == 48,
-                    "Page Down did not lower the typing keyboard octave");
-            dispatch(record_keys);
-            require(roll.recording, "Record Keys did not arm step input");
-            const auto source_id = state.selection.editing(*state.view.project).source->id;
-            const auto before_step = find_source(*state.view.project, source_id)->notes.size();
-            roll.step_cursor = 1920;
-            roll.press_key('Z');
-            roll.press_key('C');
-            roll.release_key('Z');
-            require(roll.step_cursor == 1920, "Step input advanced before the chord was released");
-            roll.release_key('C');
-            require(roll.step_cursor == 1920 + roll.snap, "Step input did not advance by the snap step");
-            const auto& stepped = find_source(*state.view.project, source_id)->notes;
-            require(stepped.size() == before_step + 2, "Step input did not record the chord");
-            std::string recorded;
-            for (std::size_t index = before_step; index < stepped.size(); ++index) {
-                const auto& n = stepped[index].data;
-                require(n.start.value == 1920 && n.duration.value == roll.snap &&
-                        n.pitch == (index == before_step ? 48u : 52u), "Step input recorded the wrong chord");
-                recorded += (recorded.empty() ? "" : "\n") + std::string("midi.add-note 2 1920 ") +
-                            std::to_string(n.duration.value) + " " + std::to_string(n.pitch) + " " + std::to_string(n.velocity);
-            }
-            api(recorded);
-            dispatch(record_keys);
-            require(!roll.recording, "Record Keys did not disarm");
-            roll.audition = [&](unsigned value, unsigned) { preview_pitch = value; };
-        }
         const auto clip_id = state.selection.clip;
         dispatch(add_track);
         api("tracks.add \"Track 2\"");
@@ -1300,6 +1257,50 @@ bool Workspace::verify(const juce::File& folder) {
         roll.mouseUp(mouse(roll, stale_end, 1, stale_start, true));
         require(state.view.project == stale.project && state.view.revision == stale.revision,
                 "A stale drag overwrote the new revision");
+        {
+            // The computer keyboard plays the piano roll in the FL Studio layout and records step input.
+            // It runs after the scripted API mirror steps that name entity ids, since recording allocates new ones.
+            std::vector<unsigned> heard;
+            roll.audition = [&](unsigned value, unsigned) { heard.push_back(value); };
+            const auto typed_base = state.view.revision;
+            require(roll.typing_keyboard && roll.keyPressed(juce::KeyPress('z')) && heard == std::vector<unsigned>{48} &&
+                    state.view.revision == typed_base, "Typing Z did not play C3 without editing");
+            require(roll.press_key('Z') && heard.size() == 1, "Keyboard auto-repeat replayed a held key");
+            roll.release_key('Z');
+            require(roll.keyPressed(juce::KeyPress('q')) && heard.back() == 60, "Typing Q did not play C4");
+            roll.release_key('Q');
+            require(!roll.keyPressed(juce::KeyPress('z', juce::ModifierKeys::ctrlModifier, 0)) && heard.size() == 2,
+                    "Ctrl shortcuts were captured as notes");
+            require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageUpKey)) && roll.keyboard_base == 60,
+                    "Page Up did not raise the typing keyboard octave");
+            require(roll.keyPressed(juce::KeyPress(juce::KeyPress::pageDownKey)) && roll.keyboard_base == 48,
+                    "Page Down did not lower the typing keyboard octave");
+            dispatch(record_keys);
+            require(roll.recording, "Record Keys did not arm step input");
+            const auto source_id = state.selection.editing(*state.view.project).source->id;
+            const auto before_step = find_source(*state.view.project, source_id)->notes.size();
+            roll.step_cursor = 1920;
+            roll.press_key('Z');
+            roll.press_key('C');
+            roll.release_key('Z');
+            require(roll.step_cursor == 1920, "Step input advanced before the chord was released");
+            roll.release_key('C');
+            require(roll.step_cursor == 1920 + roll.snap, "Step input did not advance by the snap step");
+            const auto& stepped = find_source(*state.view.project, source_id)->notes;
+            require(stepped.size() == before_step + 2, "Step input did not record the chord");
+            std::string recorded;
+            for (std::size_t index = before_step; index < stepped.size(); ++index) {
+                const auto& n = stepped[index].data;
+                require(n.start.value == 1920 && n.duration.value == roll.snap &&
+                        n.pitch == (index == before_step ? 48u : 52u), "Step input recorded the wrong chord");
+                recorded += (recorded.empty() ? "" : "\n") + std::string("midi.add-note 2 1920 ") +
+                            std::to_string(n.duration.value) + " " + std::to_string(n.pitch) + " " + std::to_string(n.velocity);
+            }
+            api(recorded);
+            dispatch(record_keys);
+            require(!roll.recording, "Record Keys did not disarm");
+            roll.audition = [&](unsigned value, unsigned) { preview_pitch = value; };
+        }
 
         const auto target = run.getChildFile("desktop-roundtrip.kj");
         auto before = *state.view.project;
