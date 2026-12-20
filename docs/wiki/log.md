@@ -2,6 +2,7 @@
 
 ## 2026-12-20
 
+- Reconciled [coverage](coverage.md) with the DEVICE-002 amendment of [ADR-039](../decisions/0039-device-parameter-semantics.md) on `claude/project-thread-j5g56j`: device rules apply once per touched device at the end of a batch. Windows CI remains open.
 - Reconciled [coverage](coverage.md) with [ADR-039](../decisions/0039-device-parameter-semantics.md) on `claude/project-thread-j5g56j`: device parameters publish descriptions, conditions, constraints and automation capability (DEVICE-001). Windows CI and owner review remain open.
 - Reconciled [coverage](coverage.md) with API-009 on `claude/project-thread-j5g56j`: routing items and asset rows report `levels` and `kj-headless item-levels` lists them. Windows CI remains open.
 - Reconciled [coverage](coverage.md) and [clients](clients.md) with [ADR-038](../decisions/0038-host-rendered-derived-media.md) on `claude/project-thread-j5g56j`: `audio-regions.glue` renders and admits derived audio inside the host, the routing profile has 93 operations and receipts report `createdAssets`. ADR-038 accepted by the owner; Windows CI remains open (API-007).

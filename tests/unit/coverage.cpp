@@ -301,10 +301,28 @@ TEST_CASE("A complete sampler configuration round trips through public operation
         CHECK(session.snapshot().revision == revision);
         CHECK(session.snapshot().project == committed.state.project);
     }
-    // Interdependent loop bounds move to a disjoint window in one atomic batch when the batch widens first.
-    const auto moved = session.preview(revision, batch(set_parameter(track, "loop-start", position(500, frames)) +
-                                                      set_parameter(track, "loop-end", position(1500, frames))));
-    CHECK(*device_value(track_named(*moved.state.project, "Sampler").instrument, "loop-end") == ParameterValue{position(1500, frames)});
+    // DEVICE-002: provider rules apply once to each device's final state in the batch, so interdependent
+    // bounds move to a disjoint window in either order. A batch whose final state breaks a rule still fails.
+    const auto loop = [&](std::string_view first, std::uint64_t a, std::string_view second, std::uint64_t b) {
+        const auto moved = session.preview(revision, batch(set_parameter(track, first, position(a, frames)) +
+                                                          set_parameter(track, second, position(b, frames))));
+        const auto& moved_instrument = track_named(*moved.state.project, "Sampler").instrument;
+        CHECK(*device_value(moved_instrument, first) == ParameterValue{position(a, frames)});
+        CHECK(*device_value(moved_instrument, second) == ParameterValue{position(b, frames)});
+    };
+    loop("loop-start", 500, "loop-end", 1500);
+    loop("loop-end", 1500, "loop-start", 500);   // Narrowing first was rejected before DEVICE-002.
+    loop("loop-start", 7000, "loop-end", 7500);  // Widening last was rejected before DEVICE-002.
+    loop("end", 1000, "start", 100);
+    const auto inverted = batch(set_parameter(track, "loop-end", position(1500, frames)) + set_parameter(track, "level", -3.0));
+    CHECK_THROWS_AS(session.preview(revision, inverted), Error);
+    CHECK_THROWS_AS(session.commit(revision, inverted), Error);
+    // Resetting and then narrowing in the same batch is checked against the final state only.
+    const auto reset = session.preview(revision, batch("devices.reset-parameters " + t + '\n' +
+                                                       set_parameter(track, "end", position(10, frames)) +
+                                                       set_parameter(track, "start", position(5, frames))));
+    CHECK(*device_value(track_named(*reset.state.project, "Sampler").instrument, "start") == ParameterValue{position(5, frames)});
+    CHECK(session.snapshot().revision == revision);
 
     // Persist and reopen: identical device state, binding and audio.
     const auto file = dir.path / "sampler.kj";
@@ -373,6 +391,56 @@ TEST_CASE("Catalogs reject parameter rules that name unusable parameters", "[con
     CHECK(satisfies(ParameterRelation::less, 0.25, 0.5));
     CHECK_FALSE(satisfies(ParameterRelation::greater, std::int32_t{2}, 2.0));
     CHECK(satisfies(ParameterRelation::greater_or_equal, std::int32_t{2}, 2.0));
+}
+
+} // namespace
+
+namespace {
+using namespace kj;
+
+class Band final : public RetainedProcessor {
+public:
+    ProcessorTiming activate() override { return {0, 0}; }
+    void reset() noexcept override {}
+    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float>, std::span<float>) noexcept override {}
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+};
+
+TEST_CASE("Effect rules apply once to the final state of a batch", "[contract][coverage]") {
+    static constexpr ParameterConstraint below[]{{ParameterRelation::less, "high"}};
+    static constexpr ParameterConstraint above[]{{ParameterRelation::greater, "low"}};
+    static constexpr ParameterDescriptor band[]{
+        {"low", "Low", "Hz", ParameterKind::continuous, 20, 20000, 1, 100.0, {}, {}, {}, "Lower edge", {}, below},
+        {"high", "High", "Hz", ParameterKind::continuous, 20, 20000, 1, 1000.0, {}, {}, {}, "Upper edge", {}, above}};
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    auto provider = std::make_shared<InstrumentProvider>();
+    provider->id = "test.band";
+    provider->name = "Band";
+    provider->schema = 1;
+    provider->parameters = band;
+    provider->validate = [](const DeviceState& state) {
+        if (std::get<double>(*device_value(state, "low")) >= std::get<double>(*device_value(state, "high")))
+            throw Error(ErrorCode::invalid, "Low must be below high");
+    };
+    provider->create_processor = [](const DeviceState&, ProcessorSetup) { return std::make_unique<Band>(); };
+    catalog.admit_effect(provider);
+    Session session(Project{"Band", 120'000, 1, {}}, catalog);
+    auto state = session.commit(0, std::array<Command, 1>{AddTrack{"A"}}).state;
+    const auto track = state.project->tracks[0].id.value;
+    state = session.commit(state.revision, std::array<Command, 1>{AddInsert{track, "test.band", 0}}).state;
+    const auto slot = state.project->tracks[0].inserts[0].id;
+    // Moving the band above its old upper edge sets low first, an invalid intermediate state.
+    state = session.commit(state.revision, std::array<Command, 2>{SetInsertParameter{track, slot, "low", 5000.0},
+                                                                  SetInsertParameter{track, slot, "high", 8000.0}}).state;
+    CHECK(*device_value(state.project->tracks[0].inserts[0].state, "low") == ParameterValue{5000.0});
+    const auto revision = state.revision;
+    CHECK_THROWS_AS(session.commit(revision, std::array<Command, 1>{SetInsertParameter{track, slot, "high", 4000.0}}), Error);
+    CHECK(session.snapshot().revision == revision);
+    // An insert removed later in the batch is not checked.
+    state = session.commit(revision, std::array<Command, 2>{SetInsertParameter{track, slot, "high", 4000.0},
+                                                            RemoveInsert{track, slot}}).state;
+    CHECK(state.project->tracks[0].inserts.empty());
 }
 
 } // namespace
