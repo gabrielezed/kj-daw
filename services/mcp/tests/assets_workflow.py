@@ -176,8 +176,11 @@ async def glue_items(tool, base, asset):
     created = next(row for row in await pages(tool, "assets", glued["revision"]) if row["id"] == item["asset"])
     assert created["name"].endswith(" (glued)") and created["availability"] == "available", created
     assert int(created["frames"]) == int(item["frames"]) >= frames, (created, item)
+    # The adapter rejects duplicate items before they reach KJ; KJ rejects a missing item itself.
     await tool("preview_transaction", base=glued["revision"], operations=[
-        op("audio-regions.glue", regions=[item["id"], item["id"]])], error="invalid")
+        op("audio-regions.glue", regions=[item["id"], item["id"]])], error="arguments")
+    await tool("preview_transaction", base=glued["revision"], operations=[
+        op("audio-regions.glue", regions=parts)], error="missing")
     undone = await tool("undo", base=glued["revision"])
     channel = next(row for row in await pages(tool, "routing", undone["revision"]) if row["id"] == track)
     assert sorted(row["id"] for row in channel["regions"]) == sorted(parts), channel
