@@ -7,8 +7,19 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch or pull request supersedes the running verification. Main keeps every run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CCACHE_VERSION: 4.14.4
+  CCACHE_WINDOWS_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
+
 jobs:
   verify:
+    # Branches of this repository are verified by their push run, so the pull_request run is only needed for forks.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
@@ -20,10 +31,22 @@ jobs:
           - os: windows-2022
             preset: msvc-debug
     runs-on: ${{ matrix.os }}
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.local/ccache
+      CCACHE_MAXSIZE: ${{ matrix.preset == 'msvc-debug' && '3G' || '500M' }}
+      CCACHE_NOHASHDIR: 'true'
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
           persist-credentials: false
+      - name: Install ccache
+        shell: pwsh
+        run: ./tools/ci-install-ccache.ps1
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
       - name: Check documentation
         shell: pwsh
         run: ./tools/check-docs.ps1
@@ -33,10 +56,18 @@ jobs:
           KJ_CI_PRESET: ${{ matrix.preset }}
         run: |
           New-Item -ItemType Directory -Force .local/reports | Out-Null
+          $jobs = [Environment]::ProcessorCount
           if ($env:KJ_CI_PRESET -eq 'msvc-debug') {
-            cmake -S . -B .local/build/msvc-debug -G 'Visual Studio 17 2022' -A x64 -DKJ_WARNINGS_AS_ERRORS=ON -DKJ_BUILD_DESKTOP=ON
+            ./tools/ci-enter-msvc.ps1
+            # Ninja compiles every source file in parallel; the Visual Studio generator only parallelised projects.
+            # Embedded (/Z7) debug information lets ccache store Debug objects.
+            cmake -S . -B .local/build/msvc-debug -G 'Ninja Multi-Config' -DCMAKE_CONFIGURATION_TYPES=Debug `
+              -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
+              -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+              -DKJ_WARNINGS_AS_ERRORS=ON -DKJ_BUILD_DESKTOP=ON
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cmake --build .local/build/msvc-debug --config Debug --parallel 3
+            cmake --build .local/build/msvc-debug --config Debug --parallel $jobs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             ctest --test-dir .local/build/msvc-debug -C Debug --output-on-failure --output-junit "$PWD/.local/reports/results.xml"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -44,9 +75,9 @@ jobs:
             $cache = '.local/build/msvc-debug/CMakeCache.txt'
             Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt
           } else {
-            cmake --preset $env:KJ_CI_PRESET
+            cmake --preset $env:KJ_CI_PRESET -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cmake --build --preset $env:KJ_CI_PRESET --parallel 3
+            cmake --build --preset $env:KJ_CI_PRESET --parallel $jobs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             ctest --preset $env:KJ_CI_PRESET --output-junit "$PWD/.local/reports/results.xml"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -56,6 +87,15 @@ jobs:
           ./tools/build-evidence.ps1 -Configuration $env:KJ_CI_PRESET -Artifact @($binary) -Output .local/reports/build.json
           Select-String -Path $cache -Pattern '^CMAKE_(CXX_COMPILER|GENERATOR|BUILD_TYPE):' |
             ForEach-Object Line | Set-Content .local/reports/toolchain.txt
+      - name: Report and save the compiler cache
+        if: always()
+        shell: pwsh
+        run: ccache --show-stats
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: always()
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         if: matrix.preset == 'msvc-debug'
         with:
@@ -132,22 +172,44 @@ jobs:
     if: github.event_name == 'push'
     runs-on: windows-2022
     timeout-minutes: 45
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.local/ccache
+      CCACHE_MAXSIZE: 1G
+      CCACHE_NOHASHDIR: 'true'
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
           persist-credentials: false
+      - name: Install ccache
+        shell: pwsh
+        run: ./tools/ci-install-ccache.ps1
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-package-${{ github.sha }}
+          restore-keys: ccache-package-
       - name: Build the Release desktop
         shell: pwsh
         run: |
-          cmake -S . -B .local/build/package -G 'Visual Studio 17 2022' -A x64 -DKJ_BUILD_DESKTOP=ON -DBUILD_TESTING=OFF
+          ./tools/ci-enter-msvc.ps1
+          cmake -S . -B .local/build/package -G 'Ninja Multi-Config' -DCMAKE_CONFIGURATION_TYPES=Release `
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
+            -DKJ_BUILD_DESKTOP=ON -DBUILD_TESTING=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build .local/build/package --config Release --target kj-desktop --parallel 3
+          cmake --build .local/build/package --config Release --target kj-desktop --parallel ([Environment]::ProcessorCount)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $out = '.local/package/KJ'
           New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item -Recurse .local/build/package/kj-desktop_artefacts/Release/* $out
           git rev-parse HEAD | Set-Content "$out/source-revision.txt"
           Get-FileHash "$out/KJ.exe" -Algorithm SHA256 | ForEach-Object Hash | Set-Content "$out/KJ.exe.sha256"
+          ccache --show-stats
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: always()
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-package-${{ github.sha }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: KJ-windows-x64-release
