@@ -3,6 +3,7 @@
 
 #include <kj/api.hpp>
 #include <kj/records.hpp>
+#include <kj/project_diff.hpp>
 
 #include <array>
 #include <future>
@@ -422,6 +423,11 @@ struct LiveSession::Request {
                 else if (field == "name:string") name_arg = header.name();
                 else if (field == "to:string") destination = header.name();
                 else if (field == "checkpoint:digest") checkpoint = header.word();
+                else if (field == "against:target") {
+                    destination = header.word();
+                    if (destination != "working" && !opaque_id(destination))
+                        throw Error(ErrorCode::invalid, "Compare against a checkpoint or working");
+                }
                 else throw LiveError{"method", "Unsupported history field"};
             }
         }
@@ -768,6 +774,22 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
             return object({{"name", juce::String(line.name)}, {"head", juce::String(line.head)},
                            {"active", line.name == history.current}});
         });
+    if (action == "compare") {
+        (void) lookup(r.checkpoint);
+        const auto before = writer->open_version(r.checkpoint);
+        std::ostringstream out;
+        if (r.destination == "working") {
+            write_project_diff(out, diff_projects(before, working));
+        } else {
+            (void) lookup(r.destination);
+            write_project_diff(out, diff_projects(before, writer->open_version(r.destination)));
+        }
+        auto result = juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
+        result.getDynamicObject()->setProperty("from", juce::String(r.checkpoint));
+        result.getDynamicObject()->setProperty("against", juce::String(r.destination));
+        result.getDynamicObject()->setProperty("revision", number(r.base));
+        return result;
+    }
     if (action == "inspect") {
         auto result = checkpoint_info(lookup(r.checkpoint));
         const auto project = writer->open_version(r.checkpoint);
