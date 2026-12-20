@@ -293,7 +293,7 @@ DeviceState DeviceCatalog::effect_defaults(std::string_view type) const {
     return provider_defaults(*provider);
 }
 
-DeviceState DeviceCatalog::effective_effect(const DeviceState& original) const {
+DeviceState DeviceCatalog::effective_effect(const DeviceState& original, Check check) const {
     const auto* provider = processor_effect(original.type);
     if (!provider || (provider->schema != original.schema && !provider->migrate))
         throw Error(ErrorCode::missing, "Effect provider or state schema is unavailable: " + original.type);
@@ -307,7 +307,7 @@ DeviceState DeviceCatalog::effective_effect(const DeviceState& original) const {
             const auto position = std::ranges::lower_bound(state.parameters, descriptor.id, {}, &DeviceParameter::id);
             state.parameters.insert(position, {std::string(descriptor.id), descriptor.initial});
         }
-    if (provider->validate) provider->validate(state);
+    if (provider->validate && check == Check::complete) provider->validate(state);
     return state;
 }
 
@@ -357,7 +357,7 @@ DeviceState DeviceCatalog::defaults(std::string_view type) const {
     return provider_defaults(*provider);
 }
 
-DeviceState DeviceCatalog::effective(const DeviceState& original) const {
+DeviceState DeviceCatalog::effective(const DeviceState& original, Check check) const {
     const auto* provider = resolve(original);
     if (!provider) throw Error(ErrorCode::missing, "Instrument provider or state schema is unavailable: " + original.type);
     auto state = original.type.empty() ? defaults(provider->id) :
@@ -372,7 +372,7 @@ DeviceState DeviceCatalog::effective(const DeviceState& original) const {
             const auto position = std::ranges::lower_bound(state.parameters, descriptor.id, {}, &DeviceParameter::id);
             state.parameters.insert(position, {std::string(descriptor.id), descriptor.initial});
         }
-    if (provider->validate) provider->validate(state);
+    if (provider->validate && check == Check::complete) provider->validate(state);
     return state;
 }
 

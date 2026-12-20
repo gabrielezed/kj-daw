@@ -4,8 +4,8 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 ## In flight
 
-- **DEVICE-001** integrated in #45 ([ADR-039](../decisions/0039-device-parameter-semantics.md)); **DEVICE-002** open in #47.
-- **#38 and #41** implemented on `fix/automation-chunks-and-headless-ids`: chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
+- **DEVICE-002** integrated in #47 (VERIFY): device rules apply once to the final state of each batch ([ADR-039](../decisions/0039-device-parameter-semantics.md#device-002-amendment), accepted with DEVICE-001 in #45).
+- **#38 and #41** in #48 (`fix/automation-chunks-and-headless-ids`): chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
 - **API-008** is VERIFY; API-009 is DONE. [ADR-036](../decisions/0036-provider-semantic-operations.md) accepted by the owner; **API-010** is unblocked next in the [remediation sequence](../roadmap/README.md#coverage-remediation-sequence).
 - **MIX-002** compensation: phase 1 done. Next are prepared epochs, loop-start priming, cascaded tails and timing invalidation ([ADR-031](../decisions/0031-serial-compensation-proposal.md)).
 

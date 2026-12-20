@@ -66,6 +66,34 @@ struct Apply {
     std::vector<std::uint64_t>& created_timing;
     std::vector<AudioAssetId>& created_assets;
     std::size_t creation_limit;
+    // DEVICE-002: devices whose cross-field rules wait for the end of the batch.
+    std::vector<TrackId> pending_instruments{};
+    std::vector<std::pair<std::uint64_t, SlotId>> pending_inserts{};
+    static constexpr auto deferred = DeviceCatalog::Check::deferred;
+
+    void defer(TrackId track) {
+        if (std::ranges::find(pending_instruments, track) == pending_instruments.end()) pending_instruments.push_back(track);
+    }
+    void defer(std::uint64_t channel, SlotId slot) {
+        if (std::ranges::find(pending_inserts, std::pair{channel, slot}) == pending_inserts.end())
+            pending_inserts.emplace_back(channel, slot);
+    }
+    // Applies each touched device's provider rules once, to its final state in the batch.
+    void finish() {
+        for (const auto track : pending_instruments)
+            if (const auto found = std::ranges::find(project.tracks, track, &Track::id); found != project.tracks.end())
+                found->instrument = devices.effective(found->instrument);
+        for (const auto& [channel, slot] : pending_inserts) {
+            auto* inserts = channel == 0 ? &project.master_inserts : nullptr;
+            for (auto& group : project.groups) if (group.id.value == channel) inserts = &group.inserts;
+            if (!inserts)
+                if (const auto found = std::ranges::find(project.tracks, TrackId{channel}, &Track::id); found != project.tracks.end())
+                    inserts = &found->inserts;
+            if (!inserts) continue;
+            const auto insert = std::ranges::find(*inserts, slot, &Insert::id);
+            if (insert != inserts->end() && !insert->state.type.empty()) insert->state = devices.effective_effect(insert->state);
+        }
+    }
 
     void require_capacity() const {
         if (created.size() + created_sources.size() + created_timing.size() + created_assets.size() >= creation_limit)
@@ -534,14 +562,15 @@ struct Apply {
     }
     void operator()(const SetDeviceParameter& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
-        auto candidate = devices.effective(instrument);
+        auto candidate = devices.effective(instrument, deferred);
         if (!cmd.expected_type.empty() && candidate.type != cmd.expected_type)
             throw Error(ErrorCode::invalid, "Track has a different instrument type");
         validate_parameter(devices.parameter(candidate, cmd.parameter), cmd.value);
         auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
         if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = cmd.value;
         else candidate.parameters.insert(position, {cmd.parameter, cmd.value});
-        instrument = devices.effective(candidate);
+        instrument = devices.effective(candidate, deferred);
+        defer(cmd.track);
     }
     void operator()(const CheckpointDeviceState& cmd) {
         auto& current = get(project.tracks, cmd.track).instrument;
@@ -553,9 +582,10 @@ struct Apply {
         auto& instrument = get(project.tracks, cmd.track).instrument;
         const auto* provider = devices.resolve(instrument);
         if (!provider) throw Error(ErrorCode::missing, "Instrument provider or state schema is unavailable");
-        auto candidate = devices.effective(instrument);
+        auto candidate = devices.effective(instrument, deferred);
         candidate.parameters = devices.defaults(provider->id).parameters;
-        instrument = devices.effective(candidate);
+        instrument = devices.effective(candidate, deferred);
+        defer(cmd.track);
     }
     void operator()(const SetTrackGain& cmd) { get(project.tracks, cmd.track).mix.gain = cmd.gain; }
     void operator()(const SetTrackPan& cmd) { get(project.tracks, cmd.track).mix.pan = cmd.pan; }
@@ -600,12 +630,13 @@ struct Apply {
     }
     void operator()(const SetInsertParameter& cmd) {
         auto& slot = processor_slot(cmd.channel, cmd.slot);
-        auto candidate = devices.effective_effect(slot.state);
+        auto candidate = devices.effective_effect(slot.state, deferred);
         validate_parameter(devices.effect_parameter(candidate, cmd.parameter), cmd.value);
         auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
         if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = cmd.value;
         else candidate.parameters.insert(position, {cmd.parameter, cmd.value});
-        slot.state = devices.effective_effect(candidate);
+        slot.state = devices.effective_effect(candidate, deferred);
+        defer(cmd.channel, cmd.slot);
     }
     void operator()(const CheckpointInsertState& cmd) {
         auto& slot = processor_slot(cmd.channel, cmd.slot);
@@ -759,7 +790,7 @@ struct Apply {
     }
     void operator()(const BindDeviceAudio& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
-        auto candidate = devices.effective(instrument);
+        auto candidate = devices.effective(instrument, deferred);
         const auto& descriptor = devices.audio_binding(candidate, cmd.binding);
         auto& bindings = candidate.audio_bindings;
         const auto position = std::ranges::lower_bound(bindings, cmd.binding, {}, &DeviceAudioBinding::id);
@@ -774,7 +805,8 @@ struct Apply {
             if (present) position->asset = cmd.asset;
             else bindings.insert(position, {cmd.binding, cmd.asset});
         }
-        instrument = devices.effective(candidate);
+        instrument = devices.effective(candidate, deferred);
+        defer(cmd.track);
     }
     void operator()(const RemoveTrack& cmd) { erase(project.tracks, cmd.track); }
     void operator()(const AddClip& cmd) {
@@ -969,6 +1001,7 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     std::vector<AudioAssetId> created_assets;
     Apply apply{*candidate, devices_, media_, created, created_sources, created_timing, created_assets, creation_limit};
     for (const auto& command : commands) std::visit(apply, command);
+    apply.finish();
     std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
     std::ranges::sort(candidate->meters, {}, &MeterPoint::start);
     validate(*candidate);

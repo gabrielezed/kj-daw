@@ -1,6 +1,6 @@
 # ADR-039 | Device parameter semantics, rules and automation capability
 
-Status: implemented for DEVICE-001, pending owner review. Extends the [programmability contract](../engineering/device-providers.md#programmability-contract) and [ADR-029](0029-processor-effects.md).
+Status: accepted by the owner on 20 December 2026; implemented for DEVICE-001 and extended for DEVICE-002. Extends the [programmability contract](../engineering/device-providers.md#programmability-contract) and [ADR-029](0029-processor-effects.md).
 
 ## Context
 
@@ -21,4 +21,8 @@ The Sampler, Poly Synth and the test pulse provider publish descriptions; the Sa
 
 ## Consequences
 
-Agents can read what a parameter does, when it matters, which edits must be ordered and what can be automated, from discovery alone. DEVICE-002 still applies provider rules after each command; publishing them lets a client order interdependent edits without trial. Descriptions are English text, not localized. Hosted VST3 parameters publish no description yet: the plug-in format offers a title and unit but no descriptive text. Constraints between more than two parameters and value-dependent ranges are not expressible and stay in `validate`.
+Agents can read what a parameter does, when it matters, which edits must be ordered and what can be automated, from discovery alone. Clients can predict a rejection before sending a batch. Descriptions are English text, not localized. Hosted VST3 parameters publish no description yet: the plug-in format offers a title and unit but no descriptive text. Constraints between more than two parameters and value-dependent ranges are not expressible and stay in `validate`.
+
+## DEVICE-002 amendment
+
+Within one batch, `devices.set-parameter`, `devices.reset-parameters`, `devices.bind-audio` and `inserts.set-parameter` range-check each value as it applies but defer the provider's `validate` (`DeviceCatalog::Check::deferred`). At the end of the batch the session applies the complete check once to the final state of every instrument and insert it touched that still exists. The whole batch fails atomically if any of them breaks a rule. Interdependent edits, such as moving a loop to a disjoint window, therefore need no order. Snapshot restoration (`CheckpointDeviceState`, `CheckpointInsertState`), assignment and insert creation still validate immediately.

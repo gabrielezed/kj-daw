@@ -39,8 +39,8 @@
 | [ADR-035](0035-sampler-editing.md) | Sampler schema 2 editing and audio position hints for generic editors | Implemented, INST-002 |
 | [ADR-036](0036-provider-semantic-operations.md) | Provider-defined semantic operations discovered and invoked generically | Owner accepted, API-010 ready |
 | [ADR-037](0037-live-musical-history.md) | Scoped musical history and historical observation | Implemented, API-008 VERIFY |
-| [ADR-038](0038-host-rendered-derived-media.md) | Host-rendered derived media: public glue rendered and admitted inside one command | Implemented, API-007 |
-| [ADR-039](0039-device-parameter-semantics.md) | Device parameter semantics, published rules and automation capability | Implemented, DEVICE-001 VERIFY |
+| [ADR-038](0038-host-rendered-derived-media.md) | Host-rendered derived media: public glue rendered and admitted inside one command | Accepted, implemented, API-007 |
+| [ADR-039](0039-device-parameter-semantics.md) | Device parameter semantics, published rules and automation capability; batch-level device validation | Accepted, implemented, DEVICE-001; DEVICE-002 VERIFY |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). None is fully replaced today: where a later record supersedes part of one, the Status column names it.
 
