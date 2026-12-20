@@ -11,6 +11,7 @@ import anyio
 from mcp.client import Client
 
 from conformance import parameters
+from field_coverage import collect, compare
 from live_workflow import desktop, invoke, marker, op, step
 
 
@@ -212,6 +213,29 @@ async def glue_items(tool, base, asset):
     return redone["revision"]
 
 
+async def routing_entities(tool, base, track):
+    """API-012: give the project one of every persistent entity before the field coverage check."""
+    made = await tool("commit_transaction", base=base, operations=[
+        op("groups.add", name="MCP Bus"), op("patterns.add", name="MCP Beat", length=1920),
+        op("sources.add", name="MCP Beat lane", length=1920), op("tracks.add", name="MCP Child"),
+        op("tempo.add-point", start=7680, milliBpm=98000), op("meter.add-point", start=7680, numerator=3, denominator=4)])
+    group, pattern, child = made["created"][0], made["created"][1], made["created"][2]
+    source = made["createdSources"][0]
+    edited = await tool("commit_transaction", base=made["revision"], operations=[
+        op("routing.output", track=track, destination=group),
+        op("routing.send", track=child, destination=group, gain=-600),
+        op("tracks.set-parent", track=child, parent=track),
+        op("inserts.add", channel=track, type="kj.drive", value=600),
+        op("inserts.add", channel=group, type="kj.drive", value=300),
+        op("inserts.add", channel="0", type="kj.drive", value=150),
+        op("automation.set", channel=track, slot="0", parameter="gain",
+           points=[{"tick": 0, "value": -300}, {"tick": 960, "value": 0}]),
+        op("pattern-lanes.add", pattern=pattern, track=child, name="MCP Lane", source=source),
+        op("pattern-placements.add", pattern=pattern, start=0),
+        op("master.set-gain", gain=-150)])
+    return edited["revision"]
+
+
 async def run(args):
     args.reports.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="assets-mcp-", dir=args.reports))
@@ -318,8 +342,14 @@ async def run(args):
             await step(directory, "assets-sampler-saved", app)
             current = await sampler_history(tool, measure, sampler)
             current = await item_state(tool, current, sampler["track"], assets[1])
-            await glue_items(tool, current, assets[1])
+            current = await routing_entities(tool, current, sampler["track"])
+            current = await glue_items(tool, current, assets[1])
             await step(directory, "assets-glued", app)
+            # API-012: every field the desktop saved at this revision is readable through MCP.
+            reads = await collect(tool, current, await invoke(client, "session_status"))
+            saved = (directory / "saved.kj").read_text(encoding="utf-8")
+            problems = compare(saved, reads)
+            assert not problems, "\n".join(problems[:40])
             await step(directory, "assets-sampler-done", app)
             assert app.wait(timeout=5) == 0
             (directory / "sample-measurements.json").write_text(json.dumps({
