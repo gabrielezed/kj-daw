@@ -1,6 +1,8 @@
 #include <kj/listening.hpp>
 #include <kj/timing.hpp>
 
+#include "production_render.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,10 +17,6 @@ namespace {
 double linear(std::int16_t sample) { return static_cast<double>(sample) / (sample < 0 ? 32768.0 : 32767.0); }
 
 const std::vector<std::int16_t>& pcm(const OfflineAudio& audio) { return audio.is_stereo ? audio.stereo : audio.mono; }
-
-double sample(const OfflineAudio& audio, std::uint64_t frame, unsigned channel) {
-    return linear(pcm(audio)[static_cast<std::size_t>(frame * audio.channels() + channel)]);
-}
 
 std::optional<double> decibels(double power, double reference = 1.0) {
     if (!(power > 0) || !std::isfinite(power)) return std::nullopt;
@@ -97,43 +95,89 @@ struct LoudnessData {
     std::vector<std::uint64_t> frames;
 };
 
-std::shared_ptr<const void> prepare_loudness(const OfflineAudio& audio, std::stop_token stop) {
-    auto data = std::make_shared<LoudnessData>();
-    const auto frames = audio.frame_count(), size = block_frames(audio.sample_rate);
-    const auto count = static_cast<std::size_t>((frames + size - 1) / size);
-    data->block = size;
-    data->energy.assign(count, 0);
-    data->true_peak.assign(count, 0);
-    data->sample_peak.assign(count, 0);
-    data->squares.assign(count, 0);
-    data->frames.assign(count, 0);
-    static const auto phases = oversampling_phases();
-    for (unsigned channel = 0; channel < audio.channels(); ++channel) {
-        auto filters = k_weighting(audio.sample_rate);
-        for (std::uint64_t frame = 0; frame < frames; ++frame) {
-            if (frame % 65536 == 0) check(stop);
-            const auto index = static_cast<std::size_t>(frame / size);
-            const auto x = sample(audio, frame, channel);
-            const auto weighted = filters[1](filters[0](x));
-            data->energy[index] += weighted * weighted;
-            data->squares[index] += x * x / audio.channels();
-            data->sample_peak[index] = std::max(data->sample_peak[index], std::abs(x));
-            double peak = std::abs(x);
-            for (const auto& phase : phases) {
-                double value = 0;
-                for (int j = -half_taps + 1; j <= half_taps; ++j) {
-                    const auto at = static_cast<std::int64_t>(frame) + j;
-                    if (at >= 0 && at < static_cast<std::int64_t>(frames))
-                        value += phase[j + half_taps - 1] * sample(audio, static_cast<std::uint64_t>(at), channel);
-                }
-                peak = std::max(peak, std::abs(value));
+// Streams frames into 100 ms blocks. True peak runs half a filter behind the input and is flushed with silence.
+class LoudnessAccumulator final : public ListeningAccumulator {
+public:
+    LoudnessAccumulator(unsigned rate, unsigned channels) : channels_(channels) {
+        data_->block = block_frames(rate);
+        for (unsigned c = 0; c < channels; ++c) filters_.push_back(k_weighting(rate));
+        history_.assign(channels, {});
+    }
+
+    void feed(std::span<const std::int16_t> interleaved) override {
+        for (std::size_t at = 0; at + channels_ <= interleaved.size(); at += channels_) {
+            const auto index = static_cast<std::size_t>(fed_ / data_->block);
+            if (index == data_->energy.size()) grow();
+            for (unsigned c = 0; c < channels_; ++c) {
+                const auto x = linear(interleaved[at + c]);
+                const auto weighted = filters_[c][1](filters_[c][0](x));
+                data_->energy[index] += weighted * weighted;
+                data_->squares[index] += x * x / channels_;
+                data_->sample_peak[index] = std::max(data_->sample_peak[index], std::abs(x));
+                push(c, x);
             }
-            data->true_peak[index] = std::max(data->true_peak[index], peak);
-            if (channel == 0) ++data->frames[index];
+            ++data_->frames[index];
+            ++fed_;
+            // The window of frame f ends at sample f + half_taps.
+            if (fed_ > half_taps) peak(fed_ - half_taps - 1);
         }
     }
-    for (std::size_t i = 0; i < count; ++i) data->energy[i] /= static_cast<double>(data->frames[i]);
-    return data;
+
+    std::shared_ptr<const void> finish() override {
+        // Frames after the end are silent: flush the frames still waiting for their right-hand neighbors.
+        auto pushed = fed_;
+        for (auto frame = fed_ > half_taps ? fed_ - half_taps : 0; frame < fed_; ++frame) {
+            for (; pushed <= frame + half_taps; ++pushed)
+                for (unsigned c = 0; c < channels_; ++c) push(c, 0);
+            peak(frame);
+        }
+        for (std::size_t i = 0; i < data_->energy.size(); ++i)
+            data_->energy[i] /= static_cast<double>(data_->frames[i]);
+        return std::move(data_);
+    }
+
+private:
+    static constexpr std::size_t span = 2 * half_taps; // Samples j = -11 ... 12 around the measured frame.
+
+    void grow() {
+        data_->energy.push_back(0);
+        data_->true_peak.push_back(0);
+        data_->sample_peak.push_back(0);
+        data_->squares.push_back(0);
+        data_->frames.push_back(0);
+    }
+
+    void push(unsigned channel, double x) {
+        auto& h = history_[channel];
+        std::move(h.begin() + 1, h.end(), h.begin());
+        h.back() = x;
+    }
+
+    // The history ends at frame + half_taps; earlier positions before frame 0 hold silence.
+    void peak(std::uint64_t frame) {
+        static const auto phases = oversampling_phases();
+        auto& slot = data_->true_peak[static_cast<std::size_t>(frame / data_->block)];
+        for (unsigned c = 0; c < channels_; ++c) {
+            const auto& h = history_[c];
+            double peak = std::abs(h[half_taps - 1]);
+            for (const auto& phase : phases) {
+                double value = 0;
+                for (std::size_t k = 0; k < span; ++k) value += phase[k] * h[k];
+                peak = std::max(peak, std::abs(value));
+            }
+            slot = std::max(slot, peak);
+        }
+    }
+
+    unsigned channels_;
+    std::shared_ptr<LoudnessData> data_ = std::make_shared<LoudnessData>();
+    std::vector<std::array<Biquad, 2>> filters_;
+    std::vector<std::array<double, span>> history_;
+    std::uint64_t fed_{};
+};
+
+std::unique_ptr<ListeningAccumulator> begin_loudness(unsigned rate, unsigned channels) {
+    return std::make_unique<LoudnessAccumulator>(rate, channels);
 }
 
 // Mean energy of `width` consecutive blocks starting at each block in [first, last - width].
@@ -160,7 +204,7 @@ std::vector<double> gated(const std::vector<double>& energies, double relative) 
     return passing;
 }
 
-std::vector<Measure> measure_loudness(const void* prepared, const OfflineAudio&, FrameRange range, bool) {
+std::vector<Measure> measure_loudness(const void* prepared, FrameRange range, std::uint64_t) {
     const auto& data = *static_cast<const LoudnessData*>(prepared);
     const auto [first, last] = blocks_in(range, data.block, data.energy.size());
     const auto momentary = windows(data, first, last, 4), short_term = windows(data, first, last, 30);
@@ -249,56 +293,85 @@ struct SpectralData {
     std::vector<SpectralFrame> frames;
 };
 
-std::shared_ptr<const SpectralData> spectral_frames(const OfflineAudio& audio, std::stop_token stop) {
-    auto data = std::make_shared<SpectralData>();
-    data->rate = audio.sample_rate;
-    data->channels = audio.channels();
-    std::size_t size = 1024;
-    while (size * 2 <= static_cast<std::size_t>(audio.sample_rate / 10) && size < 16384) size *= 2;
-    data->size = size;
-    const auto hop = size / 2;
-    const auto total = audio.frame_count();
-    std::vector<double> window(size);
-    double mean_square = 0;
-    for (std::size_t i = 0; i < size; ++i) {
-        window[i] = 0.5 - 0.5 * std::cos(2 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(size));
-        mean_square += window[i] * window[i];
+// Hann frames of the largest power of two up to 100 ms with half-frame hops, from a ring of recent input.
+class SpectralAccumulator {
+public:
+    SpectralAccumulator(unsigned rate, unsigned channels) : window_(), ring_(channels) {
+        data_->rate = rate;
+        data_->channels = channels;
+        std::size_t size = 1024;
+        while (size * 2 <= static_cast<std::size_t>(rate / 10) && size < 16384) size *= 2;
+        data_->size = size;
+        window_.resize(size);
+        double mean_square = 0;
+        for (std::size_t i = 0; i < size; ++i) {
+            window_[i] = 0.5 - 0.5 * std::cos(2 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(size));
+            mean_square += window_[i] * window_[i];
+        }
+        mean_square /= static_cast<double>(size);
+        // Band power is the mean square of the band's content: Parseval with the window's mean square.
+        scale_ = 2.0 / (static_cast<double>(size) * static_cast<double>(size) * mean_square);
+        for (auto& channel : ring_) channel.assign(size, 0);
+        left_.resize(size);
+        right_.resize(size);
     }
-    mean_square /= static_cast<double>(size);
-    // Band power is the mean square of the band's content: Parseval with the window's mean square.
-    const auto scale = 2.0 / (static_cast<double>(size) * static_cast<double>(size) * mean_square);
-    const auto nyquist = audio.sample_rate / 2.0;
-    std::vector<std::complex<double>> left(size), right(size);
-    for (std::uint64_t start = 0; start == 0 || start + size <= total; start += hop) {
-        check(stop);
-        for (unsigned channel = 0; channel < data->channels; ++channel) {
-            auto& values = channel == 0 ? left : right;
+
+    void feed(std::span<const std::int16_t> interleaved) {
+        const auto channels = data_->channels;
+        const auto size = data_->size;
+        for (std::size_t at = 0; at + channels <= interleaved.size(); at += channels) {
+            for (unsigned c = 0; c < channels; ++c) ring_[c][fed_ % size] = linear(interleaved[at + c]);
+            ++fed_;
+            // A frame starting at a multiple of the hop is complete once its last sample arrived.
+            if (fed_ >= size && (fed_ - size) % (size / 2) == 0) frame(fed_ - size, size);
+        }
+    }
+
+    std::shared_ptr<const SpectralData> finish() {
+        // A render shorter than one frame is measured as one zero-padded frame.
+        if (data_->frames.empty() && fed_ > 0) frame(0, fed_);
+        return std::move(data_);
+    }
+
+private:
+    void frame(std::uint64_t start, std::uint64_t available) {
+        const auto size = data_->size;
+        for (unsigned c = 0; c < data_->channels; ++c) {
+            auto& values = c == 0 ? left_ : right_;
             for (std::size_t i = 0; i < size; ++i)
-                values[i] = start + i < total ? sample(audio, start + i, channel) * window[i] : 0.0;
+                values[i] = i < available ? ring_[c][(start + i) % size] * window_[i] : 0.0;
             fft(values);
         }
-        SpectralFrame frame{start + std::min<std::uint64_t>(size, total) / 2};
+        const auto rate = data_->rate;
+        const auto nyquist = rate / 2.0;
+        SpectralFrame result{start + std::min<std::uint64_t>(size, available) / 2};
         for (std::size_t k = 1; k < size / 2; ++k) {
-            const auto frequency = static_cast<double>(k) * audio.sample_rate / static_cast<double>(size);
-            const auto pl = std::norm(left[k]) * scale;
-            const auto pr = data->channels == 2 ? std::norm(right[k]) * scale : pl;
-            const auto cross = data->channels == 2 ? (left[k] * std::conj(right[k])).real() * scale : pl;
+            const auto frequency = static_cast<double>(k) * rate / static_cast<double>(size);
+            const auto pl = std::norm(left_[k]) * scale_;
+            const auto stereo = data_->channels == 2;
+            const auto pr = stereo ? std::norm(right_[k]) * scale_ : pl;
+            const auto cross = stereo ? (left_[k] * std::conj(right_[k])).real() * scale_ : pl;
             if (frequency >= 20 && frequency < std::min(20000.0, nyquist)) {
-                frame.weighted += frequency * (pl + pr);
-                frame.total += pl + pr;
+                result.weighted += frequency * (pl + pr);
+                result.total += pl + pr;
             }
             for (std::size_t b = 0; b < bands.size(); ++b)
                 if (frequency >= bands[b].low && frequency < bands[b].high) {
-                    frame.left[b] += pl;
-                    frame.right[b] += pr;
-                    frame.cross[b] += cross;
+                    result.left[b] += pl;
+                    result.right[b] += pr;
+                    result.cross[b] += cross;
                 }
         }
-        data->frames.push_back(frame);
-        if (total < size) break;
+        data_->frames.push_back(result);
     }
-    return data;
-}
+
+    std::shared_ptr<SpectralData> data_ = std::make_shared<SpectralData>();
+    std::vector<double> window_;
+    std::vector<std::vector<double>> ring_;
+    std::vector<std::complex<double>> left_, right_;
+    double scale_{};
+    std::uint64_t fed_{};
+};
 
 struct BandSums {
     std::array<double, bands.size()> left{}, right{}, cross{};
@@ -326,11 +399,21 @@ bool band_available(const SpectralData& data, const Band& band) {
     return band.low < data.rate / 2.0 && band.high - band.low >= 2.0 * data.rate / static_cast<double>(data.size);
 }
 
-std::shared_ptr<const void> prepare_bands(const OfflineAudio& audio, std::stop_token stop) {
-    return spectral_frames(audio, stop);
+class BandsAccumulator final : public ListeningAccumulator {
+public:
+    BandsAccumulator(unsigned rate, unsigned channels) : spectrum_(rate, channels) {}
+    void feed(std::span<const std::int16_t> interleaved) override { spectrum_.feed(interleaved); }
+    std::shared_ptr<const void> finish() override { return spectrum_.finish(); }
+
+private:
+    SpectralAccumulator spectrum_;
+};
+
+std::unique_ptr<ListeningAccumulator> begin_bands(unsigned rate, unsigned channels) {
+    return std::make_unique<BandsAccumulator>(rate, channels);
 }
 
-std::vector<Measure> measure_bands(const void* prepared, const OfflineAudio&, FrameRange range, bool) {
+std::vector<Measure> measure_bands(const void* prepared, FrameRange range, std::uint64_t) {
     const auto& data = *static_cast<const SpectralData*>(prepared);
     const auto sums = sum_frames(data, range);
     std::vector<Measure> result;
@@ -363,33 +446,51 @@ struct StereoData {
     std::shared_ptr<const SpectralData> spectrum;
 };
 
-std::shared_ptr<const void> prepare_stereo(const OfflineAudio& audio, std::stop_token stop) {
-    if (audio.channels() != 2) throw Error(ErrorCode::invalid, "Stereo analysis requires a stereo render");
-    auto data = std::make_shared<StereoData>();
-    data->block = block_frames(audio.sample_rate);
-    const auto frames = audio.frame_count();
-    data->sums.assign(static_cast<std::size_t>((frames + data->block - 1) / data->block), {});
-    auto left_filters = k_weighting(audio.sample_rate), right_filters = k_weighting(audio.sample_rate);
-    for (std::uint64_t frame = 0; frame < frames; ++frame) {
-        if (frame % 65536 == 0) check(stop);
-        const auto l = sample(audio, frame, 0), r = sample(audio, frame, 1);
-        const auto kl = left_filters[1](left_filters[0](l)), kr = right_filters[1](right_filters[0](r));
-        auto& sums = data->sums[static_cast<std::size_t>(frame / data->block)];
-        sums[0] += l * l, sums[1] += r * r, sums[2] += l * r;
-        sums[3] += kl * kl, sums[4] += kr * kr, sums[5] += kl * kr;
+class StereoAccumulator final : public ListeningAccumulator {
+public:
+    StereoAccumulator(unsigned rate, unsigned channels)
+        : left_(k_weighting(rate)), right_(k_weighting(rate)), spectrum_(rate, channels) {
+        if (channels != 2) throw Error(ErrorCode::invalid, "Stereo analysis requires a stereo render");
+        data_->block = block_frames(rate);
     }
-    data->spectrum = spectral_frames(audio, stop);
-    return data;
+
+    void feed(std::span<const std::int16_t> interleaved) override {
+        for (std::size_t at = 0; at + 2 <= interleaved.size(); at += 2) {
+            const auto index = static_cast<std::size_t>(fed_++ / data_->block);
+            if (index == data_->sums.size()) data_->sums.push_back({});
+            const auto l = linear(interleaved[at]), r = linear(interleaved[at + 1]);
+            const auto kl = left_[1](left_[0](l)), kr = right_[1](right_[0](r));
+            auto& sums = data_->sums[index];
+            sums[0] += l * l, sums[1] += r * r, sums[2] += l * r;
+            sums[3] += kl * kl, sums[4] += kr * kr, sums[5] += kl * kr;
+        }
+        spectrum_.feed(interleaved);
+    }
+
+    std::shared_ptr<const void> finish() override {
+        data_->spectrum = spectrum_.finish();
+        return std::move(data_);
+    }
+
+private:
+    std::shared_ptr<StereoData> data_ = std::make_shared<StereoData>();
+    std::array<Biquad, 2> left_, right_;
+    SpectralAccumulator spectrum_;
+    std::uint64_t fed_{};
+};
+
+std::unique_ptr<ListeningAccumulator> begin_stereo(unsigned rate, unsigned channels) {
+    return std::make_unique<StereoAccumulator>(rate, channels);
 }
 
-std::vector<Measure> measure_stereo(const void* prepared, const OfflineAudio& audio, FrameRange range, bool) {
+std::vector<Measure> measure_stereo(const void* prepared, FrameRange range, std::uint64_t total) {
     const auto& data = *static_cast<const StereoData*>(prepared);
     const auto [first, last] = blocks_in(range, data.block, data.sums.size());
     std::array<double, 6> s{};
     std::uint64_t frames = 0;
     for (auto i = first; i < last; ++i) {
         for (std::size_t j = 0; j < s.size(); ++j) s[j] += data.sums[i][j];
-        frames += std::min<std::uint64_t>(data.block, audio.frame_count() - i * data.block);
+        frames += std::min<std::uint64_t>(data.block, total - i * data.block);
     }
     std::optional<double> correlation, mid, side, width, mono_loss;
     if (frames) {
@@ -451,11 +552,11 @@ constexpr MeasureInfo stereo_measures[]{
 
 constexpr ListeningAnalyzer table[]{
     {"loudness", 1, "BS.1770-4 loudness, EBU loudness range, true peak and crest", loudness_measures, false,
-     prepare_loudness, measure_loudness},
+     begin_loudness, measure_loudness},
     {"bands", 1, "Energy in ten named frequency bands, spectral centroid and tilt", band_measures, false,
-     prepare_bands, measure_bands},
+     begin_bands, measure_bands},
     {"stereo", 1, "Correlation, mid and side, width and mono fold-down loss, overall and per band", stereo_measures,
-     true, prepare_stereo, measure_stereo},
+     true, begin_stereo, measure_stereo},
 };
 
 void write_number(std::ostream& out, const std::optional<double>& value) {
@@ -518,16 +619,22 @@ const ListeningAnalyzer& listening_analyzer(std::string_view id) {
 
 std::vector<ListeningSegment> listening_bars(std::span<const TempoPoint> tempos, std::span<const MeterPoint> meters,
                                             const ReferenceSignal& signal) {
-    const TempoIndex tempo(tempos, signal.audio.sample_rate);
+    return listening_bars(tempos, meters, signal.ticks, signal.start_frame, signal.audio.frame_count(),
+                          signal.audio.sample_rate);
+}
+
+std::vector<ListeningSegment> listening_bars(std::span<const TempoPoint> tempos, std::span<const MeterPoint> meters,
+                                            TickRange ticks, std::uint64_t start_frame, std::uint64_t frames,
+                                            unsigned rate) {
+    const TempoIndex tempo(tempos, rate);
     const MeterIndex meter(meters);
-    const auto frames = signal.audio.frame_count();
     const auto frame_of = [&](Tick tick) {
         const auto absolute = tempo.frame(tick).value;
-        return std::min(frames, absolute > signal.start_frame ? absolute - signal.start_frame : 0);
+        return std::min(frames, absolute > start_frame ? absolute - start_frame : 0);
     };
     std::vector<ListeningSegment> result;
-    for (auto start = signal.ticks.start; start < signal.ticks.end;) {
-        const auto end = std::min(meter.next_bar(start), signal.ticks.end);
+    for (auto start = ticks.start; start < ticks.end;) {
+        const auto end = std::min(meter.next_bar(start), ticks.end);
         if (end <= start) break;
         const FrameRange range{frame_of(start), frame_of(end)};
         if (range.start < range.end) {
@@ -557,30 +664,75 @@ std::vector<const ListeningAnalyzer*> parse_listening_analyzers(std::string_view
     return result;
 }
 
-ListeningResult listen(const OfflineAudio& audio, std::span<const ListeningAnalyzer* const> analyzers,
-                       std::span<const ListeningSegment> segments, std::stop_token stop) {
-    if (audio.frame_count() == 0) throw Error(ErrorCode::invalid, "Listening analysis requires audio");
+ListeningStream::ListeningStream(std::span<const ListeningAnalyzer* const> analyzers, unsigned rate, unsigned channels)
+    : analyzers_(analyzers.begin(), analyzers.end()), channels_(channels) {
+    for (const auto* analyzer : analyzers_) {
+        if (analyzer->needs_stereo && channels != 2)
+            throw Error(ErrorCode::invalid, "The " + std::string(analyzer->id) + " analyzer requires a production-stereo render");
+        accumulators_.push_back(analyzer->begin(rate, channels));
+    }
+}
+
+ListeningStream::~ListeningStream() = default;
+
+void ListeningStream::feed(std::span<const std::int16_t> interleaved) {
+    if (interleaved.size() % channels_) throw Error(ErrorCode::invalid, "Listening input must hold whole frames");
+    for (auto& accumulator : accumulators_) accumulator->feed(interleaved);
+    frames_ += interleaved.size() / channels_;
+}
+
+ListeningResult ListeningStream::finish(std::span<const ListeningSegment> segments) {
+    if (frames_ == 0) throw Error(ErrorCode::invalid, "Listening analysis requires audio");
     if (segments.size() > listening_max_segments) throw Error(ErrorCode::limit, "Too many analysis segments");
     for (const auto& segment : segments)
-        if (segment.frames.start >= segment.frames.end || segment.frames.end > audio.frame_count())
+        if (segment.frames.start >= segment.frames.end || segment.frames.end > frames_)
             throw Error(ErrorCode::invalid, "Analysis segments must be non-empty and inside the render");
     ListeningResult result;
     result.segments.resize(segments.size());
-    const FrameRange whole{0, audio.frame_count()};
-    for (const auto* analyzer : analyzers) {
-        if (analyzer->needs_stereo && audio.channels() != 2)
-            throw Error(ErrorCode::invalid, "The " + std::string(analyzer->id) + " analyzer requires a production-stereo render");
-        const auto prepared = analyzer->prepare(audio, stop);
+    const FrameRange whole{0, frames_};
+    for (std::size_t a = 0; a < analyzers_.size(); ++a) {
+        const auto* analyzer = analyzers_[a];
+        const auto prepared = accumulators_[a]->finish();
         const auto prefix = std::string(analyzer->id) + '.';
         const auto append = [&](std::vector<Measure>& into, std::vector<Measure> measures) {
             for (auto& measure : measures) into.push_back({prefix + measure.name, measure.value});
         };
-        append(result.whole, analyzer->measure(prepared.get(), audio, whole, true));
+        append(result.whole, analyzer->measure(prepared.get(), whole, frames_));
         for (std::size_t i = 0; i < segments.size(); ++i)
-            append(result.segments[i], analyzer->measure(prepared.get(), audio, segments[i].frames, false));
+            append(result.segments[i], analyzer->measure(prepared.get(), segments[i].frames, frames_));
         result.analyzers.push_back(analyzer->id);
     }
+    accumulators_.clear();
     return result;
+}
+
+StreamedListening listen_production(const Project& project, RenderConfig config, const DeviceCatalog& devices,
+                                    std::span<const ListeningAnalyzer* const> analyzers, bool bars,
+                                    std::stop_token stop) {
+    config.production_stereo = true;
+    const auto render = prepare_production_render(project, config, devices, false, stop);
+    ListeningStream stream(analyzers, config.sample_rate, 2);
+    process_production_render(render, playback_block, stop, [&](std::span<const std::int16_t> pcm) {
+        stream.feed(pcm);
+    });
+    StreamedListening result{config.sample_rate, render.ticks, render.start, stream.frames(), {}, {}};
+    if (bars)
+        result.segments = listening_bars(project.tempos, project.meters, render.ticks, render.start, result.frames,
+                                         config.sample_rate);
+    result.result = stream.finish(result.segments);
+    return result;
+}
+
+ListeningResult listen(const OfflineAudio& audio, std::span<const ListeningAnalyzer* const> analyzers,
+                       std::span<const ListeningSegment> segments, std::stop_token stop) {
+    ListeningStream stream(analyzers, audio.sample_rate, audio.channels());
+    const auto& samples = pcm(audio);
+    const std::size_t chunk = 65536 * audio.channels();
+    for (std::size_t at = 0; at < samples.size(); at += chunk) {
+        check(stop);
+        stream.feed(std::span(samples).subspan(at, std::min(chunk, samples.size() - at)));
+    }
+    return stream.finish(segments);
 }
 
 void write_listening(std::ostream& out, const ListeningResult& result, std::span<const ListeningSegment> segments) {

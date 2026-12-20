@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ANALYSIS-001: listening analyzers stream their input, so `kj-headless analyze --stereo --analyzers` measures production renders up to the two-hour export limit.
+
 - ANALYSIS-001: live `analysis.submit ... stems` and MCP `kj_analyze_audio(stems=...)` analyze tracks soloed through their own chain; they also require `audio.render`.
 
 - ANALYSIS-001: `kj-headless analyze --stems` measures each track soloed through its own chain and reports its band contribution to the mix and the band balance of every pair.

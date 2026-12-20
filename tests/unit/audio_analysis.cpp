@@ -275,3 +275,26 @@ TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders
     const auto delta = ab.listening->substr(ab.listening->find("\"delta\""));
     CHECK(delta.find("\"bands.lowMid\":-12.0") != std::string::npos);
 }
+
+TEST_CASE("Listening streams production renders beyond the retained cap", "[audio]") {
+    // 130 seconds at 120 BPM: longer than a retained analysis render may be.
+    constexpr std::int64_t length = 960 * 2 * 130;
+    MidiClip clip{{2}, "Tone", {0}, {length}, {1}};
+    MidiSource source{{1}, "Tone", {length}, {{{3}, {{0}, {3000}, 69, 100}}, {{4}, {{length - 4000}, {3000}, 57, 90}}}};
+    const Project project{"Long", 120'000, 6, {{{1}, "Instrument", {std::move(clip)}}}, {std::move(source)}, 2};
+    RenderConfig config{8'000, TickRange{{0}, {length}}}; // A low rate keeps the test fast.
+    config.production_stereo = true;
+    CHECK_THROWS_AS(render_signal(project, config, kj::test::devices()), Error);
+    const auto analyzers = parse_listening_analyzers("loudness,bands");
+    const auto streamed = listen_production(project, config, kj::test::devices(), analyzers, true);
+    CHECK(streamed.frames == 130 * 8'000);
+    CHECK(streamed.segments.size() == 65);
+    CHECK(streamed.segments.back().bar == 65);
+    const auto peak = std::ranges::find(streamed.result.whole, "loudness.samplePeakDbfs", &Measure::name);
+    REQUIRE(peak != streamed.result.whole.end());
+    REQUIRE(peak->value);
+    // Only the first and last bars sound.
+    const auto& middle = streamed.result.segments[30];
+    CHECK_FALSE(std::ranges::find(middle, "loudness.integratedLufs", &Measure::name)->value);
+    CHECK(std::ranges::find(streamed.result.segments.back(), "loudness.integratedLufs", &Measure::name)->value);
+}
