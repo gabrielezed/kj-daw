@@ -484,6 +484,10 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             const auto moved = std::get<double>(*device_value(start, "start"));
             require(moved > 40 && moved < 60, "Dragging the start marker did not trim the sample");
         }
+        state.commit({SetDeviceParameter{track, "mode", std::int32_t{2}, "kj.sampler"},
+                      SetDeviceParameter{track, "loop-start", 62.0, "kj.sampler"},
+                      SetDeviceParameter{track, "loop-end", 88.0, "kj.sampler"}});
+        instrument_editor.refresh();
         require(image(*this, folder.getChildFile("asset-instrument.png"), 1), "Could not capture the instrument editor");
         close_properties();
         const auto clip = state.commit({AddClip{track, "Pulse", {}, {bar}}}).front();
@@ -573,6 +577,7 @@ bool Workspace::verify_production(const juce::File& folder) {
         auto* type = control<juce::ComboBox>(instrument_editor, "Instrument type");
         require(type && properties_popup && control<juce::ComboBox>(instrument_editor, "Oscillator waveform") &&
                 control<juce::Slider>(instrument_editor, "Release"), "The instrument editor controls are missing");
+        require(image(*this, folder.getChildFile("instrument-editor.png"), 1), "Could not capture the instrument editor");
         type->setSelectedId(1, juce::sendNotificationSync);
         require(state.view.project->tracks.front().instrument.type == "kj.reference-sine",
                 "Instrument selection did not reach the project");

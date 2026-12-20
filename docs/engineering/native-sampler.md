@@ -9,7 +9,7 @@ The application composition root registers `kj.sampler` at provider schema 2 ([A
 | Sample End | 100 % | 0–100 % of source frames. Marker over the waveform |
 | Fade In / Fade Out | 0 ms | 0–1,000 ms of source time at the cut points (or slice edges) |
 | Reverse | Off | Plays the selected region backwards |
-| Root MIDI Note | 60 | 0–127. The key that plays at the original pitch, and the first slice key |
+| Root Note | 60 (C4) | 0–127. The key that plays at the original pitch, and the first slice key |
 | Transpose | 0 st | −48 to +48 semitones |
 | Fine Tune | 0 ct | −100 to +100 cents |
 | Follow Keyboard | On | Off plays every key at the root pitch plus transpose |
@@ -42,7 +42,7 @@ Not available yet, because prepared notes carry no state between notes or blocks
 
 1. Use **File → New**, then click **Assets** in the arrangement toolbar. **Import WAV…** accepts up to 16 files per selection. A blank project keeps imported audio in retained memory until the first save.
 2. Select an asset to see its waveform. Search by name and press **Audition** to hear the source. Edit the name field and press Enter to rename. **Remove** is enabled when the asset has no track references.
-3. Use **+ MIDI Track**, then **Track → Track Instrument…**. Choose **Sampler** and choose an asset in **Sample**. The waveform under it shows a marker for Sample Start, Sample End, Loop Start and Loop End: drag a marker to cut the sample or set the loop. Use the wheel to zoom around the pointer, Shift+wheel to scroll and double-click to show the whole sample. The sliders below set the same values precisely, plus pitch, envelope, loop and slices. Press **Audition** to preview MIDI note 60, or use the piano roll to audition other pitches. Repeat for more tracks.
+3. Use **+ MIDI Track**, then **Track → Track Instrument…**. Choose **Sampler** and choose an asset in **Sample**. The large waveform shows the played part bright and the rest dimmed, the loop in red, and a marker for Sample Start, Sample End, Loop Start and Loop End: drag a marker to cut the sample or set the loop. Use the wheel to zoom around the pointer, Shift+wheel to scroll and double-click to show the whole sample. Below it, the Sample, Pitch, Playback, Envelope and Output panels hold knobs and LED switches: drag a knob up or down, hold Ctrl for fine moves, double-click to reset, or click its value to type one. Press **Audition** to preview MIDI note 60, or use the piano roll to audition other pitches. Repeat for more tracks.
 4. Draw a clip in the arrangement and open its piano roll to enter notes. Use **Patterns** and the existing linked duplication and **Make Unique** operations to repeat and vary phrases. Add a Poly Synth track for harmonic or melodic material.
 5. Press Play. Open **View → Mixer** to adjust gain, pan, mute and solo and observe track and master meters.
 6. Save the project. In a disposable test, move the original WAV files away, reopen the saved project, and audition or play again. Use **File → Save As…** to make a portable copy. Move or copy the resulting project with its matching `.kj-assets` companion directory.

@@ -47,8 +47,22 @@ public:
         const auto& metadata = content->metadata();
         const auto frames = static_cast<double>(metadata.frames);
         const auto columns = std::max(1, static_cast<int>(wave.getWidth()));
+        const auto regions = pairs();
+        // Later regions (such as a loop) are tinted behind the waveform.
+        for (std::size_t r = 1; r < regions.size(); ++r) {
+            const auto [from, to, name] = regions[r];
+            if (from <= 0 && to >= 1) continue; // Spanning the whole source, it marks nothing.
+            const auto left = std::max(area.getX(), x_of(from)), right = std::min(area.getRight(), x_of(to));
+            if (right <= left) continue;
+            g.setColour(theme.colors.danger.withAlpha(0.18f));
+            g.fillRect(juce::Rectangle<float>(left, area.getY(), right - left, area.getHeight()));
+            g.setColour(theme.colors.danger);
+            g.fillRect(juce::Rectangle<float>(left, area.getBottom() - 3, right - left, 3.0f));
+            text(g, name, juce::Rectangle<float>(left + 4, area.getBottom() - 30, 120, 14).toNearestInt(),
+                 theme.colors.danger.brighter(0.3f), 11, true);
+        }
         const auto half = wave.getHeight() / 2;
-        g.setColour(theme.colors.accent.withAlpha(0.85f));
+        g.setColour(theme.colors.ink.withAlpha(0.82f));
         for (int x = 0; x < columns; ++x) {
             const auto first = static_cast<std::uint64_t>(frames * position(view_first + (view_last - view_first) * x / columns));
             const auto last = std::max(first + 1, static_cast<std::uint64_t>(
@@ -62,6 +76,13 @@ public:
             const auto px = wave.getX() + static_cast<float>(x);
             g.drawVerticalLine(static_cast<int>(px), wave.getCentreY() - std::clamp(high, -1.0f, 1.0f) * half,
                                wave.getCentreY() - std::clamp(low, -1.0f, 1.0f) * half + 1.0f);
+        }
+        // The first region (the played part) stays bright; the rest of the source is dimmed.
+        if (!regions.empty()) {
+            const auto from = x_of(std::get<0>(regions.front())), to = x_of(std::get<1>(regions.front()));
+            g.setColour(theme.colors.backdrop.withAlpha(0.62f));
+            if (from > area.getX()) g.fillRect(juce::Rectangle<float>(area.getX(), area.getY(), from - area.getX(), area.getHeight()));
+            if (to < area.getRight()) g.fillRect(juce::Rectangle<float>(to, area.getY(), area.getRight() - to, area.getHeight()));
         }
         for (std::size_t i = 0; i < markers.size(); ++i) {
             const auto x = x_of(fraction(markers[i]));
@@ -144,6 +165,26 @@ private:
     bool dragging{};
 
     static double position(double value) { return std::clamp(value, 0.0, 1.0); }
+
+    // Two markers of one group bound a region, named by the first word their labels share.
+    std::vector<std::tuple<double, double, juce::String>> pairs() const {
+        std::vector<std::tuple<double, double, juce::String>> result;
+        std::vector<std::string_view> seen;
+        for (std::size_t i = 0; i < markers.size(); ++i) {
+            const auto group = markers[i].descriptor->group;
+            if (group.empty() || std::ranges::find(seen, group) != seen.end()) continue;
+            seen.push_back(group);
+            for (auto j = i + 1; j < markers.size(); ++j) {
+                if (markers[j].descriptor->group != group) continue;
+                const auto a = fraction(markers[i]), b = fraction(markers[j]);
+                const auto first = juce::String(std::string(markers[i].descriptor->label)).upToFirstOccurrenceOf(" ", false, false);
+                const auto second = juce::String(std::string(markers[j].descriptor->label)).upToFirstOccurrenceOf(" ", false, false);
+                result.emplace_back(std::min(a, b), std::max(a, b), first == second ? first : juce::String(std::string(group)));
+                break;
+            }
+        }
+        return result;
+    }
 
     double minimum_width() const {
         // Allow zooming down to about one frame per pixel.

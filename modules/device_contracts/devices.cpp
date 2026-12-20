@@ -95,7 +95,7 @@ void check_inventory(std::span<const InstrumentProvider* const> providers) {
     for (const auto* provider : providers) {
         charge(8192);
         for (const auto& field : provider->parameters) {
-            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size()));
+            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() + field.group.size()));
             for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
         }
     }
@@ -125,6 +125,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
             if (!valid_device_id(parameter.id) || !ids.insert(parameter.id).second ||
                 parameter.kind > ParameterKind::choice ||
                 !valid_name(parameter.label) || (!parameter.unit.empty() && !valid_name(parameter.unit)) ||
+                (!parameter.group.empty() && !valid_name(parameter.group)) ||
                 !std::isfinite(parameter.minimum) || !std::isfinite(parameter.maximum) ||
                 !std::isfinite(parameter.step) || parameter.step < 0 ||
                 std::ranges::any_of(parameter.choices, [](const auto& choice) { return !valid_name(choice.label); }))

@@ -4,7 +4,83 @@
 #include "../core/WorkspaceState.hpp"
 #include "SourceMarkers.hpp"
 
+#include <numeric>
+
 namespace kj::ui {
+
+// Backdrop for grouped device controls: one titled panel per parameter group.
+class ControlPanels final : public juce::Component {
+public:
+    struct Panel { juce::Rectangle<int> bounds; juce::String name; };
+    static constexpr int header = 26;
+
+    explicit ControlPanels(Theme& appearance) : theme(appearance) {}
+
+    void paint(juce::Graphics& g) override {
+        for (const auto& panel : panels) {
+            const auto area = panel.bounds.toFloat();
+            g.setColour(theme.colors.alternate);
+            g.fillRoundedRectangle(area, 4.0f);
+            g.setColour(theme.colors.line);
+            g.drawRoundedRectangle(area.reduced(0.5f), 4.0f, 1.0f);
+            // A title tab with a slanted edge, as on hardware-style plug-in panels.
+            const auto width = static_cast<float>(juce::GlyphArrangement::getStringWidthInt(font(13, true), panel.name)) + 28.0f;
+            juce::Path tab;
+            tab.startNewSubPath(area.getX(), area.getY() + header);
+            tab.lineTo(area.getX(), area.getY() + 4.0f);
+            tab.quadraticTo(area.getX(), area.getY(), area.getX() + 4.0f, area.getY());
+            tab.lineTo(area.getX() + width, area.getY());
+            tab.lineTo(area.getX() + width + 12.0f, area.getY() + header);
+            tab.closeSubPath();
+            g.setColour(theme.colors.panel.interpolatedWith(theme.colors.ink, 0.08f));
+            g.fillPath(tab);
+            g.setColour(theme.colors.accent);
+            g.fillRect(area.getX() + 1.0f, area.getY() + header - 2.0f, width + 10.0f, 2.0f);
+            text(g, panel.name, panel.bounds.withHeight(header).withTrimmedLeft(10), theme.colors.ink, 13, true);
+        }
+    }
+
+    std::vector<Panel> panels;
+
+private:
+    Theme& theme;
+};
+
+// MIDI note name with middle C (60) as C4.
+inline juce::String note_name(int note) {
+    static constexpr std::array names{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    return juce::String(names[static_cast<std::size_t>(note % 12)]) + juce::String(note / 12 - 1);
+}
+
+// A round LED switch for on/off parameters.
+class LedToggle final : public juce::ToggleButton {
+public:
+    explicit LedToggle(Theme& appearance) : theme(appearance) { setWantsKeyboardFocus(true); }
+
+    void paintButton(juce::Graphics& g, bool hover, bool) override {
+        const auto led = juce::Rectangle<float>(22.0f, 22.0f).withCentre({getWidth() / 2.0f, 26.0f});
+        g.setColour(theme.colors.backdrop);
+        g.fillEllipse(led.expanded(2.5f));
+        if (getToggleState()) {
+            g.setColour(theme.colors.accent.withAlpha(0.22f));
+            g.fillEllipse(led.expanded(6.0f));
+            g.setGradientFill(juce::ColourGradient(theme.colors.accent.brighter(0.6f), led.getCentreX() - 3, led.getCentreY() - 4,
+                                                   theme.colors.accent.darker(0.3f), led.getRight(), led.getBottom(), true));
+        } else {
+            const auto face = theme.colors.panel.interpolatedWith(theme.colors.ink, hover ? 0.2f : 0.1f);
+            g.setGradientFill(juce::ColourGradient(face.brighter(0.15f), led.getCentreX(), led.getY(),
+                                                   face.darker(0.25f), led.getCentreX(), led.getBottom(), false));
+        }
+        g.fillEllipse(led);
+        g.setColour(hasKeyboardFocus(false) ? theme.colors.focus : theme.colors.line);
+        g.drawEllipse(led, 1.0f);
+        ui::text(g, getToggleState() ? "On" : "Off", {0, 44, getWidth(), 18}, theme.colors.muted, 11, false,
+             juce::Justification::centred);
+    }
+
+private:
+    Theme& theme;
+};
 
 class InstrumentEditor final : public juce::Component {
 public:
@@ -120,13 +196,19 @@ public:
     int max_height{340};
 
     void fit() {
-        setSize(has_markers() ? 560 : 360, std::clamp(content_height() + 112, 340, std::max(340, max_height)));
-    }
-
-    int content_height() const {
-        auto height = static_cast<int>(fields.size() + bindings.size()) * row_height;
-        for (const auto& field : bindings) if (field->markers) height += marker_height;
-        return height;
+        // Wide enough for every panel on one row, up to the editor width; waveforms take the full width.
+        std::vector<juce::String> groups;
+        int natural = 0;
+        for (const auto& field : fields) {
+            if (std::ranges::find(groups, field->group) == groups.end()) {
+                groups.push_back(field->group);
+                natural += 16 + (groups.size() > 1 ? gap : 0);
+            }
+            natural += (field->descriptor.kind == ParameterKind::choice ? 2 : 1) * cell_width;
+        }
+        const auto width = has_markers() ? editor_width : std::clamp(natural + 24 + 12, 360, editor_width);
+        const auto minimum = has_markers() ? 340 : 240;
+        setSize(width, std::clamp(layout(width - 24 - 12, false) + chrome_height, minimum, std::max(minimum, max_height)));
     }
 
     void resized() override {
@@ -140,23 +222,10 @@ public:
         original.setBounds(footer.removeFromLeft(140));
         bounds.removeFromBottom(4);
         scroll.setBounds(bounds);
-        const auto height = content_height();
-        const auto width = std::max(0, bounds.getWidth() - (height > bounds.getHeight() ? scroll.getScrollBarThickness() : 0));
-        rows.setSize(width, height);
-        auto area = rows.getLocalBounds();
-        for (auto& field : bindings) {
-            auto row = area.removeFromTop(row_height).reduced(0, 3);
-            field->label.setBounds(row.removeFromLeft(getWidth() >= 500 ? 140 : 82));
-            field->control.setBounds(row);
-            if (field->markers) field->markers->setBounds(area.removeFromTop(marker_height).reduced(0, 3));
-        }
-        for (auto& field : fields) {
-            auto row = area.removeFromTop(row_height).reduced(0, 3);
-            const bool wide = getWidth() >= 500;
-            if (field->descriptor.kind == ParameterKind::choice || wide) field->label.setBounds(row.removeFromLeft(wide ? 140 : 118));
-            else field->label.setBounds(row.removeFromLeft(82));
-            field->control->setBounds(row);
-        }
+        auto width = bounds.getWidth();
+        if (layout(width, false) > bounds.getHeight()) width -= scroll.getScrollBarThickness() + 2;
+        rows.setSize(width, layout(width, true));
+        rows.repaint();
     }
 
     void paint(juce::Graphics& g) override {
@@ -176,6 +245,7 @@ private:
         explicit Field(const ParameterDescriptor& metadata) : descriptor(metadata) {}
         const ParameterDescriptor& descriptor;
         juce::Label label;
+        juce::String group;
         std::unique_ptr<juce::Component> control;
         std::function<void(const ParameterValue&)> update;
         std::optional<Gesture> gesture;
@@ -189,14 +259,15 @@ private:
         std::unique_ptr<SourceMarkers> markers;
         std::optional<Gesture> gesture;
     };
-    static constexpr int row_height = 30, marker_height = 132;
+    static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8,
+                         editor_width = 780, chrome_height = 124;
     WorkspaceState& state;
     Theme& theme;
     TrackId track{};
     juce::String title;
     juce::ComboBox type;
     juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
-    juce::Component rows;
+    ControlPanels rows{theme};
     juce::Viewport scroll;
     const InstrumentProvider* showing{};
     std::vector<const InstrumentProvider*> available;
@@ -204,6 +275,81 @@ private:
     std::vector<std::unique_ptr<Field>> fields;
     std::vector<std::unique_ptr<BindingField>> bindings;
     std::shared_ptr<const Project> bound_project;
+
+    // Places binding rows, waveforms and grouped control panels; returns the content height.
+    // Panels flow left to right, wrap to the width and stretch to fill each row.
+    int layout(int width, bool place) {
+        int y = 0;
+        for (auto& field : bindings) {
+            if (place) {
+                auto row = juce::Rectangle<int>(0, y, width, row_height).reduced(0, 3);
+                field->label.setBounds(row.removeFromLeft(82));
+                field->control.setBounds(row);
+            }
+            y += row_height;
+            if (field->markers) {
+                if (place) field->markers->setBounds(0, y + 2, width, marker_height - 6);
+                y += marker_height;
+            }
+        }
+        if (place) rows.panels.clear();
+        struct Plan { juce::String name; std::vector<std::vector<Field*>> lines; int width{}, height{}; };
+        std::vector<Plan> plans;
+        const auto span = [](const Field& field) { return field.descriptor.kind == ParameterKind::choice ? 2 : 1; };
+        const auto inner = std::max(cell_width * 2, width - 16);
+        for (auto& owned : fields) {
+            auto* field = owned.get();
+            auto found = std::ranges::find(plans, field->group, &Plan::name);
+            if (found == plans.end()) found = plans.insert(plans.end(), Plan{field->group, {{}}});
+            const auto used = std::accumulate(found->lines.back().begin(), found->lines.back().end(), 0,
+                [&](int total, const Field* f) { return total + span(*f) * cell_width; });
+            if (used + span(*field) * cell_width > inner && !found->lines.back().empty()) found->lines.emplace_back();
+            found->lines.back().push_back(field);
+        }
+        for (auto& plan : plans) {
+            for (const auto& line : plan.lines)
+                plan.width = std::max(plan.width, 16 + std::accumulate(line.begin(), line.end(), 0,
+                    [&](int total, const Field* f) { return total + span(*f) * cell_width; }));
+            plan.height = ControlPanels::header + static_cast<int>(plan.lines.size()) * cell_height + 6;
+        }
+        if (!plans.empty() && y > 0) y += gap;
+        for (std::size_t first = 0; first < plans.size();) {
+            auto last = first + 1;
+            auto used = plans[first].width;
+            while (last < plans.size() && used + gap + plans[last].width <= width) used += gap + plans[last++].width;
+            const auto count = static_cast<int>(last - first);
+            const auto extra = std::max(0, width - used) / count;
+            int x = 0, height = 0;
+            for (auto i = first; i < last; ++i) {
+                auto& plan = plans[i];
+                const auto panel_width = i + 1 == last ? width - x : plan.width + extra;
+                height = std::max(height, plan.height);
+                if (place) {
+                    rows.panels.push_back({{x, y, panel_width, plan.height}, plan.name});
+                    auto line_y = y + ControlPanels::header + 2;
+                    for (const auto& line : plan.lines) {
+                        const auto line_width = std::accumulate(line.begin(), line.end(), 0,
+                            [&](int total, const Field* f) { return total + span(*f) * cell_width; });
+                        auto cx = x + (panel_width - line_width) / 2;
+                        for (auto* field : line) {
+                            const juce::Rectangle<int> cell(cx, line_y, span(*field) * cell_width, cell_height);
+                            if (field->descriptor.kind == ParameterKind::choice)
+                                field->control->setBounds(cell.withSizeKeepingCentre(cell.getWidth() - 10, 26).translated(0, -8));
+                            else
+                                field->control->setBounds(cell.withHeight(70).reduced(2, 0));
+                            field->label.setBounds(cell.withTop(cell.getY() + 70).withHeight(28).reduced(1, 0));
+                            cx += cell.getWidth();
+                        }
+                        line_y += cell_height;
+                    }
+                }
+                x += panel_width + gap;
+            }
+            y += height + gap;
+            first = last;
+        }
+        return y;
+    }
 
     void rebuild(const InstrumentProvider* provider) {
         fields.clear();
@@ -264,6 +410,13 @@ private:
         auto& field = *fields.emplace_back(std::make_unique<Field>(descriptor));
         const auto label = juce::String(std::string(descriptor.label));
         field.label.setText(label, juce::dontSendNotification);
+        field.label.setJustificationType(juce::Justification::centredTop);
+        field.label.setFont(font(11.5f));
+        field.label.setMinimumHorizontalScale(0.8f);
+        field.label.setBorderSize({});
+        field.label.setColour(juce::Label::textColourId, theme.colors.muted);
+        field.group = descriptor.group.empty() ? juce::String(std::string(showing->name)) :
+            juce::String(std::string(descriptor.group));
         const auto write = [this, parameter = std::string(descriptor.id), expected = std::string(type_id)]
                            (ParameterValue value, std::optional<Gesture> gesture = {}) {
             if (gesture && gesture->generation != state.generation) return;
@@ -287,7 +440,7 @@ private:
             };
             field.control = std::move(box);
         } else if (descriptor.kind == ParameterKind::boolean) {
-            auto button = std::make_unique<juce::ToggleButton>();
+            auto button = std::make_unique<LedToggle>(theme);
             auto* control = button.get();
             control->onClick = [control, write] { write(control->getToggleState()); };
             field.update = [control](const ParameterValue& value) {
@@ -295,13 +448,38 @@ private:
             };
             field.control = std::move(button);
         } else {
-            auto slider = std::make_unique<juce::Slider>(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+            auto slider = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
             auto* control = slider.get();
             const bool integral = descriptor.kind == ParameterKind::integer;
             control->setWantsKeyboardFocus(true);
             control->setRange(descriptor.minimum, descriptor.maximum, descriptor.step);
-            if (!descriptor.unit.empty()) control->setTextValueSuffix(" " + juce::String(std::string(descriptor.unit)));
-            control->setTextBoxStyle(juce::Slider::TextBoxRight, false, 104, 24);
+            control->setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+            // A full turn of the mouse covers the range; Ctrl+drag (or Cmd on macOS) moves finely.
+            control->setMouseDragSensitivity(240);
+            control->setVelocityBasedMode(false);
+            control->setVelocityModeParameters(0.4, 1, 0.02, true, juce::ModifierKeys::ctrlModifier);
+            control->setNumDecimalPlacesToDisplay(integral ? 0 : descriptor.step < 0.01 ? 2 : 1);
+            if (descriptor.unit == "note") {
+                // MIDI note values read as names, with middle C (60) as C4.
+                control->textFromValueFunction = [](double value) {
+                    const auto note = juce::roundToInt(value);
+                    return note_name(note) + " (" + juce::String(note) + ")";
+                };
+                control->valueFromTextFunction = [](const juce::String& entry) {
+                    const auto trimmed = entry.trim();
+                    if (trimmed.containsOnly("0123456789")) return trimmed.getDoubleValue();
+                    for (int note = 0; note < 128; ++note)
+                        if (trimmed.upToFirstOccurrenceOf(" ", false, false)
+                                .equalsIgnoreCase(note_name(note)))
+                            return double(note);
+                    return 60.0;
+                };
+            } else if (!descriptor.unit.empty()) {
+                control->setTextValueSuffix(" " + juce::String(std::string(descriptor.unit)));
+            }
+            control->setTextBoxStyle(juce::Slider::TextBoxBelow, false, cell_width - 8, 18);
+            control->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+            control->setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
             control->setDoubleClickReturnValue(true, std::visit([](auto value) { return double(value); }, descriptor.initial));
             control->onDragStart = [this, &field] { field.gesture = Gesture{track, state.view.revision, state.generation}; };
             const auto value = [control, integral]() -> ParameterValue {
