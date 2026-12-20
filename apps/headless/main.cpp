@@ -2,6 +2,7 @@
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
 #include <kj/listening.hpp>
+#include <kj/project_diff.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
@@ -33,6 +34,7 @@ constexpr auto usage =
     "kj-headless recover PROJECT copy NEW_OUTPUT\n"
     "kj-headless migrate PROJECT NEW_OUTPUT\n"
     "kj-headless versions PROJECT | checkpoint PROJECT NAME\n"
+    "kj-headless diff PROJECT_A PROJECT_B\n"
     "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
@@ -412,6 +414,9 @@ int run(const std::vector<std::string>& args) {
             write_edit_receipt(std::cout, revision, result, false);
             std::cout << '\n';
         }
+    } else if (size == 3 && op == "diff") {
+        write_project_diff(std::cout, diff_projects(load_project(path(args[1])), load_project(path(args[2]))));
+        std::cout << '\n';
     } else if (size == 1 && op == "discover-analyzers") {
         write_listening_analyzers(std::cout);
         std::cout << '\n';

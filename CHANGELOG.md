@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- HISTORY-002 increment 1 ([ADR-041](docs/decisions/0041-semantic-project-diff.md)): `kj-headless diff PROJECT_A PROJECT_B` lists entities added, removed or changed with each field's before and after value.
+
 - ANALYSIS-001: listening analyzers stream their input, so `kj-headless analyze --stereo --analyzers` measures production renders up to the two-hour export limit.
 
 - ANALYSIS-001: live `analysis.submit ... stems` and MCP `kj_analyze_audio(stems=...)` analyze tracks soloed through their own chain; they also require `audio.render`.
