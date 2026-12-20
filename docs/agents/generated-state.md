@@ -56,6 +56,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 ## Headless commands
 
 - `kj-headless --version | discover | discover-production | discover-devices | discover-assets | discover-patterns | discover-routing`
+- `kj-headless discover-analyzers`
 - `kj-headless new OUTPUT NAME`
 - `kj-headless inspect PROJECT | validate PROJECT`
 - `kj-headless recover PROJECT status|publish|keep-saved`
@@ -74,6 +75,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless apply PROJECT BATCH OUTPUT`
 - `kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]`
 - `kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]`
+- `kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B]`
 
 ## MCP tools
 

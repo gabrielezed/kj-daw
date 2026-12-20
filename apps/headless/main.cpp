@@ -1,6 +1,7 @@
 #include <kj/api.hpp>
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
+#include <kj/listening.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
@@ -25,6 +26,7 @@ namespace {
 
 constexpr auto usage =
     "kj-headless --version | discover | discover-production | discover-devices | discover-assets | discover-patterns | discover-routing\n"
+    "kj-headless discover-analyzers\n"
     "kj-headless new OUTPUT NAME\n"
     "kj-headless inspect PROJECT | validate PROJECT\n"
     "kj-headless recover PROJECT status|publish|keep-saved\n"
@@ -42,7 +44,8 @@ constexpr auto usage =
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n";
+    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B]\n";
 
 std::filesystem::path path(const std::string& value) {
     return std::filesystem::path(std::u8string(value.begin(), value.end()));
@@ -189,6 +192,54 @@ void write_stereo_analysis(const kj::ReferenceSignal& signal) {
     std::cout << "]}\n";
 }
 
+// ANALYSIS-001: listening analyzers over one render, or the A/B comparison of two projects over the same range.
+void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
+    using namespace kj;
+    RenderConfig config;
+    std::size_t index = 2;
+    if (args.size() >= 4 && !args[2].starts_with("--")) {
+        config.range = TickRange{tick(args[2]), tick(args[3])};
+        index = 4;
+    }
+    std::optional<std::string> list, compare;
+    bool bars{};
+    for (; index < args.size(); ++index) {
+        const auto& option = args[index];
+        if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
+        else if (option == "--bars" && !bars) bars = true;
+        else if (option == "--analyzers" && !list && index + 1 < args.size()) list = args[++index];
+        else if (option == "--compare" && !compare && index + 1 < args.size()) compare = args[++index];
+        else throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete analyze option: " + option);
+    }
+    if (!list) throw Error(ErrorCode::invalid, "--bars and --compare need --analyzers");
+    const auto analyzers = parse_listening_analyzers(*list);
+    const auto measure = [&](const std::string& file) {
+        const auto project = load_project(path(file));
+        auto signal = render_signal(project, config, devices);
+        auto segments = bars ? listening_bars(project, signal) : std::vector<ListeningSegment>{};
+        auto result = listen(signal.audio, analyzers, segments);
+        return std::tuple{std::move(signal), std::move(segments), std::move(result)};
+    };
+    const auto [signal, segments, result] = measure(args[1]);
+    std::cout << std::setprecision(10) << "{\"renderer\":\""
+              << (config.production_stereo ? "native-stereo" : "reference-sine")
+              << "\",\"rendererVersion\":1,\"sampleRateHz\":" << signal.audio.sample_rate
+              << ",\"channels\":" << signal.audio.channels() << ",\"startTick\":" << signal.ticks.start.value
+              << ",\"endTick\":" << signal.ticks.end.value << ",\"absoluteStartFrame\":\"" << signal.start_frame
+              << "\",\"frameCount\":\"" << signal.audio.frame_count() << "\",";
+    if (compare) {
+        const auto [other, other_segments, other_result] = measure(*compare);
+        if (other.audio.frame_count() != signal.audio.frame_count())
+            throw Error(ErrorCode::invalid, "Compared renders must have the same length; pass the same tick range");
+        std::cout << "\"comparison\":";
+        write_listening_comparison(std::cout, result, segments, other_result, other_segments);
+    } else {
+        std::cout << "\"listening\":";
+        write_listening(std::cout, result, segments);
+    }
+    std::cout << "}\n";
+}
+
 int run(const std::vector<std::string>& args) {
     using namespace kj;
     const auto devices = make_application_devices();
@@ -328,6 +379,11 @@ int run(const std::vector<std::string>& args) {
             write_edit_receipt(std::cout, revision, result, false);
             std::cout << '\n';
         }
+    } else if (size == 1 && op == "discover-analyzers") {
+        write_listening_analyzers(std::cout);
+        std::cout << '\n';
+    } else if (op == "analyze" && size >= 3 && std::ranges::find(args, "--analyzers") != args.end()) {
+        listen_to(args, devices);
     } else if (op == "analyze" && size >= 2 &&
                (args.back() == "--stereo" ? size == 3 || size == 5 : size == 2 || size == 4)) {
         RenderConfig config;

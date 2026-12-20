@@ -31,7 +31,21 @@ Time-domain analysis version 1 uses immutable retained PCM and the mono channel 
 - `wholeRenderPreClampOverRangeSamples` counts floating mix samples strictly outside [−1,+1], over the entire render. `postClampSaturationSamples` counts retained PCM at or above +32767 or at or below −32767 in the analysis window. Rounding can bring an in-range sample to an output rail. The two counts have different provenance and can cover different intervals.
 - Waveform bins are optional. Zero omits the waveform. The effective count is the smaller of the requested count and window length. Bin boundary i is `start + floor(i * length / effectiveBins)`. Bins are contiguous, ordered and non-empty, with signed linear min/max and render-relative frame bounds.
 
-Spectral estimates, loudness, transients, stereo, asset analysis and live analysis are deferred.
+Transients, asset analysis and live analysis are deferred. Listening measures are below.
+
+## Listening analyzers
+
+[ADR-040](../decisions/0040-listening-analysis.md) adds versioned analyzers over the same immutable PCM, in `modules/audio/listening.cpp`. Generic code runs them by ID from one table; `kj-headless discover-analyzers` lists each ID, version, whether it needs a production-stereo render, and every measure with its unit. Measures are flat names `analyzer.measure` with a number, or null when undefined (the loudness of silence, a band above Nyquist, a fold-down that cancels). JSON numbers are rounded to four decimals.
+
+| Analyzer | Measures and method | Verified with |
+| --- | --- | --- |
+| `loudness` 1 | ITU-R BS.1770-4 K-weighting (filter coefficients derived for any rate), 100 ms blocks. Integrated loudness gated at -70 LUFS and -10 LU; momentary (400 ms) and short-term (3 s) maxima; EBU Tech 3342 loudness range (short-term at 10 Hz, gates -70 LUFS and -20 LU, 10th to 95th percentile); true peak by 4x oversampling with a 24-tap Hann-windowed sinc per phase; sample peak, unweighted RMS, crest (peak minus RMS) and PLR (true peak minus integrated). | 1 kHz stereo sine at -23 dBFS reads -23.0 LUFS ±0.1; EBU 3341 case 3 (-36/-23/-36) ±0.1; EBU 3342 cases 1 and 2 (10 and 5 LU) ±1; quarter-rate sine at 45° reads its true crest ±0.3 dB where samples read 3 dB low. |
+| `bands` 1 | Hann-windowed FFT of the largest power of two up to 100 ms (4096 at 44.1 and 48 kHz), hop of half a frame, a frame belongs to the range holding its center. Mean power of both channels in dB relative to a full-scale sine in ten bands: sub 20-60 Hz, bass 60-120, upperBass 120-250, lowMid 250-500, mid 500-1k, upperMid 1-2k, presence 2-4k, brilliance 4-8k, air 8-12k, highAir 12-20k (null above Nyquist or narrower than two bins). Power-weighted centroid from 20 Hz to 20 kHz, and tilt as the least-squares slope of band levels in dB per octave. | A 700 Hz tone at -6 dBFS reads -6 ±0.2 dB in `mid` and more than 60 dB lower in distant bands; centroid ±15 Hz. |
+| `stereo` 1 | Needs `--stereo`. Correlation, mid ((L+R)/2) and side ((L-R)/2) power in dB re full-scale sine, width as side share of mid plus side power, mono loss as ungated K-weighted loudness of the stereo mix over an (L+R)/2 fold-down, and per-band correlation from the `bands` spectra (`stereo.correlation.mid` and so on). | Identical channels read correlation 1, width 0, loss 0; inverted read -1, width 1, loss null; decorrelated noise reads 0 ±0.02, width 0.5, loss 3.01 ±0.1. |
+
+Segments: the whole render, or with `--bars` one segment per bar from the project's meter and tempo maps (at most 512), each with ticks, render-relative frames and its 1-based bar. A partial first or last bar is kept, the effect tail beyond the range is not a bar, and the 400 ms and 3 s windows only count when they fit inside a segment. A comparison renders two projects over the same range, requires equal frame counts and reports `a`, `b` and per-measure deltas `b - a`, per segment only when both have the same bars.
+
+Live and MCP exposure (`audio.discover` and `kj_analyze_audio` with an analyzer list), stems and streamed analysis of renders over 120 seconds are the next ANALYSIS-001 increments.
 
 ## Admission, ownership and budgets
 
@@ -77,7 +91,7 @@ Submission uses a shared increasing request-ID sequence across render and analys
 
 Use `kj_audio_discover`, `kj_render_audio`, `kj_analyze_audio` and `kj_audio_job`. The latter accepts render/analysis and list/status/result/cancel/release. Tool schemas use snake_case, explicit range objects and the registry command schema. An older desktop produces `unsupported` for the audio capability.
 
-Run `kj-headless analyze PROJECT [START_TICK END_TICK]` for full-window peak, RMS and saturation JSON at 48 kHz on a file. The synchronous C++ DSP additionally supports explicit frame windows, bins and cancellation. GUI and headless WAV commands keep their existing output contract. Durable external export is tracked by PERSIST-001 and API-004-EXPORT.
+Run `kj-headless analyze PROJECT [START_TICK END_TICK]` for full-window peak, RMS and saturation JSON at 48 kHz on a file. Add `--analyzers all|ID[,ID...]` with optional `--stereo`, `--bars` and `--compare PROJECT_B` for [listening analyzers](#listening-analyzers). The synchronous C++ DSP additionally supports explicit frame windows, bins and cancellation. GUI and headless WAV commands keep their existing output contract. Durable external export is tracked by PERSIST-001 and API-004-EXPORT.
 
 See [the repeatable feedback workflow](mcp.md) and [Windows verification](../verification/windows-render-analysis.md).
 

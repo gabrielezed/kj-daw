@@ -1,6 +1,6 @@
 # ADR-040 | Listening analysis for agents
 
-Status: accepted by the owner on December 20, 2026 for ANALYSIS-001 ([issue #43](https://github.com/gabrielezed/kj-daw/issues/43)). Increment 1 in progress.
+Status: accepted by the owner on December 20, 2026 for ANALYSIS-001 ([issue #43](https://github.com/gabrielezed/kj-daw/issues/43)). Increment 1 analyzers and headless commands integrated; live and MCP exposure next.
 
 **Context.** An agent can render a revision or a candidate and read peak, RMS, rail counts and 256 waveform bins per channel ([render and analysis](../engineering/render-analysis.md)). It cannot read loudness, frequency balance, stereo image, dynamics or how tracks overlap, so mix decisions are guesses. The [Black Voltage failure](../verification/black-voltage-listening-failure.md) showed that clean levels say nothing about whether music works; measurements will not replace listening either, but they let an agent check that a mix move did what it intended. Spec 14 already asks for algorithm IDs, versions, units, bounded results and documented tolerances.
 
@@ -21,6 +21,6 @@ Status: accepted by the owner on December 20, 2026 for ANALYSIS-001 ([issue #43]
 
 **Alternatives.** A fixed set of new fields in analysis version 1 was rejected: every new measure would change generic code and the schema. Exporting WAV and analyzing outside KJ was rejected: it breaks revision pinning and needs file authority.
 
-**Consequences.** `audio.discover` lists analyzers; analysis results gain an `analyzers` object keyed by ID. Version-1 time-domain results stay unchanged for existing clients. Each analyzer ships with known-signal tests and a documented tolerance before it is advertised.
+**Consequences.** `audio.discover` lists analyzers; analysis results gain the list of analyzers with their versions and flat measures named `analyzer.measure`, so two results compare field by field. Version-1 time-domain results stay unchanged for existing clients. Each analyzer ships with known-signal tests and a documented tolerance before it is advertised.
 
 **Reconsider** if real-time metering for agents (live analysis) becomes a priority, or when SCRIPT-001 lets agents write their own analyzers.
