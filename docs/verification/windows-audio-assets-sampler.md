@@ -47,7 +47,7 @@ The five-track offline render took 24 ms inside the running desktop. These are e
 | Shared edits and API | `modules/commands/include/kj/session.hpp`, `modules/commands/session.cpp`, `modules/api/include/kj/api.hpp`, `modules/api/api.cpp`, `apps/headless/main.cpp` admit only locally verified handles and expose shared undo, resource assignment, discovery and asset queries. |
 | Audio preparation | `modules/device_contracts/include/kj/devices.hpp`, `modules/device_contracts/devices.cpp`, `modules/audio/include/kj/playback.hpp`, `modules/audio/playback.cpp`, `modules/audio/render.cpp`, `modules/ui/transport/Transport.hpp` resolve immutable declared inputs, manage note tails and make unavailable playback or rendering explicit. |
 | Desktop actions and presentation | `modules/ui/core/WorkspaceState.hpp`, `modules/ui/inspector/InstrumentEditor.hpp`, `modules/ui/workspace/AssetLibrary.hpp`, `modules/ui/workspace/Workspace.cpp`, `modules/ui/workspace/Workspace.hpp` expose the generic library and bindings and route edits through Session. |
-| External access | `modules/ui/core/LiveSession.cpp`, `services/mcp/kj_mcp/__main__.py`, `services/mcp/kj_mcp/client.py`, `services/mcp/kj_mcp/registry.py` add revision-bound reads and descriptor-backed writes through the existing scopes and gateway. |
+| External access | `modules/ui/core/LiveSession.cpp` and the former Python MCP adapter add revision-bound reads and descriptor-backed writes through the existing scopes and gateway. |
 | Build and verification wiring | `CMakeLists.txt`, `cmake/ExtensionBoundaries.cmake`, `cmake/CheckExtensionSources.cmake`, `cmake/KJDesktop.cmake`, `tests/CMakeLists.txt` and `.github/workflows/ci.yml` enforce links, isolate tests and assemble application and verification targets. |
 
 The provider-only implementation is `providers/native/sampler/include/kj/native/sampler.hpp` and `providers/native/sampler/sampler.cpp`. Composition is in `apps/composition/devices.cpp` and `CMakeLists.txt`. Dependency enforcement is in `cmake/ExtensionBoundaries.cmake` and `cmake/CheckExtensionSources.cmake`. Its focused DSP check is `tests/unit/sampler.cpp`. Demo selection lives in `apps/desktop/examples.hpp` and `cmake/KJDesktop.cmake`, with original generated media and provenance under `tests/fixtures/after-hours`.
@@ -70,6 +70,6 @@ $report = '.local/reports/audio-assets-sampler'
 ./tools/build-evidence.ps1 -Configuration 'MSVC Release' -Artifact @($headless, $desktop) -Output "$report/build-release.json"
 ./tools/test-native-midi.ps1 -Executable $desktop -ReportDirectory "$report/native-repeat"
 $env:PYTHONPATH = "$PWD/services/mcp"
-& .local/mcp-venv/Scripts/python.exe services/mcp/tests/assets_workflow.py --desktop $desktop --reports "$report/mcp-repeat"
+& .local/mcp-venv/Scripts/python.exe tests/mcp/assets_workflow.py --desktop $desktop --reports "$report/mcp-repeat"
 & $headless render tests/fixtures/after-hours/after-hours.kj "$report/after-hours.wav" --stereo
 ```

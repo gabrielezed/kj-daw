@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP-001 ([ADR-045](docs/decisions/0045-native-mcp-worker.md)): the standalone Go worker `kj-mcp.exe` replaces the Python MCP adapter. Claude Code and Codex launch one executable, with no Python installation; tools are generated from the desktop's typed discovery after approval. Reconfigure clients that ran `python -m kj_mcp` ([setup](docs/engineering/mcp.md)).
+
 - ENGINE-001 phase 1 ([ADR-044](docs/decisions/0044-parallel-processing-graph.md)): derived the prepared mix dependency graph (`kj-headless graph PROJECT`) and added a serial per-node offline benchmark reporting critical-path time and theoretical speed-up (`kj-headless bench PROJECT`) with sample-by-sample parity against normal production rendering.
 
 - TIME-002 core ([ADR-043](docs/decisions/0043-continuous-tempo-ramps.md)): linear tempo ramps between tempo points with closed-form `TempoIndex` integration and inverse, format 17 (with format 16 migration), `tempo.set-ramp` in discovery and semantic diff support.

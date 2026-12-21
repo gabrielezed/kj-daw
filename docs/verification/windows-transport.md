@@ -35,7 +35,7 @@ ctest --test-dir .local/build/desktop-transport --output-on-failure
 & .local/build/desktop-transport/kj-desktop_artefacts/Release/KJ.exe --demo
 ```
 
-The observed run reused the pinned JUCE and Catch2 sources under `.local/build/desktop-msvc/_deps`. Use the [locked MCP environment](../engineering/mcp.md) and run these tests from `services/mcp`.
+The observed run reused the pinned JUCE and Catch2 sources under `.local/build/desktop-msvc/_deps`. Use the [locked MCP environment](../engineering/mcp.md) and run these tests with `tools/test-mcp.ps1`.
 
 ```powershell
 $python = '../../.local/mcp-venv/Scripts/python.exe'

@@ -104,7 +104,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 	case "api.discover":
 		out = fixture("discovery")
 		meta := dict(out["live"])
-		if d.mode == "compat" {
+		if d.mode == "compat" || d.mode == "mismatch" {
 			meta["methods"] = append(list(meta["methods"]), list(fixture("selectors")["methods"])...)
 		}
 		if d.mode == "incompatible" {
@@ -125,6 +125,9 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 			fail("format")
 		}
 		out = obj{"revision": "7", "operation": "inspect", "results": obj{}}
+		if d.mode == "mismatch" {
+			out["operation"] = "other"
+		}
 	case "history.snapshot":
 		if strings.Join(words[6:], " ") != "clips.list "+session+" 7 9 0 128" {
 			fail("format")
@@ -403,6 +406,24 @@ func TestV1Selectors(t *testing.T) {
 	p.call("audio_job", obj{"session": session, "kind": "render", "action": "list", "job_id": session}, "arguments")
 	p.call("analyze_audio", obj{"session": session, "render_id": session, "frame_range": obj{"start": 5, "end": 15},
 		"analyzers": []string{"a", "b"}, "bars": true, "compare_render_id": session}, "")
+}
+
+func TestBatchBound(t *testing.T) {
+	p := start(t, "normal")
+	p.authorize()
+	edits := []any{}
+	for range 65 {
+		edits = append(edits, obj{"name": "future.change", "fields": obj{"a": "hi", "z": -3}})
+	}
+	p.call("preview_transaction", obj{"session": session, "base": "7", "operations": edits}, "arguments")
+	p.call("preview_transaction", obj{"session": session, "base": "7", "operations": edits[:1]}, "")
+}
+
+func TestMismatchedDeviceReply(t *testing.T) {
+	p := start(t, "mismatch")
+	p.authorize()
+	p.call("query", obj{"session": session, "kind": "device_operation", "base": "7",
+		"channel": "3", "operation": "inspect", "arguments": "none"}, "response")
 }
 
 func TestExplicitProfileRefresh(t *testing.T) {

@@ -44,7 +44,7 @@ $exe = '.local/build/desktop-pattern-composition/kj-desktop_artefacts/Release/KJ
 pwsh -NoProfile -File tools/test-native-midi.ps1 -Executable $exe -ReportDirectory .local/reports/pattern-native
 ```
 
-From `services/mcp` with the locked adapter environment installed:
+From the former Python service directory with the locked adapter environment installed:
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path

@@ -35,7 +35,7 @@ $report = Join-Path $PWD (".local/reports/retained-" + [guid]::NewGuid().ToStrin
 & $probe --verify-retained $report | Out-Host
 Get-Content "$report/processor.txt"
 $env:PYTHONPATH = "$PWD/services/mcp"
-& .local/mcp-venv/Scripts/python.exe services/mcp/tests/provider_workflow.py --desktop $probe --reports "$report/provider"
+& .local/mcp-venv/Scripts/python.exe tests/mcp/provider_workflow.py --desktop $probe --reports "$report/provider"
 cmake --preset release -B .local/build/retained-gcc -DCMAKE_CXX_COMPILER=c++
 cmake --build .local/build/retained-gcc --parallel 2
 ctest --test-dir .local/build/retained-gcc --parallel 3 --output-on-failure --output-junit gcc-final.xml

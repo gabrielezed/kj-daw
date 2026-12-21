@@ -20,7 +20,7 @@ KJ is pre-release and under active development. The desktop runs on Windows x64.
 3. It calls `kj_preview_transaction` and shows you what will change. It can render the candidate with `kj_render_audio` and check it with `kj_analyze_audio`.
 4. On your go-ahead it calls `kj_commit_transaction`. If you don't like it, press Ctrl+Z in KJ.
 
-Setup for Codex and other MCP clients is in the [MCP guide](docs/engineering/mcp.md). An agent skill that teaches the workflow is in `services/mcp/skills/kj-daw/`.
+Setup for Codex and other MCP clients is in the [MCP guide](docs/engineering/mcp.md). An agent skill that teaches the workflow is in `services/mcp-worker/skills/kj-daw/`.
 
 ## What works today
 

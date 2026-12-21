@@ -46,7 +46,7 @@ $headless = '.local/build/channel-rack-desktop/bin/kj-headless.exe'
 $report = '.local/reports/channel-rack/repeat'
 ./tools/build-evidence.ps1 -Configuration 'MSVC Release' -Artifact @($headless, $desktop) -Output "$report/build-release.json"
 ./tools/test-native-midi.ps1 -Executable $desktop -ReportDirectory "$report/native"
-& .local/mcp-venv/Scripts/python.exe services/mcp/tests/channel_rack_workflow.py --desktop $desktop --reports $report
+& .local/mcp-venv/Scripts/python.exe tests/mcp/channel_rack_workflow.py --desktop $desktop --reports $report
 & $headless render tests/fixtures/yard-signal/yard-signal.kj "$report/Yard Signal.wav" --stereo
 ```
 

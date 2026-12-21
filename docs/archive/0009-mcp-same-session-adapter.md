@@ -1,6 +1,6 @@
 # ADR-009 Authorized MCP stdio adapter
 
-**Status.** Implemented for the Windows MIDI slice. See the [MCP verification record](../verification/windows-mcp.md).
+**Status.** Archived. Superseded by [ADR-045](../decisions/0045-native-mcp-worker.md); the adapter is removed. Formerly implemented for the Windows MIDI slice. See the [MCP verification record](../verification/windows-mcp.md).
 
 **Decision.** Run an independent Python 3.13 adapter using the [official MCP Python SDK 2.3.0](https://pypi.org/project/mcp/2.3.0/) and the [pywin32](https://github.com/mhammond/pywin32) Win32 bindings. Lock the Windows dependency set with hashes. Use the SDK's stdio server and protocol negotiation. Keep a single endpoint binding and reject overlapping tool execution with `busy`. The process holds the ticket and write sequence in memory. There is no model-facing credential field.
 

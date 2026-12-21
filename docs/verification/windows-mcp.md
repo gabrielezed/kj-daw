@@ -1,5 +1,24 @@
 # Windows MCP verification
 
+## Go worker, 21 December 2026
+
+Windows x64, Release desktop built from ea0a2c2, worker built with Go 1.27.5. The Python SDK 2.3.0 client is the test harness only.
+
+| Check | Status | Evidence |
+| --- | --- | --- |
+| Dual-server parity | PASS | Every workflow passed against the Python adapter and `kj-mcp.exe` in [CI for ea0a2c2](https://github.com/gabrielezed/kj-daw/pull/65/commits/ea0a2c248f86a8776a89679c52f7e5dc30c1f679), before the adapter was removed. |
+| Worker-only workflows | PASS | `tools/test-mcp.ps1`: conformance, live, vst3, transport, pattern, timing, production, provider, assets, history, channel_rack, render_analysis and retained. |
+| Client configuration | PASS | Recorded in #65 for the earlier worker: Codex app-server denied, authorized and read tracks; Claude Code completed the stdio handshake. Python was excluded from `PATH`. |
+| Authenticated model task, human consent, listening, installer | NOT RUN | Need the owner. |
+
+```powershell
+cd services/mcp-worker; go build -o ../../.local/kj-mcp.exe ./cmd/kj-mcp; cd ../..
+python -m pip install --require-hashes -r tests/mcp/requirements.lock
+./tools/test-mcp.ps1 -Build <build> -Configuration Release -Reports .local/reports/mcp -Server .local/kj-mcp.exe
+```
+
+The rest of this page is the original record of the removed Python adapter (ADR-009).
+
 ## Candidate identity
 
 Windows x64 build 26200, MSVC 19.44.35230 Release, Windows SDK 10.0.26100.0, JUCE 8.0.13, CMake 4.4.4 and Ninja 1.13.2. KJ reports `0.1.0-alpha.2`, clean source `ea1659f8ad84ffd898bc2c0662e0e34756d42670`. Adapter `0.1.0` uses CPython 3.13.18, MCP SDK 2.3.0 and pywin32 311. MCP wire negotiation is independent of live IPC, operation API and project format, which each remain at version 1.
@@ -9,7 +28,7 @@ Windows x64 build 26200, MSVC 19.44.35230 Release, Windows SDK 10.0.26100.0, JUC
 | `.local/build/desktop-mcp/kj-desktop_artefacts/Release/KJ.exe` | `19c009cb4ce17fc47b0eaabecc732acfae14c0e684d087b0e0a0126db3d69a07` |
 | `.local/build/desktop-mcp/bin/kj-headless.exe` | `1a0a89031fdfc99bb30051ad1fed9d7c4577f44f25a3edc302f94e4c7240ed94` |
 | Tracked and bundled `live-session.kj` | `0846022e814dcbcb913959ec221afa12deaf204cd158a9420ba07b8303657720` |
-| `services/mcp/requirements.lock` | `f8ceb3128c026ee61bb963f710f7c0ae63cc6aa9d628a7fc8a7d2c4ac9720a03` |
+| Adapter `requirements.lock` | `f8ceb3128c026ee61bb963f710f7c0ae63cc6aa9d628a7fc8a7d2c4ac9720a03` |
 
 Evidence from 2026-12-02 is under `.local/reports/mcp-ea1659f`, with desktop/client output in `mcp-k21qi3zf`. The inspected capture `external-edit.png` SHA-256 is `0e794c9164ff9a5989890bd85de7aa5eaebd7a0fdd3a279829d9038d39cf8f81`. The saved fixture SHA-256 is `00cafe7050905037f089f150323708798cb01fa5019986a97cd687dbbe7fe9ff`. The pre-existing live and MIDI binaries matched their recorded hashes. The formerly recorded `KJ Desktop.lnk` was absent from the user and public Desktop locations checked, so a deployed shortcut target could not be verified.
 
@@ -32,18 +51,8 @@ Evidence from 2026-12-02 is under `.local/reports/mcp-ea1659f`, with desktop/cli
 
 Install the [locked service environment](../engineering/mcp.md). From a prepared MSVC shell at the repository root, run `cmake --preset desktop-release -B .local/build/desktop-mcp`, `cmake --build .local/build/desktop-mcp --parallel 6`, and `ctest --test-dir .local/build/desktop-mcp --output-on-failure`. The audited setup reused the pinned JUCE and Catch2 sources under `.local/build/desktop-msvc/_deps`. Use `tools/test-native-midi.ps1` with the candidate executable to reproduce the Win32 peer check.
 
-From `services/mcp`, run:
-
-```powershell
-$python = '../../.local/mcp-venv/Scripts/python.exe'
-& $python -m unittest discover -s tests
-& $python tests/conformance.py
-& $python tests/live_workflow.py `
-    --desktop '../../.local/build/desktop-mcp/kj-desktop_artefacts/Release/KJ.exe' `
-    --headless '../../.local/build/desktop-mcp/bin/kj-headless.exe' `
-    --reports '../../.local/reports/mcp'
-```
+The adapter unit tests, conformance and live workflow then ran from the former `services` package. Use the commands above on a current checkout.
 
 The SDK client is a separate process from each adapter and desktop instance. The desktop harness copies a tracked synthetic fixture into a fresh evidence directory. Scripted approval, blocking checkpoints and an accelerated permission clock are confined to its test mode. The normal Session menu requires the musician's decision. Component keyboard and drag events, a silent hardware callback, and independent Codex behavior are separate evidence.
 
-For the optional authenticated experiment, run `services/mcp/tests/codex_workflow.py` with the same Python, desktop and reports paths, plus `--codex (Get-Command codex).Source`. The script starts an isolated desktop with a copied chord fixture and an ephemeral CLI in an empty working directory. To complete musical acceptance, use the [interactive owner walkthrough](../engineering/mcp.md) with a Codex session able to request tool approval.
+For the optional authenticated experiment, run `tests/mcp/codex_workflow.py` with the same Python, desktop and reports paths, plus `--codex (Get-Command codex).Source`. The script starts an isolated desktop with a copied chord fixture and an ephemeral CLI in an empty working directory. To complete musical acceptance, use the [interactive owner walkthrough](../engineering/mcp.md) with a Codex session able to request tool approval.

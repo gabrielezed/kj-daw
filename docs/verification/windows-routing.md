@@ -16,7 +16,7 @@
 - PASS MSVC 21/21, GCC 12/12 including source boundaries, provider-free core, audio, contract, recovery and headless workflows. [Independent formula checks](../../tests/unit/instruments.cpp) cover post-pan branching, summation, bypass, order, mute/solo, invalid edges, limits, missing slots, failed kernel admission and unchanged state. Compared 113-frame live kernel blocks with stereo production PCM. [Controlled ABI run](../../tests/vst3/verification.cpp) compared the attenuated native and VST3 group against the direct sum within 3 PCM counts. [Retained tests](../../tests/providers/processor_tests.cpp) include muted loop advancement through a group and independent tail reconstruction.
 - PASS all seven [historical projects](../engineering/project-formats.md) against .local/reports/closure/golden, mono for 1–3 and stereo for 4–7. New WAVs under .local/reports/route-3455421f-b111-4741-9a49-564ba87150d1. SHA-256 by format below.
 - PASS [synthetic generator](../../tests/fixtures/generate_routing.py) via preview, apply, inspect, two renders each. Concrete models six MIDI parts for drums, bass, guitars and vocal timing, SHA-256 a34725144a5d1583cac4e47465e8ba1c5620a404ca3f0e0522e97f10471bfdf8. Arc uses four electronic lanes, a sustained pad and repeated pattern, SHA-256 49df5def29da73265cad2ac00b8bf24ceefac54e55427f093201876256973041. No recorded tracks.
-- PASS independent MCP [routing and rack](../../services/mcp/tests/channel_rack_workflow.py), retained, provider and VST3 workflows under .local/reports/route-sdk-final. Checked discovery 73/63/48, candidate isolation, commit, channel query and undo. Controlled VST3 gesture probe reported 40 releases and zero schedule replacements. External VST3 effects excluded.
+- PASS independent MCP [routing and rack](../../tests/mcp/channel_rack_workflow.py), retained, provider and VST3 workflows under .local/reports/route-sdk-final. Checked discovery 73/63/48, candidate isolation, commit, channel query and undo. Controlled VST3 gesture probe reported 40 releases and zero schedule replacements. External VST3 effects excluded.
 - PASS silent [retained probe](../../tests/providers/desktop.cpp) under .local/reports/route-retained-341c33b3266044dda3a4c01dae287c36. One USB endpoint at 48 kHz, stereo, 480 frames. Pan update 14 µs. Routing and group level preserved schedule. Group peak L 0.105249 R 0.0751781. Across the mixed run including direct and routed phases, 1,332 kernel observations, p50 8 µs, p99 13 µs, maximum 20 µs, none over 10 ms. Four instances created and destroyed. This excludes OS scheduling and hardware buffering.
 - PASS [desktop exercises](../../tests/desktop/WorkspaceVerification.cpp) for Ctrl+M, selection, fader keyboard step, destination, insert order, bypass, Escape cancellation, undo, rejected group deletion, scrolling and routed device restart on the available endpoint. Captured 24 synthetic JUCE renders at 1280×800 and 1920×1080 with empty/populated sessions, both themes, scales 100/150/200%, plus long-name overflow. Spot-reviewed the standard light and dark views and overflow. At 94a88b0 long labels shrank excessively. At 8ae4335 the strip abbreviates with the full title retained. Local directory .local/screenshots/route-da7b198d-b7ea-44ae-824f-558f3b8e6133. Light 1280 SHA-256 1f36c53687c8efaaf93ad45c0210ce33574b13cd49020cfe255a58d408e51a95, dark 1920 d5cd4283f4a5fa374bde41f91e639d1ad35ab5db0bb9cd6963f534f5af2482cd.
 - FAIL during development, corrected. An initial ordering example was below clipping. Increased fixture gain and checked both orders against independent formulas. The first generator used clip length as source ID. It now reads the source field from preview records.
@@ -53,10 +53,10 @@ python tests/fixtures/generate_routing.py "$d/bin/kj-headless.exe" "$out/songs"
 & $provider --verify-retained "$out/probe"
 $env:PYTHONPATH = "$PWD/services/mcp"
 $py = '.local/mcp-venv/Scripts/python.exe'
-& $py services/mcp/tests/channel_rack_workflow.py --desktop $exe --reports "$out/rack"
-& $py services/mcp/tests/vst3_workflow.py --desktop $exe --fixture $fixture --reports "$out/vst3"
-& $py services/mcp/tests/provider_workflow.py --desktop $provider --reports "$out/provider"
-& $py services/mcp/tests/retained_workflow.py --desktop $provider --reports "$out/retained"
+& $py tests/mcp/channel_rack_workflow.py --desktop $exe --reports "$out/rack"
+& $py tests/mcp/vst3_workflow.py --desktop $exe --fixture $fixture --reports "$out/vst3"
+& $py tests/mcp/provider_workflow.py --desktop $provider --reports "$out/provider"
+& $py tests/mcp/retained_workflow.py --desktop $provider --reports "$out/retained"
 ~~~
 
 ## Group-only close regression

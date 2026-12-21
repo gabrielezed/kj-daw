@@ -57,7 +57,7 @@ $headless = "$build/bin/kj-headless.exe"
 $reports = "$PWD/.local/reports/native-production-repeat"
 Start-Process $desktop -ArgumentList '--verify-production-device', "$reports/device" -WindowStyle Hidden -Wait
 $env:PYTHONPATH = "$PWD/services/mcp"
-& .local/mcp-venv/Scripts/python.exe services/mcp/tests/production_workflow.py --desktop $desktop --headless $headless --reports "$reports/mcp"
+& .local/mcp-venv/Scripts/python.exe tests/mcp/production_workflow.py --desktop $desktop --headless $headless --reports "$reports/mcp"
 & $headless render tests/fixtures/copper-coast.kj "$reports/copper-coast.wav" --stereo
 & $headless analyze tests/fixtures/copper-coast.kj --stereo
 ```

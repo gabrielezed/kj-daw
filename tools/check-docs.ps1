@@ -24,7 +24,7 @@ Write-Output "Checked $checked relative documentation links."
 # Stale references mislead agents more than missing ones, so each class below fails the check.
 $problems = @()
 $adrs = @{}
-foreach ($record in Get-ChildItem -LiteralPath (Join-Path $root 'docs/decisions') -Filter '0*.md' -File) {
+foreach ($record in 'docs/decisions', 'docs/archive' | ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $root $_) -Filter '0*.md' -File }) {
     $adrs['ADR-' + $record.Name.Substring(1, 3)] = $true
 }
 $paths = 0

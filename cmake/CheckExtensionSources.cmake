@@ -1,5 +1,6 @@
 file(GLOB_RECURSE sources LIST_DIRECTORIES false
-    "${SOURCE}/modules/*.cpp" "${SOURCE}/modules/*.hpp" "${SOURCE}/services/mcp/kj_mcp/*.py")
+    "${SOURCE}/modules/*.cpp" "${SOURCE}/modules/*.hpp" "${SOURCE}/services/mcp-worker/cmd/*.go"
+    "${SOURCE}/services/mcp-worker/internal/*.go")
 foreach(path IN LISTS sources)
     file(RELATIVE_PATH relative "${SOURCE}" "${path}")
     if(relative MATCHES "^modules/compatibility/(legacy_instruments[.]cpp|include/kj/legacy_instruments[.]hpp)$" OR

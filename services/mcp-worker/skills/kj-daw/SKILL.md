@@ -5,7 +5,7 @@ description: Operate a running KJ DAW desktop session through the kj MCP server 
 
 # Working in KJ through MCP
 
-The `kj` MCP server (`services/mcp`, `python -m kj_mcp`) talks to one open KJ desktop on Windows. The desktop owns the project, history, plug-ins and audio. You only propose and apply checked transactions, and the musician approves access in KJ.
+The `kj` MCP server is the standalone `kj-mcp` executable. It talks to one open KJ desktop on Windows. The desktop owns the project, history, plug-ins and audio. You only propose and apply checked transactions, and the musician approves access in KJ.
 
 ## Connect
 
@@ -15,7 +15,7 @@ The `kj` MCP server (`services/mcp`, `python -m kj_mcp`) talks to one open KJ de
    - editing: add `project.write`
    - playback: `transport.read`, and `transport.control` to play, pause, stop or seek
    - audio: `audio.render` and `audio.analyze` for temporary renders and measurements
-3. Tell the musician to open **Session → Review Connection Request** and allow it. Poll `kj_session_status` until the state is `authorized`. Do not resend the request while it is pending, because it expires after 60 seconds.
+3. Tell the musician to open **Session → Review Connection Request** and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending, because it expires after 60 seconds.
 
 ## Read before you write
 

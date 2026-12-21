@@ -9,7 +9,7 @@ Ubuntu 24.04 container, GCC 13 with `-Werror`, CMake 3.28, Ninja, Catch2 3.8.1 a
 - PASS `release` preset, 11/11 CTests, including the new `[compensation]` cases in [compensation tests](../../tests/unit/compensation.cpp): the ADR example (19, 31, 7 and 5 frames give a 12-frame send edge, a 19-frame direct edge and D = 43), bypass at zero with no allocation, impulse alignment for block sizes 1, 7, 64 and 256, an exact `[A, B)` excerpt including its last sample, a direct track and a send against a delayed group, constant-time delay-line reset without replay and the 65,536-frame limit.
 - PASS `asan-ubsan` preset, all CTests.
 - PASS Linux desktop Debug build with tests under Xvfb, 16/16 CTests. The new `compensation-transport-workflow` drives the real transport callback with a fake device at 8 kHz and 64-frame blocks and an owner-affine 300-frame delay. Play holds explicitly silent output and the cursor until the owner clears history, exactly once and on the owner thread. A seek while both impulses are still inside the plug-in and the compensation line produces only silence afterwards. Restart presents the two paths as one impulse at output frame D + 10. A mutation that skipped the owner clear failed the workflow.
-- NOT RUN here: Windows MSVC builds, the MCP workflows (including the new `kj_transport_latency` checks in [transport workflow](../../services/mcp/tests/transport_workflow.py)), VST3 fixtures and hardware. CI covers the Windows builds and MCP workflows.
+- NOT RUN here: Windows MSVC builds, the MCP workflows (including the new `kj_transport_latency` checks in [transport workflow](../../tests/mcp/transport_workflow.py)), VST3 fixtures and hardware. CI covers the Windows builds and MCP workflows.
 
 ## Manual Windows checks for the owner
 

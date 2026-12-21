@@ -1,6 +1,6 @@
 # ADR-045 Native MCP worker
 
-Status: proposed. Owner acceptance pending. Supersedes [ADR-009](0009-mcp-same-session-adapter.md) on migration. [Issue #56](https://github.com/gabrielezed/kj-daw/issues/56) defines the acceptance gates.
+Status: proposed. Owner acceptance pending. Supersedes [ADR-009](../archive/0009-mcp-same-session-adapter.md). [Issue #56](https://github.com/gabrielezed/kj-daw/issues/56) defines the acceptance gates.
 
 ## Decision
 
@@ -18,4 +18,4 @@ Generate tools at runtime from typed live methods, command profiles and history 
 
 ## Migration
 
-Keep Python and its CI until both servers pass the same Windows stdio workflows, including authorization, recovery and audio. Verify Claude Code and Codex against the standalone binary and an independently updated worker against an unchanged compatible desktop. Move the skill and verification harness, replace installation guidance, then retire the Python implementation and archive ADR-009. Revisit the live schema when a new record grammar cannot be expressed additively.
+Done. The Python adapter stayed until both servers passed the same Windows stdio workflows in CI, including authorization, recovery and audio. It is now removed. The workflows remain in `tests/mcp` as an independent Python SDK client, test-only, and CI runs them against the worker alone. The agent skill lives beside the worker. Revisit the live schema when a new record grammar cannot be expressed additively.

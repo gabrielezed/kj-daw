@@ -1,13 +1,15 @@
-# Run the same independent SDK workflows for the default adapter or KJ_MCP_SERVER.
+# Run the independent SDK workflows against a built kj-mcp worker and real desktop processes.
 param(
     [Parameter(Mandatory)][string]$Build,
     [Parameter(Mandatory)][string]$Configuration,
     [Parameter(Mandatory)][string]$Reports,
+    [Parameter(Mandatory)][string]$Server,
     [string]$Python = 'python',
     [string[]]$Workflows = @('conformance','live','vst3','transport','pattern','timing','production',
                              'provider','assets','history','channel_rack','render_analysis','retained')
 )
 $ErrorActionPreference = 'Stop'
+$env:KJ_MCP_SERVER = (Resolve-Path -LiteralPath $Server).Path
 foreach ($name in $Workflows) {
     Write-Host "Running MCP $name"
     $desktop = "$Build/kj-desktop_artefacts/$Configuration/KJ.exe"
@@ -29,9 +31,9 @@ foreach ($name in $Workflows) {
         $options += @('--gui', $gui.FullName)
     }
     if ($name -eq 'conformance') {
-        & $Python services/mcp/tests/conformance.py
+        & $Python tests/mcp/conformance.py
     } else {
-        & $Python "services/mcp/tests/${name}_workflow.py" @options
+        & $Python "tests/mcp/${name}_workflow.py" @options
     }
     if ($LASTEXITCODE) { throw "MCP $name failed ($LASTEXITCODE)" }
 }

@@ -31,7 +31,7 @@ The desktop example menu and fixture paths are assembled in `apps/desktop/exampl
 3. Register the static descriptor in `apps/composition/devices.cpp` and link its target to `kj_application_devices`. Extend a test composition separately for a test-only device.
 4. Run CTest labels `architecture`, `contract`, `persistence`, `audio` and `desktop`, then the scoped SDK client. The generic project, commands, format writer, API, audio host, transport, editor, mixer and MCP adapter require no provider-specific changes.
 
-The third-provider proof adds `tests/providers/test_provider.hpp`, `tests/providers/test_provider.cpp`, `tests/providers/provider_tests.cpp`, `tests/providers/desktop.cpp` and `services/mcp/tests/provider_workflow.py`. Registration and execution use `tests/CMakeLists.txt`, `cmake/KJDesktop.cmake` and `.github/workflows/ci.yml`. The test catalog includes a boolean, a continuous amplitude and a sparse choice with values 7, 32 and −4. The normal application catalog ships only the explicitly composed production providers.
+The third-provider proof adds `tests/providers/test_provider.hpp`, `tests/providers/test_provider.cpp`, `tests/providers/provider_tests.cpp`, `tests/providers/desktop.cpp` and `tests/mcp/provider_workflow.py`. Registration and execution use `tests/CMakeLists.txt`, `cmake/KJDesktop.cmake` and `.github/workflows/ci.yml`. The test catalog includes a boolean, a continuous amplitude and a sparse choice with values 7, 32 and −4. The normal application catalog ships only the explicitly composed production providers.
 
 ## Retained track extension
 
