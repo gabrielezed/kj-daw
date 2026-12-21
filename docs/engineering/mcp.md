@@ -2,7 +2,7 @@
 
 ## Install and launch
 
-Put `kj-mcp.exe` in a stable location on Windows x64. If you have the source tree, build it from `services/mcp-worker` with `go build -o kj-mcp.exe ./cmd/kj-mcp` using the Go version in `go.mod`. The client launches this one executable over stdio. Musicians need no Go or Python installation. The executable needs no arguments, working directory, port or credentials. Stdout carries MCP messages and stderr carries diagnostics.
+The Windows package `KJ-windows-x64-release` from CI contains `kj-mcp.exe` next to `KJ.exe`, with the agent skill in `skills/kj-daw`. Keep the folder in a stable location on Windows x64. If you have the source tree instead, build it from `services/mcp-worker` with `go build -o kj-mcp.exe ./cmd/kj-mcp` using the Go version in `go.mod`. The client launches this one executable over stdio. Musicians need no Go or Python installation. The executable needs no arguments, working directory, port or credentials. Stdout carries MCP messages and stderr carries diagnostics.
 
 Start KJ and open your project. The desktop owns authorization, playback and edits. The worker connects to one local Windows pipe, verifies the server PID and keeps its ticket in memory. A new process needs fresh approval. You can update the worker independently. A `version` error at connect means the desktop and worker need compatible live protocol, operation API, method schema and extensions (currently v1). A desktop predating typed methods needs an update. See [ADR-045](../decisions/0045-native-mcp-worker.md), [verification](../verification/windows-mcp.md) and the [agent skill](../../services/mcp-worker/skills/kj-daw/SKILL.md).
 
@@ -25,7 +25,7 @@ claude mcp add kj -- C:\path\kj-mcp.exe
 
 ## Agent skill
 
-Copy the folder `services/mcp-worker/skills/kj-daw` to `.claude/skills/` for Claude Code or `.agents/skills/` for [Codex](https://developers.openai.com/codex/skills), in the project or in your home directory. It teaches the client the workflow below.
+Copy the folder `skills/kj-daw` from the package, or `services/mcp-worker/skills/kj-daw` from the source tree, to `.claude/skills/` for Claude Code or `.agents/skills/` for [Codex](https://developers.openai.com/codex/skills), in the project or in your home directory. It teaches the client the workflow below.
 
 ## Approve a session
 

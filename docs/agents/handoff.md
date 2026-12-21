@@ -15,7 +15,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 ## Next candidates
 
 - SCRIPT-001 runtime evaluation, which needs an owner decision on the candidate runtimes.
-- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): the Go worker `kj-mcp` replaced the Python adapter. Next: ship it with the installer. ADR-045 is accepted. An interactive Claude Code or Codex session ([setup](../engineering/mcp.md)) awaits the owner.
+- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): the Go worker `kj-mcp` replaced the Python adapter. ADR-045 is accepted. The CI Windows package ships it with its skill. Next: a model-driven musical task ([record](../verification/windows-mcp.md)), then native consent by the owner.
 - Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)), per-chop pitch and stretch ([issue #40](https://github.com/gabrielezed/kj-daw/issues/40)).
 
 ## Owner checks still open
