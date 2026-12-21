@@ -49,7 +49,7 @@
 | [ADR-046](0046-authorized-audio-asset-import.md) | Authorized audio asset import behind `assets.import` scope and desktop confirmation | Proposed, implemented, #71 |
 | [ADR-047](0047-windowed-render-budgets.md) | Windowed render budgets, bounded processor pre-roll and descriptive limit errors | Proposed, AUDIO-004 (#74) |
 | [ADR-048](0048-audio-only-tracks.md) | Audio-only tracks through a reserved device type | Proposed, implemented, UX-003 |
-| [ADR-049](0049-vst3-process-isolation.md) | Per-instance VST3 child, measured audio transport and fault policy | Proposed, effects partially implemented, PLUGIN-002 |
+| [ADR-049](0049-vst3-process-isolation.md) | Per-instance VST3 child, measured audio transport and fault policy | Proposed, effects implemented, PLUGIN-002 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

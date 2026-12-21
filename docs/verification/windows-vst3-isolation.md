@@ -2,6 +2,64 @@
 
 [ADR-049](../decisions/0049-vst3-process-isolation.md) is proposed. The Windows desktop isolates retained effect admission, processing and offline instances. Instruments and original editors still run in KJ. A verification executable exercises the production catalog as well as a separate measurement composition.
 
+## Desktop recovery and public API
+
+Source `fe2de67dd3443eff8d1c3328f026f353b7eafbdb`. Windows x64 Release with MSVC 19.44, JUCE 8.0.13 and the [commands below](#reproduce). The [MCP workflow](../../tests/mcp/vst3_workflow.py) connects two clients to a real verification workspace over the live pipe. A test endpoint drives the desktop callback at 48 kHz with 512-frame buffers. Only the fixture observes the one-shot failure events. The FX control and live operation use the production transport.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cmake --build --preset desktop-release --parallel 6` and `ctest --preset desktop-release -L vst3` | PASS | Six tests. The isolated and local PCM16 exports again matched byte for byte with the SHA-256 below. The two-track graph check compares every surviving sample with the unaffected path. The five-second watchdog and crash leave no WAV. |
+| `ctest --preset desktop-release -LE vst3` | PASS | All 21, including the live desktop. The portable effect test checks silence after rebuild, independent offline state, receipt of audio after replacement and refusal to swap during consumption. |
+| `tools/test-mcp.ps1` | PASS | All 14 workflows including VST3 recovery. `session.describe` and all three list reads agree on mode, identity, generation, fault, reason and counters. A read-only client receives a permission error. Wrong type, stale generation and healthy targets fail. The accepted runtime operation reports `restarting`. |
+| Crash in process, exit 71 | PASS | `recovery.json` recorded generation 2 faulted, one fault and one underrun. Playback advanced from tick 40 to 266. The insert produced silence. MCP restored the committed 0.25 gain in generation 3, with measured master peak 0.0625. |
+| Hang in process | PASS | Generation 3 hung, cumulative faults and underruns both 2. Playback advanced from tick 1392 to 1658. The FX Restart control restored the same peak in generation 4. |
+| Save, history and bypass | PASS | Save while faulted, reopen and compare the complete project. Revision, dirty state, undo and redo availability survive both restarts. Undo removes the committed gain, redo restores the snapshot. Reopen in the workspace and bypass from the FX row, preserving slot ID and state. |
+| `go test -count=1 ./...` and `python -m unittest discover -s tests/mcp` | PASS | Worker and Python tests. |
+| `pwsh -File tools/generate-agent-state.ps1 -Headless .local/build/desktop-msvc/bin/kj-headless.exe` and `pwsh -File tools/check-docs.ps1` | PASS | Generated inventories unchanged. The new action is a runtime selector discovered with routing. |
+| Hardware deadline compliance, commercial chains, instrument and editor isolation | NOT RUN | A synthetic endpoint proves transport and session behavior. Original editors and instruments still execute in KJ. |
+
+The full-period Release probe measured synchronous effect round-trip p99 of 23.6 / 25.0 / 32.8 µs at 64 / 128 / 256 frames. No full-period misses in these rows. The 128-frame maximum reached 2340.9 µs, above the 2000 µs shared live budget. Single-instance measurements cannot certify a loaded graph.
+
+FAIL during development on the working tree after `c80646c`. MSVC rejected a hidden helper name in the FX panel. Qualifying the call fixed the build. The Release checks above include that correction.
+
+[Linux Release and ASan/UBSan at `fe2de67`](https://github.com/gabrielezed/kj-daw/actions/runs/50890348298) both **FAIL** at compile time. Catch2 decomposed a float comparison with an integer literal, triggering GCC `-Werror=conversion`. The only change in `6db10bd1254695d9deab20a0835da9f71755e528` was to use `0.f` in that assertion. Local MSVC Release `cmake --build --preset desktop-release --target kj-tests --parallel 6` and `ctest --preset desktop-release -R '^unit$|isolation-protocol'` **PASS** on the corrected source. Both Windows jobs for `fe2de67` were superseded by this push. Three consecutive Release repetitions of `tests/mcp/vst3_workflow.py --recovery-only` on `6db10bd` also **PASS**. Use the same desktop, ABI fixture paths and worker as `tools/test-mcp.ps1`.
+
+[CI on the corrected source `6db10bd`](https://github.com/gabrielezed/kj-daw/actions/runs/50891005959)
+
+| Check | Result | Command and scope |
+| --- | --- | --- |
+| [Linux Release](https://github.com/gabrielezed/kj-daw/actions/runs/50891005959/job/157087603345) | PASS | `ctest --preset release` passed all 13, including the callback dependency audit and portable protocol. |
+| [Linux ASan/UBSan](https://github.com/gabrielezed/kj-daw/actions/runs/50891005959/job/157087603460) | PASS | `ctest --preset asan-ubsan` passed all 12. |
+| [Worker](https://github.com/gabrielezed/kj-daw/actions/runs/50891005959/job/157087603454) | PASS | `go vet ./...`, `go test ./...`, `go test -race ./...` and cross-builds. |
+| [Windows package](https://github.com/gabrielezed/kj-daw/actions/runs/50891005959/job/157087603187) | PASS | `cmake --build .local/build/package --config Release --target kj-desktop` with `BUILD_TESTING=OFF`. |
+| [Windows MSVC Debug](https://github.com/gabrielezed/kj-daw/actions/runs/50891005959/job/157087602664) | FAIL | `ctest --test-dir .local/build/msvc-debug -C Debug --output-on-failure` reported a fault in `vst3-isolation-faults`. The other 26 tests passed. MCP was blocked by this failure. |
+
+### Debug startup stack
+
+Local Debug reproduced the failure on `6db10bd`. A temporary exception trace identified `0xc00000fd` (stack overflow) in `__chkstk` on entry to `export_wave`. MSVC Debug reserved the stack space of multiple verification workspaces in `KJApplication::initialise` even on early exit. The extra fixture workspace reduced the space available to the nested export. `afe89c1cff27822f9a13c766ab60ebd098fc837d` gives each verification workspace heap ownership for its original scope. No diagnostic handler, stack limit change or export workaround ships.
+
+| Check on `afe89c1` | Result | Scope |
+| --- | --- | --- |
+| Local MSVC Debug `ctest --test-dir .local/build/fxdebug -R vst3-isolation-faults --output-on-failure` | PASS | 110.80 s. Both WAV files again had the SHA-256 below. |
+| Local MSVC Debug `tests/mcp/vst3_workflow.py --recovery-only` | PASS | The same live crash, hang, save, reopen, recovery and bypass assertions passed. |
+| Local MSVC Release `cmake --build --preset desktop-release --parallel 6`, `ctest --preset desktop-release -L vst3` and `-LE vst3` | PASS | All 27 tests, including the desktop verification modes sharing the startup frame. |
+| Local Release `tools/test-mcp.ps1` and `tools/generate-agent-state.ps1` | PASS | All 14 workflows. Generated agent state and desktop actions unchanged. |
+| [Linux Release](https://github.com/gabrielezed/kj-daw/actions/runs/50895164853/job/157101314630) and [ASan/UBSan](https://github.com/gabrielezed/kj-daw/actions/runs/50895164853/job/157101314710) | PASS | Both Linux command sequences under [Reproduce](#reproduce). |
+| [Worker](https://github.com/gabrielezed/kj-daw/actions/runs/50895164853/job/157101314556) and [package](https://github.com/gabrielezed/kj-daw/actions/runs/50895164853/job/157101314821) | PASS | Same worker and Windows packaging commands as above. |
+| [Windows MSVC Debug](https://github.com/gabrielezed/kj-daw/actions/runs/50895164853/job/157101313967) | PASS | `ctest --test-dir .local/build/msvc-debug -C Debug --output-on-failure` passed all 27 tests, including `vst3-isolation-faults` in 101.10 s. `tools/test-mcp.ps1` passed including the effect crash, hang, runtime restart and FX recovery. |
+| Documentation | PASS | `pwsh -File tools/check-docs.ps1` on the accompanying record and `git diff --check`. |
+
+The `afe89c1` Windows CI timing repeat used 512 blocks per row at 48 kHz. Neither mode missed a full period. Synchronous FX startup took 3.90–3.91 s. Measurements are in microseconds.
+
+| Fixture | Frames | Synchronous round trip p99 / max | Pipeline service p99 / parent p99 |
+| --- | ---: | ---: | ---: |
+| Effect | 64 | 112.0 / 409.6 | 102.7 / 22.8 |
+| Effect | 128 | 240.0 / 399.3 | 118.5 / 38.6 |
+| Effect | 256 | 215.1 / 393.5 | 184.1 / 45.2 |
+| Instrument | 64 | 170.8 / 256.0 | 151.6 / 32.7 |
+| Instrument | 128 | 252.9 / 411.6 | 177.5 / 32.4 |
+| Instrument | 256 | 266.4 / 323.0 | 220.1 / 50.2 |
+
 ## Production effect checkpoint
 
 Source `b77cefbf0ca27e45b6c34d5d6c4710d303e5df34`, Windows x64 Release, MSVC 19.44, JUCE 8.0.13. The local CMake and CTest commands are under [Reproduce](#reproduce). The baseline experiment below predates protocol v2.
@@ -22,7 +80,7 @@ Source `b77cefbf0ca27e45b6c34d5d6c4710d303e5df34`, Windows x64 Release, MSVC 19.
 | [Linux ASan/UBSan](https://github.com/gabrielezed/kj-daw/actions/runs/50835215217/job/156892610246) | PASS | All 12 tests including portable isolation under both sanitizers. |
 | [MSVC Debug](https://github.com/gabrielezed/kj-daw/actions/runs/50835215217/job/156892610132) | PASS | `ctest --test-dir .local/build/msvc-debug -C Debug --output-on-failure` passed all 27 tests including desktop and live. MCP workflows passed. |
 | [Windows package](https://github.com/gabrielezed/kj-daw/actions/runs/50835215217/job/156892610187) | PASS | `cmake --build .local/build/package --config Release --target kj-desktop` with `BUILD_TESTING=OFF`. |
-| Real desktop fault, runtime Restart, MCP observation and recovery | NOT RUN | The graph harness drives `mix_stereo` directly. The explicit restart check uses the probe link. Public health, safe workspace recovery and restart are pending. |
+| Real desktop fault, runtime Restart, MCP observation and recovery | NOT RUN | The graph harness drives `mix_stereo` directly. The explicit restart check uses the probe link. See the later [desktop recovery checks](#desktop-recovery-and-public-api). |
 | Concurrent full-chain pressure, hardware deadlines, owner listening, commercial devices, remote editors and job-specific fault injection | NOT RUN | Per-process limits and one fixture do not establish end-to-end capacity or compatibility. |
 
 FAIL during development before `b77cefb`. The first deadline test supplied an invalid scalar to a processor insert. Passing the required zero fixed setup and allowed the split assertions to run.
@@ -85,20 +143,29 @@ Use the [MSVC environment](../agents/environment.md). The local build reused the
 ```powershell
 ./tools/ci-enter-msvc.ps1
 cmake --preset desktop-release
-cmake --build --preset desktop-release --parallel 5
+cmake --build --preset desktop-release --parallel 6
 ctest --preset desktop-release -L vst3
 ctest --preset desktop-release -LE vst3
 Get-Content .local/build/desktop-msvc/isolation.tsv
 Get-Content .local/build/desktop-msvc/isolation-faults.txt
+cmake -G Ninja -B .local/build/fxdebug -DKJ_BUILD_DESKTOP=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build .local/build/fxdebug --target kj-desktop kj-vst3-abi-fixture_VST3 kj-vst3-effect-fixture_VST3 --parallel 6
+ctest --test-dir .local/build/fxdebug -R vst3-isolation-faults --output-on-failure
 Push-Location services/mcp-worker
 go test -count=1 ./...
 go build -o ../../.local/kj-mcp.exe ./cmd/kj-mcp
 Pop-Location
 python -m unittest discover -s tests/mcp
+$env:KJ_MCP_SERVER = (Resolve-Path .local/kj-mcp.exe).Path
+$d = '.local/build/fxdebug'
+python tests/mcp/vst3_workflow.py --desktop "$d/kj-desktop_artefacts/Debug/KJ.exe" `
+    --fixture "$d/kj-vst3-abi-fixture_artefacts/Debug/VST3/KJ ABI Instrument.vst3" `
+    --effect "$d/kj-vst3-effect-fixture_artefacts/Debug/VST3/KJ ABI Effect.vst3" `
+    --reports .local/reports/fxdebug --recovery-only
 $build = '.local/build/desktop-msvc'
 New-Item -ItemType Directory -Force "$build/bin/Release"
 Copy-Item "$build/bin/kj-headless.exe" "$build/bin/Release/kj-headless.exe"
-./tools/test-mcp.ps1 -Build $build -Configuration Release -Reports .local/reports/mcp-final -Server .local/kj-mcp.exe
+./tools/test-mcp.ps1 -Build $build -Configuration Release -Reports .local/reports/mcp-step5 -Server .local/kj-mcp.exe
 ```
 
 ```sh

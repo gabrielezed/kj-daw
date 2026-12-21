@@ -25,7 +25,7 @@ All methods use the [live v1 envelope](live-protocol.md) and exact session ID. `
 | `transport.stop` | None | `transport.control` | Stops and seeks to zero. Already stopped at zero is a no-op. |
 | `transport.seek` | Integer `positionTicks` | `transport.control` | Seeks within the inclusive project extent, preserving activity except at the end. An ended transport becomes paused when repositioned. |
 
-Successful controls return `accepted`, `changed` and a `transport` snapshot. Acceptance confirms control-thread execution. Use status to observe progress. Queries do not open a device, play sound or change the project. Unauthorized calls return `permission` or the normal session/grant error. Out-of-extent seeks return `invalid`. Playback from an empty project returns `empty` without attempting to open a device. Device and plan failures return `device` and `plan`. An active device can have no playable plan, and a clip extent containing no notes can play silence.
+Successful playback controls return `accepted`, `changed` and a `transport` snapshot. Acceptance confirms control-thread execution. Use status to observe progress. Queries do not open a device, play sound or change the project. Unauthorized calls return `permission` or the normal session/grant error. Out-of-extent seeks return `invalid`. Playback from an empty project returns `empty` without attempting to open a device. Device and plan failures return `device` and `plan`. An active device can have no playable plan, and a clip extent containing no notes can play silence.
 
 The snapshot contains `session`, exact decimal-string musical `revision`, `state` (`stopped`, `playing`, `paused`, `ended`), decimal-string `generation`, `positionTicks`, `positionSource` (`requested` or `processed`), integrated `elapsedMillis`, `ticksPerQuarter`, `extentTicks`, `planAvailable` and a nullable error. `milliBpm` is the effective tempo at the accepted tick and aliases `effectiveMilliBpm`. `initialMilliBpm` is the tempo at zero and `variableTempo` indicates a map with additional points. `musicalPosition` provides bar, beat, tick within beat, bar interval and active signature. The generation is a wrapping 31-bit equality marker for control and plan changes. Natural progression and end are callback observations. Processed position is measured before device latency. Seek, pause and stop never change musical revision, allocator, dirty state, undo, redo or files.
 
@@ -34,6 +34,20 @@ Publishing a new occurrence schedule preserves the accepted musical tick and mar
 Device status reports `state` (`uninitialized`, `inactive`, `active`, `failed`), `available` (an open output), `sampleRateHz`, `blockFrames`, `outputChannels`, `playbackReady` and `error`. Inactive dimensions are zero. No query probes other hardware.
 
 Runtime side effects use a request sequence separate from musical writes. Per grant, the latest exact request ID and payload can return its retained receipt. Reusing the ID with different content or submitting an older ID returns `duplicate_request`. Reads do not consume this sequence. A cancellation observed before desktop admission removes the request. An admitted operation can finish despite a lost reply. The MCP adapter returns `runtime_uncertain` for uncertain delivery and never resends automatically. Observe the transport before deciding on a new operation.
+
+## Effect hosting v1
+
+The hello and discovery metadata advertise `hostingVersion: 1`. With `project.read` the current `session.describe`, `resources.tracks`, `routing.list` and `plugins.list` replies carry that flag and a top-level `hosting` array. It covers the live schedule independently of page boundaries. Historical snapshots never borrow current health. Read again even at the same revision. A bypassed or inactive insert has no running instance. The array excludes offline processors and editor windows.
+
+| Field | Meaning |
+| --- | --- |
+| `channelId`, `slotId`, `type` | Decimal-string track, group or master (`"0"`) and slot, plus the stable device type. Slot `"0"` means the retained track instrument. |
+| `generation` | Decimal-string instance token scoped to the current session. Compare for equality, never infer from the musical revision. |
+| `mode`, `state` | Processing mode `isolated` or `in-process`. States are `starting`, `running`, `faulted`, `hung` and `restarting`. |
+| `reason`, `faults`, `underruns` | Empty or bounded host diagnostic without paths, and decimal-string counters for this slot lifetime. One continuous outage counts once. |
+| `restartable` | The current slot is failed and eligible for a new attempt. Caller permissions still apply. |
+
+The `api.discover-routing` live method table includes `transport.restart-effect channelId slotId "type" generation`. The grant needs `project.read`, `transport.read` and `transport.control`. The normal session and ticket checks precede identity checks. Supplying another type, a stale generation, a bypassed slot, a healthy instance or a busy host fails with `conflict`. Extra arguments and bodies are rejected. Only one restart prepares at once. The result carries `accepted`, `session`, `revision` and hosting records. Acceptance starts work. Poll until the generation changes and verify `running`. On an uncertain reply observe before acting. A failed attempt remains silent. No project revision, dirty flag, history or file changes. The same action drives the FX row. The MCP worker groups this method under `kj_transport_control`.
 
 ## Interactive playtest
 

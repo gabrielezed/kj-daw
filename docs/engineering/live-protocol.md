@@ -57,6 +57,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `patterns.list` | `revision offset limit` | Read. Pattern `id`, `name`, `length` and `laneCount`. |
 | `pattern-lanes.list` | `revision patternId offset limit` | Read. Ordered lane `id`, `name`, `trackId` and `sourceId`. |
 | `pattern-placements.list` | `revision offset limit` | Read. Placement `id`, `patternId` and absolute `start`. |
+| `transport.restart-effect` | `channelId slotId "type" generation` | Requires `project.read` and `transport.control`. [Effect hosting v1](live-transport.md#effect-hosting-v1) uses the runtime request sequence. Discover in `api.discover-routing`. |
 | `transport.loop-pattern` | `patternId` | Requires `transport.control`. Starts a transient loop at pattern tick zero and returns the transport receipt. |
 | `midi.notes.list` | `revision clipId offset limit` | Read. The clip's source note `id`, source-relative `start`, `duration`, `pitch` and `velocity`. |
 | `sources.list` | `revision offset limit` | Read. Source `id`, `name`, `length`, reference count `uses` including lane bindings, and `noteCount`. |
