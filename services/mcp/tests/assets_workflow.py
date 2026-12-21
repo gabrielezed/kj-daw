@@ -272,7 +272,7 @@ async def run(args):
 
             schema = await tool("discover_operations", assets=True)
             assert len(schema["operations"]) == 49
-            assert len((await tool("discover_operations", routing=True))["operations"]) == 98
+            assert len((await tool("discover_operations", routing=True))["operations"]) == 99
             assert len((await tool("discover_operations", devices=True))["operations"]) == 46
             provider = next(row for row in schema["instrumentTypes"] if row["audioBindings"])
             binding = provider["audioBindings"][0]

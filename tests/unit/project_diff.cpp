@@ -75,6 +75,7 @@ TEST_CASE("Project diff sees every modeled field", "[unit]") {
         [](Project& p) { p.name = "Other"; },
         [](Project& p) { p.master_gain = -100; },
         [](Project& p) { p.tempos[0].milli_bpm = 90'000; },
+        [](Project& p) { p.tempos[0].ramp = true; },
         [](Project& p) { p.meters[0].meter.numerator = 3; },
         [](Project& p) { p.meters[0].meter.denominator = 8; },
         [](Project& p) { p.assets[0].name = "Renamed"; },

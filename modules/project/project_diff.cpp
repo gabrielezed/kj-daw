@@ -120,6 +120,7 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         auto& e = b.add("tempo", "tempo:" + number(tempo.id.value));
         Builder::set(e, "start", number(tempo.start.value));
         Builder::set(e, "milliBpm", number(tempo.milli_bpm));
+        Builder::set(e, "ramp", boolean(tempo.ramp));
     }
     for (const auto& meter : project.meters) {
         auto& e = b.add("meter", "meter:" + number(meter.id.value));
