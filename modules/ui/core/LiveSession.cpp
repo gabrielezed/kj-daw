@@ -1,7 +1,9 @@
 #include "LiveSession.hpp"
 #include "../transport/Transport.hpp"
+#include "../workspace/AudioImport.hpp"
 
 #include <kj/api.hpp>
+#include <kj/asset_media.hpp>
 #include <kj/records.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
@@ -86,6 +88,7 @@ enum Method {
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
     timing_position, device_query, selection, preview, commit, undo, redo, history_discover, history_invoke, history_snapshot,
+    assets_import, assets_import_status, assets_import_cancel,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
@@ -93,7 +96,8 @@ enum Method {
 };
 
 constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
-    "audio.render", "audio.analyze", "history.read", "history.checkpoint", "history.manage", "history.restore"};
+    "audio.render", "audio.analyze", "history.read", "history.checkpoint", "history.manage", "history.restore",
+    "assets.import"};
 constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u, audio_render_scope = 32u;
 
 unsigned scope_for(std::string_view name) {
@@ -120,6 +124,8 @@ unsigned parse_scopes(std::string_view fields) {
         ((scopes & scope_for("history.read")) && !(scopes & project_read)) ||
         ((scopes & scope_for("history.restore")) && !(scopes & project_write)))
         throw Error(ErrorCode::invalid, "History requires project.read and history.read, restore also requires project.write");
+    if ((scopes & scope_for("assets.import")) && !(scopes & project_write))
+        throw Error(ErrorCode::invalid, "Asset import requires project.write and project.read");
     return scopes;
 }
 
@@ -179,6 +185,9 @@ constexpr struct MethodInfo {
     {"history.discover", "project.read", ""},
     {"history.invoke", "history.read", "action baseRevision [token] [fields]"},
     {"history.snapshot", "history.read", "query checkpoint baseRevision [parent] offset limit"},
+    {"assets.import", "assets.import", "baseRevision \"path\" \"name\""},
+    {"assets.import-status", "assets.import", "importId"},
+    {"assets.import-cancel", "assets.import", "importId"},
     {"runtime.discover", "authorized", ""},
     {"transport.status", "transport.read", ""},
     {"device.status", "device.read", ""},
@@ -228,7 +237,7 @@ var field(const char* name, const char* type, bool optional = false) {
     }
     if (kind == "string")
         out.setProperty("maxUtf8Bytes", key == "label" ? 64 : key == "operation" ? 96 :
-            key == "arguments" ? 160 : int(max_version_name_bytes));
+            key == "arguments" ? 160 : key == "path" ? 512 : int(max_version_name_bytes));
     if (kind == "batch") {
         out.setProperty("follows", "KJ-EDIT 1");
         out.setProperty("minItems", 1);
@@ -302,6 +311,8 @@ juce::Array<var> method_fields(Method method) {
             if (i != plugins_list) pages.add(var(methods[i].name));
         return {choices("query", pages), field("checkpoint", "digest"), base, field("parent", "id", true), offset, limit};
     }
+    case assets_import: return {base, field("path", "string"), field("name", "string")};
+    case assets_import_status: case assets_import_cancel: return {field("importId", "digest")};
     case transport_seek: return {field("positionTicks", "tick")};
     case transport_pattern_loop: return {field("patternId", "id")};
     case render_submit: return {
@@ -613,6 +624,19 @@ struct LiveSession::Request {
             sample_rate = header.integer<unsigned>();
         }
         if (writing()) base = header.integer<Revision>();
+        if (method == assets_import) {
+            base = header.integer<Revision>();
+            destination = header.name();
+            name_arg = header.name();
+            if (destination.empty() || destination.size() > 512)
+                throw Error(ErrorCode::invalid, "Audio import path must be between 1 and 512 UTF-8 bytes");
+            if (!valid_name(name_arg))
+                throw Error(ErrorCode::invalid, "Invalid audio asset name");
+        }
+        if (method == assets_import_status || method == assets_import_cancel) {
+            audio_id = header.word();
+            if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio import ID");
+        }
         if (method == transport_seek) position = {header.integer<std::int64_t>()};
         if (method == transport_pattern_loop) parent = header.integer<std::uint64_t>();
         if (method == render_submit) {
@@ -691,7 +715,9 @@ juce::String LiveSession::Pairing::scope_description() const {
         "Observe audio output status",
         "Render temporary audio in memory", "Read signal measurements of temporary audio",
         "Read historical music and variants", "Save durable checkpoints", "Create, rename and remove variant references",
-        "Replace working music and reset undo, transport and connections"};
+        "Replace working music and reset undo, transport and connections",
+        "Request import of local audio files with per-file confirmation"};
+    static_assert(labels.size() == scope_names.size());
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
         if (scopes & (1u << i)) requested_labels.add(labels[i]);
@@ -702,6 +728,15 @@ struct LiveSession::Exchange {
     Request request;
     std::promise<var> result;
 };
+
+struct LiveSession::PendingImport {
+    ImportRequest info;
+    std::string owner;
+    Revision base{};
+    StagedAudioImport staged;
+};
+
+LiveSession::~LiveSession() = default;
 
 void LiveSession::start() {
     if (pipe) return;
@@ -718,12 +753,24 @@ void LiveSession::stop() {
     audio.clear();
     grants.clear();
     pairing.reset();
+    import_request.reset();
+    import_outcomes.clear();
     lost.clear();
 }
 
 void LiveSession::remember_loss(const std::string& ticket, const char* reason) {
     lost.push_back({ticket, reason});
     if (lost.size() > 16) lost.pop_front();
+}
+
+void LiveSession::record_import_outcome(ImportOutcome outcome) {
+    import_outcomes.push_back(std::move(outcome));
+    if (import_outcomes.size() > 16) import_outcomes.pop_front();
+}
+
+void LiveSession::drop_imports_for(const std::string& owner) {
+    if (import_request && same_ticket(import_request->owner, owner)) import_request.reset();
+    std::erase_if(import_outcomes, [&](const ImportOutcome& item) { return same_ticket(item.owner, owner); });
 }
 
 void LiveSession::revoke() {
@@ -733,6 +780,8 @@ void LiveSession::revoke() {
     if (pairing) remember_loss(pairing->ticket, "revoked");
     grants.clear();
     pairing.reset();
+    import_request.reset();
+    import_outcomes.clear();
 }
 
 void LiveSession::synchronize() {
@@ -741,6 +790,8 @@ void LiveSession::synchronize() {
         audio.clear();
         grants.clear();
         pairing.reset();
+        import_request.reset();
+        import_outcomes.clear();
         lost.clear();
         session_id = platform::LocalPipe::random_id();
         generation = state.generation;
@@ -750,10 +801,16 @@ void LiveSession::synchronize() {
         remember_loss(pairing->ticket, "expired");
         pairing.reset();
     }
+    if (import_request && now >= import_deadline) {
+        record_import_outcome({import_request->info.id, import_request->owner, "timeout", "timeout",
+            "Audio import confirmation timed out", {}});
+        import_request.reset();
+    }
     std::erase_if(grants, [this, now](const Grant& grant) {
         if (grant.expires > now) return false;
         transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
+        drop_imports_for(grant.client.ticket);
         remember_loss(grant.client.ticket, "expired");
         return true;
     });
@@ -763,6 +820,11 @@ void LiveSession::synchronize() {
 std::optional<LiveSession::Pairing> LiveSession::pending() const {
     if (state.generation != generation || grant_now() >= pairing_deadline) return {};
     return pairing;
+}
+
+std::optional<LiveSession::ImportRequest> LiveSession::pending_import() const {
+    if (state.generation != generation || !import_request || grant_now() >= import_deadline) return {};
+    return import_request->info;
 }
 
 LiveSession::Clock::time_point LiveSession::grant_now() const {
@@ -783,9 +845,51 @@ void LiveSession::decide(const std::string& ticket, bool allow, bool write) {
     else remember_loss(client.ticket, "denied");
 }
 
+void LiveSession::decide_import(const std::string& id, bool allow) {
+    synchronize();
+    if (!import_request || import_request->info.id != id)
+        throw Error(ErrorCode::missing, "The audio import request expired");
+    auto request = std::move(import_request);
+    if (!allow) {
+        record_import_outcome({request->info.id, request->owner, "denied", "import_denied",
+            "Audio import was denied by the musician", {}});
+        return;
+    }
+    try {
+        if (state.view.revision != request->base)
+            throw Error(ErrorCode::conflict, "Working revision changed during import confirmation");
+        const auto content = request->staged.admit(audio_import::convert);
+        const std::array commands{Command{AdmitAudioAsset{request->info.name, content}}};
+        const auto edited = state.commit_result(commands, request->base, 1);
+        const auto asset_id = edited.created_assets.front();
+        const auto& media = content->metadata();
+        auto result = object({
+            {"state", "completed"},
+            {"assetId", number(asset_id.value)},
+            {"name", juce::String::fromUTF8(request->info.name.c_str(), static_cast<int>(request->info.name.size()))},
+            {"sampleRateHz", int(media.rate)},
+            {"channels", int(media.channels)},
+            {"frames", static_cast<juce::int64>(media.frames)},
+            {"digest", juce::String(media.digest)},
+            {"bytes", static_cast<juce::int64>(media.bytes)},
+            {"mediaType", juce::String(media.media_type)},
+            {"revision", number(edited.state.revision)},
+            {"changed", true},
+            {"createdAssets", serialize_ids(edited.created_assets)}
+        });
+        record_import_outcome({request->info.id, request->owner, "completed", {}, {}, std::move(result)});
+    } catch (const Error& error) {
+        record_import_outcome({request->info.id, request->owner, "failed", std::string(code_name(error.code)),
+            error.what(), {}});
+    } catch (const std::exception& error) {
+        record_import_outcome({request->info.id, request->owner, "failed", "internal", error.what(), {}});
+    }
+}
+
 juce::String LiveSession::status() const {
     if (!pipe) return {};
     if (pending()) return "Local access: connection request awaiting review";
+    if (pending_import()) return "Local access: audio import awaiting confirmation";
     if (grants.empty()) return "Local access: waiting for a client";
     return "Local access: " + juce::String(grants.size()) +
         (grants.size() == 1 ? " authorized client" : " authorized clients");
@@ -1040,6 +1144,7 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == disconnect) {
         transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
+        drop_imports_for(grant.client.ticket);
         grants.erase(found);
         return reply(object({{"disconnected", true}}));
     }
@@ -1049,6 +1154,44 @@ juce::var LiveSession::dispatch(const Request& r) {
         return reply(history_result(r, grant.scopes));
     if (r.method >= audio_discover) return dispatch_audio(r, grant);
     const auto& snapshot = state.view;
+    if (r.method == assets_import) {
+        if (r.base != snapshot.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+        if (import_request) throw LiveError{"busy", "Another audio import confirmation is pending"};
+        auto staged = StagedAudioImport::inspect(
+            std::filesystem::path(std::u8string(r.destination.begin(), r.destination.end())), true, true);
+        const auto& info = staged.info();
+        const auto u8_path = info.absolute_path.u8string();
+        const std::string absolute_path(reinterpret_cast<const char*>(u8_path.data()), u8_path.size());
+        const auto import_id = platform::LocalPipe::random_id();
+        import_request = std::make_unique<PendingImport>(PendingImport{
+            {import_id, grant.client.label, grant.client.pid, absolute_path, info.bytes, info.format, r.name_arg},
+            grant.client.ticket, r.base, std::move(staged)});
+        import_deadline = grant_now() + 60s;
+        return reply(object({{"state", "pending"}, {"importId", juce::String(import_id)}, {"approvalSeconds", 60},
+            {"path", juce::String::fromUTF8(absolute_path.c_str(), static_cast<int>(absolute_path.size()))},
+            {"bytes", static_cast<juce::int64>(info.bytes)}, {"format", juce::String(info.format)},
+            {"name", juce::String::fromUTF8(r.name_arg.c_str(), static_cast<int>(r.name_arg.size()))}}));
+    }
+    if (r.method == assets_import_status) {
+        if (import_request && import_request->info.id == r.audio_id && same_ticket(import_request->owner, grant.client.ticket))
+            return reply(object({{"state", "pending"}, {"importId", juce::String(r.audio_id)}}));
+        const auto outcome = std::ranges::find_if(import_outcomes, [&](const ImportOutcome& item) {
+            return item.id == r.audio_id && same_ticket(item.owner, grant.client.ticket);
+        });
+        if (outcome == import_outcomes.end()) throw Error(ErrorCode::missing, "Unknown audio import request");
+        if (outcome->state == "completed") return reply(outcome->result);
+        return failure(r.id, outcome->error_code, outcome->error_message.c_str());
+    }
+    if (r.method == assets_import_cancel) {
+        if (import_request && import_request->info.id == r.audio_id && same_ticket(import_request->owner, grant.client.ticket)) {
+            const auto id = import_request->info.id;
+            const auto owner = import_request->owner;
+            import_request.reset();
+            record_import_outcome({id, owner, "cancelled", "cancelled", "Audio import was cancelled", {}});
+            return reply(object({{"cancelled", true}}));
+        }
+        return reply(object({{"cancelled", false}}));
+    }
     std::optional<Project> stored;
     if (!r.checkpoint.empty() && r.method != history_invoke) {
         if (r.base != snapshot.revision) throw Error(ErrorCode::conflict, "Working revision changed");

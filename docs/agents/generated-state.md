@@ -71,7 +71,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless item-levels PROJECT`
 - `kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS`
 - `kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS`
-- `kj-headless import-audio PROJECT WAV NAME`
+- `kj-headless import-audio PROJECT WAV NAME [--report]`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
 - `kj-headless preview PROJECT BATCH [--report]`
 - `kj-headless apply PROJECT BATCH OUTPUT`
@@ -83,7 +83,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 
 ## MCP tools
 
-21 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_audio`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_history`, `kj_list_sessions`, `kj_preview_transaction`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_resolve_write`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
+22 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_audio`, `kj_assets_import`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_history`, `kj_list_sessions`, `kj_preview_transaction`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_resolve_write`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
 
 ## Desktop actions
 

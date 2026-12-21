@@ -23,7 +23,7 @@ enum Action {
     new_project = 1, open_project, save, save_as, export_wave,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
-    live_enable, live_review, live_revoke, live_disable, recover_project,
+    live_enable, live_review, live_review_import, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
@@ -166,7 +166,9 @@ private:
 #ifdef _WIN32
     LiveSession live{state, transport};
     juce::String live_status;
+    std::string prompted_import_id;
     void review_connection();
+    void review_import();
 #endif
     Arrangement arrangement;
     PianoRoll roll;

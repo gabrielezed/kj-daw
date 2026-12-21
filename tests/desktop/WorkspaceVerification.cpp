@@ -2042,6 +2042,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const auto history_workflow = mode == "--verify-history-live";
         const auto asset_workflow = history_workflow || mode == "--verify-assets-live";
         const auto rack_workflow = mode == "--verify-rack-live";
+        const auto import_workflow = mode == "--verify-import-live";
         const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                                  .getSiblingFile(asset_workflow || rack_workflow ? "after-hours.kj" :
                                      production ? "copper-coast.kj" : "live-session.kj");
@@ -2052,6 +2053,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         setSize(1280, 800);
         require(load(fixture, true), "Cannot load the isolated live fixture");
         if (mode == "--verify-patterns") state.replace(Project{"Pattern Parity", 120'000, 1, {}});
+        else if (import_workflow) state.replace(Project{"Import Verification", 120'000, 1, {}});
         else if (!production && !asset_workflow && !rack_workflow) dispatch(add_track); // Deliberately unsaved workspace edit.
         const auto agent = mode == "--verify-mcp-agent";
         const auto initial = state.view.project;
@@ -2114,6 +2116,38 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             require(pending.has_value(), "Expected an IPC pairing request");
             live.decide(pending->ticket, true, write);
         };
+        if (import_workflow) {
+            checkpoint("pair-no-import", [&] { approve(false); });
+            checkpoint("pair-import", [&] { approve(false); });
+            checkpoint("deny-import", [&] {
+                require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected pending import to deny");
+                const auto req = live.pending_import();
+                require(req && req->format == "WAV" && req->bytes > 44 && !req->path.empty(), "Invalid import metadata");
+                live.decide_import(req->id, false);
+            });
+            checkpoint("timeout-import", [&] {
+                require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected pending import to time out");
+                live.advance_grant_clock(2min);
+                live.tick();
+                require(!live.pending_import().has_value(), "Pending import did not expire");
+            });
+            checkpoint("allow-import", [&] {
+                require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected pending import to allow");
+                const auto req = live.pending_import();
+                require(req && req->format == "WAV" && req->bytes > 44 && !req->path.empty(), "Invalid import metadata");
+                live.decide_import(req->id, true);
+            });
+            checkpoint("save-reopen", [&] {
+                state.save(saved.getFullPathName().toWideCharPointer());
+                state.replace(Project{"Cleared", 120'000, 1, {}});
+                require(load(saved) && state.view.project->assets.size() == 1 &&
+                        state.view.project->assets.front().availability() == AssetAvailability::available,
+                        "Imported asset did not survive save and reopen");
+            });
+            checkpoint("done", [&] { stop_live(); });
+            report_file.replaceWithText("PASS: scoped audio import, confirmation deny/timeout/allow, Sampler render, undo/redo, save/reopen.");
+            return 0;
+        }
         if (history_workflow) {
             checkpoint("ordinary", [&] { approve(false); });
             checkpoint("historian", [&] { approve(false); });

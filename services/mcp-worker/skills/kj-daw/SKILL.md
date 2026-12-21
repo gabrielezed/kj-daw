@@ -13,6 +13,7 @@ The `kj` MCP server is the standalone `kj-mcp` executable. It talks to one open 
 2. `kj_connect` with exactly the scopes the task needs:
    - reading: `project.read`
    - editing: add `project.write`
+   - importing local audio files: add `assets.import` (requires `project.write` and `project.read`; every file still requires musician confirmation in KJ)
    - playback: `transport.read`, and `transport.control` to play, pause, stop or seek
    - audio: `audio.render` and `audio.analyze` for temporary renders and measurements
 3. Tell the musician to open **Session → Review Connection Request** and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending, because it expires after 60 seconds.
@@ -46,6 +47,7 @@ Common operations:
 | --- | --- |
 | Tracks | `tracks.add`, `tracks.add-child`, `tracks.rename`, `tracks.move`, `tracks.remove` |
 | MIDI | `clips.add`, `clips.move`, `clips.resize`, `clips.split`, `clips.duplicate` (independent copy), `clips.duplicate-linked`, `midi.add-note`, `midi.move-notes`, `midi.quantize-notes` |
+| Audio import | `kj_assets_import` (`session`, `base`, absolute local `path`, `name`). Requires `assets.import` scope and musician confirmation in KJ (showing path, size and format). Returns `assetId`, `sampleRateHz`, `channels`, `frames`, `digest` and the new `revision`; bind it to a Sampler with `devices.bind-audio` in the next transaction. |
 | Audio | `audio-regions.add` (also copies a region: same asset, offset and frames), `audio-regions.move`, `audio-regions.trim`, `audio-regions.split`, `audio-regions.remove` |
 | Mix and routing | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `groups.add`, `routing.output`, `routing.send` |
 | Fades | `audio-regions.set-fades` (region, fadeIn, fadeOut in the region's asset frames; they must fit without overlapping). For a crossfade, overlap two regions on one track and give the earlier a fade-out and the later a fade-in equal to the overlap. |

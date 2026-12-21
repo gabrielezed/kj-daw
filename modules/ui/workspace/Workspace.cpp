@@ -871,6 +871,12 @@ void Workspace::timerCallback() {
     if (mixer.isVisible()) mixer.tick(transport);
 #ifdef _WIN32
     live.tick();
+    if (isShowing()) {
+        if (const auto import_req = live.pending_import(); import_req && import_req->id != prompted_import_id) {
+            prompted_import_id = import_req->id;
+            review_import();
+        }
+    }
     const auto connection_status = live.status();
     if (connection_status != live_status) {
         live_status = connection_status;
@@ -1041,6 +1047,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     else if (index == 5) {
         m.addItem(live_enable, "Enable Local Access", !live.enabled());
         m.addItem(live_review, "Review Connection Request...", live.pending().has_value());
+        m.addItem(live_review_import, "Review Audio Import Request...", live.pending_import().has_value());
         m.addItem(live_revoke, "Revoke All Access", live.enabled());
         m.addItem(live_disable, "Disable Local Access", live.enabled());
         const auto connections = live.connections();
@@ -1163,6 +1170,7 @@ void Workspace::dispatch(int action) {
         if (action == live_disable) { stop_live(); return; }
         if (action == live_revoke) { live.revoke(); return; }
         if (action == live_review) { review_connection(); return; }
+        if (action == live_review_import) { review_import(); return; }
 #endif
         if (action == new_project) {
             request_replace([this] {
@@ -1494,6 +1502,34 @@ void Workspace::review_connection() {
     dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, ticket = request->ticket](int button) {
             if (!guard) return;
             try { guard->live.decide(ticket, button == 1 || button == 2, button == 2); }
+            catch (const std::exception& error) { guard->report(error.what()); }
+        }), true);
+}
+
+void Workspace::review_import() {
+    const auto request = live.pending_import();
+    if (!request) return;
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    auto size_text = juce::String(static_cast<juce::int64>(request->bytes)) + " bytes";
+    if (request->bytes >= 1024u * 1024u)
+        size_text += " (" + juce::String(static_cast<double>(request->bytes) / (1024.0 * 1024.0), 2) + " MiB)";
+    else if (request->bytes >= 1024u)
+        size_text += " (" + juce::String(static_cast<double>(request->bytes) / 1024.0, 1) + " KiB)";
+    const auto path_text = juce::String::fromUTF8(request->path.c_str(), static_cast<int>(request->path.size()));
+    const auto name_text = juce::String::fromUTF8(request->name.c_str(), static_cast<int>(request->name.size()));
+    const auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) +
+        ") requests to import a local audio file into " + juce::String(state.view.project->name) + ".\n\n" +
+        "Path: " + path_text + "\n" +
+        "Size: " + size_text + "\n" +
+        "Format: " + juce::String(request->format) + "\n" +
+        "Asset name: " + name_text;
+    auto dialog = std::make_unique<juce::AlertWindow>("Allow audio file import?", message,
+        juce::MessageBoxIconType::WarningIcon, this);
+    dialog->addButton("Allow", 1);
+    dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, id = request->id](int button) {
+            if (!guard) return;
+            try { guard->live.decide_import(id, button == 1); }
             catch (const std::exception& error) { guard->report(error.what()); }
         }), true);
 }

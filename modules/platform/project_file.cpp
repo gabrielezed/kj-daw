@@ -165,7 +165,69 @@ void validate_recovery_directory(const fs::path& path) {
         throw Error(ErrorCode::io, "Project recovery requires a local directory without redirects");
 }
 
-std::vector<std::uint8_t> read_local_file(const fs::path& path, std::size_t limit) {
+namespace {
+void validate_remote_media_path(const fs::path& path) {
+    const auto raw = path.u8string();
+    if (raw.empty()) throw Error(ErrorCode::invalid, "Audio import requires a file path");
+    for (const auto ch : raw) {
+        if (ch < 0x20 || ch == 0x7f)
+            throw Error(ErrorCode::invalid, "Audio import path contains invalid characters");
+        if (ch == u8'*' || ch == u8'?')
+            throw Error(ErrorCode::invalid, "Glob patterns are not allowed for audio import");
+    }
+    if (raw.find(u8"://") != std::u8string::npos)
+        throw Error(ErrorCode::invalid, "URLs are not allowed for audio import");
+    if (raw.size() >= 5) {
+        auto lower = [](char8_t c) -> char8_t { return (c >= u8'A' && c <= u8'Z') ? static_cast<char8_t>(c + 32) : c; };
+        if (lower(raw[0]) == u8'f' && lower(raw[1]) == u8'i' && lower(raw[2]) == u8'l' &&
+            lower(raw[3]) == u8'e' && raw[4] == u8':')
+            throw Error(ErrorCode::invalid, "URLs are not allowed for audio import");
+    }
+#ifdef _WIN32
+    const auto& native = path.native();
+    if (native.size() >= 2 && (native[0] == L'\\' || native[0] == L'/') && (native[1] == L'\\' || native[1] == L'/'))
+        throw Error(ErrorCode::invalid, "Audio import requires a local drive file path");
+#endif
+    if (!path.is_absolute())
+        throw Error(ErrorCode::invalid, "Audio import requires an absolute local file path");
+    if (path.filename().empty())
+        throw Error(ErrorCode::invalid, "Media path must name a regular file, not a directory");
+}
+} // namespace
+
+struct LocalMediaFile::Impl {
+    NativeFile file{
+#ifdef _WIN32
+        INVALID_HANDLE_VALUE
+#else
+        -1
+#endif
+    };
+    fs::path full;
+    std::uint64_t size{};
+};
+
+LocalMediaFile::LocalMediaFile() = default;
+LocalMediaFile::~LocalMediaFile() = default;
+LocalMediaFile::LocalMediaFile(LocalMediaFile&&) noexcept = default;
+LocalMediaFile& LocalMediaFile::operator=(LocalMediaFile&&) noexcept = default;
+
+LocalMediaFile::operator bool() const noexcept { return static_cast<bool>(impl_); }
+
+const fs::path& LocalMediaFile::path() const {
+    if (!impl_) throw Error(ErrorCode::io, "Media file is not open");
+    return impl_->full;
+}
+
+std::uint64_t LocalMediaFile::size() const {
+    if (!impl_) throw Error(ErrorCode::io, "Media file is not open");
+    return impl_->size;
+}
+
+void LocalMediaFile::close() noexcept { impl_.reset(); }
+
+LocalMediaFile LocalMediaFile::open(const fs::path& path, std::size_t limit, bool require_absolute) {
+    if (require_absolute) validate_remote_media_path(path);
     // Validate before absolute() so platform path normalization cannot hide a redirect component.
     for (const auto& part : path.relative_path()) {
         if (part == "." || part == ".." || part.empty())
@@ -177,13 +239,15 @@ std::vector<std::uint8_t> read_local_file(const fs::path& path, std::size_t limi
 #endif
     }
     const auto full = fs::absolute(path);
+    auto impl = std::make_unique<Impl>();
+    impl->full = full;
 #ifdef _WIN32
     if (full.root_name().native().size() != 2 || full.root_name().native()[1] != L':')
         throw Error(ErrorCode::io, "Media must be on a local drive");
     const auto drive = GetDriveTypeW(full.root_path().c_str());
     if (drive == DRIVE_REMOTE || drive == DRIVE_UNKNOWN || drive == DRIVE_NO_ROOT_DIR)
         throw Error(ErrorCode::io, "Media must be on a local drive");
-    // Keep parent directories open without delete sharing while reading.
+    // Keep parent directories open without delete sharing while opening the file.
     std::vector<std::unique_ptr<NativeFile>> parents;
     auto directory = full.root_path();
     const auto relative_parent = full.parent_path().relative_path();
@@ -206,18 +270,24 @@ std::vector<std::uint8_t> read_local_file(const fs::path& path, std::size_t limi
             throw Error(ErrorCode::io, "Media directory is redirected");
         parents.push_back(std::move(opened));
     }
-    NativeFile file{CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-    if (file.value == INVALID_HANDLE_VALUE) {
+    impl->file.value = CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (impl->file.value == INVALID_HANDLE_VALUE) {
         const auto error = GetLastError();
         if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
             throw Error(ErrorCode::missing, "Media file is missing");
+        if (error == ERROR_ACCESS_DENIED) {
+            const auto attrs = GetFileAttributesW(full.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+                !(attrs & FILE_ATTRIBUTE_REPARSE_POINT))
+                throw Error(ErrorCode::invalid, "Media path must name a regular file, not a directory");
+        }
         io_failure("Cannot open media file", static_cast<int>(error));
     }
-    const auto info = file_info(file.value);
-    const auto size = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    const auto info = file_info(impl->file.value);
+    impl->size = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
 #else
-    NativeFile directory{open(full.root_path().c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY)};
+    NativeFile directory{::open(full.root_path().c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY)};
     if (directory.value < 0) io_failure("Cannot open media root", errno);
     const auto relative_parent = full.parent_path().relative_path();
     for (const auto& part : relative_parent) {
@@ -226,27 +296,80 @@ std::vector<std::uint8_t> read_local_file(const fs::path& path, std::size_t limi
             if (errno == ENOENT) throw Error(ErrorCode::missing, "Media directory is missing");
             io_failure("Cannot open media directory", errno);
         }
-        close(directory.value);
+        ::close(directory.value);
         directory.value = next;
     }
-    NativeFile file{openat(directory.value, full.filename().c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
-    if (file.value < 0) {
+    impl->file.value = openat(directory.value, full.filename().c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (impl->file.value < 0) {
         if (errno == ENOENT) throw Error(ErrorCode::missing, "Media file is missing");
         io_failure("Cannot open media file", errno);
     }
-    const auto size = static_cast<std::uint64_t>(file_info(file.value).st_size);
+    struct stat st{};
+    if (fstat(impl->file.value, &st) != 0) io_failure("Cannot inspect file identity", errno);
+    if (S_ISDIR(st.st_mode))
+        throw Error(ErrorCode::invalid, "Media path must name a regular file, not a directory");
+    impl->size = static_cast<std::uint64_t>(file_info(impl->file.value).st_size);
 #endif
-    if (size > limit) throw Error(ErrorCode::limit, "Media file exceeds the encoded byte limit");
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    if (impl->size > limit) throw Error(ErrorCode::limit, "Media file exceeds the encoded byte limit");
+    LocalMediaFile result;
+    result.impl_ = std::move(impl);
+    return result;
+}
+
+std::vector<std::uint8_t> LocalMediaFile::peek(std::size_t max_bytes) const {
+    if (!impl_) throw Error(ErrorCode::io, "Media file is not open");
+    const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(impl_->size, max_bytes));
+    std::vector<std::uint8_t> bytes(want);
+#ifdef _WIN32
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(impl_->file.value, zero, nullptr, FILE_BEGIN))
+        io_failure("Cannot seek media file", static_cast<int>(GetLastError()));
+    std::size_t offset = 0;
+    while (offset < want) {
+        DWORD count{};
+        if (!ReadFile(impl_->file.value, bytes.data() + offset, static_cast<DWORD>(want - offset), &count, nullptr))
+            io_failure("Cannot inspect media header", static_cast<int>(GetLastError()));
+        if (count == 0) throw Error(ErrorCode::format, "Media file ended during inspection");
+        offset += static_cast<std::size_t>(count);
+    }
+    if (!SetFilePointerEx(impl_->file.value, zero, nullptr, FILE_BEGIN))
+        io_failure("Cannot rewind media file", static_cast<int>(GetLastError()));
+#else
+    std::size_t offset = 0;
+    while (offset < want) {
+        const auto count = pread(impl_->file.value, bytes.data() + offset, want - offset, static_cast<off_t>(offset));
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) io_failure("Cannot inspect media header", errno);
+        if (count == 0) throw Error(ErrorCode::format, "Media file ended during inspection");
+        offset += static_cast<std::size_t>(count);
+    }
+#endif
+    return bytes;
+}
+
+std::vector<std::uint8_t> LocalMediaFile::read_all() const {
+    if (!impl_) throw Error(ErrorCode::io, "Media file is not open");
+#ifdef _WIN32
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(impl_->file.value, zero, nullptr, FILE_BEGIN))
+        io_failure("Cannot seek media file", static_cast<int>(GetLastError()));
+#else
+    const auto current = file_info(impl_->file.value);
+    if (static_cast<std::uint64_t>(current.st_size) != impl_->size)
+        throw Error(ErrorCode::format, "Media file length changed during import");
+    if (lseek(impl_->file.value, 0, SEEK_SET) != 0)
+        io_failure("Cannot seek media file", errno);
+#endif
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(impl_->size));
     std::size_t offset = 0;
     while (offset < bytes.size()) {
         const auto chunk = std::min<std::size_t>(bytes.size() - offset, 64 * 1024);
 #ifdef _WIN32
         DWORD count{};
-        if (!ReadFile(file.value, bytes.data() + offset, static_cast<DWORD>(chunk), &count, nullptr))
+        if (!ReadFile(impl_->file.value, bytes.data() + offset, static_cast<DWORD>(chunk), &count, nullptr))
             io_failure("Cannot read media file", static_cast<int>(GetLastError()));
 #else
-        const auto count = read(file.value, bytes.data() + offset, chunk);
+        const auto count = read(impl_->file.value, bytes.data() + offset, chunk);
         if (count < 0 && errno == EINTR) continue;
         if (count < 0) io_failure("Cannot read media file", errno);
 #endif
@@ -256,15 +379,19 @@ std::vector<std::uint8_t> read_local_file(const fs::path& path, std::size_t limi
     std::uint8_t extra{};
 #ifdef _WIN32
     DWORD count{};
-    if (!ReadFile(file.value, &extra, 1, &count, nullptr))
+    if (!ReadFile(impl_->file.value, &extra, 1, &count, nullptr))
         io_failure("Cannot confirm media file length", static_cast<int>(GetLastError()));
 #else
     ssize_t count;
-    do { count = read(file.value, &extra, 1); } while (count < 0 && errno == EINTR);
+    do { count = read(impl_->file.value, &extra, 1); } while (count < 0 && errno == EINTR);
     if (count < 0) io_failure("Cannot confirm media file length", errno);
 #endif
     if (count != 0) throw Error(ErrorCode::format, "Media file length changed during import");
     return bytes;
+}
+
+std::vector<std::uint8_t> read_local_file(const fs::path& path, std::size_t limit) {
+    return LocalMediaFile::open(path, limit, false).read_all();
 }
 
 void write_new_local_file(const fs::path& path, std::span<const std::uint8_t> bytes) {

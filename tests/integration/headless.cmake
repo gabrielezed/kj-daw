@@ -352,3 +352,36 @@ file(GLOB staging LIST_DIRECTORIES true "${WORK}/.kj-write-*")
 if(status EQUAL 0 OR NOT error MATCHES "^io:" OR NOT preserved STREQUAL "preserve this file" OR staging)
     message(FATAL_ERROR "Publish failure must preserve the destination and clean staging")
 endif()
+
+# Issue #71 (ADR-046): headless import-audio --report shares StagedAudioImport with live/MCP.
+set(import_project "${WORK}/import-report.kj")
+run(unused new "${import_project}" "Import Test")
+run(import_receipt import-audio "${import_project}" "${samples}.kj-assets/${first_digest}" "Imported Kick" --report)
+string(JSON imported_id GET "${import_receipt}" assetId)
+string(JSON imported_rate GET "${import_receipt}" sampleRateHz)
+string(JSON imported_channels GET "${import_receipt}" channels)
+string(JSON imported_frames GET "${import_receipt}" frames)
+string(JSON imported_digest GET "${import_receipt}" digest)
+string(JSON imported_rev GET "${import_receipt}" revision)
+if(NOT imported_id STREQUAL "1" OR NOT imported_digest STREQUAL "${first_digest}" OR
+   imported_rate LESS 8000 OR imported_channels LESS 1 OR imported_frames LESS 1 OR NOT imported_rev STREQUAL "1")
+    message(FATAL_ERROR "Unexpected import-audio --report receipt: ${import_receipt}")
+endif()
+set(not_audio_file "${WORK}/not-audio.txt")
+file(WRITE "${not_audio_file}" "plain text is not audio")
+execute_process(COMMAND "${KJ}" import-audio "${import_project}" "${not_audio_file}" "Bad" --report
+    RESULT_VARIABLE bad_audio_status ERROR_VARIABLE bad_audio_error)
+if(bad_audio_status EQUAL 0 OR NOT bad_audio_error MATCHES "^format:")
+    message(FATAL_ERROR "Non-audio file was not rejected with format error: ${bad_audio_error}")
+endif()
+execute_process(COMMAND "${KJ}" import-audio "${import_project}" "${WORK}/missing-audio.wav" "Missing" --report
+    RESULT_VARIABLE missing_audio_status ERROR_VARIABLE missing_audio_error)
+if(missing_audio_status EQUAL 0 OR NOT missing_audio_error MATCHES "^missing:")
+    message(FATAL_ERROR "Missing audio file was not rejected with missing error: ${missing_audio_error}")
+endif()
+execute_process(COMMAND "${KJ}" import-audio "${import_project}" "${publish_blocker}" "Folder" --report
+    RESULT_VARIABLE dir_audio_status ERROR_VARIABLE dir_audio_error)
+if(dir_audio_status EQUAL 0 OR NOT dir_audio_error MATCHES "^invalid:")
+    message(FATAL_ERROR "Directory path was not rejected with invalid error: ${dir_audio_error}")
+endif()
+

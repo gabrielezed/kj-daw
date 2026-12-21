@@ -1,0 +1,178 @@
+"""Verify scoped local audio import, confirmation deny/timeout/allow, Sampler playback and history through MCP."""
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import struct
+import subprocess
+import tempfile
+import wave
+from contextlib import AsyncExitStack
+from pathlib import Path
+
+import anyio
+from mcp.client import Client
+
+from conformance import parameters
+from live_workflow import desktop, invoke, marker, op, step
+
+
+def write_tone_wav(path: Path, rate: int = 48000, frames: int = 12000, freq: float = 440.0) -> None:
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        samples = [int(20000 * math.sin(2.0 * math.pi * freq * i / rate)) for i in range(frames)]
+        wav.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+
+
+async def wait_audio_job(tool, kind, job_id):
+    with anyio.fail_after(15):
+        while True:
+            status = await tool("audio_job", kind=kind, action="status", job_id=job_id)
+            if status["state"] == "completed":
+                return await tool("audio_job", kind=kind, action="result", job_id=job_id)
+            assert status["state"] in ("queued", "running"), status
+            await anyio.sleep(0.05)
+
+
+async def run(args):
+    args.reports.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="mcp-import-", dir=args.reports))
+    tone_wav = directory / "tone.wav"
+    write_tone_wav(tone_wav)
+    not_audio = directory / "notes.txt"
+    not_audio.write_text("not an audio file\n", encoding="utf-8")
+    subdir = directory / "folder"
+    subdir.mkdir()
+    oversized = directory / "oversized.wav"
+    oversized.touch()
+    if os.name == "nt":
+        subprocess.run(["fsutil", "sparse", "setflag", str(oversized)], check=False, capture_output=True)
+    with open(oversized, "r+b") as handle:
+        handle.seek(2 * 1024 * 1024 * 1024)
+        handle.write(b"\0")
+
+    with desktop(args.desktop, directory, mode="--verify-import-live") as (app, endpoint):
+        await marker(directory, "ready", app)
+        async with AsyncExitStack() as stack:
+            writer, importer = [
+                await stack.enter_async_context(Client(parameters(), mode="legacy", read_timeout_seconds=15))
+                for _ in range(2)
+            ]
+
+            # Scope dependency check: assets.import requires project.write and project.read.
+            await invoke(importer, "connect", error="invalid", endpoint=endpoint, scopes=["assets.import"])
+            await invoke(importer, "connect", error="invalid", endpoint=endpoint, scopes=["project.read", "assets.import"])
+
+            # Client without assets.import scope cannot import.
+            w_conn = await invoke(writer, "connect", endpoint=endpoint, scopes=["project.read", "project.write"])
+            session = w_conn["session"]
+            await step(directory, "pair-no-import", app)
+            w_status = await invoke(writer, "session_status")
+            assert "assets.import" not in w_status["permissions"], w_status
+            await invoke(writer, "assets_import", error="permission", session=session,
+                         base=w_status["revision"], path=str(tone_wav), name="DeniedScope")
+
+            # Client with explicit assets.import scope.
+            i_conn = await invoke(importer, "connect", endpoint=endpoint,
+                                  scopes=["project.read", "project.write", "assets.import", "audio.render", "audio.analyze"])
+            assert i_conn["session"] == session
+            await step(directory, "pair-import", app)
+            status = await invoke(importer, "session_status")
+            assert "assets.import" in status["permissions"], status
+            base = status["revision"]
+
+            async def tool(name, *, error=None, **kwargs):
+                return await invoke(importer, name, error=error, session=session, **kwargs)
+
+            # Pre-confirmation rejections leave the project unchanged without prompting.
+            await tool("assets_import", error="missing", base=base, path=str(directory / "absent.wav"), name="Missing")
+            await tool("assets_import", error="format", base=base, path=str(not_audio), name="NotAudio")
+            await tool("assets_import", error="limit", base=base, path=str(oversized), name="Oversized")
+            await tool("assets_import", error="invalid", base=base, path=str(subdir), name="Folder")
+            await tool("assets_import", error="invalid", base=base, path="https://example.invalid/tone.wav", name="Url")
+            await tool("assets_import", error="invalid", base=base, path=str(directory / "*.wav"), name="Glob")
+            await tool("assets_import", error="invalid", base=base, path="relative.wav", name="Relative")
+            assert (await tool("query", kind="assets", base=base))["total"] == 0
+
+            # Per-request Deny leaves project unchanged and keeps session valid.
+            deny_task = asyncio.create_task(
+                tool("assets_import", error="import_denied", base=base, path=str(tone_wav), name="ToneDenied")
+            )
+            await step(directory, "deny-import", app)
+            await deny_task
+            assert (await tool("query", kind="assets", base=base))["total"] == 0
+
+            # Per-request Timeout leaves project unchanged.
+            timeout_task = asyncio.create_task(
+                tool("assets_import", error="timeout", base=base, path=str(tone_wav), name="ToneTimeout")
+            )
+            await step(directory, "timeout-import", app)
+            await timeout_task
+            assert (await tool("query", kind="assets", base=base))["total"] == 0
+
+            # Per-request Allow imports the WAV and returns metadata + revision.
+            allow_task = asyncio.create_task(
+                tool("assets_import", base=base, path=str(tone_wav), name="Tone")
+            )
+            await step(directory, "allow-import", app)
+            imported = await allow_task
+            assert imported["assetId"] == "1" and imported["sampleRateHz"] == 48000, imported
+            assert imported["channels"] == 1 and imported["frames"] == 12000, imported
+            assert len(imported["digest"]) == 64 and imported["changed"] is True, imported
+            rev = imported["revision"]
+            assert rev != base
+
+            # Bind to a Sampler in an empty project and render a non-silent result without GUI automation.
+            added = await tool("commit_transaction", base=rev, operations=[op("tracks.add", name="Sampler Track")])
+            track, rev = added["created"][0], added["revision"]
+            clip_res = await tool("commit_transaction", base=rev, operations=[
+                op("devices.assign-instrument", track=track, type="kj.sampler"),
+                op("devices.bind-audio", track=track, binding="sample", asset=imported["assetId"]),
+                op("clips.add", track=track, name="Hit", start=0, length=1920),
+            ])
+            clip, rev = clip_res["created"][0], clip_res["revision"]
+            note_res = await tool("commit_transaction", base=rev, operations=[
+                op("midi.add-note", clip=clip, start=0, duration=960, pitch=60, velocity=110),
+            ])
+            rev = note_res["revision"]
+
+            render_job = await tool("render_audio", base=rev, profile="production-stereo",
+                                    tick_range={"start": 0, "end": 1920})
+            render_done = await wait_audio_job(tool, "render", render_job["jobId"])
+            analysis_job = await tool("analyze_audio", render_id=render_job["jobId"])
+            analysis_done = await wait_audio_job(tool, "analysis", analysis_job["jobId"])
+            left = analysis_done["channelMeasurements"][0]["measurements"]
+            assert left["silence"] is False and left["peakLinear"] > 0.05, analysis_done
+            await tool("audio_job", kind="analysis", action="release", job_id=analysis_job["jobId"])
+            await tool("audio_job", kind="render", action="release", job_id=render_job["jobId"])
+
+            # Undo back past the import removes the asset; redo restores it.
+            rev = (await tool("undo", base=rev))["revision"]
+            rev = (await tool("undo", base=rev))["revision"]
+            rev = (await tool("undo", base=rev))["revision"]
+            rev = (await tool("undo", base=rev))["revision"]
+            assert (await tool("query", kind="assets", base=rev))["total"] == 0
+            rev = (await tool("redo", base=rev))["revision"]
+            assets_after = await tool("query", kind="assets", base=rev)
+            assert assets_after["total"] == 1 and assets_after["items"][0]["digest"] == imported["digest"]
+
+            # Save and reopen preserves and verifies the imported asset.
+            await step(directory, "save-reopen", app)
+            await step(directory, "done", app)
+
+    (args.reports / "import-summary.json").write_text(json.dumps({"ok": True}), encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--desktop", type=Path, required=True)
+    parser.add_argument("--reports", type=Path, required=True)
+    asyncio.run(run(parser.parse_args()))
+
+
+if __name__ == "__main__":
+    main()

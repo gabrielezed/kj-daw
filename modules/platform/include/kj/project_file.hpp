@@ -17,6 +17,30 @@ bool regular_file_exists(const std::filesystem::path& path);
 using PublicationStamp = std::array<std::uint64_t, 6>;
 std::optional<PublicationStamp> publication_stamp(const std::filesystem::path&);
 void validate_recovery_directory(const std::filesystem::path& path);
+
+// Pinned, symlink-free regular local file opened for bounded inspection and TOCTOU-safe reading.
+class LocalMediaFile {
+public:
+    static LocalMediaFile open(const std::filesystem::path& path, std::size_t limit, bool require_absolute = false);
+    LocalMediaFile();
+    ~LocalMediaFile();
+    LocalMediaFile(LocalMediaFile&&) noexcept;
+    LocalMediaFile& operator=(LocalMediaFile&&) noexcept;
+    LocalMediaFile(const LocalMediaFile&) = delete;
+    LocalMediaFile& operator=(const LocalMediaFile&) = delete;
+
+    explicit operator bool() const noexcept;
+    const std::filesystem::path& path() const;
+    std::uint64_t size() const;
+    std::vector<std::uint8_t> peek(std::size_t max_bytes) const;
+    std::vector<std::uint8_t> read_all() const;
+    void close() noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 std::vector<std::uint8_t> read_local_file(const std::filesystem::path&, std::size_t limit);
 void write_new_local_file(const std::filesystem::path&, std::span<const std::uint8_t>);
 void reject_managed_output(const std::filesystem::path&);
