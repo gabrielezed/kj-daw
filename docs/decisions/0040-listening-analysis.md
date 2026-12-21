@@ -24,3 +24,7 @@ Status: accepted by the owner on December 20, 2026 for ANALYSIS-001 ([issue #43]
 **Consequences.** `audio.discover` lists analyzers; analysis results gain the list of analyzers with their versions and flat measures named `analyzer.measure`, so two results compare field by field. Version-1 time-domain results stay unchanged for existing clients. Each analyzer ships with known-signal tests and a documented tolerance before it is advertised.
 
 **Reconsider** if real-time metering for agents (live analysis) becomes a priority, or when SCRIPT-001 lets agents write their own analyzers.
+
+## Transient estimates v1
+
+The independent [transients accumulator](../../providers/analysis/transients.cpp) retains only attack frames across chunks. In each 5 ms window the linked PCM16 peak must reach 328 and exceed twice the prior envelope (0.9 decay per window), with 25 ms minimum spacing. Attribute to the peak frame, including a partial final window. Count, attacks per second and first frame are bounded summaries per range. Validate exact counts against isolated stereo impulses and chunk equivalence. Sustained and slowly rising sounds may be missed. Full tick-aligned event lists need a separate bounded result contract.

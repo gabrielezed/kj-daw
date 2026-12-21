@@ -21,7 +21,7 @@
 | Desktop actions | [Interaction inventory](../design/interaction-model.md), [shared API](../specifications/05-universal-api.md) and desktop workflow check for supported edits. Preserve command parity and document each action in the [coverage matrix](../engineering/api-coverage.md). Record component, OS-routed and owner interaction evidence separately. |
 | Plugin/session compatibility | Verify format/OS combinations individually and include missing-plugin reopen and restored state |
 
-The active project format is version 16. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
+The active project format is version 17 (adds optional linear tempo ramp flags per [ADR-043](../decisions/0043-continuous-tempo-ramps.md); format 16 migrates by copy with identical audio). Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
 
 API-004 keeps project and operation versions at 1. The additive [audio extension](../engineering/render-analysis.md) uses exact audio scopes and immutable sources. Existing WAV output, older desktop negotiation and legacy pairing remain covered by [Windows verification](../verification/windows-render-analysis.md).
 
@@ -40,3 +40,5 @@ Check native float WAV, nonfinite sample rejection and mixed-codec import with u
 ## Audio regions and processor effects
 
 Format 10 ([ADR-028](../decisions/0028-audio-regions-and-track-order.md), [ADR-029](../decisions/0029-processor-effects.md)): migrate format 9 placements into one whole-file region and preserve their render. Reject overlapping, out-of-asset and unsorted regions. Verify region and clip splits, cross-track moves, trims and `tracks.move` with preview, undo, redo and reopen. For processor effects verify discovery, insert state round trips, missing providers as pass-through with preserved state, kernel/processor parameter separation, track and group lanes, bypass and reset, master chain round trips at channel 0, and a real VST3 effect through scan, admission, rendering, editor attachment and live input monitoring (`vst3-effect-workflow`).
+
+Test old Sampler schema 1 and 2 playback and schema 3 marker order, rejection, preview, history and reopen. Check native effect discovery, impulse responses, automation delivery and clearing. Compare streamed and contiguous transient results including stereo boundary attacks.

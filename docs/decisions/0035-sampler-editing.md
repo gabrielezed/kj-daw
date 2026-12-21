@@ -20,3 +20,7 @@ Status: implemented on `claude/project-thread-aatrhr` for INST-002, at the owner
 **Not included.** A filter, choke groups or a voice limit, stereo output and pitch bend need state across notes or blocks, which prepared notes do not have. They require a retained sampler processor with audio bindings (a further contract change). Transient-based slicing and root note detection need analysis extensions.
 
 **Reconsider** when a retained processor can receive resolved audio assets, or when providers need richer editor hints than positions.
+
+## Schema 3 amendment for #40
+
+Keep the project format unchanged. The provider owns a boolean velocity mapping and an optional ordered list of interior boundaries in its blob, four little-endian bytes per boundary in billionths of the selected range. Validate order, bounds and count. An empty list retains exact integer division for prior schemas. Relative positions survive trims and rebinding. Fixed frame markers would require a policy for invalid positions after either edit. The operations in [Native Sampler](../engineering/native-sampler.md) expose every boundary without requiring a client to inspect the blob. Revisit for independent time stretching.

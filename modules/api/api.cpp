@@ -113,6 +113,7 @@ constexpr std::array operations{
         "tempo.edit-point", "point:tempoPointId milliBpm:u32"),
     operation<[](Record& r) { return MoveTempoPoint{entity<TempoPointId>(r), tick(r)}; }>("tempo.move-point", "point:tempoPointId start:tick"),
     operation<[](Record& r) { return RemoveTempoPoint{entity<TempoPointId>(r)}; }>("tempo.remove-point", "point:tempoPointId"),
+    operation<[](Record& r) { return SetTempoRamp{entity<TempoPointId>(r), flag(r)}; }>("tempo.set-ramp", "point:tempoPointId ramp:u32"),
     operation<[](Record& r) { return AddMeterPoint{tick(r), {r.integer<unsigned>(), r.integer<unsigned>()}}; }>(
         "meter.add-point", "start:tick numerator:u32 denominator:u32"),
     operation<[](Record& r) { return EditMeterPoint{entity<MeterPointId>(r), {r.integer<unsigned>(), r.integer<unsigned>()}}; }>(
@@ -366,7 +367,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (key == "colour") {
             out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
         } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
-                   key == "select" || key == "others") {
+                   key == "select" || key == "others" || key == "ramp") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
         } else if ((operation_name == "pattern-lanes.reorder" || operation_name == "tracks.move") && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
@@ -433,10 +434,11 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
     };
     for (const auto& op : operations) {
-        if (!routing && (op.name == "tracks.set-parent" || op.name == "tracks.add-child" || op.name == "tracks.set-audio" ||
-                         op.name == "tracks.move" || op.name == "clips.split" || op.name.starts_with("audio-regions.") ||
-                         op.name.starts_with("groups.") || op.name.starts_with("routing.") ||
-                         op.name.starts_with("inserts.") || op.name.starts_with("automation."))) continue;
+        if (!routing && (op.name == "tempo.set-ramp" || op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
+                         op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
+                         op.name.starts_with("automation."))) continue;
         if (op.name.starts_with("pattern") && !patterns) continue;
         if (profile == Discovery::legacy && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;
         if (op.name == "tracks.set-gain") {

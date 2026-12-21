@@ -4,6 +4,8 @@ Levels identify access paths: L0 model behavior, L1 typed in-process interface, 
 
 | Surface | Shared route | Level and evidence |
 | --- | --- | --- |
+| Native mix and chopping (#39, #40) | `inserts.add`, `inserts.set-parameter`, `automation.set`, `devices.set-parameter`, `devices.invoke`, `devices.query` | Descriptor discovery, project snapshot and indexed marker reads. Preview, revision checks, shared undo/redo and persistence. Headless provider and Sampler transaction tests. Desktop FX chain and generated instrument controls share the catalog. Live and MCP workflow pending MIX-003 and CHOP-001. |
+| Attack summaries (#43) | `audio.discover`, `analysis.submit`, `kj_analyze_audio`, headless `analyze --analyzers transients` | Read-only range measures, streaming equivalence and impulse checks. Live/MCP verification pending ANALYSIS-001. |
 | Initial tempo, conductor tempo markers | `tempo.add-point`, `tempo.edit-point`, `tempo.move-point`, `tempo.remove-point` | L1–L3 and L5. Legacy `project.set-tempo` remains for single-point maps. |
 | Conductor meter markers | `meter.add-point`, `meter.edit-point`, `meter.move-point`, `meter.remove-point` | L1–L3 and L5 with validated bar boundaries and atomic edits. |
 | Effective timing and navigation | Project tempo and meter indexes, `tempo.list`, `meter.list`, `timing.position` | L1, Windows L3/L5 revision-bound queries. Viewport and navigation stay workspace-local. |
