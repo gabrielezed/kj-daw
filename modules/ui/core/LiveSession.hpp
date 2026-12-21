@@ -34,8 +34,7 @@ public:
         std::string name;
     };
 
-    LiveSession(WorkspaceState& workspace, Transport& controller)
-        : state(workspace), transport(controller), audio(workspace.devices) {}
+    LiveSession(WorkspaceState& workspace, Transport& controller);
     ~LiveSession();
     void start();
     void stop();

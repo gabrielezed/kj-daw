@@ -736,6 +736,9 @@ struct LiveSession::PendingImport {
     StagedAudioImport staged;
 };
 
+LiveSession::LiveSession(WorkspaceState& workspace, Transport& controller)
+    : state(workspace), transport(controller), audio(workspace.devices) {}
+
 LiveSession::~LiveSession() = default;
 
 void LiveSession::start() {
