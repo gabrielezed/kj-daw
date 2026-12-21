@@ -31,7 +31,7 @@ enum Action {
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
-    typing_keys, record_keys,
+    typing_keys, record_keys, automation_lanes_view,
     example_action = 1000
 };
 

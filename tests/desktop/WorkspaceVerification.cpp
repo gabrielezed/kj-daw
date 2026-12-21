@@ -987,6 +987,31 @@ bool Workspace::verify_production(const juce::File& folder) {
                         "A click on empty space kept the rubber-band selection");
             }
             {
+                // UX-005: automation lanes sit below their track; a click in a lane adds a breakpoint through the
+                // public automation operation, and hiding the lanes restores the plain layout.
+                require(!arrangement.conductor && !arrangement.show_pattern_lane, "Unexpected rows above the tracks");
+                const auto& first = state.view.project->tracks.front();
+                const auto owner = first.id;
+                require(first.automation.empty(), "The lane check expects a track without automation");
+                state.commit({SetAutomation{owner.value, {}, "gain", {{{0}, -600}, {{4 * ticks_per_quarter}, 0}}}});
+                dispatch(automation_lanes_view);
+                require(arrangement.automation_lanes, "Automation lanes did not open");
+                const auto revision = state.view.revision;
+                const auto lane_y = ruler_height + arrangement.lane_height + Arrangement::band_height / 2;
+                const juce::Point<int> point{header_width + 300, lane_y};
+                arrangement.mouseDown(mouse(arrangement, point));
+                arrangement.mouseUp(mouse(arrangement, point));
+                const auto& lane = state.view.project->tracks.front().automation;
+                require(state.view.revision == revision + 1 && lane.size() == 1 && lane.front().points.size() == 3,
+                        "A click in the automation lane did not add one breakpoint");
+                require(image(arrangement, run.getChildFile("automation-lanes.png"), 1), "Automation lane capture failed");
+                dispatch(automation_lanes_view);
+                require(!arrangement.automation_lanes, "Automation lanes did not close");
+                dispatch(undo);
+                dispatch(undo);
+                require(state.view.project->tracks.front().automation.empty(), "Automation lane edits did not undo");
+            }
+            {
                 // UX-006: opening the Piano Roll gives it most of the height and hides the docked mixer until it closes.
                 const ClipId focus{state.commit({AddClip{drums, "Focus", {}, {4 * ticks_per_quarter}}}).front()};
                 state.selection.choose(drums, focus, false);

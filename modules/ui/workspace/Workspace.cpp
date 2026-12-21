@@ -1008,6 +1008,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(assets_view, "Audio Assets", true, show_assets);
         m.addItem(conductor_view, "Tempo and Meter Lanes", true, arrangement.conductor);
         m.addItem(automation_view, "Automation    A", true, arrangement.automation);
+        m.addItem(automation_lanes_view, "Automation Lanes    Alt+A", true, arrangement.automation_lanes);
         m.addItem(mixer_dock, "Mixer (docked)    Ctrl+M", true, dock_mixer && !show_mixer);
         m.addItem(mixer_view, "Mixer (full view)", true, show_mixer);
         juce::PopupMenu layouts;
@@ -1088,6 +1089,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 'a' || code == 'A') && !state.selection.piano) {
         dispatch(automation_view);
+        return true;
+    }
+    if (!ctrl && key.getModifiers().isAltDown() && (code == 'a' || code == 'A') && !state.selection.piano) {
+        dispatch(automation_lanes_view);
         return true;
     }
     if (ctrl && (code == 'T' || code == 't')) {
@@ -1341,6 +1346,11 @@ void Workspace::dispatch(int action) {
             arrangement.repaint();
             report(arrangement.automation ? "Automation: click a track to add points, drag to move, double-click to remove, "
                                             "right-click to choose the parameter" : "Automation hidden", false);
+        }
+        else if (action == automation_lanes_view) {
+            arrangement.set_automation_lanes(!arrangement.automation_lanes);
+            report(arrangement.automation_lanes ? "Automation lanes: click a lane to add points, drag to move, double-click to "
+                                                  "remove, right-click a lane to show another parameter" : "Automation lanes hidden", false);
         }
         else if (action == conductor_view) {
             arrangement.conductor = !arrangement.conductor;
