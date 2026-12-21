@@ -190,6 +190,7 @@ constexpr std::array operations{
     operation<[](Record& r) { return ResizeSource{entity<SourceId>(r), tick(r)}; }>("sources.resize", "source:sourceId length:tick"),
     operation<[](Record& r) { return DuplicateSource{entity<SourceId>(r), r.name()}; }>("sources.duplicate", "source:sourceId name:string"),
     operation<[](Record& r) { return RemoveSource{entity<SourceId>(r)}; }>("sources.remove", "source:sourceId"),
+    operation<[](Record&) { return RemoveUnusedSources{}; }>("sources.remove-unused", ""),
     operation<[](Record& r) { return PlaceSource{entity<SourceId>(r), entity<TrackId>(r), r.name(), tick(r)}; }>(
         "clips.place-source", "source:sourceId track:trackId name:string start:tick"),
     operation<[](Record& r) { return DuplicateLinked{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>(
@@ -498,7 +499,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     };
     for (const auto& op : operations) {
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
-                         op.name == "sources.add-notes" || op.name == "sources.replace-notes" ||
+                         op.name == "sources.add-notes" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
                          op.name == "tracks.set-audio" || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "devices.remove-instrument" ||

@@ -54,6 +54,8 @@ async def compose(call, client, session, desktop_step):
     track, = first["created"]
     source, = first["createdSources"]
     assert (await query("sources", first["revision"]))["items"][0]["uses"] == 0
+    cleanup = op("sources.remove-unused")
+    assert (await edit(first["revision"], cleanup, preview=True))["changed"]
     added = await edit(first["revision"], op("sources.rename", source=source, name="Beacon"),
                        op("sources.add-note", source=source, start=0, duration=480, pitch=69, velocity=96))
     tone, = added["created"]
@@ -68,6 +70,7 @@ async def compose(call, client, session, desktop_step):
     query_page = await query("clips", base, parent=track, offset=1, limit=1)
     assert query_page["nextOffset"] == 2 and query_page["items"][0]["id"] == second
     assert all(clip["sourceId"] == source for clip in (await query("clips", base, parent=track))["items"])
+    assert not (await edit(base, cleanup, preview=True))["changed"]
     await edit(base, op("sources.rename", source=source, name="Invalid batch"),
                op("sources.remove", source=source), error="invalid")
     assert (await status())["revision"] == base

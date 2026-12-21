@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #99: added `sources.remove-unused` (routing profile) to remove every MIDI source that no clip or pattern lane references. `tracks.remove` and `clips.remove` keep sources, so a batch that pairs them cleans up in one transaction and undo step.
+
 - #97: live `tempo.list` and MCP `tempos` reads report each point's `ramp` flag; `field_coverage.py` checks it against the stored record.
 
 - #94: live `permission` errors name the missing scope and carry `details.required` and `details.granted`; `kj-mcp` passes them through.

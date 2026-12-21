@@ -911,6 +911,9 @@ struct Apply {
         }
         erase(project.sources, cmd.source);
     }
+    void operator()(const RemoveUnusedSources&) {
+        std::erase_if(project.sources, [&](const MidiSource& source) { return source_uses(project, source.id) == 0; });
+    }
     void operator()(const PlaceSource& cmd) {
         const auto length = source(cmd.source).length;
         get(project.tracks, cmd.track).clips.push_back({{allocate()}, cmd.name, cmd.start, length, cmd.source});

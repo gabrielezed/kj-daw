@@ -45,7 +45,7 @@ Common operations:
 
 | Goal | Operations |
 | --- | --- |
-| Tracks | `tracks.add`, `tracks.add-child`, `tracks.rename`, `tracks.move`, `tracks.remove` |
+| Tracks | `tracks.add`, `tracks.add-child`, `tracks.rename`, `tracks.move`, `tracks.remove` (keeps the MIDI sources its clips used; add `sources.remove-unused` to the same batch to drop the ones nothing else references, in one undo step) |
 | MIDI | `clips.add`, `clips.move`, `clips.resize`, `clips.split`, `clips.duplicate` (independent copy), `clips.duplicate-linked`, `midi.add-note`, `midi.move-notes`, `midi.quantize-notes` |
 | Audio import | `kj_assets_import` (`session`, `base`, absolute local `path`, `name`). Requires `assets.import` scope and musician confirmation in KJ (showing path, size and format). Returns `assetId`, `sampleRateHz`, `channels`, `frames`, `digest` and the new `revision`; bind it to a Sampler with `devices.bind-audio` in the next transaction. |
 | Audio | `audio-regions.add` (also copies a region: same asset, offset and frames), `audio-regions.move`, `audio-regions.trim`, `audio-regions.split`, `audio-regions.remove` |
