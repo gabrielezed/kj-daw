@@ -5,7 +5,7 @@ FetchContent_Declare(Catch2
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
 )
 FetchContent_MakeAvailable(Catch2)
-add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp unit/project_diff.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp
+add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp unit/listening_validation.cpp unit/project_diff.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp
     unit/sampler.cpp unit/patterns.cpp unit/editing.cpp unit/effects.cpp unit/compensation.cpp unit/automation.cpp unit/fades.cpp unit/history.cpp unit/items.cpp unit/coverage.cpp)
 kj_configure(kj-tests)
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")

@@ -1,0 +1,35 @@
+# ANALYSIS-001 independent validation of listening analyzers
+
+Independent reference validation of `modules/audio/listening.cpp` (`loudness`, `bands`, `stereo`) for ANALYSIS-001 ([ADR-040](../decisions/0040-listening-analysis.md)), implemented in `tests/unit/listening_validation.cpp` without reusing analyzer code from `modules/audio/listening.cpp`.
+
+## Standards and tolerances
+
+| Analyzer | Standard / Reference | Tolerance | Status |
+| --- | --- | --- | --- |
+| `loudness` 1 (K-weighting) | ITU-R BS.1770-4 Table 1 & Table 2 exact 48 kHz biquad transfer function at 100, 500, 1000, 2000, 4000, 10000 Hz | ±0.05 LU (tighter than EBU ±0.1 LU) | PASS |
+| `loudness` 1 (Integrated, Momentary, Short-Term) | EBU Tech 3341 Cases 1–5 (1 kHz stereo sine at -23 and -33 dBFS; -36/-23/-36 relative gate; -72/-36/-23 absolute+relative gate; -26/-20/-26 multi-level), single-channel/mono, below-gate (-71 dBFS -> null), 0.2/0.4/1.3/3.0 s bursts; sample rates 8, 44.1, 48, 96 kHz | ±0.1 LU (EBU Tech 3341 §3.1–3.3) | PASS |
+| `loudness` 1 (Loudness Range) | EBU Tech 3342 Cases 1–4 (-20/-30 -> 10 LU; -20/-15 -> 5 LU; -40/-20 -> 20 LU; -50/-35/-20/-35/-50 relative-gated -> 15 LU) and constant tone (0 LU) | ±1.0 LU (EBU Tech 3342 §4) | PASS |
+| `loudness` 1 (True Peak) | ITU-R BS.1770-4 Annex 2 & EBU Tech 3341 §3.4: 1 kHz, `fs/4` at 45° and 0°, `fs/6` at 30°, `fs/8` at 22.5°, and two-sample inter-sample overshoot pulse against ideal sinc peak (`0.9 * 4 / pi`) | +0.2 / -0.4 dB (EBU Tech 3341 §3.4) | PASS |
+| `bands` 1 (FFT and Parseval scaling) | Independent naive O(N²) DFT on a 4096-sample composite stereo signal (all 10 bands, `centroidHz`, `tiltDbPerOctave`) | 1e-6 dB / 1e-5 Hz | PASS |
+| `bands` 1 (Analytic tones, noise, tilt) | Pure tones in all 10 named bands (40 Hz–16 kHz), analytic 60-tone band-limited noise in `mid` (560–940 Hz, -10.0 dB), analytic spectral tilts (-3.0 and +2.0 dB/oct), and 8 kHz Nyquist nulling | ±0.15 dB, ±15 Hz, ±0.15 dB/oct | PASS |
+| `stereo` 1 (Closed-form cases) | Identical (`L = R`), polarity-inverted (`R = -L`), quadrature decorrelated (`cos`/`sin` at 1 kHz), hard-panned L/R, constant-power pan angles (`pi/8`, `pi/6`, `pi/3`), partial correlation (`rho = ±0.5`), and split-band stereo (`bass` +1, `upperMid` -1) | ±1e-3 correlation/width, ±0.05 dB mid/side, ±0.02 LU mono loss | PASS |
+| `transients` | Not yet merged on `main` (deferred in [render and analysis](../engineering/render-analysis.md)) | — | NOT RUN |
+
+## Deviations found and fixed
+
+Two loudness-windowing deviations were found during audit and fixed in a separate commit (`Fix incomplete trailing sub-block weighting and LRA relative gate in listening loudness`) with a dedicated regression test in `tests/unit/listening.cpp`:
+
+1. **Incomplete trailing sub-block weighting.** `LoudnessAccumulator::finish()` normalized each 100 ms block by its actual frame count `data.frames[i]`, while `windows()` averaged all blocks equally. On renders whose length is not an exact multiple of 100 ms (the common case for musical tempos), a short trailing fragment (e.g., 2 ms) received full 100 ms weight in the final 400 ms momentary/integrated and 3.0 s short-term windows. Fixed by excluding trailing incomplete blocks (`data.frames[i] < data.block`) from 400 ms and 3.0 s loudness windows per ITU-R BS.1770-4 §2 and EBU Tech 3341, while still including all frames in peak, true-peak and RMS measurements.
+2. **EBU Tech 3342 LRA relative gate boundary.** `gated()` used strict inequality (`>`) for both integrated loudness and LRA. Updated so BS.1770-4 integrated loudness keeps strict `>` while EBU Tech 3342 LRA uses `>=` per EBU Tech 3342 §3.
+
+## Observed edge notes
+
+- **PCM16 asymmetric normalization floor on `R = -L`.** Per the [measurement contract](../engineering/render-analysis.md#measurements), nonnegative PCM16 samples divide by 32,767 and negative samples by 32,768. An exact integer-inverted stereo signal (`R = -L`) therefore leaves a residual mid ratio of `(0.5 / 32767.5)^2` (about -102.3 dB below the signal): `stereo.monoLossLu` correctly returns `null` (below its `1e-10` cancellation threshold), while `stereo.midDb` reports the -102.3 dB quantization residual rather than hiding legitimate -96 dB signals.
+- **K-weighting across sample rates.** The bilinear derivation in `k_weighting(rate)` stays within ±0.05 LU of -23.0 LUFS on a 1 kHz stereo calibration sine across 8 kHz through 192 kHz (and within 0.007 LU at 48 kHz).
+- **Non-uniform band widths on pink noise.** Because `sub` (20–60 Hz, 1.585 oct), `air` (8–12 kHz, 0.585 oct) and `highAir` (12–20 kHz, 0.737 oct) are not 1-octave bands, total band energy differs from per-octave spectral density in those outer bands; `bands.tiltDbPerOctave` is verified against its documented definition (least-squares slope of the ten band levels vs log₂ geometric band center).
+
+## Environment and run evidence
+
+- Environment: Linux (Ubuntu 24.04), GCC, CMake `debug` preset (`-Wall -Wextra -Wpedantic -Wconversion -Werror`).
+- Commands: `cmake --preset debug && cmake --build --preset debug && ctest --preset debug` and `pwsh -File tools/check-docs.ps1`.
+- Result: PASS (all 5 independent validation test cases in `tests/unit/listening_validation.cpp`, all 10 cases in `tests/unit/listening.cpp`, and 11/11 CTest targets).

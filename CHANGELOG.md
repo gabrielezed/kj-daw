@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ANALYSIS-001: independently validated `loudness` (ITU-R BS.1770-4, EBU Tech 3341/3342), `bands` (naive DFT and analytic references) and `stereo` (closed-form cases) in `tests/unit/listening_validation.cpp` and [docs/verification/listening-analysis-validation.md](docs/verification/listening-analysis-validation.md); fixed incomplete trailing sub-block weighting in 400 ms / 3 s loudness windows and `>=` LRA relative gating.
+
 - HISTORY-002: the history operation `compare` gives live clients and `kj_history` the semantic diff from a checkpoint to another checkpoint or the working music.
 
 - HISTORY-002 increment 1 ([ADR-041](docs/decisions/0041-semantic-project-diff.md)): `kj-headless diff PROJECT_A PROJECT_B` lists entities added, removed or changed with each field's before and after value.
