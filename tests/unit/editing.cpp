@@ -211,4 +211,227 @@ TEST_CASE("Peak summaries match a direct scan at every resolution", "[unit]") {
     CHECK(content->peak_bytes() < samples.size_bytes() / 8);
 }
 
+TEST_CASE("Bulk MIDI note operations validate atomically, preserve order and match single-note semantics",
+          "[unit][contract][persistence]") {
+    Session session(Project{"Bulk", 120'000, 1, {}});
+    const Command setup[]{AddTrack{"Piano"}, AddClip{{1}, "Phrase", {0}, {3840}}};
+    const auto init = session.commit(0, setup);
+    const ClipId clip{init.created.at(1)};
+    const SourceId source = init.state.project->tracks[0].clips[0].source;
+    const auto notes_of = [&](const Project& project) -> const std::vector<Note>& {
+        const auto* found = find_source(project, source);
+        REQUIRE(found != nullptr);
+        return found->notes;
+    };
+
+    // Discovery publishes the 4 operations with noteList bounds and example in the routing profile only.
+    {
+        std::ostringstream routing, legacy, devices;
+        write_discovery(routing, empty_device_catalog, Discovery::routing);
+        write_discovery(legacy, empty_device_catalog, Discovery::legacy);
+        write_discovery(devices, empty_device_catalog, Discovery::devices);
+        const auto pub = routing.str();
+        for (const char* name : {"midi.add-notes", "midi.replace-notes", "sources.add-notes", "sources.replace-notes"}) {
+            CHECK(pub.find(std::string("\"name\":\"") + name + "\"") != std::string::npos);
+            CHECK(legacy.str().find(name) == std::string::npos);
+            CHECK(devices.str().find(name) == std::string::npos);
+        }
+        CHECK(pub.find("\"type\":\"noteList\"") != std::string::npos);
+        CHECK(pub.find("\"maxTransactionNotes\":8192") != std::string::npos);
+        CHECK(pub.find("\"example\":\"0,480,60,100;480,480,64,90\"") != std::string::npos);
+    }
+
+    // Add notes (including duplicates and non-monotonic starts) via sources.add-notes and midi.add-notes; IDs follow input order.
+    std::istringstream add_batch(
+        "KJ-EDIT 1\n"
+        "sources.add-notes " + std::to_string(source.value) + " 960,240,64,90;0,480,60,100;0,480,60,100\n"
+        "midi.add-notes " + std::to_string(clip.value) + " 1440,480,67,85;1920,240,72,110\n");
+    const auto add_cmds = read_batch(add_batch);
+    const auto preview = session.preview(init.state.revision, add_cmds);
+    const auto added = session.commit(init.state.revision, add_cmds);
+    CHECK(preview.created == added.created);
+    CHECK(preview.state.project->sources == added.state.project->sources);
+    REQUIRE(added.created.size() == 5);
+    const auto& added_notes = notes_of(*added.state.project);
+    REQUIRE(added_notes.size() == 5);
+    CHECK(added_notes[0].id.value == added.created[0]);
+    CHECK(added_notes[0].data == NoteData{{960}, {240}, 64, 90});
+    CHECK(added_notes[1].id.value == added.created[1]);
+    CHECK(added_notes[1].data == NoteData{{0}, {480}, 60, 100});
+    CHECK(added_notes[2].id.value == added.created[2]);
+    CHECK(added_notes[2].data == NoteData{{0}, {480}, 60, 100});
+    CHECK(added_notes[3].id.value == added.created[3]);
+    CHECK(added_notes[3].data == NoteData{{1440}, {480}, 67, 85});
+    CHECK(added_notes[4].id.value == added.created[4]);
+    CHECK(added_notes[4].data == NoteData{{1920}, {240}, 72, 110});
+
+    // Persistence round-trip preserves exact state.
+    {
+        std::stringstream wire;
+        write_project(wire, *added.state.project);
+        CHECK(read_project(wire) == *added.state.project);
+    }
+
+    // Undo/redo restores prior state in one step.
+    const auto undone_add = session.undo(added.state.revision);
+    CHECK(notes_of(*undone_add.project).empty());
+    const auto redone_add = session.redo(undone_add.revision);
+    CHECK(notes_of(*redone_add.project) == added_notes);
+
+    // Replace notes via midi.replace-notes and clear via sources.replace-notes ... none.
+    std::istringstream replace_batch(
+        "KJ-EDIT 1\n"
+        "midi.replace-notes " + std::to_string(clip.value) + " 0,960,55,70;960,960,62,80\n");
+    const auto replaced = session.commit(redone_add.revision, read_batch(replace_batch));
+    REQUIRE(replaced.created.size() == 2);
+    const auto& rep_notes = notes_of(*replaced.state.project);
+    REQUIRE(rep_notes.size() == 2);
+    CHECK(rep_notes[0].id.value == replaced.created[0]);
+    CHECK(rep_notes[0].data == NoteData{{0}, {960}, 55, 70});
+    CHECK(rep_notes[1].id.value == replaced.created[1]);
+    CHECK(rep_notes[1].data == NoteData{{960}, {960}, 62, 80});
+
+    std::istringstream clear_batch("KJ-EDIT 1\nsources.replace-notes " + std::to_string(source.value) + " none\n");
+    const auto cleared = session.commit(replaced.state.revision, read_batch(clear_batch));
+    CHECK(cleared.state.revision == replaced.state.revision + 1);
+    CHECK(cleared.created.empty());
+    CHECK(notes_of(*cleared.state.project).empty());
+    // Clearing an already-empty source is a no-op.
+    std::istringstream clear_again("KJ-EDIT 1\nsources.replace-notes " + std::to_string(source.value) + " none\n");
+    const auto noop = session.commit(cleared.state.revision, read_batch(clear_again));
+    CHECK(noop.state.revision == cleared.state.revision);
+
+    // Undo clear -> replaced notes -> undo replace -> original 5 notes.
+    const auto undo_clear = session.undo(cleared.state.revision);
+    CHECK(notes_of(*undo_clear.project) == rep_notes);
+    const auto undo_rep = session.undo(undo_clear.revision);
+    CHECK(notes_of(*undo_rep.project) == added_notes);
+    const auto rev = undo_rep.revision;
+
+    // Malformed text lists fail with ErrorCode::format and name the bad 0-based index.
+    const std::pair<std::string, std::string> malformed[]{
+        {"0,480,60", "index 0"},
+        {"0,480,60,100;480,480,64", "index 1"},
+        {"0,480,60,100;480,480,64,90,1", "index 1"},
+        {"0,480,60,100;480,abc,64,90", "index 1"},
+        {"0,480,60,100;", "index 1"},
+        {"0,480,60,100;;480,480,64,90", "index 1"},
+        {"0,480,60,100;480,480,-1,90", "index 1"},
+    };
+    for (const auto& [payload, expected_index] : malformed) {
+        CAPTURE(payload);
+        std::istringstream bad("KJ-EDIT 1\nsources.add-notes " + std::to_string(source.value) + " " + payload + "\n");
+        try {
+            (void)read_batch(bad);
+            FAIL("Expected format error");
+        } catch (const Error& err) {
+            CHECK(err.code == ErrorCode::format);
+            CHECK(std::string(err.what()).find(expected_index) != std::string::npos);
+        }
+    }
+
+    // Empty add-notes rejected in both text ("none") and C++.
+    {
+        std::istringstream empty_text("KJ-EDIT 1\nsources.add-notes " + std::to_string(source.value) + " none\n");
+        try {
+            (void)read_batch(empty_text);
+            FAIL("Expected invalid error for none in add-notes");
+        } catch (const Error& err) {
+            CHECK(err.code == ErrorCode::invalid);
+        }
+        const Command empty_cpp[]{AddSourceNotes{source, {}}};
+        CHECK_THROWS_AS(session.commit(rev, empty_cpp), Error);
+    }
+
+    // Out-of-range notes reject atomically, name the bad 0-based index, and preserve project state.
+    const std::pair<NoteData, const char*> bad_notes[]{
+        {NoteData{{0}, {480}, 128, 100}, "pitch > 127"},
+        {NoteData{{0}, {480}, 60, 0}, "velocity 0"},
+        {NoteData{{0}, {480}, 60, 128}, "velocity > 127"},
+        {NoteData{{-1}, {480}, 60, 100}, "negative start"},
+        {NoteData{{0}, {0}, 60, 100}, "zero duration"},
+        {NoteData{{3600}, {480}, 60, 100}, "past source length"},
+    };
+    for (const auto& [bad_note, label] : bad_notes) {
+        CAPTURE(std::string(label));
+        const Command cmds[]{AddSourceNotes{source, {NoteData{{0}, {240}, 60, 100}, NoteData{{240}, {240}, 62, 90}, bad_note}}};
+        try {
+            (void)session.commit(rev, cmds);
+            FAIL("Expected invalid error");
+        } catch (const Error& err) {
+            CHECK(err.code == ErrorCode::invalid);
+            CHECK(std::string(err.what()).find("index 2") != std::string::npos);
+        }
+        CHECK(session.snapshot().revision == rev);
+        CHECK(notes_of(*session.snapshot().project) == added_notes);
+    }
+
+    // Oversized lists fail with ErrorCode::limit: >128 in one text record, >1024-byte record, and >8192 in C++.
+    {
+        std::string too_many;
+        for (int i = 0; i < 129; ++i) {
+            if (i > 0) too_many += ';';
+            too_many += "0,1,60,90";
+        }
+        std::istringstream over_record("KJ-EDIT 1\nsources.add-notes " + std::to_string(source.value) + " " + too_many + "\n");
+        try {
+            (void)read_batch(over_record);
+            FAIL("Expected limit error");
+        } catch (const Error& err) {
+            CHECK(err.code == ErrorCode::limit);
+        }
+
+        std::vector<NoteData> over_tx(max_bulk_notes + 1, NoteData{{0}, {60}, 60, 90});
+        const Command huge[]{AddSourceNotes{source, std::move(over_tx)}};
+        try {
+            (void)session.commit(rev, huge);
+            FAIL("Expected limit error");
+        } catch (const Error& err) {
+            CHECK(err.code == ErrorCode::limit);
+        }
+        CHECK(session.snapshot().revision == rev);
+    }
+
+    // A 4,000-note phrase writes in 2 live-sized (<=64 command) transactions with one undo step each.
+    const auto resized = session.commit(rev, std::array<Command, 1>{ResizeSource{source, {480'000}}});
+    auto cur_rev = resized.state.revision;
+    std::vector<std::uint64_t> all_ids;
+    for (int tx = 0; tx < 2; ++tx) {
+        std::ostringstream batch_text;
+        batch_text << "KJ-EDIT 1\n";
+        std::string line;
+        int cmds_in_tx = 0;
+        const int base_idx = tx * 2000;
+        for (int i = 0; i < 2000; ++i) {
+            const auto item = std::to_string((base_idx + i) * 60) + ",45," + std::to_string(36 + ((base_idx + i) % 48)) + ",96";
+            if (line.empty()) {
+                line = "sources.add-notes " + std::to_string(source.value) + " " + item;
+            } else if (line.size() + 1 + item.size() > 960) {
+                batch_text << line << '\n';
+                ++cmds_in_tx;
+                line = "sources.add-notes " + std::to_string(source.value) + " " + item;
+            } else {
+                line += ';';
+                line += item;
+            }
+        }
+        if (!line.empty()) {
+            batch_text << line << '\n';
+            ++cmds_in_tx;
+        }
+        REQUIRE(cmds_in_tx <= 64);
+        std::istringstream in(batch_text.str());
+        const auto committed = session.commit(cur_rev, read_batch(in));
+        REQUIRE(committed.created.size() == 2000);
+        all_ids.insert(all_ids.end(), committed.created.begin(), committed.created.end());
+        cur_rev = committed.state.revision;
+    }
+    CHECK(all_ids.size() == 4000);
+    CHECK(notes_of(*session.snapshot().project).size() == 4005);
+    const auto back1 = session.undo(cur_rev);
+    CHECK(notes_of(*back1.project).size() == 2005);
+    const auto back2 = session.undo(back1.revision);
+    CHECK(notes_of(*back2.project).size() == 5);
+}
+
 } // namespace

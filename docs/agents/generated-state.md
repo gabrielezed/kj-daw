@@ -22,7 +22,7 @@ Older profiles stay for older clients. New clients use the widest.
 | `discover-devices` | 46 | 1 |
 | `discover-assets` | 49 | 3 |
 | `discover-patterns` | 64 | 7 |
-| `discover-routing` | 99 | 8 |
+| `discover-routing` | 103 | 8 |
 
 ## Operations in `discover-routing`
 
@@ -35,13 +35,13 @@ Older profiles stay for older clients. New clients use the widest.
 - **inserts**: add, bypass, invoke, move, remove, set, set-parameter
 - **master**: set-gain
 - **meter**: add-point, edit-point, move-point, remove-point
-- **midi**: add-note, duplicate-notes, edit-note, move-notes, quantize-notes, remove-note
+- **midi**: add-note, add-notes, duplicate-notes, edit-note, move-notes, quantize-notes, remove-note, replace-notes
 - **pattern-lanes**: add, bind-track, remove, rename, reorder
 - **pattern-placements**: add, duplicate, make-unique, move, remove
 - **patterns**: add, duplicate, remove, rename, resize
 - **project**: set-tempo
 - **routing**: output, send
-- **sources**: add, add-note, duplicate, duplicate-notes, move-notes, quantize-notes, remove, rename, resize
+- **sources**: add, add-note, add-notes, duplicate, duplicate-notes, move-notes, quantize-notes, remove, rename, replace-notes, resize
 - **tempo**: add-point, edit-point, move-point, remove-point, set-ramp
 - **tracks**: add, add-child, move, remove, rename, set-audio, set-gain, set-mute, set-pan, set-parent, set-solo
 
