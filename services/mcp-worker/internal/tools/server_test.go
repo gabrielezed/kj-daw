@@ -523,4 +523,3 @@ func TestAssetImportWorkflow(t *testing.T) {
 		t.Fatalf("unexpected import receipt: %#v", got)
 	}
 }
-

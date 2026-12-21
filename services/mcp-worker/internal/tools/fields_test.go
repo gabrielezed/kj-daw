@@ -54,4 +54,3 @@ func TestNoteListSchema(t *testing.T) {
 		t.Fatalf("unexpected noteList tuple schema: %#v", items)
 	}
 }
-

@@ -311,4 +311,3 @@ func (c *catalog) assetImportTool(m obj) *definition {
 	}
 	return d
 }
-
