@@ -310,6 +310,8 @@ private:
         rack_button{"Rack"}, notes_button{"Notes"};
     juce::Label project_title, playback_target;
     int lower_height{285};
+    // UX-006: the Piano Roll opens large and the docked mixer steps aside until it closes.
+    bool piano_open{};
     int rack_height{320};
     bool rack_positioned{};
     std::uint64_t current_generation{};

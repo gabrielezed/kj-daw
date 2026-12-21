@@ -962,6 +962,24 @@ bool Workspace::verify_production(const juce::File& folder) {
             require(!conductor_button.isVisible(), "The Conductor button is still shown");
             timerCallback();
             require(image(*this, run.getChildFile("layout-engineer.png"), 1), "Sound Engineer capture failed");
+            {
+                // UX-006: opening the Piano Roll gives it most of the height and hides the docked mixer until it closes.
+                const ClipId focus{state.commit({AddClip{drums, "Focus", {}, {4 * ticks_per_quarter}}}).front()};
+                state.selection.choose(drums, focus, false);
+                state.selection.piano = true;
+                state.publish();
+                if (show_piano) dispatch(piano_view);
+                dispatch(piano_view);
+                require(show_piano && roll.isVisible() && !mixer.isVisible() && dock_mixer,
+                        "The Piano Roll did not replace the docked mixer");
+                require(roll.getHeight() >= getHeight() * 2 / 5, "The Piano Roll did not open large");
+                require(image(*this, run.getChildFile("piano-focus.png"), 1), "Piano Roll focus capture failed");
+                dispatch(piano_view);
+                require(!roll.isVisible() && mixer.isVisible(), "Closing the Piano Roll did not restore the mixer");
+                state.selection.choose(drums, {}, false);
+                dispatch(undo);
+                state.publish();
+            }
             show_fx(0);
             require(fx_window && fx_chain.isShowing() && fx_chain.channel() == 0, "The master FX chain did not open");
             require(image(fx_chain, run.getChildFile("fx-master.png"), 1), "Master FX capture failed");

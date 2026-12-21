@@ -587,9 +587,11 @@ void Workspace::resized() {
         export_progress.setBounds(row.removeFromRight(std::min(getWidth() / 4, 200)).reduced(6, 4));
         export_status.setBounds(row.reduced(4, 0));
     }
-    mixer.setVisible(show_mixer || dock_mixer);
     const auto target = state.selection.editing(*state.view.project);
-    const bool piano = show_piano && target.source;
+    const bool piano = show_piano && target.source && !show_mixer;
+    // The docked mixer steps aside while the Piano Roll is open, in every layout, and returns when it closes.
+    const bool docked = dock_mixer && !piano;
+    mixer.setVisible(show_mixer || docked);
     for (juce::Component* part : std::initializer_list<juce::Component*>{
             &arrangement, &arrange_title, &arrange_scroll, &patterns_button, &assets_button, &instruments_button,
             &rack_button, &notes_button, &add_button, &tool, &lane_height,
@@ -604,6 +606,7 @@ void Workspace::resized() {
                 &splitter, &piano_button, &context, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button})
             part->setVisible(false);
         dock_splitter.setVisible(false);
+        piano_open = false;
         mixer.set_docked(false);
         mixer.setBounds(bounds);
         return;
@@ -633,8 +636,8 @@ void Workspace::resized() {
     rack_window.setVisible(show_rack);
     arrangement.show_pattern_lane = show_rack;
     instruments.list.setVisible(show_instruments);
-    dock_splitter.setVisible(dock_mixer);
-    if (dock_mixer) {
+    dock_splitter.setVisible(docked);
+    if (docked) {
         // The docked mixer spans the full window width beneath the browser, arrangement and editors.
         const auto height = std::clamp(dock_height, 220, std::max(220, bounds.getHeight() - 200));
         mixer.set_docked(true);
@@ -663,6 +666,8 @@ void Workspace::resized() {
     assets_button.setToggleState(show_assets, juce::dontSendNotification);
     assets.setVisible(show_assets);
 
+    if (piano && !piano_open) lower_height = std::max(lower_height, bounds.getHeight() * 3 / 5);
+    piano_open = piano;
     if (piano) {
         const auto minimum = 180;
         const auto reserve = 130;
