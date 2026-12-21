@@ -963,6 +963,30 @@ bool Workspace::verify_production(const juce::File& folder) {
             timerCallback();
             require(image(*this, run.getChildFile("layout-engineer.png"), 1), "Sound Engineer capture failed");
             {
+                // UX-004: a drag from empty lane space draws a dashed rectangle and selects every item it touches,
+                // across tracks, without changing the project.
+                const auto revision = state.view.revision;
+                std::size_t items = 0, owners = 0;
+                for (const auto& t : state.view.project->tracks) {
+                    items += t.clips.size() + t.regions.size();
+                    owners += !t.clips.empty() || !t.regions.empty();
+                }
+                require(owners >= 2, "The rubber-band check needs items on two tracks");
+                const juce::Point<int> from{header_width + 1, arrangement.getHeight() - 16};
+                const juce::Point<int> to{arrangement.getWidth() - 4, ruler_height + 2};
+                arrangement.mouseDown(mouse(arrangement, from));
+                arrangement.mouseDrag(mouse(arrangement, to, 1, from, true));
+                require(image(arrangement, run.getChildFile("rubber-band.png"), 1), "Rubber-band capture failed");
+                arrangement.mouseUp(mouse(arrangement, to, 1, from, true));
+                const auto picked = state.selection.clips.size() + state.selection.regions.size();
+                require(picked >= 2 && picked <= items && state.view.revision == revision,
+                        "The rubber band did not select items across tracks");
+                arrangement.mouseDown(mouse(arrangement, from));
+                arrangement.mouseUp(mouse(arrangement, from));
+                require(state.selection.clips.empty() && state.selection.regions.empty(),
+                        "A click on empty space kept the rubber-band selection");
+            }
+            {
                 // UX-006: opening the Piano Roll gives it most of the height and hides the docked mixer until it closes.
                 const ClipId focus{state.commit({AddClip{drums, "Focus", {}, {4 * ticks_per_quarter}}}).front()};
                 state.selection.choose(drums, focus, false);

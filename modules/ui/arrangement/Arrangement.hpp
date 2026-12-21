@@ -144,8 +144,9 @@ public:
     }
     bool cancel() {
         const bool in_progress = drag.has_value() || height_drag.has_value() || pattern_drag.has_value() || track_drag.has_value() || region_drag.has_value() ||
-                                 automation_drag.has_value();
+                                 automation_drag.has_value() || marquee.has_value();
         automation_drag.reset();
+        marquee.reset();
         height_drag.reset();
         ruler_drag.reset();
         track_drag.reset();
@@ -335,6 +336,21 @@ public:
             g.reduceClipRegion(header_width, 0, getWidth() - header_width, getHeight());
             if (show_arrangement_playhead) draw_playhead(g, p, header_width + timeline.x(playhead.value), getHeight());
         }
+        if (marquee && marquee->moved) {
+            // UX-004: the rubber band is a dashed rectangle over the lanes.
+            juce::Graphics::ScopedSaveState guard(g);
+            g.reduceClipRegion(header_width, lane_top(), getWidth() - header_width, getHeight() - lane_top());
+            const auto band = marquee_bounds().toFloat();
+            g.setColour(p.focus.withAlpha(0.12f));
+            g.fillRect(band);
+            g.setColour(p.focus);
+            const float dashes[] = {5.0f, 4.0f};
+            for (const auto& edge : {juce::Line<float>(band.getTopLeft(), band.getTopRight()),
+                                     juce::Line<float>(band.getTopRight(), band.getBottomRight()),
+                                     juce::Line<float>(band.getBottomRight(), band.getBottomLeft()),
+                                     juce::Line<float>(band.getBottomLeft(), band.getTopLeft())})
+                g.drawDashedLine(edge, dashes, 2, 1.0f);
+        }
         g.setColour(hasKeyboardFocus(false) ? p.focus : p.line);
         g.drawVerticalLine(header_width - 1, 0, static_cast<float>(getHeight()));
         g.drawHorizontalLine(getHeight() - 1, 0, static_cast<float>(getWidth()));
@@ -424,7 +440,13 @@ public:
         const int lane = lane_at(e.y);
         const auto& tracks = state.view.project->tracks;
         if (lane < 0 || lane >= static_cast<int>(tracks.size())) {
+            // A plain click below the tracks clears the item selection, as a click on empty lane space does.
+            if (e.x >= header_width && e.mods.isLeftButtonDown() && !e.mods.isShiftDown() && !e.mods.isCommandDown()) {
+                state.selection.choose(state.selection.track, {}, false);
+                state.publish();
+            }
             place_cursor();
+            begin_marquee(e);
             return;
         }
         const auto& track = tracks[static_cast<std::size_t>(lane)];
@@ -497,9 +519,12 @@ public:
             if (!next.items.empty()) region_drag = std::move(next);
             return;
         }
-        state.selection.choose(track.id, {}, false);
+        const bool additive = e.x >= header_width && (e.mods.isShiftDown() || e.mods.isCommandDown());
+        if (!additive) state.selection.choose(track.id, {}, false);
+        else state.selection.track = track.id;
         state.publish();
         if (e.mods.isPopupMenu()) { menu(track.id, {}, e.getPosition()); return; }
+        begin_marquee(e);
         if (e.x < header_width && e.mods.isLeftButtonDown())
             track_drag = TrackDrag{state.view.revision, state.generation, track.id, {}};
         place_cursor();
@@ -515,6 +540,10 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
+        if (marquee) {
+            drag_marquee(e.getPosition());
+            return;
+        }
         if (ruler_drag) {
             if (!ruler_drag->moved && e.getDistanceFromDragStartX() * e.getDistanceFromDragStartX() < 16) return;
             ruler_drag->moved = true;
@@ -609,6 +638,11 @@ public:
     }
 
     void mouseUp(const juce::MouseEvent& e) override {
+        if (marquee) {
+            marquee.reset();
+            repaint();
+            return;
+        }
         if (ruler_drag) {
             // A click without a drag clears the time selection.
             if (!ruler_drag->moved) clear_time_selection();
@@ -853,6 +887,67 @@ private:
         return TrackDrop{false, target.parent, siblings_before(target.parent, end), row(static_cast<int>(end)), 8 * depth(target.id)};
     }
     std::optional<Drag> drag;
+
+    // UX-004: a drag on empty lane space selects every clip and audio item the dashed rectangle touches.
+    // Shift or Ctrl adds to the selection held when the drag began. Selection is workspace-local state.
+    struct Marquee {
+        juce::Point<int> anchor, current;
+        std::set<ClipId> clips;
+        std::set<AudioRegionId> regions;
+        bool moved{};
+    };
+    std::optional<Marquee> marquee;
+
+    void begin_marquee(const juce::MouseEvent& e) {
+        if (e.x < header_width || !e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || e.getNumberOfClicks() > 1 || draw)
+            return;
+        const bool additive = e.mods.isShiftDown() || e.mods.isCommandDown();
+        marquee = Marquee{e.getPosition(), e.getPosition(),
+                          additive ? state.selection.clips : std::set<ClipId>{},
+                          additive ? state.selection.regions : std::set<AudioRegionId>{}, false};
+    }
+    juce::Rectangle<int> marquee_bounds() const {
+        return marquee ? juce::Rectangle<int>(marquee->anchor, marquee->current) : juce::Rectangle<int>{};
+    }
+    void drag_marquee(juce::Point<int> position) {
+        auto& band = *marquee;
+        band.current = {std::clamp(position.x, header_width, getWidth()), std::clamp(position.y, lane_top(), getHeight())};
+        if (!band.moved && band.anchor.getDistanceSquaredFrom(band.current) < 16) return;
+        band.moved = true;
+        const auto area = marquee_bounds();
+        const auto low = timeline.tick(std::max(0, area.getX() - header_width));
+        const auto high = timeline.tick(std::max(0, area.getRight() - header_width));
+        auto& selection = state.selection;
+        selection.clips = band.clips;
+        selection.regions = band.regions;
+        selection.notes.clear();
+        const auto& tracks = state.view.project->tracks;
+        TrackId first{};
+        for (int i = 0; i < static_cast<int>(tracks.size()); ++i) {
+            const auto top = row(i), height = track_height(i);
+            if (height == 0 || top + height <= area.getY() || top >= area.getBottom()) continue;
+            const auto& track = tracks[static_cast<std::size_t>(i)];
+            bool touched = false;
+            for (const auto& clip : track.clips)
+                if (clip.start.value <= high && clip.start.value + clip.length.value >= low) {
+                    selection.clips.insert(clip.id);
+                    touched = true;
+                }
+            for (const auto& region : track.regions) {
+                const auto* asset = find_asset(*state.view.project, region.asset);
+                const auto end = asset ? region_end_tick(region.start, region.frames, asset->metadata.rate).value : region.start.value;
+                if (region.start.value <= high && end >= low) {
+                    selection.regions.insert(region.id);
+                    touched = true;
+                }
+            }
+            if (touched && !first.value) first = track.id;
+        }
+        if (first.value) selection.track = first;
+        selection.clip = selection.clips.empty() ? ClipId{} : *selection.clips.begin();
+        state.publish();
+        repaint();
+    }
 
     // AUDIO-002: shade outside the equal-power fade curves and mark the fade handles.
     void paint_fades(juce::Graphics& g, const Palette& p, const AudioRegion& region, Tick start, std::uint64_t frames,
