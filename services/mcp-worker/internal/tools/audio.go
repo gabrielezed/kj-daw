@@ -20,11 +20,15 @@ func (c *catalog) submission(method obj) *definition {
 		switch key {
 		case "source":
 			d.props["profile"] = enum(c.audio["renderProfiles"])
-		case "range", "end_tick", "end_frame":
+		case "range":
 			continue
-		case "start_tick", "start_frame":
-			unit := strings.TrimPrefix(key, "start_")
-			d.props[unit+"_range"] = object(obj{"start": schema(f), "end": schema(f)}, "start", "end")
+		case "start_tick", "start_frame", "end_tick", "end_frame":
+			bound, unit, _ := strings.Cut(key, "_")
+			key = unit + "_range"
+			if d.props[key] == nil {
+				d.props[key] = object(obj{}, "start", "end")
+			}
+			dict(dict(d.props[key])["properties"])[bound] = schema(f)
 		default:
 			d.props[key] = schema(f)
 			if f["optional"] != true && f["default"] == nil {
@@ -82,6 +86,9 @@ func (c *catalog) submission(method obj) *definition {
 		}
 		if a["checkpoint"] != nil {
 			parts = append(parts, value("checkpoint"))
+		}
+		if _, ok := a["bars"].(bool); !ok && a["bars"] != nil {
+			return nil, bad()
 		}
 		if a["analyzers"] != nil {
 			parts = append(parts, "analyzers", value("analyzers"))

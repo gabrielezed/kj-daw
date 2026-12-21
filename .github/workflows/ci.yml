@@ -75,6 +75,11 @@ jobs:
       - name: Check documentation
         shell: pwsh
         run: ./tools/check-docs.ps1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: matrix.preset == 'msvc-debug' || matrix.preset == 'release'
+        with:
+          go-version-file: services/mcp-worker/go.mod
+          cache-dependency-path: services/mcp-worker/go.sum
       - name: Configure, build and test
         shell: pwsh
         env:
@@ -130,11 +135,6 @@ jobs:
         with:
           python-version: '3.13'
           architecture: x64
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        if: matrix.preset == 'msvc-debug'
-        with:
-          go-version-file: services/mcp-worker/go.mod
-          cache-dependency-path: services/mcp-worker/go.sum
       - name: Build native MCP worker
         if: matrix.preset == 'msvc-debug'
         working-directory: services/mcp-worker

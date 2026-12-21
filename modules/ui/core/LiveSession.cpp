@@ -340,16 +340,24 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
     return live_methods;
 }
 
+// Make extension compatibility decidable before a request for musician consent.
+var with_versions(var data) {
+    auto& out = *data.getDynamicObject();
+    for (const auto* key : {"timingVersion", "productionVersion", "deviceVersion", "assetVersion",
+                            "patternVersion", "routingVersion", "historyVersion", "methodSchemaVersion"})
+        out.setProperty(key, 1);
+    return data;
+}
+
 var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) {
     std::ostringstream stream;
     write_discovery(stream, devices, profile);
     auto schema = juce::JSON::parse(juce::String(stream.str()));
     schema["access"].getDynamicObject()->setProperty("liveSession", true);
     schema.getDynamicObject()->setProperty("live",
-        object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
-                {"pageLimit", page_limit}, {"timingVersion", 1}, {"productionVersion", 1}, {"deviceVersion", 1},
-                {"assetVersion", 1}, {"patternVersion", 1}, {"routingVersion", 1}, {"historyVersion", 1},
-                {"methodSchemaVersion", 1}, {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
+        with_versions(object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
+                              {"pageLimit", page_limit}, {"methods", methods_for(scopes, 0)},
+                              {"notifications", "revision polling"}})));
     return schema;
 }
 
@@ -1004,9 +1012,9 @@ juce::var LiveSession::dispatch(const Request& r) {
         return success(r.id, std::move(result));
     };
     if (r.method == hello) {
-        return reply(object({{"protocol", int(protocol)}, {"apiVersion", int(api_version)},
+        return reply(with_versions(object({{"protocol", int(protocol)}, {"apiVersion", int(api_version)},
             {"session", juce::String(session_id)}, {"endpoint", juce::String(platform::LocalPipe::endpoint())},
-            {"runtimeVersion", 1}, {"audioVersion", 1}, {"historyVersion", 1}, {"methodSchemaVersion", 1}}));
+            {"runtimeVersion", 1}, {"audioVersion", 1}})));
     }
     if (r.session != session_id) throw LiveError{"session", "The requested session is no longer open"};
     if (r.method == request_access || r.method == request_scopes) {

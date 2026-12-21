@@ -4,6 +4,8 @@ import struct
 import time
 from contextlib import contextmanager
 
+import pywintypes
+import winerror
 import win32con
 import win32file
 import win32pipe
@@ -19,8 +21,8 @@ def connection(pid):
                 path, win32con.GENERIC_READ | win32con.GENERIC_WRITE, 0, None,
                 win32con.OPEN_EXISTING, win32con.SECURITY_SQOS_PRESENT | win32file.SECURITY_IDENTIFICATION, None)
             break
-        except OSError as exc:
-            if exc.winerror != 231 or time.monotonic() >= deadline:
+        except pywintypes.error as exc:
+            if exc.winerror != winerror.ERROR_PIPE_BUSY or time.monotonic() >= deadline:
                 raise
             time.sleep(0.01)
     try:
@@ -61,6 +63,7 @@ class Faults:
             size, = struct.unpack("<I", read(4))
             assert 0 < size <= 2 * 1024 * 1024
             reply = json.loads(read(size))
+            win32file.WriteFile(pipe, b"\0")
             assert reply["protocol"] == 1 and reply["id"] == str(sequence)
             if error:
                 assert not reply["ok"] and reply["error"]["code"] == error

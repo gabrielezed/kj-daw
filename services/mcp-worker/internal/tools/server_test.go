@@ -61,7 +61,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		switch d.mode {
 		case "legacy":
 			delete(out, "methodSchemaVersion")
-		case "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion":
+		case "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion", "routingVersion":
 			out[d.mode] = 2
 		}
 	case "session.request-scopes":
@@ -77,6 +77,10 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 			obj{"name": "transport.status", "fields": []any{}},
 		}}
 	case "audio.discover":
+		if d.mode == "compat" {
+			out = fixture("audio")
+			break
+		}
 		out = obj{"audioVersion": 1, "methods": []any{obj{"name": "audio.discover", "fields": []any{}}}}
 	case "transport.play":
 		return nil, true, errors.New("lost")
@@ -99,6 +103,9 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 	case "api.discover":
 		out = fixture("discovery")
 		meta := dict(out["live"])
+		if d.mode == "compat" {
+			meta["methods"] = append(list(meta["methods"]), list(fixture("selectors")["methods"])...)
+		}
 		if d.mode == "incompatible" {
 			meta["routingVersion"] = 2
 		}
@@ -110,6 +117,32 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"apiVersion": 1, "live": obj{"protocol": 1, "methodSchemaVersion": 1}, "commands": []any{obj{"name": "future.change", "fields": []any{obj{"name": "z", "type": "i32"}, obj{"name": "a", "type": "string"}}}}}
 	case "history.discover":
 		out = obj{"historyVersion": 1, "operations": []any{obj{"name": "context", "mutation": false, "requiresToken": false, "fieldSchema": []any{}}}}
+	case "devices.query":
+		if strings.Join(words[6:], " ") != `7 3 0 "inspect" "none"` {
+			fail("format")
+		}
+		out = obj{"revision": "7", "operation": "inspect", "results": obj{}}
+	case "history.snapshot":
+		if strings.Join(words[6:], " ") != "clips.list "+session+" 7 9 0 128" {
+			fail("format")
+		}
+		out = obj{"revision": "7", "checkpoint": session}
+	case "render.submit":
+		if d.last != "" || !strings.HasSuffix(string(body), " checkpoint-candidate-stereo 7 48000 ticks 2 4 "+session+"\nKJ-EDIT 1\nfuture.change -3 \"hi\"\n") {
+			fail("format")
+			break
+		}
+		d.last = string(body)
+		return nil, true, errors.New("lost")
+	case "analysis.submit":
+		if strings.Join(words[6:], " ") != session+" 0 frames 5 15 analyzers a,b bars compare "+session {
+			fail("format")
+		}
+	case "render.list", "render.describe", "analysis.result":
+		if words[3] == "render.list" && len(words) != 6 || words[3] != "render.list" && (len(words) != 7 || words[6] != session) {
+			fail("format")
+		}
+		out = obj{"method": words[3]}
 	case "history.invoke":
 		if strings.Join(words[6:], " ") != "context 7" {
 			fail("format")
@@ -262,7 +295,7 @@ func TestGeneration(t *testing.T) {
 func TestNegotiation(t *testing.T) {
 	// An independently rebuilt worker still accepts the unchanged v1 fixture.
 	start(t, "normal").authorize()
-	for _, field := range []string{"legacy", "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion"} {
+	for _, field := range []string{"legacy", "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion", "routingVersion"} {
 		t.Run(field, func(t *testing.T) {
 			peer := start(t, field)
 			response := peer.call("connect", obj{"endpoint": endpoint}, "version")
@@ -343,4 +376,28 @@ func TestBusyAndCancellation(t *testing.T) {
 	if <-done == nil {
 		t.Fatal("not cancelled")
 	}
+}
+
+func TestV1Selectors(t *testing.T) {
+	p := start(t, "compat")
+	p.authorize()
+	p.call("history", obj{"session": session, "fields": obj{}}, "")
+	p.call("history", obj{"session": session, "action": "unknown", "base": "7"}, "method")
+	p.call("query", obj{"session": session, "kind": "clips", "base": "7", "parent": "9", "checkpoint": session}, "")
+	p.call("query", obj{"session": session, "kind": "device_operation", "base": "7", "offset": 0, "limit": 128,
+		"channel": "3", "operation": "inspect", "arguments": "none"}, "")
+	p.call("render_audio", obj{"session": session, "base": "7", "profile": "production-stereo", "checkpoint": session,
+		"tick_range": obj{"start": 2, "end": 4}, "operations": []any{obj{"name": "future.change", "fields": obj{"a": "hi", "z": -3}}}}, "audio_uncertain")
+	for _, test := range []struct{ kind, action, method string }{{"render", "list", "render.list"}, {"render", "result", "render.describe"}, {"analysis", "result", "analysis.result"}} {
+		a := obj{"kind": test.kind, "action": test.action, "session": session}
+		if test.action != "list" {
+			a["job_id"] = session
+		}
+		if p.call("audio_job", a, "")["method"] != test.method {
+			t.Fatal("wrong job selector")
+		}
+	}
+	p.call("audio_job", obj{"session": session, "kind": "render", "action": "list", "job_id": session}, "arguments")
+	p.call("analyze_audio", obj{"session": session, "render_id": session, "frame_range": obj{"start": 5, "end": 15},
+		"analyzers": []string{"a", "b"}, "bars": true, "compare_render_id": session}, "")
 }

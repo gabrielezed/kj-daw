@@ -1,0 +1,29 @@
+package live
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestCorrelatedError(t *testing.T) {
+	ticket := strings.Repeat("b", 64)
+	reply := []byte(`{"protocol":1,"id":"42","ok":false,"error":{"code":"unauthorized","reason":"denied","message":"no ` + ticket + `","ticket":"` + ticket + `"}}`)
+	_, e := decode(reply, "42", ticket)
+	if e.Code() != "unauthorized" || e["reason"] != "denied" || e["message"] != "no [redacted]" || e["ticket"] != nil {
+		t.Fatal("wrong error envelope or credential exposure")
+	}
+	for _, data := range [][]byte{reply, []byte("{"), []byte(`{"ok":true}`), {0xff}} {
+		if _, e := decode(data, "43", ticket); e.Code() != "response" {
+			t.Fatal("accepted corrupt or uncorrelated response")
+		}
+	}
+}
+
+func TestRecordLimits(t *testing.T) {
+	c := Client{}
+	for _, line := range []string{"x\ny", "x\r", "x\x00", strings.Repeat("a", 1025)} {
+		if _, e := c.call(t.Context(), "transaction.preview", "-", "-", "7", []string{line}, ""); e.Code() != "limit" {
+			t.Fatal("invalid record reached pipe")
+		}
+	}
+}

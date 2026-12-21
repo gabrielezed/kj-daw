@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -113,6 +114,17 @@ func (c *catalog) group(routes map[string]obj, selector, description string) *de
 		if m == nil {
 			return nil, bad()
 		}
+		// V1 clients may serialize the default page arguments even for
+		// unpaged selectors. Only omit values equal to discovered defaults.
+		if m["queryKind"] != nil && !slices.ContainsFunc(list(m["fields"]), func(raw any) bool {
+			return dict(raw)["type"] == "offset"
+		}) {
+			for _, key := range []string{"offset", "limit"} {
+				if v, ok := a[key].(json.Number); ok && v == dict(d.props[key])["default"] {
+					delete(a, key)
+				}
+			}
+		}
 		return c.invoke(ctx, m, a, m["queryKind"] != nil)
 	}
 	return d
@@ -168,6 +180,9 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 	if e == nil && query && a["base"] != nil && (out["revision"] != a["base"] || out["checkpoint"] != a["checkpoint"]) {
 		return nil, live.Fail("response")
 	}
+	if e == nil && name == "devices.query" && (out["operation"] != a["operation"] || dict(out["results"]) == nil) {
+		return nil, live.Fail("response")
+	}
 	return out, e
 }
 
@@ -189,16 +204,23 @@ func (c *catalog) historyTool() *definition {
 	}
 	props := obj{"action": enum(actions), "base": str(), "token": str(), "fields": object(fields)}
 	return &definition{"Omit action for field schemas. Read context at base for a fresh token before invoking an action.", props, nil, func(ctx context.Context, a obj) (obj, live.Error) {
+		values := dict(a["fields"])
+		if a["fields"] != nil && values == nil {
+			return nil, bad()
+		}
 		if a["action"] == nil {
-			if len(a) != 1 {
+			if a["base"] != nil || a["token"] != nil || len(values) != 0 {
 				return nil, bad()
 			}
-			return c.history, nil
+			return c.read(ctx, "history.discover")
 		}
 		action := get(a, "action")
 		op := ops[action]
 		base := encode("revision", a["base"])
-		if op == nil || base == "" || op["requiresToken"] != (a["token"] != nil) {
+		if op == nil {
+			return nil, live.Fail("method")
+		}
+		if base == "" || op["requiresToken"] != (a["token"] != nil) {
 			return nil, bad()
 		}
 		parts := []string{action, base}
@@ -209,10 +231,7 @@ func (c *catalog) historyTool() *definition {
 			}
 			parts = append(parts, token)
 		}
-		if a["fields"] != nil && dict(a["fields"]) == nil {
-			return nil, bad()
-		}
-		args, e := ordered(list(op["fieldSchema"]), dict(a["fields"]))
+		args, e := ordered(list(op["fieldSchema"]), values)
 		if e != nil {
 			return nil, e
 		}

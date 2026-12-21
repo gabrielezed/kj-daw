@@ -96,6 +96,11 @@ try {
     Step-Kj 'write-b'
     $legacySchema = (Invoke-KjLive @writeA -Method 'api.discover').result
     Assert-Kj ($legacySchema.live.methodSchemaVersion -eq 1 -and $legacySchema.live.methods.Count -gt 0) 'Missing method schema.'
+    foreach ($property in $legacySchema.live.PSObject.Properties) {
+        if ($property.Name -like '*Version') {
+            Assert-Kj ($hello.result.($property.Name) -eq $property.Value) "Version missing from hello: $($property.Name)"
+        }
+    }
     foreach ($method in $legacySchema.live.methods) {
         Assert-Kj ($method.fields -is [array] -and
             [bool]$method.parameters -eq ($method.fields.Count -gt 0)) "Missing fields for $($method.name)"

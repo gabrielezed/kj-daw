@@ -1,0 +1,71 @@
+{
+  "methods": [
+    {
+      "name": "audio.discover",
+      "fields": []
+    },
+    {
+      "name": "clips.list",
+      "fields": [
+        {
+          "name": "revision",
+          "type": "revision"
+        },
+        {
+          "name": "trackId",
+          "type": "id"
+        },
+        {
+          "name": "offset",
+          "type": "offset",
+          "default": 0
+        },
+        {
+          "name": "limit",
+          "type": "limit",
+          "default": 128
+        }
+      ],
+      "queryKind": "clips"
+    },
+    {
+      "name": "devices.query",
+      "fields": [
+        {
+          "name": "revision",
+          "type": "revision"
+        },
+        {
+          "name": "channelId",
+          "type": "id"
+        },
+        {
+          "name": "slotId",
+          "type": "id",
+          "default": "0"
+        },
+        {
+          "name": "operation",
+          "type": "string"
+        },
+        {
+          "name": "arguments",
+          "type": "string"
+        }
+      ],
+      "queryKind": "device_operation"
+    },
+    {
+      "name": "history.snapshot",
+      "fields": [
+        {
+          "name": "query",
+          "type": "enum",
+          "enum": [
+            "clips.list"
+          ]
+        }
+      ]
+    }
+  ]
+}
