@@ -222,6 +222,10 @@ var field(const char* name, const char* type, bool optional = false) {
     if (kind == "tick") bounds(0, tick_value({max_tick}));
     if (kind == "digest") out.setProperty("pattern", "^[0-9a-f]{64}$");
     if (kind == "target") out.setProperty("pattern", "^(working|[0-9a-f]{64})$");
+    if (kind == "keys") {
+        out.setProperty("maxItems", int(combine_max_take));
+        out.setProperty("itemPattern", "^[A-Za-z0-9:/._-]{1,256}$");
+    }
     if (kind == "string")
         out.setProperty("maxUtf8Bytes", key == "label" ? 64 : key == "operation" ? 96 :
             key == "arguments" ? 160 : int(max_version_name_bytes));

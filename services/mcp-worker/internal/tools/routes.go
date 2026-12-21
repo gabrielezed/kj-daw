@@ -174,15 +174,20 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 func (c *catalog) historyTool() *definition {
 	actions := []string{}
 	ops := map[string]obj{}
+	fields := obj{}
 	for _, raw := range list(c.history["operations"]) {
 		op := dict(raw)
 		key := get(op, "name")
 		if identifier.MatchString(key) {
 			actions = append(actions, key)
 			ops[key] = op
+			for _, rawField := range list(op["fieldSchema"]) {
+				f := dict(rawField)
+				fields[get(f, "name")] = schema(f)
+			}
 		}
 	}
-	props := obj{"action": enum(actions), "base": str(), "token": str(), "fields": typ("object")}
+	props := obj{"action": enum(actions), "base": str(), "token": str(), "fields": object(fields)}
 	return &definition{"Omit action for field schemas. Read context at base for a fresh token before invoking an action.", props, nil, func(ctx context.Context, a obj) (obj, live.Error) {
 		if a["action"] == nil {
 			if len(a) != 1 {

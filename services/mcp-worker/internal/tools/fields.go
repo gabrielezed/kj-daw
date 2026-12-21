@@ -28,7 +28,7 @@ func knownField(f obj) bool {
 	switch t {
 	case "batch":
 		return f["follows"] == "KJ-EDIT 1"
-	case "id", "revision", "integer", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "object", "flag", "u32", "i32", "automationPoints":
+	case "id", "revision", "integer", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "keys", "object", "flag", "u32", "i32", "automationPoints":
 		return true
 	default:
 		return strings.HasSuffix(t, "Id") || strings.HasSuffix(t, "Ids")
@@ -49,6 +49,8 @@ func schema(f obj) obj {
 		s = obj{"type": "array", "items": str(), "minItems": 1}
 	case "ids":
 		s = obj{"type": "array", "items": typ("integer"), "minItems": 1}
+	case "keys":
+		s = obj{"type": "array", "items": obj{"type": "string", "pattern": f["itemPattern"]}}
 	case "revision", "id":
 		s["pattern"] = "^(0|[1-9][0-9]*)$"
 	}
@@ -99,6 +101,7 @@ func argument(f obj, query bool) string {
 var integer = regexp.MustCompile("^-?(0|[1-9][0-9]*)$")
 var unsigned = regexp.MustCompile("^(0|[1-9][0-9]*)$")
 var word = regexp.MustCompile("^[a-zA-Z0-9_.-]+$")
+var keyToken = regexp.MustCompile("^[A-Za-z0-9:/._-]+$")
 
 func numeric(value any) string {
 	n, _ := value.(json.Number)
@@ -125,13 +128,16 @@ func encode(kind string, value any) string {
 		if word.MatchString(s) {
 			return s
 		}
-	case kind == "automationPoints" || kind == "csv" || kind == "ids" || strings.HasSuffix(kind, "Ids"):
+	case kind == "automationPoints" || kind == "csv" || kind == "ids" || kind == "keys" || strings.HasSuffix(kind, "Ids"):
 		items, ok := value.([]any)
 		if !ok {
 			return ""
 		}
 		if len(items) == 0 && kind == "automationPoints" {
 			return "none"
+		}
+		if len(items) == 0 && kind == "keys" {
+			return "-"
 		}
 		parts := []string{}
 		for _, item := range items {
@@ -148,6 +154,11 @@ func encode(kind string, value any) string {
 				part = encode("enum", item)
 			case "ids":
 				part = numeric(item)
+			case "keys":
+				part, _ = item.(string)
+				if !keyToken.MatchString(part) {
+					return ""
+				}
 			default:
 				part = encode("id", item)
 			}
