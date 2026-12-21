@@ -4,6 +4,8 @@
 
 - ASSET-002 / #71 ([ADR-046](docs/decisions/0046-authorized-audio-asset-import.md)): authorized local audio asset import behind the explicit `assets.import` scope (requiring `project.write` and `project.read`) and per-request desktop confirmation showing absolute path, size and detected format before decoding; pinned handle TOCTOU protection (`StagedAudioImport`), live `assets.import` / `assets.import-status` / `assets.import-cancel`, MCP `kj_assets_import` and `kj-headless import-audio ... --report`.
 
+- MIDI-003 (#72): added bulk MIDI note operations `sources.add-notes`, `midi.add-notes`, `sources.replace-notes` and `midi.replace-notes` with compact `start,duration,pitch,velocity;...` records, atomic index-reporting validation, input-order created IDs and a typed `noteList` 4-tuple array schema in discovery and `kj-mcp`.
+
 - MCP-001 ([ADR-045](docs/decisions/0045-native-mcp-worker.md)): the standalone Go worker `kj-mcp.exe` replaces the Python MCP adapter. Claude Code and Codex launch one executable, with no Python installation; tools are generated from the desktop's typed discovery after approval. Reconfigure clients that ran `python -m kj_mcp` ([setup](docs/engineering/mcp.md)). The Windows CI package includes the worker, its agent skill and its licenses.
 
 - ENGINE-001 phase 1 ([ADR-044](docs/decisions/0044-parallel-processing-graph.md)): derived the prepared mix dependency graph (`kj-headless graph PROJECT`) and added a serial per-node offline benchmark reporting critical-path time and theoretical speed-up (`kj-headless bench PROJECT`) with sample-by-sample parity against normal production rendering.

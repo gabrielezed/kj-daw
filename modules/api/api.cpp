@@ -86,6 +86,51 @@ std::vector<AutomationPoint> automation_points(Record& record, bool allow_none =
     return points;
 }
 
+inline constexpr std::size_t max_record_notes = 128;
+
+// "none" (when allow_none is set) or semicolon-separated start,duration,pitch,velocity 4-tuples.
+std::vector<NoteData> note_list(Record& record, bool allow_none) {
+    const auto token = record.word();
+    std::vector<NoteData> notes;
+    if (token == "none") {
+        if (!allow_none) throw Error(ErrorCode::invalid, "Note list must contain at least one note");
+        return notes;
+    }
+    std::string_view remaining(token);
+    std::size_t index = 0;
+    const auto parse_int = [](std::string_view text, auto& out) -> bool {
+        if (text.empty()) return false;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), out);
+        return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
+    };
+    for (;;) {
+        const auto semi = remaining.find(';');
+        auto item = remaining.substr(0, semi);
+        const auto bad = [&] {
+            throw Error(ErrorCode::format, "Malformed note at index " + std::to_string(index) +
+                                               ": expected start,duration,pitch,velocity");
+        };
+        const auto c1 = item.find(',');
+        if (c1 == std::string_view::npos) bad();
+        const auto c2 = item.find(',', c1 + 1);
+        if (c2 == std::string_view::npos) bad();
+        const auto c3 = item.find(',', c2 + 1);
+        if (c3 == std::string_view::npos || item.find(',', c3 + 1) != std::string_view::npos) bad();
+        std::int64_t start{}, duration{};
+        unsigned pitch{}, velocity{};
+        if (!parse_int(item.substr(0, c1), start) || !parse_int(item.substr(c1 + 1, c2 - c1 - 1), duration) ||
+            !parse_int(item.substr(c2 + 1, c3 - c2 - 1), pitch) || !parse_int(item.substr(c3 + 1), velocity))
+            bad();
+        if (notes.size() == max_record_notes)
+            throw Error(ErrorCode::limit, "Too many notes in one record (max 128)");
+        notes.push_back({{start}, {duration}, pitch, velocity});
+        ++index;
+        if (semi == std::string_view::npos) break;
+        remaining.remove_prefix(semi + 1);
+    }
+    return notes;
+}
+
 struct Operation {
     std::string_view name;
     std::string_view input;
@@ -127,6 +172,8 @@ constexpr std::array operations{
     operation<[](Record& r) { return MoveClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>("clips.move", "clip:clipId track:trackId start:tick"),
     operation<[](Record& r) { return RemoveClip{entity<ClipId>(r)}; }>("clips.remove", "clip:clipId"),
     operation<[](Record& r) { return AddNote{entity<ClipId>(r), note(r)}; }>("midi.add-note", "clip:clipId start:tick duration:tick pitch:u32 velocity:u32"),
+    operation<[](Record& r) { return AddNotes{entity<ClipId>(r), note_list(r, false)}; }>("midi.add-notes", "clip:clipId notes:noteList"),
+    operation<[](Record& r) { return ReplaceClipNotes{entity<ClipId>(r), note_list(r, true)}; }>("midi.replace-notes", "clip:clipId notes:noteList"),
     operation<[](Record& r) { return EditNote{entity<NoteId>(r), note(r)}; }>("midi.edit-note", "note:noteId start:tick duration:tick pitch:u32 velocity:u32"),
     operation<[](Record& r) { return RemoveNote{entity<NoteId>(r)}; }>("midi.remove-note", "note:noteId"),
     operation<[](Record& r) { return RenameClip{entity<ClipId>(r), r.name()}; }>("clips.rename", "clip:clipId name:string"),
@@ -151,6 +198,10 @@ constexpr std::array operations{
     operation<[](Record& r) { return RebindClip{entity<ClipId>(r), entity<SourceId>(r)}; }>("clips.rebind-source", "clip:clipId source:sourceId"),
     operation<[](Record& r) { return AddSourceNote{entity<SourceId>(r), note(r)}; }>(
         "sources.add-note", "source:sourceId start:tick duration:tick pitch:u32 velocity:u32"),
+    operation<[](Record& r) { return AddSourceNotes{entity<SourceId>(r), note_list(r, false)}; }>(
+        "sources.add-notes", "source:sourceId notes:noteList"),
+    operation<[](Record& r) { return ReplaceSourceNotes{entity<SourceId>(r), note_list(r, true)}; }>(
+        "sources.replace-notes", "source:sourceId notes:noteList"),
     operation<[](Record& r) { return MoveSourceNotes{entity<SourceId>(r), tick(r), r.integer<int>(), note_ids(r)}; }>(
         "sources.move-notes", "source:sourceId offset:tick semitones:i32 notes:noteIds"),
     operation<[](Record& r) { return QuantizeSourceNotes{entity<SourceId>(r), tick(r), note_ids(r)}; }>(
@@ -344,6 +395,16 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_automation_points
                 << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
                 << -pan_limit << ".." << pan_limit << "; plug-in parameter: millionths 0.." << automation_normalized << "\"";
+        } else if (type == "noteList") {
+            const bool allow_none = operation_name == "sources.replace-notes" || operation_name == "midi.replace-notes";
+            const char* unit = operation_name.starts_with("sources.") ? "source-tick" : "clip-tick";
+            out << ",\"encoding\":\"" << (allow_none ? "none | " : "")
+                << "start,duration,pitch,velocity;... (" << unit << " start 0.." << max_tick
+                << ", duration 1.." << max_tick << ", pitch 0..127, velocity 1..127; record must fit within maxRecordBytes; transaction capped at "
+                << max_bulk_notes << " created IDs)\""
+                << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_notes
+                << ",\"maxTransactionNotes\":" << max_bulk_notes
+                << ",\"example\":\"0,480,60,100;480,480,64,90\"";
         } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "string") {
@@ -434,7 +495,9 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
     };
     for (const auto& op : operations) {
-        if (!routing && (op.name == "tempo.set-ramp" || op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
+        if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
+                         op.name == "sources.add-notes" || op.name == "sources.replace-notes" ||
+                         op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
                          op.name == "tracks.set-audio" || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
