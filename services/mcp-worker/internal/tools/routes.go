@@ -29,7 +29,7 @@ func (c *catalog) definitions() map[string]*definition {
 				props[name] = typ("boolean")
 			}
 		}
-		defs["kj_discover_operations"] = &definition{"List operation names or give one operation for ordered fields, units and bounds.", props, nil, c.discover}
+		defs["kj_discover_operations"] = &definition{"List operation names and the device catalog, or give one operation for its ordered fields, units and bounds only (no device catalog).", props, nil, c.discover}
 	}
 	for name, m := range c.methods {
 		prefix, suffix, _ := strings.Cut(name, ".")

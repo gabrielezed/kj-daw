@@ -88,10 +88,11 @@ def compare(text, reads):
             for key, value in zip(("name", "digest", "mediaType", "bytes", "sampleRateHz", "channels", "frames"),
                                   (fields[1], fields[2], fields[3], *map(int, fields[4:]))):
                 check(f"{where} {key}", value, row.get(key))
-        elif record == "tempo" and arity(fields, 3, record):
+        elif record == "tempo" and (len(fields) == 4 or arity(fields, 3, record)):
             row = tempos.get(fields[0], {})
             check(where + " start", int(fields[1]), row.get("start"))
             check(where + " milliBpm", int(fields[2]), row.get("milliBpm"))
+            check(where + " ramp", len(fields) == 4 and fields[3] == "1", row.get("ramp"))
         elif record == "meter" and arity(fields, 4, record):
             row = meters.get(fields[0], {})
             for key, value in zip(("start", "numerator", "denominator"), map(int, fields[1:])):

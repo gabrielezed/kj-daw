@@ -22,7 +22,7 @@ Older profiles stay for older clients. New clients use the widest.
 | `discover-devices` | 46 | 1 |
 | `discover-assets` | 49 | 3 |
 | `discover-patterns` | 64 | 7 |
-| `discover-routing` | 104 | 8 |
+| `discover-routing` | 105 | 8 |
 
 ## Operations in `discover-routing`
 
@@ -41,7 +41,7 @@ Older profiles stay for older clients. New clients use the widest.
 - **patterns**: add, duplicate, remove, rename, resize
 - **project**: set-tempo
 - **routing**: output, send
-- **sources**: add, add-note, add-notes, duplicate, duplicate-notes, move-notes, quantize-notes, remove, rename, replace-notes, resize
+- **sources**: add, add-note, add-notes, duplicate, duplicate-notes, move-notes, quantize-notes, remove, remove-unused, rename, replace-notes, resize
 - **tempo**: add-point, edit-point, move-point, remove-point, set-ramp
 - **tracks**: add, add-child, move, remove, rename, set-audio, set-gain, set-mute, set-pan, set-parent, set-solo
 

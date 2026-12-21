@@ -43,6 +43,8 @@ Enabling access is explicit and resets on process restart. The application allow
 
 An `unauthorized` error can carry an optional `reason` of `denied`, `expired` or `revoked` for one of the last 16 invalidated tickets within the current session. Older clients can continue checking the same error code. Replaced project requests still return `session`. Unknown tickets and evicted reasons return the ordinary `unauthorized` error.
 
+A `permission` error names the missing scope in its message and carries `details` with `required`, the scope the call needs, and `granted`, the scopes the grant holds, for example `{"required":"assets.import","granted":["project.read","project.write"]}`. Discovery lists each method's `permission` and whether it is `granted`, so a client can request every scope it needs in one approval.
+
 The pipe requires the Windows process user's SID and rejects remote transport at creation. The single first instance remains open while enabled. Public methods disclose no project data. The ticket is returned only to the requesting connection and is kept out of logs, command-line arguments and discovery. Keep it in client memory. The PID and label help identify the request to the musician. Software with the same account privileges can still interfere with or impersonate other local software.
 
 ## Queries and transactions
@@ -52,7 +54,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `tracks.list` | `revision offset limit` | Read. Track `id` and `name`. |
 | `clips.list` | `revision trackId offset limit` | Read. Clip `id`, `name`, absolute `start`, `length` and `sourceId`. Returns a version error on arrangements with whole-pattern placements. |
 | `clips.list-ordinary` | `revision trackId offset limit` | Read. Ordinary clips in a track. Combine with `pattern-placements.list` for complete arrangement coverage. |
-| `automation.list` | `revision offset limit` | Read. Paged automation lanes of tracks, groups and the master: `channelId` (`0` for the master), `channelKind`, `slotId` (`0` for the channel mixer), `parameter`, `unit` (`centi-dB`, `permille` or `millionths`) and `points` (`tick`, `value`). Edit with the `automation.set` operation, which replaces one lane; `none` removes it. |
+| `automation.list` | `revision offset limit [channelId]` | Read. Paged automation lanes of tracks, groups and the master, or of one channel when the optional trailing `channelId` is given (`0` for the master; an unknown channel returns `missing`): `channelId` (`0` for the master), `channelKind`, `slotId` (`0` for the channel mixer), `parameter`, `unit` (`centi-dB`, `permille` or `millionths`) and `points` (`tick`, `value`). Edit with the `automation.set` operation, which replaces one lane; `none` removes it. |
 | `plugins.list` | `revision offset limit` | Read. Paged plug-in classes found by automatic discovery: `type`, `name`, `publisher`, `kind` (`instrument` or `effect`) and `loaded`. `transaction.preview`, `transaction.commit` and candidate renders load an offered type named by `inserts.add` or `devices.assign-instrument` before validating, exactly as choosing it in the desktop does ([ADR-030](../decisions/0030-automatic-plugin-discovery.md)). |
 | `patterns.list` | `revision offset limit` | Read. Pattern `id`, `name`, `length` and `laneCount`. |
 | `pattern-lanes.list` | `revision patternId offset limit` | Read. Ordered lane `id`, `name`, `trackId` and `sourceId`. |
@@ -62,7 +64,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `midi.notes.list` | `revision clipId offset limit` | Read. The clip's source note `id`, source-relative `start`, `duration`, `pitch` and `velocity`. |
 | `sources.list` | `revision offset limit` | Read. Source `id`, `name`, `length`, reference count `uses` including lane bindings, and `noteCount`. |
 | `sources.notes.list` | `revision sourceId offset limit` | Read. Same source note records, including unplaced sources. |
-| `tempo.list` | `revision offset limit` | Read. Tempo point `id`, absolute `start`, `milliBpm`. |
+| `tempo.list` | `revision offset limit` | Read. Tempo point `id`, absolute `start`, `milliBpm` and `ramp` (true when a linear ramp runs from this point to the next, set by `tempo.set-ramp`). |
 | `meter.list` | `revision offset limit` | Read. Meter point `id`, absolute `start`, `numerator`, `denominator`. |
 | `timing.position` | `revision tick sampleRateHz` | Read. Echoes revision, tick and rate. Returns effective `milliBpm`, decimal strings `sampleFrame` and `elapsedMillis`, and `musicalPosition` with `bar`, `beat`, `beatTick`, `barStart`, `barEnd`, `numerator`, `denominator`. |
 | `devices.query` | `revision channelId slotId "operation" "arguments"` | Read. Runs a query that the device type declares under `operations` ([ADR-036](../decisions/0036-provider-semantic-operations.md)) on the track instrument (slot 0) or a processor insert of a track, group or the master (channel 0). Returns `revision`, `operation` and `results` keyed by the declared result IDs. Never changes the project. An operation with `readsAudio` also requires `audio.analyze`. |

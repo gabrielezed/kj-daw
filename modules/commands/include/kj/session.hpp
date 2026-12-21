@@ -100,6 +100,8 @@ struct RenameSource { SourceId source; std::string name; };
 struct ResizeSource { SourceId source; Tick length; };
 struct DuplicateSource { SourceId source; std::string name; };
 struct RemoveSource { SourceId source; };
+// Removes every MIDI source that no clip or pattern lane references; tracks.remove and clips.remove keep sources.
+struct RemoveUnusedSources {};
 struct PlaceSource { SourceId source; TrackId track; std::string name; Tick start; };
 struct DuplicateLinked { ClipId clip; TrackId track; Tick start; };
 struct MakeUnique { ClipId clip; };
@@ -143,7 +145,7 @@ using DuplicateSourceNotes = CopyNotes<SourceId>;
 using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, SetTrackAudio, RenameTrack, RemoveTrack, AddClip, MoveClip,
                              RemoveClip, AddNote, AddNotes, ReplaceClipNotes, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip,
                              MoveNotes, QuantizeNotes, DuplicateNotes, AddSource, RenameSource, ResizeSource,
-                             DuplicateSource, RemoveSource, PlaceSource, DuplicateLinked, MakeUnique, RebindClip,
+                             DuplicateSource, RemoveSource, RemoveUnusedSources, PlaceSource, DuplicateLinked, MakeUnique, RebindClip,
                              AddSourceNote, AddSourceNotes, ReplaceSourceNotes, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes,
                              AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint, SetTempoRamp,
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
