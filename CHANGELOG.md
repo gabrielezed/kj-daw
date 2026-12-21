@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- TIME-002 core ([ADR-043](docs/decisions/0043-continuous-tempo-ramps.md)): linear tempo ramps between tempo points with closed-form `TempoIndex` integration and inverse, format 17 (with format 16 migration), `tempo.set-ramp` in discovery and semantic diff support.
+
+- ANALYSIS-001: independently validated `loudness` (ITU-R BS.1770-4, EBU Tech 3341/3342), `bands` (naive DFT and analytic references) and `stereo` (closed-form cases) in `tests/unit/listening_validation.cpp` and [docs/verification/listening-analysis-validation.md](docs/verification/listening-analysis-validation.md); fixed incomplete trailing sub-block weighting in 400 ms / 3 s loudness windows and `>=` LRA relative gating.
+
 - HISTORY-002 increment 2 ([ADR-042](docs/decisions/0042-three-way-combination.md)): `kj-headless combine BASE OURS THEIRS [--take KEYS]` and the history operation `combine` (live and `kj_history`) plan a three-way combination as ordered public operations, with conflicts and unsupported changes listed instead of guessed.
 
 - HISTORY-002: the history operation `compare` gives live clients and `kj_history` the semantic diff from a checkpoint to another checkpoint or the working music.

@@ -1,6 +1,7 @@
 #include <kj/timing.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 
 namespace kj {
@@ -119,6 +120,45 @@ private:
 
 Tick bounded(Tick tick) noexcept { return {std::clamp(tick.value, std::int64_t{}, max_tick)}; }
 
+unsigned interpolated_tempo(unsigned start_bpm, unsigned end_bpm, std::uint64_t offset,
+                            std::uint64_t length) noexcept {
+    if (offset == 0 || start_bpm == end_bpm || length == 0) return start_bpm;
+    const auto delta = static_cast<std::int64_t>(end_bpm) - static_cast<std::int64_t>(start_bpm);
+    const auto num = delta * static_cast<std::int64_t>(offset);
+    const auto len = static_cast<std::int64_t>(length);
+    const auto half = len / 2;
+    const auto shift = num >= 0 ? (num + half) / len : -((-num + half) / len);
+    return static_cast<unsigned>(static_cast<std::int64_t>(start_bpm) + shift);
+}
+
+// Closed-form integral of 125*R / (2*B(x)) over x in [0, offset], where B(x) = B0 + (B1 - B0) * x / L.
+double ramp_duration(std::uint64_t offset, std::uint64_t length, unsigned start_bpm, unsigned end_bpm,
+                     std::uint64_t numerator) noexcept {
+    if (offset == 0) return 0.0;
+    const double u = static_cast<double>(offset);
+    const double len = static_cast<double>(length);
+    const double b0 = static_cast<double>(start_bpm);
+    const double db = static_cast<double>(end_bpm) - b0;
+    const double r = (db * u) / (b0 * len);
+    if (std::abs(r) < 1e-12) {
+        const double base = (static_cast<double>(numerator) * u) / (2.0 * b0);
+        return base * (1.0 - r * (0.5 - r / 3.0));
+    }
+    return ((static_cast<double>(numerator) * len) / (2.0 * db)) * std::log1p(r);
+}
+
+void add_duration(std::uint64_t& whole, double& frac, double duration) noexcept {
+    const double w = std::floor(duration);
+    whole += static_cast<std::uint64_t>(w);
+    frac += duration - w;
+    if (frac >= 1.0) {
+        const double carry = std::floor(frac);
+        whole += static_cast<std::uint64_t>(carry);
+        frac -= carry;
+    }
+    if (frac < 0.0) frac = 0.0;
+}
+
 } // namespace
 
 void validate_tempo_map(std::span<const TempoPoint> points) {
@@ -144,7 +184,14 @@ void validate_meter_map(std::span<const MeterPoint> points) {
 }
 
 unsigned tempo_at(std::span<const TempoPoint> points, Tick tick) noexcept {
-    return std::prev(std::ranges::upper_bound(points, bounded(tick), {}, &TempoPoint::start))->milli_bpm;
+    tick = bounded(tick);
+    const auto next = std::ranges::upper_bound(points, tick, {}, &TempoPoint::start);
+    const auto current = std::prev(next);
+    if (!current->ramp || next == points.end() || current->milli_bpm == next->milli_bpm)
+        return current->milli_bpm;
+    const auto offset = static_cast<std::uint64_t>(tick.value - current->start.value);
+    const auto length = static_cast<std::uint64_t>(next->start.value - current->start.value);
+    return interpolated_tempo(current->milli_bpm, next->milli_bpm, offset, length);
 }
 
 TempoIndex::TempoIndex(std::span<const TempoPoint> points, unsigned rate) : TempoIndex(points, rate, true) {}
@@ -159,58 +206,178 @@ TempoIndex::TempoIndex(std::span<const TempoPoint> points, unsigned rate, bool s
     validate_tempo_map(points);
     segments_.reserve(points.size());
 
-    // At rate R, one tick at tempo B lasts 125R/(2B) units.
-    // Keep an exact common fractional denominator throughout preparation.
-    Natural denominator{1};
-    for (const auto& point : points) {
-        const auto divisor = 2 * point.milli_bpm;
-        auto copy = denominator;
-        denominator.multiply(divisor / std::gcd(copy.divide(divisor), divisor));
+    for (std::size_t i = 0; i + 1 < points.size(); ++i) {
+        if (points[i].ramp && points[i].milli_bpm != points[i + 1].milli_bpm) {
+            has_ramps_ = true;
+            break;
+        }
     }
-    Natural remainder;
-    std::uint64_t whole = 0;
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        const auto& point = points[i];
-        const auto divisor = 2 * point.milli_bpm;
-        auto unit = denominator;
-        unit.divide(divisor);
-        segments_.push_back({point.start, whole, remainder.quotient(unit, divisor), point.milli_bpm});
-        if (i + 1 == points.size()) break;
-        const auto length = static_cast<std::uint64_t>(points[i + 1].start.value - point.start.value);
-        const auto duration = length * numerator_;
-        whole += duration / divisor;
-        unit.multiply(static_cast<std::uint32_t>(duration % divisor));
-        remainder.add(unit);
-        if (!(remainder < denominator)) {
-            remainder.subtract(denominator);
-            ++whole;
+
+    if (!has_ramps_) {
+        // At rate R, one tick at tempo B lasts 125R/(2B) units.
+        // Keep an exact common fractional denominator throughout preparation.
+        Natural denominator{1};
+        for (const auto& point : points) {
+            const auto divisor = 2 * point.milli_bpm;
+            auto copy = denominator;
+            denominator.multiply(divisor / std::gcd(copy.divide(divisor), divisor));
+        }
+        Natural remainder;
+        std::uint64_t whole = 0;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const auto& point = points[i];
+            const auto divisor = 2 * point.milli_bpm;
+            auto unit = denominator;
+            unit.divide(divisor);
+            const bool has_next = i + 1 < points.size();
+            const auto length = has_next ? static_cast<std::uint64_t>(points[i + 1].start.value - point.start.value) : 0;
+            segments_.push_back({point.start, whole, remainder.quotient(unit, divisor), 0.0,
+                                 point.milli_bpm, point.milli_bpm, length, false});
+            if (!has_next) break;
+            const auto duration = length * numerator_;
+            whole += duration / divisor;
+            unit.multiply(static_cast<std::uint32_t>(duration % divisor));
+            remainder.add(unit);
+            if (!(remainder < denominator)) {
+                remainder.subtract(denominator);
+                ++whole;
+            }
+        }
+    } else {
+        std::uint64_t whole = 0;
+        double frac = 0.0;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const auto& point = points[i];
+            const bool has_next = i + 1 < points.size();
+            const auto length = has_next ? static_cast<std::uint64_t>(points[i + 1].start.value - point.start.value) : 0;
+            const auto end_bpm = has_next ? points[i + 1].milli_bpm : point.milli_bpm;
+            const bool ramped = has_next && point.ramp && end_bpm != point.milli_bpm;
+            segments_.push_back({point.start, whole, 0, frac, point.milli_bpm, end_bpm, length, ramped});
+            if (!has_next) break;
+            if (ramped) {
+                add_duration(whole, frac, ramp_duration(length, length, point.milli_bpm, end_bpm, numerator_));
+            } else {
+                const auto divisor = 2ull * point.milli_bpm;
+                const auto duration = length * numerator_;
+                whole += duration / divisor;
+                frac += static_cast<double>(duration % divisor) / static_cast<double>(divisor);
+                if (frac >= 1.0) {
+                    ++whole;
+                    frac -= 1.0;
+                }
+            }
         }
     }
     max_frame_ = frame({max_tick});
 }
 
-const TempoIndex::Segment& TempoIndex::segment_at(Tick tick) const noexcept {
-    return *std::prev(std::ranges::upper_bound(segments_, tick, {}, &Segment::start));
+std::size_t TempoIndex::segment_index(Tick tick) const noexcept {
+    return static_cast<std::size_t>(std::prev(std::ranges::upper_bound(segments_, tick, {}, &Segment::start)) -
+                                    segments_.begin());
+}
+
+std::uint64_t TempoIndex::frame_at_offset(std::size_t index, std::uint64_t offset) const noexcept {
+    const auto& segment = segments_[index];
+    if (!has_ramps_) {
+        return segment.frame + (segment.fraction + offset * numerator_) / (2 * segment.milli_bpm);
+    }
+    if (offset == 0) return segment.frame;
+    std::uint64_t whole = segment.frame;
+    double frac = segment.frac;
+    if (segment.ramped) {
+        add_duration(whole, frac,
+                     ramp_duration(offset, segment.length, segment.milli_bpm, segment.end_milli_bpm, numerator_));
+    } else {
+        const auto divisor = 2ull * segment.milli_bpm;
+        const auto duration = offset * numerator_;
+        whole += duration / divisor;
+        frac += static_cast<double>(duration % divisor) / static_cast<double>(divisor);
+        if (frac >= 1.0) ++whole;
+    }
+    if (index + 1 < segments_.size() && whole > segments_[index + 1].frame) return segments_[index + 1].frame;
+    return whole;
 }
 
 SampleFrame TempoIndex::frame(Tick tick) const noexcept {
     tick = bounded(tick);
-    const auto& segment = segment_at(tick);
-    const auto delta = static_cast<std::uint64_t>(tick.value - segment.start.value);
-    return {segment.frame + (segment.fraction + delta * numerator_) / (2 * segment.milli_bpm)};
+    const auto index = segment_index(tick);
+    const auto delta = static_cast<std::uint64_t>(tick.value - segments_[index].start.value);
+    return {frame_at_offset(index, delta)};
 }
 
 Tick TempoIndex::tick(SampleFrame frame) const noexcept {
     if (frame >= max_frame_) return {max_tick};
     const auto end = std::ranges::upper_bound(segments_, frame.value, {}, &Segment::frame);
-    const auto& segment = *std::prev(end);
-    const auto delta = (frame.value - segment.frame + 1) * (2 * segment.milli_bpm);
-    const auto offset = (delta - 1 - segment.fraction) / numerator_;
+    const auto index = static_cast<std::size_t>(std::prev(end) - segments_.begin());
+    const auto& segment = segments_[index];
     const auto last_tick = end != segments_.end() ? end->start.value - 1 : max_tick;
-    return {std::min(last_tick, segment.start.value + static_cast<std::int64_t>(offset))};
+    if (!has_ramps_) {
+        const auto delta = (frame.value - segment.frame + 1) * (2 * segment.milli_bpm);
+        const auto offset = (delta - 1 - segment.fraction) / numerator_;
+        return {std::min(last_tick, segment.start.value + static_cast<std::int64_t>(offset))};
+    }
+    const auto max_offset = static_cast<std::uint64_t>(last_tick - segment.start.value);
+    const double target = static_cast<double>(frame.value - segment.frame + 1) - segment.frac;
+    std::uint64_t offset = 0;
+    if (!segment.ramped) {
+        const double est = std::floor(target * (2.0 * static_cast<double>(segment.milli_bpm)) /
+                                      static_cast<double>(numerator_));
+        offset = est <= 0.0 ? 0 : static_cast<std::uint64_t>(std::min(est, static_cast<double>(max_offset)));
+    } else {
+        const double b0 = static_cast<double>(segment.milli_bpm);
+        const double db = static_cast<double>(segment.end_milli_bpm) - b0;
+        const double len = static_cast<double>(segment.length);
+        const double alpha = (2.0 * db * target) / (static_cast<double>(numerator_) * len);
+        double est{};
+        if (std::abs(alpha) < 1e-12) {
+            est = (2.0 * b0 * target / static_cast<double>(numerator_)) * (1.0 + alpha * (0.5 + alpha / 6.0));
+        } else {
+            est = (b0 * len / db) * std::expm1(alpha);
+        }
+        offset = est <= 0.0 ? 0 : static_cast<std::uint64_t>(std::min(std::floor(est), static_cast<double>(max_offset)));
+    }
+    // Refine closed-form estimate against frame_at_offset so frame(tick(F)) <= F < frame(tick(F) + 1).
+    if (frame_at_offset(index, offset) <= frame.value) {
+        std::uint64_t step = 1;
+        while (offset < max_offset) {
+            const auto probe = offset + std::min(step, max_offset - offset);
+            if (frame_at_offset(index, probe) > frame.value) break;
+            offset = probe;
+            if (step <= max_offset / 2) step *= 2;
+        }
+        std::uint64_t lo = offset, hi = offset + std::min(step, max_offset - offset);
+        while (lo < hi) {
+            const auto mid = lo + (hi - lo + 1) / 2;
+            if (frame_at_offset(index, mid) <= frame.value) lo = mid;
+            else hi = mid - 1;
+        }
+        offset = lo;
+    } else {
+        std::uint64_t step = 1;
+        while (offset > 0) {
+            const auto probe = offset > step ? offset - step : 0;
+            if (frame_at_offset(index, probe) <= frame.value) break;
+            offset = probe;
+            if (step <= max_offset / 2) step *= 2;
+        }
+        std::uint64_t hi = offset, lo = offset > step ? offset - step : 0;
+        while (lo < hi) {
+            const auto mid = lo + (hi - lo + 1) / 2;
+            if (frame_at_offset(index, mid) <= frame.value) lo = mid;
+            else hi = mid - 1;
+        }
+        offset = lo;
+    }
+    return {segment.start.value + static_cast<std::int64_t>(offset)};
 }
 
-unsigned TempoIndex::tempo_at(Tick tick) const noexcept { return segment_at(bounded(tick)).milli_bpm; }
+unsigned TempoIndex::tempo_at(Tick tick) const noexcept {
+    tick = bounded(tick);
+    const auto& segment = segments_[segment_index(tick)];
+    if (!segment.ramped) return segment.milli_bpm;
+    const auto offset = static_cast<std::uint64_t>(tick.value - segment.start.value);
+    return interpolated_tempo(segment.milli_bpm, segment.end_milli_bpm, offset, segment.length);
+}
 
 MeterIndex::MeterIndex(std::span<const MeterPoint> points) {
     validate_meter_map(points);

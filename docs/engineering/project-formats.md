@@ -19,7 +19,8 @@ The [persistence specification](../specifications/07-persistence-and-assets.md) 
 | Format 13 | Format 12 with `GAIN MUTED REVERSED COLOUR` appended to every `region` record (AUDIO-002 item properties). Gain is centi-dB within the mixer range, colour is `0xRRGGBB` as decimal with 0 for the track colour. A reversed region plays its source window backwards. |
 | Format 14 | Format 13 with `GROUP` appended to every `region` record (AUDIO-002 item groups), 0 for none. Split pieces keep the group. |
 | Format 15 | Format 14 with `TAKE_GAIN` appended to every `region` record: centi-dB from −6001 to 6000, applied before the item gain ([ADR-034](../decisions/0034-item-takes.md)). |
-| Format 16 | Format 15 with `TAKE COUNT` and `COUNT` alternate takes as `ASSET OFFSET GAIN` appended to every `region` record. The record's own asset, offset and take gain are the active take at position `TAKE` ([ADR-034](../decisions/0034-item-takes.md)). |
+| Format 16 | Format 15 with `TAKE COUNT` and `COUNT` alternate takes as `ASSET OFFSET GAIN` appended to every `region` record. The record's own asset, offset and take gain are the active take at position `TAKE` ([ADR-034](../decisions/0034-item-takes.md)). [Golden file](../../tests/fixtures/lantern-crossing-v16.kj) |
+| Format 17 | Format 16 with an optional binary ramp flag (`1`) appended to `tempo` records that ramp linearly to the next tempo point ([ADR-043](../decisions/0043-continuous-tempo-ramps.md)). Stepped points keep three fields; formats 3–16 migrate with `ramp = false`. |
 
 Formats 1–7 load with master output, no send, no inserts and no groups. IDs share the project watermark. Values are signed descriptor integers. Absent effects retain type, value, ID, bypass and relative order. Installed active effects must prepare successfully before replacing a Session. [ADR-024](../decisions/0024-serial-routing.md)
 

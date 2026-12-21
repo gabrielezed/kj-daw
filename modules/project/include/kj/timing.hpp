@@ -14,6 +14,7 @@ struct TempoPoint {
     TempoPointId id;
     Tick start;
     unsigned milli_bpm;
+    bool ramp{false};
     bool operator==(const TempoPoint&) const = default;
 };
 
@@ -37,7 +38,7 @@ struct MusicalPosition {
     Meter meter;
 };
 
-// Prepared at the requested rate in the control domain. Lookup is integer-only.
+// Prepared at the requested rate in the control domain. Lookup is allocation-free and lock-free.
 class TempoIndex {
 public:
     TempoIndex(std::span<const TempoPoint>, unsigned sample_rate);
@@ -50,13 +51,19 @@ private:
     struct Segment {
         Tick start;
         std::uint64_t frame, fraction;
+        double frac;
         unsigned milli_bpm;
+        unsigned end_milli_bpm;
+        std::uint64_t length;
+        bool ramped;
     };
     TempoIndex(std::span<const TempoPoint>, unsigned rate, bool sample_rate);
-    const Segment& segment_at(Tick) const noexcept;
+    std::size_t segment_index(Tick) const noexcept;
+    std::uint64_t frame_at_offset(std::size_t index, std::uint64_t offset) const noexcept;
     std::vector<Segment> segments_;
     std::uint64_t numerator_;
     SampleFrame max_frame_{};
+    bool has_ramps_{};
 };
 
 class MeterIndex {

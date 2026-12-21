@@ -17,6 +17,7 @@ struct AddTempoPoint { Tick start; unsigned milli_bpm; };
 struct EditTempoPoint { TempoPointId point; unsigned milli_bpm; };
 struct MoveTempoPoint { TempoPointId point; Tick start; };
 struct RemoveTempoPoint { TempoPointId point; };
+struct SetTempoRamp { TempoPointId point; bool ramp; };
 struct AddMeterPoint { Tick start; Meter meter; };
 struct EditMeterPoint { MeterPointId point; Meter meter; };
 struct MoveMeterPoint { MeterPointId point; Tick start; };
@@ -136,7 +137,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              MoveNotes, QuantizeNotes, DuplicateNotes, AddSource, RenameSource, ResizeSource,
                              DuplicateSource, RemoveSource, PlaceSource, DuplicateLinked, MakeUnique, RebindClip,
                              AddSourceNote, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes,
-                             AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint,
+                             AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint, SetTempoRamp,
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
                              AssignInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
                              SetTrackMute, SetTrackSolo, SetMasterGain, ResetDeviceParameters,

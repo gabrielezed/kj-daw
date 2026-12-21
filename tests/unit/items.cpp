@@ -284,7 +284,7 @@ TEST_CASE("Alternate takes swap, follow splits and persist", "[unit][items]") {
     write_project(file, *state.project);
     unsigned format{};
     const auto loaded = read_project(file, &format);
-    CHECK(format == 16);
+    CHECK(format == project_format_version);
     CHECK(loaded.tracks[0].regions == state.project->tracks[0].regions);
     state = session.commit(state.revision, std::array<Command, 1>{RemoveTake{tail.id, 0, false}}).state;
     CHECK(state.project->tracks[0].regions[1].asset == second);

@@ -218,3 +218,22 @@ TEST_CASE("Transient estimates attribute a stereo hit once across adjacent range
         CHECK(value(segment, "transients.perSecond") == 2);
     }
 }
+
+TEST_CASE("Listening loudness excludes incomplete trailing sub-blocks from gating windows", "[audio]") {
+    // 4.0 s steady -23 dBFS stereo sine followed by an incomplete 2 ms (96-frame) tail at -3 dBFS.
+    // Per ITU-R BS.1770-4 and EBU Tech 3341, gating blocks must be complete 400 ms / 3 s windows;
+    // the 2 ms tail must not be overweighted as a full 100 ms block, while peak meters still catch it.
+    auto audio = sines({{4.0, -23, -23}});
+    const double loud = std::pow(10.0, -3.0 / 20.0);
+    for (unsigned i = 0; i < 96; ++i) {
+        const double x = std::sin(2 * std::numbers::pi * 1000.0 * static_cast<double>(i) / rate);
+        audio.stereo.push_back(pcm(loud * x));
+        audio.stereo.push_back(pcm(loud * x));
+    }
+    const auto result = run(audio, "loudness");
+    CHECK_THAT(*value(result.whole, "loudness.integratedLufs"), WithinAbs(-23.0, 0.1));
+    CHECK_THAT(*value(result.whole, "loudness.momentaryMaxLufs"), WithinAbs(-23.0, 0.1));
+    CHECK_THAT(*value(result.whole, "loudness.shortTermMaxLufs"), WithinAbs(-23.0, 0.1));
+    CHECK_THAT(*value(result.whole, "loudness.samplePeakDbfs"), WithinAbs(-3.0, 0.1));
+    CHECK_THAT(*value(result.whole, "loudness.truePeakDbtp"), WithinAbs(-3.0, 0.2));
+}

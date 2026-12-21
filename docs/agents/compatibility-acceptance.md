@@ -21,7 +21,7 @@
 | Desktop actions | [Interaction inventory](../design/interaction-model.md), [shared API](../specifications/05-universal-api.md) and desktop workflow check for supported edits. Preserve command parity and document each action in the [coverage matrix](../engineering/api-coverage.md). Record component, OS-routed and owner interaction evidence separately. |
 | Plugin/session compatibility | Verify format/OS combinations individually and include missing-plugin reopen and restored state |
 
-The active project format is version 16. Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
+The active project format is version 17 (adds optional linear tempo ramp flags per [ADR-043](../decisions/0043-continuous-tempo-ramps.md); format 16 migrates by copy with identical audio). Document each supported migration and expected data preservation separately. If a candidate switches a mandatory row from PASS to FAIL, preserve both artifacts and the fixture, isolate the regression and fix it before promotion.
 
 API-004 keeps project and operation versions at 1. The additive [audio extension](../engineering/render-analysis.md) uses exact audio scopes and immutable sources. Existing WAV output, older desktop negotiation and legacy pairing remain covered by [Windows verification](../verification/windows-render-analysis.md).
 
