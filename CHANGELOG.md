@@ -2,13 +2,15 @@
 
 ## Unreleased
 
+- #98: live `automation.list` and MCP `kj_query` kind `automation` accept an optional `channel` (track, group or `0` for the master) that returns only that channel's lanes, also at checkpoints.
+
 - #99: added `sources.remove-unused` (routing profile) to remove every MIDI source that no clip or pattern lane references. `tracks.remove` and `clips.remove` keep sources, so a batch that pairs them cleans up in one transaction and undo step.
 
 - #97: live `tempo.list` and MCP `tempos` reads report each point's `ramp` flag; `field_coverage.py` checks it against the stored record.
 
 - #94: live `permission` errors name the missing scope and carry `details.required` and `details.granted`; `kj-mcp` passes them through.
 
-- #100: the Sampler's Slice by Velocity description states the velocity-to-slice mapping (pinned by a unit test), and Drive's control label says it is gain into a hard clip at 0 dBFS. The `kj-daw` skill now describes the `automation` query as an unfiltered paged read (#98).
+- #100: the Sampler's Slice by Velocity description states the velocity-to-slice mapping (pinned by a unit test), and Drive's control label says it is gain into a hard clip at 0 dBFS.
 
 - ASSET-002 / #71 ([ADR-046](docs/decisions/0046-authorized-audio-asset-import.md)): authorized local audio asset import behind the explicit `assets.import` scope (requiring `project.write` and `project.read`) and per-request desktop confirmation showing absolute path, size and detected format before decoding; pinned handle TOCTOU protection (`StagedAudioImport`), live `assets.import` / `assets.import-status` / `assets.import-cancel`, MCP `kj_assets_import` and `kj-headless import-audio ... --report`.
 

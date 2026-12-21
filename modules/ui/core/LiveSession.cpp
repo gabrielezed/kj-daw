@@ -182,7 +182,7 @@ constexpr struct MethodInfo {
     {"pattern-placements.list", "project.read", "revision offset limit", "pattern_placements"},
     {"clips.list-ordinary", "project.read", "revision trackId offset limit", "ordinary_clips"},
     {"plugins.list", "project.read", "revision offset limit", "plugins"},
-    {"automation.list", "project.read", "revision offset limit", "automation"},
+    {"automation.list", "project.read", "revision offset limit [channelId]", "automation"},
     {"timing.position", "project.read", "revision tick sampleRateHz", "timing"},
     // API-011: a provider-declared query (ADR-036); slot 0 addresses the track instrument. Operations that
     // read audio also require audio.analyze.
@@ -294,6 +294,8 @@ juce::Array<var> method_fields(Method method) {
         const char* parent = method == clips || method == ordinary_clips ? "trackId" : method == notes ? "clipId" :
             method == source_notes ? "sourceId" : method == lanes_list ? "patternId" : nullptr;
         if (parent) return {revision, field(parent, "id"), offset, limit};
+        // #98: an optional trailing channel (track, group or 0 for the master) narrows the automation page.
+        if (method == automation_list) return {revision, offset, limit, field("channelId", "id", true)};
         return {revision, offset, limit};
     }
     switch (method) {
@@ -524,6 +526,7 @@ struct LiveSession::Request {
     Tick position{};
     unsigned sample_rate{};
     std::uint64_t slot{};
+    std::optional<std::uint64_t> channel_filter;
     std::string device_operation, device_arguments;
     std::vector<Command> commands;
     bool candidate{};
@@ -618,6 +621,7 @@ struct LiveSession::Request {
                 method == lanes_list) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
+            if (method == automation_list && header.more()) channel_filter = header.integer<std::uint64_t>();
         }
         if (method == device_query) {
             base = header.integer<Revision>();
@@ -1412,6 +1416,12 @@ juce::var LiveSession::dispatch(const Request& r) {
         for (const auto& group : project.groups)
             for (const auto& lane : group.automation) lanes.push_back({group.id.value, "group", &lane});
         for (const auto& lane : project.master_automation) lanes.push_back({0, "master", &lane});
+        if (const auto channel = r.channel_filter) {
+            if (*channel && std::ranges::find(project.tracks, TrackId{*channel}, &Track::id) == project.tracks.end() &&
+                std::ranges::find(project.groups, GroupId{*channel}, &Group::id) == project.groups.end())
+                throw Error(ErrorCode::missing, "Automation channel does not exist");
+            std::erase_if(lanes, [&](const Lane& lane) { return lane.channel != *channel; });
+        }
         return reply(page(snapshot.revision, lanes, r.offset, r.count, [&](const Lane& item) {
             juce::Array<var> points;
             for (const auto& point : item.lane->points)
