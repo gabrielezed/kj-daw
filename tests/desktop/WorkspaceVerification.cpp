@@ -603,6 +603,19 @@ bool Workspace::verify_production(const juce::File& folder) {
         auto* mute = control<juce::TextButton>(mixer, "Mute");
         auto* solo = control<juce::TextButton>(mixer, "Solo");
         require(gain && pan && master && mute && solo, "Mixer controls are missing");
+        {
+            // UX-006: a short mixer turns each volume fader into a knob beside the pan knob, then back.
+            const auto full = mixer.getBounds();
+            mixer.setBounds(full.withHeight(250));
+            require(gain->getSliderStyle() == juce::Slider::RotaryHorizontalVerticalDrag &&
+                    master->getSliderStyle() == juce::Slider::RotaryHorizontalVerticalDrag,
+                    "A short mixer kept its faders");
+            require(gain->getHeight() >= 40 && gain->getX() > pan->getX() && gain->getY() == pan->getY(),
+                    "The volume knob is not beside the pan knob");
+            require(image(mixer, run.getChildFile("mixer-compact.png"), 1), "Compact mixer capture failed");
+            mixer.setBounds(full);
+            require(gain->getSliderStyle() == juce::Slider::LinearVertical, "A tall mixer did not restore its faders");
+        }
         const auto base = state.view.revision;
         gain->onDragStart();
         gain->setValue(-10, juce::sendNotificationSync);
