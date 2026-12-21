@@ -119,7 +119,7 @@ TEST_CASE("Live faults survive graph rebuilds and never leak into independent re
     health->fault = ProcessorFault::none;
     CHECK_FALSE(lane.exchange_muted(replacement));
     REQUIRE(mix_stereo(plan, mix, 64, left, right, *scratch));
-    CHECK(left[0] > 0);
+    CHECK(left[0] > 0.f);
     CHECK(health->faults.load() == 1);
 }
 
