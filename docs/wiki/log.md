@@ -2,6 +2,7 @@
 
 ## 2026-12-20
 
+- Reconciled [storage](storage.md) with HISTORY-002 increment 2 on `claude/project-thread-j5g56j`: three-way combination plan ([ADR-042](../decisions/0042-three-way-combination.md)).
 - Reconciled [storage](storage.md) with HISTORY-002 increment 1 on `claude/project-thread-j5g56j`: semantic diff of two projects ([ADR-041](../decisions/0041-semantic-project-diff.md)).
 - Reconciled [render](render.md) with live and MCP listening analyzers on `claude/project-thread-j5g56j`. Windows CI remains open.
 - Reconciled [render](render.md) with ANALYSIS-001 increment 1 on `claude/project-thread-j5g56j`: headless listening analyzers ([ADR-040](../decisions/0040-listening-analysis.md)). Live and MCP exposure remain open.

@@ -180,8 +180,10 @@ std::unique_ptr<ListeningAccumulator> begin_loudness(unsigned rate, unsigned cha
     return std::make_unique<LoudnessAccumulator>(rate, channels);
 }
 
-// Mean energy of `width` consecutive blocks starting at each block in [first, last - width].
+// Mean energy of `width` consecutive complete 100 ms blocks starting in [first, complete - width].
+// Incomplete trailing blocks are excluded per ITU-R BS.1770-4 and EBU Tech 3341.
 std::vector<double> windows(const LoudnessData& data, std::size_t first, std::size_t last, std::size_t width) {
+    while (last > first && data.frames[last - 1] < data.block) --last;
     std::vector<double> result;
     for (auto start = first; start + width <= last; ++start) {
         double sum = 0;
@@ -192,7 +194,8 @@ std::vector<double> windows(const LoudnessData& data, std::size_t first, std::si
 }
 
 // Absolute gate at -70 LUFS, then a relative gate `relative` LU below the mean of the passing windows.
-std::vector<double> gated(const std::vector<double>& energies, double relative) {
+// ITU-R BS.1770-4 integrated loudness uses strictly greater (>); EBU Tech 3342 LRA uses >=.
+std::vector<double> gated(const std::vector<double>& energies, double relative, bool inclusive = false) {
     std::vector<double> passing;
     for (const auto e : energies)
         if (e > 0 && lufs_of(e) > -70) passing.push_back(e);
@@ -200,7 +203,10 @@ std::vector<double> gated(const std::vector<double>& energies, double relative) 
     double mean = 0;
     for (const auto e : passing) mean += e;
     const auto threshold = lufs_of(mean / static_cast<double>(passing.size())) + relative;
-    std::erase_if(passing, [&](double e) { return lufs_of(e) <= threshold; });
+    std::erase_if(passing, [&](double e) {
+        const auto level = lufs_of(e);
+        return inclusive ? level < threshold : level <= threshold;
+    });
     return passing;
 }
 
@@ -220,8 +226,8 @@ std::vector<Measure> measure_loudness(const void* prepared, FrameRange range, st
     };
     momentary_max = loudest(momentary);
     short_max = loudest(short_term);
-    // EBU Tech 3342: short-term loudness at 10 Hz, gated at -70 LUFS and 20 LU below, 10th to 95th percentile.
-    if (auto passing = gated(short_term, -20); passing.size() >= 2) {
+    // EBU Tech 3342: short-term loudness at 10 Hz, gated at -70 LUFS and >= 20 LU below, 10th to 95th percentile.
+    if (auto passing = gated(short_term, -20, true); passing.size() >= 2) {
         std::vector<double> levels;
         for (const auto e : passing) levels.push_back(lufs_of(e));
         std::ranges::sort(levels);

@@ -24,6 +24,8 @@ inline constexpr HistoryOperation history_operations[]{
     {"inspect", "history.read", "checkpoint:digest", false},
     // HISTORY-002 (ADR-041): semantic diff from a checkpoint to another checkpoint or "working".
     {"compare", "history.read", "checkpoint:digest against:target", false},
+    // HISTORY-002 (ADR-042): plan bringing theirs into the working revision from a common base checkpoint.
+    {"combine", "history.read", "checkpoint:digest theirs:digest take:keys", false},
     {"checkpoint", "history.checkpoint", "name:string", true},
     {"create", "history.manage", "name:string", true},
     {"rename", "history.manage", "name:string to:string", true},
