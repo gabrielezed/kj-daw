@@ -45,6 +45,7 @@
 | [ADR-041](0041-semantic-project-diff.md) | Semantic project comparison keyed by entity and field | Accepted, HISTORY-002 increment 1 |
 | [ADR-042](0042-three-way-combination.md) | Three-way combination returned as a proposed transaction | Accepted, HISTORY-002 increment 2 |
 | [ADR-043](0043-continuous-tempo-ramps.md) | Linear tempo ramps, closed-form integration and format 17 | Proposed, TIME-002 core |
+| [ADR-044](0044-parallel-processing-graph.md) | Processing graph measurement and parallel scheduler options | Proposed, ENGINE-001 phase 1 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). None is fully replaced today: where a later record supersedes part of one, the Status column names it.
 

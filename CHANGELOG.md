@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ENGINE-001 phase 1 ([ADR-044](docs/decisions/0044-parallel-processing-graph.md)): derived the prepared mix dependency graph (`kj-headless graph PROJECT`) and added a serial per-node offline benchmark reporting critical-path time and theoretical speed-up (`kj-headless bench PROJECT`) with sample-by-sample parity against normal production rendering.
+
 - TIME-002 core ([ADR-043](docs/decisions/0043-continuous-tempo-ramps.md)): linear tempo ramps between tempo points with closed-form `TempoIndex` integration and inverse, format 17 (with format 16 migration), `tempo.set-ramp` in discovery and semantic diff support.
 
 - ANALYSIS-001: independently validated `loudness` (ITU-R BS.1770-4, EBU Tech 3341/3342), `bands` (naive DFT and analytic references) and `stereo` (closed-form cases) in `tests/unit/listening_validation.cpp` and [docs/verification/listening-analysis-validation.md](docs/verification/listening-analysis-validation.md); fixed incomplete trailing sub-block weighting in 400 ms / 3 s loudness windows and `>=` LRA relative gating.

@@ -1,10 +1,12 @@
 #include <kj/playback.hpp>
+#include <kj/mix_graph.hpp>
 #include <kj/render.hpp>
 #include "occurrences.hpp"
 #include "processor_track.hpp"
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <numbers>
 #include <queue>
@@ -609,11 +611,36 @@ std::size_t EffectTap::read(std::span<float> l, std::span<float> r) noexcept {
     return count;
 }
 
-bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
-                std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
-                EffectTap* tap) noexcept {
+namespace {
+
+template<bool Profiled>
+bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
+                     std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
+                     EffectTap* tap, MixProfile* profile) noexcept {
+    using Clock = std::chrono::steady_clock;
+    const auto now = [] {
+        if constexpr (Profiled) return Clock::now();
+        else return 0;
+    };
+    const auto record = [&](std::size_t node, auto start, bool count_call = true) {
+        if constexpr (Profiled) {
+            if (node != no_graph_index && node < profile->nanos.size()) {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+                if (elapsed > 0) profile->nanos[node] += static_cast<std::uint64_t>(elapsed);
+                if (count_call) ++profile->calls[node];
+            }
+        } else {
+            (void)node;
+            (void)start;
+            (void)count_call;
+        }
+    };
+
+    const auto master_clear_t0 = now();
     std::ranges::fill(left, 0.0f);
     std::ranges::fill(right, 0.0f);
+    if constexpr (Profiled) record(profile->master_node, master_clear_t0, false);
+
     // Sources end at plan.frames. Compensated paths drain for mix.latency more frames.
     const auto end = plan.frames + mix.latency;
     if (first >= end) return true;
@@ -632,8 +659,10 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         work.first[channel] = static_cast<std::uint16_t>(entries++);
     });
     for (std::size_t i = 0; i < mix.groups.size(); ++i) {
+        const auto g_clear_t0 = now();
         std::fill_n(work.buses[i].left.begin(), left.size(), 0.0f);
         std::fill_n(work.buses[i].right.begin(), right.size(), 0.0f);
+        if constexpr (Profiled) record(profile->group_node[i], g_clear_t0, false);
     }
     for (const auto& track : plan.processors) work.active[channels++] = track->channel;
     std::size_t processor = 0, region = 0;
@@ -676,6 +705,7 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
     };
     for (std::size_t i = 0; i < channels; ++i) {
         const auto channel = work.active[i];
+        const auto track_t0 = now();
         const auto& route = mix.routes[channel];
         auto gain = mix.tracks[channel];
         auto initial = smoothing ? ramp.from[channel] : gain;
@@ -749,7 +779,13 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
             other = std::span(work.right).first(left.size());
             std::ranges::copy(mono, other.begin());
         }
-        for (const auto& stage : route.chain) apply(stage, mono, other);
+        if constexpr (Profiled) record(profile->track_node[channel], track_t0, true);
+        for (std::size_t stage_idx = 0; stage_idx < route.chain.size(); ++stage_idx) {
+            const auto stage_t0 = now();
+            apply(route.chain[stage_idx], mono, other);
+            if constexpr (Profiled) record(profile->track_insert_nodes[channel][stage_idx], stage_t0, true);
+        }
+        const auto track_post_t0 = now();
         auto* out_l = route.output == max_groups ? left.data() : work.buses[route.output].left.data();
         auto* out_r = route.output == max_groups ? right.data() : work.buses[route.output].right.data();
         StereoLevel peak;
@@ -798,12 +834,18 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
             peaks[channel].left = std::max(peaks[channel].left, peak.left);
             peaks[channel].right = std::max(peaks[channel].right, peak.right);
         }
+        if constexpr (Profiled) record(profile->track_node[channel], track_post_t0, false);
     }
     for (std::size_t index = 0; index < mix.groups.size(); ++index) {
         const auto& group = mix.groups[index];
         auto a = std::span(work.buses[index].left).first(left.size());
         auto b = std::span(work.buses[index].right).first(right.size());
-        for (const auto& stage : group.chain) apply(stage, a, b);
+        for (std::size_t stage_idx = 0; stage_idx < group.chain.size(); ++stage_idx) {
+            const auto stage_t0 = now();
+            apply(group.chain[stage_idx], a, b);
+            if constexpr (Profiled) record(profile->group_insert_nodes[index][stage_idx], stage_t0, true);
+        }
+        const auto group_t0 = now();
         StereoLevel peak;
         const auto lag = group.input_latency + group.chain_latency;
         const auto from = group.gain_curve.empty() ? group.gain : curve_gain(group.gain_curve.at(behind(first, lag)));
@@ -825,8 +867,14 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
             level.left = std::max(level.left, peak.left);
             level.right = std::max(level.right, peak.right);
         }
+        if constexpr (Profiled) record(profile->group_node[index], group_t0, true);
     }
-    for (const auto& stage : mix.master_chain) apply(stage, left, right);
+    for (std::size_t stage_idx = 0; stage_idx < mix.master_chain.size(); ++stage_idx) {
+        const auto stage_t0 = now();
+        apply(mix.master_chain[stage_idx], left, right);
+        if constexpr (Profiled) record(profile->master_insert_nodes[stage_idx], stage_t0, true);
+    }
+    const auto master_t0 = now();
     const auto master_from = mix.master_curve.empty() ? 0.0f : curve_gain(mix.master_curve.at(behind(first, mix.latency)));
     const auto master_to = mix.master_curve.empty() ? 0.0f : curve_gain(mix.master_curve.at(behind(first + left.size(), mix.latency)));
     for (std::size_t i = 0; i < left.size(); ++i) {
@@ -840,7 +888,22 @@ bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t firs
         std::ranges::fill(left, 0.0f);
         std::ranges::fill(right, 0.0f);
     }
+    if constexpr (Profiled) record(profile->master_node, master_t0, true);
     return timing_valid;
+}
+
+} // namespace
+
+bool mix_stereo(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
+                std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
+                EffectTap* tap) noexcept {
+    return mix_stereo_impl<false>(plan, mix, first, left, right, work, peaks, ramp, tap, nullptr);
+}
+
+bool mix_stereo_profiled(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
+                         std::span<float> right, MixScratch& work, MixProfile& profile,
+                         std::span<StereoLevel> peaks, const MixRamp& ramp, EffectTap* tap) noexcept {
+    return mix_stereo_impl<true>(plan, mix, first, left, right, work, peaks, ramp, tap, &profile);
 }
 
 Tick playback_tick(const PlaybackPlan& plan, std::uint64_t frame) noexcept {
