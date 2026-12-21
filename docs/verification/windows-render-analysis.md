@@ -67,7 +67,7 @@ ctest --test-dir .local/build/desktop-render-analysis --output-on-failure
 pwsh -NoProfile -File tools/check-docs.ps1
 ```
 
-From `services/mcp` with the locked adapter environment installed:
+From the former Python service directory with the locked adapter environment installed:
 
 ```powershell
 $python = '../../.local/mcp-venv/Scripts/python.exe'

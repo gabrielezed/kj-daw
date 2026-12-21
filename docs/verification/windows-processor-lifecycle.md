@@ -98,8 +98,8 @@ $exe = ".local/build/affine-ms/kj-provider-test-desktop_artefacts/Release/KJ Pro
 $out = ".local/reports/affine-final"
 python tests/providers/watchdog.py $exe $out workspace-close owner-close hang lifecycle idle-close failed-close queued-close retire-close dense
 $env:PYTHONPATH = "$PWD/services/mcp"
-& .local/mcp-venv/Scripts/python.exe services/mcp/tests/retained_workflow.py --desktop $exe --reports $out
-& .local/mcp-venv/Scripts/python.exe services/mcp/tests/provider_workflow.py --desktop $exe --reports $out
+& .local/mcp-venv/Scripts/python.exe tests/mcp/retained_workflow.py --desktop $exe --reports $out
+& .local/mcp-venv/Scripts/python.exe tests/mcp/provider_workflow.py --desktop $exe --reports $out
 & $exe --verify-retained "$out/memory" | Out-Host
 ```
 

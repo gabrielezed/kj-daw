@@ -1,0 +1,366 @@
+"""Verify resource discovery and sample production through a real desktop and MCP SDK client."""
+
+import argparse
+import asyncio
+import json
+import math
+import tempfile
+from pathlib import Path
+
+import anyio
+from mcp.client import Client
+
+from conformance import parameters
+from field_coverage import collect, compare
+from live_workflow import desktop, invoke, marker, op, step
+
+
+async def pages(tool, kind, base):
+    items, offset = [], 0
+    while offset is not None:
+        page = await tool("query", kind=kind, base=base, offset=offset, limit=50)
+        items += page["items"]
+        offset = page["nextOffset"]
+    return items
+
+
+def close(left, right):
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    return abs(float(left) - float(right)) <= 1e-9 * max(1.0, abs(float(right)))
+
+
+def encoded(row, value):
+    """Encode a value for devices.set-parameter from its discovered parameter type."""
+    if row["type"] == "boolean":
+        return "b:1" if value else "b:0"
+    if row["type"] == "continuous":
+        return f"f:{float(value)!r}"
+    return f"i:{int(value)}"
+
+
+async def sampler_configuration(tool, measure, base, provider, binding, assets):
+    """API-COV-001: construct, validate, preview, render and inspect a complete Sampler through MCP only."""
+    rows = {row["id"]: row for row in provider["parameters"]}
+    frames = int(assets[1]["frames"])
+
+    def position(frame):
+        # A position parameter is a percentage of the bound asset's frames (ADR-035).
+        return 100.0 * frame / frames
+
+    first, last = frames // 7, frames - frames // 5
+    loop_first, loop_last = frames // 4, frames // 2
+    wanted = {
+        "start": position(first), "end": position(last), "fade-in": 2, "fade-out": 3, "reverse": True,
+        "root": 57, "tune": 3, "fine": -25, "keytrack": False, "mode": 2,
+        "loop-start": position(loop_first), "loop-end": position(loop_last), "crossfade": 5, "slices": 4,
+        "attack": 10, "decay": 20, "sustain": 50.0, "release": 40, "level": -3.0, "velocity": 50, "interpolation": 0,
+        "velocity-slices": False,
+    }
+    # The workflow covers every control the provider publishes, and only values inside the published ranges.
+    assert set(wanted) == set(rows), sorted(set(rows) ^ set(wanted))
+    for key, value in wanted.items():
+        row = rows[key]
+        assert row["label"] and "unit" in row and "default" in row and "step" in row, row
+        if row["type"] != "boolean":
+            assert row["minimum"] <= value <= row["maximum"], (key, value, row)
+        if row["type"] == "choice":
+            assert value in [choice["value"] for choice in row["choices"]], (key, row)
+    assert all(rows[key].get("binding") == binding["id"] for key in ("start", "end", "loop-start", "loop-end"))
+
+    added = await tool("commit_transaction", base=base, operations=[op("tracks.add", name="MCP Sampler")])
+    track, revision = added["created"][0], added["revision"]
+    phrase = await tool("commit_transaction", base=revision,
+                        operations=[op("sources.add", name="MCP Sampler phrase", length=3840)])
+    source, revision = phrase["createdSources"][0], phrase["revision"]
+    edits = [
+        op("devices.assign-instrument", track=track, type=provider["id"]),
+        op("devices.bind-audio", track=track, binding=binding["id"], asset=assets[1]["id"]),
+        *[op("devices.set-parameter", track=track, parameter=key, value=encoded(rows[key], value))
+          for key, value in wanted.items()],
+        op("sources.add-note", source=source, start=0, duration=1920, pitch=57, velocity=100),
+        op("sources.add-note", source=source, start=1920, duration=960, pitch=58, velocity=64),
+        op("clips.place-source", source=source, track=track, name="MCP Sampler phrase", start=0),
+    ]
+    assert len(edits) <= 64
+
+    # Validation fails atomically and leaves the revision unchanged, including cross-parameter constraints.
+    level = op("devices.set-parameter", track=track, parameter="level", value="f:-12.0")
+    for invalid in (("loop-start", "f:99.0"), ("root", "i:128"), ("root", "f:60.0"), ("mode", "i:3"), ("cutoff", "f:1.0")):
+        rejected = edits[:2 + len(wanted)] + [level, op("devices.set-parameter", track=track, parameter=invalid[0],
+                                                       value=invalid[1])]
+        await tool("preview_transaction", base=revision, operations=rejected, error="invalid")
+    await tool("query", kind="assets", base=revision, limit=1)  # A changed revision would be a conflict.
+
+    preview = await tool("preview_transaction", base=revision, operations=edits)
+    baseline = await measure(revision)
+    expected = await measure(revision, edits)
+    assert expected != baseline
+    committed = await tool("commit_transaction", base=revision, operations=edits)
+    assert preview["candidateRevision"] == committed["revision"]
+    current = committed["revision"]
+    assert await measure(current) == expected
+
+    # Inspect: the device and resource queries report the provider, binding and every value.
+    instrument = next(row for row in await pages(tool, "resources", current) if row["id"] == track)["instrument"]
+    assert instrument["deviceType"] == provider["id"] and instrument["available"], instrument
+    assert instrument["audioBindings"][binding["id"]] == assets[1]["id"]
+    for key, value in wanted.items():
+        assert close(instrument["parameters"][key], value), (key, instrument["parameters"][key], value)
+
+    # API-010: provider operations are discovered under the device type and invoked through transactions.
+    declared = {row["id"]: row for row in provider.get("operations", [])}
+    if provider["id"] == "kj.sampler":
+        assert declared["match-root"]["kind"] == "mutation" and declared["match-root"]["invoke"] == "devices.invoke"
+        assert declared["detect-root"]["kind"] == "query" and declared["detect-root"]["readsAudio"] is True
+        assert [row["id"] for row in declared["detect-root"]["results"]] == ["note", "cents", "frequency", "confidence"]
+        for name, arguments in (("detect-root", "none"), ("unknown", "none"), ("match-root", "strength=f:1")):
+            await tool("preview_transaction", base=current, error="invalid",
+                       operations=[op("devices.invoke", track=track, operation=name, arguments=arguments)])
+        # The configured snare window has no stable pitch, so matching fails without a new revision.
+        await tool("preview_transaction", base=current, error="invalid",
+                   operations=[op("devices.invoke", track=track, operation="match-root", arguments="none")])
+    return {"track": track, "before": revision, "current": current, "expected": expected, "baseline": baseline,
+            "parameters": instrument["parameters"]}
+
+
+async def sampler_history(tool, measure, sampler):
+    """Undo and redo the MCP sampler configuration after the desktop saved and reopened it."""
+    undone = await tool("undo", base=sampler["current"])
+    assert await measure(undone["revision"]) == sampler["baseline"]
+    instrument = next(row for row in await pages(tool, "devices", undone["revision"])
+                      if row["id"] == sampler["track"])["instrument"]
+    assert instrument["deviceType"] != "kj.sampler" or instrument["parameters"] != sampler["parameters"]
+    redone = await tool("redo", base=undone["revision"])
+    assert await measure(redone["revision"]) == sampler["expected"]
+    instrument = next(row for row in await pages(tool, "devices", redone["revision"])
+                      if row["id"] == sampler["track"])["instrument"]
+    assert all(close(instrument["parameters"][key], value) for key, value in sampler["parameters"].items())
+    return redone["revision"]
+
+
+async def item_state(tool, base, track, asset):
+    """API-006: every persistent audio item property written through MCP is readable through routing."""
+    frames = min(int(asset["frames"]) - 1, 4000)
+    added = await tool("commit_transaction", base=base, operations=[
+        op("audio-regions.add", track=track, asset=asset["id"], start=0, offset=0, frames=frames)])
+    region, revision = added["created"][0], added["revision"]
+    edited = await tool("commit_transaction", base=revision, operations=[
+        op("audio-regions.set-fades", region=region, fadeIn=100, fadeOut=200),
+        op("audio-regions.set-properties", region=region, gain=-300, muted=1, reversed=1, colour=0x336699),
+        op("audio-regions.set-group", region=region, group=7),
+        op("audio-regions.set-take-gain", region=region, gain=1450),
+        op("audio-regions.add-take", region=region, asset=asset["id"], offset=1, select=0),
+        op("audio-regions.select-take", region=region, index=1),
+        op("audio-regions.set-take-gain", region=region, gain=-125),
+    ])
+    channel = next(row for row in await pages(tool, "routing", edited["revision"]) if row["id"] == track)
+    item = next(row for row in channel["regions"] if row["id"] == region)
+    assert (item["fadeIn"], item["fadeOut"], item["gain"], item["muted"], item["reversed"]) == (100, 200, -300, True, True), item
+    assert (item["asset"], item["start"], item["offsetFrames"], item["frames"]) == (asset["id"], 0, "1", str(frames)), item
+    assert (item["colour"], item["group"], item["takeGain"], item["take"]) == (0x336699, 7, -125, 1), item
+    assert item["takes"] == [{"asset": asset["id"], "offsetFrames": "0", "gain": 1450}], item
+    # API-009: an agent reads what Normalize Items reads and can apply the same take gain.
+    levels = item["levels"]
+    assert 0 < levels["peak"] <= 1 and len(levels["channels"]) == asset["channels"], levels
+    assert abs(levels["normalizeTakeGain"] - min(6000, -2000 * math.log10(levels["peak"]))) <= 1, levels
+    normalized = await tool("commit_transaction", base=edited["revision"], operations=[
+        op("audio-regions.set-take-gain", region=region, gain=levels["normalizeTakeGain"])])
+    channel = next(row for row in await pages(tool, "routing", normalized["revision"]) if row["id"] == track)
+    item = next(row for row in channel["regions"] if row["id"] == region)
+    assert item["takeGain"] == levels["normalizeTakeGain"] and item["levels"] == levels, item
+    edited = await tool("undo", base=normalized["revision"])
+    await tool("preview_transaction", base=edited["revision"], operations=[
+        op("audio-regions.set-group", region=region, group=0),
+        op("audio-regions.select-take", region=region, index=0),
+        op("audio-regions.remove-take", region=region, index=1, others=0),
+    ])
+    return edited["revision"]
+
+
+async def glue_items(tool, base, asset):
+    """API-007: glue renders items into a new asset inside the host and swaps them in one undoable step."""
+    frames = min(int(asset["frames"]) // 2, 2000)
+    made = await tool("commit_transaction", base=base, operations=[op("tracks.add", name="MCP Glue")])
+    track = made["created"][0]
+    added = await tool("commit_transaction", base=made["revision"], operations=[
+        op("audio-regions.add", track=track, asset=asset["id"], start=0, offset=0, frames=frames),
+        op("audio-regions.add", track=track, asset=asset["id"], start=240, offset=frames, frames=frames),
+    ])
+    parts, revision = added["created"], added["revision"]
+    assets_before = await pages(tool, "assets", revision)
+    glue = [op("audio-regions.glue", regions=parts)]
+    previewed = await tool("preview_transaction", base=revision, operations=glue)
+    assert len(previewed["created"]) == 1 and len(previewed["createdAssets"]) == 1, previewed
+    assert await pages(tool, "assets", revision) == assets_before
+    glued = await tool("commit_transaction", base=revision, operations=glue)
+    assert glued["revision"] == previewed["candidateRevision"]
+    channel = next(row for row in await pages(tool, "routing", glued["revision"]) if row["id"] == track)
+    assert [row["id"] for row in channel["regions"]] == glued["created"], channel
+    item = channel["regions"][0]
+    assert (item["asset"], item["start"], item["offsetFrames"]) == (glued["createdAssets"][0], 0, "0"), item
+    created = next(row for row in await pages(tool, "assets", glued["revision"]) if row["id"] == item["asset"])
+    assert created["name"].endswith(" (glued)") and created["availability"] == "available", created
+    assert int(created["frames"]) == int(item["frames"]) >= frames, (created, item)
+    # The worker forwards both edits; KJ rejects duplicate and missing items itself.
+    await tool("preview_transaction", base=glued["revision"], operations=[
+        op("audio-regions.glue", regions=[item["id"], item["id"]])], error="invalid")
+    await tool("preview_transaction", base=glued["revision"], operations=[
+        op("audio-regions.glue", regions=parts)], error="missing")
+    undone = await tool("undo", base=glued["revision"])
+    channel = next(row for row in await pages(tool, "routing", undone["revision"]) if row["id"] == track)
+    assert sorted(row["id"] for row in channel["regions"]) == sorted(parts), channel
+    redone = await tool("redo", base=undone["revision"])
+    return redone["revision"]
+
+
+async def routing_entities(tool, base, track):
+    """API-012: give the project one of every persistent entity before the field coverage check."""
+    made = await tool("commit_transaction", base=base, operations=[
+        op("groups.add", name="MCP Bus"), op("patterns.add", name="MCP Beat", length=1920),
+        op("sources.add", name="MCP Beat lane", length=1920), op("tracks.add", name="MCP Child"),
+        op("tempo.add-point", start=7680, milliBpm=98000), op("meter.add-point", start=7680, numerator=3, denominator=4)])
+    group, pattern, child = made["created"][0], made["created"][1], made["created"][2]
+    source = made["createdSources"][0]
+    edited = await tool("commit_transaction", base=made["revision"], operations=[
+        op("routing.output", track=track, destination=group),
+        op("routing.send", track=child, destination=group, gain=-600),
+        op("tracks.set-parent", track=child, parent=track),
+        op("inserts.add", channel=track, type="kj.drive", value=600),
+        op("inserts.add", channel=group, type="kj.drive", value=300),
+        op("inserts.add", channel="0", type="kj.drive", value=150),
+        op("automation.set", channel=track, slot="0", parameter="gain",
+           points=[{"tick": 0, "value": -300}, {"tick": 960, "value": 0}]),
+        op("pattern-lanes.add", pattern=pattern, track=child, name="MCP Lane", source=source),
+        op("pattern-placements.add", pattern=pattern, start=0),
+        op("master.set-gain", gain=-150)])
+    return edited["revision"]
+
+
+async def run(args):
+    args.reports.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="assets-mcp-", dir=args.reports))
+    with desktop(args.desktop, directory, "--verify-assets-live") as (app, endpoint):
+        await marker(directory, "ready", app)
+        async with Client(parameters(), mode="legacy", read_timeout_seconds=6) as client:
+            scopes = ["project.read", "project.write", "audio.render", "audio.analyze"]
+            session = (await invoke(client, "connect", endpoint=endpoint, scopes=scopes))["session"]
+            await step(directory, "assets-approve", app)
+            status = await invoke(client, "session_status")
+            assert status["state"] == "authorized", status
+
+            async def tool(name, **kwargs):
+                return await invoke(client, name, session=session, **kwargs)
+
+            async def finished(kind, job_id):
+                with anyio.fail_after(10):
+                    while True:
+                        result = await tool("audio_job", kind=kind, action="result", job_id=job_id)
+                        if result["state"] not in ("queued", "running"):
+                            assert result["state"] == "completed", result
+                            return result
+                        await anyio.sleep(0.01)
+
+            async def measure(base, operations=None):
+                rendered = await tool("render_audio", base=base, profile="production-stereo",
+                                      tick_range={"start": 0, "end": 3840}, operations=operations)
+                await finished("render", rendered["jobId"])
+                analyzed = await tool("analyze_audio", render_id=rendered["jobId"], waveform_bins=16)
+                result = await finished("analysis", analyzed["jobId"])
+                await tool("audio_job", kind="analysis", action="release", job_id=analyzed["jobId"])
+                await tool("audio_job", kind="render", action="release", job_id=rendered["jobId"])
+                return result["channelMeasurements"]
+
+            schema = await tool("discover_operations", assets=True)
+            assert len(schema["operations"]) == 49
+            assert len((await tool("discover_operations", routing=True))["operations"]) == 99
+            assert len((await tool("discover_operations", devices=True))["operations"]) == 46
+            provider = next(row for row in schema["instrumentTypes"] if row["audioBindings"])
+            binding = provider["audioBindings"][0]
+            assert binding["category"] == "audio-asset" and binding["required"]
+            assert provider["parameters"]
+            # DEVICE-001: semantics, conditions, constraints and automation capability reach the agent.
+            assert all(row["description"] and row["automatable"] is False for row in provider["parameters"]), provider
+            assert "AUTO-001" in provider["automation"]["limits"]
+            rows = {row["id"]: row for row in provider["parameters"]}
+            if provider["id"] == "kj.sampler":
+                assert rows["start"]["constraints"] == [{"relation": "less", "parameter": "end"}], rows["start"]
+                assert {"parameter": "mode", "values": [2]} in rows["loop-start"]["activeWhen"], rows["loop-start"]
+            base = status["revision"]
+            page = await tool("query", kind="assets", base=base, limit=2)
+            tail = await tool("query", kind="assets", base=base, offset=page["nextOffset"], limit=2)
+            assets = page["items"] + tail["items"]
+            assert len(assets) == 4 and len({row["digest"] for row in assets}) == 4
+            assert all(row["availability"] == "available" for row in assets)
+            assert all(0 < row["levels"]["peak"] <= 1 and len(row["levels"]["channels"]) == row["channels"] for row in assets)
+            original = await tool("query", kind="resources", base=base)
+            track = original["items"][0]
+            assert track["instrument"]["audioBindings"][binding["id"]] == assets[0]["id"]
+            # API-011: a declared device query reads the bound kick at the pinned revision without changing it.
+            if provider["id"] == "kj.sampler":
+                root = await tool("query", kind="device_operation", base=base, channel=track["id"],
+                                  operation="detect-root", arguments="none")
+                assert root["revision"] == base and root["results"]["note"] == 33, root
+                await tool("query", kind="device_operation", base=base, channel=track["id"], operation="match-root",
+                           arguments="none", error="invalid")
+            await tool("preview_transaction", base=base,
+                       operations=[op("assets.remove", asset=assets[0]["id"])], error="invalid")
+
+            add = await tool("commit_transaction", base=base, operations=[op("tracks.add", name="External percussion")])
+            added_track = add["created"][0]
+            revision = add["revision"]
+            await tool("query", kind="assets", base=base, error="conflict")
+            source = await tool("preview_transaction", base=revision,
+                                operations=[op("sources.add", name="External pattern", length=3840)])
+            source_id = source["createdSources"][0]
+            edits = [
+                op("devices.assign-instrument", track=added_track, type=provider["id"]),
+                op("devices.bind-audio", track=added_track, binding=binding["id"], asset=assets[1]["id"]),
+                op("devices.set-parameter", track=added_track, parameter="level", value="f:-9"),
+                op("devices.bind-audio", track=track["id"], binding=binding["id"], asset=assets[2]["id"]),
+                op("tracks.set-pan", track=track["id"], pan=-350),
+                op("sources.add", name="External pattern", length=3840),
+                op("sources.add-note", source=source_id, start=0, duration=120, pitch=60, velocity=100),
+                op("sources.add-note", source=source_id, start=480, duration=120, pitch=67, velocity=80),
+                op("clips.place-source", source=source_id, track=added_track, name="External pattern", start=0),
+            ]
+            preview = await tool("preview_transaction", base=revision, operations=edits)
+            baseline = await measure(revision)
+            expected = await measure(revision, edits)
+            assert expected != baseline
+            committed = await tool("commit_transaction", base=revision, operations=edits)
+            current = committed["revision"]
+            assert preview["candidateRevision"] == current
+            resource_state = await tool("query", kind="resources", base=current)
+            assert resource_state["items"][0]["instrument"]["audioBindings"][binding["id"]] == assets[2]["id"]
+            assert await measure(current) == expected
+            await step(directory, "assets-observe", app)
+            undone = await tool("undo", base=current)
+            original_again = await tool("undo", base=undone["revision"])
+            assert await measure(original_again["revision"]) == baseline
+            await step(directory, "assets-undone", app)
+            sampler = await sampler_configuration(tool, measure, original_again["revision"], provider, binding, assets)
+            await step(directory, "assets-sampler-saved", app)
+            current = await sampler_history(tool, measure, sampler)
+            current = await item_state(tool, current, sampler["track"], assets[1])
+            current = await routing_entities(tool, current, sampler["track"])
+            current = await glue_items(tool, current, assets[1])
+            await step(directory, "assets-glued", app)
+            # API-012: every field the desktop saved at this revision is readable through MCP.
+            reads = await collect(tool, current, await invoke(client, "session_status"))
+            saved = (directory / "saved.kj").read_text(encoding="utf-8")
+            problems = compare(saved, reads)
+            assert not problems, "\n".join(problems[:40])
+            await step(directory, "assets-sampler-done", app)
+            assert app.wait(timeout=5) == 0
+            (directory / "sample-measurements.json").write_text(json.dumps({
+                "baseline": baseline, "candidateAndCommitted": expected, "assets": assets,
+            }, indent=2), encoding="utf-8")
+    print(f"PASS: sample production and candidate parity over an independently authorized MCP client ({directory})")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--desktop", type=lambda p: Path(p).resolve(), required=True)
+    parser.add_argument("--reports", type=lambda p: Path(p).resolve(), required=True)
+    asyncio.run(run(parser.parse_args()))

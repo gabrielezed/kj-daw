@@ -95,6 +95,23 @@ try {
     $writeB = Request-KjLiveAccess $endpoint 'KJ verification editor B'
     Step-Kj 'write-b'
     $legacySchema = (Invoke-KjLive @writeA -Method 'api.discover').result
+    Assert-Kj ($legacySchema.live.methodSchemaVersion -eq 1 -and $legacySchema.live.methods.Count -gt 0) 'Missing method schema.'
+    foreach ($property in $legacySchema.live.PSObject.Properties) {
+        if ($property.Name -like '*Version') {
+            Assert-Kj ($hello.result.($property.Name) -eq $property.Value) "Version missing from hello: $($property.Name)"
+        }
+    }
+    foreach ($method in $legacySchema.live.methods) {
+        Assert-Kj ($method.fields -is [array] -and
+            [bool]$method.parameters -eq ($method.fields.Count -gt 0)) "Missing fields for $($method.name)"
+        foreach ($field in $method.fields) {
+            Assert-Kj ($field.name -and $field.type -and $field.optional -is [bool]) "Incomplete field on $($method.name)"
+            if ($field.type -eq 'batch') { Assert-Kj ($field.follows -eq 'KJ-EDIT 1') 'Missing batch framing.' }
+        }
+    }
+    $invoke = $legacySchema.live.methods | Where-Object name -eq 'history.invoke'
+    $history = (Invoke-KjLive @writeA -Method 'history.discover').result
+    Assert-Kj ($invoke.fields[-1].variants.Count -eq $history.operations.Count) 'Missing history variants.'
     $liveSchema = (Invoke-KjLive @writeA -Method 'api.discover-timing').result
     $offlineSchema = & $Headless discover | ConvertFrom-Json
     Assert-Kj ($LASTEXITCODE -eq 0 -and $liveSchema.commands.Count -eq 37 -and

@@ -54,6 +54,6 @@ $reports = "$PWD/.local/reports/device-providers-repeat"
 ./tools/build-evidence.ps1 -Configuration 'MSVC Release' -Artifact @($desktop, $headless) -Output "$reports/build.json"
 Start-Process $desktop -ArgumentList '--verify-production-device', "$reports/device" -WindowStyle Hidden -Wait
 $env:PYTHONPATH = "$PWD/services/mcp"
-& .local/mcp-venv/Scripts/python.exe services/mcp/tests/provider_workflow.py --desktop "$build/kj-provider-test-desktop_artefacts/Release/KJ Provider Verification.exe" --reports "$reports/provider"
+& .local/mcp-venv/Scripts/python.exe tests/mcp/provider_workflow.py --desktop "$build/kj-provider-test-desktop_artefacts/Release/KJ Provider Verification.exe" --reports "$reports/provider"
 & $headless render tests/fixtures/copper-coast.kj "$reports/copper-coast.wav" --stereo
 ```

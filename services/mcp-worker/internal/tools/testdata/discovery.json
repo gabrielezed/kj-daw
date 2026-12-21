@@ -1,0 +1,31 @@
+{
+  "apiVersion": 1,
+  "maxRecordBytes": 1024,
+  "ticksPerQuarter": 960,
+  "commands": [
+    {"name":"tracks.add","fields":[{"name":"name","type":"string","maxUtf8Bytes":64}]}
+  ],
+  "live": {
+    "protocol": 1, "methodSchemaVersion": 1, "maxBatch": 64, "maxCreated": 8192,
+    "methods": [
+      {"name":"api.discover","fields":[]},
+      {"name":"api.discover-future","fields":[]},
+      {"name":"tracks.list","queryKind":"tracks","fields":[
+        {"name":"revision","type":"revision","optional":false},
+        {"name":"offset","type":"offset","default":0,"optional":false},
+        {"name":"limit","type":"limit","minimum":1,"maximum":128,"default":128,"optional":false}
+      ]},
+      {"name":"transaction.preview","fields":[
+        {"name":"baseRevision","type":"revision","optional":false},
+        {"name":"operations","type":"batch","follows":"KJ-EDIT 1","maxItems":64,"optional":false}
+      ]},
+      {"name":"transaction.commit","sequence":"write","fields":[
+        {"name":"baseRevision","type":"revision","optional":false},
+        {"name":"operations","type":"batch","follows":"KJ-EDIT 1","maxItems":64,"optional":false}
+      ]},
+      {"name":"history.undo","sequence":"write","fields":[{"name":"baseRevision","type":"revision","optional":false}]},
+      {"name":"history.discover","fields":[]},
+      {"name":"history.invoke","fields":[{"name":"action","type":"enum","optional":false}]}
+    ]
+  }
+}

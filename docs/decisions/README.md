@@ -6,11 +6,10 @@
 | [ADR-002](0002-model-time-and-identity.md) | Canonical model, time, IDs and module ownership | Baseline accepted |
 | [ADR-003](0003-commands-transactions-and-persistence.md) | Command architecture, transactions and persistence | Baseline accepted |
 | [ADR-004](0004-audio-and-plugin-boundaries.md) | Audio domain, scheduler and plugin hosting | Reference accepted; host proposal |
-| [ADR-005](0005-scripting-and-mcp.md) | Runtime isolation and MCP | Scripting proposal. MCP part superseded by ADR-009 |
+| [ADR-005](0005-scripting-and-mcp.md) | Runtime isolation and MCP | Scripting proposal. MCP part superseded by ADR-045 |
 | [ADR-006](0006-agpl-licensing.md) | KJ license and JUCE open-source licensing option | Owner approved |
 | [ADR-007](0007-desktop-workspace-and-playback.md) | JUCE workspace, transaction routing and playback bridge | Implemented for MIDI |
 | [ADR-008](0008-authorized-local-session-access.md) | Same-session control, Windows IPC and scoped grants | Implemented for Windows |
-| [ADR-009](0009-mcp-same-session-adapter.md) | Official MCP SDK, stdio and authorized live client | Implemented for Windows |
 | [ADR-010](0010-authorized-live-transport.md) | Shared runtime controller, separate scopes and callback publication | Implemented for Windows |
 | [ADR-011](0011-immutable-offline-audio-jobs.md) | Revision/candidate ownership, asynchronous rendering and analysis | Implemented for Windows live IPC and core |
 | [ADR-012](0012-recoverable-project-publication.md) | Project writer ownership and recoverable publication | Implemented for local project files |
@@ -46,7 +45,8 @@
 | [ADR-042](0042-three-way-combination.md) | Three-way combination returned as a proposed transaction | Accepted, HISTORY-002 increment 2 |
 | [ADR-043](0043-continuous-tempo-ramps.md) | Linear tempo ramps, closed-form integration and format 17 | Proposed, TIME-002 core |
 | [ADR-044](0044-parallel-processing-graph.md) | Processing graph measurement and parallel scheduler options | Proposed, ENGINE-001 phase 1 |
+| [ADR-045](0045-native-mcp-worker.md) | Independently updatable Go MCP worker and typed live discovery | Proposed, MCP-001 |
 
-Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). None is fully replaced today: where a later record supersedes part of one, the Status column names it.
+Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 
 Each record captures evidence, constraints, alternatives, consequences and reconsideration conditions. Acceptance here records a reversible engineering decision in scope. Owner approval is tracked separately for product and distribution decisions.

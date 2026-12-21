@@ -17,6 +17,31 @@ env:
   CCACHE_WINDOWS_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
 
 jobs:
+  worker:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: services/mcp-worker
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: services/mcp-worker/go.mod
+          cache-dependency-path: services/mcp-worker/go.sum
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go test -race ./...
+      - name: Build standalone workers
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          GOOS=windows GOARCH=amd64 go build -o "$RUNNER_TEMP/kj-mcp.exe" ./cmd/kj-mcp
+          GOOS=linux GOARCH=amd64 go build -o "$RUNNER_TEMP/kj-mcp-linux" ./cmd/kj-mcp
+          GOOS=darwin GOARCH=arm64 go build -o "$RUNNER_TEMP/kj-mcp-darwin" ./cmd/kj-mcp
+
   verify:
     # Branches of this repository are verified by their push run, so the pull_request run is only needed for forks.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
@@ -50,6 +75,11 @@ jobs:
       - name: Check documentation
         shell: pwsh
         run: ./tools/check-docs.ps1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: matrix.preset == 'msvc-debug' || matrix.preset == 'release'
+        with:
+          go-version-file: services/mcp-worker/go.mod
+          cache-dependency-path: services/mcp-worker/go.sum
       - name: Configure, build and test
         shell: pwsh
         env:
@@ -105,68 +135,22 @@ jobs:
         with:
           python-version: '3.13'
           architecture: x64
-      - name: Verify the optional MCP adapter
+      - name: Build native MCP worker
+        if: matrix.preset == 'msvc-debug'
+        working-directory: services/mcp-worker
+        env:
+          CGO_ENABLED: '0'
+        run: go build -o "${{ runner.temp }}/kj-mcp.exe" ./cmd/kj-mcp
+      - name: Verify the MCP worker against the Windows desktop
         if: matrix.preset == 'msvc-debug'
         shell: pwsh
-        working-directory: services/mcp
-        timeout-minutes: 5
+        timeout-minutes: 20
         run: |
-          $env:PYTHONPATH = (Get-Location).Path
-          python -m pip install --require-hashes -r requirements.lock
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/conformance.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/live_workflow.py `
-            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
-            --headless ../../.local/build/msvc-debug/bin/Debug/kj-headless.exe `
-            --reports ../../.local/reports/mcp
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/vst3_workflow.py `
-            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
-            --fixture "../../.local/build/msvc-debug/kj-vst3-abi-fixture_artefacts/Debug/VST3/KJ ABI Instrument.vst3" `
-            --reports ../../.local/reports/vst3-mcp
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/transport_workflow.py `
-            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
-            --reports ../../.local/reports/transport
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $gui = Get-ChildItem ../../.local/build/msvc-debug/desktop-verification -Recurse -Filter pattern-gui.kj |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          python tests/pattern_workflow.py `
-            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
-            --gui $gui.FullName `
-            --reports ../../.local/reports/patterns
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $timingGui = Get-ChildItem ../../.local/build/msvc-debug/timeline-verification -Recurse -Filter timeline-gui.kj |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          python tests/timing_workflow.py `
-            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
-            --gui $timingGui.FullName `
-            --reports ../../.local/reports/timeline
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/production_workflow.py `
-            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
-            --headless ../../.local/build/msvc-debug/bin/Debug/kj-headless.exe `
-            --reports ../../.local/reports/production
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/provider_workflow.py `
-            --desktop '../../.local/build/msvc-debug/kj-provider-test-desktop_artefacts/Debug/KJ Provider Verification.exe' `
-            --reports ../../.local/reports/third-provider
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/assets_workflow.py `
-            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
-            --reports ../../.local/reports/assets
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/history_workflow.py `
-            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
-            --reports ../../.local/reports/history
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/channel_rack_workflow.py `
-            --desktop ../../.local/build/msvc-debug/kj-desktop_artefacts/Debug/KJ.exe `
-            --reports ../../.local/reports/channel-rack
-          exit $LASTEXITCODE
+          python -m pip install --require-hashes -r tests/mcp/requirements.lock
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests/mcp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tools/test-mcp.ps1 -Build .local/build/msvc-debug -Configuration Debug -Reports .local/reports/mcp -Server "$env:RUNNER_TEMP/kj-mcp.exe"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

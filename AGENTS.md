@@ -18,8 +18,8 @@ Then read only the contracts your task needs, from the table at the end. Owner d
 | `modules/` | Core libraries: `foundation`, `device_contracts`, `project` (model), `commands` (edits, history), `api` (discovery, batches), `persistence`, `media`, `audio`, `platform` (OS adapters), `ui` (JUCE desktop) |
 | `providers/` | Instruments and effects (`native/`), Windows VST3 hosting (`vst3/`) |
 | `apps/` | `headless` CLI, `desktop` JUCE app, `composition` roots that register providers |
-| `services/mcp/` | Python MCP adapter, its tests and the `kj-daw` agent skill |
-| `tests/` | Catch2 unit and contract tests, integration probes, desktop verification, fixtures |
+| `services/mcp-worker/` | Go MCP worker `kj-mcp`, its tests and the `kj-daw` agent skill |
+| `tests/` | Catch2 unit and contract tests, integration probes, desktop verification, fixtures; `tests/mcp/` runs the worker against real desktops |
 | `tools/` | CI, documentation and live-session scripts (PowerShell 7) |
 
 ## Build and test

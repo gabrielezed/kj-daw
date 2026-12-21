@@ -134,6 +134,7 @@ constexpr struct MethodInfo {
     const char* name;
     const char* permission;
     const char* parameters;
+    const char* query_kind{};
 } methods[] = {
     {"session.hello", "public", ""},
     {"session.request", "public", "\"client label\""},
@@ -148,29 +149,29 @@ constexpr struct MethodInfo {
     {"api.discover-patterns", "project.read", ""},
     {"api.discover-routing", "project.read", ""},
     {"session.disconnect", "authorized", ""},
-    {"tracks.list", "project.read", "revision offset limit"},
-    {"clips.list", "project.read", "revision trackId offset limit"},
-    {"midi.notes.list", "project.read", "revision clipId offset limit"},
-    {"sources.list", "project.read", "revision offset limit"},
-    {"sources.notes.list", "project.read", "revision sourceId offset limit"},
-    {"tempo.list", "project.read", "revision offset limit"},
-    {"meter.list", "project.read", "revision offset limit"},
-    {"production.tracks", "project.read", "revision offset limit"},
-    {"devices.tracks", "project.read", "revision offset limit"},
-    {"assets.list", "project.read", "revision offset limit"},
-    {"resources.tracks", "project.read", "revision offset limit"},
-    {"routing.list", "project.read", "revision offset limit"},
-    {"patterns.list", "project.read", "revision offset limit"},
-    {"pattern-lanes.list", "project.read", "revision patternId offset limit"},
-    {"pattern-placements.list", "project.read", "revision offset limit"},
-    {"clips.list-ordinary", "project.read", "revision trackId offset limit"},
-    {"plugins.list", "project.read", "revision offset limit"},
-    {"automation.list", "project.read", "revision offset limit"},
-    {"timing.position", "project.read", "revision tick sampleRateHz"},
+    {"tracks.list", "project.read", "revision offset limit", "tracks"},
+    {"clips.list", "project.read", "revision trackId offset limit", "clips"},
+    {"midi.notes.list", "project.read", "revision clipId offset limit", "notes"},
+    {"sources.list", "project.read", "revision offset limit", "sources"},
+    {"sources.notes.list", "project.read", "revision sourceId offset limit", "source_notes"},
+    {"tempo.list", "project.read", "revision offset limit", "tempos"},
+    {"meter.list", "project.read", "revision offset limit", "meters"},
+    {"production.tracks", "project.read", "revision offset limit", "production"},
+    {"devices.tracks", "project.read", "revision offset limit", "devices"},
+    {"assets.list", "project.read", "revision offset limit", "assets"},
+    {"resources.tracks", "project.read", "revision offset limit", "resources"},
+    {"routing.list", "project.read", "revision offset limit", "routing"},
+    {"patterns.list", "project.read", "revision offset limit", "patterns"},
+    {"pattern-lanes.list", "project.read", "revision patternId offset limit", "pattern_lanes"},
+    {"pattern-placements.list", "project.read", "revision offset limit", "pattern_placements"},
+    {"clips.list-ordinary", "project.read", "revision trackId offset limit", "ordinary_clips"},
+    {"plugins.list", "project.read", "revision offset limit", "plugins"},
+    {"automation.list", "project.read", "revision offset limit", "automation"},
+    {"timing.position", "project.read", "revision tick sampleRateHz", "timing"},
     // API-011: a provider-declared query (ADR-036); slot 0 addresses the track instrument. Operations that
     // read audio also require audio.analyze.
-    {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\""},
-    {"ui.selection.get", "project.read", ""},
+    {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
+    {"ui.selection.get", "project.read", "", "selection"},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
     {"transaction.commit", "project.write", "baseRevision + KJ-EDIT batch"},
     {"history.undo", "project.write", "baseRevision"},
@@ -186,7 +187,7 @@ constexpr struct MethodInfo {
     {"transport.stop", "transport.control", ""},
     {"transport.seek", "transport.control", "positionTicks"},
     {"transport.loop-pattern", "transport.control", "patternId"},
-    {"transport.meters", "transport.read", "revision offset limit"},
+    {"transport.meters", "transport.read", "revision offset limit", "meters_live"},
     {"transport.latency", "transport.read", ""},
     {"audio.discover", "authorized", ""},
     {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo] baseRevision sampleRateHz full|ticks [startTick endTick] [checkpointId] [+ KJ-EDIT batch for candidate]"},
@@ -205,12 +206,132 @@ constexpr struct MethodInfo {
 
 static_assert(std::size(methods) == analysis_release + 1);
 
+// Descriptors follow header order. Keep the legacy parameter strings for older clients.
+var field(const char* name, const char* type, bool optional = false) {
+    auto result = object({{"name", name}, {"type", type}, {"optional", optional}});
+    auto& out = *result.getDynamicObject();
+    const std::string_view kind(type), key(name);
+    auto bounds = [&](var low, var high) {
+        out.setProperty("minimum", low);
+        out.setProperty("maximum", high);
+    };
+    if (kind == "revision") bounds("0", "18446744073709551615");
+    if (kind == "id") bounds(key == "channelId" || key == "slotId" ? "0" : "1", number(max_entity_id));
+    if (kind == "offset") bounds(0, "18446744073709551615");
+    if (kind == "limit") bounds(1, page_limit);
+    if (kind == "tick") bounds(0, tick_value({max_tick}));
+    if (kind == "digest") out.setProperty("pattern", "^[0-9a-f]{64}$");
+    if (kind == "target") out.setProperty("pattern", "^(working|[0-9a-f]{64})$");
+    if (kind == "keys") {
+        out.setProperty("maxItems", int(combine_max_take));
+        out.setProperty("itemPattern", "^[A-Za-z0-9:/._-]{1,256}$");
+    }
+    if (kind == "string")
+        out.setProperty("maxUtf8Bytes", key == "label" ? 64 : key == "operation" ? 96 :
+            key == "arguments" ? 160 : int(max_version_name_bytes));
+    if (kind == "batch") {
+        out.setProperty("follows", "KJ-EDIT 1");
+        out.setProperty("minItems", 1);
+        out.setProperty("maxItems", int(batch_limit));
+    }
+    if (key == "sampleRateHz") bounds(int(render_min_rate), int(render_max_rate));
+    if (key == "waveformBins") bounds(0, int(max_waveform_bins));
+    if (key == "startFrame" || key == "endFrame") bounds(0, int(render_max_seconds * render_max_rate));
+    if (kind == "csv" || kind == "ids") out.setProperty("minItems", 1);
+    if (key == "analyzers") out.setProperty("maxItems", int(listening_max_analyzers));
+    if (key == "scopes") {
+        out.setProperty("maxItems", int(scope_names.size()));
+        out.setProperty("choices", scope_list(~0u));
+    }
+    if (key == "stems") out.setProperty("maxItems", int(listening_max_stems));
+    if (key == "offset" || key == "waveformBins") out.setProperty("default", 0);
+    if (key == "limit") out.setProperty("default", page_limit);
+    if (key == "sampleRateHz") out.setProperty("default", 48000);
+    if (key == "slotId") out.setProperty("default", "0");
+    return result;
+}
+
+var choices(const char* name, juce::Array<var> values) {
+    auto result = field(name, "enum");
+    result.getDynamicObject()->setProperty("enum", values);
+    return result;
+}
+
+juce::Array<var> history_fields(const HistoryOperation& op) {
+    juce::Array<var> fields;
+    std::istringstream input(op.fields);
+    for (std::string pair; input >> pair;) {
+        const auto colon = pair.find(':');
+        fields.add(field(pair.substr(0, colon).c_str(), pair.substr(colon + 1).c_str()));
+    }
+    return fields;
+}
+
+juce::Array<var> method_fields(Method method) {
+    const auto base = field("baseRevision", "revision");
+    const auto revision = field("revision", "revision");
+    const auto offset = field("offset", "offset"), limit = field("limit", "limit");
+    if ((method >= tracks && method <= automation_list) || method == transport_meters) {
+        const char* parent = method == clips || method == ordinary_clips ? "trackId" : method == notes ? "clipId" :
+            method == source_notes ? "sourceId" : method == lanes_list ? "patternId" : nullptr;
+        if (parent) return {revision, field(parent, "id"), offset, limit};
+        return {revision, offset, limit};
+    }
+    switch (method) {
+    case request_access: return {field("label", "string")};
+    case request_scopes: return {field("label", "string"), field("scopes", "csv")};
+    case timing_position: return {revision, field("tick", "tick"), field("sampleRateHz", "integer")};
+    case device_query: return {revision, field("channelId", "id"), field("slotId", "id"),
+        field("operation", "string"), field("arguments", "string")};
+    case preview: case commit: return {base, field("operations", "batch")};
+    case undo: case redo: return {base};
+    case history_invoke: {
+        juce::Array<var> actions, variants;
+        for (const auto& op : history_operations) {
+            actions.add(var(op.name));
+            variants.add(object({{"name", op.name}, {"fields", history_fields(op)},
+                {"requiresToken", std::string_view(op.name) != "context"}, {"mutation", op.mutation}}));
+        }
+        auto args = field("fields", "object", true);
+        args.getDynamicObject()->setProperty("variants", variants);
+        return {choices("action", actions), base, field("token", "digest", true), args};
+    }
+    case history_snapshot: {
+        juce::Array<var> pages;
+        for (int i = tracks; i <= automation_list; ++i)
+            if (i != plugins_list) pages.add(var(methods[i].name));
+        return {choices("query", pages), field("checkpoint", "digest"), base, field("parent", "id", true), offset, limit};
+    }
+    case transport_seek: return {field("positionTicks", "tick")};
+    case transport_pattern_loop: return {field("patternId", "id")};
+    case render_submit: return {
+        choices("source", {"revision", "candidate", "revision-stereo", "candidate-stereo",
+            "checkpoint-revision", "checkpoint-candidate", "checkpoint-revision-stereo", "checkpoint-candidate-stereo"}),
+        base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks"}),
+        field("startTick", "tick", true), field("endTick", "tick", true), field("checkpointId", "digest", true),
+        field("operations", "batch", true)};
+    case analysis_submit: return {field("renderId", "digest"), field("waveformBins", "integer"),
+        choices("range", {"full", "frames"}), field("startFrame", "integer", true), field("endFrame", "integer", true),
+        field("analyzers", "csv", true), field("bars", "flag", true), field("compareRenderId", "digest", true),
+        field("stems", "ids", true)};
+    default:
+        if ((method >= render_status && method <= render_release) || (method >= analysis_status && method <= analysis_release))
+            return {field("jobId", "digest")};
+        return {};
+    }
+}
+
 var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(methods)) {
     juce::Array<var> live_methods;
     for (const auto& method : std::span(methods).subspan(first, end - first)) {
         const auto bit = scope_for(method.permission);
+        const auto index = static_cast<Method>(&method - methods);
         auto entry = object({{"name", method.name}, {"permission", method.permission},
-            {"parameters", method.parameters}, {"granted", !bit || (scopes & bit) != 0}});
+            {"parameters", method.parameters}, {"fields", method_fields(index)}, {"granted", !bit || (scopes & bit) != 0}});
+        if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
+        if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
+        if (index >= transport_play && index <= transport_pattern_loop) entry.getDynamicObject()->setProperty("sequence", "runtime");
+        if (index == render_submit || index == analysis_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
                 {"minimum", 0}, {"maximum", tick_value({max_tick})}}));
@@ -219,16 +340,24 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
     return live_methods;
 }
 
+// Make extension compatibility decidable before a request for musician consent.
+var with_versions(var data) {
+    auto& out = *data.getDynamicObject();
+    for (const auto* key : {"timingVersion", "productionVersion", "deviceVersion", "assetVersion",
+                            "patternVersion", "routingVersion", "historyVersion", "methodSchemaVersion"})
+        out.setProperty(key, 1);
+    return data;
+}
+
 var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) {
     std::ostringstream stream;
     write_discovery(stream, devices, profile);
     auto schema = juce::JSON::parse(juce::String(stream.str()));
     schema["access"].getDynamicObject()->setProperty("liveSession", true);
     schema.getDynamicObject()->setProperty("live",
-        object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
-                {"pageLimit", page_limit}, {"timingVersion", 1}, {"productionVersion", 1}, {"deviceVersion", 1},
-                {"assetVersion", 1}, {"patternVersion", 1}, {"routingVersion", 1}, {"historyVersion", 1},
-                {"methods", methods_for(scopes, 0)}, {"notifications", "revision polling"}}));
+        with_versions(object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
+                              {"pageLimit", page_limit}, {"methods", methods_for(scopes, 0)},
+                              {"notifications", "revision polling"}})));
     return schema;
 }
 
@@ -754,7 +883,7 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
         for (const auto& op : history_operations)
             operations.add(object({{"name", op.name}, {"permission", op.permission}, {"mutation", op.mutation},
                 {"granted", (scopes & scope_for(op.permission)) != 0}, {"fields", op.fields},
-                {"requiresToken", std::string_view(op.name) != "context"}}));
+                {"fieldSchema", history_fields(op)}, {"requiresToken", std::string_view(op.name) != "context"}}));
         return object({{"historyVersion", 1}, {"operations", operations}, {"pageLimit", page_limit},
             {"nameBytes", int(max_version_name_bytes)}, {"maxVariants", int(max_variants)},
             {"maxCheckpoints", int(max_checkpoints)}, {"snapshotQueries", true}, {"checkpointRender", true},
@@ -883,9 +1012,9 @@ juce::var LiveSession::dispatch(const Request& r) {
         return success(r.id, std::move(result));
     };
     if (r.method == hello) {
-        return reply(object({{"protocol", int(protocol)}, {"apiVersion", int(api_version)},
+        return reply(with_versions(object({{"protocol", int(protocol)}, {"apiVersion", int(api_version)},
             {"session", juce::String(session_id)}, {"endpoint", juce::String(platform::LocalPipe::endpoint())},
-            {"runtimeVersion", 1}, {"audioVersion", 1}, {"historyVersion", 1}}));
+            {"runtimeVersion", 1}, {"audioVersion", 1}})));
     }
     if (r.session != session_id) throw LiveError{"session", "The requested session is no longer open"};
     if (r.method == request_access || r.method == request_scopes) {

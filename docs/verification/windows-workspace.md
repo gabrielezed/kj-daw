@@ -44,7 +44,7 @@ Start-Process $exe -WindowStyle Hidden -ArgumentList "--capture $root/after" -Wa
 ctest --test-dir $d --parallel 3 --output-on-failure --output-junit after.xml
 pwsh -File tools/test-native-midi.ps1 -Executable $exe -ReportDirectory "$root/native"
 $env:PYTHONPATH = "$PWD/services/mcp"
-& .local/mcp-venv/Scripts/python.exe services/mcp/tests/production_workflow.py --desktop $exe --headless "$d/bin/kj-headless.exe" --reports "$root/production"
+& .local/mcp-venv/Scripts/python.exe tests/mcp/production_workflow.py --desktop $exe --headless "$d/bin/kj-headless.exe" --reports "$root/production"
 cmake --preset desktop-release -B .local/build/ux-production -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING=OFF
 cmake --build .local/build/ux-production --target kj-desktop --parallel 3
 ~~~
@@ -61,7 +61,7 @@ Clean ed4982cfcb62d05188581135c9f8542686c5e61c, Windows x64 Release, MSVC 19.44,
 - PASS `cmake --build .local/build/route-ms --parallel 4` and `ctest --test-dir .local/build/route-ms --parallel 3 --output-on-failure`, 21/21. Includes desktop naming, children, drop handler and history, migration and stereo timing.
 - FAIL first concurrent GCC run, 11/12. The recovery child missed its checkpoint timeout. PASS isolated Release rerun `ctest --test-dir .local/build/route-gcc --parallel 1 --output-on-failure`, 12/12.
 - PASS `pwsh -File tools/test-native-midi.ps1 -Executable .local/build/route-ms/kj-desktop_artefacts/Release/KJ.exe -ReportDirectory .local/reports/ux03-native-final`. Win32 messages at 96 DPI include export cancellation at 850 × 600.
-- PASS against route-ms using `services/mcp/tests/channel_rack_workflow.py`, `vst3_workflow.py` with the ABI fixture and `production_workflow.py` with the matching headless build. Includes remote child placement, routing read and undo.
+- PASS against route-ms using `tests/mcp/channel_rack_workflow.py`, `vst3_workflow.py` with the ABI fixture and `production_workflow.py` with the matching headless build. Includes remote child placement, routing read and undo.
 - PASS verification executable `--capture .local/screenshots/ux03` with disposable layers.kj. Inspect tracks.png and floating.png.
 - NOT RUN physical Explorer drop, mixed monitor scaling, screen reader and owner listening. [Audio limits](../engineering/audio-assets.md) apply.
 
@@ -92,7 +92,7 @@ Windows x64 Release, MSVC 19.44, JUCE 8.0.13. Source 9f5f906a46d01c48506c0ebdf10
 
 - PASS `cmake --build .local/build/route-ms --parallel 4` and `ctest --test-dir .local/build/route-ms --parallel 2 --output-on-failure`, 21/21. The desktop check asserts a dark start with Rack and Patterns closed, legacy settings with `dark=false`, `rackVisible` and the pattern browser that still open closed and dark, an explicit light choice that survives restart, pattern tools closing on project replacement, header-drag nesting, a rejected drop into a descendant, unnesting that keeps the subtree together, and undo.
 - PASS GCC Release core, 12/12 with `ctest --test-dir .local/build/route-gcc --parallel 1 --output-on-failure`. Unit coverage includes subtree moves in both directions, cycles, the eight-level limit, undo, redo and save round trip.
-- PASS `services/mcp/tests/channel_rack_workflow.py` against route-ms, including remote `tracks.set-parent` to the root and undo.
+- PASS `tests/mcp/channel_rack_workflow.py` against route-ms, including remote `tracks.set-parent` to the root and undo.
 - FAIL Windows CI MCP step since ed4982c: `pattern_workflow.py` added `"MIDI 1"` while the GUI now names new tracks `"Track 1"`, so the byte-parity check differed in one track name. The external composition now uses `"Track 1"`. PASS locally every MCP workflow of the CI step against route-ms, including pattern IPC and MCP byte parity.
 - PASS `KJ.exe --capture` on the verification build. empty-dark-1280x800.png shows the dark arrangement with no drop prompt and closed pattern tools.
 - NOT RUN physical mouse drag, high-DPI hardware and owner acceptance.

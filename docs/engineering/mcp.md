@@ -1,44 +1,47 @@
 # Connect an MCP client to the open KJ session
 
-The [runtime reference](live-transport.md) includes the scoped playback and combined edit/play walkthroughs. In `kj_connect`, pass `scopes` to request exact runtime permissions. Omit it for legacy project pairing. `kj_query` with kind `plugins` lists discovered VST3 classes by type. Use that type in `inserts.add` (channel 0 is the master) or `devices.assign-instrument`; the desktop loads it on first use. Agent workflow guidance is in the [KJ agent skill](../../services/mcp/skills/kj-daw/SKILL.md). `kj_runtime_discover`, `kj_transport_status`, `kj_transport_latency`, `kj_transport_control` and `kj_device_status` expose the desktop runtime. `kj_transport_latency` reports plug-in delay compensation and needs `transport.read` and `project.read`. `kj_transport_control` takes an explicit `action` and, for seek, integer `position_ticks`.
-
-KJ exposes its Windows live MIDI surface through a local stdio server. An MCP host launches the adapter as a separate process. The adapter requests access to one explicitly chosen desktop endpoint and holds the ticket in memory. The desktop owns the project, authorization, history and playback. See [ADR-009](../decisions/0009-mcp-same-session-adapter.md) and [verification](../verification/windows-mcp.md).
-
 ## Install and launch
 
-Install Python 3.13 x64 and PowerShell 7 on Windows. From the repository root, create a workspace-local virtual environment and install the hash-locked dependencies:
+Put `kj-mcp.exe` in a stable location on Windows x64. If you have the source tree, build it from `services/mcp-worker` with `go build -o kj-mcp.exe ./cmd/kj-mcp` using the Go version in `go.mod`. The client launches this one executable over stdio. Musicians need no Go or Python installation. The executable needs no arguments, working directory, port or credentials. Stdout carries MCP messages and stderr carries diagnostics.
 
-```powershell
-py -3.13 -m venv .local/mcp-venv
-& .local/mcp-venv/Scripts/python.exe -m pip install --require-hashes -r services/mcp/requirements.lock
-```
+Start KJ and open your project. The desktop owns authorization, playback and edits. The worker connects to one local Windows pipe, verifies the server PID and keeps its ticket in memory. A new process needs fresh approval. You can update the worker independently. A `version` error at connect means the desktop and worker need compatible live protocol, operation API, method schema and extensions (currently v1). A desktop predating typed methods needs an update. See [ADR-045](../decisions/0045-native-mcp-worker.md), [verification](../verification/windows-mcp.md) and the [agent skill](../../services/mcp-worker/skills/kj-daw/SKILL.md).
 
-With uv, use `uv venv .local/mcp-venv --python 3.13` and `uv pip sync --python .local/mcp-venv/Scripts/python.exe --require-hashes services/mcp/requirements.lock`. Run the adapter from `services/mcp` with `<absolute-venv-python.exe> -m kj_mcp`. It waits for MCP on stdin. Stdout carries protocol messages and diagnostics go to stderr. Desktop and headless builds are independent of this installation.
+## Codex
 
-Build the desktop with `cmake --preset desktop-release` and `cmake --build --preset desktop-release`. Start `.local/build/desktop-msvc/kj-desktop_artefacts/Release/KJ.exe --demo` for a disposable arrangement. The previously audited API-002 build also speaks live protocol 1. The MCP candidate additionally reports distinct denial, expiry and revocation reasons.
-
-## Configure Codex locally
-
-Put this in a trusted project's `.codex/config.toml`, using your own absolute paths. Start the session from that project. A fresh Codex session starts a new adapter, so request access again. For a one-off CLI run, supply the same `mcp_servers.kj` settings with `codex -c` overrides. See the [Codex MCP guide](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) and [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
+In a trusted project's `.codex/config.toml`, substitute your absolute executable path. Restart the session and check `/mcp`. See [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 
 ```toml
 [mcp_servers.kj]
-command = 'C:\code\kj\.local\mcp-venv\Scripts\python.exe'
-args = ["-m", "kj_mcp"]
-cwd = 'C:\code\kj\services\mcp'
+command = 'C:\path\kj-mcp.exe'
 ```
 
-Use the **Session → Enable Local Access** action in KJ. Open and select a populated MIDI clip. Let the client list endpoints, and tell it the intended PID if multiple desktops are listed. After the adapter requests access, select **Session → Review Connection Request**. Match the label and PID, then choose **Read Only** or **Read and Edit**. Use **Read and Edit** for previews and transactions. The agent should still wait for your edit intent before committing.
+## Claude Code
 
-Example request:
+Run this in PowerShell in your project, then check `claude mcp get kj`. Quote the executable path if it contains spaces. See [Claude Code local stdio servers](https://code.claude.com/docs/en/mcp).
+
+```powershell
+claude mcp add kj -- C:\path\kj-mcp.exe
+```
+
+## Agent skill
+
+Copy the folder `services/mcp-worker/skills/kj-daw` to `.claude/skills/` for Claude Code or `.agents/skills/` for [Codex](https://developers.openai.com/codex/skills), in the project or in your home directory. It teaches the client the workflow below.
+
+## Approve a session
+
+Use the **Session → Enable Local Access** action in KJ. Open and select a populated MIDI clip. Let the client list endpoints, and tell it the intended PID if multiple desktops are listed. After the worker requests access, select **Session → Review Connection Request**. Match the label and PID, then choose **Read Only** or **Read and Edit**. Use **Read and Edit** for previews and transactions. For explicit permissions, pass `scopes` to `kj_connect` and review each requested scope in KJ. Omit scopes for legacy project pairing. The agent should still wait for your edit intent before committing.
+
+Before approval the client sees session listing, connect, status, disconnect and write recovery only. Poll `kj_session_status` until authorized. Request `{"refresh":true}` to reload discovery. The SDK signals `notifications/tools/list_changed`. Refresh the client tool list to see the bound tools. A client that caches its initial list must support rediscovery in the same process.
+
+For example, ask the agent to work on a copy.
 
 > Inspect the selected MIDI clip and propose a rhythmically varied arpeggio from its existing pitches. Preserve the original material. Explain the planned timing and accent pattern, preview the ordered changes, and wait for me to authorize the actual edit.
 
 To apply a variation, the agent can first create a separate clip, read the returned ID and new revision, then preview and commit notes in that clip as a second transaction. Choose an appropriate placement and preserve the original clip. Batch-local ID references remain future work. To bring a checkpoint's work into the working music, `kj_history` action `combine` returns operation batches and conflicts ([ADR-042](../decisions/0042-three-way-combination.md)); preview and commit them like any other transaction. The preview receipt reports an observed revision, candidate revision and provisional allocated IDs. It is not a full diff or audio preview.
 
-After an approved edit, inspect the arrangement, play in KJ, press Ctrl+Z and check the restored state with the agent. Ctrl+Shift+Z redoes the edit. Save As to a disposable location and reopen to verify data and grant invalidation. End access with `kj_disconnect` or **Session → Revoke All Access**. **Disable Local Access** closes the endpoint. A pending request can be denied or allowed to expire. Closing a healthy adapter attempts a bounded disconnect. After hard termination use the desktop revoke action, or let its grant expire.
+After an approved edit, inspect the arrangement, play in KJ, press Ctrl+Z and check the restored state with the agent. Ctrl+Shift+Z redoes the edit. Save As to a disposable location and reopen to verify data and grant invalidation. End access with `kj_disconnect` or **Session → Revoke All Access**. **Disable Local Access** closes the endpoint. A pending request can be denied or allowed to expire. Closing a healthy worker attempts a bounded disconnect. After hard termination use the desktop revoke action, or let its grant expire.
 
-Use an interactive Codex session that can prompt you for approval of MCP tool calls. Codex tool approval controls whether the request reaches the service. KJ's Session dialog independently controls the project's access grant. The audited noninteractive Codex invocation had approval policy `never` and blocked `kj_connect` before the desktop received it.
+Use an interactive Codex session that can prompt you for approval of MCP tool calls. Codex tool approval controls whether the request reaches the service. KJ's Session dialog independently controls the project's access grant. If the client blocks `kj_connect`, no request reaches KJ.
 
 ## Tools and recovery
 
@@ -46,22 +49,27 @@ Use an interactive Codex session that can prompt you for approval of MCP tool ca
 | --- | --- |
 | `kj_list_sessions`, `kj_connect` | List candidate pipe names and desktop PIDs. Explicitly select an endpoint and request musician consent. |
 | `kj_session_status`, `kj_disconnect` | Inspect the binding, revision, project name, dirty state, milli-BPM, grants and undo/redo availability, or end the binding. |
-| `kj_discover_operations` | List all operation names. Pass an operation name to retrieve its field schema, bounds, units, permission and errors. |
-| `kj_query` | Query `tracks`, `clips`, `notes`, `sources`, `source_notes`, `tempos`, `meters`, `timing` or `selection`. Use the same session and base for revisioned pages. Clips take a track ID, notes a clip ID, and source notes a source ID as `parent`. For `timing` pass an absolute `tick` and optional `sample_rate_hz` (defaults to 48,000). |
+| `kj_discover_operations` | List operation names for the selected discovery profile. Pass an operation name to retrieve its field schema, bounds, units, permission and errors. |
+| `kj_query` | Choose `kind` from the discovered selectors. Read `selection` with just `session` and `kind`. Combine `ordinary_clips` and `pattern_placements` for the full arrangement. Use the same session and base for revisioned pages. Clips take a track ID, notes a clip ID, and source notes a source ID as `parent`. For `timing` pass an absolute `tick` and optional `sample_rate_hz` (defaults to 48,000). |
 | `kj_preview_transaction`, `kj_commit_transaction` | Submit a session, base revision, and ordered `{name, fields}` objects. Preview is isolated. Commit requires edit scope and publishes one atomic revision. |
 | `kj_history` | Discover and invoke [durable history actions](../specifications/08-version-control.md#live-musical-history-v1). Use optional `checkpoint` on project pages and renders. |
 | `kj_undo`, `kj_redo` | Move one step in shared desktop history against the supplied session and base. |
+| `kj_runtime_discover`, `kj_transport_status`, `kj_transport_latency`, `kj_device_status` | Read [runtime permissions and observations](live-transport.md). Latency needs project and transport read grants. |
+| `kj_transport_control` | Pass `action` and, for seek, `position_ticks`, or for loop-pattern, `pattern_id`. |
+| `kj_audio_discover`, `kj_render_audio` | Inspect budgets and profiles. Render a `base` revision, optional `checkpoint` or candidate `operations`. Supply `tick_range` with `start` and `end` for a window. |
+| `kj_analyze_audio` | Supply `render_id`, optional `frame_range`, `waveform_bins` and `analyzers`. Listening options include `bars`, `compare_render_id` or `stems`. |
+| `kj_audio_job` | Choose `kind` render or analysis and `action` list, status, result, cancel or release. Supply `job_id` except for list. Release completed jobs to free capacity. |
 | `kj_resolve_write` | Inspect status and musical state first. Choose `discard` to clear a pending receipt, or explicitly `retry` the same payload and ID. A retry can apply an originally unadmitted write. |
 
 IDs and revisions are exact decimal strings. Time uses 960 ticks per quarter note. Note starts are clip-relative. Clip starts are project-absolute. Pitch ranges from 0 to 127 and velocity from 1 to 127. Follow `nextOffset` until null. A revision conflict invalidates any partially collected pages. Refresh and re-plan rather than retrying on a different base. An edit grant covers at most 64 commands and 8,192 new entity IDs per transaction. Large requests fail atomically and must be planned as smaller separate transactions by the caller.
 
-If no endpoint appears, enable local access in the intended desktop running under the same Windows account. If status stays `pending`, check the consent dialog within its 60-second pairing window. A denied, expired or revoked grant requires a new explicit request. Older desktops may report `unauthorized` for those outcomes. A replaced document returns `session` and requires a new binding even if musical IDs match. Grants expire after 30 minutes. An overlapping call gets `busy`. A dropped write response is `uncertain`. No new write will be sent until the caller has inspected status and explicitly resolved it. A cancelled call closes the pipe. A write already admitted by the desktop can still finish.
+If no endpoint appears, enable local access in the intended desktop running under the same Windows account. If status stays `pending`, check the consent dialog within its 60-second pairing window. A denied, expired or revoked grant requires a new explicit request. Desktop errors retain their code, message and optional reason. In particular, check `unauthorized` and its `reason` for `denied`, `expired` or `revoked`. Status reports the corresponding binding state. KJ validates duplicate IDs and returns `invalid`. A replaced document returns `session` and requires a new binding even if musical IDs match. Grants expire after 30 minutes. An overlapping call gets `busy`. A dropped write response is `uncertain`. No new write will be sent until the caller has inspected status and explicitly resolved it. A cancelled call closes the pipe. A write already admitted by the desktop can still finish. Keep the same worker alive for recovery. Retry preserves the original bytes and ID. Discard only forgets the pending request. Neither action runs automatically. For `runtime_uncertain`, inspect transport status. For `audio_uncertain`, list jobs before deciding what to submit.
 
 This version exposes MIDI project queries and changes, separately authorized runtime controls, and reference mono and production stereo audio feedback. File export, event subscriptions, scripting and filesystem operations remain outside the MCP surface.
 
-Set `devices: true` in `kj_discover_operations` for the installed catalog and canonical device operations. Read `kj_query` with `kind: devices` at a revision. In the ordinary transaction tools, pass the declared stable type and parameter IDs and an encoded typed value, such as `"f:0.5"` for a continuous value. `production: true` and `kind: production` retain the numeric compatibility profile. Use `kind: meters_live` with `project.read` and `transport.read` for track and master peaks. Select `profile: production-stereo` in `kj_render_audio` for the production mix, then use the existing analysis and job tools for aligned left and right measurements. Absent a profile the adapter requests reference mono. [Device contract](device-providers.md) · [Audio job contract](render-analysis.md#production-stereo)
+Read `plugins` with `kj_query` to find VST3 types for `inserts.add` or `devices.assign-instrument`. KJ loads each type on first use. Set `devices: true` in `kj_discover_operations` for the installed catalog and canonical device operations. Read `kj_query` with `kind: devices` at a revision. In the ordinary transaction tools, pass the declared stable type and parameter IDs and an encoded typed value, such as `"f:0.5"` for a continuous value. `production: true` and `kind: production` retain the numeric compatibility profile. Use `kind: meters_live` with `project.read` and `transport.read` for track and master peaks. Select `profile: production-stereo` in `kj_render_audio` for the production mix, then use the existing analysis and job tools for aligned left and right measurements. Absent a profile the worker requests reference mono. [Device contract](device-providers.md) · [Audio job contract](render-analysis.md#production-stereo)
 
-On TIME-001 desktops, operation discovery includes `tempo.*-point` and `meter.*-point`. Read the timing pages first and use their decimal-string point IDs for edits. Preview returns provisional `createdTiming` IDs. The `timing` query reports canonical bar/beat/tick, elapsed milliseconds and absolute sample frame. The adapter delegates conversion to KJ. See the [timing contract](timing-maps.md) for units and [transport status](live-transport.md#methods) for playhead tempo and meter.
+On TIME-001 desktops, operation discovery includes `tempo.*-point` and `meter.*-point`. Read the timing pages first and use their decimal-string point IDs for edits. Preview returns provisional `createdTiming` IDs. The `timing` query reports canonical bar/beat/tick, elapsed milliseconds and absolute sample frame. The worker delegates conversion to KJ. See the [timing contract](timing-maps.md) for units and [transport status](live-transport.md#methods) for playhead tempo and meter.
 
 ## Compare a musical proposal with the active revision
 

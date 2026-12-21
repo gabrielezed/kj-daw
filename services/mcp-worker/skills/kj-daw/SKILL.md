@@ -1,0 +1,77 @@
+---
+name: kj-daw
+description: Operate a running KJ DAW desktop session through the kj MCP server to read the arrangement, edit MIDI, audio regions, routing and plug-in inserts, control playback and render or analyze audio. Use when a musician asks an agent to inspect or change their open KJ project.
+---
+
+# Working in KJ through MCP
+
+The `kj` MCP server is the standalone `kj-mcp` executable. It talks to one open KJ desktop on Windows. The desktop owns the project, history, plug-ins and audio. You only propose and apply checked transactions, and the musician approves access in KJ.
+
+## Connect
+
+1. `kj_list_sessions`. If several desktops are listed, ask which PID to use.
+2. `kj_connect` with exactly the scopes the task needs:
+   - reading: `project.read`
+   - editing: add `project.write`
+   - playback: `transport.read`, and `transport.control` to play, pause, stop or seek
+   - audio: `audio.render` and `audio.analyze` for temporary renders and measurements
+3. Tell the musician to open **Session → Review Connection Request** and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending, because it expires after 60 seconds.
+
+## Read before you write
+
+- `kj_session_status` gives the current `revision`. Every query page and every transaction is pinned to one base revision, given as an exact decimal string.
+- Use `kj_query` with the same `base` for every page and follow `nextOffset` until it is null. Useful kinds:
+  - `tracks`, `routing` (tracks, groups and the master as channel `0`, with inserts, and each track's audio items with fades, gain, mute, reverse, colour, group, take gain, takes and source `levels`: peak, RMS and the normalize take gain), `production` and `devices` (instruments and parameters)
+  - `ordinary_clips` (parent track) and `pattern_placements` together give the whole arrangement. `notes` (parent clip) or `source_notes` (parent source) give the notes.
+  - `assets` lists audio files and `resources` lists what tracks use.
+  - `plugins` lists discovered VST3 classes with `type`, `name`, `publisher`, `kind` and `loaded`.
+  - `automation` lists automation lanes per channel with their unit and points.
+  - `timing` converts a project tick to bar, beat, milliseconds and sample frame. `selection` gives what the musician has selected (no base needed).
+- `kj_discover_operations` lists operation names. Pass one name to get its fields, units and bounds. Do not guess field names.
+- Time is in ticks at 960 per quarter note. Clip, region and placement starts are project ticks. Note starts are relative to their clip. IDs are decimal strings, never array positions.
+
+## Edit safely
+
+1. Plan the change and say what you will do in musical terms.
+2. `kj_preview_transaction` with `session`, `base` and an ordered list of `{name, fields}`. The batch holds at most 64 commands and is atomic. The preview returns provisional created IDs and changes nothing.
+3. Commit with `kj_commit_transaction`, using the same base and operations, only when the musician asked for the change. Each commit is one undo step in KJ.
+4. If you need IDs from a step (a new track or clip), commit that step first, read the returned `created` IDs and the new revision, then plan the next batch.
+5. On `conflict`, re-read status and the affected pages, then plan again. Never retry on an old base.
+6. On `uncertain`, call `kj_session_status`, inspect the material, then `kj_resolve_write` with `discard` or an explicit `retry`.
+7. `kj_undo` and `kj_redo` move the musician's shared history and need the current base.
+
+Common operations:
+
+| Goal | Operations |
+| --- | --- |
+| Tracks | `tracks.add`, `tracks.add-child`, `tracks.rename`, `tracks.move`, `tracks.remove` |
+| MIDI | `clips.add`, `clips.move`, `clips.resize`, `clips.split`, `clips.duplicate` (independent copy), `clips.duplicate-linked`, `midi.add-note`, `midi.move-notes`, `midi.quantize-notes` |
+| Audio | `audio-regions.add` (also copies a region: same asset, offset and frames), `audio-regions.move`, `audio-regions.trim`, `audio-regions.split`, `audio-regions.remove` |
+| Mix and routing | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `groups.add`, `routing.output`, `routing.send` |
+| Fades | `audio-regions.set-fades` (region, fadeIn, fadeOut in the region's asset frames; they must fit without overlapping). For a crossfade, overlap two regions on one track and give the earlier a fade-out and the later a fade-in equal to the overlap. |
+| Item properties | `audio-regions.set-properties` (region, gain in centi-dB, muted 0/1, reversed 0/1, colour as decimal 0xRRGGBB or 0 for the track colour). Send all four values; read the current ones from the arrangement first. |
+| Take gain | `audio-regions.set-take-gain` (region, centi-dB from -6001 to 6000). It is applied before the item gain and is what the desktop's Normalize Items sets. To normalize, read the item's `levels` from `routing` and send its `normalizeTakeGain` (peak to 0 dBFS); for another target in centi-dBFS use target minus 2000 × log10(`peak`). |
+| Takes | `audio-regions.add-take` (region, asset, offset in asset frames aligned to the item start, select 0/1), `audio-regions.select-take` (region, 0-based index), `audio-regions.remove-take` (region, index, others 1 to keep only the active take). Takes share the item's length and sample rate. To comp, split the item and select a take per piece. |
+| Glue | `audio-regions.glue` (regions: list of 1 to 1,024 item IDs on one track). KJ renders them as they play into a new asset named "<first asset> (glued)" and replaces them with one item at the earliest start. The receipt's `created` holds the new item and `createdAssets` the new asset. Send one glue per track; several in one batch are one undo step. |
+| Item groups | `audio-regions.set-group` (region, group number, 0 to ungroup). Give items the same unused number to group them; grouped items select and move together in the desktop. |
+| Automation | `automation.set` replaces a whole lane (empty list removes it); `automation.add-points` upserts points; `automation.replace-range` replaces `[start, end)` (empty list clears the range); `automation.remove-range` clears `[start, end)`. Channel = track, group or `"0"` for master; slot `"0"` for `gain` in centi-dB or track `pan` in permille, or an insert slot with a plug-in parameter ID (0–1000000). Each record must fit in 1024 bytes, so build long lanes in chunks. Points are linear between ticks and hold before the first and after the last. |
+| Instruments and sampler | `devices.assign-instrument`, `devices.bind-audio` (asset `"0"` clears), `devices.set-parameter` with values encoded as `b:`, `i:` or `f:`, `devices.reset-parameters`. Read each parameter's type, range, default and `description` from the `devices` query. A parameter with `activeWhen` only affects the sound while those parameters hold the listed values; `constraints` give orderings the device enforces on the final state of each batch, so set related values together in one batch in any order. `automatable` says whether `automation.set` accepts a lane for it. A parameter with `"binding": "sample"` is a position in percent of the bound sample's frames: for frame `f` of an asset with `frames` frames send `f:` + `100 * f / frames`. The Sampler cuts with `start`/`end`, pitches with `root` (MIDI note, 60 is C4), `tune` (semitones), `fine` (cents) and `keytrack`, loops with `mode` 2 plus `loop-start`, `loop-end` and `crossfade`, and slices a region across keys from the root with `slices`. A device type may list `operations`: run a `mutation` with `devices.invoke` (track, operation ID, arguments `"none"` or `name=f:1.5,...`) or `inserts.invoke` (channel, slot, operation, arguments) in a transaction like any edit. The Sampler's `match-root` sets `root` and `fine` from the sample's detected pitch. Run a `query` with `kj_query` kind `device_operation` (base, channel, optional insert slot, operation, arguments); it never changes the project, and `detect-root` reports the sample's note, cents, frequency and confidence. |
+| Plug-ins | `inserts.add` (channel = track or group ID, `0` for the master; `type` from `plugins` or `effectTypes`; `value` 0 for processor effects), `inserts.set-parameter`, `inserts.bypass`, `inserts.move`, `inserts.remove`, `devices.assign-instrument` |
+
+A plug-in type that is discovered but not loaded is loaded by KJ when a preview or commit adds it. This runs the plug-in's code inside KJ, so add a plug-in only when the musician asked for it. Plug-in editors and scanning stay in the desktop.
+
+## Playback and audio feedback
+
+- `kj_transport_control` with `play`, `pause`, `stop`, `seek` (`position_ticks`) or `loop-pattern`. `kj_transport_status` reports the processed position, preparation state, `latencyFrames` and `compensation` (on builds that have plug-in delay compensation).
+- `kj_transport_latency` (with `transport.read` and `project.read`) reports plug-in delay compensation: total latency, each insert and every delayed edge.
+- To check what a change sounds like without touching the project, use `kj_render_audio` with `production-stereo`, a tick range and your operations as a candidate. Then call `kj_analyze_audio` for peak, RMS and clipping, and poll `kj_audio_job`. Release jobs when done. Measurements are not listening: say so when you report.
+
+## Manners
+
+- Keep the musician's material: create variations in new clips or tracks unless asked to replace.
+- Report what changed with track and clip names, positions in bars and beats, and the new revision.
+- End with `kj_disconnect` when the task is finished.
+
+## Musical variants
+
+Request only authorized history scopes. Discover `kj_history` with session alone. Read context at the current base, then pin its token and base for pages and writes. Checkpoint the exact working state before create, select or open. Inspect or render a checkpoint without switching by passing its ID to `kj_query` or `kj_render_audio`. Select and open end every grant and clear working undo. Obtain fresh approval afterward. Never assume a checkpoint updates the project file.

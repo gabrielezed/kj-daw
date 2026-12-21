@@ -10,7 +10,7 @@ The grant is tied to the open document. Revocation and expiry deny future operat
 
 ## Methods
 
-All methods use the [live v1 envelope](live-protocol.md) and exact session ID. `session.hello` advertises `runtimeVersion: 1`. `runtime.discover` reports the methods, parameter schemas and granted scopes for any authorized client. A legacy desktop can still serve the original project tools. The MCP adapter returns `unsupported` for runtime calls and scoped pairing on such a desktop.
+All methods use the [live v1 envelope](live-protocol.md) and exact session ID. `session.hello` advertises `runtimeVersion: 1`. `runtime.discover` reports the methods, parameter schemas and granted scopes for any authorized client. The native MCP worker requires typed method schema 1 and rejects an incompatible hello with `version` before requesting consent.
 
 | Live method | Fields | Scope | Result or effect |
 | --- | --- | --- | --- |

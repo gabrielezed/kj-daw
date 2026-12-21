@@ -1,5 +1,9 @@
 # Knowledge maintenance
 
+## 2026-12-21
+
+- Reconciled [clients](clients.md) with the Go MCP worker ([ADR-045](../decisions/0045-native-mcp-worker.md)) on `codex/native-mcp-worker`. The Python adapter is removed.
+
 ## 2026-12-20
 
 - Reconciled [storage](storage.md) with HISTORY-002 increment 2 on `claude/project-thread-j5g56j`: three-way combination plan ([ADR-042](../decisions/0042-three-way-combination.md)).
@@ -32,9 +36,9 @@
 - HISTORY-001 phase 2: undo and redo saved with the project and restored on reopen.
 - HISTORY-001 phase 1: persistent checkpoints and variants in `PROJECT.kj.kj-history` ([ADR-032](../decisions/0032-checkpoints-and-variants.md)), the Versions panel and `kj-headless` version commands.
 - UI: per-track heights and REAPER-style folder compact/collapse in the arrangement ([interaction model](../design/interaction-model.md)).
-- AUTO-001: parameter automation for track volume and pan, group and master volume and processor plug-in parameters. Project format 11, `automation.set` and `automation.list`, automation mode in the [interaction model](../design/interaction-model.md), [project formats](../engineering/project-formats.md), [live protocol](../engineering/live-protocol.md) and the [agent skill](../../services/mcp/skills/kj-daw/SKILL.md).
+- AUTO-001: parameter automation for track volume and pan, group and master volume and processor plug-in parameters. Project format 11, `automation.set` and `automation.list`, automation mode in the [interaction model](../design/interaction-model.md), [project formats](../engineering/project-formats.md), [live protocol](../engineering/live-protocol.md) and the [agent skill](../../services/mcp-worker/skills/kj-daw/SKILL.md).
 - Owner accepted [ADR-031](../decisions/0031-serial-compensation-proposal.md). Updated [playback](playback.md) and [render](render.md) for phase 1 compensation and seek reset. See [evidence](../verification/mix-002-compensation.md).
-- Added arrangement clipboard and snap toggle shortcuts to the [interaction model](../design/interaction-model.md), `plugins.list` to the [live protocol](../engineering/live-protocol.md) and the [agent skill](../../services/mcp/skills/kj-daw/SKILL.md).
+- Added arrangement clipboard and snap toggle shortcuts to the [interaction model](../design/interaction-model.md), `plugins.list` to the [live protocol](../engineering/live-protocol.md) and the [agent skill](../../services/mcp-worker/skills/kj-daw/SKILL.md).
 
 - Reviewed integrated e76c0cc and the [master guard](../verification/windows-mix-foundation.md) at 9f70051. PR #18 covers workspace, storage, providers, editor, playback, render and evidence drift. [ADR-031](../decisions/0031-serial-compensation-proposal.md) remains proposed.
 

@@ -56,7 +56,7 @@ $report = '.local/reports/long-form-export/repeat'
 python tests/integration/long_form_export.py $headless "$build/bin/kj-export-probe.exe" tests/fixtures "$report/media"
 ./tools/test-native-midi.ps1 -Executable $desktop -ReportDirectory "$report/native"
 & $desktop --verify-long-export-device "$report/media/production.kj" "$report/device"
-& .local/mcp-venv/Scripts/python.exe services/mcp/tests/render_analysis_workflow.py --desktop $desktop --headless $headless --reports "$report/mcp"
+& .local/mcp-venv/Scripts/python.exe tests/mcp/render_analysis_workflow.py --desktop $desktop --headless $headless --reports "$report/mcp"
 ./tools/build-evidence.ps1 -Configuration 'MSVC Release' -Artifact @($desktop, $headless) -Output "$report/build.json"
 ./tools/check-docs.ps1
 ```

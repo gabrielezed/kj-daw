@@ -43,7 +43,7 @@ pwsh -NoProfile -File tools/check-docs.ps1
 
 In the separate WinLibs GCC environment, configure and run the Debug tests in `.local/build/timeline-debug`. CTest covers both historical formats, format 3 faults during recovery, reference WAV parity, exact endpoint conversion, range rendering and the conductor interaction workflow.
 
-From `services/mcp`, run the independent external clients after the desktop suite:
+From the former Python service directory, run the independent external clients after the desktop suite:
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path

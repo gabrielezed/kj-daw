@@ -27,6 +27,6 @@ Status: proposed for TIME-002 (specification and core). Extends [ADR-014](0014-p
 
 **Alternatives.** Stepping tick by tick or sub-segmenting into piecewise-constant chunks was rejected: it accumulates drift, makes long ramps slow to prepare and breaks closed-form invertibility. Interpolating linear in seconds-per-tick ($1/B$) was rejected: musicians author ramps in BPM, and the logarithmic integral of linear BPM is closed-form and cheap in double precision. Adding a required fourth field to `tempo.edit-point` was rejected: it would break existing edit batches and older discovery clients.
 
-**Consequences.** Stepped projects are completely unchanged in runtime math and on-disk `tempo` records. Ramped projects evaluate forward and inverse timing in $O(\log N)$ real-time-safe lookups with no allocations or locks. Adding `ramp` to live `tempo.list` and `services/mcp/tests/field_coverage.py` is required before shipping GUI ramp editing (Full API Coverage invariant).
+**Consequences.** Stepped projects are completely unchanged in runtime math and on-disk `tempo` records. Ramped projects evaluate forward and inverse timing in $O(\log N)$ real-time-safe lookups with no allocations or locks. Adding `ramp` to live `tempo.list` and `tests/mcp/field_coverage.py` is required before shipping GUI ramp editing (Full API Coverage invariant).
 
 **Reconsider** if curved (exponential/Bezier) tempo ramps, higher-than-double cross-platform determinism for extreme sub-sample ramp boundaries, or sample-anchored audio stretching across ramps become required.

@@ -1,0 +1,438 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Only the live transport is fake. Run the SDK stdio server in a child
+// process so SDK framing, cancellation and tools/list all cross real pipes.
+const endpoint = "kj-live-v1-123"
+
+var session = strings.Repeat("a", 64)
+var secret = strings.Repeat("b", 64)
+
+type desktop struct {
+	mode         string
+	pending      bool
+	last         string
+	generation   int
+	catalogReads int
+}
+
+func fixture(name string) obj {
+	data, err := os.ReadFile("testdata/" + name + ".json")
+	if err != nil {
+		panic(err)
+	}
+	var out obj
+	if json.Unmarshal(data, &out) != nil {
+		panic("invalid fixture")
+	}
+	return out
+}
+
+func (d *desktop) Endpoints() []string { return []string{endpoint} }
+
+func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]byte, bool, error) {
+	words := strings.Fields(string(body))
+	if address != endpoint || len(words) < 6 {
+		panic("invalid request")
+	}
+	var out = obj{}
+	envelope := obj{"protocol": 1, "id": words[2], "ok": true}
+	fail := func(code string) {
+		envelope["ok"] = false
+		envelope["error"] = obj{"code": code, "message": "From desktop", "detail": 42}
+	}
+	if words[3] != "session.hello" && !strings.HasPrefix(words[3], "session.request") && (words[4] != session || words[5] != secret) {
+		panic("missing binding")
+	}
+	switch words[3] {
+	case "session.hello":
+		out = fixture("hello")
+		switch d.mode {
+		case "legacy":
+			delete(out, "methodSchemaVersion")
+		case "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion", "routingVersion":
+			out[d.mode] = 2
+		}
+	case "session.request-scopes":
+		if words[len(words)-1] != "transport.read,transport.control" {
+			panic("altered scopes")
+		}
+		out = obj{"ticket": secret, "approvalSeconds": 60}
+	case "session.permissions":
+		out = obj{"session": session, "apiVersion": 1, "permissions": []string{"transport.read", "transport.control"}}
+	case "runtime.discover":
+		out = obj{"runtimeVersion": 1, "methods": []any{
+			obj{"name": "transport.play", "fields": []any{}, "sequence": "runtime"},
+			obj{"name": "transport.status", "fields": []any{}},
+		}}
+	case "audio.discover":
+		if d.mode == "compat" {
+			out = fixture("audio")
+			break
+		}
+		out = obj{"audioVersion": 1, "methods": []any{obj{"name": "audio.discover", "fields": []any{}}}}
+	case "transport.play":
+		return nil, true, errors.New("lost")
+	case "transport.status":
+		fail("unauthorized")
+		dict(envelope["error"])["reason"] = "revoked"
+	case "session.request":
+		if d.mode == "legacy" || strings.HasSuffix(d.mode, "Version") || d.mode == "protocol" {
+			panic("consent requested despite incompatible hello")
+		}
+		out = obj{"ticket": secret, "approvalSeconds": 60}
+		d.pending = true
+	case "session.describe":
+		if d.pending {
+			fail("pending")
+			d.pending = false
+			break
+		}
+		out = obj{"session": session, "apiVersion": 1, "permissions": []string{"project.read", "project.write"}, "revision": "7", "nested": []any{obj{"credential": secret, "echo": "prefix" + secret}}}
+	case "api.discover":
+		out = fixture("discovery")
+		meta := dict(out["live"])
+		if d.mode == "compat" || d.mode == "mismatch" {
+			meta["methods"] = append(list(meta["methods"]), list(fixture("selectors")["methods"])...)
+		}
+		if d.mode == "incompatible" {
+			meta["routingVersion"] = 2
+		}
+		if d.generation > 0 {
+			meta["methods"] = append(list(meta["methods"]), obj{"name": "future.inspect", "fields": []any{}})
+		}
+		d.generation++
+	case "api.discover-future":
+		out = obj{"apiVersion": 1, "live": obj{"protocol": 1, "methodSchemaVersion": 1}, "commands": []any{obj{"name": "future.change", "fields": []any{obj{"name": "z", "type": "i32"}, obj{"name": "a", "type": "string"}}}}}
+		d.catalogReads++
+		out["instrumentTypes"] = []any{obj{"id": d.catalogReads}}
+	case "history.discover":
+		out = obj{"historyVersion": 1, "operations": []any{obj{"name": "context", "mutation": false, "requiresToken": false, "fieldSchema": []any{}}}}
+	case "devices.query":
+		if strings.Join(words[6:], " ") != `7 3 0 "inspect" "none"` {
+			fail("format")
+		}
+		out = obj{"revision": "7", "operation": "inspect", "results": obj{}}
+		if d.mode == "mismatch" {
+			out["operation"] = "other"
+		}
+	case "history.snapshot":
+		if strings.Join(words[6:], " ") != "clips.list "+session+" 7 9 0 128" {
+			fail("format")
+		}
+		out = obj{"revision": "7", "checkpoint": session}
+	case "render.submit":
+		if d.last != "" || !strings.HasSuffix(string(body), " checkpoint-candidate-stereo 7 48000 ticks 2 4 "+session+"\nKJ-EDIT 1\nfuture.change -3 \"hi\"\n") {
+			fail("format")
+			break
+		}
+		d.last = string(body)
+		return nil, true, errors.New("lost")
+	case "analysis.submit":
+		if strings.Join(words[6:], " ") != session+" 0 frames 5 15 analyzers a,b bars compare "+session {
+			fail("format")
+		}
+	case "render.list", "render.describe", "analysis.result":
+		if words[3] == "render.list" && len(words) != 6 || words[3] != "render.list" && (len(words) != 7 || words[6] != session) {
+			fail("format")
+		}
+		out = obj{"method": words[3]}
+	case "history.invoke":
+		if strings.Join(words[6:], " ") != "context 7" {
+			fail("format")
+		}
+		out = obj{"revision": "7"}
+	case "tracks.list":
+		if d.mode == "busy" {
+			os.WriteFile(os.Getenv("KJ_TEST_MARKER"), nil, 0600)
+			<-ctx.Done()
+			return nil, true, ctx.Err()
+		}
+		if strings.Join(words[6:], " ") != "7 0 128" {
+			fail("conflict")
+		}
+		out = fixture("query")
+	case "future.inspect":
+		out = obj{"fresh": true}
+	case "transaction.preview", "transaction.commit":
+		if !strings.HasSuffix(string(body), " 7\nKJ-EDIT 1\nfuture.change -3 \"hi\"\n") {
+			fail("format")
+			break
+		}
+		if words[3] == "transaction.commit" {
+			if d.last == "" {
+				d.last = string(body)
+				if d.mode == "malformed" {
+					break
+				}
+				return nil, true, errors.New("lost")
+			}
+			if d.last != string(body) {
+				fail("duplicate_request")
+				break
+			}
+		}
+		out = obj{"changed": true, "created": []string{}, "revision": "8"}
+	case "session.disconnect":
+		out = obj{"disconnected": true}
+	default:
+		fail("method")
+	}
+	if envelope["ok"] == true {
+		envelope["result"] = out
+	}
+	data, err := json.Marshal(envelope)
+	return data, true, err
+}
+
+func TestStdioChild(t *testing.T) {
+	if scenario := os.Getenv("KJ_TEST_SCENARIO"); scenario != "" {
+		if Run(context.Background(), &desktop{mode: scenario}) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+}
+
+type peer struct {
+	*testing.T
+	cs     *mcp.ClientSession
+	marker string
+}
+
+func start(t *testing.T, scenario string) *peer {
+	marker := t.TempDir() + "/entered"
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStdioChild$")
+	cmd.Env = append(os.Environ(), "KJ_TEST_SCENARIO="+scenario, "KJ_TEST_MARKER="+marker)
+	client := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return &peer{t, cs, marker}
+}
+
+func (p *peer) call(name string, a obj, want string) obj {
+	p.Helper()
+	ctx, cancel := context.WithTimeout(p.Context(), 5*time.Second)
+	defer cancel()
+	r, err := p.cs.CallTool(ctx, &mcp.CallToolParams{Name: "kj_" + name, Arguments: a})
+	if err != nil {
+		p.Fatal(err)
+	}
+	raw, _ := json.Marshal(r)
+	if strings.Contains(string(raw), secret) {
+		p.Fatal("credential exposed")
+	}
+	out := dict(r.StructuredContent)
+	if out == nil || r.IsError != (want != "") || get(dict(out["error"]), "code") != want {
+		p.Fatalf("%s: expected %q, got %s", name, want, raw)
+	}
+	return out
+}
+
+func (p *peer) tools() map[string]*mcp.Tool {
+	r, err := p.cs.ListTools(p.Context(), nil)
+	if err != nil {
+		p.Fatal(err)
+	}
+	tools := map[string]*mcp.Tool{}
+	for _, tool := range r.Tools {
+		tools[tool.Name] = tool
+	}
+	return tools
+}
+
+func (p *peer) pair() {
+	if p.call("connect", obj{"endpoint": endpoint}, "")["state"] != "pending" || p.call("session_status", obj{}, "")["state"] != "pending" {
+		p.Fatal("approval gating")
+	}
+}
+
+func (p *peer) authorize() {
+	p.pair()
+	if p.call("session_status", obj{}, "")["state"] != "authorized" {
+		p.Fatal("approval")
+	}
+}
+
+func TestGeneration(t *testing.T) {
+	p := start(t, "normal")
+	if len(p.tools()) != 5 {
+		t.Fatal("unexpected bootstrap")
+	}
+	p.call("connect", obj{"endpoint": "//peer/pipe/kj-live-v1-123"}, "arguments")
+	p.authorize()
+	tools := p.tools()
+	if tools["kj_query"] == nil || tools["kj_future_inspect"] != nil {
+		t.Fatal("discovery")
+	}
+	props := dict(dict(tools["kj_query"].InputSchema)["properties"])
+	if dict(props["limit"])["maximum"] != float64(128) {
+		t.Fatal("missing bound")
+	}
+	p.call("history", obj{"session": session, "action": "context", "base": "7"}, "")
+	p.call("query", obj{"session": session, "kind": "tracks", "base": "7"}, "")
+	e := dict(p.call("query", obj{"session": session, "kind": "tracks", "base": "6"}, "conflict")["error"])
+	if e["message"] != "From desktop" || e["detail"] != json.Number("42") {
+		t.Fatalf("desktop error altered: %#v %T", e, e["detail"])
+	}
+	p.call("session_status", obj{"refresh": true}, "")
+	p.call("future_inspect", obj{"session": session}, "")
+	p.call("disconnect", obj{}, "")
+	if len(p.tools()) != 5 {
+		t.Fatal("stale tools")
+	}
+}
+
+func TestNegotiation(t *testing.T) {
+	// An independently rebuilt worker still accepts the unchanged v1 fixture.
+	start(t, "normal").authorize()
+	for _, field := range []string{"legacy", "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion", "routingVersion"} {
+		t.Run(field, func(t *testing.T) {
+			peer := start(t, field)
+			response := peer.call("connect", obj{"endpoint": endpoint}, "version")
+			if get(dict(response["error"]), "message") == "" || peer.call("session_status", obj{}, "")["state"] != "disconnected" {
+				t.Fatal("missing incompatibility diagnostic or residual binding")
+			}
+		})
+	}
+	p := start(t, "incompatible")
+	p.pair()
+	p.call("session_status", obj{}, "version")
+	if len(p.tools()) != 5 {
+		t.Fatal("incompatible methods published")
+	}
+}
+
+func TestScopedPairingAndLoss(t *testing.T) {
+	p := start(t, "scoped")
+	p.call("connect", obj{"endpoint": endpoint, "scopes": []string{"transport.read", "transport.control"}}, "")
+	p.call("session_status", obj{}, "")
+	if p.tools()["kj_commit_transaction"] != nil {
+		t.Fatal("project tools without project discovery")
+	}
+	p.call("transport_control", obj{"action": "play", "session": session}, "runtime_uncertain")
+	e := dict(p.call("transport_status", obj{"session": session}, "unauthorized")["error"])
+	if e["reason"] != "revoked" || p.call("session_status", obj{}, "")["state"] != "revoked" || len(p.tools()) != 5 {
+		t.Fatal("revocation")
+	}
+}
+
+func TestRecovery(t *testing.T) {
+	for _, scenario := range []string{"lost", "malformed", "discard"} {
+		p := start(t, scenario)
+		p.authorize()
+		edit := obj{"session": session, "base": "7", "operations": []any{obj{"name": "future.change", "fields": obj{"a": "hi", "z": -3}}}}
+		p.call("preview_transaction", edit, "")
+		p.call("commit_transaction", edit, "uncertain")
+		p.call("undo", obj{"session": session, "base": "7"}, "uncertain")
+		retry := obj{"session": session, "action": "retry"}
+		p.call("resolve_write", retry, "uncertain")
+		if p.call("session_status", obj{}, "")["uncertainWrite"] != true {
+			t.Fatal("lost receipt")
+		}
+		if scenario == "discard" {
+			p.call("resolve_write", obj{"session": session, "action": "discard"}, "")
+			p.call("resolve_write", retry, "uncertain")
+		} else if p.call("resolve_write", retry, "")["revision"] != "8" {
+			t.Fatal("retry")
+		}
+		if p.call("session_status", obj{}, "")["uncertainWrite"] != false {
+			t.Fatal("not resolved")
+		}
+	}
+}
+
+func TestBusyAndCancellation(t *testing.T) {
+	p := start(t, "busy")
+	p.authorize()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.cs.CallTool(ctx, &mcp.CallToolParams{Name: "kj_query", Arguments: obj{"session": session, "kind": "tracks", "base": "7"}})
+		done <- err
+	}()
+	for {
+		if _, err := os.Stat(p.marker); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("query not dispatched")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	p.call("session_status", obj{}, "busy")
+	cancel()
+	if <-done == nil {
+		t.Fatal("not cancelled")
+	}
+}
+
+func TestV1Selectors(t *testing.T) {
+	p := start(t, "compat")
+	p.authorize()
+	p.call("history", obj{"session": session, "fields": obj{}}, "")
+	p.call("history", obj{"session": session, "action": "unknown", "base": "7"}, "method")
+	p.call("query", obj{"session": session, "kind": "clips", "base": "7", "parent": "9", "checkpoint": session}, "")
+	p.call("query", obj{"session": session, "kind": "device_operation", "base": "7", "offset": 0, "limit": 128,
+		"channel": "3", "operation": "inspect", "arguments": "none"}, "")
+	p.call("render_audio", obj{"session": session, "base": "7", "profile": "production-stereo", "checkpoint": session,
+		"tick_range": obj{"start": 2, "end": 4}, "operations": []any{obj{"name": "future.change", "fields": obj{"a": "hi", "z": -3}}}}, "audio_uncertain")
+	for _, test := range []struct{ kind, action, method string }{{"render", "list", "render.list"}, {"render", "result", "render.describe"}, {"analysis", "result", "analysis.result"}} {
+		a := obj{"kind": test.kind, "action": test.action, "session": session}
+		if test.action != "list" {
+			a["job_id"] = session
+		}
+		if p.call("audio_job", a, "")["method"] != test.method {
+			t.Fatal("wrong job selector")
+		}
+	}
+	p.call("audio_job", obj{"session": session, "kind": "render", "action": "list", "job_id": session}, "arguments")
+	p.call("analyze_audio", obj{"session": session, "render_id": session, "frame_range": obj{"start": 5, "end": 15},
+		"analyzers": []string{"a", "b"}, "bars": true, "compare_render_id": session}, "")
+}
+
+func TestBatchBound(t *testing.T) {
+	p := start(t, "normal")
+	p.authorize()
+	edits := []any{}
+	for range 65 {
+		edits = append(edits, obj{"name": "future.change", "fields": obj{"a": "hi", "z": -3}})
+	}
+	p.call("preview_transaction", obj{"session": session, "base": "7", "operations": edits}, "arguments")
+	p.call("preview_transaction", obj{"session": session, "base": "7", "operations": edits[:1]}, "")
+}
+
+func TestMismatchedDeviceReply(t *testing.T) {
+	p := start(t, "mismatch")
+	p.authorize()
+	p.call("query", obj{"session": session, "kind": "device_operation", "base": "7",
+		"channel": "3", "operation": "inspect", "arguments": "none"}, "response")
+}
+
+func TestExplicitProfileRefresh(t *testing.T) {
+	p := start(t, "normal")
+	p.authorize()
+	for _, want := range []json.Number{"2", "3"} {
+		got := p.call("discover_operations", obj{"session": session, "future": true}, "")
+		if dict(list(got["instrumentTypes"])[0])["id"] != want {
+			t.Fatal("stale profile within an authorized grant")
+		}
+	}
+}

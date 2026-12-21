@@ -1,0 +1,244 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
+)
+
+type definition struct {
+	description string
+	props       obj
+	required    []string
+	run         handler
+}
+
+func (c *catalog) definitions() map[string]*definition {
+	defs := map[string]*definition{}
+	queries, controls, jobs := map[string]obj{}, map[string]obj{}, map[string]obj{}
+	if c.profiles[""] != nil {
+		props := obj{"operation": str()}
+		for name := range c.profiles {
+			if name != "" {
+				props[name] = typ("boolean")
+			}
+		}
+		defs["kj_discover_operations"] = &definition{"List operation names or give one operation for ordered fields, units and bounds.", props, nil, c.discover}
+	}
+	for name, m := range c.methods {
+		prefix, suffix, _ := strings.Cut(name, ".")
+		switch {
+		case prefix == "session" || strings.HasPrefix(name, "api.discover") || name == "history.snapshot" || name == "history.invoke":
+			continue
+		case m["queryKind"] != nil:
+			queries[get(m, "queryKind")] = m
+		case name == "history.discover":
+			defs["kj_history"] = c.historyTool()
+		case m["sequence"] == "runtime":
+			controls[suffix] = m
+		case name == "render.submit" || name == "analysis.submit":
+			tool := "kj_render_audio"
+			if prefix == "analysis" {
+				tool = "kj_analyze_audio"
+			}
+			defs[tool] = c.submission(m)
+		case prefix == "render" || prefix == "analysis":
+			if suffix == "describe" {
+				suffix = "result"
+			}
+			jobs[prefix+"."+suffix] = m
+		default:
+			tool := "kj_" + strings.NewReplacer(".", "_", "-", "_").Replace(name)
+			switch name {
+			case "transaction.preview", "transaction.commit":
+				tool = "kj_" + suffix + "_transaction"
+			case "history.undo", "history.redo":
+				tool = "kj_" + suffix
+			}
+			d := &definition{description: name + " (" + get(m, "permission") + "). " + get(m, "parameters"), props: obj{}}
+			for _, item := range list(m["fields"]) {
+				f := dict(item)
+				key := argument(f, false)
+				d.props[key] = schema(f)
+				if f["optional"] != true && f["default"] == nil {
+					d.required = append(d.required, key)
+				}
+			}
+			d.run = func(ctx context.Context, a obj) (obj, live.Error) { return c.invoke(ctx, m, a, false) }
+			defs[tool] = d
+		}
+	}
+	if len(queries) > 0 {
+		d := c.group(queries, "kind", "Query one revision. Supply parent for child pages. Follow nextOffset using the same base.")
+		if c.methods["history.snapshot"] != nil {
+			d.props["checkpoint"] = str()
+		}
+		defs["kj_query"] = d
+	}
+	if len(controls) > 0 {
+		defs["kj_transport_control"] = c.group(controls, "action", "Control the shared transport on request. Observe status after a lost reply.")
+	}
+	if len(jobs) > 0 {
+		defs["kj_audio_job"] = c.group(jobs, "kind.action", "List or manage your audio jobs. List before resubmitting after a lost reply.")
+	}
+	return defs
+}
+
+func (c *catalog) group(routes map[string]obj, selector, description string) *definition {
+	keys := strings.Split(selector, ".")
+	d := &definition{description: description, props: obj{}, required: keys}
+	for i, key := range keys {
+		values := []string{}
+		for route, m := range routes {
+			value := strings.Split(route, ".")[i]
+			if !slices.Contains(values, value) {
+				values = append(values, value)
+			}
+			for _, item := range list(m["fields"]) {
+				f := dict(item)
+				d.props[argument(f, m["queryKind"] != nil)] = schema(f)
+			}
+		}
+		slices.Sort(values)
+		d.props[key] = enum(values)
+	}
+	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
+		parts := []string{}
+		for _, key := range keys {
+			parts = append(parts, get(a, key))
+		}
+		m := routes[strings.Join(parts, ".")]
+		if m == nil {
+			return nil, bad()
+		}
+		// V1 clients may serialize the default page arguments even for
+		// unpaged selectors. Only omit values equal to discovered defaults.
+		if m["queryKind"] != nil && !slices.ContainsFunc(list(m["fields"]), func(raw any) bool {
+			return dict(raw)["type"] == "offset"
+		}) {
+			for _, key := range []string{"offset", "limit"} {
+				if v, ok := a[key].(json.Number); ok && v == dict(d.props[key])["default"] {
+					delete(a, key)
+				}
+			}
+		}
+		return c.invoke(ctx, m, a, m["queryKind"] != nil)
+	}
+	return d
+}
+
+func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.Error) {
+	name := get(m, "name")
+	parts := []string{}
+	var records []string
+	allowed := map[string]bool{"session": true, "kind": true, "action": true}
+	if query && a["checkpoint"] != nil {
+		snap := c.methods["history.snapshot"]
+		fields := list(snap["fields"])
+		id := encode("digest", a["checkpoint"])
+		if len(fields) == 0 || id == "" || !slices.Contains(list(dict(fields[0])["enum"]), any(name)) {
+			return nil, bad()
+		}
+		allowed["checkpoint"] = true
+		parts = append(parts, name, id)
+		name = get(snap, "name")
+	}
+	for _, item := range list(m["fields"]) {
+		f := dict(item)
+		key := argument(f, query)
+		allowed[key] = true
+		value := a[key]
+		if value == nil {
+			value = f["default"]
+		}
+		if value == nil && f["optional"] == true {
+			continue
+		}
+		if f["type"] == "batch" {
+			var e live.Error
+			records, e = c.batch(f, value)
+			if e != nil {
+				return nil, e
+			}
+			continue
+		}
+		part := encode(get(f, "type"), value)
+		if part == "" {
+			return nil, bad()
+		}
+		parts = append(parts, part)
+	}
+	for key := range a {
+		if !allowed[key] {
+			return nil, bad()
+		}
+	}
+	out, e := c.client.Call(ctx, get(a, "session"), name, strings.Join(parts, " "), records, get(m, "sequence"))
+	if e == nil && query && a["base"] != nil && (out["revision"] != a["base"] || out["checkpoint"] != a["checkpoint"]) {
+		return nil, live.Fail("response")
+	}
+	if e == nil && name == "devices.query" && (out["operation"] != a["operation"] || dict(out["results"]) == nil) {
+		return nil, live.Fail("response")
+	}
+	return out, e
+}
+
+func (c *catalog) historyTool() *definition {
+	actions := []string{}
+	ops := map[string]obj{}
+	fields := obj{}
+	for _, raw := range list(c.history["operations"]) {
+		op := dict(raw)
+		key := get(op, "name")
+		if identifier.MatchString(key) {
+			actions = append(actions, key)
+			ops[key] = op
+			for _, rawField := range list(op["fieldSchema"]) {
+				f := dict(rawField)
+				fields[get(f, "name")] = schema(f)
+			}
+		}
+	}
+	props := obj{"action": enum(actions), "base": str(), "token": str(), "fields": object(fields)}
+	return &definition{"Omit action for field schemas. Read context at base for a fresh token before invoking an action.", props, nil, func(ctx context.Context, a obj) (obj, live.Error) {
+		values := dict(a["fields"])
+		if a["fields"] != nil && values == nil {
+			return nil, bad()
+		}
+		if a["action"] == nil {
+			if a["base"] != nil || a["token"] != nil || len(values) != 0 {
+				return nil, bad()
+			}
+			return c.read(ctx, "history.discover")
+		}
+		action := get(a, "action")
+		op := ops[action]
+		base := encode("revision", a["base"])
+		if op == nil {
+			return nil, live.Fail("method")
+		}
+		if base == "" || op["requiresToken"] != (a["token"] != nil) {
+			return nil, bad()
+		}
+		parts := []string{action, base}
+		if a["token"] != nil {
+			token := encode("digest", a["token"])
+			if token == "" {
+				return nil, bad()
+			}
+			parts = append(parts, token)
+		}
+		args, e := ordered(list(op["fieldSchema"]), values)
+		if e != nil {
+			return nil, e
+		}
+		sequence := ""
+		if op["mutation"] == true {
+			sequence = "write"
+		}
+		return c.client.Call(ctx, c.client.Session(), "history.invoke", strings.Join(append(parts, args...), " "), nil, sequence)
+	}}
+}

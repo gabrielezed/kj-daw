@@ -1,0 +1,207 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"strings"
+
+	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
+)
+
+type catalog struct {
+	client   *live.Client
+	methods  map[string]obj
+	profiles map[string]obj
+	order    []string
+	commands map[string]obj
+	history  obj
+	audio    obj
+}
+
+var identifier = regexp.MustCompile("^[a-z][a-z0-9.-]*$")
+
+func get(o obj, key string) string { s, _ := o[key].(string); return s }
+
+func dict(v any) obj { m, _ := v.(obj); return m }
+
+func list(v any) []any { a, _ := v.([]any); return a }
+
+func bad() live.Error { return live.Fail("arguments") }
+
+func (c *catalog) read(ctx context.Context, name string) (obj, live.Error) {
+	return c.client.Call(ctx, c.client.Session(), name, "", nil, "")
+}
+
+func (c *catalog) methodsFrom(data obj) live.Error {
+	if !live.Compatible(data) || len(list(data["methods"])) == 0 {
+		return live.Version()
+	}
+	for _, raw := range list(data["methods"]) {
+		m := dict(raw)
+		name := get(m, "name")
+		if !identifier.MatchString(name) || list(m["fields"]) == nil {
+			return live.Version()
+		}
+		for _, f := range list(m["fields"]) {
+			if get(dict(f), "name") == "" || !knownField(dict(f)) {
+				return live.Version()
+			}
+		}
+		switch get(m, "sequence") {
+		case "", "write", "runtime", "audio":
+		default:
+			return live.Version()
+		}
+		c.methods[name] = m
+	}
+	return nil
+}
+
+func (c *catalog) profile(ctx context.Context, name string) live.Error {
+	data, e := c.read(ctx, name)
+	if e != nil {
+		return e
+	}
+	meta := dict(data["live"])
+	if data["apiVersion"] != json.Number("1") || meta["protocol"] != json.Number("1") || meta["methodSchemaVersion"] != json.Number("1") || !live.Compatible(meta) {
+		return live.Version()
+	}
+	if name == "api.discover" {
+		if e := c.methodsFrom(meta); e != nil {
+			return e
+		}
+	}
+	profile := strings.TrimPrefix(name, "api.discover")
+	profile = strings.TrimPrefix(profile, "-")
+	for _, item := range list(data["commands"]) {
+		op := dict(item)
+		key := get(op, "name")
+		if !identifier.MatchString(key) || list(op["fields"]) == nil {
+			return live.Version()
+		}
+		for _, raw := range list(op["fields"]) {
+			if !knownField(dict(raw)) {
+				return live.Version()
+			}
+		}
+	}
+	// Publish only a fully decoded profile. A refresh can remove commands
+	// as well as add them, so rebuild the union in discovery order.
+	if c.profiles[profile] == nil {
+		c.order = append(c.order, profile)
+	}
+	c.profiles[profile] = data
+	clear(c.commands)
+	for _, name := range c.order {
+		for _, item := range list(c.profiles[name]["commands"]) {
+			op := dict(item)
+			c.commands[get(op, "name")] = op
+		}
+	}
+	return nil
+}
+
+func (w *worker) refresh(ctx context.Context) live.Error {
+	c := &catalog{client: &w.client, methods: map[string]obj{}, profiles: map[string]obj{}, commands: map[string]obj{}}
+	if w.client.Project() {
+		if e := c.profile(ctx, "api.discover"); e != nil {
+			return e
+		}
+		for _, item := range list(dict(c.profiles[""]["live"])["methods"]) {
+			name := get(dict(item), "name")
+			if strings.HasPrefix(name, "api.discover-") {
+				if e := c.profile(ctx, name); e != nil {
+					return e
+				}
+			}
+		}
+		if c.methods["history.discover"] != nil {
+			data, e := c.read(ctx, "history.discover")
+			if e != nil {
+				return e
+			}
+			if data["historyVersion"] != json.Number("1") {
+				return live.Version()
+			}
+			for _, raw := range list(data["operations"]) {
+				op := dict(raw)
+				if list(op["fieldSchema"]) == nil {
+					return live.Version()
+				}
+				for _, f := range list(op["fieldSchema"]) {
+					if !knownField(dict(f)) {
+						return live.Version()
+					}
+				}
+			}
+			c.history = data
+		}
+	} else {
+		data, e := c.read(ctx, "runtime.discover")
+		if e != nil {
+			return e
+		}
+		if e = c.methodsFrom(data); e != nil {
+			return e
+		}
+	}
+	if !w.client.Project() || c.methods["audio.discover"] != nil {
+		data, e := c.read(ctx, "audio.discover")
+		if e != nil {
+			return e
+		}
+		if e = c.methodsFrom(data); e != nil {
+			return e
+		}
+		c.audio = data
+	}
+	defs := c.definitions()
+	for _, name := range w.bootstrap {
+		if defs[name] != nil {
+			return live.Version()
+		}
+	}
+	w.publish(c, defs)
+	return nil
+}
+
+// Preserve the adapter's compact operation list and selected profile metadata.
+func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
+	profile := ""
+	if c.profiles["timing"] != nil {
+		profile = "timing"
+	}
+	for _, key := range c.order {
+		if a[key] == true {
+			profile = key
+		}
+	}
+	// Explicit profile requests refresh their installed catalog within the grant.
+	if profile != "" && a[profile] == true {
+		if e := c.profile(ctx, "api.discover-"+profile); e != nil {
+			return nil, e
+		}
+	}
+	data := c.profiles[profile]
+	names := []any{}
+	if name := get(a, "operation"); name != "" {
+		op := c.commands[name]
+		if op == nil {
+			return nil, live.Fail("method")
+		}
+		names = append(names, op)
+	} else {
+		for _, op := range list(data["commands"]) {
+			names = append(names, get(dict(op), "name"))
+		}
+	}
+	meta := dict(data["live"])
+	out := obj{"operations": names, "maxBatch": meta["maxBatch"], "maxCreated": meta["maxCreated"]}
+	for _, key := range []string{"apiVersion", "ticksPerQuarter", "maxRecordBytes", "effectTypes", "instrumentTypes"} {
+		if v, ok := data[key]; ok {
+			out[key] = v
+		}
+	}
+	return out, nil
+}
