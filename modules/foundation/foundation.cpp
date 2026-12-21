@@ -1,5 +1,8 @@
 #include <kj/foundation.hpp>
 
+#include <array>
+#include <cstdio>
+
 namespace kj {
 
 std::string_view code_name(ErrorCode code) noexcept {
@@ -50,6 +53,19 @@ bool valid_name(std::string_view text) noexcept {
         visible = true;
     }
     return visible;
+}
+
+std::string json_quote(std::string_view text) {
+    std::string out = "\"";
+    for (const auto c : text) {
+        if (c == '"' || c == '\\') out += '\\', out += c;
+        else if (static_cast<unsigned char>(c) < 0x20) {
+            std::array<char, 8> code{};
+            std::snprintf(code.data(), code.size(), "\\u%04x", static_cast<unsigned>(c));
+            out += code.data();
+        } else out += c;
+    }
+    return out + '"';
 }
 
 } // namespace kj

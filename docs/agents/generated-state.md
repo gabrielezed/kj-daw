@@ -64,6 +64,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless migrate PROJECT NEW_OUTPUT`
 - `kj-headless versions PROJECT | checkpoint PROJECT NAME`
 - `kj-headless diff PROJECT_A PROJECT_B`
+- `kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]`
 - `kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT`
 - `kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME`
 - `kj-headless list-assets PROJECT [AFTER_ID LIMIT]`
