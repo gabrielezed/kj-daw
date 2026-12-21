@@ -1,6 +1,6 @@
 # ADR-045 Native MCP worker
 
-Status: proposed. Owner acceptance pending. Supersedes [ADR-009](../archive/0009-mcp-same-session-adapter.md). [Issue #56](https://github.com/gabrielezed/kj-daw/issues/56) defines the acceptance gates.
+Status: accepted by the owner on 21 December 2026, implemented. Supersedes [ADR-009](../archive/0009-mcp-same-session-adapter.md). [Issue #56](https://github.com/gabrielezed/kj-daw/issues/56) defines the acceptance gates.
 
 ## Decision
 
