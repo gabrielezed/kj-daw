@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- HISTORY-002 increment 2 ([ADR-042](docs/decisions/0042-three-way-combination.md), proposed): `kj-headless combine BASE OURS THEIRS [--take KEYS]` and the history operation `combine` (live and `kj_history`) plan a three-way combination as ordered public operations, with conflicts and unsupported changes listed instead of guessed.
+- HISTORY-002 increment 2 ([ADR-042](docs/decisions/0042-three-way-combination.md)): `kj-headless combine BASE OURS THEIRS [--take KEYS]` and the history operation `combine` (live and `kj_history`) plan a three-way combination as ordered public operations, with conflicts and unsupported changes listed instead of guessed.
 
 - HISTORY-002: the history operation `compare` gives live clients and `kj_history` the semantic diff from a checkpoint to another checkpoint or the working music.
 

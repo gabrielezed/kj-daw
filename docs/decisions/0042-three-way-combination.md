@@ -1,6 +1,6 @@
 # ADR-042 | Three-way combination as a proposed transaction
 
-Status: proposed for HISTORY-002 increment 2 (December 20, 2026). Implemented as described below, pending owner acceptance.
+Status: accepted by the owner on December 21, 2026; implemented as described below (HISTORY-002 increment 2).
 
 **Context.** [ADR-041](0041-semantic-project-diff.md) lists what changed between two projects by entity and field. Musicians and agents also need to bring the work of one variant into another: keep the bass line from variant A and the arrangement from variant B. [History](../specifications/08-version-control.md) asks that equal after-values converge, disjoint field edits combine when invariants hold, and competing values or delete/edit pairs need resolution. The [universal API](../specifications/05-universal-api.md) requires one write path with preview, atomic commit and shared undo.
 
