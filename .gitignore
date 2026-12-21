@@ -25,6 +25,7 @@
 
 # Fortran module files
 *.mod
+!/services/mcp-worker/go.mod
 *.smod
 
 # Compiled Static libraries

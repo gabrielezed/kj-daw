@@ -1,0 +1,367 @@
+// Package live owns one binding. The stdio dispatcher serializes access.
+package live
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/pipe"
+)
+
+type Object = map[string]any
+type Error Object
+
+func (e Error) Code() string { s, _ := e["code"].(string); return s }
+
+func Fail(code string) Error { return Error{"code": code, "message": "KJ worker: " + code} }
+
+func Version() Error {
+	return Error{"code": "version", "message": "Incompatible KJ desktop. Requires live protocol, operation API and method schema version 1. Supported extension versions: 1."}
+}
+
+var digest = regexp.MustCompile("^[0-9a-f]{64}$")
+var scopeName = regexp.MustCompile("^[a-z][a-z.-]*$")
+var decimal = regexp.MustCompile("^(0|[1-9][0-9]*)$")
+
+type pending struct {
+	id        string
+	body      []byte
+	inspected bool
+}
+
+type Client struct {
+	Pipe                             pipe.Transport
+	endpoint, session, ticket, state string
+	id                               uint64
+	project                          bool
+	audioVersion                     any
+	uncertain                        *pending
+}
+
+func (c *Client) Authorized() bool { return c.state == "authorized" && c.ticket != "" }
+
+func (c *Client) List() Object {
+	endpoints := []Object{}
+	for _, name := range c.Pipe.Endpoints() {
+		if pid := pipe.PID(name); pid != 0 {
+			endpoints = append(endpoints, Object{"endpoint": name, "pid": pid})
+		}
+	}
+	return Object{"endpoints": endpoints}
+}
+
+// Protocol 1 has a single version for each implemented extension.
+func Compatible(o Object) bool {
+	for key, value := range o {
+		if (key == "protocol" || strings.HasSuffix(key, "Version")) && value != json.Number("1") {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) Connect(ctx context.Context, endpoint string, scopes any) (Object, Error) {
+	if c.ticket != "" {
+		return nil, Fail("busy")
+	}
+	if pipe.PID(endpoint) == 0 {
+		return nil, Fail("arguments")
+	}
+	project := scopes == nil
+	method, fields := "session.request", "\"KJ MCP adapter\""
+	if scopes != nil {
+		list, ok := scopes.([]any)
+		if !ok || len(list) == 0 {
+			return nil, Fail("arguments")
+		}
+		names := []string{}
+		for _, item := range list {
+			name, _ := item.(string)
+			if !scopeName.MatchString(name) {
+				return nil, Fail("arguments")
+			}
+			names = append(names, name)
+			project = project || name == "project.read"
+		}
+		method = "session.request-scopes"
+		fields += " " + strings.Join(names, ",")
+	}
+	*c = Client{Pipe: c.Pipe, id: c.id, endpoint: endpoint, project: project}
+	hello, e := c.call(ctx, "session.hello", "-", "-", "", nil, "")
+	if e != nil {
+		return nil, e
+	}
+	if !Compatible(hello) || hello["protocol"] == nil || hello["apiVersion"] == nil || hello["methodSchemaVersion"] == nil {
+		return nil, Version()
+	}
+	session, _ := hello["session"].(string)
+	if hello["endpoint"] != endpoint || !digest.MatchString(session) {
+		return nil, Fail("response")
+	}
+	reply, e := c.call(ctx, method, session, "-", fields, nil, "")
+	if e != nil {
+		return nil, e
+	}
+	ticket, _ := reply["ticket"].(string)
+	if !digest.MatchString(ticket) || reply["approvalSeconds"] != json.Number("60") {
+		return nil, Fail("response")
+	}
+	c.session, c.ticket, c.state = session, ticket, "pending"
+	c.audioVersion = hello["audioVersion"]
+	return Object{"state": c.state, "endpoint": endpoint, "session": session, "approvalSeconds": reply["approvalSeconds"]}, nil
+}
+
+func (c *Client) Status(ctx context.Context) (Object, Error) {
+	if c.session == "" {
+		return Object{"state": "disconnected"}, nil
+	}
+	status := Object{"session": c.session, "endpoint": c.endpoint, "state": c.state}
+	if c.ticket == "" {
+		return status, nil
+	}
+	method := "session.permissions"
+	if c.project {
+		method = "session.describe"
+	}
+	result, e := c.Call(ctx, c.session, method, "", nil, "")
+	if e != nil {
+		if c.ticket == "" || e.Code() == "pending" || e.Code() == "unavailable" {
+			status["state"] = e.Code()
+			if c.ticket == "" {
+				status["state"] = c.state
+			}
+			return status, nil
+		}
+		return nil, e
+	}
+	permissions, _ := result["permissions"].([]any)
+	if result["session"] != c.session || len(permissions) == 0 || c.project && !validRevision(result["revision"]) {
+		return nil, Fail("response")
+	}
+	if result["apiVersion"] != json.Number("1") {
+		return nil, Version()
+	}
+	c.state = "authorized"
+	result["audioVersion"] = c.audioVersion
+	result["state"], result["endpoint"], result["uncertainWrite"] = c.state, c.endpoint, c.uncertain != nil
+	if c.uncertain != nil {
+		c.uncertain.inspected = true
+	}
+	return result, nil
+}
+
+func (c *Client) Project() bool { return c.project }
+
+func (c *Client) Session() string { return c.session }
+
+func (c *Client) Disconnect(ctx context.Context) (Object, Error) {
+	defer func() { *c = Client{Pipe: c.Pipe, id: c.id} }()
+	revoked := false
+	if c.ticket != "" {
+		_, e := c.Call(ctx, c.session, "session.disconnect", "", nil, "")
+		revoked = e == nil
+		if e != nil && c.ticket != "" {
+			switch e.Code() {
+			case "pending", "unavailable", "timeout", "busy":
+			default:
+				return nil, e
+			}
+		}
+	}
+	return Object{"state": "disconnected", "desktopGrantRevoked": revoked}, nil
+}
+
+func (c *Client) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	c.Disconnect(ctx)
+}
+
+func (c *Client) Call(ctx context.Context, session, method, fields string, records []string, sequence string) (Object, Error) {
+	if c.ticket == "" || session != c.session {
+		return nil, Fail("session")
+	}
+	if sequence == "write" && c.uncertain != nil {
+		return nil, Fail("uncertain")
+	}
+	return c.call(ctx, method, session, c.ticket, fields, records, sequence)
+}
+
+func (c *Client) call(ctx context.Context, method, session, ticket, fields string, records []string, sequence string) (Object, Error) {
+	if c.id == ^uint64(0) {
+		return nil, Fail("limit")
+	}
+	c.id++
+	id := strconv.FormatUint(c.id, 10)
+	header := fmt.Sprintf("KJ-LIVE 1 %s %s %s %s", id, method, session, ticket)
+	if fields != "" {
+		header += " " + fields
+	}
+	lines := []string{header}
+	if len(records) > 0 {
+		lines = append(lines, "KJ-EDIT 1")
+		lines = append(lines, records...)
+	}
+	for _, line := range lines {
+		if len(line) > 1024 || strings.ContainsAny(line, "\r\n\x00") {
+			return nil, Fail("limit")
+		}
+	}
+	body := []byte(strings.Join(lines, "\n") + "\n")
+	if len(body) > pipe.MaxRequest {
+		return nil, Fail("limit")
+	}
+	return c.send(ctx, &pending{id: id, body: body}, sequence)
+}
+
+func (c *Client) Resolve(ctx context.Context, session, action string) (Object, Error) {
+	if session != c.session || c.ticket == "" {
+		return nil, Fail("session")
+	}
+	if c.uncertain == nil || !c.uncertain.inspected {
+		return nil, Fail("uncertain")
+	}
+	switch action {
+	case "discard":
+		c.uncertain = nil
+		return Object{"discarded": true}, nil
+	case "retry":
+		return c.send(ctx, c.uncertain, "write")
+	}
+	return nil, Fail("arguments")
+}
+
+func (c *Client) send(ctx context.Context, p *pending, sequence string) (Object, Error) {
+	data, sent, err := c.Pipe.Exchange(ctx, c.endpoint, p.body)
+	var result Object
+	var e Error
+	if err != nil {
+		switch {
+		case errors.Is(err, pipe.ErrBusy):
+			e = Fail("busy")
+		case errors.Is(err, pipe.ErrFrame):
+			e = Fail("response")
+		case errors.Is(err, context.DeadlineExceeded):
+			e = Fail("timeout")
+		default:
+			e = Fail("unavailable")
+		}
+	} else {
+		result, e = decode(data, p.id, c.ticket)
+		if e == nil && sequence == "write" && !receipt(result) {
+			e = Fail("response")
+		}
+	}
+	code := e.Code()
+	if c.ticket != "" && (code == "unauthorized" || code == "session" || code == "revoked" || code == "expired" || code == "denied") {
+		c.state = code
+		if r, _ := e["reason"].(string); r == "revoked" || r == "expired" || r == "denied" {
+			c.state = r
+		}
+		c.ticket, c.uncertain = "", nil
+		return nil, e
+	}
+	lost := sent && (err != nil || code == "timeout" || code == "response" || code == "internal" || code == "version" || ctx.Err() != nil)
+	switch sequence {
+	case "write":
+		if lost || c.uncertain == p && (code == "busy" || code == "unavailable" || ctx.Err() != nil) {
+			p.inspected = false
+			c.uncertain = p
+			return nil, Fail("uncertain")
+		}
+		c.uncertain = nil
+	case "runtime", "audio":
+		if lost {
+			return nil, Fail(sequence + "_uncertain")
+		}
+	}
+	return result, e
+}
+
+func validRevision(value any) bool {
+	s, _ := value.(string)
+	_, err := strconv.ParseUint(s, 10, 64)
+	return decimal.MatchString(s) && err == nil
+}
+
+func receipt(o Object) bool {
+	if _, ok := o["changed"].(bool); !ok || !validRevision(o["revision"]) {
+		return false
+	}
+	for _, key := range []string{"created", "createdSources", "createdTiming", "createdAssets"} {
+		if _, exists := o[key]; !exists && key != "created" {
+			continue
+		}
+		list, ok := o[key].([]any)
+		if !ok {
+			return false
+		}
+		for _, id := range list {
+			if !validRevision(id) || id == "0" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func decode(data []byte, id, ticket string) (Object, Error) {
+	var reply struct {
+		Protocol int
+		ID       string
+		OK       *bool
+		Result   Object
+		Error    Object
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if !json.Valid(data) || decoder.Decode(&reply) != nil || reply.ID != id || reply.OK == nil {
+		return nil, Fail("response")
+	}
+	if reply.Protocol != 1 {
+		return nil, Version()
+	}
+	if *reply.OK && reply.Result != nil {
+		if ticket != "" {
+			redact(reply.Result, ticket)
+		}
+		return reply.Result, nil
+	}
+	if !*reply.OK && Error(reply.Error).Code() != "" {
+		if ticket == "" {
+			ticket, _ = reply.Error["ticket"].(string)
+		}
+		redact(reply.Error, ticket)
+		return nil, Error(reply.Error)
+	}
+	return nil, Fail("response")
+}
+
+func redact(value any, ticket string) any {
+	switch v := value.(type) {
+	case Object:
+		for key, item := range v {
+			if strings.EqualFold(key, "ticket") || strings.EqualFold(key, "credential") || ticket != "" && strings.Contains(key, ticket) {
+				delete(v, key)
+			} else {
+				v[key] = redact(item, ticket)
+			}
+		}
+	case []any:
+		for i, item := range v {
+			v[i] = redact(item, ticket)
+		}
+	case string:
+		if ticket != "" {
+			return strings.ReplaceAll(v, ticket, "[redacted]")
+		}
+	}
+	return value
+}

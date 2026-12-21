@@ -17,6 +17,30 @@ env:
   CCACHE_WINDOWS_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
 
 jobs:
+  worker:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: services/mcp-worker
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: services/mcp-worker/go.mod
+          cache-dependency-path: services/mcp-worker/go.sum
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Build standalone workers
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          GOOS=windows GOARCH=amd64 go build -o "$RUNNER_TEMP/kj-mcp.exe" ./cmd/kj-mcp
+          GOOS=linux GOARCH=amd64 go build -o "$RUNNER_TEMP/kj-mcp-linux" ./cmd/kj-mcp
+          GOOS=darwin GOARCH=arm64 go build -o "$RUNNER_TEMP/kj-mcp-darwin" ./cmd/kj-mcp
+
   verify:
     # Branches of this repository are verified by their push run, so the pull_request run is only needed for forks.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
