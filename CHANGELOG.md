@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #95: `kj_discover_operations` with one `operation` returns only that operation's schema and limits, without `instrumentTypes` or `effectTypes`, so its size no longer grows with registered providers; every reply lists its `sections`.
+
 - #98: live `automation.list` and MCP `kj_query` kind `automation` accept an optional `channel` (track, group or `0` for the master) that returns only that channel's lanes, also at checkpoints.
 
 - #99: added `sources.remove-unused` (routing profile) to remove every MIDI source that no clip or pattern lane references. `tracks.remove` and `clips.remove` keep sources, so a batch that pairs them cleans up in one transaction and undo step.

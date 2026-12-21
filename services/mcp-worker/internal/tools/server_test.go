@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -494,6 +495,25 @@ func TestExplicitProfileRefresh(t *testing.T) {
 		if dict(list(got["instrumentTypes"])[0])["id"] != want {
 			t.Fatal("stale profile within an authorized grant")
 		}
+	}
+}
+
+func TestSingleOperationOmitsDeviceCatalog(t *testing.T) {
+	p := start(t, "normal")
+	p.authorize()
+	full := p.call("discover_operations", obj{"session": session, "future": true}, "")
+	if full["instrumentTypes"] == nil || !slices.Contains(list(full["sections"]), any("instrumentTypes")) {
+		t.Fatalf("listing lost the device catalog: %v", full)
+	}
+	one := p.call("discover_operations", obj{"session": session, "operation": "future.change"}, "")
+	if one["instrumentTypes"] != nil || one["effectTypes"] != nil {
+		t.Fatalf("one operation returned the device catalog: %v", one)
+	}
+	if got := list(one["operations"]); len(got) != 1 || get(dict(got[0]), "name") != "future.change" {
+		t.Fatalf("unexpected operations: %v", one["operations"])
+	}
+	if sections := list(one["sections"]); len(sections) != 2 || sections[0] != "operations" || sections[1] != "limits" {
+		t.Fatalf("unexpected sections: %v", sections)
 	}
 }
 

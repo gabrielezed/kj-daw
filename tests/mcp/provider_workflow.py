@@ -58,7 +58,12 @@ async def run(args):
             fields = {field["id"]: field for field in descriptor["parameters"]}
             assert {parameter["type"] for parameter in fields.values()} == {"boolean", "continuous", "choice"}
             assert [choice["value"] for choice in fields["width"]["choices"]] == [7, 32, -4]
-            assert (await tool("discover_operations", operation="devices.set-parameter"))["operations"][0]["name"] == "devices.set-parameter"
+            single = await tool("discover_operations", operation="devices.set-parameter")
+            assert single["operations"][0]["name"] == "devices.set-parameter"
+            # #95: one operation's schema omits the device catalog, so its size does not grow with providers.
+            assert "instrumentTypes" not in single and "effectTypes" not in single
+            assert single["sections"] == ["operations", "limits"]
+            assert len(json.dumps(single, separators=(",", ":"), ensure_ascii=False).encode()) < 16 * 1024
 
             before = await tool("query", kind="devices", base="0")
             track = before["items"][0]["id"]

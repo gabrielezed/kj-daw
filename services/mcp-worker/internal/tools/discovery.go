@@ -185,12 +185,16 @@ func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
 	}
 	data := c.profiles[profile]
 	names := []any{}
+	keys := []string{"apiVersion", "ticksPerQuarter", "maxRecordBytes", "effectTypes", "instrumentTypes"}
 	if name := get(a, "operation"); name != "" {
 		op := c.commands[name]
 		if op == nil {
 			return nil, live.Fail("method")
 		}
 		names = append(names, op)
+		// #95: one operation's schema stays bounded however many providers are registered.
+		// The device catalog is read with the devices query or a profile listing.
+		keys = keys[:3]
 	} else {
 		for _, op := range list(data["commands"]) {
 			names = append(names, get(dict(op), "name"))
@@ -198,10 +202,16 @@ func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
 	}
 	meta := dict(data["live"])
 	out := obj{"operations": names, "maxBatch": meta["maxBatch"], "maxCreated": meta["maxCreated"]}
-	for _, key := range []string{"apiVersion", "ticksPerQuarter", "maxRecordBytes", "effectTypes", "instrumentTypes"} {
+	sections := []any{"operations", "limits"}
+	for _, key := range keys {
 		if v, ok := data[key]; ok {
 			out[key] = v
+			if strings.HasSuffix(key, "Types") {
+				sections = append(sections, key)
+			}
 		}
 	}
+	// Say what the response holds, so a client knows nothing was dropped silently.
+	out["sections"] = sections
 	return out, nil
 }

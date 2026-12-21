@@ -49,7 +49,7 @@ Use an interactive Codex session that can prompt you for approval of MCP tool ca
 | --- | --- |
 | `kj_list_sessions`, `kj_connect` | List candidate pipe names and desktop PIDs. Explicitly select an endpoint and request musician consent. |
 | `kj_session_status`, `kj_disconnect` | Inspect the binding, revision, project name, dirty state, milli-BPM, grants and undo/redo availability, or end the binding. |
-| `kj_discover_operations` | List operation names for the selected discovery profile. Pass an operation name to retrieve its field schema, bounds, units, permission and errors. |
+| `kj_discover_operations` | List operation names and the device catalog (`instrumentTypes`, `effectTypes`) for the selected discovery profile. Pass an operation name to retrieve only its field schema, bounds, units, permission and errors, without the device catalog. `sections` names what the response holds. |
 | `kj_query` | Choose `kind` from the discovered selectors. Read `selection` with just `session` and `kind`. Combine `ordinary_clips` and `pattern_placements` for the full arrangement. Use the same session and base for revisioned pages. Clips take a track ID, notes a clip ID, and source notes a source ID as `parent`. For `timing` pass an absolute `tick` and optional `sample_rate_hz` (defaults to 48,000). |
 | `kj_preview_transaction`, `kj_commit_transaction` | Submit a session, base revision, and ordered `{name, fields}` objects. Preview is isolated. Commit requires edit scope and publishes one atomic revision. |
 | `kj_history` | Discover and invoke [durable history actions](../specifications/08-version-control.md#live-musical-history-v1). Use optional `checkpoint` on project pages and renders. |
