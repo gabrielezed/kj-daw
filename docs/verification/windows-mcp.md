@@ -9,7 +9,10 @@ Windows x64, Release desktop built from ea0a2c2, worker built with Go 1.27.5. Th
 | Dual-server parity | PASS | Every workflow passed against the Python adapter and `kj-mcp.exe` in [CI for ea0a2c2](https://github.com/gabrielezed/kj-daw/pull/65/commits/ea0a2c248f86a8776a89679c52f7e5dc30c1f679), before the adapter was removed. |
 | Worker-only workflows | PASS | `tools/test-mcp.ps1`: conformance, live, vst3, transport, pattern, timing, production, provider, assets, history, channel_rack, render_analysis and retained. |
 | Client configuration | PASS | Codex app-server on an isolated profile was denied, then authorized, and read two tracks from the desktop through this worker, with Python excluded from `PATH`. Claude Code completed the stdio handshake with the earlier ea0a2c2 worker, as recorded in #65. |
-| Authenticated model task, human consent, listening, installer | NOT RUN | Need the owner. |
+| CI package | PASS | `KJ-windows-x64-release` from [#69](https://github.com/gabrielezed/kj-daw/pull/69) (8ecd3bf): hashes and revision match, and its `kj-mcp.exe` passed conformance and live against the local verification desktop. The packaged `KJ.exe` was checked by hash only. |
+| Model-driven musical task | PASS | Claude chose and issued each call from its session through a small SDK stdio client, using that packaged worker and the disposable `--verify-mcp-agent` desktop. It read the selected C major chord, previewed and committed a new clip, then previewed and committed 15 notes in a syncopated two-bar arpeggio. It read both clips back, undid and redid the notes, rendered and measured both passages, released the jobs and disconnected. The desktop confirmed the original chord unchanged, only source pitches and shared history. |
+| Same task with Codex | BLOCKED | `codex_workflow.py` stopped on the account usage limit before any KJ call. The owner then asked Claude to run the task instead. |
+| Task inside the Claude Code or Codex MCP client, human consent, listening, installer | NOT RUN | The fixture grants access automatically. Consent and listening need the owner. |
 
 ```powershell
 cd services/mcp-worker; go build -o ../../.local/kj-mcp.exe ./cmd/kj-mcp; cd ../..
