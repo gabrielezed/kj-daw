@@ -8,6 +8,7 @@ int verify_compensation();
 #ifdef KJ_VST3_HOST
 #include "host.hpp"
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+int verify_isolation(const juce::StringArray&);
 int verify_vst3(const juce::File&, juce::File);
 int verify_external_vst3(const juce::File&, juce::File);
 int verify_vst3_effect(const juce::File&, juce::File);
@@ -65,6 +66,11 @@ public:
             return;
         }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+        if (!args.isEmpty() && (args[0] == "--verify-isolation" || args[0] == "--isolation-probe-child")) {
+            setApplicationReturnValue(verify_isolation(args));
+            quit();
+            return;
+        }
         if (args.size() == 3 && (args[0] == "--verify-vst3" || args[0] == "--verify-external-vst3" ||
                                  args[0] == "--verify-vst3-effect" || args[0] == "--verify-external-effect" ||
                                  args[0] == "--verify-effect-determinism")) {

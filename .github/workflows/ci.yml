@@ -103,6 +103,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $binary = '.local/build/msvc-debug/bin/Debug/kj-headless.exe'
             $cache = '.local/build/msvc-debug/CMakeCache.txt'
+            Copy-Item .local/build/msvc-debug/isolation.tsv .local/reports/
+            Get-Content .local/reports/isolation.tsv
             Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt
           } else {
             cmake --preset $env:KJ_CI_PRESET -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
