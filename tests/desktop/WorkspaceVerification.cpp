@@ -1442,6 +1442,9 @@ bool Workspace::verify(const juce::File& folder) {
 
         state.replace(Project{"Pattern Parity", 120'000, 1, {}});
         dispatch(add_track);
+        // Desktop tracks start audio-only (UX-003); give this one the default instrument that tracks.add assigns,
+        // so the GUI file matches the MCP composition byte for byte.
+        state.commit({AssignInstrument{state.selection.track, std::string(state.devices.default_type())}});
         require(keyPressed(juce::KeyPress('B', juce::ModifierKeys::ctrlModifier, 0)) && patterns.isVisible(),
                 "Pattern library keyboard shortcut did not open the panel");
         patterns.create.onClick();
