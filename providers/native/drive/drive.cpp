@@ -13,7 +13,7 @@ StereoKernel prepare(int value) noexcept {
 }
 }
 const EffectProvider& drive() {
-    static constexpr EffectProvider descriptor{"kj.drive", "Drive", "Gain (centi-dB)", -2400, 2400, 600, prepare};
+    static constexpr EffectProvider descriptor{"kj.drive", "Drive", "Gain into hard clip at 0 dBFS (centi-dB)", -2400, 2400, 600, prepare};
     return descriptor;
 }
 }

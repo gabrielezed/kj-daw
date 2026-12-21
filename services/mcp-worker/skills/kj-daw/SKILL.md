@@ -26,7 +26,7 @@ The `kj` MCP server is the standalone `kj-mcp` executable. It talks to one open 
   - `ordinary_clips` (parent track) and `pattern_placements` together give the whole arrangement. `notes` (parent clip) or `source_notes` (parent source) give the notes.
   - `assets` lists audio files and `resources` lists what tracks use.
   - `plugins` lists discovered VST3 classes with `type`, `name`, `publisher`, `kind` and `loaded`.
-  - `automation` lists automation lanes per channel with their unit and points.
+  - `automation` lists every automation lane in the project (tracks, then groups, then the master as channel `"0"`), each with `channelId`, `channelKind`, `slotId`, `parameter`, unit and points. It takes only `base`, `offset` and `limit`, not a channel filter: page through it and select lanes by `channelId`.
   - `timing` converts a project tick to bar, beat, milliseconds and sample frame. `selection` gives what the musician has selected (no base needed).
 - `kj_discover_operations` lists operation names. Pass one name to get its fields, units and bounds. Do not guess field names.
 - Time is in ticks at 960 per quarter note. Clip, region and placement starts are project ticks. Note starts are relative to their clip. IDs are decimal strings, never array positions.
