@@ -59,6 +59,47 @@ TEST_CASE("Track instruments share notes and transact independently", "[unit][co
     CHECK(*session.redo(2).project == *candidate.state.project);
 }
 
+TEST_CASE("Audio-only tracks have no instrument and stay silent for MIDI", "[unit][contract][persistence][audio]") {
+    using namespace kj;
+    Session session(test_project(), devices());
+    std::istringstream edit("KJ-EDIT 1\ndevices.remove-instrument 1\ndevices.remove-instrument 3\n");
+    const auto commands = read_batch(edit);
+    REQUIRE(commands.size() == 2);
+    const auto committed = session.commit(0, commands);
+    const auto& project = *committed.state.project;
+    for (const auto& track : project.tracks) {
+        CHECK(audio_only(track.instrument));
+        CHECK(devices().resolve(track.instrument) == nullptr);
+        CHECK(device_label(devices(), track.instrument) == "Audio only");
+    }
+    // An empty type still selects the default instrument; the reserved type does not.
+    CHECK(device_label(devices(), DeviceState{}) != "Audio only");
+
+    std::stringstream storage;
+    write_project(storage, project);
+    CHECK(read_project(storage) == project);
+
+    const auto silent = render_production_signal(project, {}, devices()).audio.stereo;
+    CHECK(!silent.empty());
+    CHECK(std::ranges::all_of(silent, [](std::int16_t sample) { return sample == 0; }));
+    const auto sounding = render_production_signal(*session.undo(committed.state.revision).project, {}, devices());
+    CHECK(std::ranges::any_of(sounding.audio.stereo, [](std::int16_t sample) { return sample != 0; }));
+
+    const std::array<Command, 1> restore{AssignInstrument{{1}, "kj.poly-synth"}};
+    const auto restored = session.commit(session.snapshot().revision, std::array<Command, 1>{RemoveInstrument{{1}}});
+    const auto again = session.commit(restored.state.revision, restore);
+    CHECK(std::string(devices().resolve(again.state.project->tracks.front().instrument)->id) == "kj.poly-synth");
+    CHECK_THROWS_AS(session.preview(again.state.revision, std::array<Command, 1>{RemoveInstrument{{99}}}), Error);
+    const std::array<Command, 2> edit_missing{RemoveInstrument{{1}}, SetDeviceParameter{{1}, "level", std::int32_t{10}}};
+    CHECK_THROWS_AS(session.preview(again.state.revision, edit_missing), Error);
+
+    std::ostringstream routing, older;
+    write_discovery(routing, devices(), Discovery::routing);
+    write_discovery(older, devices(), Discovery::patterns);
+    CHECK(routing.str().find("devices.remove-instrument") != std::string::npos);
+    CHECK(older.str().find("devices.remove-instrument") == std::string::npos);
+}
+
 TEST_CASE("Native oscillators and envelopes reconstruct a voice at any frame", "[audio]") {
     using namespace kj;
     std::int32_t shape = 0;

@@ -354,4 +354,92 @@ TEST_CASE("Nested tracks and stereo timeline media use one history and round tri
     CHECK_THROWS_AS(session.commit(2, erase), Error);
     CHECK(session.snapshot().project == project);
 }
+
+TEST_CASE("StagedAudioImport validates path, format, size and pins the handle against TOCTOU", "[unit][assets]") {
+    TestDirectory dir;
+    const auto wav = dir.path / "input.wav";
+    put(wav, wave);
+
+    auto check_code = [](const auto& fn, ErrorCode expected) {
+        try {
+            fn();
+            FAIL("Expected an error");
+        } catch (const Error& error) {
+            CHECK(error.code == expected);
+        }
+    };
+
+    // Valid absolute WAV inspects without decoding, then admits cleanly.
+    {
+        auto staged = StagedAudioImport::inspect(wav, true, false);
+        CHECK(staged.info().format == "WAV");
+        CHECK(staged.info().bytes == wave.size());
+        CHECK(staged.info().absolute_path == fs::absolute(wav));
+        const auto content = staged.admit();
+        CHECK(content->metadata().rate == 8000);
+        CHECK(content->metadata().channels == 1);
+        CHECK(content->metadata().frames == 2);
+        CHECK(content->metadata().digest == sha256(wave));
+    }
+
+    // Reject missing file, directory, relative path, traversal, URLs, globs, non-audio and oversized files.
+    check_code([&] { (void)StagedAudioImport::inspect(dir.path / "missing.wav", true, true); }, ErrorCode::missing);
+    check_code([&] { (void)StagedAudioImport::inspect(dir.path, true, true); }, ErrorCode::invalid);
+    check_code([&] { (void)StagedAudioImport::inspect("relative.wav", true, true); }, ErrorCode::invalid);
+    check_code([&] { (void)StagedAudioImport::inspect(dir.path / ".." / "input.wav", true, true); }, ErrorCode::io);
+    check_code([&] { (void)StagedAudioImport::inspect("https://example.invalid/a.wav", true, true); }, ErrorCode::invalid);
+    check_code([&] { (void)StagedAudioImport::inspect("file:///tmp/a.wav", true, true); }, ErrorCode::invalid);
+    check_code([&] { (void)StagedAudioImport::inspect(dir.path / "*.wav", true, true); }, ErrorCode::invalid);
+    check_code([&] { (void)StagedAudioImport::inspect(dir.path / "a?.wav", true, true); }, ErrorCode::invalid);
+
+    const auto text = dir.path / "second.wav";
+    constexpr std::array<std::uint8_t, 12> plain{'h','e','l','l','o',' ','w','o','r','l','d','\n'};
+    put(text, plain);
+    check_code([&] { (void)StagedAudioImport::inspect(text, true, true); }, ErrorCode::format);
+
+    // Desktop format sniffing accepts FLAC, Ogg, AIFF and MP3 headers only when allow_desktop_formats is set.
+    constexpr std::array<std::uint8_t, 8> flac{'f','L','a','C',0,0,0,34};
+    put(text, flac);
+    check_code([&] { (void)StagedAudioImport::inspect(text, true, false); }, ErrorCode::format);
+    {
+        auto staged = StagedAudioImport::inspect(text, true, true);
+        CHECK(staged.info().format == "FLAC");
+    }
+    constexpr std::array<std::uint8_t, 8> ogg{'O','g','g','S',0,2,0,0};
+    put(text, ogg);
+    CHECK(StagedAudioImport::inspect(text, true, true).info().format == "Ogg Vorbis");
+    constexpr std::array<std::uint8_t, 12> aiff{'F','O','R','M',0,0,0,4,'A','I','F','F'};
+    put(text, aiff);
+    CHECK(StagedAudioImport::inspect(text, true, true).info().format == "AIFF");
+    constexpr std::array<std::uint8_t, 10> mp3{'I','D','3',3,0,0,0,0,0,0};
+    put(text, mp3);
+    CHECK(StagedAudioImport::inspect(text, true, true).info().format == "MP3");
+
+    // Oversized file fails before reading.
+    put(text, wave);
+    fs::resize_file(text, max_audio_asset_bytes + 1);
+    check_code([&] { (void)StagedAudioImport::inspect(text, true, true); }, ErrorCode::limit);
+
+#ifndef _WIN32
+    // Symlinks are rejected and a pinned handle detects unlink+replace and in-place resize TOCTOU.
+    const auto link = dir.path / "second.wav";
+    fs::remove(link);
+    fs::create_symlink(wav, link);
+    check_code([&] { (void)StagedAudioImport::inspect(link, true, true); }, ErrorCode::io);
+    fs::remove(link);
+
+    {
+        auto staged = StagedAudioImport::inspect(wav, true, false);
+        fs::remove(wav);
+        put(wav, plain);
+        check_code([&] { (void)staged.admit(); }, ErrorCode::io);
+    }
+    put(wav, wave);
+    {
+        auto staged = StagedAudioImport::inspect(wav, true, false);
+        fs::resize_file(wav, wave.size() - 4);
+        check_code([&] { (void)staged.admit(); }, ErrorCode::format);
+    }
+#endif
+}
 } // namespace

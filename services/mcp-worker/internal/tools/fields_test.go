@@ -25,9 +25,32 @@ func TestV1Records(t *testing.T) {
 		{"keys", []any{}, "-"},
 		{"keys", []any{"track:7", "clip:4"}, "track:7,clip:4"},
 		{"keys", []any{"track:7,clip:4"}, ""},
+		{"noteList", []any{}, "none"},
+		{"noteList", []any{
+			[]any{json.Number("0"), json.Number("480"), json.Number("60"), json.Number("100")},
+			[]any{json.Number("480"), json.Number("240"), json.Number("64"), json.Number("90")},
+		}, "0,480,60,100;480,240,64,90"},
+		{"noteList", []any{[]any{json.Number("0"), json.Number("480"), json.Number("60")}}, ""},
+		{"noteList", []any{[]any{json.Number("0"), json.Number("480"), "60", json.Number("100")}}, ""},
+		{"noteList", "0,480,60,100", ""},
 	} {
 		if got := encode(test.kind, test.value); got != test.want {
 			t.Errorf("%s got %q want %q", test.kind, got, test.want)
 		}
+	}
+}
+
+func TestNoteListSchema(t *testing.T) {
+	f := obj{"name": "notes", "type": "noteList", "minItems": json.Number("1"), "maxItems": json.Number("128")}
+	if !knownField(f) {
+		t.Fatal("noteList should be a known field")
+	}
+	s := schema(f)
+	if s["type"] != "array" || s["minItems"] != json.Number("1") || s["maxItems"] != json.Number("128") {
+		t.Fatalf("unexpected noteList schema: %#v", s)
+	}
+	items := dict(s["items"])
+	if items["type"] != "array" || items["minItems"] != 4 || items["maxItems"] != 4 || len(list(items["prefixItems"])) != 4 {
+		t.Fatalf("unexpected noteList tuple schema: %#v", items)
 	}
 }

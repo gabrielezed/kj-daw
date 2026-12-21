@@ -21,9 +21,39 @@ public:
     // Encodes rendered interleaved samples as a 32-bit float WAV asset, for example glued items.
     static std::shared_ptr<const AudioAssetContent> create(unsigned rate, unsigned channels, std::span<const float> interleaved);
 private:
+    friend class StagedAudioImport;
     static std::shared_ptr<const AudioAssetContent> admit(std::vector<std::uint8_t> bytes, const AudioAssetMetadata*);
     static std::shared_ptr<const AudioAssetContent> read(const std::filesystem::path&,
                                                         const AudioAssetMetadata*, Converter = nullptr);
+};
+
+// Metadata gathered from a pinned file handle before musician confirmation or full decoding (ADR-046).
+struct AudioFileProbe {
+    std::filesystem::path absolute_path;
+    std::uint64_t bytes{};
+    std::string format;
+};
+
+// Holds an opened, symlink-free regular audio file from pre-confirmation inspection through decode.
+class StagedAudioImport {
+public:
+    static StagedAudioImport inspect(const std::filesystem::path& file,
+                                     bool require_absolute = true,
+                                     bool allow_desktop_formats = false);
+    StagedAudioImport();
+    ~StagedAudioImport();
+    StagedAudioImport(StagedAudioImport&&) noexcept;
+    StagedAudioImport& operator=(StagedAudioImport&&) noexcept;
+    StagedAudioImport(const StagedAudioImport&) = delete;
+    StagedAudioImport& operator=(const StagedAudioImport&) = delete;
+
+    const AudioFileProbe& info() const;
+    std::shared_ptr<const AudioAssetContent> admit(AssetMedia::Converter convert = nullptr);
+    void release() noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace kj

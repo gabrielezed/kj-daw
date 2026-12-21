@@ -120,7 +120,8 @@ public:
                                  args[0] == "--verify-mcp-agent" || args[0] == "--verify-transport" ||
                                  args[0] == "--verify-render-analysis" || args[0] == "--verify-patterns" ||
                                  args[0] == "--verify-timeline" || args[0] == "--verify-production-live" ||
-                                 args[0] == "--verify-history-live" || args[0] == "--verify-assets-live" || args[0] == "--verify-rack-live")) {
+                                 args[0] == "--verify-history-live" || args[0] == "--verify-assets-live" ||
+                                 args[0] == "--verify-rack-live" || args[0] == "--verify-import-live")) {
             kj::ui::Workspace isolated(devices, nullptr, true);
             setApplicationReturnValue(isolated.verify_live(
                 juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args[0]));

@@ -109,7 +109,9 @@ async def compose(call, client, session, desktop_step):
         (source, 2, 1), (independent, 1, 1), (cloned, 1, 1)]
     moved_clip, _ = variation["created"]
     moved = await edit(variation["revision"], op("clips.move", clip=moved_clip, track=track, start=4 * PATTERN_TICKS))
-    await call(client, "undo", session=session, base=moved["revision"])
+    restored = await call(client, "undo", session=session, base=moved["revision"])
+    # The desktop's Add Track also clears the instrument (ADR-048). Match it last, so the measurements above stay audible.
+    await edit(restored["revision"], op("devices.remove-instrument", track=track))
 
 
 async def run(exe, gui, reports):

@@ -44,7 +44,7 @@ constexpr auto usage =
     "kj-headless item-levels PROJECT\n"
     "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
-    "kj-headless import-audio PROJECT WAV NAME\n"
+    "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
@@ -320,16 +320,29 @@ int run(const std::vector<std::string>& args) {
         write_device_query(std::cout, load_project(path(args[1])), devices, number(args[2]), insert ? number(args[3]) : 0,
                            args[insert ? 4 : 3], args[insert ? 5 : 4]);
         std::cout << '\n';
-    } else if (size == 4 && op == "import-audio") {
+    } else if (op == "import-audio" && (size == 4 || (size == 5 && args[4] == "--report"))) {
         ProjectStorage project(path(args[1]));
         auto current = project.open();
         if (!current.saved) throw Error(ErrorCode::missing, "Create the destination project before importing");
         if (current.candidate) throw Error(ErrorCode::conflict, "Resolve the interrupted project save first");
-        const Command command = AdmitAudioAsset{args[3], AssetMedia::import(path(args[2]))};
+        auto staged = StagedAudioImport::inspect(path(args[2]), false, false);
+        const auto content = staged.admit();
+        const Command command = AdmitAudioAsset{args[3], content};
         Session session(std::move(*current.saved), devices);
         const auto edit = session.commit(0, std::span{&command, 1u});
         project.save(*edit.state.project);
-        std::cout << edit.created_assets.front().value << '\n';
+        const auto id = edit.created_assets.front();
+        if (size == 5) {
+            const auto& media = content->metadata();
+            std::cout << "{\"assetId\":\"" << id.value << "\",\"name\":" << std::quoted(args[3])
+                      << ",\"sampleRateHz\":" << media.rate << ",\"channels\":" << media.channels
+                      << ",\"frames\":" << media.frames << ",\"digest\":" << std::quoted(media.digest)
+                      << ",\"bytes\":" << media.bytes << ",\"mediaType\":" << std::quoted(media.media_type)
+                      << ",\"revision\":\"" << edit.state.revision << "\",\"changed\":true,\"createdAssets\":[\""
+                      << id.value << "\"]}\n";
+        } else {
+            std::cout << id.value << '\n';
+        }
     } else if (size == 4 && op == "restore-audio") {
         ProjectStorage project(path(args[1]));
         project.restore_asset({number(args[2])}, AssetMedia::import(path(args[3])));

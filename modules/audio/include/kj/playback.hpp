@@ -5,8 +5,10 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stop_token>
+#include <utility>
 #include <vector>
 
 namespace kj {
@@ -37,6 +39,7 @@ struct ProcessorTrack : ProcessorLease {
     std::vector<Event> events;
     std::uint16_t channel{};
     unsigned latency{};
+    std::uint64_t tail{};
     std::uint64_t next{~std::uint64_t{}};
 };
 // A retained processor insert on one track, group or the master. Its reported latency is
@@ -240,7 +243,8 @@ struct MixRamp {
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
                               std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr);
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
-                                     std::stop_token, ProcessorDomain* = nullptr);
+                                     std::stop_token, ProcessorDomain* = nullptr,
+                                     std::optional<std::pair<Tick, Tick>> window = std::nullopt);
 PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&,
                                       std::stop_token = {}, ProcessorDomain* = nullptr);
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,

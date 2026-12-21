@@ -28,7 +28,8 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
         const auto* provider = devices.processor_effect(slot.type);
         if (!provider) continue;
         if (plan.effect_lanes.size() == playback_max_effect_lanes)
-            throw Error(ErrorCode::limit, "Playback supports up to 64 active processor effects");
+            throw Error(ErrorCode::limit, "effectLanes " + std::to_string(plan.effect_lanes.size() + 1) + " > " +
+                                              std::to_string(playback_max_effect_lanes));
         check_audio_stop(stop);
         prepare_boundaries(plan, project, looping);
         auto lane = std::make_unique<EffectLane>();
@@ -78,9 +79,13 @@ bool process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t fi
 
 void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, const DeviceState& state,
                        const Project& project, TrackId id, std::span<const SourceOccurrence> placements,
-                       std::size_t limit, bool looping, bool offline, std::stop_token stop, ProcessorDomain* domain) {
-    if (plan.processors.size() >= 16 || plan.tracks.size() == playback_max_tracks)
-        throw Error(ErrorCode::limit, "Processor track limit exceeded");
+                       std::size_t limit, bool looping, bool offline, std::stop_token stop, ProcessorDomain* domain,
+                       std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames = std::nullopt) {
+    if (plan.processors.size() >= 16)
+        throw Error(ErrorCode::limit, "processorTracks " + std::to_string(plan.processors.size() + 1) + " > 16");
+    if (plan.tracks.size() == playback_max_tracks)
+        throw Error(ErrorCode::limit, "tracks " + std::to_string(plan.tracks.size() + 1) + " > " +
+                                          std::to_string(playback_max_tracks));
     auto lane = std::make_unique<ProcessorTrack>();
     lane->channel = static_cast<std::uint16_t>(plan.tracks.size());
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
@@ -91,8 +96,11 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
             const auto begin = frame({start.value + data.start.value});
             const auto end = frame({start.value + data.start.value + data.duration.value});
             if (begin == end) continue;
+            if (active_frames && (begin < active_frames->first || begin >= active_frames->second)) continue;
             if (plan.voices.size() + plan.processor_notes >= limit)
-                throw Error(ErrorCode::limit, "Processor occurrence limit exceeded");
+                throw Error(ErrorCode::limit, "soundingOccurrences " +
+                                                  std::to_string(plan.voices.size() + plan.processor_notes + 1) + " > " +
+                                                  std::to_string(limit));
             const auto token = ++plan.processor_notes;
             lane->events.push_back({begin, {0, data.pitch, data.velocity, token, true}});
             lane->events.push_back({end, {0, data.pitch, 0, token, false}});
@@ -107,16 +115,20 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
     constexpr auto capacity = std::tuple_size_v<decltype(MixScratch::events)>;
     for (auto i = capacity; i < lane->events.size(); ++i)
         if (lane->events[i].frame - lane->events[i - capacity].frame < playback_block)
-            throw Error(ErrorCode::limit, "Processor block event density exceeds scratch capacity");
+            throw Error(ErrorCode::limit, "blockEvents " + std::to_string(capacity + 1) + " > " + std::to_string(capacity));
 
     prepare_boundaries(plan, project, looping);
     check_audio_stop(stop);
     const auto timing = lane->acquire(provider, state, {plan.rate, playback_block, 2, offline}, domain, stop);
-    if (timing.latency > playback_block || timing.tail < 0 ||
-        static_cast<std::uint64_t>(timing.tail) > std::uint64_t(plan.rate) * provider.post_note_seconds)
-        throw Error(ErrorCode::limit, "Unsupported processor latency or tail");
+    const auto max_tail = std::uint64_t(plan.rate) * provider.post_note_seconds;
+    if (timing.latency > playback_block)
+        throw Error(ErrorCode::limit, "processorLatency " + std::to_string(timing.latency) + " > " +
+                                          std::to_string(playback_block));
+    if (timing.tail < 0 || static_cast<std::uint64_t>(timing.tail) > max_tail)
+        throw Error(ErrorCode::limit, "processorTail " + std::to_string(timing.tail) + " > " + std::to_string(max_tail));
     lane->latency = timing.latency;
-    plan.frames = std::max(plan.frames, lane->events.back().frame + static_cast<std::uint64_t>(timing.tail));
+    lane->tail = static_cast<std::uint64_t>(timing.tail);
+    plan.frames = std::max(plan.frames, lane->events.back().frame + lane->tail);
     plan.tracks.push_back(id);
     plan.processors.push_back(std::move(lane));
 }
@@ -140,7 +152,8 @@ void check_combined_polyphony(const PlaybackPlan& plan, std::stop_token stop) {
         if (edge.second) ++active;
         else --active;
         if (active > playback_max_simultaneous)
-            throw Error(ErrorCode::limit, "Combined instrument polyphony exceeds playback limits");
+            throw Error(ErrorCode::limit, "simultaneousVoices " + std::to_string(active) + " > " +
+                                              std::to_string(playback_max_simultaneous));
     }
 }
 

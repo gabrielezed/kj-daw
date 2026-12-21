@@ -202,4 +202,85 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem:
     throw Error(ErrorCode::io, "Cannot access audio media: " + error.code().message());
 }
 
+namespace {
+std::string detect_audio_format(Bytes header, std::uint64_t total_size, bool allow_desktop_formats) {
+    if (total_size == 0 || header.size() < 4)
+        throw Error(ErrorCode::format, "Unsupported or unrecognized audio file format");
+    if (header.size() >= 12 && tag(header, "RIFF") && tag(header.subspan(8), "WAVE")) {
+        if (static_cast<std::uint64_t>(little(header.subspan(4, 4))) + 8 != total_size)
+            throw Error(ErrorCode::format, "WAV container length does not match the file");
+        return "WAV";
+    }
+    if (allow_desktop_formats) {
+        if (tag(header, "fLaC")) return "FLAC";
+        if (tag(header, "OggS")) return "Ogg Vorbis";
+        if (header.size() >= 12 && tag(header, "FORM") &&
+            (tag(header.subspan(8), "AIFF") || tag(header.subspan(8), "AIFC")))
+            return "AIFF";
+        if (header.size() >= 10 && header[0] == 'I' && header[1] == 'D' && header[2] == '3' &&
+            header[3] < 0xff && header[4] < 0xff &&
+            (header[6] & 0x80u) == 0 && (header[7] & 0x80u) == 0 &&
+            (header[8] & 0x80u) == 0 && (header[9] & 0x80u) == 0)
+            return "MP3";
+        if (header.size() >= 4 && header[0] == 0xff && (header[1] & 0xe0u) == 0xe0u &&
+            ((header[1] >> 3) & 3u) != 1u && ((header[1] >> 1) & 3u) != 0u &&
+            ((header[2] >> 4) & 0xfu) != 0xfu && ((header[2] >> 2) & 3u) != 3u)
+            return "MP3";
+    }
+    throw Error(ErrorCode::format, "Unsupported or unrecognized audio file format");
+}
+} // namespace
+
+struct StagedAudioImport::Impl {
+    LocalMediaFile file;
+    AudioFileProbe probe;
+};
+
+StagedAudioImport::StagedAudioImport() = default;
+StagedAudioImport::~StagedAudioImport() = default;
+StagedAudioImport::StagedAudioImport(StagedAudioImport&&) noexcept = default;
+StagedAudioImport& StagedAudioImport::operator=(StagedAudioImport&&) noexcept = default;
+
+StagedAudioImport StagedAudioImport::inspect(const std::filesystem::path& file,
+                                             bool require_absolute,
+                                             bool allow_desktop_formats) try {
+    auto opened = LocalMediaFile::open(file, max_audio_asset_bytes, require_absolute);
+    if (opened.size() == 0) throw Error(ErrorCode::format, "Audio file is empty");
+    const auto header = opened.peek(64);
+    auto format = detect_audio_format(header, opened.size(), allow_desktop_formats);
+    auto impl = std::make_unique<Impl>();
+    impl->probe = AudioFileProbe{opened.path(), opened.size(), std::move(format)};
+    impl->file = std::move(opened);
+    StagedAudioImport staged;
+    staged.impl_ = std::move(impl);
+    return staged;
+} catch (const std::filesystem::filesystem_error& error) {
+    throw Error(ErrorCode::io, "Cannot access audio media: " + error.code().message());
+}
+
+const AudioFileProbe& StagedAudioImport::info() const {
+    if (!impl_) throw Error(ErrorCode::io, "No staged audio import is open");
+    return impl_->probe;
+}
+
+void StagedAudioImport::release() noexcept { impl_.reset(); }
+
+std::shared_ptr<const AudioAssetContent> StagedAudioImport::admit(AssetMedia::Converter convert) try {
+    if (!impl_ || !impl_->file) throw Error(ErrorCode::io, "No staged audio import is open");
+    std::unique_lock lock(media_mutex, std::defer_lock);
+    if (!lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
+    auto bytes = impl_->file.read_all();
+    const auto format = impl_->probe.format;
+    impl_->file.close();
+    if (format != "WAV") {
+        if (!convert) throw Error(ErrorCode::format, "Audio format requires a converter");
+        bytes = convert(bytes);
+    }
+    return AssetMedia::admit(std::move(bytes), nullptr);
+} catch (const std::bad_alloc&) {
+    throw Error(ErrorCode::limit, "Insufficient memory to import audio");
+} catch (const std::filesystem::filesystem_error& error) {
+    throw Error(ErrorCode::io, "Cannot access audio media: " + error.code().message());
+}
+
 } // namespace kj

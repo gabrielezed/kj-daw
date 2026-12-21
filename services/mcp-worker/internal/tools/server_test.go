@@ -26,6 +26,8 @@ type desktop struct {
 	last         string
 	generation   int
 	catalogReads int
+	importPolls  int
+	cancelled    bool
 }
 
 func fixture(name string) obj {
@@ -107,6 +109,21 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		if d.mode == "compat" || d.mode == "mismatch" {
 			meta["methods"] = append(list(meta["methods"]), list(fixture("selectors")["methods"])...)
 		}
+		if d.mode == "import" {
+			meta["methods"] = append(list(meta["methods"]),
+				obj{"name": "assets.import", "permission": "assets.import", "parameters": "baseRevision \"path\" \"name\"", "fields": []any{
+					obj{"name": "baseRevision", "type": "revision", "optional": false},
+					obj{"name": "path", "type": "string", "optional": false, "maxUtf8Bytes": 512},
+					obj{"name": "name", "type": "string", "optional": false, "maxUtf8Bytes": 128},
+				}},
+				obj{"name": "assets.import-status", "permission": "assets.import", "parameters": "importId", "fields": []any{
+					obj{"name": "importId", "type": "digest", "optional": false},
+				}},
+				obj{"name": "assets.import-cancel", "permission": "assets.import", "parameters": "importId", "fields": []any{
+					obj{"name": "importId", "type": "digest", "optional": false},
+				}},
+			)
+		}
 		if d.mode == "incompatible" {
 			meta["routingVersion"] = 2
 		}
@@ -120,6 +137,49 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out["instrumentTypes"] = []any{obj{"id": d.catalogReads}}
 	case "history.discover":
 		out = obj{"historyVersion": 1, "operations": []any{obj{"name": "context", "mutation": false, "requiresToken": false, "fieldSchema": []any{}}}}
+	case "assets.import":
+		rest := strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])
+		switch {
+		case strings.Contains(rest, `"no-scope"`):
+			fail("permission")
+		case strings.Contains(rest, `"missing"`):
+			fail("missing")
+		case strings.Contains(rest, `"bad-format"`):
+			fail("format")
+		case strings.Contains(rest, `"oversized"`):
+			fail("limit")
+		case strings.Contains(rest, `"dir"`):
+			fail("invalid")
+		default:
+			d.last = rest
+			d.importPolls = 0
+			out = obj{"state": "pending", "importId": session, "approvalSeconds": 60, "format": "WAV", "bytes": 48044}
+		}
+	case "assets.import-status":
+		if len(words) != 7 || words[6] != session {
+			fail("format")
+			break
+		}
+		d.importPolls++
+		if d.importPolls == 1 {
+			out = obj{"state": "pending", "importId": session}
+			break
+		}
+		switch {
+		case strings.Contains(d.last, `"deny"`):
+			fail("import_denied")
+		case strings.Contains(d.last, `"timeout"`):
+			fail("timeout")
+		default:
+			out = obj{
+				"state": "completed", "assetId": "1", "name": "Kick", "sampleRateHz": 48000,
+				"channels": 1, "frames": 24000, "digest": session, "bytes": 48044,
+				"mediaType": "audio/wav", "revision": "8", "changed": true, "createdAssets": []string{"1"},
+			}
+		}
+	case "assets.import-cancel":
+		d.cancelled = true
+		out = obj{"cancelled": true}
 	case "devices.query":
 		if strings.Join(words[6:], " ") != `7 3 0 "inspect" "none"` {
 			fail("format")
@@ -434,5 +494,32 @@ func TestExplicitProfileRefresh(t *testing.T) {
 		if dict(list(got["instrumentTypes"])[0])["id"] != want {
 			t.Fatal("stale profile within an authorized grant")
 		}
+	}
+}
+
+func TestAssetImportWorkflow(t *testing.T) {
+	p := start(t, "import")
+	p.authorize()
+	// Pre-confirmation rejections return desktop error codes verbatim without polling.
+	for _, tc := range []struct{ name, want string }{
+		{"no-scope", "permission"},
+		{"missing", "missing"},
+		{"bad-format", "format"},
+		{"oversized", "limit"},
+		{"dir", "invalid"},
+	} {
+		p.call("assets_import", obj{"session": session, "base": "7", "path": `C:\Samples\kick.wav`, "name": tc.name}, tc.want)
+	}
+	// Musician denial returns import_denied without invalidating the session grant.
+	p.call("assets_import", obj{"session": session, "base": "7", "path": `C:\Samples\kick.wav`, "name": "deny"}, "import_denied")
+	if p.call("session_status", obj{}, "")["state"] != "authorized" {
+		t.Fatal("import denial invalidated session grant")
+	}
+	// Confirmation timeout returns timeout and preserves the session grant.
+	p.call("assets_import", obj{"session": session, "base": "7", "path": `C:\Samples\kick.wav`, "name": "timeout"}, "timeout")
+	// Approval polls through pending and returns asset metadata and new revision.
+	got := p.call("assets_import", obj{"session": session, "base": "7", "path": `C:\Samples\kick.wav`, "name": "Kick"}, "")
+	if got["assetId"] != "1" || got["revision"] != "8" || got["sampleRateHz"] != json.Number("48000") || got["channels"] != json.Number("1") || got["frames"] != json.Number("24000") || got["digest"] != session {
+		t.Fatalf("unexpected import receipt: %#v", got)
 	}
 }

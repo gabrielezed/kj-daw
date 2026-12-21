@@ -28,7 +28,7 @@ func knownField(f obj) bool {
 	switch t {
 	case "batch":
 		return f["follows"] == "KJ-EDIT 1"
-	case "id", "revision", "integer", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "keys", "object", "flag", "u32", "i32", "automationPoints":
+	case "id", "revision", "integer", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "keys", "object", "flag", "u32", "i32", "automationPoints", "noteList":
 		return true
 	default:
 		return strings.HasSuffix(t, "Id") || strings.HasSuffix(t, "Ids")
@@ -51,6 +51,23 @@ func schema(f obj) obj {
 		s = obj{"type": "array", "items": typ("integer"), "minItems": 1}
 	case "keys":
 		s = obj{"type": "array", "items": obj{"type": "string", "pattern": f["itemPattern"]}}
+	case "noteList":
+		s = obj{
+			"type": "array",
+			"items": obj{
+				"type":     "array",
+				"items":    typ("integer"),
+				"minItems": 4,
+				"maxItems": 4,
+				"prefixItems": []any{
+					obj{"type": "integer", "minimum": 0, "maximum": 1000000000, "description": "start tick"},
+					obj{"type": "integer", "minimum": 1, "maximum": 1000000000, "description": "duration ticks"},
+					obj{"type": "integer", "minimum": 0, "maximum": 127, "description": "MIDI pitch"},
+					obj{"type": "integer", "minimum": 1, "maximum": 127, "description": "MIDI velocity"},
+				},
+			},
+			"description": "Ordered [start, duration, pitch, velocity] 4-tuples.",
+		}
 	case "revision", "id":
 		s["pattern"] = "^(0|[1-9][0-9]*)$"
 	}
@@ -128,6 +145,27 @@ func encode(kind string, value any) string {
 		if word.MatchString(s) {
 			return s
 		}
+	case kind == "noteList":
+		items, ok := value.([]any)
+		if !ok {
+			return ""
+		}
+		if len(items) == 0 {
+			return "none"
+		}
+		parts := make([]string, 0, len(items))
+		for _, item := range items {
+			tuple, ok := item.([]any)
+			if !ok || len(tuple) != 4 {
+				return ""
+			}
+			start, duration, pitch, velocity := numeric(tuple[0]), numeric(tuple[1]), numeric(tuple[2]), numeric(tuple[3])
+			if start == "" || duration == "" || pitch == "" || velocity == "" {
+				return ""
+			}
+			parts = append(parts, start+","+duration+","+pitch+","+velocity)
+		}
+		return strings.Join(parts, ";")
 	case kind == "automationPoints" || kind == "csv" || kind == "ids" || kind == "keys" || strings.HasSuffix(kind, "Ids"):
 		items, ok := value.([]any)
 		if !ok {

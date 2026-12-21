@@ -54,6 +54,8 @@ struct InvokeInsertOperation { std::uint64_t channel; SlotId slot; std::string o
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
+// Leaves the track without an instrument (audio_only_type); assign-instrument restores one.
+struct RemoveInstrument { TrackId track; };
 struct CheckpointDeviceState { TrackId track; DeviceState state; };
 struct SetDeviceParameter { TrackId track; std::string parameter; ParameterValue value; std::string expected_type{}; };
 struct ResetDeviceParameters { TrackId track; };
@@ -118,8 +120,14 @@ struct DuplicatePatternPlacement { PatternPlacementId placement; Tick start; boo
 struct MakePatternUnique { PatternPlacementId placement; };
 struct RemovePatternPlacement { PatternPlacementId placement; };
 template<class Owner> struct InsertNote { Owner owner; NoteData note; };
+template<class Owner> struct InsertNotes { Owner owner; std::vector<NoteData> notes; };
+template<class Owner> struct ReplaceNotes { Owner owner; std::vector<NoteData> notes; };
 using AddNote = InsertNote<ClipId>;
 using AddSourceNote = InsertNote<SourceId>;
+using AddNotes = InsertNotes<ClipId>;
+using AddSourceNotes = InsertNotes<SourceId>;
+using ReplaceClipNotes = ReplaceNotes<ClipId>;
+using ReplaceSourceNotes = ReplaceNotes<SourceId>;
 struct EditNote { NoteId note; NoteData replacement; };
 struct RemoveNote { NoteId note; };
 template<class Owner> struct ShiftNotes { Owner owner; Tick offset; int semitones; std::vector<NoteId> notes; };
@@ -133,13 +141,13 @@ using QuantizeSourceNotes = SnapNotes<SourceId>;
 using DuplicateSourceNotes = CopyNotes<SourceId>;
 
 using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, SetTrackAudio, RenameTrack, RemoveTrack, AddClip, MoveClip,
-                             RemoveClip, AddNote, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip,
+                             RemoveClip, AddNote, AddNotes, ReplaceClipNotes, EditNote, RemoveNote, RenameClip, ResizeClip, DuplicateClip,
                              MoveNotes, QuantizeNotes, DuplicateNotes, AddSource, RenameSource, ResizeSource,
                              DuplicateSource, RemoveSource, PlaceSource, DuplicateLinked, MakeUnique, RebindClip,
-                             AddSourceNote, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes,
+                             AddSourceNote, AddSourceNotes, ReplaceSourceNotes, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes,
                              AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint, SetTempoRamp,
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
-                             AssignInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
+                             AssignInstrument, RemoveInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
                              SetTrackMute, SetTrackSolo, SetMasterGain, ResetDeviceParameters,
                              AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
                              AddPattern, RenamePattern, ResizePattern, DuplicatePattern, RemovePattern,
@@ -155,6 +163,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
+inline constexpr std::size_t max_bulk_notes = 8192;
 inline constexpr std::size_t history_capacity = 32;
 
 struct Snapshot {

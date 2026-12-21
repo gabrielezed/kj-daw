@@ -462,6 +462,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             const auto base = state.view.revision;
             std::vector<Command> commands{AddTrack{asset.name}};
             const TrackId id{state.preview(commands, base, 1).created.front()};
+            commands.emplace_back(RemoveInstrument{id});
             commands.emplace_back(SetTrackAudio{id, asset.id, transport.position()});
             state.commit(commands, base);
             select_track(id);
@@ -586,9 +587,11 @@ void Workspace::resized() {
         export_progress.setBounds(row.removeFromRight(std::min(getWidth() / 4, 200)).reduced(6, 4));
         export_status.setBounds(row.reduced(4, 0));
     }
-    mixer.setVisible(show_mixer || dock_mixer);
     const auto target = state.selection.editing(*state.view.project);
-    const bool piano = show_piano && target.source;
+    const bool piano = show_piano && target.source && !show_mixer;
+    // The docked mixer steps aside while the Piano Roll is open, in every layout, and returns when it closes.
+    const bool docked = dock_mixer && !piano;
+    mixer.setVisible(show_mixer || docked);
     for (juce::Component* part : std::initializer_list<juce::Component*>{
             &arrangement, &arrange_title, &arrange_scroll, &patterns_button, &assets_button, &instruments_button,
             &rack_button, &notes_button, &add_button, &tool, &lane_height,
@@ -603,6 +606,7 @@ void Workspace::resized() {
                 &splitter, &piano_button, &context, &roll_zoom_in, &roll_zoom_out, &keys_button, &record_button})
             part->setVisible(false);
         dock_splitter.setVisible(false);
+        piano_open = false;
         mixer.set_docked(false);
         mixer.setBounds(bounds);
         return;
@@ -632,8 +636,8 @@ void Workspace::resized() {
     rack_window.setVisible(show_rack);
     arrangement.show_pattern_lane = show_rack;
     instruments.list.setVisible(show_instruments);
-    dock_splitter.setVisible(dock_mixer);
-    if (dock_mixer) {
+    dock_splitter.setVisible(docked);
+    if (docked) {
         // The docked mixer spans the full window width beneath the browser, arrangement and editors.
         const auto height = std::clamp(dock_height, 220, std::max(220, bounds.getHeight() - 200));
         mixer.set_docked(true);
@@ -662,6 +666,8 @@ void Workspace::resized() {
     assets_button.setToggleState(show_assets, juce::dontSendNotification);
     assets.setVisible(show_assets);
 
+    if (piano && !piano_open) lower_height = std::max(lower_height, bounds.getHeight() * 3 / 5);
+    piano_open = piano;
     if (piano) {
         const auto minimum = 180;
         const auto reserve = 130;
@@ -821,7 +827,7 @@ void Workspace::update_title() {
     if (live_status.isNotEmpty()) text = live_status + "  /  " + text;
 #endif
     const auto unavailable = std::ranges::count_if(state.view.project->tracks, [this](const Track& track) {
-        return !state.devices.resolve(track.instrument);
+        return !audio_only(track.instrument) && !state.devices.resolve(track.instrument);
     });
     if (unavailable != 0)
         text = juce::String(static_cast<int>(unavailable)) + " unavailable instrument track(s)  /  " + text;
@@ -871,6 +877,12 @@ void Workspace::timerCallback() {
     if (mixer.isVisible()) mixer.tick(transport);
 #ifdef _WIN32
     live.tick();
+    if (isShowing()) {
+        if (const auto import_req = live.pending_import(); import_req && import_req->id != prompted_import_id) {
+            prompted_import_id = import_req->id;
+            review_import();
+        }
+    }
     const auto connection_status = live.status();
     if (connection_status != live_status) {
         live_status = connection_status;
@@ -1002,6 +1014,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(assets_view, "Audio Assets", true, show_assets);
         m.addItem(conductor_view, "Tempo and Meter Lanes", true, arrangement.conductor);
         m.addItem(automation_view, "Automation    A", true, arrangement.automation);
+        m.addItem(automation_lanes_view, "Automation Lanes    Alt+A", true, arrangement.automation_lanes);
         m.addItem(mixer_dock, "Mixer (docked)    Ctrl+M", true, dock_mixer && !show_mixer);
         m.addItem(mixer_view, "Mixer (full view)", true, show_mixer);
         juce::PopupMenu layouts;
@@ -1041,6 +1054,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     else if (index == 5) {
         m.addItem(live_enable, "Enable Local Access", !live.enabled());
         m.addItem(live_review, "Review Connection Request...", live.pending().has_value());
+        m.addItem(live_review_import, "Review Audio Import Request...", live.pending_import().has_value());
         m.addItem(live_revoke, "Revoke All Access", live.enabled());
         m.addItem(live_disable, "Disable Local Access", live.enabled());
         const auto connections = live.connections();
@@ -1082,6 +1096,10 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     }
     if (!ctrl && !key.getModifiers().isAltDown() && (code == 'a' || code == 'A') && !state.selection.piano) {
         dispatch(automation_view);
+        return true;
+    }
+    if (!ctrl && key.getModifiers().isAltDown() && (code == 'a' || code == 'A') && !state.selection.piano) {
+        dispatch(automation_lanes_view);
         return true;
     }
     if (ctrl && (code == 'T' || code == 't')) {
@@ -1163,6 +1181,7 @@ void Workspace::dispatch(int action) {
         if (action == live_disable) { stop_live(); return; }
         if (action == live_revoke) { live.revoke(); return; }
         if (action == live_review) { review_connection(); return; }
+        if (action == live_review_import) { review_import(); return; }
 #endif
         if (action == new_project) {
             request_replace([this] {
@@ -1238,7 +1257,12 @@ void Workspace::dispatch(int action) {
                 report(action == undo ? "Undone" : "Redone", false);
             }
         } else if (action == add_track) {
-            const auto id = state.commit({AddTrack{"Track " + std::to_string(state.view.project->tracks.size() + 1)}}).front();
+            // A new desktop track starts without an instrument; the musician chooses one when it needs one.
+            const auto base = state.view.revision;
+            std::vector<Command> commands{AddTrack{"Track " + std::to_string(state.view.project->tracks.size() + 1)}};
+            const TrackId id{state.preview(commands, base, 1).created.front()};
+            commands.emplace_back(RemoveInstrument{id});
+            state.commit(commands, base);
             state.selection.choose({id}, {}, false);
             state.selection.piano = false;
             state.publish();
@@ -1331,6 +1355,11 @@ void Workspace::dispatch(int action) {
             report(arrangement.automation ? "Automation: click a track to add points, drag to move, double-click to remove, "
                                             "right-click to choose the parameter" : "Automation hidden", false);
         }
+        else if (action == automation_lanes_view) {
+            arrangement.set_automation_lanes(!arrangement.automation_lanes);
+            report(arrangement.automation_lanes ? "Automation lanes: click a lane to add points, drag to move, double-click to "
+                                                  "remove, right-click a lane to show another parameter" : "Automation lanes hidden", false);
+        }
         else if (action == conductor_view) {
             arrangement.conductor = !arrangement.conductor;
             resized();
@@ -1407,8 +1436,10 @@ void Workspace::name_track(TrackId parent, int y) {
         if (generation != state.generation) return;
         try {
             const auto title = track_name.getText().trim().toStdString();
-            const Command command = parent.value ? Command{AddChildTrack{parent, title}} : Command{AddTrack{title}};
-            const auto id = state.commit(std::span(&command, 1), base).front();
+            std::vector<Command> commands{parent.value ? Command{AddChildTrack{parent, title}} : Command{AddTrack{title}}};
+            const TrackId id{state.preview(commands, base, 1).created.front()};
+            commands.emplace_back(RemoveInstrument{id});
+            state.commit(commands, base);
             track_name.setVisible(false);
             select_track({id});
             arrangement.grabKeyboardFocus();
@@ -1494,6 +1525,34 @@ void Workspace::review_connection() {
     dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, ticket = request->ticket](int button) {
             if (!guard) return;
             try { guard->live.decide(ticket, button == 1 || button == 2, button == 2); }
+            catch (const std::exception& error) { guard->report(error.what()); }
+        }), true);
+}
+
+void Workspace::review_import() {
+    const auto request = live.pending_import();
+    if (!request) return;
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    auto size_text = juce::String(static_cast<juce::int64>(request->bytes)) + " bytes";
+    if (request->bytes >= 1024u * 1024u)
+        size_text += " (" + juce::String(static_cast<double>(request->bytes) / (1024.0 * 1024.0), 2) + " MiB)";
+    else if (request->bytes >= 1024u)
+        size_text += " (" + juce::String(static_cast<double>(request->bytes) / 1024.0, 1) + " KiB)";
+    const auto path_text = juce::String::fromUTF8(request->path.c_str(), static_cast<int>(request->path.size()));
+    const auto name_text = juce::String::fromUTF8(request->name.c_str(), static_cast<int>(request->name.size()));
+    const auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) +
+        ") requests to import a local audio file into " + juce::String(state.view.project->name) + ".\n\n" +
+        "Path: " + path_text + "\n" +
+        "Size: " + size_text + "\n" +
+        "Format: " + juce::String(request->format) + "\n" +
+        "Asset name: " + name_text;
+    auto dialog = std::make_unique<juce::AlertWindow>("Allow audio file import?", message,
+        juce::MessageBoxIconType::WarningIcon, this);
+    dialog->addButton("Allow", 1);
+    dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, id = request->id](int button) {
+            if (!guard) return;
+            try { guard->live.decide_import(id, button == 1); }
             catch (const std::exception& error) { guard->report(error.what()); }
         }), true);
 }
@@ -2297,8 +2356,10 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
                     for (std::size_t i = 0; i < count; ++i)
                         changes.emplace_back(AddTrack{std::get<AdmitAudioAsset>(changes[i]).name});
                     const auto ids = guard->state.preview(changes, base, 32);
-                    for (std::size_t i = 0; i < count; ++i)
+                    for (std::size_t i = 0; i < count; ++i) {
+                        changes.emplace_back(RemoveInstrument{{ids.created.at(i)}});
                         changes.emplace_back(SetTrackAudio{{ids.created.at(i)}, ids.created_assets.at(i), *drop});
+                    }
                 }
                 const auto edit = guard->state.commit_result(changes, base);
                 if (drop) {

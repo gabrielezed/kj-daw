@@ -68,11 +68,31 @@ std::string record_text(std::string_view text) {
     return out + '"';
 }
 
+std::string json_list(const std::vector<std::string>& items) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i) out += ',';
+        out += json_quote(items[i]);
+    }
+    return out + ']';
+}
+
+std::uint64_t id_of_slot(const std::string& key) {
+    return parse<std::uint64_t>(std::string_view(key).substr(key.find("/slot:") + 6));
+}
+
 // The numeric ID at the end of an entity key, or zero for keys such as "project" and automation lanes.
 std::uint64_t id_of(const std::string& key) {
+    if (key.find("/slot:") != std::string::npos) return id_of_slot(key);
     const auto colon = key.rfind(':');
     if (colon == std::string::npos || key.find('/') != std::string::npos) return 0;
     return parse<std::uint64_t>(std::string_view(key).substr(colon + 1));
+}
+
+std::vector<AudioTake> all_takes(const AudioRegion& item) {
+    auto all = item.takes;
+    all.insert(all.begin() + static_cast<std::ptrdiff_t>(item.take), AudioTake{item.asset, item.offset, item.take_gain});
+    return all;
 }
 
 class Planner {
@@ -84,60 +104,63 @@ public:
           take_(take.begin(), take.end()), scratch_(stored, devices) {}
 
     CombinePlan run() && {
-        // Order matters: containers before contents, so created IDs are known when contents refer to them.
-        for (const auto* kind : {"tempo", "meter", "project", "group", "track", "insert", "source", "note", "clip",
-                                 "patternPlacement", "automation"})
-            for (const auto& key : keys(kind)) entity(kind, key);
+        // Phase 1: additions and modifications, containers before contents, so created IDs and rebindings
+        // exist before dependent steps or removals run. Patterns run before sources so patterns.resize
+        // updates lane-owned sources before source diffs are evaluated.
+        static constexpr std::array forward_kinds{
+            "asset", "tempo", "meter", "project", "group", "track", "insert", "pattern", "source", "note", "clip",
+            "audioItem", "patternLane", "patternPlacement", "automation"};
+        for (const auto* kind : forward_kinds)
+            for (const auto& key : keys(kind)) entity(kind, key, false);
+        // Phase 2: removals, contents before containers, so referencing clips/items/lanes and tracks are
+        // removed before their sources, assets or groups.
+        static constexpr std::array reverse_kinds{
+            "automation", "patternPlacement", "patternLane", "pattern", "audioItem", "clip", "note",
+            "insert", "track", "group", "source", "meter", "tempo", "asset", "project"};
+        for (const auto* kind : reverse_kinds)
+            for (const auto& key : keys(kind)) entity(kind, key, true);
         reordered();
         for (const auto& [key, fields] : theirs_)
             if (!handled_.contains(key)) {
                 const auto base = base_.find(key);
-                if (base == base_.end() || base->second != fields) issue(key, "", "This kind of change is not combined yet");
+                if (base == base_.end() || base->second != fields) issue(key, "", "Unrecognized entity kind");
             }
         for (const auto& [key, fields] : base_)
-            if (!handled_.contains(key) && !theirs_.contains(key)) issue(key, "", "This kind of change is not combined yet");
+            if (!handled_.contains(key) && !theirs_.contains(key)) issue(key, "", "Unrecognized entity kind");
         return std::move(plan_);
     }
 
 private:
-    // Positions shift when entities are added or removed, so only a change in the relative order of the
-    // tracks or inserts that base and theirs share counts as a reordering, which is not combined yet.
-    void reordered() {
-        std::map<std::string, std::vector<std::pair<std::uint64_t, std::string>>> before, after;
-        for (const auto& [key, fields] : base_) {
-            const auto kind = kind_of(key);
-            if ((kind != "track" && kind != "insert") || !theirs_.contains(key)) continue;
-            const auto owner = kind == "track" ? std::string("tracks") : key.substr(0, key.find('/'));
-            before[owner].emplace_back(parse<std::uint64_t>(fields.at("position")), key);
-            after[owner].emplace_back(parse<std::uint64_t>(theirs_.at(key).at("position")), key);
-        }
-        for (auto& [owner, order] : before) {
-            std::ranges::sort(order);
-            std::ranges::sort(after[owner]);
-            const auto keys = [](const auto& list) {
-                std::vector<std::string> result;
-                for (const auto& [position, key] : list) result.push_back(key);
-                return result;
-            };
-            if (keys(order) != keys(after[owner])) issue(owner, "position", "Reordering is not combined yet");
-        }
-    }
-
-    std::vector<std::string> keys(std::string_view kind) const {
-        std::set<std::string> result;
-        const auto collect = [&](const Entities& entities) {
-            for (const auto& [key, fields] : entities)
-                if (kind_of(key) == kind) result.insert(key);
-        };
-        collect(base_);
-        collect(theirs_);
-        return {result.begin(), result.end()};
-    }
-
     static std::string kind_of(const std::string& key) {
         if (key.find("/automation:") != std::string::npos) return "automation";
         if (key.find("/slot:") != std::string::npos) return "insert";
         return key.substr(0, key.find(':'));
+    }
+
+    // Order entity keys so containers added in theirs precede their children (for example parent tracks
+    // before child tracks, and inserts/lanes in their target position order).
+    std::vector<std::string> keys(std::string_view kind) const {
+        std::set<std::string> seen;
+        const auto collect = [&](const Entities& entities) {
+            for (const auto& [key, fields] : entities)
+                if (kind_of(key) == kind) seen.insert(key);
+        };
+        collect(base_);
+        collect(theirs_);
+        std::vector<std::string> result(seen.begin(), seen.end());
+        if (kind == "track" || kind == "insert" || kind == "patternLane" || kind == "group") {
+            const auto pos = [&](const std::string& key) -> std::pair<int, std::uint64_t> {
+                if (const auto p = at(theirs_, key, "position")) return {0, parse<std::uint64_t>(*p)};
+                if (const auto p = at(base_, key, "position")) return {1, parse<std::uint64_t>(*p)};
+                return {2, 0};
+            };
+            std::ranges::sort(result, [&](const std::string& a, const std::string& b) {
+                const auto pa = pos(a), pb = pos(b);
+                if (pa != pb) return pa < pb;
+                return a < b;
+            });
+        }
+        return result;
     }
 
     void issue(const std::string& key, const std::string& field, std::string reason) {
@@ -184,6 +207,9 @@ private:
     static std::pair<CombineField, std::string> number(std::string name, std::uint64_t value) {
         return number(std::move(name), std::to_string(value));
     }
+    static std::pair<CombineField, std::string> number(std::string name, int value) {
+        return number(std::move(name), std::to_string(value));
+    }
     static std::pair<CombineField, std::string> text(std::string name, const std::string& json) {
         return {{std::move(name), json}, record_text(unquote(json))};
     }
@@ -196,10 +222,239 @@ private:
         plan_.created.push_back({from, kind + ':' + std::to_string(id)});
     }
 
+    void created_insert(const std::string& from, const std::string& mapped_owner, std::uint64_t slot_id) {
+        created_[from] = slot_id;
+        plan_.created.push_back({from, mapped_owner + "/slot:" + std::to_string(slot_id)});
+    }
+
+    // Reorder elements in `current` so that the subsequence `desired` appears in `desired` order,
+    // without disturbing unrelated elements added in ours.
+    template <typename CurrentFn, typename MoveFn>
+    void apply_relative_order(const std::vector<std::uint64_t>& desired, CurrentFn current_ids, MoveFn move_to) {
+        if (desired.size() < 2) return;
+        std::set<std::uint64_t> desired_set(desired.begin(), desired.end());
+        for (std::size_t i = 0; i < desired.size(); ++i) {
+            const auto cur = current_ids();
+            const auto pos_of = [&](std::uint64_t id) -> std::optional<std::size_t> {
+                const auto it = std::ranges::find(cur, id);
+                return it == cur.end() ? std::nullopt : std::optional<std::size_t>{static_cast<std::size_t>(it - cur.begin())};
+            };
+            const auto idx = pos_of(desired[i]);
+            if (!idx) continue;
+            if (i == 0) {
+                std::size_t min_idx = *idx;
+                for (std::size_t j = 1; j < desired.size(); ++j)
+                    if (const auto other = pos_of(desired[j])) min_idx = std::min(min_idx, *other);
+                if (*idx != min_idx) move_to(desired[i], min_idx);
+            } else {
+                const auto prev = pos_of(desired[i - 1]);
+                if (!prev) continue;
+                bool out_of_order = *idx < *prev;
+                if (!out_of_order) {
+                    for (std::size_t j = i + 1; j < desired.size(); ++j) {
+                        if (const auto later = pos_of(desired[j]); later && *later < *idx) {
+                            out_of_order = true;
+                            break;
+                        }
+                    }
+                }
+                if (out_of_order) {
+                    const std::size_t target = *idx < *prev ? *prev : *prev + 1;
+                    move_to(desired[i], target);
+                }
+            }
+        }
+    }
+
+    // Compare relative order of shared items across base, ours and theirs; emit moves when only theirs
+    // reordered (or `take` resolves a conflict), and report a conflict when both sides reordered differently.
+    void reordered() {
+        const auto current_project = [&]() -> const Project& { return *scratch_.snapshot().project; };
+
+        // 1. Track reordering, per sibling group (mapped parent ID).
+        {
+            std::map<std::uint64_t, std::vector<std::string>> shared_by_parent;
+            std::map<std::uint64_t, std::vector<std::pair<std::uint64_t, std::uint64_t>>> desired_by_parent;
+            const auto& proj = current_project();
+            for (const auto& [key, fields] : theirs_) {
+                if (kind_of(key) != "track") continue;
+                const auto mapped_track = mapped(key);
+                if (!mapped_track) continue;
+                const auto live = std::ranges::find(proj.tracks, TrackId{*mapped_track}, &Track::id);
+                if (live == proj.tracks.end()) continue;
+                const auto parent_id = live->parent.value;
+                const auto theirs_parent = mapped("track", fields.at("parent"));
+                if (!theirs_parent || *theirs_parent != parent_id) continue;
+                desired_by_parent[parent_id].emplace_back(parse<std::uint64_t>(fields.at("position")), *mapped_track);
+                if (base_.contains(key) && ours_.contains(key)) {
+                    const auto base_parent = mapped("track", base_.at(key).at("parent"));
+                    const auto ours_parent = mapped("track", ours_.at(key).at("parent"));
+                    if (base_parent == parent_id && ours_parent == parent_id) shared_by_parent[parent_id].push_back(key);
+                }
+            }
+            for (auto& [parent_id, desired_pairs] : desired_by_parent) {
+                const std::string conflict_key = parent_id == 0 ? "tracks" : "track:" + std::to_string(parent_id);
+                const auto& shared = shared_by_parent[parent_id];
+                const auto order_in = [&](const Entities& e) {
+                    std::vector<std::pair<std::uint64_t, std::string>> list;
+                    for (const auto& k : shared) list.emplace_back(parse<std::uint64_t>(e.at(k).at("position")), k);
+                    std::ranges::sort(list);
+                    std::vector<std::string> out;
+                    for (const auto& [p, k] : list) out.push_back(k);
+                    return out;
+                };
+                const auto ob = order_in(base_), oo = order_in(ours_), ot = order_in(theirs_);
+                if (ot != ob && ot != oo && oo != ob && !take_.contains(conflict_key)) {
+                    plan_.conflicts.push_back({conflict_key, "position", json_list(ob), json_list(oo), json_list(ot)});
+                    continue;
+                }
+                const bool theirs_changed_shared = (ot != ob && ot != oo);
+                const bool has_created = std::ranges::any_of(desired_pairs, [&](const auto& pair) {
+                    return !ours_.contains("track:" + std::to_string(pair.second));
+                });
+                if (!theirs_changed_shared && !has_created) continue;
+                std::ranges::sort(desired_pairs);
+                std::vector<std::uint64_t> desired;
+                for (const auto& [p, tid] : desired_pairs) desired.push_back(tid);
+                apply_relative_order(
+                    desired,
+                    [&] {
+                        std::vector<std::uint64_t> sibs;
+                        for (const auto& t : current_project().tracks)
+                            if (t.parent.value == parent_id) sibs.push_back(t.id.value);
+                        return sibs;
+                    },
+                    [&](std::uint64_t tid, std::size_t pos) {
+                        step(conflict_key, "tracks.move",
+                             {number("track", tid), number("parent", parent_id), number("position", std::uint64_t{pos})});
+                    });
+            }
+        }
+
+        // 2. Insert reordering, per channel (track:N, group:N, master).
+        {
+            std::map<std::string, std::vector<std::string>> shared_by_owner;
+            std::map<std::string, std::vector<std::pair<std::uint64_t, std::uint64_t>>> desired_by_owner;
+            std::map<std::string, std::uint64_t> owner_channel;
+            const auto chain_of = [&](std::uint64_t channel) -> const std::vector<Insert>* {
+                const auto& proj = current_project();
+                if (channel == 0) return &proj.master_inserts;
+                if (const auto t = std::ranges::find(proj.tracks, TrackId{channel}, &Track::id); t != proj.tracks.end())
+                    return &t->inserts;
+                if (const auto g = std::ranges::find(proj.groups, GroupId{channel}, &Group::id); g != proj.groups.end())
+                    return &g->inserts;
+                return nullptr;
+            };
+            for (const auto& [key, fields] : theirs_) {
+                if (kind_of(key) != "insert") continue;
+                const auto channel = channel_of(key);
+                const auto slot = mapped(key);
+                if (!channel || !slot) continue;
+                const auto* chain = chain_of(*channel);
+                if (!chain || std::ranges::find(*chain, SlotId{*slot}, &Insert::id) == chain->end()) continue;
+                const auto owner = key.substr(0, key.find('/'));
+                owner_channel[owner] = *channel;
+                desired_by_owner[owner].emplace_back(parse<std::uint64_t>(fields.at("position")), *slot);
+                if (base_.contains(key) && ours_.contains(key)) shared_by_owner[owner].push_back(key);
+            }
+            for (auto& [owner, desired_pairs] : desired_by_owner) {
+                const auto channel = owner_channel[owner];
+                const auto& shared = shared_by_owner[owner];
+                const auto order_in = [&](const Entities& e) {
+                    std::vector<std::pair<std::uint64_t, std::string>> list;
+                    for (const auto& k : shared) list.emplace_back(parse<std::uint64_t>(e.at(k).at("position")), k);
+                    std::ranges::sort(list);
+                    std::vector<std::string> out;
+                    for (const auto& [p, k] : list) out.push_back(k);
+                    return out;
+                };
+                const auto ob = order_in(base_), oo = order_in(ours_), ot = order_in(theirs_);
+                if (ot != ob && ot != oo && oo != ob && !take_.contains(owner)) {
+                    plan_.conflicts.push_back({owner, "position", json_list(ob), json_list(oo), json_list(ot)});
+                    continue;
+                }
+                const bool theirs_changed_shared = (ot != ob && ot != oo);
+                const bool has_created = desired_pairs.size() > shared.size();
+                if (!theirs_changed_shared && !has_created) continue;
+                std::ranges::sort(desired_pairs);
+                std::vector<std::uint64_t> desired;
+                for (const auto& [p, sid] : desired_pairs) desired.push_back(sid);
+                apply_relative_order(
+                    desired,
+                    [&] {
+                        std::vector<std::uint64_t> slots;
+                        if (const auto* chain = chain_of(channel))
+                            for (const auto& ins : *chain) slots.push_back(ins.id.value);
+                        return slots;
+                    },
+                    [&](std::uint64_t sid, std::size_t pos) {
+                        step(owner, "inserts.move",
+                             {number("channel", channel), number("slot", sid), number("position", std::uint64_t{pos})});
+                    });
+            }
+        }
+
+        // 3. Pattern lane reordering, per pattern.
+        {
+            std::map<std::uint64_t, std::vector<std::string>> shared_by_pattern;
+            std::map<std::uint64_t, std::vector<std::pair<std::uint64_t, std::uint64_t>>> desired_by_pattern;
+            std::map<std::uint64_t, std::string> pattern_conflict_key;
+            for (const auto& [key, fields] : theirs_) {
+                if (kind_of(key) != "patternLane") continue;
+                const auto pat_id = mapped("pattern", fields.at("pattern"));
+                const auto lane_id = mapped(key);
+                if (!pat_id || !lane_id) continue;
+                const auto* pat = find_pattern(current_project(), PatternId{*pat_id});
+                if (!pat || std::ranges::find(pat->lanes, PatternLaneId{*lane_id}, &PatternLane::id) == pat->lanes.end())
+                    continue;
+                pattern_conflict_key[*pat_id] = "pattern:" + fields.at("pattern");
+                desired_by_pattern[*pat_id].emplace_back(parse<std::uint64_t>(fields.at("position")), *lane_id);
+                if (base_.contains(key) && ours_.contains(key)) shared_by_pattern[*pat_id].push_back(key);
+            }
+            for (auto& [pat_id, desired_pairs] : desired_by_pattern) {
+                const auto& conflict_key = pattern_conflict_key[pat_id];
+                const auto& shared = shared_by_pattern[pat_id];
+                const auto order_in = [&](const Entities& e) {
+                    std::vector<std::pair<std::uint64_t, std::string>> list;
+                    for (const auto& k : shared) list.emplace_back(parse<std::uint64_t>(e.at(k).at("position")), k);
+                    std::ranges::sort(list);
+                    std::vector<std::string> out;
+                    for (const auto& [p, k] : list) out.push_back(k);
+                    return out;
+                };
+                const auto ob = order_in(base_), oo = order_in(ours_), ot = order_in(theirs_);
+                if (ot != ob && ot != oo && oo != ob && !take_.contains(conflict_key)) {
+                    plan_.conflicts.push_back({conflict_key, "position", json_list(ob), json_list(oo), json_list(ot)});
+                    continue;
+                }
+                const bool theirs_changed_shared = (ot != ob && ot != oo);
+                const bool has_created = desired_pairs.size() > shared.size();
+                if (!theirs_changed_shared && !has_created) continue;
+                std::ranges::sort(desired_pairs);
+                std::vector<std::uint64_t> desired;
+                for (const auto& [p, lid] : desired_pairs) desired.push_back(lid);
+                apply_relative_order(
+                    desired,
+                    [&] {
+                        std::vector<std::uint64_t> lanes;
+                        if (const auto* pat = find_pattern(current_project(), PatternId{pat_id}))
+                            for (const auto& l : pat->lanes) lanes.push_back(l.id.value);
+                        return lanes;
+                    },
+                    [&](std::uint64_t lid, std::size_t pos) {
+                        step(conflict_key, "pattern-lanes.reorder",
+                             {number("pattern", pat_id), number("lane", lid), number("position", std::uint64_t{pos})});
+                    });
+            }
+        }
+    }
+
     // Three-way merge of one entity's fields; returns the fields whose value ours should take, or nothing when
     // the entity is unchanged by theirs or in conflict.
-    std::optional<Fields> merged(const std::string& key) {
+    std::optional<Fields> merged(const std::string& kind, const std::string& key) {
         const bool take = take_.contains(key);
+        const bool instrument_switched =
+            kind == "track" && at(theirs_, key, "instrument.type") != at(base_, key, "instrument.type");
         Fields result;
         std::set<std::string> names;
         for (const auto* entities : {&base_, &ours_, &theirs_})
@@ -207,7 +462,7 @@ private:
                 for (const auto& [name, value] : e->second) names.insert(name);
         bool conflict = false;
         for (const auto& name : names) {
-            if (name == "position") continue; // Order follows from additions and removals; see reordered().
+            if (name == "position") continue; // Order follows from additions, removals and reordered().
             const auto b = at(base_, key, name), o = at(ours_, key, name), t = at(theirs_, key, name);
             if (t == b || t == o) continue;
             if (o != b && !take) {
@@ -215,17 +470,30 @@ private:
                 conflict = true;
                 continue;
             }
-            if (t) result[name] = *t;
-            else issue(key, name, "A field removed by theirs is not combined yet");
+            if (t) {
+                result[name] = *t;
+            } else if (kind == "automation") {
+                result[name] = "";
+            } else if (kind == "audioItem" && name.starts_with("takes.")) {
+                result[name] = "";
+            } else if (instrument_switched &&
+                       (name.starts_with("instrument.parameter.") || name.starts_with("instrument.audio.") ||
+                        name == "instrument.opaque")) {
+                // Switching instrument type replaces the previous instrument's parameter set.
+            } else {
+                issue(key, name, "Field cannot be cleared by public operations");
+            }
         }
         if (conflict) return std::nullopt;
         return result;
     }
 
-    void entity(const std::string& kind, const std::string& key) {
-        handled_.insert(key);
+    void entity(const std::string& kind, const std::string& key, bool removals_phase) {
         const bool in_base = base_.contains(key), in_ours = ours_.contains(key), in_theirs = theirs_.contains(key);
-        if (in_base && !in_theirs) return remove(kind, key, in_ours);
+        const bool is_removal = in_base && !in_theirs;
+        if (is_removal != removals_phase) return;
+        handled_.insert(key);
+        if (is_removal) return remove(kind, key, in_ours);
         if (!in_base && in_theirs) {
             if (in_ours && ours_.at(key) == theirs_.at(key)) return; // Added identically on both sides.
             return add(kind, key);
@@ -233,82 +501,140 @@ private:
         if (!in_theirs || theirs_.at(key) == base_.at(key)) return;
         if (!in_ours) {
             if (!take_.contains(key)) plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
-            else issue(key, "", "Restoring an entity removed in ours is not combined yet");
+            else add(kind, key); // Restore theirs' entity when explicitly taken.
             return;
         }
-        if (const auto fields = merged(key); fields && !fields->empty()) change(kind, key, *fields);
+        if (const auto fields = merged(kind, key); fields && !fields->empty()) change(kind, key, *fields);
     }
 
     void remove(const std::string& kind, const std::string& key, bool in_ours) {
         if (!in_ours) return; // Removed on both sides.
+        if (removed_with_owner(kind, key)) return; // Owner removal handles both deletion and child-edit conflicts.
         if (ours_.at(key) != base_.at(key) && !take_.contains(key)) {
             plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
             return;
         }
-        if (removed_with_owner(key)) return; // Removing the owner removes it.
-        // Removing a track or source also removes what ours added to or changed in it: that is a conflict too.
+        // Removing a container also removes what ours added to or changed in it: that is a conflict too.
         if (const auto content = changed_content(key); content && !take_.contains(key)) {
             plan_.conflicts.push_back({key, *content, std::nullopt, json_quote("changed in ours"), std::nullopt});
             return;
         }
+        if (kind == "automation") return automation(key);
+        if (kind == "insert") {
+            const auto channel = channel_of(key);
+            const auto slot = mapped(key);
+            if (!channel || !slot) return;
+            step(key, "inserts.remove", {number("channel", *channel), number("slot", *slot)});
+            return;
+        }
+        if (kind == "patternLane") {
+            const auto pat = mapped("pattern", base_.at(key).at("pattern"));
+            const auto lane = mapped(key);
+            if (!pat || !lane) return;
+            step(key, "pattern-lanes.remove", {number("pattern", *pat), number("lane", *lane)});
+            return;
+        }
         const auto id = std::to_string(id_of(key));
         static const std::map<std::string, std::pair<std::string, std::string>> removals{
+            {"asset", {"assets.remove", "asset"}},
             {"tempo", {"tempo.remove-point", "point"}}, {"meter", {"meter.remove-point", "point"}},
+            {"group", {"groups.remove", "group"}},
             {"track", {"tracks.remove", "track"}}, {"source", {"sources.remove", "source"}},
             {"note", {"midi.remove-note", "note"}}, {"clip", {"clips.remove", "clip"}},
+            {"audioItem", {"audio-regions.remove", "region"}},
+            {"pattern", {"patterns.remove", "pattern"}},
             {"patternPlacement", {"pattern-placements.remove", "placement"}}};
-        if (kind == "automation") return automation(key);
         const auto removal = removals.find(kind);
-        if (removal == removals.end()) return issue(key, "", "Removing this kind of entity is not combined yet");
+        if (removal == removals.end()) return issue(key, "", "Entity cannot be removed by public operations");
         step(key, removal->second.first, {number(removal->second.second, id)});
     }
 
-    // The first entity of ours inside a track or source (its clips, notes, inserts, lanes, audio items or child
-    // tracks) that base does not hold as it is.
+    // The first entity of ours inside a container (track, source, group, insert or pattern) that base does not
+    // hold as it is.
     std::optional<std::string> changed_content(const std::string& owner) const {
-        const auto kind = owner.substr(0, owner.find(':'));
-        if (kind != "track" && kind != "source") return std::nullopt;
+        const auto kind = kind_of(owner);
+        const auto differs_from_base = [&](const std::string& key, const Fields& fields) {
+            const auto in_base = base_.find(key);
+            return in_base == base_.end() || in_base->second != fields;
+        };
+        if (kind == "insert") {
+            const auto prefix = owner.substr(0, owner.find('/')) + "/automation:" + std::to_string(id_of_slot(owner)) + ':';
+            for (const auto& [key, fields] : ours_)
+                if (key.starts_with(prefix) && differs_from_base(key, fields)) return key;
+            return std::nullopt;
+        }
+        if (kind != "track" && kind != "source" && kind != "group" && kind != "pattern") return std::nullopt;
         const auto id = std::to_string(id_of(owner));
         for (const auto& [key, fields] : ours_) {
             if (key == owner) continue;
-            const bool inside = key.starts_with(owner + '/') || at(ours_, key, kind) == id ||
-                                (kind == "track" && kind_of(key) == "track" && at(ours_, key, "parent") == id);
-            if (!inside) continue;
-            const auto in_base = base_.find(key);
-            if (in_base == base_.end() || in_base->second != fields) return key;
+            const bool inside =
+                key.starts_with(owner + '/') || at(ours_, key, kind) == id ||
+                (kind == "track" && kind_of(key) == "track" && at(ours_, key, "parent") == id) ||
+                (kind == "group" && kind_of(key) == "track" &&
+                 (at(ours_, key, "output") == id || at(ours_, key, "send") == id));
+            if (inside && differs_from_base(key, fields)) return key;
         }
         return std::nullopt;
     }
 
-    // Theirs added something inside a track or source that ours removed: a conflict, not a silent drop.
+    // Theirs added something inside a container that ours removed: a conflict, not a silent drop.
     bool owner_removed_by_ours(const std::string& key, const std::string& owner) {
         if (!base_.contains(owner) || ours_.contains(owner)) return false;
         plan_.conflicts.push_back({key, owner, std::nullopt, std::nullopt, json_quote("added in theirs")});
         return true;
     }
 
-    // True when theirs removed the entity's track or source as well.
-    bool removed_with_owner(const std::string& key) const {
+    // True when theirs removed an owning container whose deletion cascades to this entity.
+    bool removed_with_owner(const std::string& kind, const std::string& key) const {
         const auto gone = [&](const std::string& owner) { return base_.contains(owner) && !theirs_.contains(owner); };
-        if (const auto slash = key.find('/'); slash != std::string::npos) return gone(key.substr(0, slash));
-        for (const auto* field : {"source", "track"})
-            if (const auto value = at(base_, key, field)) {
-                const auto owner = std::string(field) + ':' + *value;
-                if (owner != key && gone(owner)) return true;
+        if (const auto slash = key.find('/'); slash != std::string::npos) {
+            const auto owner = key.substr(0, slash);
+            if (gone(owner)) return true;
+            if (const auto pos = key.find("/automation:"); pos != std::string::npos) {
+                const auto rest = key.substr(pos + 12);
+                const auto slot = rest.substr(0, rest.find(':'));
+                if (slot != "0" && gone(owner + "/slot:" + slot)) return true;
             }
+        }
+        if (kind == "note") {
+            if (const auto s = at(base_, key, "source"); s && gone("source:" + *s)) return true;
+        } else if (kind == "clip" || kind == "audioItem") {
+            if (const auto t = at(base_, key, "track"); t && gone("track:" + *t)) return true;
+        } else if (kind == "patternLane" || kind == "patternPlacement") {
+            if (const auto p = at(base_, key, "pattern"); p && gone("pattern:" + *p)) return true;
+        } else if (kind == "track") {
+            auto cur = at(base_, key, "parent");
+            while (cur && *cur != "0") {
+                const auto ancestor = "track:" + *cur;
+                if (gone(ancestor)) return true;
+                cur = at(base_, ancestor, "parent");
+            }
+        }
         return false;
     }
 
     void add(const std::string& kind, const std::string& key) {
         const auto& f = theirs_.at(key);
         const auto get = [&](const char* name) { return f.at(name); };
-        if (kind == "tempo") {
+        if (kind == "asset") {
+            issue(key, "", "Audio assets cannot be added without media bytes");
+        } else if (kind == "tempo") {
             if (const auto r = step(key, "tempo.add-point", {number("start", get("start")), number("milliBpm", get("milliBpm"))});
-                r && !r->created_timing.empty()) created(key, "tempo", r->created_timing.front());
+                r && !r->created_timing.empty()) {
+                created(key, "tempo", r->created_timing.front());
+                if (const auto ramp = f.find("ramp"); ramp != f.end() && ramp->second == "true")
+                    step(key, "tempo.set-ramp", {number("point", r->created_timing.front()), flag("ramp", ramp->second)});
+            }
         } else if (kind == "meter") {
             if (const auto r = step(key, "meter.add-point", {number("start", get("start")), number("numerator", get("numerator")),
                                                              number("denominator", get("denominator"))});
                 r && !r->created_timing.empty()) created(key, "meter", r->created_timing.front());
+        } else if (kind == "group") {
+            if (const auto r = step(key, "groups.add", {text("name", get("name"))}); r && !r->created.empty()) {
+                created(key, "group", r->created.front());
+                if (const auto g = f.find("gain"); g != f.end() && g->second != "0")
+                    step(key, "groups.set-gain", {number("group", r->created.front()), number("gain", g->second)});
+            }
         } else if (kind == "track") {
             if (const auto r = step(key, "tracks.add", {text("name", get("name"))}); r && !r->created.empty()) {
                 created(key, "track", r->created.front());
@@ -317,8 +643,29 @@ private:
                 Fields rest;
                 for (const auto& [name, value] : f)
                     if (name != "position" && (!fresh.contains(name) || fresh.at(name) != value)) rest[name] = value;
-                change(kind, key, rest, true);
+                if (!rest.empty()) change(kind, key, rest, true);
             }
+        } else if (kind == "insert") {
+            const auto owner = key.substr(0, key.find('/'));
+            if (owner != "master" && owner_removed_by_ours(key, owner)) return;
+            const auto channel = channel_of(key);
+            if (!channel) return issue(key, "", "The insert's channel is not in ours");
+            const auto r = step(key, "inserts.add", {number("channel", *channel), text("type", get("type")), number("value", get("value"))});
+            if (!r || r->created.empty()) return;
+            const auto mapped_owner = owner == "master" ? std::string("master")
+                                                        : owner.substr(0, owner.find(':')) + ':' + std::to_string(*channel);
+            created_insert(key, mapped_owner, r->created.front());
+            const auto fresh_key = mapped_owner + "/slot:" + std::to_string(r->created.front());
+            const auto fresh_all = index(*r->state.project);
+            const auto fresh_it = fresh_all.find(fresh_key);
+            Fields rest;
+            for (const auto& [name, value] : f) {
+                if (name == "position" || name == "type" || name == "value" || name == "state.type" || name == "state.schema")
+                    continue;
+                if (fresh_it == fresh_all.end() || !fresh_it->second.contains(name) || fresh_it->second.at(name) != value)
+                    rest[name] = value;
+            }
+            if (!rest.empty()) change(kind, key, rest, true);
         } else if (kind == "source") {
             if (const auto r = step(key, "sources.add", {text("name", get("name")), number("length", get("length"))});
                 r && !r->created_sources.empty()) created(key, "source", r->created_sources.front().value);
@@ -343,16 +690,49 @@ private:
             const auto clip = std::ranges::find(placed->clips, ClipId{r->created.front()}, &MidiClip::id);
             if (std::to_string(clip->length.value) != get("length"))
                 step(key, "clips.resize", {number("clip", r->created.front()), number("length", get("length"))});
+        } else if (kind == "audioItem") {
+            const auto track = mapped("track", get("track")), asset = mapped("asset", get("asset"));
+            if (owner_removed_by_ours(key, "track:" + get("track")) || owner_removed_by_ours(key, "asset:" + get("asset")))
+                return;
+            if (!track) return issue(key, "track", "The audio item's track is not in ours");
+            if (!asset) return issue(key, "asset", "The audio item's asset is not in ours");
+            const auto r = step(key, "audio-regions.add", {number("track", *track), number("asset", *asset),
+                                                           number("start", get("start")), number("offset", get("offset")),
+                                                           number("frames", get("frames"))});
+            if (!r || r->created.empty()) return;
+            created(key, "audioItem", r->created.front());
+            const auto fresh = index(*r->state.project).at("audioItem:" + std::to_string(r->created.front()));
+            Fields rest;
+            for (const auto& [name, value] : f) {
+                if (name == "track" || name == "asset" || name == "start" || name == "offset" || name == "frames") continue;
+                if (!fresh.contains(name) || fresh.at(name) != value) rest[name] = value;
+            }
+            if (!rest.empty()) change(kind, key, rest, true);
+        } else if (kind == "pattern") {
+            if (const auto r = step(key, "patterns.add", {text("name", get("name")), number("length", get("length"))});
+                r && !r->created.empty()) created(key, "pattern", r->created.front());
+        } else if (kind == "patternLane") {
+            const auto pat = mapped("pattern", get("pattern"));
+            const auto track = mapped("track", get("track"));
+            const auto source = mapped("source", get("source"));
+            if (owner_removed_by_ours(key, "pattern:" + get("pattern")) ||
+                owner_removed_by_ours(key, "track:" + get("track")) ||
+                (get("source") != "0" && owner_removed_by_ours(key, "source:" + get("source"))))
+                return;
+            if (!pat || !track || !source) return issue(key, "", "The pattern lane's pattern, track or source is not in ours");
+            if (const auto r = step(key, "pattern-lanes.add", {number("pattern", *pat), number("track", *track),
+                                                               text("name", get("name")), number("source", *source)});
+                r && !r->created.empty()) created(key, "patternLane", r->created.front());
         } else if (kind == "patternPlacement") {
-            // Patterns are not combined yet, so only a pattern that base, ours and theirs share can be placed.
             const auto pattern = mapped("pattern", get("pattern"));
-            if (!pattern) return issue(key, "pattern", "The placement's pattern is not shared with ours");
+            if (owner_removed_by_ours(key, "pattern:" + get("pattern"))) return;
+            if (!pattern) return issue(key, "pattern", "The placement's pattern is not in ours");
             if (const auto r = step(key, "pattern-placements.add", {number("pattern", *pattern), number("start", get("start"))});
                 r && !r->created.empty()) created(key, "patternPlacement", r->created.front());
         } else if (kind == "automation") {
             automation(key);
         } else {
-            issue(key, "", "Adding this kind of entity is not combined yet");
+            issue(key, "", "Entity cannot be added by public operations");
         }
     }
 
@@ -369,15 +749,23 @@ private:
 
     void automation(const std::string& key) {
         // key: owner/automation:slot:parameter, where owner is track:N, group:N or master.
+        const auto owner = key.substr(0, key.find('/'));
         const auto rest = key.substr(key.find("/automation:") + 12);
-        const auto slot = rest.substr(0, rest.find(':')), parameter = rest.substr(rest.find(':') + 1);
+        const auto slot_str = rest.substr(0, rest.find(':')), parameter = rest.substr(rest.find(':') + 1);
+        if (owner != "master" && owner_removed_by_ours(key, owner)) return;
         const auto channel = channel_of(key);
         if (!channel) return issue(key, "", "The lane's channel is not in ours");
-        if (slot != "0" && !ours_.contains(key.substr(0, key.find('/')) + "/slot:" + slot))
-            return issue(key, "", "The lane's insert is not in ours");
+        std::uint64_t mapped_slot = 0;
+        if (slot_str != "0") {
+            const auto slot_key = owner + "/slot:" + slot_str;
+            if (owner_removed_by_ours(key, slot_key)) return;
+            const auto resolved = mapped(slot_key);
+            if (!resolved) return issue(key, "", "The lane's insert is not in ours");
+            mapped_slot = *resolved;
+        }
         const auto lane = theirs_.find(key);
         const auto list = lane == theirs_.end() ? std::string("none") : sorted_points(lane->second);
-        step(key, "automation.set", {number("channel", *channel), number("slot", slot),
+        step(key, "automation.set", {number("channel", *channel), number("slot", mapped_slot),
                                      text("parameter", record_text(parameter)), {{"points", '"' + list + '"'}, list}});
     }
 
@@ -386,10 +774,6 @@ private:
         const auto owner = key.substr(0, key.find('/'));
         if (owner == "master") return 0;
         return mapped(owner);
-    }
-
-    static std::uint64_t id_of_slot(const std::string& key) {
-        return parse<std::uint64_t>(std::string_view(key).substr(key.find("/slot:") + 6));
     }
 
     // The device state an entity of theirs holds: a track's instrument or an insert's state.
@@ -408,6 +792,86 @@ private:
         }
         const auto insert = std::ranges::find(*chain, id_of_slot(key), [](const Insert& i) { return i.id.value; });
         return insert == chain->end() ? nullptr : &insert->state;
+    }
+
+    const AudioRegion* find_region(const Project& project, std::uint64_t id) const {
+        for (const auto& track : project.tracks)
+            for (const auto& r : track.regions)
+                if (r.id.value == id) return &r;
+        return nullptr;
+    }
+
+    // Synchronize takes, per-take gains and active take of an audio item in scratch_ to match theirs.
+    void sync_audio_takes(const std::string& key, std::uint64_t mapped_id) {
+        const auto* target = find_region(theirs_project_, id_of(key));
+        const auto* current = find_region(*scratch_.snapshot().project, mapped_id);
+        if (!target || !current) return;
+        auto target_all = all_takes(*target);
+        for (auto& t : target_all) {
+            const auto asset = mapped("asset", std::to_string(t.asset.value));
+            if (!asset) {
+                issue(key, "takes", "An audio take's asset is not in ours");
+                return;
+            }
+            t.asset = AudioAssetId{*asset};
+        }
+        const auto same_media = [](const AudioTake& a, const AudioTake& b) {
+            return a.asset == b.asset && a.offset == b.offset;
+        };
+        auto cur_all = all_takes(*current);
+        bool prefix_match = cur_all.size() <= target_all.size();
+        for (std::size_t i = 0; prefix_match && i < cur_all.size(); ++i)
+            prefix_match = same_media(cur_all[i], target_all[i]);
+        if (prefix_match) {
+            for (std::size_t i = cur_all.size(); i < target_all.size(); ++i)
+                step(key, "audio-regions.add-take",
+                     {number("region", mapped_id), number("asset", target_all[i].asset.value),
+                      number("offset", target_all[i].offset), number("select", std::uint64_t{0})});
+        } else {
+            // Check if target_all is a subsequence of cur_all (pure removals).
+            std::vector<std::size_t> remove_indices;
+            std::size_t ti = 0;
+            for (std::size_t ci = 0; ci < cur_all.size(); ++ci) {
+                if (ti < target_all.size() && same_media(cur_all[ci], target_all[ti])) ++ti;
+                else remove_indices.push_back(ci);
+            }
+            if (ti == target_all.size()) {
+                for (auto it = remove_indices.rbegin(); it != remove_indices.rend(); ++it)
+                    step(key, "audio-regions.remove-take",
+                         {number("region", mapped_id), number("index", std::uint64_t{*it}), number("others", std::uint64_t{0})});
+            } else {
+                // General fallback: keep 1 placeholder take, append all target takes, then drop the placeholder.
+                if (target_all.size() >= max_audio_takes) {
+                    issue(key, "takes", "Replacing all takes exceeds the 16-take capacity");
+                    return;
+                }
+                if (cur_all.size() > 1)
+                    step(key, "audio-regions.remove-take",
+                         {number("region", mapped_id), number("index", std::uint64_t{0}), number("others", std::uint64_t{1})});
+                for (const auto& t : target_all)
+                    step(key, "audio-regions.add-take",
+                         {number("region", mapped_id), number("asset", t.asset.value),
+                          number("offset", t.offset), number("select", std::uint64_t{0})});
+                step(key, "audio-regions.remove-take",
+                     {number("region", mapped_id), number("index", std::uint64_t{0}), number("others", std::uint64_t{0})});
+            }
+        }
+        // Reconcile per-take gain and active take index.
+        current = find_region(*scratch_.snapshot().project, mapped_id);
+        if (!current) return;
+        cur_all = all_takes(*current);
+        std::uint32_t active = current->take;
+        for (std::size_t i = 0; i < cur_all.size() && i < target_all.size(); ++i) {
+            if (cur_all[i].gain != target_all[i].gain) {
+                if (active != i) {
+                    step(key, "audio-regions.select-take", {number("region", mapped_id), number("index", std::uint64_t{i})});
+                    active = static_cast<std::uint32_t>(i);
+                }
+                step(key, "audio-regions.set-take-gain", {number("region", mapped_id), number("gain", target_all[i].gain)});
+            }
+        }
+        if (active != target->take)
+            step(key, "audio-regions.select-take", {number("region", mapped_id), number("index", std::uint64_t{target->take})});
     }
 
     // Device parameters among the fields, encoded from theirs' model so value types survive.
@@ -441,9 +905,13 @@ private:
         };
         if (kind == "project") {
             if (use({"masterGain"})) step(key, "master.set-gain", {number("gain", value("masterGain"))});
+            if (use({"name"})) issue(key, "name", "Project name cannot be changed by a transaction");
+        } else if (kind == "asset") {
+            if (use({"name"})) step(key, "assets.rename", {number("asset", *id), text("name", value("name"))});
         } else if (kind == "tempo") {
             if (use({"milliBpm"})) step(key, "tempo.edit-point", {number("point", *id), number("milliBpm", value("milliBpm"))});
             if (use({"start"})) step(key, "tempo.move-point", {number("point", *id), number("start", value("start"))});
+            if (use({"ramp"})) step(key, "tempo.set-ramp", {number("point", *id), flag("ramp", value("ramp"))});
         } else if (kind == "meter") {
             if (use({"numerator", "denominator"}))
                 step(key, "meter.edit-point", {number("point", *id), number("numerator", value("numerator")),
@@ -451,6 +919,7 @@ private:
             if (use({"start"})) step(key, "meter.move-point", {number("point", *id), number("start", value("start"))});
         } else if (kind == "group") {
             if (use({"gain"})) step(key, "groups.set-gain", {number("group", *id), number("gain", value("gain"))});
+            if (use({"name"})) issue(key, "name", "Group rename has no public operation");
         } else if (kind == "track") {
             if (use({"name"})) step(key, "tracks.rename", {number("track", *id), text("name", value("name"))});
             if (use({"gain"})) step(key, "tracks.set-gain", {number("track", *id), number("gain", value("gain"))});
@@ -473,26 +942,75 @@ private:
                     step(key, "routing.send", {number("track", *id), number("destination", *group), number("gain", value("sendGain"))});
                 else issue(key, "send", "The send group is not in ours");
             }
-            parameters(key, fields, left, "instrument.parameter.", [&](const std::string& parameter, const std::string& encoded) {
-                step(key, "devices.set-parameter", {number("track", *id), text("parameter", record_text(parameter)),
-                                                    {{"value", record_text(encoded)}, record_text(encoded)}});
-            });
+            if (use({"instrument.type"})) {
+                left.erase("instrument.schema");
+                // ADR-048: the reserved audio-only type is no provider, so it has its own operation.
+                if (const auto r = value("instrument.type") == record_text(std::string(audio_only_type))
+                                       ? step(key, "devices.remove-instrument", {number("track", *id)})
+                                       : step(key, "devices.assign-instrument", {number("track", *id), text("type", value("instrument.type"))})) {
+                    const auto fresh_track = index(*r->state.project).at("track:" + std::to_string(*id));
+                    Fields new_params;
+                    for (const auto& [name, val] : theirs_.at(key)) {
+                        if (name.starts_with("instrument.parameter.")) {
+                            left.erase(name);
+                            if (!fresh_track.contains(name) || fresh_track.at(name) != val) new_params[name] = val;
+                        } else if (name.starts_with("instrument.audio.")) {
+                            left.erase(name);
+                            if (!fresh_track.contains(name) || fresh_track.at(name) != val) {
+                                const auto binding = name.substr(17);
+                                if (const auto asset = mapped("asset", val))
+                                    step(key, "devices.bind-audio",
+                                         {number("track", *id), text("binding", record_text(binding)), number("asset", *asset)});
+                                else issue(key, name, "The bound audio asset is not in ours");
+                            }
+                        }
+                    }
+                    std::set<std::string> dummy;
+                    parameters(key, new_params, dummy, "instrument.parameter.",
+                               [&](const std::string& parameter, const std::string& encoded) {
+                                   step(key, "devices.set-parameter",
+                                        {number("track", *id), text("parameter", record_text(parameter)),
+                                         {{"value", record_text(encoded)}, record_text(encoded)}});
+                               });
+                }
+            } else {
+                parameters(key, fields, left, "instrument.parameter.",
+                           [&](const std::string& parameter, const std::string& encoded) {
+                               step(key, "devices.set-parameter",
+                                    {number("track", *id), text("parameter", record_text(parameter)),
+                                     {{"value", record_text(encoded)}, record_text(encoded)}});
+                           });
+                for (const auto& [name, val] : fields) {
+                    if (!name.starts_with("instrument.audio.")) continue;
+                    left.erase(name);
+                    const auto binding = name.substr(17);
+                    if (const auto asset = mapped("asset", val))
+                        step(key, "devices.bind-audio",
+                             {number("track", *id), text("binding", record_text(binding)), number("asset", *asset)});
+                    else issue(key, name, "The bound audio asset is not in ours");
+                }
+            }
+            if (use({"instrument.opaque"})) issue(key, "instrument.opaque", "Opaque plug-in state cannot be written by a transaction");
         } else if (kind == "insert") {
-            const auto slot = std::to_string(id_of_slot(key));
             const auto channel = channel_of(key);
             if (!channel) return issue(key, "", "The insert's channel is not in ours");
             if (use({"value"}))
-                step(key, "inserts.set", {number("channel", *channel), number("slot", slot), number("value", value("value"))});
+                step(key, "inserts.set", {number("channel", *channel), number("slot", *id), number("value", value("value"))});
             if (use({"bypass"}))
-                step(key, "inserts.bypass", {number("channel", *channel), number("slot", slot), flag("bypass", value("bypass"))});
+                step(key, "inserts.bypass", {number("channel", *channel), number("slot", *id), flag("bypass", value("bypass"))});
             parameters(key, fields, left, "state.parameter.", [&](const std::string& parameter, const std::string& encoded) {
-                step(key, "inserts.set-parameter", {number("channel", *channel), number("slot", slot),
+                step(key, "inserts.set-parameter", {number("channel", *channel), number("slot", *id),
                                                     text("parameter", record_text(parameter)),
                                                     {{"value", record_text(encoded)}, record_text(encoded)}});
             });
+            if (use({"state.opaque"})) issue(key, "state.opaque", "Opaque plug-in state cannot be written by a transaction");
         } else if (kind == "source") {
             if (use({"name"})) step(key, "sources.rename", {number("source", *id), text("name", value("name"))});
-            if (use({"length"})) step(key, "sources.resize", {number("source", *id), number("length", value("length"))});
+            if (use({"length"})) {
+                const auto* cur = find_source(*scratch_.snapshot().project, SourceId{*id});
+                if (!cur || std::to_string(cur->length.value) != value("length"))
+                    step(key, "sources.resize", {number("source", *id), number("length", value("length"))});
+            }
         } else if (kind == "note") {
             if (use({"start", "duration", "pitch", "velocity"}))
                 step(key, "midi.edit-note", {number("note", *id), number("start", value("start")), number("duration", value("duration")),
@@ -510,13 +1028,85 @@ private:
                 if (source) step(key, "clips.rebind-source", {number("clip", *id), number("source", *source)});
                 else issue(key, "source", "The clip's source is not in ours");
             }
+        } else if (kind == "audioItem") {
+            bool any_takes = false;
+            for (auto it = left.begin(); it != left.end();) {
+                if (*it == "take" || *it == "takeGain" || *it == "asset" || it->starts_with("takes.")) {
+                    any_takes = true;
+                    it = left.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            const bool only_take_gain = any_takes && fields.contains("takeGain") && !fields.contains("take") &&
+                                        !fields.contains("asset") &&
+                                        std::ranges::none_of(fields, [](const auto& p) { return p.first.starts_with("takes."); });
+            if (only_take_gain) {
+                step(key, "audio-regions.set-take-gain", {number("region", *id), number("gain", value("takeGain"))});
+            } else if (any_takes) {
+                sync_audio_takes(key, *id);
+                // If offset only changed because select-take switched takes, do not also trim.
+                if (const auto* cur = find_region(*scratch_.snapshot().project, *id);
+                    cur && left.contains("offset") && std::to_string(cur->offset) == value("offset")) {
+                    left.erase("offset");
+                }
+            }
+            const bool track_changed = use({"track"});
+            const bool trim_changed = use({"offset", "frames"});
+            const bool start_changed = use({"start"});
+            if (track_changed || (start_changed && !trim_changed)) {
+                const auto track = mapped("track", value("track"));
+                if (track)
+                    step(key, "audio-regions.move",
+                         {number("region", *id), number("track", *track), number("start", value("start"))});
+                else issue(key, "track", "The audio item's track is not in ours");
+            }
+            if (trim_changed) {
+                step(key, "audio-regions.trim",
+                     {number("region", *id), number("start", value("start")), number("offset", value("offset")),
+                      number("frames", value("frames"))});
+            }
+            if (use({"fadeIn", "fadeOut"})) {
+                step(key, "audio-regions.set-fades",
+                     {number("region", *id), number("fadeIn", value("fadeIn")), number("fadeOut", value("fadeOut"))});
+            } else if (trim_changed) {
+                if (const auto* cur = find_region(*scratch_.snapshot().project, *id)) {
+                    const auto want_in = value("fadeIn"), want_out = value("fadeOut");
+                    if (std::to_string(cur->fade_in) != want_in || std::to_string(cur->fade_out) != want_out)
+                        step(key, "audio-regions.set-fades",
+                             {number("region", *id), number("fadeIn", want_in), number("fadeOut", want_out)});
+                }
+            }
+            if (use({"gain", "muted", "reversed", "colour"}))
+                step(key, "audio-regions.set-properties",
+                     {number("region", *id), number("gain", value("gain")), flag("muted", value("muted")),
+                      flag("reversed", value("reversed")), number("colour", value("colour"))});
+            if (use({"group"}))
+                step(key, "audio-regions.set-group", {number("region", *id), number("group", value("group"))});
+        } else if (kind == "pattern") {
+            if (use({"name"})) step(key, "patterns.rename", {number("pattern", *id), text("name", value("name"))});
+            if (use({"length"})) step(key, "patterns.resize", {number("pattern", *id), number("length", value("length"))});
+        } else if (kind == "patternLane") {
+            const auto pat = mapped("pattern", value("pattern"));
+            if (!pat) return issue(key, "pattern", "The pattern lane's pattern is not in ours");
+            if (use({"name"}))
+                step(key, "pattern-lanes.rename",
+                     {number("pattern", *pat), number("lane", *id), text("name", value("name"))});
+            if (use({"track"})) {
+                const auto track = mapped("track", value("track"));
+                if (track)
+                    step(key, "pattern-lanes.bind-track",
+                         {number("pattern", *pat), number("lane", *id), number("track", *track)});
+                else issue(key, "track", "The pattern lane's track is not in ours");
+            }
+            if (use({"source"})) issue(key, "source", "Pattern lane source cannot be rebound by a public operation");
         } else if (kind == "patternPlacement") {
             if (use({"start"})) step(key, "pattern-placements.move", {number("placement", *id), number("start", value("start"))});
         } else if (kind == "automation") {
             left.clear();
             automation(key);
         }
-        for (const auto& name : left) issue(key, name, "This field is not combined yet");
+        for (const auto& name : left) issue(key, name, "Field has no public mutation operation");
     }
 
     Entities base_, ours_, theirs_;
@@ -528,7 +1118,6 @@ private:
 };
 
 void write_optional(std::ostream& out, const std::optional<std::string>& value) { out << value.value_or("null"); }
-
 
 // Device states as their providers read them: a sparse or older stored state and its expanded defaults are
 // the same music, so they must not differ in the three-way comparison.

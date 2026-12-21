@@ -23,7 +23,7 @@ enum Action {
     new_project = 1, open_project, save, save_as, export_wave,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
-    live_enable, live_review, live_revoke, live_disable, recover_project,
+    live_enable, live_review, live_review_import, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
@@ -31,7 +31,7 @@ enum Action {
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
-    typing_keys, record_keys,
+    typing_keys, record_keys, automation_lanes_view,
     example_action = 1000
 };
 
@@ -166,7 +166,9 @@ private:
 #ifdef _WIN32
     LiveSession live{state, transport};
     juce::String live_status;
+    std::string prompted_import_id;
     void review_connection();
+    void review_import();
 #endif
     Arrangement arrangement;
     PianoRoll roll;
@@ -310,6 +312,8 @@ private:
         rack_button{"Rack"}, notes_button{"Notes"};
     juce::Label project_title, playback_target;
     int lower_height{285};
+    // UX-006: the Piano Roll opens large and the docked mixer steps aside until it closes.
+    bool piano_open{};
     int rack_height{320};
     bool rack_positioned{};
     std::uint64_t current_generation{};

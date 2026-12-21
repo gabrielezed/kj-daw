@@ -24,8 +24,18 @@ public:
         juce::String scope_description() const;
     };
 
-    LiveSession(WorkspaceState& workspace, Transport& controller)
-        : state(workspace), transport(controller), audio(workspace.devices) {}
+    struct ImportRequest {
+        std::string id;
+        std::string label;
+        std::uint32_t pid{};
+        std::string path;
+        std::uint64_t bytes{};
+        std::string format;
+        std::string name;
+    };
+
+    LiveSession(WorkspaceState& workspace, Transport& controller);
+    ~LiveSession();
     void start();
     void stop();
     void tick();
@@ -33,6 +43,8 @@ public:
     bool drained() const { return audio.idle(); }
     void decide(const std::string& ticket, bool allow, bool write);
     std::optional<Pairing> pending() const;
+    void decide_import(const std::string& id, bool allow);
+    std::optional<ImportRequest> pending_import() const;
     juce::String status() const;
     juce::StringArray connections() const;
     bool enabled() const { return bool(pipe); }
@@ -45,6 +57,15 @@ private:
     using Clock = std::chrono::steady_clock;
     struct Request;
     struct Exchange;
+    struct PendingImport;
+    struct ImportOutcome {
+        std::string id;
+        std::string owner;
+        std::string state;
+        std::string error_code;
+        std::string error_message;
+        juce::var result;
+    };
     struct Grant {
         Pairing client;
         Clock::time_point expires;
@@ -67,6 +88,9 @@ private:
     std::string session_id;
     std::optional<Pairing> pairing;
     Clock::time_point pairing_deadline{};
+    std::unique_ptr<PendingImport> import_request;
+    Clock::time_point import_deadline{};
+    std::deque<ImportOutcome> import_outcomes;
     std::vector<Grant> grants;
     std::deque<LostGrant> lost;
     std::mutex mailbox_lock;
@@ -82,6 +106,8 @@ private:
 
     void synchronize();
     void remember_loss(const std::string& ticket, const char* reason);
+    void record_import_outcome(ImportOutcome outcome);
+    void drop_imports_for(const std::string& owner);
     std::string receive(std::string, std::uint32_t, const platform::LocalPipe::Cancelled&);
     juce::var dispatch(const Request&);
     juce::var history_result(const Request&, unsigned scopes);

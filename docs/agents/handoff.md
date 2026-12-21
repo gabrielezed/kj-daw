@@ -12,6 +12,8 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 - **HISTORY-002**: [ADR-041](../decisions/0041-semantic-project-diff.md) semantic diff done in headless (`diff`), live `history` and `kj_history` (`compare`); [ADR-042](../decisions/0042-three-way-combination.md) combination plan (`combine`) implemented in headless, live and `kj_history`. Next: reordering, insert chains and audio items.
 - **MIX-002** compensation: phase 1 done. Next are prepared epochs, loop-start priming, cascaded tails and timing invalidation ([ADR-031](../decisions/0031-serial-compensation-proposal.md)).
 
+- **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-006.
+
 ## Next candidates
 
 - SCRIPT-001 runtime evaluation, which needs an owner decision on the candidate runtimes.

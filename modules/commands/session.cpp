@@ -561,6 +561,7 @@ struct Apply {
         const auto replacement = devices.defaults(cmd.type);
         if (instrument.type != cmd.type || !devices.resolve(instrument)) instrument = replacement;
     }
+    void operator()(const RemoveInstrument& cmd) { get(project.tracks, cmd.track).instrument = audio_only_device; }
     void operator()(const SetDeviceParameter& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
         auto candidate = devices.effective(instrument, deferred);
@@ -917,6 +918,35 @@ struct Apply {
     void operator()(const RemoveClip& cmd) { erase(clips(cmd.clip), cmd.clip); }
     template<class Owner> void operator()(const InsertNote<Owner>& cmd) {
         source(cmd.owner).notes.push_back({{allocate()}, cmd.note});
+    }
+    static void validate_note_list(const MidiSource& clip, const std::vector<NoteData>& list, bool allow_empty) {
+        if (!allow_empty && list.empty())
+            throw Error(ErrorCode::invalid, "Note list must contain at least one note");
+        if (list.size() > max_bulk_notes)
+            throw Error(ErrorCode::limit, "Note list exceeds maximum of 8192 notes");
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const auto& n = list[i];
+            if (n.pitch > 127 || n.velocity == 0 || n.velocity > 127)
+                throw Error(ErrorCode::invalid, "Note at index " + std::to_string(i) + ": invalid MIDI pitch or velocity");
+            if (n.start.value < 0 || n.start.value > max_tick || n.duration.value <= 0 ||
+                n.duration.value > max_tick || n.start.value > max_tick - n.duration.value)
+                throw Error(ErrorCode::invalid, "Note at index " + std::to_string(i) + ": start or duration out of range");
+            if (n.start.value + n.duration.value > clip.length.value)
+                throw Error(ErrorCode::invalid, "Note at index " + std::to_string(i) + ": note does not fit in its MIDI source");
+        }
+    }
+    template<class Owner> void operator()(const InsertNotes<Owner>& cmd) {
+        auto& clip = source(cmd.owner);
+        validate_note_list(clip, cmd.notes, false);
+        clip.notes.reserve(clip.notes.size() + cmd.notes.size());
+        for (const auto& data : cmd.notes) clip.notes.push_back({{allocate()}, data});
+    }
+    template<class Owner> void operator()(const ReplaceNotes<Owner>& cmd) {
+        auto& clip = source(cmd.owner);
+        validate_note_list(clip, cmd.notes, true);
+        clip.notes.clear();
+        clip.notes.reserve(cmd.notes.size());
+        for (const auto& data : cmd.notes) clip.notes.push_back({{allocate()}, data});
     }
     template<class Owner> void operator()(const ShiftNotes<Owner>& cmd) {
         auto& clip = source(cmd.owner);

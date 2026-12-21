@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
 )
+
+var importPollInterval = 100 * time.Millisecond
 
 type definition struct {
 	description string
@@ -31,12 +34,14 @@ func (c *catalog) definitions() map[string]*definition {
 	for name, m := range c.methods {
 		prefix, suffix, _ := strings.Cut(name, ".")
 		switch {
-		case prefix == "session" || strings.HasPrefix(name, "api.discover") || name == "history.snapshot" || name == "history.invoke":
+		case prefix == "session" || strings.HasPrefix(name, "api.discover") || name == "history.snapshot" || name == "history.invoke" || name == "assets.import-status" || name == "assets.import-cancel":
 			continue
 		case m["queryKind"] != nil:
 			queries[get(m, "queryKind")] = m
 		case name == "history.discover":
 			defs["kj_history"] = c.historyTool()
+		case name == "assets.import":
+			defs["kj_assets_import"] = c.assetImportTool(m)
 		case m["sequence"] == "runtime":
 			controls[suffix] = m
 		case name == "render.submit" || name == "analysis.submit":
@@ -241,4 +246,68 @@ func (c *catalog) historyTool() *definition {
 		}
 		return c.client.Call(ctx, c.client.Session(), "history.invoke", strings.Join(append(parts, args...), " "), nil, sequence)
 	}}
+}
+
+// ADR-046: pass the path string through to KJ, which validates, confirms with
+// the musician, and decodes the file. Poll status so the single pipe never blocks.
+func (c *catalog) assetImportTool(m obj) *definition {
+	d := &definition{
+		description: "Request musician confirmation in KJ to import a local audio file as a project asset (" + get(m, "permission") + "). " + get(m, "parameters"),
+		props:       obj{},
+	}
+	for _, item := range list(m["fields"]) {
+		f := dict(item)
+		key := argument(f, false)
+		d.props[key] = schema(f)
+		if f["optional"] != true && f["default"] == nil {
+			d.required = append(d.required, key)
+		}
+	}
+	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
+		out, e := c.invoke(ctx, m, a, false)
+		if e != nil {
+			return nil, e
+		}
+		if get(out, "state") == "completed" {
+			return out, nil
+		}
+		if get(out, "state") != "pending" {
+			return nil, live.Fail("response")
+		}
+		importID := encode("digest", out["importId"])
+		if importID == "" {
+			return nil, live.Fail("response")
+		}
+		if c.methods["assets.import-status"] == nil {
+			return out, nil
+		}
+		session := get(a, "session")
+		ticker := time.NewTicker(importPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				if c.methods["assets.import-cancel"] != nil {
+					cancelCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+					_, _ = c.client.Call(cancelCtx, session, "assets.import-cancel", importID, nil, "")
+					cancel()
+				}
+				return nil, live.Fail("timeout")
+			case <-ticker.C:
+				status, err := c.client.Call(ctx, session, "assets.import-status", importID, nil, "")
+				if err != nil {
+					return nil, err
+				}
+				switch get(status, "state") {
+				case "pending":
+					continue
+				case "completed":
+					return status, nil
+				default:
+					return nil, live.Fail("response")
+				}
+			}
+		}
+	}
+	return d
 }
