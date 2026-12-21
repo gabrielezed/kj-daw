@@ -777,8 +777,8 @@ Project scramble(Project project, std::mt19937& random, const DeviceCatalog& dev
             const auto choice = random() % 3;
             record = choice == 2 ? "devices.remove-instrument " + track
                                  : "devices.assign-instrument " + track + (choice ? " \"kj.poly-synth\"" : " \"kj.reference-sine\"");
-            break;
         }
+        break;
         case 24: if (!tempos.empty()) record = "tempo.set-ramp " + pick(tempos) + " " + std::to_string(random() % 2); break;
         default:
             if (!assets.empty() && !tracks.empty()) {
