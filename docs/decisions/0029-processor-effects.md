@@ -15,3 +15,7 @@ The master bus has its own chain, `Project.master_inserts`, addressed as channel
 An open effect editor runs its own instance on the message thread. A lock-free tap copies the live input of the edited slot from the audio callback, and the editor processes that copy and discards the output, so plug-in meters and analyzers follow playback without sharing the real-time instance. Notifications raised by that processing alone are not treated as edits.
 
 Known limits: reported plug-in latency is not compensated, seek does not clear plug-in DSP state, an editor gesture re-prepares the plan and admitted plug-ins last for the session. Reconsider for plug-in delay compensation, sidechains and multichannel buses.
+
+## Native mix effects (#39)
+
+Register six independent retained processors from the [native mix package](../../providers/native/mix/mix.cpp) in the application catalog. Normalized continuous values follow the existing automation domain. Descriptions publish each physical mapping. Gate and Compressor use stereo-linked peaks. Filter selects low, band or high pass by thirds. EQ provides one bell per instance. Delay and Reverb allocate history at activation and clear off the audio thread. Their conservative ten-second tail may extend silent exports. Keep the memoryless Drive identity unchanged for saved projects. Revisit after listening and timing validation.

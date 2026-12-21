@@ -1,6 +1,6 @@
 # Native Sampler
 
-The application composition root registers `kj.sampler` at provider schema 2 ([ADR-035](../decisions/0035-sampler-editing.md)). Its controls are generated from the same descriptors consumed by the operation registry. The provider owns its parameters, channel handling, validation, interpolation, pitch mapping, loops, slices and envelope. It depends only on the device contracts.
+The application composition root registers `kj.sampler` at provider schema 3 ([ADR-035](../decisions/0035-sampler-editing.md)). Its controls are generated from the same descriptors consumed by the operation registry. The provider owns its parameters, channel handling, validation, interpolation, pitch mapping, loops, slices and envelope. It depends only on the device contracts.
 
 | Control | Default | Range |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ The application composition root registers `kj.sampler` at provider schema 2 ([A
 | Release | 30 ms | 0–10,000 ms, after note-off in Note-gated and Sustain loop |
 | Output Level | −6 dB | −60 to +12 dB |
 | Velocity Sensitivity | 100 % | 0 % ignores velocity, 100 % scales level by velocity/127 |
-| Slices | 1 | 1–64 equal slices of the selected region |
+| Slices | 1 | 1–64 slices of the selected region, equal by default |
 | Interpolation | Cubic | Linear or Cubic. Schema 1 projects migrate to Linear |
 
 Positions are percentages of the source frames; a value within a millionth of a frame of a whole frame snaps to it, so any frame is reachable. Start rounds down and end rounds up to whole frames. The loop is clipped to the selected region, and an empty intersection loops the whole region. Reverse also mirrors the loop.
@@ -30,11 +30,11 @@ The playback rate is `sourceRate / deviceRate × 2^(semitones / 12)` with `semit
 
 One-shot playback continues to the selected end, even after note-off, and ignores the release. Note-gated stops at the earlier of the selected end or note-off plus release. Sustain loop plays to the loop end, then repeats the loop while the key is held and through the release. Loop Crossfade blends the end of the loop with the material just before the loop start, so it is limited by the distance from the region start to the loop start. The amplitude envelope is linear attack, decay to sustain, and a linear release from the level at note-off. A note whose sustain is 0 ends after attack and decay. Velocity scales the linear amplitude by `1 − s + s × velocity / 127`, where `s` is the sensitivity.
 
-With Slices above 1, the selected region is divided into equal slices in source order. The root key plays slice 1, the next key slice 2 and so on; other keys are silent. Slices play at the root pitch plus transpose and fine tune, loop the whole slice in Sustain loop, and take the fades at their own edges.
+With Slices above 1 and both custom markers and Slice by Velocity off, the selected region is divided into equal slices in source order. The root key plays slice 1, the next key slice 2 and so on; other keys are silent. Slices play at the root pitch plus transpose and fine tune, loop the whole slice in Sustain loop, and take the fades at their own edges.
 
 Each occurrence has independent time, velocity and release. Offsets reconstruct the same playback on seek or excerpt. A note that exceeds the host's 120-second post-note limit at the requested pitch is rejected with a limit error. Local production export and retained analysis enforce their own output and voice-work budgets. [Local export](production-export.md#timing-and-storage) · [Retained analysis](render-analysis.md)
 
-Schema 1 states (start and end in permille, linear interpolation) migrate on load and render the same frames. Saving after an edit writes schema 2. The fixtures in `tests/fixtures` remain schema 1 and cover that migration.
+Schema 1 states (start and end in permille, linear interpolation) migrate on load and render the same frames. Saving after an edit writes schema 3. The fixtures in `tests/fixtures` remain schema 1 and cover that migration.
 
 Not available yet, because prepared notes carry no state between notes or blocks: filter, choke groups and voice limits, stereo output and pitch bend. See [ADR-035](../decisions/0035-sampler-editing.md).
 
@@ -62,3 +62,11 @@ With audio render and analyze scopes, choose `production-stereo` and render a pi
 Every Sampler control above, and its audio binding, is reachable through generic discovery, `devices.*` transactions, the `devices` and `resources` queries, candidate and committed render, persistence and shared history. No sampler-specific code exists in the registry, live gateway or MCP adapter. A frame-exact window uses `100 × frame / frames`; the provider snaps it to that frame for any source length. Interdependent bounds go in one batch in any order; the provider checks the final state (DEVICE-002). Every parameter publishes a description; loop bounds and crossfade publish that they act only in Sustain loop with one slice, release only in note-gated and Sustain loop, fade-out only without a loop and key tracking only with one slice; start and end, and the loop bounds, publish their ordering ([ADR-039](../decisions/0039-device-parameter-semantics.md)). Instrument parameters cannot be automated yet (AUTO-001), which discovery states. Root-note detection is two declared operations ([ADR-036](../decisions/0036-provider-semantic-operations.md)): the query `detect-root` estimates the played region's pitch (YIN over up to eight windows; note, cents, frequency and confidence) and the mutation `match-root` sets `root` and `fine` from it in one undoable edit. Both need a stable pitch and fail as `invalid` otherwise. Transient slicing, filters, choke groups and stereo output do not exist yet; when they do, they follow the [programmability contract](device-providers.md#programmability-contract) and, where they are more than parameters, [ADR-036](../decisions/0036-provider-semantic-operations.md).
 
 Verification: `[coverage]` in `tests/unit/coverage.cpp` builds a complete configuration of all 21 parameters through the text API, checks rejected values and cross-field violations, preview and commit equality, candidate and committed render, the public state read, save and reopen with identical state and audio, undo and redo, and exact frame windows for arbitrary lengths. `services/mcp/tests/assets_workflow.py` repeats the configuration, validation, candidate render, commit, undo and redo through an independent MCP client, with a desktop save and reopen in between.
+
+## Slice mapping (schema 3)
+
+With multiple slices and `velocity-slices` enabled, MIDI velocities 1–127 select consecutive slices by floor((velocity − 1) × slices / 127). Each semitone from Root transposes that slice. Set Velocity Sensitivity to zero for constant gain. Schemas 1 and 2 default to key selection.
+
+Use `devices.invoke` with `set-marker` and `index=i:1,position=f:35` to move the first interior boundary to 35% of the played region in source order. Query `slice-marker` with `index=i:1` for its position and custom flag. Read indices 1 through Slices minus one. Invoke `clear-markers` with `none` before changing the count or resetting parameters. This restores equal division. Positions follow the selected region when trimmed. Very short intervals can round to zero frames and play silence.
+
+`detect-slices` replaces markers and count on a region up to 120 seconds long. It takes the first 63 internal rises above twice the decaying peak envelope and the linear threshold (default 0.1), at least 25 ms apart. Preview and adjust boundaries before committing. A region without distinct internal attacks is rejected.

@@ -40,3 +40,5 @@ Check native float WAV, nonfinite sample rejection and mixed-codec import with u
 ## Audio regions and processor effects
 
 Format 10 ([ADR-028](../decisions/0028-audio-regions-and-track-order.md), [ADR-029](../decisions/0029-processor-effects.md)): migrate format 9 placements into one whole-file region and preserve their render. Reject overlapping, out-of-asset and unsorted regions. Verify region and clip splits, cross-track moves, trims and `tracks.move` with preview, undo, redo and reopen. For processor effects verify discovery, insert state round trips, missing providers as pass-through with preserved state, kernel/processor parameter separation, track and group lanes, bypass and reset, master chain round trips at channel 0, and a real VST3 effect through scan, admission, rendering, editor attachment and live input monitoring (`vst3-effect-workflow`).
+
+Test old Sampler schema 1 and 2 playback and schema 3 marker order, rejection, preview, history and reopen. Check native effect discovery, impulse responses, automation delivery and clearing. Compare streamed and contiguous transient results including stereo boundary attacks.

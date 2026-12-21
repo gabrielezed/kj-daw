@@ -248,7 +248,7 @@ TEST_CASE("A complete sampler configuration round trips through public operation
         {"fade-in", std::int32_t{2}}, {"fade-out", std::int32_t{3}}, {"reverse", true},
         {"root", std::int32_t{57}}, {"tune", std::int32_t{3}}, {"fine", std::int32_t{-25}}, {"keytrack", false},
         {"mode", std::int32_t{2}}, {"loop-start", position(2000, frames)}, {"loop-end", position(6000, frames)},
-        {"crossfade", std::int32_t{5}}, {"slices", std::int32_t{4}},
+        {"crossfade", std::int32_t{5}}, {"slices", std::int32_t{4}}, {"velocity-slices", true},
         {"attack", std::int32_t{10}}, {"decay", std::int32_t{20}}, {"sustain", 50.0}, {"release", std::int32_t{40}},
         {"level", -3.0}, {"velocity", std::int32_t{50}}, {"interpolation", std::int32_t{0}},
     };
@@ -259,6 +259,7 @@ TEST_CASE("A complete sampler configuration round trips through public operation
     std::string edit = "devices.assign-instrument " + t + " \"kj.sampler\"\n"
                        "devices.bind-audio " + t + " \"sample\" " + std::to_string(asset.value) + '\n';
     for (const auto& [id, value] : configuration) edit += set_parameter(track, id, value);
+    edit += "devices.invoke " + t + " \"set-marker\" \"index=i:2,position=f:60\"\n";
     edit += "sources.add-note " + s + " 0 1920 57 100\n"
             "sources.add-note " + s + " 1920 960 58 64\n"
             "clips.place-source " + s + ' ' + t + " \"Phrase\" 0\n";
@@ -278,7 +279,7 @@ TEST_CASE("A complete sampler configuration round trips through public operation
     // Inspect: the public state query reports the provider, schema, binding and every value exactly.
     const auto& instrument = track_named(*committed.state.project, "Sampler").instrument;
     CHECK(instrument.type == "kj.sampler");
-    CHECK(instrument.schema == 2);
+    CHECK(instrument.schema == 3);
     CHECK(bound_audio_asset(instrument, "sample") == asset);
     std::ostringstream state;
     write_instrument_state(state, catalog, instrument, false, true);
@@ -318,7 +319,8 @@ TEST_CASE("A complete sampler configuration round trips through public operation
     CHECK_THROWS_AS(session.preview(revision, inverted), Error);
     CHECK_THROWS_AS(session.commit(revision, inverted), Error);
     // Resetting and then narrowing in the same batch is checked against the final state only.
-    const auto reset = session.preview(revision, batch("devices.reset-parameters " + t + '\n' +
+    const auto reset = session.preview(revision, batch("devices.invoke " + t + " \"clear-markers\" \"none\"\n" +
+                                                       "devices.reset-parameters " + t + '\n' +
                                                        set_parameter(track, "end", position(10, frames)) +
                                                        set_parameter(track, "start", position(5, frames))));
     CHECK(*device_value(track_named(*reset.state.project, "Sampler").instrument, "start") == ParameterValue{position(5, frames)});

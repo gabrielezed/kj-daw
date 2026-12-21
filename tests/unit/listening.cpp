@@ -85,7 +85,7 @@ TEST_CASE("Listening reports null for silence and rejects bad requests", "[audio
     CHECK_FALSE(value(result.whole, "bands.centroidHz"));
     CHECK_FALSE(value(result.whole, "stereo.correlation"));
     // Compared as a bool: Catch2's string_view printer is not linked in every configuration.
-    const bool all_in_order = result.analyzers == std::vector<std::string_view>{"loudness", "bands", "stereo"};
+    const bool all_in_order = result.analyzers == std::vector<std::string_view>{"loudness", "bands", "stereo", "transients"};
     CHECK(all_in_order);
 
     CHECK_THROWS_AS(parse_listening_analyzers("loudness,nope"), Error);
@@ -202,6 +202,21 @@ TEST_CASE("Listening streams give the same result for any chunking", "[audio]") 
     CHECK_THROWS_AS(ListeningStream(analyzers, rate, 2).finish({}), Error);
     ListeningStream odd(analyzers, rate, 2);
     CHECK_THROWS_AS(odd.feed(samples.first(3)), Error);
+}
+
+TEST_CASE("Transient estimates attribute a stereo hit once across adjacent ranges", "[audio]") {
+    OfflineAudio audio{rate, {}, std::vector<std::int16_t>(rate * 2), true};
+    audio.stereo[0] = 32000;
+    audio.stereo[2] = 31000;
+    audio.stereo[rate + 1] = -32768;
+    audio.stereo[rate + rate / 2] = 300;
+    const ListeningSegment ranges[]{{{0, rate / 2}, 0, 1, 1}, {{rate / 2, rate}, 1, 2, 2}};
+    const auto heard = run(audio, "transients", ranges);
+    CHECK(value(heard.whole, "transients.count") == 2);
+    for (const auto& segment : heard.segments) {
+        CHECK(value(segment, "transients.count") == 1);
+        CHECK(value(segment, "transients.perSecond") == 2);
+    }
 }
 
 TEST_CASE("Listening loudness excludes incomplete trailing sub-blocks from gating windows", "[audio]") {
