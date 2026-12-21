@@ -204,7 +204,8 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
             instrument->audio_bindings.size() > device_max_audio_bindings ||
             instrument->post_note_seconds > device_max_tail_seconds ||
             !instrument->schema || instrument->parameters.size() > (instrument->sparse_parameters ? device_max_descriptors : device_max_parameters) ||
-            std::ranges::count(instruments_, instrument->id, &InstrumentProvider::id) != 1)
+            std::ranges::count(instruments_, instrument->id, &InstrumentProvider::id) != 1 ||
+            instrument->id == audio_only_type)
             throw Error(ErrorCode::invalid, "Invalid instrument registration");
         std::unordered_set<std::string_view> ids;
         for (const auto& parameter : instrument->parameters) {
@@ -257,7 +258,8 @@ const EffectProvider* DeviceCatalog::effect(std::string_view id) const noexcept 
 
 void DeviceCatalog::register_effect(const EffectProvider& p) {
     if (!valid_device_id(p.id) || !valid_name(p.name) || !valid_name(p.control) || !p.prepare ||
-        p.minimum > p.initial || p.maximum < p.initial || effect(p.id) || find(p.id) || processor_effect(p.id))
+        p.minimum > p.initial || p.maximum < p.initial || effect(p.id) || find(p.id) || processor_effect(p.id) ||
+        p.id == audio_only_type)
         throw Error(ErrorCode::invalid, "Invalid or duplicate effect descriptor");
     effects_.push_back(&p);
 }
@@ -446,6 +448,7 @@ const ParameterValue* device_value(const DeviceState& state, std::string_view id
 
 std::string device_label(const DeviceCatalog& catalog, const DeviceState& state) {
     if (const auto* provider = catalog.resolve(state)) return std::string(provider->name);
+    if (audio_only(state)) return "Audio only";
     return state.type.empty() ? "No instrument available" : "Unavailable: " + state.type;
 }
 

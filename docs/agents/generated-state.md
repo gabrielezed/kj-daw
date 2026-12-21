@@ -22,7 +22,7 @@ Older profiles stay for older clients. New clients use the widest.
 | `discover-devices` | 46 | 1 |
 | `discover-assets` | 49 | 3 |
 | `discover-patterns` | 64 | 7 |
-| `discover-routing` | 103 | 8 |
+| `discover-routing` | 104 | 8 |
 
 ## Operations in `discover-routing`
 
@@ -30,7 +30,7 @@ Older profiles stay for older clients. New clients use the widest.
 - **audio-regions**: add, add-take, glue, move, remove, remove-take, select-take, set-fades, set-group, set-properties, set-take-gain, split, trim
 - **automation**: add-points, remove-range, replace-range, set
 - **clips**: add, duplicate, duplicate-linked, make-unique, move, place-source, rebind-source, remove, rename, resize, split
-- **devices**: assign-instrument, bind-audio, invoke, reset-parameters, set-parameter
+- **devices**: assign-instrument, bind-audio, invoke, remove-instrument, reset-parameters, set-parameter
 - **groups**: add, remove, set-gain
 - **inserts**: add, bypass, invoke, move, remove, set, set-parameter
 - **master**: set-gain
@@ -87,4 +87,4 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 
 ## Desktop actions
 
-The desktop constructs 89 command types; 85 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.
+The desktop constructs 90 command types; 86 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.

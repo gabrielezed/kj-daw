@@ -561,6 +561,21 @@ TEST_CASE("Combination combines patterns, lanes, instrument assignment, tempo ra
         CHECK(std::ranges::any_of(conflict.conflicts, [&](const CombineConflict& c) {
             return c.entity == "track:" + track && c.field == "instrument.type";
         }));
+
+        // ADR-048: clearing the instrument, on an existing track and on one that theirs added, and restoring one.
+        const auto silent = edit_app(b, "devices.remove-instrument " + track + "\ntracks.add \"Audio\"\n");
+        const auto cleared = edit_app(silent, "devices.remove-instrument " + std::to_string(silent.tracks.back().id.value) + "\n");
+        const auto clear_plan = combine_projects(b, b, cleared, {}, devices);
+        INFO(plan_text(clear_plan));
+        CHECK(clear_plan.conflicts.empty());
+        CHECK(clear_plan.unsupported.empty());
+        const auto cleared_merge = apply_plan(b, clear_plan, devices);
+        CHECK(audio_only(cleared_merge.tracks.front().instrument));
+        CHECK(audio_only(cleared_merge.tracks.back().instrument));
+        const auto restored = edit_app(cleared, "devices.assign-instrument " + track + " \"kj.poly-synth\"\n");
+        const auto restore_plan = combine_projects(cleared, cleared, restored, {}, devices);
+        CHECK(restore_plan.unsupported.empty());
+        CHECK(diff_projects(apply_plan(cleared, restore_plan, devices), restored).changes.empty());
     }
 
     // 3. Tempo ramps and competing ramp conflict.
@@ -757,7 +772,13 @@ Project scramble(Project project, std::mt19937& random, const DeviceCatalog& dev
         case 20: if (!lanes.empty() && !tracks.empty()) { const auto& [p, l] = pick(lanes); record = "pattern-lanes.bind-track " + p + " " + l + " " + pick(tracks); } break;
         case 21: if (!lanes.empty()) { const auto& [p, l] = pick(lanes); record = "pattern-lanes.reorder " + p + " " + l + " 0"; } break;
         case 22: if (!patterns.empty()) record = "pattern-placements.add " + pick(patterns) + " " + tick(); break;
-        case 23: if (!tracks.empty()) record = "devices.assign-instrument " + pick(tracks) + (random() % 2 ? " \"kj.poly-synth\"" : " \"kj.reference-sine\""); break;
+        case 23: if (!tracks.empty()) {
+            const auto track = pick(tracks);
+            const auto choice = random() % 3;
+            record = choice == 2 ? "devices.remove-instrument " + track
+                                 : "devices.assign-instrument " + track + (choice ? " \"kj.poly-synth\"" : " \"kj.reference-sine\"");
+            break;
+        }
         case 24: if (!tempos.empty()) record = "tempo.set-ramp " + pick(tempos) + " " + std::to_string(random() % 2); break;
         default:
             if (!assets.empty() && !tracks.empty()) {

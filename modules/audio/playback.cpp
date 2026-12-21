@@ -126,7 +126,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         const auto channel = plan.tracks.size();
         const auto prepare_notes = [&] {
             const auto placements = schedule.find(track.id);
-            if (placements == schedule.end()) return;
+            if (placements == schedule.end() || audio_only(track.instrument)) return;
             const auto* provider = devices.resolve(track.instrument);
             if (!provider) {
                 plan.unavailable.push_back(track.id);

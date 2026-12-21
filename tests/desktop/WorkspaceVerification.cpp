@@ -603,6 +603,19 @@ bool Workspace::verify_production(const juce::File& folder) {
         auto* mute = control<juce::TextButton>(mixer, "Mute");
         auto* solo = control<juce::TextButton>(mixer, "Solo");
         require(gain && pan && master && mute && solo, "Mixer controls are missing");
+        {
+            // UX-006: a short mixer turns each volume fader into a knob beside the pan knob, then back.
+            const auto full = mixer.getBounds();
+            mixer.setBounds(full.withHeight(250));
+            require(gain->getSliderStyle() == juce::Slider::RotaryHorizontalVerticalDrag &&
+                    master->getSliderStyle() == juce::Slider::RotaryHorizontalVerticalDrag,
+                    "A short mixer kept its faders");
+            require(gain->getHeight() >= 40 && gain->getX() > pan->getX() && gain->getY() == pan->getY(),
+                    "The volume knob is not beside the pan knob");
+            require(image(mixer, run.getChildFile("mixer-compact.png"), 1), "Compact mixer capture failed");
+            mixer.setBounds(full);
+            require(gain->getSliderStyle() == juce::Slider::LinearVertical, "A tall mixer did not restore its faders");
+        }
         const auto base = state.view.revision;
         gain->onDragStart();
         gain->setValue(-10, juce::sendNotificationSync);
@@ -949,6 +962,73 @@ bool Workspace::verify_production(const juce::File& folder) {
             require(!conductor_button.isVisible(), "The Conductor button is still shown");
             timerCallback();
             require(image(*this, run.getChildFile("layout-engineer.png"), 1), "Sound Engineer capture failed");
+            {
+                // UX-004: a drag from empty lane space draws a dashed rectangle and selects every item it touches,
+                // across tracks, without changing the project.
+                const auto revision = state.view.revision;
+                std::size_t items = 0, owners = 0;
+                for (const auto& t : state.view.project->tracks) {
+                    items += t.clips.size() + t.regions.size();
+                    owners += !t.clips.empty() || !t.regions.empty();
+                }
+                require(owners >= 2, "The rubber-band check needs items on two tracks");
+                const juce::Point<int> from{header_width + 1, arrangement.getHeight() - 16};
+                const juce::Point<int> to{arrangement.getWidth() - 4, ruler_height + 2};
+                arrangement.mouseDown(mouse(arrangement, from));
+                arrangement.mouseDrag(mouse(arrangement, to, 1, from, true));
+                require(image(arrangement, run.getChildFile("rubber-band.png"), 1), "Rubber-band capture failed");
+                arrangement.mouseUp(mouse(arrangement, to, 1, from, true));
+                const auto picked = state.selection.clips.size() + state.selection.regions.size();
+                require(picked >= 2 && picked <= items && state.view.revision == revision,
+                        "The rubber band did not select items across tracks");
+                arrangement.mouseDown(mouse(arrangement, from));
+                arrangement.mouseUp(mouse(arrangement, from));
+                require(state.selection.clips.empty() && state.selection.regions.empty(),
+                        "A click on empty space kept the rubber-band selection");
+            }
+            {
+                // UX-005: automation lanes sit below their track; a click in a lane adds a breakpoint through the
+                // public automation operation, and hiding the lanes restores the plain layout.
+                require(!arrangement.conductor && !arrangement.show_pattern_lane, "Unexpected rows above the tracks");
+                const auto& first = state.view.project->tracks.front();
+                const auto owner = first.id;
+                require(first.automation.empty(), "The lane check expects a track without automation");
+                state.commit({SetAutomation{owner.value, {}, "gain", {{{0}, -600}, {{4 * ticks_per_quarter}, 0}}}});
+                dispatch(automation_lanes_view);
+                require(arrangement.automation_lanes, "Automation lanes did not open");
+                const auto revision = state.view.revision;
+                const auto lane_y = ruler_height + arrangement.lane_height + Arrangement::band_height / 2;
+                const juce::Point<int> point{header_width + 300, lane_y};
+                arrangement.mouseDown(mouse(arrangement, point));
+                arrangement.mouseUp(mouse(arrangement, point));
+                const auto& lane = state.view.project->tracks.front().automation;
+                require(state.view.revision == revision + 1 && lane.size() == 1 && lane.front().points.size() == 3,
+                        "A click in the automation lane did not add one breakpoint");
+                require(image(arrangement, run.getChildFile("automation-lanes.png"), 1), "Automation lane capture failed");
+                dispatch(automation_lanes_view);
+                require(!arrangement.automation_lanes, "Automation lanes did not close");
+                dispatch(undo);
+                dispatch(undo);
+                require(state.view.project->tracks.front().automation.empty(), "Automation lane edits did not undo");
+            }
+            {
+                // UX-006: opening the Piano Roll gives it most of the height and hides the docked mixer until it closes.
+                const ClipId focus{state.commit({AddClip{drums, "Focus", {}, {4 * ticks_per_quarter}}}).front()};
+                state.selection.choose(drums, focus, false);
+                state.selection.piano = true;
+                state.publish();
+                if (show_piano) dispatch(piano_view);
+                dispatch(piano_view);
+                require(show_piano && roll.isVisible() && !mixer.isVisible() && dock_mixer,
+                        "The Piano Roll did not replace the docked mixer");
+                require(roll.getHeight() >= getHeight() * 2 / 5, "The Piano Roll did not open large");
+                require(image(*this, run.getChildFile("piano-focus.png"), 1), "Piano Roll focus capture failed");
+                dispatch(piano_view);
+                require(!roll.isVisible() && mixer.isVisible(), "Closing the Piano Roll did not restore the mixer");
+                state.selection.choose(drums, {}, false);
+                dispatch(undo);
+                state.publish();
+            }
             show_fx(0);
             require(fx_window && fx_chain.isShowing() && fx_chain.channel() == 0, "The master FX chain did not open");
             require(image(fx_chain, run.getChildFile("fx-master.png"), 1), "Master FX capture failed");
@@ -1071,7 +1151,7 @@ bool Workspace::verify(const juce::File& folder) {
             require(*result.state.project == *state.view.project, ("GUI/API mismatch: " + line).c_str());
         };
         dispatch(add_track);
-        api("tracks.add \"Track 1\"");
+        api("tracks.add \"Track 1\"\ndevices.remove-instrument 1");
         const juce::Point<int> lane{header_width + 4, ruler_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane, 2));
         require(state.view.project->tracks.front().clips.size() == 1, "Arrangement create failed");
@@ -1186,7 +1266,7 @@ bool Workspace::verify(const juce::File& folder) {
         require(state.view.revision == quantized, "Quantize no-op created a revision");
         const auto clip_id = state.selection.clip;
         dispatch(add_track);
-        api("tracks.add \"Track 2\"");
+        api("tracks.add \"Track 2\"\ndevices.remove-instrument " + std::to_string(state.selection.track.value));
         const auto moved = juce::Point<int>{header_width + 56, ruler_height + arrangement.lane_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane));
         const auto move_base = state.view.revision;

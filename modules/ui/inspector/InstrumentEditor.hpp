@@ -96,6 +96,10 @@ public:
         addAndMakeVisible(original);
         original.onClick = [this] { if (open_original) open_original(track); };
         type.onChange = [this] {
+            if (type.getSelectedId() == audio_only_item) {
+                apply(RemoveInstrument{track});
+                return;
+            }
             const auto id = static_cast<std::size_t>(type.getSelectedId());
             if (id == 0 || id > available.size() + offered.size()) return;
             auto chosen = id <= available.size() ? std::string(available[id - 1]->id) : offered[id - available.size() - 1].type;
@@ -120,11 +124,14 @@ public:
             available = instruments;
             offered = std::move(pending);
             type.clear(juce::dontSendNotification);
+            item_count = 0;
+            type.addItem("None (audio only)", audio_only_item);
+            type.addSeparator();
             for (const auto* entry : available)
-                type.addItem(juce::String(std::string(entry->name)), type.getNumItems() + 1);
+                type.addItem(juce::String(std::string(entry->name)), ++item_count);
             if (!offered.empty()) type.addSectionHeading("Plug-ins, load when chosen");
             for (const auto& offer : offered)
-                type.addItem(juce::String(offer.name), type.getNumItems() + 1);
+                type.addItem(juce::String(offer.name), ++item_count);
         }
         const auto& tracks = state.view.project->tracks;
         const auto found = std::ranges::find(tracks, track, &Track::id);
@@ -138,8 +145,10 @@ public:
                 catch (const Error&) { provider = nullptr; }
             }
         }
-        type.setEnabled(found != tracks.end() && (!available.empty() || !offered.empty()));
-        if (provider) {
+        type.setEnabled(found != tracks.end());
+        if (found != tracks.end() && audio_only(found->instrument)) {
+            type.setSelectedId(audio_only_item, juce::dontSendNotification);
+        } else if (provider) {
             const auto selected = std::ranges::find(available, provider);
             type.setSelectedId(static_cast<int>(selected - available.begin()) + 1, juce::dontSendNotification);
         } else {
@@ -261,6 +270,9 @@ private:
     };
     static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8,
                          editor_width = 780, chrome_height = 124;
+    // Instruments and offers use IDs 1..N in list order; the audio-only choice sits outside that range.
+    static constexpr int audio_only_item = 1 << 20;
+    int item_count{};
     WorkspaceState& state;
     Theme& theme;
     TrackId track{};

@@ -944,7 +944,10 @@ private:
             }
             if (use({"instrument.type"})) {
                 left.erase("instrument.schema");
-                if (const auto r = step(key, "devices.assign-instrument", {number("track", *id), text("type", value("instrument.type"))})) {
+                // ADR-048: the reserved audio-only type is no provider, so it has its own operation.
+                if (const auto r = value("instrument.type") == record_text(std::string(audio_only_type))
+                                       ? step(key, "devices.remove-instrument", {number("track", *id)})
+                                       : step(key, "devices.assign-instrument", {number("track", *id), text("type", value("instrument.type"))})) {
                     const auto fresh_track = index(*r->state.project).at("track:" + std::to_string(*id));
                     Fields new_params;
                     for (const auto& [name, val] : theirs_.at(key)) {

@@ -33,9 +33,9 @@ class Mixer final : public juce::Component {
             gain.setRange(silent_gain / 100.0, max_gain / 100.0, 0.01);
             gain.setDoubleClickReturnValue(true, 0);
             gain.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 84, 23);
-            gain.textFromValueFunction = [](double value) -> juce::String {
-                if (value < min_gain / 100.0) return "-inf dB";
-                return juce::String(value, 2) + " dB";
+            gain.textFromValueFunction = [this](double value) -> juce::String {
+                if (value < min_gain / 100.0) return compact ? "-inf" : "-inf dB";
+                return compact ? juce::String(value, 1) : juce::String(value, 2) + " dB";
             };
             gain.valueFromTextFunction = [](const juce::String& value) {
                 return value.containsIgnoreCase("inf") ? silent_gain / 100.0 : value.getDoubleValue();
@@ -137,6 +137,21 @@ class Mixer final : public juce::Component {
             auto switches = area.removeFromTop(26);
             mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
             solo.setBounds(switches.reduced(1, 0));
+            // A short strip has no room for the fader: the volume becomes a knob beside the pan knob.
+            set_compact(area.getHeight() - 47 - 22 < compact_below);
+            if (compact) {
+                auto knobs = area.removeFromTop(58);
+                pan_label = knobs.removeFromTop(11);
+                const bool panning = !is_group && id.value != 0;
+                auto volume = panning ? knobs.removeFromRight(knobs.getWidth() / 2) : knobs;
+                gain_label = volume.withHeight(11).translated(0, -11);
+                gain.setBounds(volume.withSizeKeepingCentre(std::min(volume.getWidth(), 56), 46));
+                if (panning) pan.setBounds(knobs.withSizeKeepingCentre(std::min(knobs.getWidth(), 56), 46));
+                peak_label = area.removeFromTop(22);
+                meters = {};
+                return;
+            }
+            gain_label = {};
             auto pan_row = area.removeFromTop(47);
             pan_label = pan_row.removeFromTop(11);
             pan.setBounds(pan_row.withSizeKeepingCentre(std::min(pan_row.getWidth(), 82), 34));
@@ -144,6 +159,8 @@ class Mixer final : public juce::Component {
             gain.setBounds(area);
             meters = area.withTrimmedLeft(43).withTrimmedBottom(24).reduced(0, 8);
         }
+
+        bool is_compact() const noexcept { return compact; }
 
         void paint(juce::Graphics& g) override {
             const auto& p = mixer.theme.colors;
@@ -162,7 +179,9 @@ class Mixer final : public juce::Component {
             else line("OUT  " + route, 106, p.ink);
             if (master_strip) line("STEREO", 106, p.muted);
             else if (!is_group && pan.isVisible())
-                text(g, "PAN", pan_label, p.muted, 10, true, juce::Justification::centred);
+                text(g, "PAN", compact ? pan_label.withTrimmedRight(pan_label.getWidth() / 2) : pan_label,
+                     p.muted, 10, true, juce::Justification::centred);
+            if (compact) text(g, "VOL", gain_label, p.muted, 10, true, juce::Justification::centred);
             const auto high_water = std::max(held.left, held.right);
             const bool overload = reading.clipping || high_water > 1.0f;
             line(overload ? "CLIP" : high_water > 0.001f ? juce::String(20 * std::log10(high_water), 1) + " dB" : "-inf dB",
@@ -184,6 +203,7 @@ class Mixer final : public juce::Component {
                     g.fillRect(r.getX(), y, r.getWidth(), 2);
                 }
             };
+            if (meters.isEmpty()) return;
             auto box = meters;
             auto scale = box.removeFromRight(18);
             scale.removeFromBottom(15);
@@ -224,7 +244,31 @@ class Mixer final : public juce::Component {
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
             pan{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxRight};
         std::optional<Revision> gain_gesture, pan_gesture;
-        juce::Rectangle<int> meters, peak_label, pan_label;
+        juce::Rectangle<int> meters, peak_label, pan_label, gain_label;
+        static constexpr int compact_below = 96;
+        bool compact{};
+
+        void set_compact(bool value) {
+            if (compact == value) return;
+            compact = value;
+            const auto rotary = [](juce::Slider& knob) {
+                knob.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+                knob.setMouseDragSensitivity(160);
+            };
+            gain.updateText();
+            if (compact) {
+                gain.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+                rotary(gain);
+                gain.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 46, 16);
+                gain.setTooltip("Volume. Drag up or down, double-click for 0 dB.");
+                pan.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 42, 16);
+            } else {
+                gain.setSliderStyle(juce::Slider::LinearVertical);
+                gain.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 84, 23);
+                gain.setTooltip({});
+                pan.setTextBoxStyle(juce::Slider::TextBoxRight, false, 42, 20);
+            }
+        }
         juce::String inserts, route;
         Transport::MeterReading reading{};
         StereoLevel held{};
