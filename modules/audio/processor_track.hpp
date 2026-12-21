@@ -66,7 +66,8 @@ bool process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t fi
         auto count = left.size();
         if (!arrived) count = std::min(count, static_cast<std::size_t>(upstream - mixed));
         else if (boundary != plan.boundaries.end()) count = std::min(count, static_cast<std::size_t>(boundary->frame - frame));
-        lane.instance->process({frame, plan.timing.tick({frame}), musical.tempo, musical.meter.numerator,
+        const auto position = plan.timing.tick({frame});
+        lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
                                 musical.meter.denominator, plan.looping}, {}, left.first(count), right.first(count));
         mixed += count;
         left = left.subspan(count);
@@ -158,7 +159,8 @@ bool process_track(const PlaybackPlan& plan, ProcessorTrack& lane, std::uint64_t
                 work.events[n++].offset = static_cast<unsigned>(event->frame - frame);
                 ++event;
             }
-            lane.instance->process({frame, plan.timing.tick({frame}), musical.tempo, musical.meter.numerator,
+            const auto position = plan.timing.tick({frame});
+            lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
                                     musical.meter.denominator, plan.looping},
                                    std::span(work.events).first(n), l.first(count), r.first(count));
             frame += count;

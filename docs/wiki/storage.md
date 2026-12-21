@@ -28,4 +28,4 @@ Native WAV retains input bytes. Other supported formats are converted to float W
 
 [Format 10](../decisions/0028-audio-regions-and-track-order.md) stores region identities and source ranges. [Processor inserts](../decisions/0029-processor-effects.md) retain state on tracks, groups and master. Channel zero addresses the master.
 
-A checkpoint can preserve unsaved music without replacing the saved document. Removing an inactive line keeps its snapshots and audio. A [live switch](../decisions/0037-live-musical-history.md) checks both the protected state and target media before replacing working music.
+A checkpoint can preserve unsaved music without replacing the saved document. Removing an inactive line keeps its snapshots and audio. A [live switch](../decisions/0037-live-musical-history.md) checks both the protected state and target media before replacing working music. [Comparison](../decisions/0041-semantic-project-diff.md) and [combination](../decisions/0042-three-way-combination.md) only read history: a combination returns operations that the caller commits.

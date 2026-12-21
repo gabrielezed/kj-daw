@@ -53,5 +53,7 @@ inline constexpr unsigned max_tempo = 999'000;
 
 SampleFrame frame_at(Tick tick, unsigned milli_bpm, unsigned sample_rate);
 bool valid_name(std::string_view text) noexcept;
+// A JSON string literal, escaping quotes, backslashes and every control character.
+std::string json_quote(std::string_view text);
 
 } // namespace kj

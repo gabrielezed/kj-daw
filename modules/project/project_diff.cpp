@@ -11,18 +11,7 @@
 namespace kj {
 namespace {
 
-std::string json_text(std::string_view text) {
-    std::string out = "\"";
-    for (const auto c : text) {
-        if (c == '"' || c == '\\') out += '\\', out += c;
-        else if (static_cast<unsigned char>(c) < 0x20) {
-            std::array<char, 8> code{};
-            std::snprintf(code.data(), code.size(), "\\u%04x", static_cast<unsigned>(c));
-            out += code.data();
-        } else out += c;
-    }
-    return out + '"';
-}
+std::string json_text(std::string_view text) { return json_quote(text); }
 
 std::string number(std::int64_t value) { return std::to_string(value); }
 std::string number(std::uint64_t value) { return std::to_string(value); }
@@ -120,6 +109,7 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         auto& e = b.add("tempo", "tempo:" + number(tempo.id.value));
         Builder::set(e, "start", number(tempo.start.value));
         Builder::set(e, "milliBpm", number(tempo.milli_bpm));
+        Builder::set(e, "ramp", boolean(tempo.ramp));
     }
     for (const auto& meter : project.meters) {
         auto& e = b.add("meter", "meter:" + number(meter.id.value));

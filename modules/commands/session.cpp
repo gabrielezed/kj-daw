@@ -253,6 +253,7 @@ struct Apply {
         require_non_initial(get(project.tempos, cmd.point).start);
         erase(project.tempos, cmd.point);
     }
+    void operator()(const SetTempoRamp& cmd) { get(project.tempos, cmd.point).ramp = cmd.ramp; }
     void operator()(const AddMeterPoint& cmd) {
         require_non_initial(cmd.start);
         project.meters.push_back({{allocate_timing(project.meters.size())}, cmd.start, cmd.meter});

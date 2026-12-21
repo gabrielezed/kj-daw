@@ -4,6 +4,7 @@
 #include <kj/listening.hpp>
 #include <kj/mix_graph.hpp>
 #include <kj/project_diff.hpp>
+#include <kj/combine.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
@@ -36,6 +37,7 @@ constexpr auto usage =
     "kj-headless migrate PROJECT NEW_OUTPUT\n"
     "kj-headless versions PROJECT | checkpoint PROJECT NAME\n"
     "kj-headless diff PROJECT_A PROJECT_B\n"
+    "kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]\n"
     "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
@@ -419,6 +421,17 @@ int run(const std::vector<std::string>& args) {
         }
     } else if (size == 3 && op == "diff") {
         write_project_diff(std::cout, diff_projects(load_project(path(args[1])), load_project(path(args[2]))));
+        std::cout << '\n';
+    } else if (op == "combine" && (size == 4 || (size == 6 && args[4] == "--take"))) {
+        std::vector<std::string> take;
+        if (size == 6)
+            for (std::size_t start = 0; start <= args[5].size();) {
+                const auto end = std::min(args[5].find(',', start), args[5].size());
+                take.emplace_back(args[5].substr(start, end - start));
+                start = end + 1;
+            }
+        write_combine_plan(std::cout, combine_projects(load_project(path(args[1])), load_project(path(args[2])),
+                                                       load_project(path(args[3])), take, devices));
         std::cout << '\n';
     } else if (size == 1 && op == "discover-analyzers") {
         write_listening_analyzers(std::cout);

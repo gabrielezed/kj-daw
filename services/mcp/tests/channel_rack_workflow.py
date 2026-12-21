@@ -129,7 +129,7 @@ async def run(args):
             redone = await tool("redo", base=undone["revision"])
             assert await measure(redone["revision"], last["start"]) == changed_last_mix
             routing = await tool("discover_operations", routing=True)
-            assert len(routing["operations"]) == 98
+            assert len(routing["operations"]) == 99
             effect = routing["effectTypes"][0]
             base = redone["revision"]
             group = op("groups.add", name="Return")
