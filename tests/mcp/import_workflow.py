@@ -16,7 +16,17 @@ import anyio
 from mcp.client import Client
 
 from conformance import parameters
-from live_workflow import desktop, invoke, marker, op, step
+from live_workflow import desktop, marker, op, step
+
+
+async def call(client, tool_name, /, *, error=None, **args):
+    reply = await client.call_tool("kj_" + tool_name, args)
+    body = reply.structured_content
+    if error:
+        assert reply.is_error and body["error"]["code"] == error, (tool_name, body)
+    else:
+        assert not reply.is_error, (tool_name, body)
+    return body
 
 
 def write_tone_wav(path: Path, rate: int = 48000, frames: int = 12000, freq: float = 440.0) -> None:
@@ -64,29 +74,29 @@ async def run(args):
             ]
 
             # Scope dependency check: assets.import requires project.write and project.read.
-            await invoke(importer, "connect", error="invalid", endpoint=endpoint, scopes=["assets.import"])
-            await invoke(importer, "connect", error="invalid", endpoint=endpoint, scopes=["project.read", "assets.import"])
+            await call(importer, "connect", error="invalid", endpoint=endpoint, scopes=["assets.import"])
+            await call(importer, "connect", error="invalid", endpoint=endpoint, scopes=["project.read", "assets.import"])
 
             # Client without assets.import scope cannot import.
-            w_conn = await invoke(writer, "connect", endpoint=endpoint, scopes=["project.read", "project.write"])
+            w_conn = await call(writer, "connect", endpoint=endpoint, scopes=["project.read", "project.write"])
             session = w_conn["session"]
             await step(directory, "pair-no-import", app)
-            w_status = await invoke(writer, "session_status")
+            w_status = await call(writer, "session_status")
             assert "assets.import" not in w_status["permissions"], w_status
-            await invoke(writer, "assets_import", error="permission", session=session,
-                         base=w_status["revision"], path=str(tone_wav), name="DeniedScope")
+            await call(writer, "assets_import", error="permission", session=session,
+                       base=w_status["revision"], path=str(tone_wav), name="DeniedScope")
 
             # Client with explicit assets.import scope.
-            i_conn = await invoke(importer, "connect", endpoint=endpoint,
-                                  scopes=["project.read", "project.write", "assets.import", "audio.render", "audio.analyze"])
+            i_conn = await call(importer, "connect", endpoint=endpoint,
+                                scopes=["project.read", "project.write", "assets.import", "audio.render", "audio.analyze"])
             assert i_conn["session"] == session
             await step(directory, "pair-import", app)
-            status = await invoke(importer, "session_status")
+            status = await call(importer, "session_status")
             assert "assets.import" in status["permissions"], status
             base = status["revision"]
 
-            async def tool(name, *, error=None, **kwargs):
-                return await invoke(importer, name, error=error, session=session, **kwargs)
+            async def tool(tool_name, /, *, error=None, **kwargs):
+                return await call(importer, tool_name, error=error, session=session, **kwargs)
 
             # Pre-confirmation rejections leave the project unchanged without prompting.
             await tool("assets_import", error="missing", base=base, path=str(directory / "absent.wav"), name="Missing")
