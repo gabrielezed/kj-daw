@@ -10,7 +10,7 @@
 | [ADR-006](0006-agpl-licensing.md) | KJ license and JUCE open-source licensing option | Owner approved |
 | [ADR-007](0007-desktop-workspace-and-playback.md) | JUCE workspace, transaction routing and playback bridge | Implemented for MIDI |
 | [ADR-008](0008-authorized-local-session-access.md) | Same-session control, Windows IPC and scoped grants | Implemented for Windows |
-| [ADR-009](0009-mcp-same-session-adapter.md) | Official MCP SDK, stdio and authorized live client | Superseded by proposed ADR-043, retained through parity |
+| [ADR-009](0009-mcp-same-session-adapter.md) | Official MCP SDK, stdio and authorized live client | Superseded by proposed ADR-045, retained through parity |
 | [ADR-010](0010-authorized-live-transport.md) | Shared runtime controller, separate scopes and callback publication | Implemented for Windows |
 | [ADR-011](0011-immutable-offline-audio-jobs.md) | Revision/candidate ownership, asynchronous rendering and analysis | Implemented for Windows live IPC and core |
 | [ADR-012](0012-recoverable-project-publication.md) | Project writer ownership and recoverable publication | Implemented for local project files |
@@ -44,7 +44,7 @@
 | [ADR-040](0040-listening-analysis.md) | Versioned analyzers for loudness, bands, stereo, comparison and stems, segmented by musical time | Accepted, ANALYSIS-001 |
 | [ADR-041](0041-semantic-project-diff.md) | Semantic project comparison keyed by entity and field | Accepted, HISTORY-002 increment 1 |
 | [ADR-042](0042-three-way-combination.md) | Three-way combination returned as a proposed transaction | Accepted, HISTORY-002 increment 2 |
-| [ADR-043](0043-native-mcp-worker.md) | Independently updatable Go MCP worker and typed live discovery | Proposed, MCP-001 |
+| [ADR-045](0045-native-mcp-worker.md) | Independently updatable Go MCP worker and typed live discovery | Proposed, MCP-001 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). None is fully replaced today: where a later record supersedes part of one, the Status column names it.
 

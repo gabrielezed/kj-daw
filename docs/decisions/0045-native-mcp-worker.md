@@ -1,4 +1,4 @@
-# ADR-043 Native MCP worker
+# ADR-045 Native MCP worker
 
 Status: proposed. Owner acceptance pending. Supersedes [ADR-009](0009-mcp-same-session-adapter.md) on migration. [Issue #56](https://github.com/gabrielezed/kj-daw/issues/56) defines the acceptance gates.
 
