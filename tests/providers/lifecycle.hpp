@@ -5,6 +5,7 @@ class LifecycleRun final : private juce::Timer {
     WorkspaceState state{catalog};
     std::unique_ptr<Workspace> workspace;
     Transport transport{catalog, true};
+    std::jthread verification_output;
     LiveSession live{state, transport};
     AudioJobs jobs{catalog};
     ExportControl export_control;
@@ -66,6 +67,10 @@ class LifecycleRun final : private juce::Timer {
         live.stop();
         jobs.clear();
         export_control.cancel();
+        if (verification_output.joinable()) {
+            verification_output.request_stop();
+            verification_output.join();
+        }
         transport.begin_shutdown();
     }
     void offline(std::shared_ptr<const Project> project) {
@@ -419,8 +424,21 @@ public:
             });
             add("owner service outstanding", [this] { return transport.domain().waiting() > 0; });
         } else {
-            require(transport.open(), "No audio endpoint");
-            log << transport.device_text().toStdString() << std::endl;
+            if (mode == "--serve-retained") {
+                // Hosted runners have no output device. Keep processing off the owner thread.
+                transport.verify_device(48000, 480);
+                verification_output = std::jthread([this](std::stop_token stop) {
+                    std::array<float, 480> left{}, right{};
+                    while (!stop.stop_requested()) {
+                        transport.verify_callback(left, right);
+                        std::this_thread::sleep_for(10ms);
+                    }
+                });
+                log << "Verification output, 48000 Hz, 480 frames" << std::endl;
+            } else {
+                require(transport.open(), "No audio endpoint");
+                log << transport.device_text().toStdString() << std::endl;
+            }
             if (mode == "--serve-retained") {
                 t.hold = true;
                 state.changed = [this] {
