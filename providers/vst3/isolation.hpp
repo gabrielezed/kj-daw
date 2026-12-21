@@ -90,7 +90,7 @@ inline bool valid(const Request& r, U64 sequence, U32 block, bool instrument) no
         r.frames > frames_limit || r.count > event_limit || (!instrument && r.count) ||
         r.frame > static_cast<U64>(INT64_MAX) - r.frames || r.tick < 0 || r.tempo < min_tempo ||
         r.tempo > max_tempo || !r.numerator || r.numerator > 32 ||
-        !std::has_single_bit(r.denominator) || r.denominator > 32 ||
+        !r.denominator || r.denominator > 32 || (r.denominator & (r.denominator - 1)) ||
         r.loop > 1 || r.reset > 1 || r.reserved) return false;
     for (U32 i = 0; i < r.count; ++i) {
         const auto& e = r.events[i];
