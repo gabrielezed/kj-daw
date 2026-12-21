@@ -74,10 +74,6 @@ func (c *catalog) profile(ctx context.Context, name string) live.Error {
 	}
 	profile := strings.TrimPrefix(name, "api.discover")
 	profile = strings.TrimPrefix(profile, "-")
-	if c.profiles[profile] == nil {
-		c.order = append(c.order, profile)
-	}
-	c.profiles[profile] = data
 	for _, item := range list(data["commands"]) {
 		op := dict(item)
 		key := get(op, "name")
@@ -89,7 +85,19 @@ func (c *catalog) profile(ctx context.Context, name string) live.Error {
 				return live.Version()
 			}
 		}
-		c.commands[key] = op
+	}
+	// Publish only a fully decoded profile. A refresh can remove commands
+	// as well as add them, so rebuild the union in discovery order.
+	if c.profiles[profile] == nil {
+		c.order = append(c.order, profile)
+	}
+	c.profiles[profile] = data
+	clear(c.commands)
+	for _, name := range c.order {
+		for _, item := range list(c.profiles[name]["commands"]) {
+			op := dict(item)
+			c.commands[get(op, "name")] = op
+		}
 	}
 	return nil
 }
@@ -166,12 +174,13 @@ func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
 	}
 	for _, key := range c.order {
 		if a[key] == true {
-			if key == "devices" {
-				if e := c.profile(ctx, "api.discover-"+key); e != nil {
-					return nil, e
-				}
-			}
 			profile = key
+		}
+	}
+	// Explicit profile requests refresh their installed catalog within the grant.
+	if profile != "" && a[profile] == true {
+		if e := c.profile(ctx, "api.discover-"+profile); e != nil {
+			return nil, e
 		}
 	}
 	data := c.profiles[profile]

@@ -21,10 +21,11 @@ var session = strings.Repeat("a", 64)
 var secret = strings.Repeat("b", 64)
 
 type desktop struct {
-	mode       string
-	pending    bool
-	last       string
-	generation int
+	mode         string
+	pending      bool
+	last         string
+	generation   int
+	catalogReads int
 }
 
 func fixture(name string) obj {
@@ -115,6 +116,8 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		d.generation++
 	case "api.discover-future":
 		out = obj{"apiVersion": 1, "live": obj{"protocol": 1, "methodSchemaVersion": 1}, "commands": []any{obj{"name": "future.change", "fields": []any{obj{"name": "z", "type": "i32"}, obj{"name": "a", "type": "string"}}}}}
+		d.catalogReads++
+		out["instrumentTypes"] = []any{obj{"id": d.catalogReads}}
 	case "history.discover":
 		out = obj{"historyVersion": 1, "operations": []any{obj{"name": "context", "mutation": false, "requiresToken": false, "fieldSchema": []any{}}}}
 	case "devices.query":
@@ -400,4 +403,15 @@ func TestV1Selectors(t *testing.T) {
 	p.call("audio_job", obj{"session": session, "kind": "render", "action": "list", "job_id": session}, "arguments")
 	p.call("analyze_audio", obj{"session": session, "render_id": session, "frame_range": obj{"start": 5, "end": 15},
 		"analyzers": []string{"a", "b"}, "bars": true, "compare_render_id": session}, "")
+}
+
+func TestExplicitProfileRefresh(t *testing.T) {
+	p := start(t, "normal")
+	p.authorize()
+	for _, want := range []json.Number{"2", "3"} {
+		got := p.call("discover_operations", obj{"session": session, "future": true}, "")
+		if dict(list(got["instrumentTypes"])[0])["id"] != want {
+			t.Fatal("stale profile within an authorized grant")
+		}
+	}
 }

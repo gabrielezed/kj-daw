@@ -27,3 +27,9 @@ func TestRecordLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestExactRevision(t *testing.T) {
+	if !validRevision("18446744073709551614") || validRevision("18446744073709551616") || validRevision("01") {
+		t.Fatal("revision must be an exact unsigned decimal string")
+	}
+}
