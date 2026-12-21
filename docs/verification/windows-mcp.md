@@ -8,7 +8,7 @@ Windows x64, Release desktop built from ea0a2c2, worker built with Go 1.27.5. Th
 | --- | --- | --- |
 | Dual-server parity | PASS | Every workflow passed against the Python adapter and `kj-mcp.exe` in [CI for ea0a2c2](https://github.com/gabrielezed/kj-daw/pull/65/commits/ea0a2c248f86a8776a89679c52f7e5dc30c1f679), before the adapter was removed. |
 | Worker-only workflows | PASS | `tools/test-mcp.ps1`: conformance, live, vst3, transport, pattern, timing, production, provider, assets, history, channel_rack, render_analysis and retained. |
-| Client configuration | PASS | Recorded in #65 for the earlier worker: Codex app-server denied, authorized and read tracks; Claude Code completed the stdio handshake. Python was excluded from `PATH`. |
+| Client configuration | PASS | Codex app-server on an isolated profile was denied, then authorized, and read two tracks from the desktop through this worker, with Python excluded from `PATH`. Claude Code completed the stdio handshake with the earlier ea0a2c2 worker, as recorded in #65. |
 | Authenticated model task, human consent, listening, installer | NOT RUN | Need the owner. |
 
 ```powershell
