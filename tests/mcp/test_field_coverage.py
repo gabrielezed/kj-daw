@@ -37,7 +37,7 @@ def reads():
         "status": {"projectName": 'Song "A"'},
         "assets": [{"id": "1", "name": "Kick", "digest": "abc", "mediaType": "audio/wav", "bytes": 100,
                     "sampleRateHz": 24000, "channels": 1, "frames": 40}],
-        "tempos": [{"id": "1", "start": 0, "milliBpm": 120000}],
+        "tempos": [{"id": "1", "start": 0, "milliBpm": 120000, "ramp": False}],
         "meters": [{"id": "2", "start": 0, "numerator": 4, "denominator": 4}],
         "sources": [{"id": "1", "name": "Phrase", "length": 1920}],
         "source_notes": {"1": [{"id": "3", "start": 0, "duration": 480, "pitch": 60, "velocity": 100}]},
@@ -84,11 +84,19 @@ class FieldCoverageTests(unittest.TestCase):
         newer = RECORDS.replace('"kj.sampler" 2 1 0', '"kj.sampler" 3 1 0')
         self.assertEqual(compare(newer, reads()), ["track 4 schema: stored 3, read 2"])
 
+    def test_tempo_ramp_is_read_back(self):
+        ramped = RECORDS.replace("tempo 1 0 120000", "tempo 1 0 120000 1")
+        self.assertEqual(compare(ramped, reads()), ["tempo 1 ramp: stored True, read False"])
+        public = reads()
+        public["tempos"][0]["ramp"] = True
+        self.assertEqual(compare(ramped, public), [])
+        self.assertEqual(compare(RECORDS, public), ["tempo 1 ramp: stored False, read True"])
+
     def test_unknown_records_and_new_fields_fail(self):
         problems = compare(RECORDS.replace("end\n", "scene 1 \"Intro\"\nend\n"), reads())
         self.assertEqual(problems, ["persistent record 'scene' has no public-read mapping"])
-        problems = compare(RECORDS.replace("tempo 1 0 120000", "tempo 1 0 120000 1"), reads())
-        self.assertEqual(problems, ["tempo has 4 fields, the coverage table expects 3"])
+        problems = compare(RECORDS.replace("meter 2 0 4 4", "meter 2 0 4 4 1"), reads())
+        self.assertEqual(problems, ["meter has 5 fields, the coverage table expects 4"])
         extra = reads()
         extra["patterns"].append({"id": "99", "name": "Ghost", "length": 1})
         self.assertEqual(compare(RECORDS, extra), ["1 pattern records but 2 public rows"])

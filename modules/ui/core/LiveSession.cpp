@@ -11,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <future>
+#include <string>
 
 namespace kj::ui {
 namespace {
@@ -21,7 +22,7 @@ constexpr int page_limit = 128;
 constexpr std::size_t batch_limit = 64;
 constexpr std::size_t creation_limit = 8192;
 
-struct LiveError { const char* code; const char* message; const char* reason{}; };
+struct LiveError { const char* code; std::string message; const char* reason{}; var details{}; };
 
 var object(std::initializer_list<std::pair<const char*, var>> fields) {
     const juce::DynamicObject::Ptr output(new juce::DynamicObject());
@@ -44,9 +45,11 @@ bool same_ticket(std::string_view left, std::string_view right) {
     return difference == 0;
 }
 
-var failure(std::uint64_t id, std::string_view code, const char* message, const char* reason = nullptr) {
+var failure(std::uint64_t id, std::string_view code, const char* message, const char* reason = nullptr,
+            const var& details = {}) {
     auto error = object({{"code", juce::String(std::string(code))}, {"message", message}});
     if (reason) error.getDynamicObject()->setProperty("reason", reason);
+    if (!details.isVoid()) error.getDynamicObject()->setProperty("details", details);
     return object({{"protocol", int(protocol)}, {"id", id ? number(id) : var{}}, {"ok", false},
         {"error", error}});
 }
@@ -134,6 +137,13 @@ var scope_list(unsigned scopes) {
     for (const auto* name : scope_names)
         if (scopes & scope_for(name)) values.add(var(name));
     return values;
+}
+
+// A permission error names the missing scope in its message and, additively, in details.required with the
+// scopes the grant holds in details.granted, so an agent can request everything it needs in one approval.
+LiveError missing_scope(const char* scope, unsigned granted, std::string message = {}) {
+    if (message.empty()) message = std::string("The required permission was not granted: ") + scope;
+    return {"permission", std::move(message), nullptr, object({{"required", scope}, {"granted", scope_list(granted)}})};
 }
 
 constexpr struct MethodInfo {
@@ -936,7 +946,7 @@ std::string LiveSession::receive(std::string bytes, std::uint32_t pid, const pla
     } catch (const Error& error) {
         reply = failure(request.id, code_name(error.code), error.what());
     } catch (const LiveError& error) {
-        reply = failure(request.id, error.code, error.message, error.reason);
+        reply = failure(request.id, error.code, error.message.c_str(), error.reason, error.details);
     } catch (const std::exception&) {
         reply = failure(request.id, "internal", "Could not process the live request");
     }
@@ -956,7 +966,7 @@ void LiveSession::tick() {
     } catch (const Error& error) {
         if (job) job->result.set_value(failure(job->request.id, code_name(error.code), error.what()));
     } catch (const LiveError& error) {
-        if (job) job->result.set_value(failure(job->request.id, error.code, error.message, error.reason));
+        if (job) job->result.set_value(failure(job->request.id, error.code, error.message.c_str(), error.reason, error.details));
     } catch (const std::exception&) {
         if (job) job->result.set_value(failure(job->request.id, "internal", "Could not execute the live request"));
     }
@@ -999,7 +1009,7 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
             {"preconditions", "Saved writer, working base and context token. Checkpoint before create/select/open. "
                               "Open/select end the session and require new approval."}});
     }
-    if (!(scopes & scope_for(r.operation->permission))) throw LiveError{"permission", "Missing history permission"};
+    if (!(scopes & scope_for(r.operation->permission))) throw missing_scope(r.operation->permission, scopes, std::string("Missing history permission: ") + r.operation->permission);
     if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "Working revision changed");
     const auto writer = history_writer(state);
     const auto history = writer->versions();
@@ -1143,7 +1153,7 @@ juce::var LiveSession::dispatch(const Request& r) {
     }
     auto& grant = *found;
     const auto required = scope_for(methods[r.method].permission);
-    if (required && !(grant.scopes & required)) throw LiveError{"permission", "The required permission was not granted"};
+    if (required && !(grant.scopes & required)) throw missing_scope(methods[r.method].permission, grant.scopes);
     if (r.method == disconnect) {
         transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
@@ -1152,7 +1162,7 @@ juce::var LiveSession::dispatch(const Request& r) {
         return reply(object({{"disconnected", true}}));
     }
     if (!r.checkpoint.empty() && !(grant.scopes & scope_for("history.read")))
-        throw LiveError{"permission", "Historical access requires history.read"};
+        throw missing_scope("history.read", grant.scopes, "Historical access requires history.read");
     if (r.method == history_discover || (r.operation && !r.operation->mutation))
         return reply(history_result(r, grant.scopes));
     if (r.method >= audio_discover) return dispatch_audio(r, grant);
@@ -1308,7 +1318,7 @@ juce::var LiveSession::dispatch(const Request& r) {
         return reply(result);
     }
     if (r.method == transport_latency) {
-        if (!(grant.scopes & project_read)) throw LiveError{"permission", "Mix edge addresses require project.read"};
+        if (!(grant.scopes & project_read)) throw missing_scope("project.read", grant.scopes, "Mix edge addresses require project.read");
         const auto report = transport.latency_report();
         const auto status = transport.latency_status();
         juce::Array<var> tracks, groups, inserts;
@@ -1332,7 +1342,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"tracks", tracks}, {"groups", groups}, {"inserts", inserts}}));
     }
     if (r.method == transport_meters) {
-        if (!(grant.scopes & project_read)) throw LiveError{"permission", "Track meter addresses require project.read"};
+        if (!(grant.scopes & project_read)) throw missing_scope("project.read", grant.scopes, "Track meter addresses require project.read");
         const auto readings = [](const Transport::MeterReading& meter) {
             return object({{"leftPeakLinear", meter.peak.left}, {"rightPeakLinear", meter.peak.right},
                            {"clipping", meter.clipping}});
@@ -1348,7 +1358,8 @@ juce::var LiveSession::dispatch(const Request& r) {
     }
     if (r.method == tempos) {
         return reply(page(snapshot.revision, project.tempos, r.offset, r.count, [](const TempoPoint& point) {
-            return object({{"id", number(point.id.value)}, {"start", tick_value(point.start)}, {"milliBpm", int(point.milli_bpm)}});
+            return object({{"id", number(point.id.value)}, {"start", tick_value(point.start)}, {"milliBpm", int(point.milli_bpm)},
+                           {"ramp", point.ramp}});
         }));
     }
     if (r.method == meters) {
@@ -1371,7 +1382,7 @@ juce::var LiveSession::dispatch(const Request& r) {
         write_device_query(data, project, state.devices, r.parent, r.slot, r.device_operation, r.device_arguments,
                            [&](const DeviceOperation& operation) {
                                if (operation.reads_audio && !(grant.scopes & scope_for("audio.analyze")))
-                                   throw LiveError{"permission", "This device query reads audio and requires audio.analyze"};
+                                   throw missing_scope("audio.analyze", grant.scopes, "This device query reads audio and requires audio.analyze");
                            });
         auto result = juce::JSON::parse(juce::String(data.str()));
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
@@ -1579,9 +1590,9 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
     const auto kind = r.method < analysis_submit ? AudioJobKind::render : AudioJobKind::analysis;
     if (r.method == render_submit || r.method == analysis_submit) {
         if (r.candidate && !(grant.scopes & project_write))
-            throw LiveError{"permission", "Candidate validation requires project.write"};
+            throw missing_scope("project.write", grant.scopes, "Candidate validation requires project.write");
         if (!r.stem_tracks.empty() && !(grant.scopes & audio_render_scope))
-            throw LiveError{"permission", "Stem analysis also requires audio.render"};
+            throw missing_scope("audio.render", grant.scopes, "Stem analysis also requires audio.render");
         if (r.id == grant.last_audio && r.raw == grant.audio_request && !grant.audio_response.isVoid())
             return grant.audio_response;
         if (r.id <= grant.last_audio) throw LiveError{"duplicate_request", "Audio submission ID was already used"};

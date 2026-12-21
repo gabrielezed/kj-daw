@@ -43,6 +43,8 @@ Enabling access is explicit and resets on process restart. The application allow
 
 An `unauthorized` error can carry an optional `reason` of `denied`, `expired` or `revoked` for one of the last 16 invalidated tickets within the current session. Older clients can continue checking the same error code. Replaced project requests still return `session`. Unknown tickets and evicted reasons return the ordinary `unauthorized` error.
 
+A `permission` error names the missing scope in its message and carries `details` with `required`, the scope the call needs, and `granted`, the scopes the grant holds, for example `{"required":"assets.import","granted":["project.read","project.write"]}`. Discovery lists each method's `permission` and whether it is `granted`, so a client can request every scope it needs in one approval.
+
 The pipe requires the Windows process user's SID and rejects remote transport at creation. The single first instance remains open while enabled. Public methods disclose no project data. The ticket is returned only to the requesting connection and is kept out of logs, command-line arguments and discovery. Keep it in client memory. The PID and label help identify the request to the musician. Software with the same account privileges can still interfere with or impersonate other local software.
 
 ## Queries and transactions
@@ -61,7 +63,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `midi.notes.list` | `revision clipId offset limit` | Read. The clip's source note `id`, source-relative `start`, `duration`, `pitch` and `velocity`. |
 | `sources.list` | `revision offset limit` | Read. Source `id`, `name`, `length`, reference count `uses` including lane bindings, and `noteCount`. |
 | `sources.notes.list` | `revision sourceId offset limit` | Read. Same source note records, including unplaced sources. |
-| `tempo.list` | `revision offset limit` | Read. Tempo point `id`, absolute `start`, `milliBpm`. |
+| `tempo.list` | `revision offset limit` | Read. Tempo point `id`, absolute `start`, `milliBpm` and `ramp` (true when a linear ramp runs from this point to the next, set by `tempo.set-ramp`). |
 | `meter.list` | `revision offset limit` | Read. Meter point `id`, absolute `start`, `numerator`, `denominator`. |
 | `timing.position` | `revision tick sampleRateHz` | Read. Echoes revision, tick and rate. Returns effective `milliBpm`, decimal strings `sampleFrame` and `elapsedMillis`, and `musicalPosition` with `bar`, `beat`, `beatTick`, `barStart`, `barEnd`, `numerator`, `denominator`. |
 | `devices.query` | `revision channelId slotId "operation" "arguments"` | Read. Runs a query that the device type declares under `operations` ([ADR-036](../decisions/0036-provider-semantic-operations.md)) on the track instrument (slot 0) or a processor insert of a track, group or the master (channel 0). Returns `revision`, `operation` and `results` keyed by the declared result IDs. Never changes the project. An operation with `readsAudio` also requires `audio.analyze`. |
