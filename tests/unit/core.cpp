@@ -357,6 +357,36 @@ TEST_CASE("Linked placements share one source and Make Unique detaches its notes
     CHECK(read_project(input) == *edited.state.project);
 }
 
+TEST_CASE("Removing unused sources keeps referenced sources and undoes in one step", "[contract]") {
+    using namespace kj;
+    Session session(project());
+    const Command setup[]{AddTrack{"Bass"}, AddSource{"Spare", {1920}}};
+    const auto prepared = session.commit(0, setup);
+    const auto bass = TrackId{prepared.created.front()};
+    const Command duplicate[]{DuplicateLinked{{2}, bass, {0}}};
+    session.commit(1, duplicate);
+    REQUIRE(session.snapshot().project->sources.size() == 2);
+
+    // The linked clip on Bass keeps source 1; the never-placed source goes.
+    const Command first[]{RemoveTrack{{1}}, RemoveUnusedSources{}};
+    const auto kept = session.commit(2, first);
+    REQUIRE(kept.state.project->sources.size() == 1);
+    CHECK(source_uses(*kept.state.project, kept.state.project->sources.front().id) == 1);
+
+    // Without the cleanup a removed track leaves its source; with it the source goes in the same step.
+    const Command last[]{RemoveTrack{bass}};
+    CHECK(session.preview(3, last).state.project->sources.size() == 1);
+    const Command cleaned[]{RemoveTrack{bass}, RemoveUnusedSources{}};
+    const auto removed = session.commit(3, cleaned);
+    CHECK(removed.state.project->sources.empty());
+    CHECK(*session.undo(4).project == *kept.state.project);
+
+    std::istringstream batch("KJ-EDIT 1\nsources.remove-unused\n");
+    const auto parsed = read_batch(batch);
+    REQUIRE(parsed.size() == 1);
+    CHECK(std::holds_alternative<RemoveUnusedSources>(parsed.front()));
+}
+
 TEST_CASE("Repeated source notes are bounded as runtime work", "[audio]") {
     using namespace kj;
     auto score = project();

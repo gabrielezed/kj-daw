@@ -107,6 +107,12 @@ async def run(args):
             assert await query("notes", first, parent=clip["id"]) == notes
             assert len(await query("notes", parent=clip["id"])) == len(notes) + 1
             assert (await query("automation"))[0]["points"][1]["value"] == 700
+            # #98: the optional channel narrows the page, also at a checkpoint; unknown channels are missing.
+            lanes = await query("automation", channel=track["id"])
+            assert [(lane["channelId"], lane["parameter"]) for lane in lanes] == [(track["id"], "pan")]
+            assert await query("automation", channel="0") == []
+            assert await query("automation", first, channel=track["id"]) == []
+            await tool("query", kind="automation", base=base, channel="999999", error="missing")
             edited = (await query("resources"))[0]
             assert edited["instrument"]["parameters"]["tune"] == 7 and edited["mixer"]["gain"] == -640
             await history("select", name="Main", error="checkpoint_required")

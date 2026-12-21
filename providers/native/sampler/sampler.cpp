@@ -65,7 +65,8 @@ constexpr std::array parameters{
     describe({"slices", "Slices", "", ParameterKind::integer, 1, 64, 1, std::int32_t{1}, {}, {}, "Playback"},
              "Divides the region equally unless custom markers are set. Clear markers before changing the count."),
     describe({"velocity-slices", "Slice by Velocity", "", ParameterKind::boolean, 0, 1, 1, false, {}, {}, "Playback"},
-             "With multiple slices, velocity 1 to 127 selects the slice and keys transpose from root. Set Velocity Sensitivity to zero for uniform gain."),
+             "Velocity spreads over slices: slice = floor((velocity - 1) * slices / 127); "
+             "slice n from 0 starts at velocity ceil(127n/slices) + 1. Keys transpose from root."),
     describe({"attack", "Attack", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{0}, {}, {}, "Envelope"},
              "Time to reach full level after note-on"),
     describe({"decay", "Decay", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{0}, {}, {}, "Envelope"},

@@ -64,7 +64,7 @@ async def run(args):
             initial = await call(reader, "session_status")
             base = initial["revision"]
             assert initial["dirty"] and (await query("tracks", base))["total"] == 2
-            assert (await query("tempos", base))["items"] == [{"id": "1", "start": 0, "milliBpm": 120000}]
+            assert (await query("tempos", base))["items"] == [{"id": "1", "start": 0, "milliBpm": 120000, "ramp": False}]
             assert (await query("meters", base))["items"] == [{"id": "2", "start": 0, "numerator": 4, "denominator": 4}]
             operations = [
                 op("tempo.edit-point", point="1", milliBpm=112500),
@@ -125,6 +125,10 @@ async def run(args):
             assert (await query("tempos", undone["revision"]))["items"][-1]["start"] == 5760
             redone = await call(writer, "redo", session=session, base=undone["revision"])
             assert (await query("tempos", redone["revision"]))["items"][-1]["start"] == 6000
+            ramped = await edit(redone["revision"], [op("tempo.set-ramp", point="3", ramp=1)])
+            assert [p["ramp"] for p in (await query("tempos", ramped["revision"]))["items"]] == [False, True, False]
+            unramped = await call(writer, "undo", session=session, base=ramped["revision"])
+            assert not any(p["ramp"] for p in (await query("tempos", unramped["revision"]))["items"])
             await step(folder, "timeline-save", app)
             data = (folder / "saved.kj").read_bytes()
             assert data == args.gui.read_bytes(), "GUI and API timing project bytes differ"

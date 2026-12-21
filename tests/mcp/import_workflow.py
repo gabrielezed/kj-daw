@@ -83,8 +83,11 @@ async def run(args):
             await step(directory, "pair-no-import", app)
             w_status = await call(writer, "session_status")
             assert "assets.import" not in w_status["permissions"], w_status
-            await call(writer, "assets_import", error="permission", session=session,
-                       base=w_status["revision"], path=str(tone_wav), name="DeniedScope")
+            denied = await call(writer, "assets_import", error="permission", session=session,
+                                base=w_status["revision"], path=str(tone_wav), name="DeniedScope")
+            assert "assets.import" in denied["error"]["message"], denied
+            assert denied["error"]["details"] == {"required": "assets.import",
+                                                  "granted": ["project.read", "project.write"]}, denied
 
             # Client with explicit assets.import scope.
             i_conn = await call(importer, "connect", endpoint=endpoint,

@@ -253,6 +253,22 @@ TEST_CASE("Velocity selects a slice independently of pitch and schema 2 retains 
     CHECK(signal(sample.note(60), 2) == std::vector<float>{5, 6});
 }
 
+TEST_CASE("Slice by Velocity spreads velocity evenly across slices", "[audio][sampler]") {
+    // Pins the mapping stated in the velocity-slices description: slice = (velocity - 1) * slices / 127,
+    // so slice n of N starts at velocity ceil(127 * n / N) + 1.
+    Sample sample{1, 2, 3, 4, 5, 6, 7, 8};
+    sample.set("slices", std::int32_t{4});
+    sample.set("velocity", std::int32_t{0});
+    sample.set("velocity-slices", true);
+    const auto first = [&](unsigned velocity) { return signal(sample.note(60, 8000, 1, velocity), 1).front(); };
+    for (const auto& [velocity, value] : std::array<std::pair<unsigned, float>, 8>{
+             {{1, 1.f}, {32, 1.f}, {33, 3.f}, {64, 3.f}, {65, 5.f}, {96, 5.f}, {97, 7.f}, {127, 7.f}}})
+        CHECK(first(velocity) == value);
+    const auto& description = std::ranges::find(native::sampler().parameters, std::string_view("velocity-slices"),
+                                                &ParameterDescriptor::id)->description;
+    CHECK(description.find("floor((velocity - 1) * slices / 127)") != std::string_view::npos);
+}
+
 TEST_CASE("Custom and detected sampler markers round trip through provider operations", "[audio][contract][sampler]") {
     Sample sample{1, 2, 3, 4, 5, 6, 7, 8};
     sample.set("slices", std::int32_t{2});
