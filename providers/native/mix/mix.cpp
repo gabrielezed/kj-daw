@@ -139,8 +139,10 @@ template<class Dsp> struct Processor final : RetainedProcessor {
         if constexpr (requires { dsp.allocate(rate); }) {
             dsp.allocate(rate);
             return {0, 10 * static_cast<std::int64_t>(rate)};
+        } else {
+            // `else` keeps MSVC from flagging the fallback as unreachable (C4702) in allocating effects.
+            return {0, std::is_same_v<Dsp, Gate> || std::is_same_v<Dsp, Compressor> ? 0 : rate};
         }
-        return {0, std::is_same_v<Dsp, Gate> || std::is_same_v<Dsp, Compressor> ? 0 : rate};
     }
     void reset() noexcept override {}
     void clear() override {
