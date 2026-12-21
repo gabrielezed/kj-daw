@@ -1071,7 +1071,7 @@ bool Workspace::verify(const juce::File& folder) {
             require(*result.state.project == *state.view.project, ("GUI/API mismatch: " + line).c_str());
         };
         dispatch(add_track);
-        api("tracks.add \"Track 1\"");
+        api("tracks.add \"Track 1\"\ndevices.remove-instrument 1");
         const juce::Point<int> lane{header_width + 4, ruler_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane, 2));
         require(state.view.project->tracks.front().clips.size() == 1, "Arrangement create failed");
@@ -1186,7 +1186,7 @@ bool Workspace::verify(const juce::File& folder) {
         require(state.view.revision == quantized, "Quantize no-op created a revision");
         const auto clip_id = state.selection.clip;
         dispatch(add_track);
-        api("tracks.add \"Track 2\"");
+        api("tracks.add \"Track 2\"\ndevices.remove-instrument " + std::to_string(state.selection.track.value));
         const auto moved = juce::Point<int>{header_width + 56, ruler_height + arrangement.lane_height + 12};
         arrangement.mouseDown(mouse(arrangement, lane));
         const auto move_base = state.view.revision;

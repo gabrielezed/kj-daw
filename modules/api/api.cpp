@@ -168,6 +168,8 @@ constexpr std::array operations{
     operation<[](Record& r) { return SetMasterGain{r.integer<int>()}; }>("master.set-gain", "gain:i32"),
     operation<[](Record& r) { return AssignInstrument{entity<TrackId>(r), r.name()}; }>(
         "devices.assign-instrument", "track:trackId type:string"),
+    operation<[](Record& r) { return RemoveInstrument{entity<TrackId>(r)}; }>(
+        "devices.remove-instrument", "track:trackId"),
     operation<[](Record& r) { return SetDeviceParameter{entity<TrackId>(r), r.name(), decode_parameter(r.name())}; }>(
         "devices.set-parameter", "track:trackId parameter:string value:string"),
     operation<[](Record& r) { return InvokeDeviceOperation{entity<TrackId>(r), r.name(), r.name()}; }>(
@@ -435,7 +437,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     };
     for (const auto& op : operations) {
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.move" || op.name == "clips.split" || op.name == "devices.remove-instrument" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
                          op.name.starts_with("automation."))) continue;

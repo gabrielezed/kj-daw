@@ -337,4 +337,10 @@ const ParameterValue* device_value(const DeviceState&, std::string_view) noexcep
 AudioAssetId bound_audio_asset(const DeviceState&, std::string_view) noexcept;
 std::string device_label(const DeviceCatalog&, const DeviceState&);
 
+// A track with this reserved device type has no instrument: it plays only its audio items and inserts, and its
+// MIDI clips stay silent. No provider may register it. Distinct from an empty type, which selects the default.
+inline constexpr std::string_view audio_only_type = "kj.audio-only";
+inline const DeviceState audio_only_device{std::string(audio_only_type), 1};
+inline bool audio_only(const DeviceState& state) noexcept { return state.type == audio_only_type; }
+
 } // namespace kj

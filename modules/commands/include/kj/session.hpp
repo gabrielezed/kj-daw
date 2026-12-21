@@ -54,6 +54,8 @@ struct InvokeInsertOperation { std::uint64_t channel; SlotId slot; std::string o
 struct RenameTrack { TrackId track; std::string name; };
 struct RemoveTrack { TrackId track; };
 struct AssignInstrument { TrackId track; std::string type; };
+// Leaves the track without an instrument (audio_only_type); assign-instrument restores one.
+struct RemoveInstrument { TrackId track; };
 struct CheckpointDeviceState { TrackId track; DeviceState state; };
 struct SetDeviceParameter { TrackId track; std::string parameter; ParameterValue value; std::string expected_type{}; };
 struct ResetDeviceParameters { TrackId track; };
@@ -139,7 +141,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddSourceNote, MoveSourceNotes, QuantizeSourceNotes, DuplicateSourceNotes,
                              AddTempoPoint, EditTempoPoint, MoveTempoPoint, RemoveTempoPoint, SetTempoRamp,
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
-                             AssignInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
+                             AssignInstrument, RemoveInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
                              SetTrackMute, SetTrackSolo, SetMasterGain, ResetDeviceParameters,
                              AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
                              AddPattern, RenamePattern, ResizePattern, DuplicatePattern, RemovePattern,

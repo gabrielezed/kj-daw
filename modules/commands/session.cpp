@@ -561,6 +561,7 @@ struct Apply {
         const auto replacement = devices.defaults(cmd.type);
         if (instrument.type != cmd.type || !devices.resolve(instrument)) instrument = replacement;
     }
+    void operator()(const RemoveInstrument& cmd) { get(project.tracks, cmd.track).instrument = audio_only_device; }
     void operator()(const SetDeviceParameter& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
         auto candidate = devices.effective(instrument, deferred);

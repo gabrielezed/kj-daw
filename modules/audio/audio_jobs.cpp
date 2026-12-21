@@ -189,7 +189,7 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
     const DeviceCatalog catalog(devices_);
     if (config.production_stereo &&
         std::ranges::any_of(source.project->tracks, [&catalog](const Track& track) {
-            return !track.clips.empty() && !catalog.resolve(track.instrument);
+            return !track.clips.empty() && !audio_only(track.instrument) && !catalog.resolve(track.instrument);
         })) throw Error(ErrorCode::missing, "Production render requires an unavailable instrument");
     const TempoIndex timing{source.project->tempos, config.sample_rate};
     const auto bytes = render_frame_budget(config, timing) * sizeof(std::int16_t) *
@@ -258,7 +258,7 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
         if (stem_config.production_stereo)
             for (const auto& stem : listening.stems)
                 if (std::ranges::any_of(stem.project->tracks, [&catalog](const Track& track) {
-                        return !track.clips.empty() && !catalog.resolve(track.instrument);
+                        return !track.clips.empty() && !audio_only(track.instrument) && !catalog.resolve(track.instrument);
                     })) throw Error(ErrorCode::missing, "Production render requires an unavailable instrument");
     }
     auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);

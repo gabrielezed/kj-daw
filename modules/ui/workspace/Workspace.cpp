@@ -462,6 +462,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             const auto base = state.view.revision;
             std::vector<Command> commands{AddTrack{asset.name}};
             const TrackId id{state.preview(commands, base, 1).created.front()};
+            commands.emplace_back(RemoveInstrument{id});
             commands.emplace_back(SetTrackAudio{id, asset.id, transport.position()});
             state.commit(commands, base);
             select_track(id);
@@ -821,7 +822,7 @@ void Workspace::update_title() {
     if (live_status.isNotEmpty()) text = live_status + "  /  " + text;
 #endif
     const auto unavailable = std::ranges::count_if(state.view.project->tracks, [this](const Track& track) {
-        return !state.devices.resolve(track.instrument);
+        return !audio_only(track.instrument) && !state.devices.resolve(track.instrument);
     });
     if (unavailable != 0)
         text = juce::String(static_cast<int>(unavailable)) + " unavailable instrument track(s)  /  " + text;
@@ -1238,7 +1239,12 @@ void Workspace::dispatch(int action) {
                 report(action == undo ? "Undone" : "Redone", false);
             }
         } else if (action == add_track) {
-            const auto id = state.commit({AddTrack{"Track " + std::to_string(state.view.project->tracks.size() + 1)}}).front();
+            // A new desktop track starts without an instrument; the musician chooses one when it needs one.
+            const auto base = state.view.revision;
+            std::vector<Command> commands{AddTrack{"Track " + std::to_string(state.view.project->tracks.size() + 1)}};
+            const TrackId id{state.preview(commands, base, 1).created.front()};
+            commands.emplace_back(RemoveInstrument{id});
+            state.commit(commands, base);
             state.selection.choose({id}, {}, false);
             state.selection.piano = false;
             state.publish();
@@ -1407,8 +1413,10 @@ void Workspace::name_track(TrackId parent, int y) {
         if (generation != state.generation) return;
         try {
             const auto title = track_name.getText().trim().toStdString();
-            const Command command = parent.value ? Command{AddChildTrack{parent, title}} : Command{AddTrack{title}};
-            const auto id = state.commit(std::span(&command, 1), base).front();
+            std::vector<Command> commands{parent.value ? Command{AddChildTrack{parent, title}} : Command{AddTrack{title}}};
+            const TrackId id{state.preview(commands, base, 1).created.front()};
+            commands.emplace_back(RemoveInstrument{id});
+            state.commit(commands, base);
             track_name.setVisible(false);
             select_track({id});
             arrangement.grabKeyboardFocus();
@@ -2297,8 +2305,10 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
                     for (std::size_t i = 0; i < count; ++i)
                         changes.emplace_back(AddTrack{std::get<AdmitAudioAsset>(changes[i]).name});
                     const auto ids = guard->state.preview(changes, base, 32);
-                    for (std::size_t i = 0; i < count; ++i)
+                    for (std::size_t i = 0; i < count; ++i) {
+                        changes.emplace_back(RemoveInstrument{{ids.created.at(i)}});
                         changes.emplace_back(SetTrackAudio{{ids.created.at(i)}, ids.created_assets.at(i), *drop});
+                    }
                 }
                 const auto edit = guard->state.commit_result(changes, base);
                 if (drop) {
