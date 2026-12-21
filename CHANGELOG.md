@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- HISTORY-002 increment 3 ([ADR-042](docs/decisions/0042-three-way-combination.md)): widened three-way combination (`kj-headless combine` and live/MCP history `combine`) to cover track, insert and pattern-lane reordering (with both-sides reorder conflicts), adding/removing inserts and groups, audio items and takes, patterns and pattern lanes, instrument assignment and tempo ramps.
+
 - MCP-001 ([ADR-045](docs/decisions/0045-native-mcp-worker.md)): the standalone Go worker `kj-mcp.exe` replaces the Python MCP adapter. Claude Code and Codex launch one executable, with no Python installation; tools are generated from the desktop's typed discovery after approval. Reconfigure clients that ran `python -m kj_mcp` ([setup](docs/engineering/mcp.md)). The Windows CI package includes the worker, its agent skill and its licenses.
 
 - ENGINE-001 phase 1 ([ADR-044](docs/decisions/0044-parallel-processing-graph.md)): derived the prepared mix dependency graph (`kj-headless graph PROJECT`) and added a serial per-node offline benchmark reporting critical-path time and theoretical speed-up (`kj-headless bench PROJECT`) with sample-by-sample parity against normal production rendering.
