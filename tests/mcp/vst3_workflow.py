@@ -9,7 +9,105 @@ import anyio
 from mcp.client import Client
 
 from conformance import parameters
-from live_workflow import desktop, invoke, marker, op
+from live_workflow import desktop, invoke, marker, op, step as desktop_step
+
+
+async def recovery(args):
+    """Drive the production transport and both restart entry points through a real desktop."""
+    args.reports.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="effect-mcp-", dir=args.reports))
+    (directory / "bundle-path.txt").write_text(str(args.fixture), encoding="utf-8")
+    (directory / "effect-path.txt").write_text(str(args.effect), encoding="utf-8")
+    print(directory, flush=True)
+    with desktop(args.desktop, directory, "--verify-effect-live") as (app, endpoint):
+        with anyio.fail_after(45):
+            while not (directory / "ready").exists():
+                assert app.poll() is None, (directory / "desktop-live.txt").read_text()
+                await anyio.sleep(0.02)
+
+        async def connect(client, scopes):
+            session = (await invoke(client, "connect", endpoint=endpoint, scopes=scopes))["session"]
+            with anyio.fail_after(20):
+                while (await invoke(client, "session_status"))["state"] != "authorized":
+                    await anyio.sleep(0.02)
+            return session
+
+        async with Client(parameters(), mode="legacy", read_timeout_seconds=20) as client, \
+                Client(parameters(), mode="legacy", read_timeout_seconds=20) as reader:
+            session = await connect(client, ["project.read", "transport.read", "transport.control"])
+            assert session == await connect(reader, ["project.read"])
+            baseline = await invoke(client, "session_status")
+            base = baseline["revision"]
+            assert baseline["dirty"] and baseline["canUndo"] and not baseline["canRedo"]
+
+            async def tool(name, **kwargs):
+                return await invoke(client, name, session=session, **kwargs)
+
+            async def record(phase):
+                with anyio.fail_after(30):
+                    while True:
+                        view = await invoke(client, "session_status")
+                        assert view["hostingVersion"] == 1
+                        for field in ("revision", "dirty", "canUndo", "canRedo"):
+                            assert view[field] == baseline[field], view
+                        for row in view["hosting"]:
+                            if row["slotId"] != "0" and row["state"] == phase:
+                                assert row["mode"] == "isolated"
+                                return row
+                        await anyio.sleep(0.02)
+
+            async def audible():
+                with anyio.fail_after(12):
+                    while True:
+                        meters = await tool("query", kind="meters_live", base=base)
+                        if abs(meters["master"]["leftPeakLinear"] - 0.0625) < 0.00001:
+                            return
+                        await anyio.sleep(0.02)
+
+            def address(row):
+                return dict(action="restart-effect", channel=row["channelId"], slot=row["slotId"],
+                            type=row["type"], generation=row["generation"])
+
+            current = await record("running")
+            assert current["faults"] == "0" and not current["restartable"]
+            await tool("transport_control", **address(current), error="conflict")
+            await tool("transport_control", action="play")
+            await audible()
+            evidence = []
+            for count, (trigger, phase) in enumerate((("crash", "faulted"), ("hang", "hung")), 1):
+                before = await tool("transport_status")
+                await desktop_step(directory, trigger, app)
+                failed = await record(phase)
+                assert failed["restartable"] and failed["generation"] == current["generation"], failed
+                assert int(failed["faults"]) == count and int(failed["underruns"]) == int(current["underruns"]) + 1, failed
+                assert 0 < len(failed["reason"]) <= 64
+                for kind in ("plugins", "resources", "routing"):
+                    page = await tool("query", kind=kind, base=base)
+                    assert page["hostingVersion"] == 1 and failed in page["hosting"], page["hosting"]
+                    assert any(h["slotId"] == "0" and h["mode"] == "in-process" for h in page["hosting"])
+                during = await tool("transport_status")
+                assert during["state"] == "playing" and during["positionTicks"] > before["positionTicks"]
+                args_for_restart = address(failed)
+                await invoke(reader, "transport_control", session=session, **args_for_restart, error="permission")
+                await tool("transport_control", **(args_for_restart | {"type": "another.effect"}), error="conflict")
+                await tool("transport_control", **(args_for_restart | {"generation": "999999"}), error="conflict")
+                if trigger == "crash":
+                    await desktop_step(directory, "inspect", app)
+                    accepted = await tool("transport_control", **args_for_restart)
+                    assert accepted["accepted"] and accepted["revision"] == base
+                    assert any(h["state"] == "restarting" for h in accepted["hosting"])
+                else:
+                    await desktop_step(directory, "restart-ui", app)
+                current = await record("running")
+                assert current["generation"] != failed["generation"] and current["faults"] == failed["faults"]
+                await tool("transport_control", **args_for_restart, error="conflict")
+                await audible()
+                evidence.append(dict(before=before, failure=failed, during=during, recovery=current))
+            await desktop_step(directory, "recovered", app)
+            (directory / "recovery.json").write_text(json.dumps(evidence, indent=2))
+            await desktop_step(directory, "finish", app)
+        assert app.wait(timeout=20) == 0
+    print((directory / "desktop-live.txt").read_text())
 
 
 async def run(args):
@@ -167,5 +265,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--desktop", type=lambda p: Path(p).resolve(), required=True)
     parser.add_argument("--fixture", type=lambda p: Path(p).resolve(), required=True)
+    parser.add_argument("--effect", type=lambda p: Path(p).resolve())
+    parser.add_argument("--recovery-only", action="store_true")
     parser.add_argument("--reports", type=lambda p: Path(p).resolve(), required=True)
-    asyncio.run(run(parser.parse_args()))
+    options = parser.parse_args()
+    if options.effect:
+        asyncio.run(recovery(options))
+    if not options.recovery_only:
+        asyncio.run(run(options))

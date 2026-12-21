@@ -91,13 +91,24 @@ public:
 #endif
 
 #if defined(KJ_VST3_HOST) && defined(KJ_ENABLE_LIVE_VERIFICATION)
-        if (args.size() == 2 && (args[0] == "--verify-vst3-live" || args[0] == "--verify-vst3-interaction")) {
+        if (args.size() == 2 && (args[0] == "--verify-vst3-live" || args[0] == "--verify-effect-live" ||
+                                 args[0] == "--verify-vst3-interaction")) {
             const juce::File directory(args[1]);
             try {
                 auto discovered = kj::vst3::scan_isolated(juce::File(directory.getChildFile("bundle-path.txt").loadFileAsString().trim()), {});
                 if (discovered.size() != 1) throw std::runtime_error("Expected one controlled instrument");
                 kj::vst3::Host adapter(devices);
                 const auto type = adapter.admit(discovered.front());
+                if (args[0] == "--verify-effect-live") {
+                    auto effects = kj::vst3::scan_isolated(juce::File(directory.getChildFile("effect-path.txt").loadFileAsString().trim()), {});
+                    if (effects.size() != 1 || effects.front().description.isInstrument)
+                        throw std::runtime_error("Expected one controlled effect");
+                    const auto effect_type = adapter.admit(effects.front());
+                    kj::ui::Workspace workspace(devices, nullptr, true);
+                    setApplicationReturnValue(workspace.verify_effect_live(directory, type, effect_type));
+                    quit();
+                    return;
+                }
                 kj::ui::Workspace isolated(devices, nullptr, true);
                 isolated.set_device_editor([&](auto* provider) { return adapter.has_editor(provider); },
                     [&](const auto& state, auto commit, auto audition, auto report) {

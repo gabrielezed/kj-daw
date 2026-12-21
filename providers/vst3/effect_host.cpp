@@ -223,6 +223,18 @@ public:
     bool timing_changed() const noexcept override { return link.timing_changed(); }
     bool processing_failed() const noexcept override { return link.status().phase != Phase::running; }
 
+    ProcessorHealth health() const noexcept override {
+        const auto status = link.status();
+        const auto reason = status.reason == Reason::deadline ? ProcessorFault::timeout :
+                            status.reason == Reason::exited ? ProcessorFault::exited :
+                            status.reason == Reason::protocol ? ProcessorFault::invalid_reply :
+                            status.reason == Reason::io ? ProcessorFault::communication : ProcessorFault::none;
+        return {reason, status.underruns};
+    }
+    bool disconnected() const noexcept override {
+        return WaitForSingleObject(peer.process.value, 0) != WAIT_TIMEOUT;
+    }
+
     void deactivate() noexcept override {
         if (processing_failed()) return;
         try { peer.stop(); }

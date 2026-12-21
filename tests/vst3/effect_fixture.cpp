@@ -9,9 +9,22 @@ public:
     GainFixture()
         : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
                                           .withOutput("Output", juce::AudioChannelSet::stereo(), true)) {
+        // Verification only. A one-shot event belongs to this desktop test run.
+        // The replacement reads the same preset but receives no fault trigger.
+        if (std::wcsstr(GetCommandLineW(), L" --vst3-effect-child ")) {
+            const auto prefix = juce::SystemStats::getEnvironmentVariable("KJ_TEST_FX_EVENT", {});
+            if (prefix.isNotEmpty()) {
+                crash = OpenEventW(SYNCHRONIZE, FALSE, (prefix + "Crash").toWideCharPointer());
+                hang = OpenEventW(SYNCHRONIZE, FALSE, (prefix + "Hang").toWideCharPointer());
+            }
+        }
         addParameter(gain = new juce::AudioParameterFloat({"gain", 1}, "Gain", 0.0f, 1.0f, 0.5f));
     }
 
+    ~GainFixture() override {
+        if (crash) CloseHandle(crash);
+        if (hang) CloseHandle(hang);
+    }
     const juce::String getName() const override { return "KJ ABI Effect"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
@@ -28,6 +41,8 @@ public:
                layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
     }
     void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer&) override {
+        if (crash && WaitForSingleObject(crash, 0) == WAIT_OBJECT_0) TerminateProcess(GetCurrentProcess(), 71);
+        if (hang && WaitForSingleObject(hang, 0) == WAIT_OBJECT_0) Sleep(INFINITE);
         if (warmup > 0) --warmup;
         else if (fault == 1) TerminateProcess(GetCurrentProcess(), 71);
         else if (fault == 2) Sleep(INFINITE);
@@ -62,6 +77,7 @@ public:
     }
 
 private:
+    HANDLE crash{}, hang{};
     int fault{}, warmup{};
     juce::AudioParameterFloat* gain{};
 };

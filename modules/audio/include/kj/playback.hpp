@@ -42,9 +42,58 @@ struct ProcessorTrack : ProcessorLease {
     std::uint64_t tail{};
     std::uint64_t next{~std::uint64_t{}};
 };
-// A retained processor insert on one track, group or the master. Its reported latency is
-// compensated at mix edges (see MixPlan).
+// Shared across live graph replacements, never persisted.
+struct EffectHealth {
+    static_assert(std::atomic<ProcessorFault>::is_always_lock_free && std::atomic<bool>::is_always_lock_free &&
+                  std::atomic<std::uint64_t>::is_always_lock_free);
+    std::atomic<ProcessorFault> fault{};
+    std::atomic<std::uint64_t> faults{}, underruns{};
+    void latch(ProcessorFault reason) noexcept {
+        auto expected = ProcessorFault::none;
+        if (reason != ProcessorFault::none && fault.compare_exchange_strong(expected, reason)) ++faults;
+    }
+};
+
+// A live slot keeps its terminal state across schedule replacement. Offline and
+// audition plans do not borrow live health or influence its counters.
+struct EffectBinding {
+    std::uint64_t owner{};
+    SlotId slot{};
+    std::string type;
+    std::shared_ptr<EffectHealth> health;
+    ProcessorTiming timing{};
+    std::uint64_t generation{};
+};
+// One retained insert. Reported latency is compensated at mix edges (see MixPlan).
 struct EffectLane : ProcessorLease {
+    std::shared_ptr<EffectHealth> monitor;
+    std::int64_t tail{};
+    std::uint64_t reported_underruns{};
+    std::atomic<std::uint64_t> version{};
+    std::atomic<bool> consuming{};
+    bool startup_failed{};
+    bool block_muted{}; // single audio consumer, sampled before automation
+    void observe() noexcept {
+        if (!monitor) return;
+        const auto status = instance->health();
+        if (status.underruns > reported_underruns) {
+            monitor->underruns.fetch_add(status.underruns - reported_underruns);
+            reported_underruns = status.underruns;
+        }
+        monitor->latch(status.fault);
+    }
+    // Only the owner calls this on an already muted lane. Keep timing and
+    // affinity immutable, even while the callback is skipping the device.
+    bool exchange_muted(ProcessorLease& replacement) noexcept {
+        if (!monitor || monitor->fault.load() == ProcessorFault::none || consuming.load()) return false;
+        instance.swap(replacement.instance);
+        std::swap(active, replacement.active);
+        std::swap(domain, replacement.domain);
+        replacement.affinity = affinity;
+        reported_underruns = 0;
+        ++version;
+        return true;
+    }
     std::uint64_t owner{};
     SlotId slot{};
     unsigned latency{};
@@ -178,6 +227,7 @@ struct ParameterAutomation {
     AutomationCurve curve; // Millionths of the normalized range.
     std::uint64_t upstream{};
     mutable float delivered{-1};
+    mutable std::uint64_t version{};
 };
 
 struct ChannelRoute {
@@ -242,12 +292,13 @@ struct MixRamp {
 };
 
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
-                              std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr);
+                              std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr,
+                              std::span<const EffectBinding> = {});
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
                                      std::stop_token, ProcessorDomain* = nullptr,
                                      std::optional<std::pair<Tick, Tick>> window = std::nullopt);
 PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&,
-                                      std::stop_token = {}, ProcessorDomain* = nullptr);
+                                      std::stop_token = {}, ProcessorDomain* = nullptr, std::span<const EffectBinding> = {});
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
                               const Project* = nullptr);
 PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);

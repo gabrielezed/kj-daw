@@ -21,7 +21,7 @@ void prepare_boundaries(PlaybackPlan& plan, const Project& project, bool looping
 
 void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t owner, const std::vector<Insert>& slots,
                      const DeviceCatalog& devices, bool looping, bool offline, std::stop_token stop,
-                     ProcessorDomain* domain, std::uint64_t& tail) {
+                     ProcessorDomain* domain, std::uint64_t& tail, std::span<const EffectBinding> bindings) {
     bool any = false;
     for (const auto& slot : slots) {
         if (slot.bypass || slot.state.type.empty()) continue;
@@ -35,8 +35,28 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
         auto lane = std::make_unique<EffectLane>();
         lane->owner = owner;
         lane->slot = slot.id;
-        const auto timing = lane->acquire(*provider, devices.effective_effect(slot.state),
-                                          {plan.rate, playback_block, 2, offline}, domain, stop);
+        const auto binding = std::ranges::find_if(bindings, [&](const EffectBinding& b) {
+            return b.owner == owner && b.slot == slot.id && b.type == slot.type;
+        });
+        ProcessorTiming timing{};
+        if (!offline && binding != bindings.end()) {
+            lane->monitor = binding->health;
+            timing = binding->timing;
+            lane->affinity = provider->affinity;
+        }
+        if (!lane->monitor || lane->monitor->fault.load() == ProcessorFault::none) {
+            try {
+                timing = lane->acquire(*provider, devices.effective_effect(slot.state),
+                                       {plan.rate, playback_block, 2, offline}, domain, stop);
+            } catch (const Error& error) {
+                // Capacity and validation failures still reject the complete preparation.
+                if (!lane->monitor || error.code != ErrorCode::io) throw;
+                check_audio_stop(stop);
+                // Only an accepted publication may affect the live slot.
+                lane->startup_failed = true;
+            }
+        }
+        lane->tail = timing.tail;
         // Serial inserts add their tails. Unknown or infinite tails consume the whole cap.
         const auto cap = std::uint64_t{plan.rate} * playback_effect_tail_seconds;
         tail = std::min(cap, tail + (timing.tail < 0 ? cap : std::min<std::uint64_t>(cap, static_cast<std::uint64_t>(timing.tail))));
@@ -56,6 +76,11 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
 // musical context is offset by that delay and split at tempo and meter boundaries.
 bool process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t first, std::uint64_t upstream,
                     std::span<float> left, std::span<float> right, std::chrono::steady_clock::time_point deadline) noexcept {
+    if (lane.block_muted || !lane.instance) {
+        std::ranges::fill(left, 0.f);
+        std::ranges::fill(right, 0.f);
+        return true;
+    }
     if (first != lane.next) lane.instance->reset();
     lane.next = first + left.size();
     for (auto mixed = first; !left.empty();) {
@@ -74,6 +99,7 @@ bool process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t fi
         left = left.subspan(count);
         right = right.subspan(count);
     }
+    lane.observe();
     return !lane.instance->timing_changed();
 }
 

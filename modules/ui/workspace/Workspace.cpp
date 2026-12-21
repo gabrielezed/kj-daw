@@ -397,6 +397,13 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                "   Chain " + juce::String(static_cast<juce::int64>(timing->chain)) + "   PDC " +
                juce::String(static_cast<juce::int64>(transport.latency_status().latency));
     };
+    fx_chain.hosting = [this] { return transport.hosting(*state.view.project); };
+    fx_chain.restart = [this](const HostingRecord& record) {
+        try {
+            if (!transport.restart_effect(state.view.project, record.channel, record.slot, record.type, record.generation))
+                report("The insert has changed or is busy. Check its current status.");
+        } catch (const std::exception& e) { report(e.what()); }
+    };
     fx_chain.apply = [this](Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }
         catch (const std::exception& e) { report(e.what()); }
@@ -926,8 +933,17 @@ void Workspace::timerCallback() {
     play_button.setTooltip(play_button.getButtonText() + "  (Space)");
     stop_button.setTooltip("Stop");
     play_button.setToggleState(transport.running(), juce::dontSendNotification);
-    device_label.setText(transport.error().isNotEmpty() ? transport.error() : transport.device_text(),
-                         juce::dontSendNotification);
+    auto device_text = transport.error().isNotEmpty() ? transport.error() : transport.device_text();
+    const auto records = transport.hosting(*state.view.project);
+    const auto fault = std::ranges::find_if(records, [](const auto& entry) { return *entry.reason != 0; });
+    if (fault != records.end()) {
+        const auto* provider = state.devices.processor_effect(fault->type);
+        device_text = juce::String("FX  /  ") + (provider ? juce::String(std::string(provider->name)) : "Insert") +
+            "  /  " + (std::string_view(fault->state) == "restarting" ? "Restarting" : fault->reason);
+    }
+    device_label.setColour(juce::Label::textColourId, fault == records.end() ? theme.colors.ink : theme.colors.danger);
+    device_label.setText(device_text, juce::dontSendNotification);
+    device_label.setTooltip(device_text);
 }
 
 void Workspace::tempo_entered() {

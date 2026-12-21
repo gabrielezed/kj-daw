@@ -713,6 +713,7 @@ std::string Host::admit(const ScanEntry& entry) {
         };
         // Transport requests an owner clear at discontinuities. The owner only queues a flag.
         provider.affinity.clear = true;
+        provider.isolated_processing = true;
     } else {
         provider.create_processor = [definition](const DeviceState& state, ProcessorSetup setup) {
             return std::make_unique<Processor>(definition, state, setup);

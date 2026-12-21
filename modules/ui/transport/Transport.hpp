@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/playback.hpp>
+#include "EffectHosting.hpp"
 #include <kj/transport_state.hpp>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <array>
@@ -33,6 +34,7 @@ public:
     void begin_shutdown() {
         if (closing) return;
         closing = true;
+        effects.clear();
         stop();
         if (pending) pending->worker.request_stop();
         manager.removeAudioCallback(this);
@@ -46,7 +48,7 @@ public:
         collect();
         if (pending && pending->done.load()) pending.reset();
         if (preview_job && preview_job->done.load()) preview_job.reset();
-        return closing && !pending && !preview_job && !processors.outstanding();
+        return closing && effects.drained() && !pending && !preview_job && !processors.outstanding();
     }
 
     bool pending_play() const { return intent && intent_epoch == device_epoch.load(); }
@@ -166,7 +168,24 @@ public:
         ++requested;
     }
 
+    std::vector<HostingRecord> hosting(const Project& project) const {
+        if (observed_project.get() != &project) return {};
+        const bool stable = current && prepared.get() == &project && current->generation == requested && !pending;
+        return effects.read(project, current ? current->schedule.get() : nullptr, pending != nullptr,
+                            stable, current ? current->schedule_id : 0);
+    }
+
+    // Public runtime action shared by the workspace and the authorized live gateway.
+    bool restart_effect(const std::shared_ptr<const Project>& project, std::uint64_t channel, SlotId slot,
+                        std::string_view type, std::uint64_t generation) {
+        if (closing || !current || pending || project != prepared || current->generation != requested ||
+            current->epoch != device_epoch.load()) return false;
+        effects.service(current->schedule.get(), project.get(), true);
+        return effects.restart(project, *current->schedule, devices, processors, channel, slot, type, generation);
+    }
+
     void replace_workspace() {
+        effects.clear();
         ++requested;
         stop();
         if (pending) pending->worker.request_stop();
@@ -234,6 +253,9 @@ public:
     void update(std::shared_ptr<const Project> project) {
         if (closing) return;
         service_clear();
+        effects.service(current ? current->schedule.get() : nullptr, project.get(),
+                        current && !pending && prepared == project && current->generation == requested &&
+                        current->epoch == device_epoch.load());
         if (timing_halt.load(std::memory_order_acquire)) {
             // ADR-031: a processor changed its latency. Stop, rebuild the compensation from freshly
             // activated processors and report it. The audio thread stays silent until then.
@@ -260,6 +282,7 @@ public:
             if (observed_project && (preview_job || queued_preview || (current_preview && current_preview->schedule)))
                 cancel_audition();
             observed_project = project;
+            effects.observe(*project, devices);
             extent = pattern ? pattern->length : playback_extent(*project);
             cursor.control([&](auto& p) {
                 if (p.tick <= extent) return;
@@ -299,7 +322,9 @@ public:
                 if (!pending) {
                     // Continue the last admitted schedule until its replacement is complete.
                     if (current && !running()) { publish({}); prepared.reset(); }
-                    pending = std::make_unique<Preparation>(project, preview_pattern, rate, devices, processors, requested);
+                    effects.observe(*project, devices);
+                    pending = std::make_unique<Preparation>(project, preview_pattern, rate, devices, processors, requested,
+                                                            effects.bindings());
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
                     return;
@@ -576,6 +601,7 @@ public:
 
 private:
     ProcessorDomain processors;
+    EffectHosting effects;
     std::atomic<std::uint64_t> device_epoch{};
     std::uint64_t requested{}, observed_epoch{}, prepared_epoch{}, intent_epoch{};
     bool intent{}, closing{};
@@ -595,13 +621,13 @@ private:
         std::jthread worker; // Stop and join before destroying any borrowed fields.
 
         Preparation(std::shared_ptr<const Project> snapshot, PatternId id, unsigned hz, const DeviceCatalog& catalog,
-                    ProcessorDomain& domain, std::uint64_t serial)
+                    ProcessorDomain& domain, std::uint64_t serial, std::vector<EffectBinding> bindings = {})
             : source(std::move(snapshot)), pattern(id), rate(hz), generation(serial),
-              worker([this, catalog, &domain](std::stop_token token) {
+              worker([this, catalog, &domain, bindings = std::move(bindings)](std::stop_token token) {
                 try {
                     result = std::make_shared<const PlaybackPlan>(pattern.value ?
-                        prepare_pattern_playback(*source, pattern, rate, catalog, token, &domain) :
-                        prepare_playback(*source, rate, catalog, token, false, &domain));
+                        prepare_pattern_playback(*source, pattern, rate, catalog, token, &domain, bindings) :
+                        prepare_playback(*source, rate, catalog, token, false, &domain, bindings));
                 } catch (...) { failure = std::current_exception(); }
                 done.store(true);
             }) {}
@@ -719,6 +745,7 @@ private:
         if (current) retired.push_back(std::move(current));
         if (!reuse) previewing = false;
         current = std::move(plan);
+        if (current && !reuse) effects.published(*current->schedule);
         plan_id.fetch_add(1);
         offered.store(current.get());
         cursor.control([reuse](auto& p) { ++p.generation; if (!reuse) p.processed = false; });

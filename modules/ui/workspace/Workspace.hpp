@@ -65,6 +65,7 @@ public:
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     int verify_live(const juce::File& folder, const juce::String& mode);
     int verify_instrument_interaction(const juce::File&, const std::string&);
+    int verify_effect_live(const juce::File&, const std::string&, const std::string&);
     int verify_vst3_live(const juce::File& folder);
     void verify_timeline_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
 #endif
