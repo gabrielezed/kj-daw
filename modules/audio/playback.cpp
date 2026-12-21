@@ -100,7 +100,8 @@ Tick playback_extent(const Project& project) {
 }
 
 static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, const DeviceCatalog& devices,
-                                     std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline, ProcessorDomain* domain) {
+                                     std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline,
+                                     ProcessorDomain* domain, std::optional<std::pair<Tick, Tick>> window = std::nullopt) {
     check_audio_stop(stop);
     PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
@@ -110,6 +111,13 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     plan.historical_scale = devices.historical().live_scale;
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
     plan.frames = frame(plan.length);
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames;
+    if (window && !preview) {
+        const auto win_start = frame(window->first);
+        const auto win_end = frame(window->second);
+        const auto max_pre = std::uint64_t{rate} * render_max_preroll_seconds;
+        active_frames = {win_start > max_pre ? win_start - max_pre : 0, win_end};
+    }
     const auto schedule = source_occurrences(project, playback_max_occurrences, stop, preview);
     // Summed serial insert tail per track that reaches the mix, in project track order.
     std::vector<std::pair<const Track*, std::uint64_t>> track_tails;
@@ -126,7 +134,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             }
             if (provider->create_processor) {
                 prepare_processor(plan, *provider, devices.effective(track.instrument), project, track.id,
-                                  placements->second, sounding_limit, preview != nullptr, offline, stop, domain);
+                                  placements->second, sounding_limit, preview != nullptr, offline, stop, domain, active_frames);
                 return;
             }
             PreparedInstrument instrument{};
@@ -139,6 +147,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             }
             check_audio_stop(stop);
             const auto initial = plan.voices.size();
+            const auto max_post = std::uint64_t(rate) * provider->post_note_seconds;
             for (const auto& [source, start] : placements->second) {
                 check_audio_stop(stop);
                 for (const auto& note : source->notes) {
@@ -147,14 +156,20 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                     const auto begin = frame({start.value + data.start.value});
                     const auto end = frame({start.value + data.start.value + data.duration.value});
                     if (begin == end) continue;
+                    if (active_frames && (begin >= active_frames->second || end + max_post <= active_frames->first)) continue;
                     auto prepared = instrument.note({rate, data.pitch, data.velocity, end - begin});
                     if (!prepared.frames) continue;
-                    if (prepared.frames > end - begin + std::uint64_t(rate) * provider->post_note_seconds)
-                        throw Error(ErrorCode::limit, "Instrument tail exceeds its prepared note budget");
+                    if (prepared.frames > end - begin + max_post)
+                        throw Error(ErrorCode::limit, "noteTailFrames " + std::to_string(prepared.frames) + " > " +
+                                                          std::to_string(end - begin + max_post));
+                    if (active_frames && begin + prepared.frames <= active_frames->first) continue;
                     if (plan.voices.size() + plan.processor_notes == sounding_limit)
-                        throw Error(ErrorCode::limit, "Sounding occurrences exceed the prepared schedule limit");
+                        throw Error(ErrorCode::limit, "soundingOccurrences " +
+                                                          std::to_string(plan.voices.size() + plan.processor_notes + 1) + " > " +
+                                                          std::to_string(sounding_limit));
                     if (plan.tracks.size() == playback_max_tracks)
-                        throw Error(ErrorCode::limit, "Prepared track count exceeds the mixer limit");
+                        throw Error(ErrorCode::limit, "tracks " + std::to_string(plan.tracks.size() + 1) + " > " +
+                                                          std::to_string(playback_max_tracks));
                     const auto tail = begin + prepared.frames;
                     plan.frames = std::max(plan.frames, tail);
                     const auto mono_scale = provider->id == plan.historical_type ? plan.historical_scale : 1.0f;
@@ -180,11 +195,14 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         for (const auto& region : track.regions) {
             const auto* media = find_asset(project, region.asset);
             if (!media->content) { missing = true; continue; }
-            if (channel >= playback_max_tracks) throw Error(ErrorCode::limit, "Audio channel limit exceeded");
-            if (channel == plan.tracks.size()) plan.tracks.push_back(track.id);
             const auto begin = frame(region.start);
             const auto& meta = media->metadata;
             const auto end = begin + (region.frames * rate + meta.rate - 1) / meta.rate;
+            if (active_frames && (begin >= active_frames->second || end <= active_frames->first)) continue;
+            if (channel >= playback_max_tracks)
+                throw Error(ErrorCode::limit, "tracks " + std::to_string(channel + 1) + " > " +
+                                                  std::to_string(playback_max_tracks));
+            if (channel == plan.tracks.size()) plan.tracks.push_back(track.id);
             plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), region.offset, region.frames,
                                     region.fade_in, region.fade_out, region.muted ? 0.0f : linear_gain(region.gain) * linear_gain(region.take_gain),
                                     region.reversed});
@@ -219,7 +237,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         check_audio_stop(stop);
         while (!active.empty() && active.top() <= voice.begin) active.pop();
         if (active.size() == playback_max_simultaneous)
-            throw Error(ErrorCode::limit, "Playback supports up to 64 simultaneous voices");
+            throw Error(ErrorCode::limit, "simultaneousVoices " + std::to_string(active.size() + 1) + " > " +
+                                              std::to_string(playback_max_simultaneous));
         active.push(voice.tail_end);
     }
     check_combined_polyphony(plan, stop);
@@ -240,9 +259,10 @@ PlaybackPlan prepare_playback(const Project& project, unsigned rate, const Devic
 }
 
 PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, const DeviceCatalog& devices,
-                                     std::stop_token stop, ProcessorDomain* domain) {
+                                     std::stop_token stop, ProcessorDomain* domain,
+                                     std::optional<std::pair<Tick, Tick>> window) {
     validate(project);
-    return prepare_schedule(project, rate, devices, stop, nullptr, 8192, true, domain);
+    return prepare_schedule(project, rate, devices, stop, nullptr, 8192, true, domain, window);
 }
 
 PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, unsigned rate,
@@ -429,7 +449,8 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
     mix.master_chain_latency = chain_latency(mix.master_chain, master);
     mix.latency = master + mix.master_chain_latency;
     if (mix.latency > playback_max_compensation_frames)
-        throw Error(ErrorCode::limit, "Plug-in latency exceeds the 65536-frame compensation limit");
+        throw Error(ErrorCode::limit, "compensationFrames " + std::to_string(mix.latency) + " > " +
+                                          std::to_string(playback_max_compensation_frames));
     if (mix.latency == 0) return;
 
     auto state = std::make_shared<Compensation>();
@@ -437,7 +458,8 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
     const auto line = [&](std::uint64_t delay) {
         total += delay;
         if (total > playback_max_compensation_line_frames)
-            throw Error(ErrorCode::limit, "Plug-in delay compensation exceeds its memory budget");
+            throw Error(ErrorCode::limit, "compensationLineFrames " + std::to_string(total) + " > " +
+                                              std::to_string(playback_max_compensation_line_frames));
         state->lines.push_back({delay, std::vector<float>(delay), std::vector<float>(delay)});
         return state->lines.size() - 1;
     };
@@ -456,7 +478,8 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
     if (pool) {
         const auto bytes = total * 2 * sizeof(float);
         if (!pool->reserve(bytes))
-            throw Error(ErrorCode::limit, "Plug-in delay compensation exceeds the 48 MiB shared playback budget");
+            throw Error(ErrorCode::limit, "compensationPoolBytes " + std::to_string(pool->used() + bytes) + " > " +
+                                              std::to_string(pool->capacity()));
         state->pool = pool;
         state->reserved = bytes;
     }

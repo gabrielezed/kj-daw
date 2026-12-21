@@ -243,7 +243,7 @@ MixBenchmark benchmark_mix(const Project& project, const RenderConfig& input_con
     const auto start = render.start + delay, end = render.end + delay;
 
     const auto wall_t0 = std::chrono::steady_clock::now();
-    for (auto block = retained ? 0 : start; block < end;) {
+    for (auto block = retained ? render.warm_start : start; block < end;) {
         if (stop.stop_requested()) throw Error(ErrorCode::conflict, "Benchmark was cancelled");
         const auto boundary = block < start ? start : end;
         const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(playback_block, boundary - block));

@@ -1,6 +1,8 @@
 #include "../test_devices.hpp"
+#include "../providers/test_provider.hpp"
 #include <kj/api.hpp>
 #include <kj/audio_jobs.hpp>
+#include <kj/composition.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -297,4 +299,242 @@ TEST_CASE("Listening streams production renders beyond the retained cap", "[audi
     const auto& middle = streamed.result.segments[30];
     CHECK_FALSE(std::ranges::find(middle, "loudness.integratedLufs", &Measure::name)->value);
     CHECK(std::ranges::find(streamed.result.segments.back(), "loudness.integratedLufs", &Measure::name)->value);
+}
+
+namespace {
+
+// Deterministic stereo feedback delay effect declaring a finite 2-second tail (decays < -60 dBFS in 2 s).
+class TailDelay final : public RetainedProcessor {
+public:
+    TailDelay(unsigned rate, double delay_seconds, double feedback)
+        : buf_l(static_cast<std::size_t>(std::max(1.0, rate * delay_seconds)), 0.0f),
+          buf_r(buf_l.size(), 0.0f), rate_(rate), fb_(static_cast<float>(feedback)) {}
+    ProcessorTiming activate() override { return {0, static_cast<std::int64_t>(rate_) * 2}; }
+    void reset() noexcept override {
+        std::ranges::fill(buf_l, 0.0f);
+        std::ranges::fill(buf_r, 0.0f);
+        pos_ = 0;
+    }
+    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float> l, std::span<float> r) noexcept override {
+        for (std::size_t i = 0; i < l.size(); ++i) {
+            const float dl = buf_l[pos_], dr = buf_r[pos_];
+            const float in_l = l[i], in_r = r[i];
+            buf_l[pos_] = in_l + dl * fb_;
+            buf_r[pos_] = in_r + dr * fb_;
+            l[i] = in_l * 0.6f + dl * 0.4f;
+            r[i] = in_r * 0.6f + dr * 0.4f;
+            if (++pos_ == buf_l.size()) pos_ = 0;
+        }
+    }
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+
+private:
+    std::vector<float> buf_l, buf_r;
+    std::size_t pos_{};
+    unsigned rate_;
+    float fb_;
+};
+
+std::shared_ptr<const InstrumentProvider> tail_delay_provider(double delay_seconds = 0.25, double feedback = 0.35) {
+    auto provider = std::make_shared<InstrumentProvider>();
+    provider->id = "test.tail-delay";
+    provider->name = "Tail Delay";
+    provider->schema = 1;
+    provider->create_processor = [delay_seconds, feedback](const DeviceState&, ProcessorSetup setup) {
+        return std::make_unique<TailDelay>(setup.rate, delay_seconds, feedback);
+    };
+    return provider;
+}
+
+double integrated_lufs(std::span<const std::int16_t> stereo, unsigned rate) {
+    const auto analyzers = parse_listening_analyzers("loudness");
+    ListeningStream stream(analyzers, rate, 2);
+    stream.feed(stereo);
+    const auto res = stream.finish({});
+    const auto it = std::ranges::find(res.whole, "loudness.integratedLufs", &Measure::name);
+    REQUIRE(it != res.whole.end());
+    REQUIRE(it->value.has_value());
+    return *it->value;
+}
+
+} // namespace
+
+TEST_CASE("Windowed production renders bound pre-roll across a 160-second project with retained processors and tails",
+          "[audio][unit]") {
+    constexpr std::int64_t bar = 3840; // 4/4 at 120 BPM = 2.0 seconds per bar.
+    constexpr std::int64_t total_bars = 80; // 160.0 seconds.
+    constexpr std::int64_t total_ticks = bar * total_bars;
+    constexpr unsigned rate = 48'000;
+
+    // Catalog with retained instrument (test.memory) + non-retained (test.pulse) + retained tail effect.
+    DeviceCatalog catalog{{&kj::test::memory_fixture(), &kj::test::pulse_fixture()}, "test.memory"};
+    catalog.admit_effect(tail_delay_provider(0.25, 0.35));
+
+    // Build a 160-second arrangement: 2 tracks (one retained instrument, one non-retained) + tail delay on track and master.
+    MidiSource src1{{1}, "Retained", {bar}, {
+        {{10}, {{0}, {960}, 60, 100}},
+        {{11}, {{1920}, {960}, 67, 90}}}};
+    MidiSource src2{{2}, "Pulse", {bar}, {
+        {{12}, {{480}, {960}, 55, 95}},
+        {{13}, {{2400}, {960}, 64, 85}}}};
+    Project long_project{"Long160", 120'000, 1000,
+        {{{1}, "RetainedTrack", {}, catalog.defaults("test.memory")},
+         {{2}, "PulseTrack", {}, catalog.defaults("test.pulse")}},
+        {src1, src2}, 3};
+    std::uint64_t next_clip = 100;
+    for (std::int64_t b = 0; b < total_bars; ++b) {
+        long_project.tracks[0].clips.push_back({{next_clip++}, "R", {b * bar}, {bar}, {1}});
+        long_project.tracks[1].clips.push_back({{next_clip++}, "P", {b * bar}, {bar}, {2}});
+    }
+    long_project.tracks[0].inserts.push_back({{500}, "test.tail-delay", 0, false, catalog.effect_defaults("test.tail-delay")});
+    long_project.master_inserts.push_back({{501}, "test.tail-delay", 0, false, catalog.effect_defaults("test.tail-delay")});
+    long_project.next_id = 1000;
+    validate(long_project);
+
+    // Every 8-bar window across the entire 160-second project renders cleanly at 48 kHz.
+    for (std::int64_t b = 0; b < total_bars; b += 8) {
+        CAPTURE(b);
+        const RenderConfig cfg{rate, TickRange{{b * bar}, {(b + 8) * bar}}, true};
+        const auto sig = render_production_signal(long_project, cfg, catalog);
+        REQUIRE(sig.audio.frame_count() == 16ULL * rate);
+        CHECK(std::ranges::any_of(sig.audio.stereo, [](std::int16_t s) { return s != 0; }));
+    }
+
+    // Native application catalog (Poly Synth + kj.delay with 10 s tail + kj.reverb) also renders the final 8-bar window at 48 kHz.
+    {
+        const auto app_devices = make_application_devices();
+        Project native_long = long_project;
+        native_long.tracks[0].instrument = app_devices.defaults("kj.poly-synth");
+        native_long.tracks[1].instrument = app_devices.defaults("kj.reference-sine");
+        native_long.tracks[0].inserts = {{{500}, "kj.delay", 0, false, app_devices.effect_defaults("kj.delay")}};
+        native_long.master_inserts = {{{501}, "kj.reverb", 0, false, app_devices.effect_defaults("kj.reverb")}};
+        validate(native_long);
+        const RenderConfig last8{rate, TickRange{{(total_bars - 8) * bar}, {total_ticks}}, true};
+        const auto sig = render_production_signal(native_long, last8, app_devices);
+        REQUIRE(sig.audio.frame_count() == 16ULL * rate);
+        CHECK(std::ranges::any_of(sig.audio.stereo, [](std::int16_t s) { return s != 0; }));
+    }
+
+    // Listening equivalence (ADR-047): windowed render after pre-roll matches a full render from zero within tolerance.
+    {
+        constexpr std::int64_t eq_bars = 15; // 30 seconds at 120 BPM.
+        Project eq{"Equiv30", 120'000, 1000,
+            {{{1}, "RetainedTrack", {}, catalog.defaults("test.memory")},
+             {{2}, "PulseTrack", {}, catalog.defaults("test.pulse")}},
+            {src1, src2}, 3};
+        std::uint64_t cid = 100;
+        for (std::int64_t b = 0; b < eq_bars; ++b) {
+            eq.tracks[0].clips.push_back({{cid++}, "R", {b * bar}, {bar}, {1}});
+            eq.tracks[1].clips.push_back({{cid++}, "P", {b * bar}, {bar}, {2}});
+        }
+        eq.tracks[0].inserts.push_back({{500}, "test.tail-delay", 0, false, catalog.effect_defaults("test.tail-delay")});
+        eq.master_inserts.push_back({{501}, "test.tail-delay", 0, false, catalog.effect_defaults("test.tail-delay")});
+        eq.next_id = 1000;
+        validate(eq);
+
+        const auto full = render_production_signal(eq, {rate, std::nullopt, true}, catalog);
+        // Request bars 10..14 = [20 s, 28 s): starts well beyond max pre-roll (10 s), so warm_start > 0.
+        const RenderConfig win_cfg{rate, TickRange{{10 * bar}, {14 * bar}}, true};
+        const auto windowed = render_production_signal(eq, win_cfg, catalog);
+        const std::size_t win_frames = static_cast<std::size_t>(8ULL * rate);
+        REQUIRE(windowed.audio.frame_count() == win_frames);
+        const auto full_slice = std::span(full.audio.stereo).subspan(static_cast<std::size_t>(20ULL * rate * 2), win_frames * 2);
+
+        int max_diff_lsb = 0;
+        for (std::size_t i = 0; i < full_slice.size(); ++i)
+            max_diff_lsb = std::max(max_diff_lsb, std::abs(int{windowed.audio.stereo[i]} - int{full_slice[i]}));
+        CHECK(max_diff_lsb <= 33); // <= 1e-3 full scale (ADR-047).
+        const double lufs_full = integrated_lufs(full_slice, rate);
+        const double lufs_win = integrated_lufs(windowed.audio.stereo, rate);
+        CHECK(std::abs(lufs_win - lufs_full) <= 0.05); // <= 0.05 LU (ADR-047).
+    }
+}
+
+TEST_CASE("Render limit errors name the limit, actual value and threshold", "[audio][unit]") {
+    constexpr std::int64_t bar = 3840; // 2.0 s at 120 BPM.
+    constexpr std::int64_t len_130s = 65 * bar;
+
+    // 1. renderSeconds exceeded (both mono reference and stereo production).
+    {
+        Project p{"TooLong", 120'000, 10,
+            {{{1}, "T", {{{2}, "C", {0}, {len_130s}, {1}}}}},
+            {{{1}, "S", {len_130s}, {{{3}, {{0}, {960}, 60, 100}}}}}, 2};
+        for (bool stereo : {false, true}) {
+            CAPTURE(stereo);
+            try {
+                (void)render_signal(p, {48'000, TickRange{{0}, {len_130s}}, stereo}, kj::test::devices());
+                FAIL("Expected renderSeconds limit error");
+            } catch (const Error& err) {
+                CHECK(err.code == ErrorCode::limit);
+                const std::string msg(err.what());
+                CHECK(msg.find("renderSeconds 130.0 > 120") != std::string::npos);
+            }
+        }
+    }
+
+    // 2. processorFrames exceeded (120 s at 48 kHz * 12 retained effect lanes = 69,120,000 > 60,000,000).
+    {
+        DeviceCatalog catalog{{&kj::test::pulse_fixture()}, "test.pulse"};
+        catalog.admit_effect(tail_delay_provider(0.05, 0.1));
+        constexpr std::int64_t len_120s = 60 * bar;
+        Project p{"HeavyFx", 120'000, 100,
+            {{{1}, "T", {{{2}, "C", {0}, {len_120s}, {1}}}, catalog.defaults("test.pulse")}},
+            {{{1}, "S", {len_120s}, {{{3}, {{0}, {960}, 60, 100}}}}}, 2};
+        for (int i = 0; i < 6; ++i) {
+            p.tracks[0].inserts.push_back({{static_cast<std::uint64_t>(10 + i)}, "test.tail-delay", 0, false,
+                                           catalog.effect_defaults("test.tail-delay")});
+            p.master_inserts.push_back({{static_cast<std::uint64_t>(20 + i)}, "test.tail-delay", 0, false,
+                                        catalog.effect_defaults("test.tail-delay")});
+        }
+        validate(p);
+        try {
+            (void)render_production_signal(p, {48'000, TickRange{{0}, {len_120s}}, true}, catalog);
+            FAIL("Expected processorFrames limit error");
+        } catch (const Error& err) {
+            CHECK(err.code == ErrorCode::limit);
+            const std::string msg(err.what());
+            CHECK(msg.find("processorFrames ") != std::string::npos);
+            CHECK(msg.find(" > 60000000") != std::string::npos);
+        }
+    }
+
+    // 3. noteFrames exceeded on mono reference render (> 60,000,000 note-frames in 120 s).
+    {
+        constexpr std::int64_t len_120s = 60 * bar;
+        MidiSource src{{1}, "Dense", {len_120s}, {}};
+        for (int i = 0; i < 15; ++i)
+            src.notes.push_back({{static_cast<std::uint64_t>(10 + i)}, {{0}, {len_120s}, static_cast<unsigned>(48 + i), 100}});
+        Project p{"HeavyNotes", 120'000, 100,
+            {{{1}, "T", {{{2}, "C", {0}, {len_120s}, {1}}}}}, {std::move(src)}, 2};
+        validate(p);
+        try {
+            (void)render_signal(p, {48'000, TickRange{{0}, {len_120s}}, false}, kj::test::devices());
+            FAIL("Expected noteFrames limit error");
+        } catch (const Error& err) {
+            CHECK(err.code == ErrorCode::limit);
+            const std::string msg(err.what());
+            CHECK(msg.find("noteFrames ") != std::string::npos);
+            CHECK(msg.find(" > 60000000") != std::string::npos);
+        }
+    }
+
+    // 4. soundingOccurrences exceeded (> 8,192 occurrences in one retained window).
+    {
+        constexpr std::int64_t len = 10 * bar;
+        MidiSource src{{1}, "Many", {len}, {}};
+        for (int i = 0; i < 8200; ++i)
+            src.notes.push_back({{static_cast<std::uint64_t>(10 + i)}, {{i * 4}, {2}, 60, 90}});
+        Project p{"ManyNotes", 120'000, 9000,
+            {{{1}, "T", {{{2}, "C", {0}, {len}, {1}}}}}, {std::move(src)}, 2};
+        validate(p);
+        try {
+            (void)render_production_signal(p, {8'000, TickRange{{0}, {len}}, true}, kj::test::devices());
+            FAIL("Expected soundingOccurrences limit error");
+        } catch (const Error& err) {
+            CHECK(err.code == ErrorCode::limit);
+            const std::string msg(err.what());
+            CHECK(msg.find("soundingOccurrences 8193 > 8192") != std::string::npos);
+        }
+    }
 }

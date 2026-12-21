@@ -8,6 +8,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <map>
+#include <sstream>
 
 namespace kj {
 namespace {
@@ -18,6 +23,17 @@ struct Voice {
     unsigned pitch;
     unsigned velocity;
 };
+
+std::string format_seconds(std::uint64_t frames, unsigned rate) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::fixed << std::setprecision(1) << (static_cast<double>(frames) / static_cast<double>(rate));
+    return out.str();
+}
+
+Error limit_error(std::string_view name, std::string value, std::string threshold) {
+    return Error(ErrorCode::limit, std::string(name) + " " + std::move(value) + " > " + std::move(threshold));
+}
 
 } // namespace
 
@@ -30,7 +46,9 @@ std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& 
     const auto start = timing.frame(config.range->start).value, end = timing.frame(config.range->end).value;
     if (start == end)
         throw Error(ErrorCode::invalid, "Render range must contain at least one frame");
-    if (end - start > limit) throw Error(ErrorCode::limit, "Reference render exceeds 120 seconds");
+    if (end - start > limit)
+        throw limit_error("renderSeconds", format_seconds(end - start, config.sample_rate),
+                          std::to_string(render_max_seconds));
     return end - start;
 }
 
@@ -47,7 +65,9 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
     const auto ticks = config.range.value_or(TickRange{{}, extent});
     if (ticks.end > extent) throw Error(ErrorCode::invalid, "Render range exceeds the project extent");
     const auto start = frame(ticks.start), end_frame = frame(ticks.end);
-    if (end_frame - start > budget) throw Error(ErrorCode::limit, "Reference render exceeds 120 seconds");
+    if (end_frame - start > budget)
+        throw limit_error("renderSeconds", format_seconds(end_frame - start, sample_rate),
+                          std::to_string(render_max_seconds));
     std::uint64_t work = 0;
     std::vector<Voice> voices;
     const auto schedule = source_occurrences(project, 1'000'000, stop, nullptr, ticks);
@@ -67,7 +87,7 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
                 if (first >= last) continue;
                 work += last - first;
                 if (work > render_max_note_frames)
-                    throw Error(ErrorCode::limit, "Reference render work exceeds budget");
+                    throw limit_error("noteFrames", std::to_string(work), std::to_string(render_max_note_frames));
                 voices.push_back({begin, end, data.pitch, data.velocity});
             }
         }
@@ -125,7 +145,12 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     check_audio_stop(stop);
     if (config.sample_rate < render_min_rate || config.sample_rate > render_max_rate)
         throw Error(ErrorCode::invalid, "Sample rate must lie between 8000 and 192000 Hz");
-    auto plan = retain_pcm ? prepare_retained_render(project, config.sample_rate, devices, stop, config.domain) :
+    if (config.range && (config.range->start.value < 0 || config.range->end.value > max_tick ||
+                         config.range->start >= config.range->end))
+        throw Error(ErrorCode::invalid, "Invalid tick range");
+    const std::optional<std::pair<Tick, Tick>> window =
+        config.range ? std::optional<std::pair<Tick, Tick>>{{config.range->start, config.range->end}} : std::nullopt;
+    auto plan = retain_pcm ? prepare_retained_render(project, config.sample_rate, devices, stop, config.domain, window) :
                              prepare_playback(project, config.sample_rate, devices, stop, true, config.domain);
     if (!plan.unavailable.empty())
         throw Error(ErrorCode::missing, "Production render requires unavailable instruments or audio assets on " +
@@ -134,41 +159,64 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     const auto budget = retain_pcm ? render_frame_budget(config, plan.timing) :
                                      std::uint64_t{config.sample_rate} * wave_export_max_seconds;
     const auto ticks = config.range.value_or(TickRange{{}, plan.length});
-    if (config.range && (ticks.start.value < 0 || ticks.end.value > max_tick || ticks.start >= ticks.end))
-        throw Error(ErrorCode::invalid, "Invalid tick range");
     if (ticks.end > plan.length) throw Error(ErrorCode::invalid, "Render range exceeds the project extent");
     const auto start = plan.timing.frame(ticks.start).value;
     const auto end = config.range ? plan.timing.frame(ticks.end).value : plan.frames;
     if (config.range && end == start)
         throw Error(ErrorCode::invalid, "Render range must contain at least one frame");
     if (end - start > budget)
-        throw Error(ErrorCode::limit, retain_pcm ? "Production render exceeds 120 seconds" :
-                                                "Production export exceeds two hours");
+        throw limit_error(retain_pcm ? "renderSeconds" : "exportSeconds",
+                          format_seconds(end - start, config.sample_rate),
+                          std::to_string(retain_pcm ? render_max_seconds : wave_export_max_seconds));
     std::uint64_t work{};
     const auto work_limit = retain_pcm ? render_max_note_frames : wave_export_max_note_frames;
-    // Retained instruments and effects carry state, so rendering always starts at frame zero.
+    std::uint64_t warm_start = start;
+    // ADR-047: bound retained processor pre-roll to declared tails and active notes (clamped to
+    // render_max_preroll_seconds) so late ranges do not pay for the entire prefix from frame zero.
     if (const auto lanes = plan.processors.size() + plan.effect_lanes.size()) {
-        const auto duration = retain_pcm ? render_max_seconds : wave_export_max_seconds;
+        const auto cap = std::uint64_t{config.sample_rate} * render_max_preroll_seconds;
+        const auto min_pre = std::uint64_t{config.sample_rate} * render_min_preroll_seconds;
+        std::uint64_t need = std::max({plan.effect_tail, min_pre, mix.latency});
+        for (const auto& lane : plan.processors) {
+            need = std::max(need, lane->tail);
+            std::map<std::uint64_t, std::uint64_t> active_onsets;
+            for (const auto& ev : lane->events) {
+                if (ev.frame >= start) break;
+                if (ev.message.on) active_onsets[ev.message.occurrence] = ev.frame;
+                else active_onsets.erase(ev.message.occurrence);
+            }
+            for (const auto& entry : active_onsets)
+                if (start > entry.second) need = std::max(need, start - entry.second);
+        }
+        const auto pre_roll = std::min(start, std::min(cap, need));
+        warm_start = start - pre_roll;
+        // Align to a playback block boundary so block-rate automation matches a render from zero.
+        warm_start -= warm_start % playback_block;
         // Compensated paths drain mix.latency frames beyond the emitted range.
-        const auto consumed = end + mix.latency;
-        if (end > std::uint64_t(config.sample_rate) * duration || consumed > work_limit / lanes)
-            throw Error(ErrorCode::limit, "Processor pre-roll exceeds the render budget");
-        work = consumed * lanes;
+        const auto consumed = (end + mix.latency) - warm_start;
+        if (consumed > std::numeric_limits<std::uint64_t>::max() / lanes)
+            throw limit_error("processorFrames", "overflow", std::to_string(work_limit));
+        const auto proc_work = consumed * lanes;
+        if (proc_work > work_limit)
+            throw limit_error("processorFrames", std::to_string(proc_work), std::to_string(work_limit));
+        work = proc_work;
     }
     for (const auto& region : plan.regions) {
-        const auto first = std::max(start, region.begin);
+        const auto first = std::max(warm_start, region.begin);
         const auto last = std::min(end, region.end);
         if (last > first) work += last - first;
-        if (work > work_limit) throw Error(ErrorCode::limit, "Audio region render budget exceeded");
+        if (work > work_limit)
+            throw limit_error("regionFrames", std::to_string(work), std::to_string(work_limit));
     }
     for (const auto& voice : plan.voices) {
         check_audio_stop(stop);
-        const auto first = plan.processors.empty() && plan.effect_lanes.empty() ? std::max(start, voice.begin) : voice.begin;
+        const auto first = std::max(warm_start, voice.begin);
         const auto last = std::min(end, voice.tail_end);
         if (last > first) work += last - first;
-        if (work > work_limit) throw Error(ErrorCode::limit, "Production render work exceeds its occurrence-frame budget");
+        if (work > work_limit)
+            throw limit_error("noteFrames", std::to_string(work), std::to_string(work_limit));
     }
-    return {std::move(plan), std::move(mix), ticks, start, end, work};
+    return {std::move(plan), std::move(mix), ticks, start, end, work, warm_start};
 }
 
 ProductionLevels process_production_render(const ProductionRender& render, std::size_t block_frames,
@@ -180,12 +228,12 @@ ProductionLevels process_production_render(const ProductionRender& render, std::
     std::array<float, playback_block> left{}, right{};
     std::array<std::int16_t, playback_block * 2> pcm;
     const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
-    // Mix output at frame F presents the arrangement at F - D. Consume [0, end + D), discard
-    // the first start + D frames and emit exactly end - start.
+    // Mix output at frame F presents the arrangement at F - D. Consume [warm_start, end + D),
+    // discard frames before start + D and emit exactly end - start.
     const auto delay = render.mix.latency;
     if (render.mix.compensation) render.mix.compensation->reset();
     const auto start = render.start + delay, end = render.end + delay;
-    for (auto block = retained ? 0 : start; block < end;) {
+    for (auto block = retained ? render.warm_start : start; block < end;) {
         check_audio_stop(stop);
         const auto boundary = block < start ? start : end;
         const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, boundary - block));

@@ -12,6 +12,7 @@ struct ProductionRender {
     MixPlan mix;
     TickRange ticks;
     std::uint64_t start, end, work;
+    std::uint64_t warm_start{};
 };
 
 struct ProductionLevels {
