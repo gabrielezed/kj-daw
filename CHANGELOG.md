@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- HISTORY-002 increment 2 ([ADR-042](docs/decisions/0042-three-way-combination.md)): `kj-headless combine BASE OURS THEIRS [--take KEYS]` and the history operation `combine` (live and `kj_history`) plan a three-way combination as ordered public operations, with conflicts and unsupported changes listed instead of guessed.
+
+- HISTORY-002: the history operation `compare` gives live clients and `kj_history` the semantic diff from a checkpoint to another checkpoint or the working music.
+
 - HISTORY-002 increment 1 ([ADR-041](docs/decisions/0041-semantic-project-diff.md)): `kj-headless diff PROJECT_A PROJECT_B` lists entities added, removed or changed with each field's before and after value.
 
 - ANALYSIS-001: listening analyzers stream their input, so `kj-headless analyze --stereo --analyzers` measures production renders up to the two-hour export limit.

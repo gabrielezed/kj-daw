@@ -56,7 +56,8 @@ class Versions(Bound):
     action: Annotated[str, Field(pattern=r"^[a-z.-]+$", max_length=64)] | None = None
     base: Revision | None = None
     token: Annotated[str, Field(pattern=f"^{OPAQUE_ID}$")] | None = None
-    fields: Annotated[dict[str, int | str], Field(max_length=4)] = Field(default_factory=dict)
+    fields: Annotated[dict[str, int | str | Annotated[list[str], Field(max_length=4096)]], Field(max_length=4)] = Field(
+        default_factory=dict)
 
 
 class Query(Bound):
@@ -160,7 +161,9 @@ def build_server(client: LiveClient) -> Server:
                                    "clip starts are project ticks.", True,
                                    lambda a: client.discover(**a.model_dump())),
         "kj_history": (Versions, "Omit action for durable history discovery. Call context with base, then supply "
-                       "base, token and discovered fields. Refresh context after writes. Select/open end all grants.",
+                       "base, token and discovered fields. Refresh context after writes. Select/open end all grants. "
+                       "combine returns operation batches for kj_preview_transaction and kj_commit_transaction; "
+                       "take lists conflict entity keys to resolve in favour of theirs.",
                        False, lambda a: client.versions(**a.model_dump())),
         "kj_query": (Query, "Optional checkpoint reads a historical project page at the current base. Read tracks, sources, clips, notes, tempos, or meters at one revision. Supply a source ID for source_notes, "
                             "a track ID for clips and a clip ID "

@@ -3,8 +3,11 @@
 
 #include <kj/api.hpp>
 #include <kj/records.hpp>
+#include <kj/project_diff.hpp>
+#include <kj/combine.hpp>
 
 #include <array>
+#include <cctype>
 #include <future>
 
 namespace kj::ui {
@@ -379,6 +382,7 @@ struct LiveSession::Request {
     ListeningRequest listening;
     std::vector<TrackId> stem_tracks;
     std::string audio_id, checkpoint, action, token, name_arg, destination;
+    std::vector<std::string> take;
     const HistoryOperation* operation{};
 
     bool writing() const { return method >= preview && method <= redo; }
@@ -422,6 +426,30 @@ struct LiveSession::Request {
                 else if (field == "name:string") name_arg = header.name();
                 else if (field == "to:string") destination = header.name();
                 else if (field == "checkpoint:digest") checkpoint = header.word();
+                else if (field == "against:target") {
+                    destination = header.word();
+                    if (destination != "working" && !opaque_id(destination))
+                        throw Error(ErrorCode::invalid, "Compare against a checkpoint or working");
+                }
+                else if (field == "theirs:digest") {
+                    destination = header.word();
+                    if (!opaque_id(destination)) throw Error(ErrorCode::invalid, "Invalid checkpoint");
+                }
+                else if (field == "take:keys") {
+                    // "-" or comma-separated entity keys from a diff or combination plan.
+                    const auto list = header.word();
+                    for (std::size_t start = 0; list != "-" && start <= list.size();) {
+                        const auto end = std::min(list.find(',', start), list.size());
+                        auto key = list.substr(start, end - start);
+                        if (key.empty() || key.size() > 256 || take.size() == combine_max_take ||
+                            !std::ranges::all_of(key, [](char c) {
+                                return std::isalnum(static_cast<unsigned char>(c)) || std::string_view(":/._-").find(c) != std::string_view::npos;
+                            }))
+                            throw Error(ErrorCode::invalid, "Expected - or comma-separated entity keys");
+                        take.push_back(std::move(key));
+                        start = end + 1;
+                    }
+                }
                 else throw LiveError{"method", "Unsupported history field"};
             }
         }
@@ -768,6 +796,35 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
             return object({{"name", juce::String(line.name)}, {"head", juce::String(line.head)},
                            {"active", line.name == history.current}});
         });
+    if (action == "compare") {
+        (void) lookup(r.checkpoint);
+        const auto before = writer->open_version(r.checkpoint);
+        std::ostringstream out;
+        if (r.destination == "working") {
+            write_project_diff(out, diff_projects(before, working));
+        } else {
+            (void) lookup(r.destination);
+            write_project_diff(out, diff_projects(before, writer->open_version(r.destination)));
+        }
+        auto result = juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
+        result.getDynamicObject()->setProperty("from", juce::String(r.checkpoint));
+        result.getDynamicObject()->setProperty("against", juce::String(r.destination));
+        result.getDynamicObject()->setProperty("revision", number(r.base));
+        return result;
+    }
+    if (action == "combine") {
+        // HISTORY-002 (ADR-042): a plan of public operations pinned to the working revision; nothing is written.
+        (void) lookup(r.checkpoint);
+        (void) lookup(r.destination);
+        std::ostringstream out;
+        write_combine_plan(out, combine_projects(writer->open_version(r.checkpoint), working,
+                                                 writer->open_version(r.destination), r.take, state.devices));
+        auto result = juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
+        result.getDynamicObject()->setProperty("base", juce::String(r.checkpoint));
+        result.getDynamicObject()->setProperty("theirs", juce::String(r.destination));
+        result.getDynamicObject()->setProperty("revision", number(r.base));
+        return result;
+    }
     if (action == "inspect") {
         auto result = checkpoint_info(lookup(r.checkpoint));
         const auto project = writer->open_version(r.checkpoint);
