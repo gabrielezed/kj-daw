@@ -11,35 +11,18 @@ import anyio
 from mcp.client import Client
 
 from conformance import parameters
-from kj_mcp.client import LiveClient
-from kj_mcp.wire import LiveError
 from live_workflow import desktop, invoke, marker, op, step
-from pattern_workflow import direct
 
 
-async def ipc(client, name, *, error=None, **args):
-    if name != "query":
-        return await direct(client, name, error=error, **args)
-    try:
-        result = await client.query(args["session"], args["kind"], args["base"], None,
-                                    args.get("offset", 0), args.get("limit", 128), args.get("tick"))
-    except LiveError as exc:
-        assert exc.code == error, (name, exc.code, error)
-        return
-    assert error is None, (name, result)
-    return result
-
-
-async def run(args, mcp):
-    folder = Path(tempfile.mkdtemp(prefix="mcp-" if mcp else "ipc-", dir=args.reports))
+async def run(args):
+    folder = Path(tempfile.mkdtemp(prefix="mcp-", dir=args.reports))
     with desktop(args.desktop, folder, "--verify-timeline") as (app, endpoint):
         async with AsyncExitStack() as stack:
             await marker(folder, "ready", app)
-            call = invoke if mcp else ipc
+            call = invoke
 
             async def connect(scopes, checkpoint):
-                client = (await stack.enter_async_context(Client(parameters(), mode="legacy", read_timeout_seconds=6))
-                          if mcp else LiveClient())
+                client = await stack.enter_async_context(Client(parameters(), mode="legacy", read_timeout_seconds=6))
                 pairing = await call(client, "connect", endpoint=endpoint, scopes=scopes)
                 await step(folder, checkpoint, app)
                 assert (await call(client, "session_status"))["state"] == "authorized"
@@ -147,13 +130,12 @@ async def run(args, mcp):
             assert data == args.gui.read_bytes(), "GUI and API timing project bytes differ"
             await step(folder, "timeline-done", app)
             assert app.wait(timeout=5) == 0
-            print(f"PASS: {'MCP' if mcp else 'IPC'} timing parity {hashlib.sha256(data).hexdigest()} ({folder})")
+            print(f"PASS: MCP timing parity {hashlib.sha256(data).hexdigest()} ({folder})")
 
 
 async def main(args):
     args.reports.mkdir(parents=True, exist_ok=True)
-    await run(args, mcp=False)
-    await run(args, mcp=True)
+    await run(args)
 
 
 if __name__ == "__main__":

@@ -58,8 +58,11 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 	switch words[3] {
 	case "session.hello":
 		out = fixture("hello")
-		if d.mode == "version" {
-			out["methodSchemaVersion"] = 2
+		switch d.mode {
+		case "legacy":
+			delete(out, "methodSchemaVersion")
+		case "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion":
+			out[d.mode] = 2
 		}
 	case "session.request-scopes":
 		if words[len(words)-1] != "transport.read,transport.control" {
@@ -81,6 +84,9 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		fail("unauthorized")
 		dict(envelope["error"])["reason"] = "revoked"
 	case "session.request":
+		if d.mode == "legacy" || strings.HasSuffix(d.mode, "Version") || d.mode == "protocol" {
+			panic("consent requested despite incompatible hello")
+		}
 		out = obj{"ticket": secret, "approvalSeconds": 60}
 		d.pending = true
 	case "session.describe":
@@ -254,7 +260,17 @@ func TestGeneration(t *testing.T) {
 }
 
 func TestNegotiation(t *testing.T) {
-	start(t, "version").call("connect", obj{"endpoint": endpoint}, "version")
+	// An independently rebuilt worker still accepts the unchanged v1 fixture.
+	start(t, "normal").authorize()
+	for _, field := range []string{"legacy", "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion"} {
+		t.Run(field, func(t *testing.T) {
+			peer := start(t, field)
+			response := peer.call("connect", obj{"endpoint": endpoint}, "version")
+			if get(dict(response["error"]), "message") == "" || peer.call("session_status", obj{}, "")["state"] != "disconnected" {
+				t.Fatal("missing incompatibility diagnostic or residual binding")
+			}
+		})
+	}
 	p := start(t, "incompatible")
 	p.pair()
 	p.call("session_status", obj{}, "version")

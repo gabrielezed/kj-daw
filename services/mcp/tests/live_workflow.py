@@ -12,7 +12,7 @@ from pathlib import Path
 import anyio
 from mcp.client import Client
 
-from conformance import parameters
+from conformance import SERVER, check_authorized, parameters
 
 
 @contextmanager
@@ -44,6 +44,9 @@ async def step(directory, name, process):
 async def invoke(client, name, *, error=None, **args):
     reply = await client.call_tool("kj_" + name, args)
     body = reply.structured_content
+    if SERVER and error in ("revoked", "expired"):
+        assert reply.is_error and body["error"]["reason"] == error, (name, body)
+        error = "unauthorized"
     if error:
         assert reply.is_error and body["error"]["code"] == error, (name, body)
     else:
@@ -81,6 +84,7 @@ async def run(args):
             await step(directory, "read", app)
             initial = await invoke(reader, "session_status")
             assert initial["endpoint"] == endpoint and initial["dirty"] and initial["trackCount"] == 2, initial
+            await check_authorized(reader)
             tone_edit = op("project.set-tempo", milliBpm=120000)
             await invoke(reader, "commit_transaction", error="permission", session=session,
                          base=initial["revision"], operations=[tone_edit])

@@ -2350,6 +2350,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             checkpoint("audio-edit-only", [&] { approve(true); });
             checkpoint("audio-render-only", [&] { approve(false); });
             checkpoint("audio-operator", [&] { approve(false); });
+            checkpoint("audio-faults", [&] { approve(false); });
             checkpoint("audio-other", [&] { approve(false); });
             checkpoint("audio-invariants", [&] {
                 require(state.view.project == baseline.project && state.view.revision == baseline.revision &&
@@ -2432,6 +2433,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             checkpoint("transport-legacy", [&] { approve(true); });
             checkpoint("transport-observer", [&] { approve(false); });
             checkpoint("transport-operator", [&] { approve(false); });
+            checkpoint("transport-faults", [&] { approve(false); });
             checkpoint("transport-human-pause", [&] {
                 if (hardware()) {
                     require(transport.running() && play_button.getButtonText() == "Pause",

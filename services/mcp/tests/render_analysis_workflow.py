@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import json
 import math
-import struct
 import subprocess
 import tempfile
 import time
@@ -13,16 +12,13 @@ from pathlib import Path
 
 import anyio
 from mcp.client import Client
-import win32file
 from win32api import OpenProcess
-from win32con import GENERIC_READ, GENERIC_WRITE, OPEN_EXISTING, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ
+from win32con import PROCESS_QUERY_INFORMATION, PROCESS_VM_READ
 from win32process import GetProcessMemoryInfo
 
 from conformance import parameters
 from live_workflow import desktop, invoke, marker, op, step
-from transport_workflow import direct, raises_ipc
-from kj_mcp.client import LiveClient
-from kj_mcp.wire import PIPE_ROOT, LiveError, decode_result, request_frame
+from ipc_faults import Faults, partial_frame
 
 SCOPES = ["project.read", "project.write", "transport.read", "transport.control", "device.read",
           "audio.render", "audio.analyze"]
@@ -36,45 +32,18 @@ def peak_working_set(pid):
         process.Close()
 
 
-async def ipc(client, name, *, error=None, **args):
-    if name == "query" and args.get("kind") == "selection":
-        return await client.query(args["session"], "selection", None, None, 0, 128)
-    actions = {"audio_discover": client.audio_discover, "render_audio": client.render_audio,
-               "analyze_audio": client.analyze_audio, "audio_job": client.audio_job,
-               "disconnect": client.disconnect}
-    if name not in actions:
-        return await direct(client, name, error=error, **args)
-    if name == "render_audio":
-        args = {"sample_rate_hz": 48000, "tick_range": None, "operations": None, **args}
-    if name == "analyze_audio":
-        args = {"frame_range": None, "waveform_bins": 0, **args}
-    if name == "audio_job":
-        args = {"job_id": None, **args}
-    try:
-        result = await actions[name](**args)
-    except LiveError as exc:
-        assert exc.code == error, (name, exc.code, error)
-        return
-    assert error is None, (name, result)
-    return result
-
-
-async def run_path(args, mcp):
-    directory = Path(tempfile.mkdtemp(prefix="mcp-" if mcp else "ipc-", dir=args.reports))
+async def run_path(args):
+    directory = Path(tempfile.mkdtemp(prefix="mcp-", dir=args.reports))
     results = {}
     with desktop(args.desktop, directory, "--verify-render-analysis") as (app, endpoint):
         async with AsyncExitStack() as stack:
             await marker(directory, "ready", app)
-            if mcp:
-                clients = [await stack.enter_async_context(Client(parameters(), mode="legacy", read_timeout_seconds=6))
-                           for _ in range(3)]
-                other_stack = await stack.enter_async_context(AsyncExitStack())
-                clients.append(await other_stack.enter_async_context(
-                    Client(parameters(), mode="legacy", read_timeout_seconds=6)))
-                call = invoke
-            else:
-                clients = [LiveClient() for _ in range(4)]
-                call = ipc
+            clients = [await stack.enter_async_context(Client(parameters(), mode="legacy", read_timeout_seconds=6))
+                       for _ in range(3)]
+            other_stack = await stack.enter_async_context(AsyncExitStack())
+            clients.append(await other_stack.enter_async_context(
+                Client(parameters(), mode="legacy", read_timeout_seconds=6)))
+            call = invoke
             editing, rendering, operator, unrelated = clients
 
             async def desktop_step(name):
@@ -90,6 +59,24 @@ async def run_path(args, mcp):
             session = await pair(editing, "edit-only")
             assert await pair(rendering, "render-only", ["project.read", "audio.render"]) == session
             assert await pair(operator, "operator", SCOPES) == session
+            faults = Faults(app.pid, session, "project.read,audio.render,audio.analyze")
+            await desktop_step("faults")
+            base = (await call(operator, "session_status"))["revision"]
+            fields = f"revision {base} 48000 full"
+            faults.send(2, "render.submit", fields, error="unauthorized", anonymous=True)
+            faults.send(3, "render.submit", f"revision {base} 7999 full", error="invalid")
+            # Discard the first receipt and recover it with the identical request.
+            faults.send(4, "render.submit", fields)
+            identifier = faults.send(4, "render.submit", fields)["jobId"]
+            assert [j["jobId"] for j in faults.send(5, "render.list")["jobs"]] == [identifier]
+            faults.send(4, "render.submit", f"revision {base} 8000 full", error="duplicate_request")
+            with anyio.fail_after(10):
+                while faults.send(6, "render.status", identifier)["state"] in ("queued", "running"):
+                    await anyio.sleep(0.01)
+            assert faults.send(7, "render.describe", identifier)["state"] == "completed"
+            faults.send(8, "analysis.submit", f"{identifier} 257 full", error="limit")
+            faults.send(9, "render.release", identifier)
+            faults.send(10, "session.disconnect")
             assert await pair(unrelated, "other", ["project.read", "audio.render", "audio.analyze"]) == session
 
             async def status():
@@ -134,10 +121,6 @@ async def run_path(args, mcp):
             await submit(base, client=editing, error="permission")
             await submit(str(int(base) - 1), error="conflict")
             await submit(base, tick_range={"start": 0, "end": 1_000_000}, error="limit")
-            if not mcp:
-                await raises_ipc(operator, session, "render.submit", "unauthorized", f"revision {base} 48000 full")
-                await raises_ipc(operator, session, "render.submit", "invalid", f"revision {base} 7999 full",
-                                 operator.binding.ticket)
 
             tracks = (await call(operator, "query", session=session, kind="tracks", base=base))["items"]
             clips = (await call(operator, "query", session=session, kind="clips", base=base,
@@ -156,9 +139,6 @@ async def run_path(args, mcp):
             await call(rendering, "analyze_audio", session=session, render_id=baseline_id, error="permission")
             await call(operator, "analyze_audio", session=session, render_id=baseline_id,
                        frame_range={"start": 1, "end": 1}, error="invalid")
-            if not mcp:
-                await raises_ipc(operator, session, "analysis.submit", "limit", f"{baseline_id} 257 full",
-                                 operator.binding.ticket)
 
             baseline = await analyze(baseline_id, waveform_bins=16)
             assert baseline["waveform"]["effectiveBins"] == 16
@@ -216,6 +196,9 @@ async def run_path(args, mcp):
                        error="invalid")
             await call(operator, "analyze_audio", session=session, render_id=baseline_id, analyzers=["unknown"],
                        error="invalid")
+            for checked in (heard, compared, split):
+                await job("analysis", "release", checked["jobId"])
+                held.remove(("analysis", checked["jobId"]))
             assert await status() == initial
             assert await call(operator, "query", session=session, kind="selection") == selection
             await desktop_step("invariants")
@@ -266,40 +249,16 @@ async def run_path(args, mcp):
             await desktop_step("during-play")
 
             latest = (await status())["revision"]
-            if not mcp:
-                # Read and intentionally discard the original receipt, then recover with the exact request.
-                sequence = operator._next_id()
-                payload = request_frame(sequence, "render.submit", session, operator.binding.ticket,
-                                        f"revision {latest} 48000 full")
-                await operator.pipe.exchange(endpoint, payload)
-                retry = decode_result(await operator.pipe.exchange(endpoint, payload), sequence)
-                assert sum(item["jobId"] == retry["jobId"] for item in (await job("render", "list"))["jobs"]) == 1
-                await raises_ipc(operator, session, "render.submit", "duplicate_request",
-                                 f"revision {latest} 8000 full", operator.binding.ticket, sequence)
-                assert (await ready("render", retry["jobId"]))["state"] == "completed"
-                await job("render", "release", retry["jobId"])
-
-                independent = await submit(latest, sample_rate_hz=192000, operations=long_ops,
-                                           tick_range={"start": 0, "end": 192000})
-                # A partially written request holds the endpoint until its I/O deadline.
-                pipe = None
-                with anyio.fail_after(2):
-                    while pipe is None:
-                        try:
-                            pipe = win32file.CreateFile(PIPE_ROOT + endpoint, GENERIC_READ | GENERIC_WRITE,
-                                                        0, None, OPEN_EXISTING, 0, None)
-                        except OSError:
-                            await anyio.sleep(0.01)
-                try:
-                    win32file.WriteFile(pipe, struct.pack("<I", 64) + b"KJ")
-                    started = time.perf_counter()
-                    independent_result = await ready("render", independent)
-                    assert time.perf_counter() - started > 1
-                    assert independent_result["state"] == "completed"
-                    assert int(independent_result["runMicros"]) < 1_000_000
-                finally:
-                    pipe.Close()
-                await job("render", "release", independent)
+            independent = await submit(latest, sample_rate_hz=8000, operations=long_ops,
+                                       tick_range={"start": 0, "end": 192000})
+            # A partially written request holds the endpoint until its I/O deadline.
+            with partial_frame(app.pid):
+                started = time.perf_counter()
+                independent_result = await ready("render", independent)
+                assert time.perf_counter() - started > 1
+                assert independent_result["state"] == "completed"
+                assert int(independent_result["runMicros"]) < 1_000_000
+            await job("render", "release", independent)
 
             pending = await submit(latest, sample_rate_hz=192000, operations=long_ops,
                                    tick_range={"start": 0, "end": 192000})
@@ -310,10 +269,7 @@ async def run_path(args, mcp):
             assert (await job("render", "result", pending))["state"] == "cancelled"
             await job("render", "release", pending)
             await call(unrelated, "render_audio", session=session, base=latest)
-            if mcp:
-                await other_stack.aclose()
-            else:
-                await call(unrelated, "disconnect")
+            await other_stack.aclose()
             await desktop_step("disconnected")
             await desktop_step("revoke")
             await job("render", "result", long_id, error="revoked")
@@ -341,13 +297,12 @@ async def run_path(args, mcp):
                        "peakWorkingSetAfterBytes": process_during}
     (directory / "measurements.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     print((directory / "desktop-live.txt").read_text(encoding="utf-8-sig"))
-    print(f"PASS: {'MCP stdio' if mcp else 'direct Windows IPC'} render and analysis verification in {directory}")
+    print(f"PASS: MCP stdio render and analysis verification in {directory}")
 
 
 async def run(args):
     args.reports.mkdir(parents=True, exist_ok=True)
-    await run_path(args, mcp=False)
-    await run_path(args, mcp=True)
+    await run_path(args)
 
 
 if __name__ == "__main__":

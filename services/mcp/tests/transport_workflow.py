@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import sys
 import tempfile
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -13,46 +12,17 @@ from mcp.client import Client
 from conformance import parameters
 from live_workflow import desktop, invoke, marker, op, step
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kj_mcp.client import LiveClient
-from kj_mcp.wire import LiveError, decode_result, request_frame
+from ipc_faults import Faults
 
 
-async def direct(client, name, *, error=None, **args):
-    session = args.get("session")
-    try:
-        if name == "connect":
-            result = await client.connect(args["endpoint"], args.get("scopes"))
-        elif name == "session_status":
-            result = await client.status()
-        elif name == "transport_control":
-            result = await client.transport_control(session, args["action"], args.get("position_ticks"))
-        elif name == "query":
-            result = await client.query(session, args["kind"], args["base"], args.get("parent"), 0, 128)
-        elif name == "commit_transaction":
-            result = await client.transaction(session, args["base"], args["operations"], commit=True)
-        else:
-            result = await client.runtime(session, name.replace("_", "."))
-    except LiveError as exc:
-        if exc.code != error:
-            raise
-        return {"error": {"code": exc.code}}
-    assert error is None, (name, result)
-    return result
-
-
-async def verify(exe, reports, mcp):
-    directory = Path(tempfile.mkdtemp(prefix="mcp-" if mcp else "ipc-", dir=reports))
+async def verify(exe, reports):
+    directory = Path(tempfile.mkdtemp(prefix="mcp-", dir=reports))
     with desktop(exe, directory, "--verify-transport") as (app, endpoint):
         await marker(directory, "ready", app)
         async with AsyncExitStack() as stack:
-            if mcp:
-                clients = [await stack.enter_async_context(Client(parameters(), mode="legacy", read_timeout_seconds=6))
-                           for _ in range(3)]
-                call = invoke
-            else:
-                clients = [LiveClient() for _ in range(3)]
-                call = direct
+            clients = [await stack.enter_async_context(Client(parameters(), mode="legacy", read_timeout_seconds=6))
+                       for _ in range(3)]
+            call = invoke
             legacy, observer, operator = clients
 
             async def desktop_step(name):
@@ -107,35 +77,27 @@ async def verify(exe, reports, mcp):
             assert initial["state"] == "stopped" and initial["positionSource"] == "requested"
             end = initial["extentTicks"]
             await control("seek", position_ticks=end + 1, error="invalid")
-            if not mcp:
-                # The public protocol still denies requests without a ticket.
-                await raises_ipc(operator, session, "transport.status", "unauthorized")
-                await raises_ipc(operator, session, "transport.seek", "format", "bogus", operator.binding.ticket)
-                await raises_ipc(operator, session, "transport.toggle", "method", ticket=operator.binding.ticket)
-            else:
-                await control("seek", error="arguments")
-            reply = await operator_play(call, operator, session)
+            faults = Faults(app.pid, session, "transport.read,transport.control")
+            await desktop_step("faults")
+            faults.send(2, "transport.status", error="unauthorized", anonymous=True)
+            faults.send(3, "transport.seek", "bogus", error="format")
+            faults.send(4, "transport.toggle", error="method")
+            await control("seek", error="arguments")
+            reply = await operator_play(operator, session)
             hardware = not reply.get("error")
-            replay_frame = None
             if hardware:
                 progressed = await until(lambda value: value["positionTicks"] > 70)
                 assert progressed["positionSource"] == "processed"
-                if mcp:
-                    repeated = await control("play")
-                else:
-                    replay_id = operator._next_id()
-                    replay_frame = request_frame(replay_id, "transport.play", session, operator.binding.ticket)
-                    repeated = decode_result(await operator.pipe.exchange(endpoint, replay_frame), replay_id)
+                assert not (await control("play"))["changed"]
+                repeated = faults.send(5, "transport.play")
                 assert not repeated["changed"]
             await desktop_step("human-pause")
             if hardware:
                 paused = await status()
                 assert paused["state"] == "paused"
-                if replay_frame:
-                    replayed = decode_result(await operator.pipe.exchange(endpoint, replay_frame), replay_id)
-                    assert replayed == repeated and (await status())["state"] == "paused"
-                    await raises_ipc(operator, session, "transport.stop", "duplicate_request",
-                                     ticket=operator.binding.ticket, request_id=replay_id)
+                assert faults.send(5, "transport.play") == repeated
+                assert (await status())["state"] == "paused"
+                faults.send(5, "transport.stop", error="duplicate_request")
                 assert not (await control("pause"))["changed"]
                 await anyio.sleep(0.03)
                 assert (await status())["positionTicks"] == paused["positionTicks"]
@@ -187,6 +149,7 @@ async def verify(exe, reports, mcp):
             await control("seek", position_ticks=0, error="expired")
             await desktop_step("reload")
             session = await connect(operator, "closing", ["transport.read", "transport.control"])
+            assert (await call(operator, "session_status"))["state"] == "authorized"
             (directory / "transport-done.request").touch()
             await marker(directory, "transport-done.ready", app)
 
@@ -200,27 +163,10 @@ async def verify(exe, reports, mcp):
             await marker(directory, "transport-done.done", app)
             assert await anyio.to_thread.run_sync(app.wait, 5) == 0
     print((directory / "desktop-live.txt").read_text(encoding="utf-8-sig"))
-    print(f"PASS: {'MCP stdio' if mcp else 'direct Windows IPC'} runtime verification in {directory}")
+    print(f"PASS: MCP stdio runtime verification in {directory}")
 
 
-async def raises_ipc(client, session, method, code, fields="", ticket="-", request_id=None):
-    request_id = request_id if request_id is not None else client._next_id()
-    payload = request_frame(request_id, method, session, ticket, fields)
-    try:
-        decode_result(await client.pipe.exchange(client.binding.endpoint, payload), request_id)
-    except LiveError as exc:
-        assert exc.code == code
-    else:
-        raise AssertionError(f"Expected {code} from {method}")
-
-
-async def operator_play(call, operator, session):
-    if call is direct:
-        try:
-            return await call(operator, "transport_control", session=session, action="play")
-        except LiveError as error:
-            assert error.code == "device"
-            return {"error": "device"}
+async def operator_play(operator, session):
     reply = await operator.call_tool("kj_transport_control", {"session": session, "action": "play"})
     assert not reply.is_error or reply.structured_content["error"]["code"] == "device"
     return reply.structured_content
@@ -228,8 +174,7 @@ async def operator_play(call, operator, session):
 
 async def run(args):
     args.reports.mkdir(parents=True, exist_ok=True)
-    await verify(args.desktop, args.reports, mcp=False)
-    await verify(args.desktop, args.reports, mcp=True)
+    await verify(args.desktop, args.reports)
 
 
 if __name__ == "__main__":

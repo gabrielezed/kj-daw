@@ -4,14 +4,20 @@ import argparse
 import json
 import os
 import subprocess
-import sys
+import asyncio
 import tempfile
 import time
 from pathlib import Path
 
-SERVICE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SERVICE))
-from kj_mcp.wire import WindowsPipe
+from mcp.client import Client
+
+from conformance import parameters
+from live_workflow import invoke
+
+
+async def endpoints():
+    async with Client(parameters(), mode="legacy") as client:
+        return [item["endpoint"] for item in (await invoke(client, "list_sessions"))["endpoints"]]
 
 
 def run(args):
@@ -29,21 +35,22 @@ def run(args):
                     raise RuntimeError("The isolated desktop did not start.")
                 time.sleep(0.03)
             endpoint = f"kj-live-v1-{desktop.pid}"
-            if WindowsPipe.endpoints() != [endpoint]:
+            if asyncio.run(endpoints()) != [endpoint]:
                 raise RuntimeError("The Codex test needs the isolated fixture to be the only enabled KJ endpoint.")
             prompt = (
                 f"Work only with the KJ MCP desktop endpoint {endpoint} in this disposable playtest. "
-                "Inspect the selected MIDI clip and create a rhythmically varied arpeggio as a separate editable "
+                "Poll kj_session_status until authorized and refresh the tool list. Inspect the selected MIDI clip and create a rhythmically varied arpeggio as a separate editable "
                 "variation using the source pitches. Preserve the original material. I authorize the edit to this "
                 "disposable variation. Preview each planned batch before committing. Use only KJ MCP tools, then "
                 "report what changed and the resulting revision."
             )
+            params = parameters()
             launch = [
                 args.codex, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                 "--skip-git-repo-check", "--sandbox", "read-only", "--cd", working, "--json",
-                "-c", f"mcp_servers.kj.command={json.dumps(sys.executable)}",
-                "-c", 'mcp_servers.kj.args=["-m","kj_mcp"]',
-                "-c", f"mcp_servers.kj.cwd={json.dumps(str(SERVICE))}",
+                "-c", f"mcp_servers.kj.command={json.dumps(params.command)}",
+                "-c", f"mcp_servers.kj.args={json.dumps(params.args)}",
+                *(["-c", f"mcp_servers.kj.cwd={json.dumps(str(params.cwd))}"] if params.cwd else []),
                 "-c", "mcp_servers.kj.required=true", "-c", 'mcp_servers.kj.default_tools_approval_mode="auto"',
                 prompt,
             ]

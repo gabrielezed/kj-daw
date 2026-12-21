@@ -1,4 +1,4 @@
-"""Verify linked composition through direct Windows IPC and independent MCP stdio."""
+"""Verify linked composition through independent MCP stdio."""
 
 import argparse
 import asyncio
@@ -10,30 +10,9 @@ import anyio
 from mcp.client import Client
 
 from conformance import parameters
-from kj_mcp.client import LiveClient
-from kj_mcp.wire import LiveError
 from live_workflow import desktop, invoke, marker, op, step
-from render_analysis_workflow import ipc
 
 PATTERN_TICKS = 15_360
-
-
-async def direct(client, name, *, error=None, **args):
-    try:
-        if name == "query":
-            result = await client.query(args["session"], args["kind"], args["base"], args.get("parent"),
-                                        args.get("offset", 0), args.get("limit", 128))
-        elif name == "preview_transaction":
-            result = await client.transaction(args["session"], args["base"], args["operations"], commit=False)
-        elif name in ("undo", "redo"):
-            result = await client.history(args["session"], args["base"], redo=name == "redo")
-        else:
-            return await ipc(client, name, error=error, **args)
-    except LiveError as exc:
-        assert exc.code == error, (name, exc.code, error)
-        return
-    assert error is None, (name, result)
-    return result
 
 
 async def compose(call, client, session, desktop_step):
@@ -133,8 +112,8 @@ async def compose(call, client, session, desktop_step):
     await call(client, "undo", session=session, base=moved["revision"])
 
 
-async def run(exe, gui, reports, mcp):
-    directory = Path(tempfile.mkdtemp(prefix="mcp-" if mcp else "ipc-", dir=reports))
+async def run(exe, gui, reports):
+    directory = Path(tempfile.mkdtemp(prefix="mcp-", dir=reports))
     with desktop(exe, directory, "--verify-patterns") as (app, endpoint):
         await marker(directory, "ready", app)
 
@@ -150,20 +129,16 @@ async def run(exe, gui, reports, mcp):
             assert published == gui.read_bytes(), "Native GUI and external composition files differ"
             await step(directory, "patterns-done", app)
             assert app.wait(timeout=5) == 0
-            print(f"PASS: {'MCP' if mcp else 'IPC'} pattern composition and GUI byte parity "
+            print(f"PASS: MCP pattern composition and GUI byte parity "
                   f"{hashlib.sha256(published).hexdigest()} ({directory})")
 
-        if mcp:
-            async with Client(parameters(), mode="legacy", read_timeout_seconds=6) as client:
-                await verify(invoke, client)
-        else:
-            await verify(direct, LiveClient())
+        async with Client(parameters(), mode="legacy", read_timeout_seconds=6) as client:
+            await verify(invoke, client)
 
 
 async def main(args):
     args.reports.mkdir(parents=True, exist_ok=True)
-    await run(args.desktop, args.gui, args.reports, mcp=False)
-    await run(args.desktop, args.gui, args.reports, mcp=True)
+    await run(args.desktop, args.gui, args.reports)
 
 
 if __name__ == "__main__":

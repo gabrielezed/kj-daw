@@ -10,7 +10,7 @@ from pathlib import Path
 import anyio
 from mcp.client import Client
 
-from conformance import parameters
+from conformance import SERVER, parameters
 from field_coverage import collect, compare
 from live_workflow import desktop, invoke, marker, op, step
 
@@ -204,7 +204,7 @@ async def glue_items(tool, base, asset):
     assert int(created["frames"]) == int(item["frames"]) >= frames, (created, item)
     # The adapter rejects duplicate items before they reach KJ; KJ rejects a missing item itself.
     await tool("preview_transaction", base=glued["revision"], operations=[
-        op("audio-regions.glue", regions=[item["id"], item["id"]])], error="arguments")
+        op("audio-regions.glue", regions=[item["id"], item["id"]])], error="invalid" if SERVER else "arguments")
     await tool("preview_transaction", base=glued["revision"], operations=[
         op("audio-regions.glue", regions=parts)], error="missing")
     undone = await tool("undo", base=glued["revision"])
