@@ -46,6 +46,7 @@
 | [ADR-043](0043-continuous-tempo-ramps.md) | Linear tempo ramps, closed-form integration and format 17 | Proposed, TIME-002 core |
 | [ADR-044](0044-parallel-processing-graph.md) | Processing graph measurement and parallel scheduler options | Proposed, ENGINE-001 phase 1 |
 | [ADR-045](0045-native-mcp-worker.md) | Independently updatable Go MCP worker and typed live discovery | Accepted, implemented, MCP-001 |
+| [ADR-047](0047-windowed-render-budgets.md) | Windowed render budgets, bounded processor pre-roll and descriptive limit errors | Proposed, AUDIO-004 (#74) |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 
