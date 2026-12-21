@@ -233,8 +233,16 @@ Project read_records(std::istream& stream, unsigned format) {
             track->send_gain = record.integer<int>();
         } else if (format >= 3 && kind == "tempo" && project.meters.empty() && !source && !track) {
             if (project.tempos.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many tempo points");
-            project.tempos.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
-                                      record.integer<unsigned>()});
+            const TempoPointId id{record.integer<std::uint64_t>()};
+            const Tick start{record.integer<std::int64_t>()};
+            const auto milli_bpm = record.integer<unsigned>();
+            bool ramp = false;
+            if (format >= 17 && record.more()) {
+                const auto value = record.integer<unsigned>();
+                if (value > 1) throw Error(ErrorCode::format, "Expected a binary tempo ramp flag");
+                ramp = value == 1;
+            }
+            project.tempos.push_back({id, start, milli_bpm, ramp});
         } else if (format >= 3 && kind == "meter" && !source && !track) {
             if (project.meters.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many meter points");
             project.meters.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
@@ -335,7 +343,9 @@ void write_project(std::ostream& stream, const Project& project) {
     }
     for (const auto& point : project.tempos)
         emit([&](auto& line) {
-            line << "tempo " << point.id.value << ' ' << point.start.value << ' ' << point.milli_bpm << '\n';
+            line << "tempo " << point.id.value << ' ' << point.start.value << ' ' << point.milli_bpm;
+            if (point.ramp) line << " 1";
+            line << '\n';
         });
     for (const auto& point : project.meters)
         emit([&](auto& line) {

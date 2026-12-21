@@ -16,6 +16,7 @@ Meter points start on whole bar boundaries as measured under the preceding meter
 | `tempo.edit-point` | `point` tempo ID, `milliBpm` |
 | `tempo.move-point` | `point` tempo ID, `start` project tick |
 | `tempo.remove-point` | `point` tempo ID |
+| `tempo.set-ramp` | `point` tempo ID, `ramp` (0 or 1; linear ramp to the next tempo point, [ADR-043](../decisions/0043-continuous-tempo-ramps.md)) |
 | `meter.add-point` | `start` project tick, `numerator`, `denominator` |
 | `meter.edit-point` | `point` meter ID, `numerator`, `denominator` |
 | `meter.move-point` | `point` meter ID, `start` project tick |
