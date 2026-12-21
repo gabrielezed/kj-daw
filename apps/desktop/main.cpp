@@ -56,6 +56,8 @@ public:
     const juce::String getApplicationVersion() override { return KJ_VERSION; }
 
     void initialise(const juce::String& command) override {
+        // Keep verification workspaces off this frame. MSVC Debug reserves their
+        // combined stack space even for early-exit modes that never open a window.
         juce::LookAndFeel::setDefaultLookAndFeel(&secondary_alerts);
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
@@ -104,18 +106,18 @@ public:
                     if (effects.size() != 1 || effects.front().description.isInstrument)
                         throw std::runtime_error("Expected one controlled effect");
                     const auto effect_type = adapter.admit(effects.front());
-                    kj::ui::Workspace workspace(devices, nullptr, true);
-                    setApplicationReturnValue(workspace.verify_effect_live(directory, type, effect_type));
+                    auto workspace = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+                    setApplicationReturnValue(workspace->verify_effect_live(directory, type, effect_type));
                     quit();
                     return;
                 }
-                kj::ui::Workspace isolated(devices, nullptr, true);
-                isolated.set_device_editor([&](auto* provider) { return adapter.has_editor(provider); },
+                auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+                isolated->set_device_editor([&](auto* provider) { return adapter.has_editor(provider); },
                     [&](const auto& state, auto commit, auto audition, auto report) {
                         return adapter.make_editor(state, std::move(commit), std::move(audition), std::move(report));
                     });
-                setApplicationReturnValue(args[0] == "--verify-vst3-live" ? isolated.verify_vst3_live(directory) :
-                    isolated.verify_instrument_interaction(directory, type));
+                setApplicationReturnValue(args[0] == "--verify-vst3-live" ? isolated->verify_vst3_live(directory) :
+                    isolated->verify_instrument_interaction(directory, type));
             } catch (const std::exception& error) {
                 directory.getChildFile("desktop-live.txt").replaceWithText(error.what());
                 setApplicationReturnValue(1);
@@ -144,8 +146,8 @@ public:
                                  args[0] == "--verify-timeline" || args[0] == "--verify-production-live" ||
                                  args[0] == "--verify-history-live" || args[0] == "--verify-assets-live" ||
                                  args[0] == "--verify-rack-live" || args[0] == "--verify-import-live")) {
-            kj::ui::Workspace isolated(devices, nullptr, true);
-            setApplicationReturnValue(isolated.verify_live(
+            auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            setApplicationReturnValue(isolated->verify_live(
                 juce::File::getCurrentWorkingDirectory().getChildFile(args[1]), args[0]));
             quit();
             return;
@@ -161,9 +163,9 @@ public:
         }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
         if (args.size() == 3 && args[0] == "--verify-long-export-device") {
-            kj::ui::Workspace isolated(devices, nullptr, true);
+            auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
             const auto directory = juce::File::getCurrentWorkingDirectory();
-            setApplicationReturnValue(isolated.verify_long_export_device(directory.getChildFile(args[1]),
+            setApplicationReturnValue(isolated->verify_long_export_device(directory.getChildFile(args[1]),
                                                                           directory.getChildFile(args[2])));
             quit();
             return;
@@ -179,28 +181,28 @@ public:
         if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
                                  args[0] == "--verify-native" || args[0] == "--verify-production-device" ||
                                  args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui")) {
-            kj::ui::Workspace isolated(devices, nullptr, args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui");
+            auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui");
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
             const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                                     .getSiblingFile(kj::desktop::examples[0].file);
             if (args[0] == "--verify-native") {
-                setApplicationReturnValue(isolated.verify_native(directory));
+                setApplicationReturnValue(isolated->verify_native(directory));
                 quit();
                 return;
             }
             if (args[0] == "--verify-device") {
-                setApplicationReturnValue(isolated.verify_device(directory));
+                setApplicationReturnValue(isolated->verify_device(directory));
                 quit();
                 return;
             }
             if (args[0] == "--verify-production-device") {
-                setApplicationReturnValue(isolated.verify_production_device(directory));
+                setApplicationReturnValue(isolated->verify_production_device(directory));
                 quit();
                 return;
             }
-            const auto ok = args[0] == "--verify-rack-ui" ? isolated.verify_channel_rack(directory) :
-                args[0] == "--capture" ? isolated.capture(directory, fixture) :
-                args[0] == "--verify-production-ui" ? isolated.verify_production(directory) : isolated.verify(directory);
+            const auto ok = args[0] == "--verify-rack-ui" ? isolated->verify_channel_rack(directory) :
+                args[0] == "--capture" ? isolated->capture(directory, fixture) :
+                args[0] == "--verify-production-ui" ? isolated->verify_production(directory) : isolated->verify(directory);
             setApplicationReturnValue(ok ? 0 : 1);
             quit();
             return;
