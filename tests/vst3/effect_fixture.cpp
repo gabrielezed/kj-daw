@@ -1,4 +1,6 @@
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <windows.h>
+#include <cwchar>
 
 namespace {
 // A deterministic stereo insert: a gain stage with one automatable parameter and an editor.
@@ -26,10 +28,19 @@ public:
                layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
     }
     void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer&) override {
+        if (fault == 1) TerminateProcess(GetCurrentProcess(), 71);
+        if (fault == 2) Sleep(INFINITE);
+        if (fault == 3) {
+            fault = 0;
+            Sleep(100);
+        }
         audio.applyGain(gain->get());
     }
     bool hasEditor() const override { return true; }
-    juce::AudioProcessorEditor* createEditor() override { return new juce::GenericAudioProcessorEditor(*this); }
+    juce::AudioProcessorEditor* createEditor() override {
+        if (fault == 5) TerminateProcess(GetCurrentProcess(), 75);
+        return new juce::GenericAudioProcessorEditor(*this);
+    }
     void getStateInformation(juce::MemoryBlock& destination) override {
         juce::MemoryOutputStream state(destination, false);
         state.writeFloat(gain->get());
@@ -37,10 +48,18 @@ public:
     void setStateInformation(const void* data, int bytes) override {
         if (bytes != 4) return;
         juce::MemoryInputStream state(data, 4, false);
-        gain->setValueNotifyingHost(std::clamp(state.readFloat(), 0.0f, 1.0f));
+        const auto value = std::clamp(state.readFloat(), 0.0f, 1.0f);
+        // Only a disposable isolation child arms the five fixture presets (JUCE rounds to hundredths).
+        if (std::wcsstr(GetCommandLineW(), L" --isolation-probe-child ")) {
+            for (int i = 1; i <= 5; ++i)
+                if (std::abs(value * 100.f - static_cast<float>(i)) < 0.001f) fault = i;
+            if (fault == 4) TerminateProcess(GetCurrentProcess(), 74);
+        }
+        gain->setValueNotifyingHost(value);
     }
 
 private:
+    int fault{};
     juce::AudioParameterFloat* gain{};
 };
 }

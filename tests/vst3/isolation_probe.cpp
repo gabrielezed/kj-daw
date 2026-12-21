@@ -3,7 +3,12 @@
 #define NOMINMAX
 #endif
 #include "child_job.hpp"
-#include "isolation.hpp"
+#include "block_link.hpp"
+#include <kj/api.hpp>
+#include <kj/composition.hpp>
+#include <kj/persistence.hpp>
+#include <kj/processor_domain.hpp>
+#include <kj/render.hpp>
 #include <tlhelp32.h>
 #include <psapi.h>
 #include <filesystem>
@@ -89,6 +94,10 @@ int child_main(const juce::StringArray& args) {
     check(provider != nullptr, "missing provider");
     DeviceState state{id, 1};
     state.opaque = std::vector<std::uint8_t>(s->preset.begin(), s->preset.begin() + s->preset_bytes);
+    if (s->editor) {
+        auto editor = host.make_editor(state, [](DeviceState, auto) {}, [] {}, [](auto) {});
+        return editor.first ? 0 : 1;
+    }
     auto instance = provider->create_processor(state, {s->rate, s->block, 2, s->offline != 0});
     const auto timing = instance->activate();
     const Ready ready{header<Ready>(Kind::ready, 1), s->instrument ? 0u : 2u, 2,
@@ -121,6 +130,11 @@ int child_main(const juce::StringArray& args) {
     return 0;
 }
 
+struct StartupExit : std::runtime_error {
+    explicit StartupExit(DWORD value) : std::runtime_error("child exited during startup"), code(value) {}
+    DWORD code;
+};
+
 struct Peer {
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     Handle mapping{CreateFileMappingW(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE, 0, sizeof(Shared), nullptr)};
@@ -131,7 +145,12 @@ struct Peer {
     U64 sequence{2};
     SIZE_T private_bytes{};
 
-    Peer(const ScanEntry& entry, const DeviceState& state, bool offline) {
+    std::unique_ptr<Start> local;
+    Ready ready{};
+    unsigned pending_slot{};
+    std::int64_t deadline{};
+
+    Peer(const ScanEntry& entry, const DeviceState& state, bool offline, bool editor = false) {
         constrain_job(job.value);
         std::array handles{mapping.value, send0.value, send1.value, done0.value, done1.value};
         ProcessAttributes attributes(handles);
@@ -161,14 +180,21 @@ struct Peer {
         start.block = frames_limit;
         start.offline = offline;
         start.instrument = entry.description.isInstrument;
+        start.editor = editor;
         check(state.type.size() == 37 && state.parameters.empty() && state.opaque.size() <= start.preset.size(), "state bound");
         std::copy_n(state.type.data() + 5, 32, start.class_id.data());
         start.preset_bytes = static_cast<U32>(state.opaque.size());
         std::ranges::copy(state.opaque.view(), start.preset.begin());
-        const auto local = std::make_unique<Start>(start);
+        local = std::make_unique<Start>(start);
         check(valid(*local) && ResumeThread(thread.value) != DWORD(-1), "start child");
-        check(wait(0, 12000) == WAIT_OBJECT_0, "child did not start");
-        const auto ready = view.data->ready;
+        const auto signal = wait(0, 12000);
+        if (signal == WAIT_OBJECT_0 + 1) {
+            DWORD code{};
+            check(GetExitCodeProcess(process.value, &code) != 0, "read child exit code");
+            throw StartupExit(code);
+        }
+        check(signal == WAIT_OBJECT_0, "child did not start");
+        ready = view.data->ready;
         check(valid(ready, *local) && !ready.latency && !ready.tail, "child setup");
         PROCESS_MEMORY_COUNTERS_EX counters{};
         check(GetProcessMemoryInfo(process.value, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
@@ -183,6 +209,27 @@ struct Peer {
         request.head = header<Request>(kind, sequence++);
         view.data->requests[slot] = request;
         check(SetEvent(slot ? send1.value : send0.value) != 0, "wake failed");
+    }
+    bool send(const Request& r) noexcept {
+        if (r.head.sequence != sequence) return false;
+        deadline = now() + frequency * r.frames / local->rate;
+        pending_slot = static_cast<unsigned>(sequence++ % 2);
+        view.data->requests[pending_slot] = r;
+        return SetEvent(pending_slot ? send1.value : send0.value) != 0;
+    }
+    Signal read(Result& result, Wait mode) const noexcept {
+        do {
+            const auto code = wait(pending_slot, mode == Wait::offline ? 5000 : 0);
+            if (code == WAIT_OBJECT_0 + 1) return Signal::exited;
+            if (code == WAIT_OBJECT_0) {
+                result = view.data->results[pending_slot];
+                return mode == Wait::live && now() >= deadline ? Signal::late : Signal::ready;
+            }
+            if (code != WAIT_TIMEOUT) return Signal::failed;
+            if (mode != Wait::live) break;
+            YieldProcessor();
+        } while (now() < deadline);
+        return Signal::pending;
     }
     void stop() {
         Request request{};
@@ -304,21 +351,148 @@ void measure(std::ostream& out, const ScanEntry& entry, const InstrumentProvider
     report_times(out, callback);
     out << '\t' << misses << std::endl;
 }
+
+// Test composition only. No fallback to a local processor on failure.
+struct OfflineFixture final : RetainedProcessor {
+    Peer peer;
+    BlockLink link;
+    bool& failed;
+    OfflineFixture(const ScanEntry& entry, const DeviceState& state, bool& failure)
+        : peer(entry, state, true), failed(failure) {}
+    ProcessorTiming activate() override {
+        check(link.activate(*peer.local, peer.ready), "activate offline");
+        return {peer.ready.latency, peer.ready.tail};
+    }
+    void reset() noexcept override { link.reset(); }
+    void process(ProcessorContext time, std::span<const ProcessorEvent> events,
+                 std::span<float> left, std::span<float> right) noexcept override {
+        if (!link.process(peer, time, events, left, right)) failed = true;
+    }
+    bool timing_changed() const noexcept override { return link.timing_changed(); }
+    void deactivate() noexcept override {
+        try { peer.stop(); }
+        catch (...) { failed = true; }
+    }
+    DeviceState capture() const override { throw std::logic_error("offline fixture has no editor"); }
+};
+
+DeviceState fault_preset(const InstrumentProvider& effect, int mode) {
+    auto state = effect.initial_state();
+    const auto gain = std::ranges::find(effect.parameters, "Gain", &ParameterDescriptor::label);
+    check(gain != effect.parameters.end(), "fixture gain missing");
+    state.parameters.push_back({std::string(gain->id), mode / 100.0});
+    auto processor = effect.create_processor(state, {48000, 256, 2, false});
+    processor->activate();
+    std::array<float, 1> l{}, r{};
+    processor->process({0, {}, 120000, 4, 4, false}, {}, l, r);
+    auto preset = processor->capture();
+    processor->deactivate();
+    return preset;
+}
+
+void faults(const ScanEntry& entry, const InstrumentProvider& effect, const DeviceState& committed) {
+    for (int mode = 1; mode <= 5; ++mode) {
+        BlockLink link;
+        std::array<float, 256> left{}, right{};
+        const auto run = [&](Peer& peer) {
+            left.fill(1);
+            right.fill(-1);
+            const auto ok = link.process(peer, {0, {}, 120000, 4, 4, false}, {}, left, right);
+            if (!ok) check(left == std::array<float, 256>{} && left == right, "fault leaked PCM");
+            return ok;
+        };
+        try {
+            Peer peer(entry, fault_preset(effect, mode), false, mode == 5);
+            check(mode < 4, "startup crash not observed");
+            check(link.activate(*peer.local, peer.ready), "start fault fixture");
+            if (run(peer)) throw std::runtime_error("Missed fault " + std::to_string(mode) +
+                                                   ", received gain " + std::to_string(left[0]));
+            if (mode == 1) {
+                DWORD code{};
+                check(WaitForSingleObject(peer.process.value, 5000) == WAIT_OBJECT_0 &&
+                      GetExitCodeProcess(peer.process.value, &code) && code == 71, "process crash");
+                check(!run(peer) && link.status().reason == Reason::exited, "missed child exit");
+            } else if (mode == 2) {
+                check(!run(peer) && !run(peer) && link.status().phase == Phase::hung &&
+                      link.status().underruns == 3, "hung child");
+            } else {
+                check(link.status().underruns == 1 && link.status().phase == Phase::running, "slow child");
+                // Wait outside the link for the late result, restoring its auto-reset signal.
+                check(peer.wait(0, 5000) == WAIT_OBJECT_0 && SetEvent(peer.done0.value), "late result");
+                check(run(peer) && std::abs(left[0] - 0.03f) < 0.00001f && link.status().faults == 0, "slow recovery");
+                peer.stop();
+                continue;
+            }
+        } catch (const StartupExit& exit) {
+            check(mode >= 4 && exit.code == static_cast<DWORD>(70 + mode), "unexpected startup exit");
+            link.fail(Reason::exited);
+        }
+        // Closing the job reaps even a child stuck in processBlock.
+        check(link.status().faults == 1 && link.restart(), "explicit restart");
+        Peer replacement(entry, committed, false);
+        check(link.activate(*replacement.local, replacement.ready) && run(replacement) &&
+              left[0] == 0.5f && right[0] == -0.5f && link.status().faults == 1, "restore after fault");
+        replacement.stop();
+    }
+}
+
+void project_probe(const std::array<ScanEntry, 2>& entries, const juce::File& directory) {
+    auto local = make_application_devices();
+    Host host(local);
+    auto isolated = make_application_devices();
+    bool failed = false;
+    for (const auto& entry : entries) {
+        const auto id = host.admit(entry);
+        const auto* source = entry.description.isInstrument ? local.find(id) : local.processor_effect(id);
+        auto provider = std::make_shared<InstrumentProvider>(*source);
+        provider->create_processor = [entry, &failed](const DeviceState& state, ProcessorSetup setup) {
+            check(setup.rate == 48000 && setup.offline && setup.max_block == 256 && setup.channels == 2, "setup");
+            return std::make_unique<OfflineFixture>(entry, state, failed);
+        };
+        if (entry.description.isInstrument) isolated.admit(provider);
+        else isolated.admit_effect(provider);
+    }
+    Session session(Project{"Isolation", 120000, 1, {}}, local);
+    const auto track = TrackId{session.commit(0, std::array<Command, 1>{AddTrack{"Instrument"}}).created.front()};
+    session.commit(1, std::array<Command, 1>{AssignInstrument{track, entries[0].type}});
+    const auto clip = ClipId{session.commit(2, std::array<Command, 1>{AddClip{track, "Phrase", {}, {1920}}}).created.front()};
+    session.commit(3, std::array<Command, 1>{AddNote{clip, {{201}, {960}, 60, 100}}});
+    const auto state = session.commit(4, std::array<Command, 1>{AddInsert{track.value, entries[1].type, 0}}).state;
+    const auto history = session.history();
+    faults(entries[1], *local.processor_effect(entries[1].type), state.project->tracks.front().inserts.front().state);
+    check(session.snapshot().revision == state.revision && session.history().undo == history.undo &&
+          session.history().redo == history.redo, "session changed");
+    const auto file = directory.getNonexistentChildFile("isolation", ".kj");
+    const auto path = std::filesystem::path(file.getFullPathName().toWideCharPointer());
+    ProjectStorage(path).save(*session.snapshot().project);
+    const auto reopened = load_project(path);
+    check(reopened == *state.project, "save changed project");
+    ProcessorDomain domain;
+    const RenderConfig config{48000, {}, true, &domain};
+    const auto reference = render_production_signal(reopened, config, local).audio;
+    const auto result = render_production_signal(reopened, config, isolated).audio;
+    check(!failed && std::ranges::any_of(reference.stereo, [](auto v) { return v != 0; }) &&
+          reference.stereo == result.stereo, "isolated project PCM16 mismatch");
+}
+
 } // namespace
 
 int verify_isolation(const juce::StringArray& args) {
     std::ofstream out;
     try {
         if (args[0] == "--isolation-probe-child") return child_main(args);
-        if (args.size() != 4) return 1;
+        if (args.size() != 4 && (args.size() != 5 || args[4] != "--faults")) return 1;
         out.open(std::filesystem::path(args[3].toWideCharPointer()));
-        out << std::fixed << std::setprecision(2)
+        if (args.size() == 4) out << std::fixed << std::setprecision(2)
             << "fixture\tframes\tmode\tblocks\tstartup_us\tprivate_bytes\tservice_p50_us\tservice_p99_us\tservice_max_us"
                "\tcallback_p50_us\tcallback_p99_us\tcallback_max_us\tmisses" << std::endl;
+        std::array<ScanEntry, 2> entries;
         for (int i = 1; i <= 2; ++i) {
             const auto classes = vst3::scan_isolated(juce::File(args[i]), {});
             check(classes.size() == 1 && classes[0].description.isInstrument == (i == 1), "fixture scan");
-            const auto& entry = classes[0];
+            auto& entry = entries[static_cast<std::size_t>(i - 1)];
+            entry = classes[0];
+            if (args.size() == 5) continue;
             DeviceCatalog catalog;
             vst3::Host host(catalog);
             const auto id = host.admit(entry);
@@ -327,6 +501,10 @@ int verify_isolation(const juce::StringArray& args) {
             for (const auto frames : {64u, 128u, 256u})
                 for (const auto mode : {Mode::local, Mode::synchronous, Mode::pipeline, Mode::offline})
                     measure(out, entry, *provider, state, frames, mode);
+        }
+        if (args.size() == 5) {
+            project_probe(entries, juce::File(args[3]).getParentDirectory());
+            out << "PASS five effect faults, restart, save and project PCM16 parity" << std::endl;
         }
         return out ? 0 : 1;
     } catch (const std::exception& error) {

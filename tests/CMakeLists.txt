@@ -22,6 +22,20 @@ add_library(kj_test_provider STATIC providers/test_provider.cpp providers/affine
 target_include_directories(kj_test_provider PUBLIC providers)
 target_link_libraries(kj_test_provider PUBLIC kj_device_contracts)
 kj_configure(kj_test_provider)
+# Audit the optimized consumer without sanitizer runtime instrumentation.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_OBJDUMP)
+    add_library(kj-isolation-rt OBJECT vst3/isolation_rt.cpp)
+    target_link_libraries(kj-isolation-rt PRIVATE kj_device_contracts)
+    kj_configure(kj-isolation-rt)
+    target_compile_options(kj-isolation-rt PRIVATE -ffunction-sections)
+    add_test(NAME isolation-callback-dependencies COMMAND "${CMAKE_COMMAND}"
+        "-DOBJDUMP=${CMAKE_OBJDUMP}" "-DOBJECT=$<TARGET_OBJECTS:kj-isolation-rt>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/vst3/check_rt.cmake")
+    set_tests_properties(isolation-callback-dependencies PROPERTIES LABELS "audio;vst3")
+endif()
+target_sources(kj-tests PRIVATE vst3/isolation_tests.cpp)
+add_test(NAME isolation-protocol COMMAND kj-tests "[isolation]")
+set_tests_properties(isolation-protocol PROPERTIES LABELS "unit;vst3")
 target_sources(kj-tests PRIVATE providers/provider_tests.cpp providers/processor_tests.cpp)
 target_link_libraries(kj-tests PRIVATE kj_test_provider)
 
