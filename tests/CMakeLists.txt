@@ -5,9 +5,10 @@ FetchContent_Declare(Catch2
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
 )
 FetchContent_MakeAvailable(Catch2)
-add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp unit/project_diff.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp
+add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp unit/mix_graph.cpp unit/project_diff.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp
     unit/sampler.cpp unit/patterns.cpp unit/editing.cpp unit/effects.cpp unit/compensation.cpp unit/automation.cpp unit/fades.cpp unit/history.cpp unit/items.cpp unit/coverage.cpp)
 kj_configure(kj-tests)
+target_compile_definitions(kj-tests PRIVATE KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
 target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_media kj_media_services
     kj_application_devices kj_sampler Threads::Threads)

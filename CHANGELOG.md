@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ENGINE-001 phase 1 ([ADR-044](docs/decisions/0044-parallel-processing-graph.md)): derived the prepared mix dependency graph (`kj-headless graph PROJECT`) and added a serial per-node offline benchmark reporting critical-path time and theoretical speed-up (`kj-headless bench PROJECT`) with sample-by-sample parity against normal production rendering.
+
 - HISTORY-002: the history operation `compare` gives live clients and `kj_history` the semantic diff from a checkpoint to another checkpoint or the working music.
 
 - HISTORY-002 increment 1 ([ADR-041](docs/decisions/0041-semantic-project-diff.md)): `kj-headless diff PROJECT_A PROJECT_B` lists entities added, removed or changed with each field's before and after value.

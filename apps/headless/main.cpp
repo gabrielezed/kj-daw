@@ -2,6 +2,7 @@
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
 #include <kj/listening.hpp>
+#include <kj/mix_graph.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
@@ -47,7 +48,9 @@ constexpr auto usage =
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n";
+    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
+    "kj-headless graph PROJECT\n"
+    "kj-headless bench PROJECT\n";
 
 std::filesystem::path path(const std::string& value) {
     return std::filesystem::path(std::u8string(value.begin(), value.end()));
@@ -430,6 +433,18 @@ int run(const std::vector<std::string>& args) {
         const auto signal = render_signal(load_project(path(args[1])), config, devices);
         if (config.production_stereo) write_stereo_analysis(signal);
         else write_analysis(signal);
+    } else if (size == 2 && op == "graph") {
+        const auto project = load_project(path(args[1]));
+        const auto plan = prepare_playback(project, 48'000, devices, {}, true);
+        const auto mix = prepare_mix(project, plan, true);
+        write_mix_graph(std::cout, build_mix_graph(project, plan, mix));
+        std::cout << '\n';
+    } else if (size == 2 && op == "bench") {
+        const auto project = load_project(path(args[1]));
+        RenderConfig config;
+        config.production_stereo = true;
+        write_mix_benchmark(std::cout, benchmark_mix(project, config, devices));
+        std::cout << '\n';
     } else if (op == "render" && size >= 3) {
         render_file(args, devices);
     } else {

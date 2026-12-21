@@ -57,7 +57,7 @@ kj_module(platform modules/platform/atomic_file.cpp modules/platform/project_fil
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp)
 kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp)
 kj_module(audio modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/wave_export.cpp
-    modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/listening.cpp)
+    modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/listening.cpp modules/audio/mix_graph.cpp)
 target_link_libraries(kj_device_contracts PUBLIC kj_foundation)
 target_link_libraries(kj_compatibility PUBLIC kj_device_contracts)
 target_link_libraries(kj_project PUBLIC kj_device_contracts)
