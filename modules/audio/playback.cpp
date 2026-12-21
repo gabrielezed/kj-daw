@@ -717,7 +717,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
     const auto apply = [&](const EffectStage& stage, std::span<float> a, std::span<float> b) {
         if (stage.lane) {
             if (monitored && stage.lane->slot.value == monitored) tap->write(a, b);
-            if (!process_effect(plan, *stage.lane, first, stage.upstream, a, b)) timing_valid = false;
+            if (!process_effect(plan, *stage.lane, first, stage.upstream, a, b, work.deadline)) timing_valid = false;
         }
         else stage.kernel.process(stage.kernel.coefficient, a, b);
     };

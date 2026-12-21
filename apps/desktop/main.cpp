@@ -60,6 +60,11 @@ public:
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
 #ifdef KJ_VST3_HOST
+        if (!args.isEmpty() && args[0] == "--vst3-effect-child") {
+            setApplicationReturnValue(kj::vst3::effect_child(args));
+            quit();
+            return;
+        }
         if (args.size() == 2 && args[0] == "--scan-vst3-child") {
             setApplicationReturnValue(kj::vst3::write_scan_child_response(juce::File(args[1])));
             quit();

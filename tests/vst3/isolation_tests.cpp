@@ -1,5 +1,6 @@
 #include "../../providers/vst3/block_link.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <kj/playback.hpp>
 
 namespace {
 using namespace kj;
@@ -36,10 +37,18 @@ TEST_CASE("Isolation control frames reject incompatible peers and impossible lay
     SECTION("short preset") { s->preset_bytes = 119; }
     SECTION("block limit") { ++s->block; }
     SECTION("zero rate") { s->rate = 0; }
+    SECTION("admission size") { s->admission = 1; }
+    SECTION("admission flag") { s->admission = 2; }
     SECTION("flag") { s->offline = 2; }
     SECTION("channels") { ++r.inputs; }
     SECTION("descriptors") { ++r.parameters; }
-    SECTION("latency") { ++r.latency; }
+    SECTION("instrument priming") { s->instrument = 1; r.inputs = 0; ++r.latency; }
+    SECTION("serial compensation") {
+        static_assert(insert_delay_limit == playback_max_compensation_frames);
+        r.latency = insert_delay_limit;
+        REQUIRE(valid(r, *s));
+        ++r.latency;
+    }
     SECTION("excessive tail") { ++r.tail; }
     SECTION("negative tail") { r.tail = -1; }
     BlockLink link;
@@ -115,6 +124,32 @@ struct Run {
     }
 };
 
+TEST_CASE("One hardware deadline covers serial inserts and every split", "[unit][isolation]") {
+    Run upstream, downstream;
+    REQUIRE(upstream.link.activate(*setup(), ready));
+    REQUIRE(downstream.link.activate(*setup(), ready));
+    upstream.child.signal = Signal::pending;
+    ProcessorContext time{0, {}, 120000, 4, 4, false};
+    for (unsigned callback = 1; callback <= 3; ++callback) {
+        time.deadline += std::chrono::milliseconds(2);
+        for (int split = 0; split < 4; ++split) {
+            CHECK_FALSE(upstream.link.process(upstream.child, time, {}, upstream.left, upstream.right, split != 0));
+            downstream.left.fill(1);
+            CHECK_FALSE(downstream.link.process(downstream.child, time, {}, downstream.left, downstream.right, true));
+            CHECK(downstream.silent());
+        }
+        CHECK(upstream.link.status().underruns == 1);
+        CHECK(downstream.link.status().underruns == callback);
+    }
+    CHECK(upstream.child.sends == 1);
+    CHECK(upstream.child.reads == 3);
+    CHECK(upstream.link.status().phase == Phase::hung);
+    CHECK(downstream.child.sends == 0);
+    CHECK(downstream.link.status().phase == Phase::running);
+    CHECK(downstream.block());
+    CHECK(downstream.child.sent.reset == 1);
+}
+
 TEST_CASE("An expired slot is drained once and its samples never reach a later block", "[unit][audio][isolation]") {
     Run run;
     REQUIRE(run.link.activate(*setup(), ready));
@@ -134,7 +169,7 @@ TEST_CASE("An expired slot is drained once and its samples never reach a later b
     CHECK(run.right[0] == 0.f);
     CHECK(run.left[1] == -64.f);
     CHECK(run.right[1] == 64.f);
-    CHECK(run.link.status().underruns == 2);
+    CHECK(run.link.status().underruns == 1);
     REQUIRE(run.block());
     CHECK(run.child.sent.reset == 0);
     run.link.reset();
@@ -143,6 +178,7 @@ TEST_CASE("An expired slot is drained once and its samples never reach a later b
     run.child.signal = Signal::pending;
     CHECK_FALSE(run.block());
     CHECK(run.link.status().phase == Phase::running);
+    CHECK(run.link.status().underruns == 2);
 }
 
 TEST_CASE("A signal consumed past the deadline cannot play or require a second drain", "[unit][isolation]") {

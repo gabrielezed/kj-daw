@@ -748,7 +748,11 @@ private:
     void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* outputs, int channels,
                                           int count, const juce::AudioIODeviceCallbackContext&) override {
         using Clock = std::chrono::steady_clock;
-        const auto started = silent ? Clock::now() : Clock::time_point{};
+        const auto started = Clock::now();
+        // Keep the final quarter of the hardware period for mixing and publication.
+        const auto callback_rate = device_rate.load();
+        mixer->scratch.deadline = started + std::chrono::nanoseconds(
+            callback_rate ? std::int64_t{count} * 750'000'000 / callback_rate : 0);
         for (int channel = 0; channel < channels; ++channel)
             if (outputs[channel]) std::fill_n(outputs[channel], count, 0.0f);
         int first = 0;

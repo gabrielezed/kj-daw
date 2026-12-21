@@ -30,6 +30,7 @@ public:
         instrument = start.instrument != 0;
         block = start.block;
         missed = 0;
+        skipped = {};
         sequence = 2;
         outstanding = changed = false;
         reset_pending = true;
@@ -40,6 +41,11 @@ public:
         if (offline || (health.phase != Phase::hung && health.phase != Phase::faulted)) return false;
         health.phase = Phase::restarting;
         return true;
+    }
+    // A quiescent control exchange shares the sequence space with audio requests.
+    U64 control_sequence() noexcept {
+        if (health.phase != Phase::running || outstanding || sequence == UINT64_MAX) return 0;
+        return sequence++;
     }
     void reset() noexcept { reset_pending = true; }
 
@@ -57,7 +63,7 @@ public:
     // False means silence for live output and a fatal error for offline output.
     template<class Port>
     bool process(Port& port, ProcessorContext context, std::span<const ProcessorEvent> events,
-                 std::span<float> left, std::span<float> right) noexcept {
+                 std::span<float> left, std::span<float> right, bool exhausted = false) noexcept {
         static_assert(noexcept(port.send(request)) && noexcept(port.read(result, Wait::poll)));
         const auto silence = [&] {
             std::ranges::fill(left, 0.f);
@@ -65,6 +71,18 @@ public:
             return false;
         };
         if (health.phase != Phase::running || changed) return silence();
+        // A split never gets a second wait or counts as a second miss. Starvation
+        // by an upstream stage is not evidence that this child is hung.
+        if (!offline && context.deadline != std::chrono::steady_clock::time_point{}) {
+            if (context.deadline == skipped) return silence();
+            if (exhausted) {
+                skipped = context.deadline;
+                increment(health.underruns);
+                reset_pending = true;
+                return silence();
+            }
+        }
+        active_deadline = context.deadline;
         if (outstanding && !finish(port.read(result, Wait::poll))) return silence();
         if (changed) return silence();
 
@@ -113,14 +131,19 @@ private:
     }
     bool miss() noexcept {
         if (offline) return fail(Reason::deadline);
-        increment(health.underruns);
+        skipped = active_deadline;
+        // Count one outage until valid audio resumes. Consecutive misses still
+        // advance the independent three-callback hang detector.
+        if (!missed) increment(health.underruns);
         reset_pending = true;
         if (++missed == 3) return fail(Reason::deadline);
         return false;
     }
     bool finish(Signal signal) noexcept {
         switch (signal) {
-        case Signal::exited: return fail(Reason::exited);
+        case Signal::exited:
+            if (!offline && !missed) increment(health.underruns);
+            return fail(Reason::exited);
         case Signal::failed: return fail(Reason::io);
         case Signal::pending: return miss();
         case Signal::late:
@@ -135,6 +158,7 @@ private:
         return fail(Reason::protocol);
     }
 
+    std::chrono::steady_clock::time_point active_deadline{}, skipped{};
     Health health{};
     Request request{};
     Result result{};

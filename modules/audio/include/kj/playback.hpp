@@ -222,6 +222,7 @@ struct MixPlan {
 bool same_compensation(const MixPlan&, const MixPlan&) noexcept;
 
 struct MixScratch {
+    std::chrono::steady_clock::time_point deadline{};
     // Every overlapping occurrence occupies at least one frame in this block.
     static constexpr auto block_occurrences = playback_max_simultaneous * playback_block;
     std::array<std::uint16_t, playback_max_tracks> first, active;

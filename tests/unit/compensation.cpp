@@ -311,12 +311,14 @@ TEST_CASE("Effect tails add along serial paths and take the maximum at fan-in", 
 // Records the context of every process call and can report a latency change on demand.
 std::vector<std::pair<std::uint64_t, std::size_t>> probe_calls;
 std::atomic<bool> probe_drifted{};
+std::vector<std::chrono::steady_clock::time_point> probe_deadlines;
 class Probe final : public RetainedProcessor {
 public:
     ProcessorTiming activate() override { return {0, 0}; }
     void reset() noexcept override {}
     void process(ProcessorContext time, std::span<const ProcessorEvent>, std::span<float> l, std::span<float>) noexcept override {
         probe_calls.emplace_back(time.frame, l.size());
+        probe_deadlines.push_back(time.deadline);
     }
     bool timing_changed() const noexcept override { return probe_drifted.load(); }
     void deactivate() noexcept override {}
@@ -359,6 +361,24 @@ TEST_CASE("Each stage hears the arrangement behind its upstream delay", "[unit][
     probe_calls.clear();
     CHECK(mix_stereo(plan, mix, 10, l, r, *scratch));
     CHECK(probe_calls == std::vector<std::pair<std::uint64_t, std::size_t>>{{0, 21}, {0, 43}, {0, 26}, {0, 38}});
+}
+
+TEST_CASE("Every serial stage inherits the deadline across delay, tempo and meter splits", "[unit][audio][compensation]") {
+    const auto catalog = probes();
+    Session session(Project{"Deadline", 120'000, 1, {}}, catalog);
+    const auto [project, revision, a, b] = pair(session, "test.d19");
+    const auto state = session.commit(revision, std::array<Command, 2>{
+        AddInsert{a.value, "test.probe", 0}, AddInsert{0, "test.probe", 0}}).state;
+    auto plan = prepare_playback(*state.project, 8000, catalog);
+    plan.boundaries.push_back({10, 100000, {4, 4}});
+    plan.boundaries.push_back({30, 100000, {3, 4}});
+    const auto mix = prepare_mix(*state.project, plan, true);
+    auto scratch = std::make_unique<MixScratch>();
+    scratch->deadline = std::chrono::steady_clock::now();
+    std::array<float, 64> left{}, right{};
+    probe_deadlines.clear();
+    CHECK(mix_stereo(plan, mix, 0, left, right, *scratch));
+    CHECK(probe_deadlines == std::vector(8u, scratch->deadline));
 }
 
 TEST_CASE("A latency change suppresses the block and aborts renders", "[unit][audio][compensation]") {

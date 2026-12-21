@@ -55,7 +55,7 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
 // The stage hears the arrangement `upstream` frames behind the mix frame (ADR-031), so its
 // musical context is offset by that delay and split at tempo and meter boundaries.
 bool process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t first, std::uint64_t upstream,
-                    std::span<float> left, std::span<float> right) noexcept {
+                    std::span<float> left, std::span<float> right, std::chrono::steady_clock::time_point deadline) noexcept {
     if (first != lane.next) lane.instance->reset();
     lane.next = first + left.size();
     for (auto mixed = first; !left.empty();) {
@@ -69,7 +69,7 @@ bool process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t fi
         else if (boundary != plan.boundaries.end()) count = std::min(count, static_cast<std::size_t>(boundary->frame - frame));
         const auto position = plan.timing.tick({frame});
         lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
-                                musical.meter.denominator, plan.looping}, {}, left.first(count), right.first(count));
+                                musical.meter.denominator, plan.looping, deadline}, {}, left.first(count), right.first(count));
         mixed += count;
         left = left.subspan(count);
         right = right.subspan(count);

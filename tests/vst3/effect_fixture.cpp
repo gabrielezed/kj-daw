@@ -28,8 +28,9 @@ public:
                layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
     }
     void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer&) override {
-        if (fault == 1) TerminateProcess(GetCurrentProcess(), 71);
-        if (fault == 2) Sleep(INFINITE);
+        if (warmup > 0) --warmup;
+        else if (fault == 1) TerminateProcess(GetCurrentProcess(), 71);
+        else if (fault == 2) Sleep(INFINITE);
         if (fault == 3) {
             fault = 0;
             Sleep(100);
@@ -50,16 +51,18 @@ public:
         juce::MemoryInputStream state(data, 4, false);
         const auto value = std::clamp(state.readFloat(), 0.0f, 1.0f);
         // Only a disposable isolation child arms the five fixture presets (JUCE rounds to hundredths).
-        if (std::wcsstr(GetCommandLineW(), L" --isolation-probe-child ")) {
+        if (std::wcsstr(GetCommandLineW(), L" --isolation-probe-child ") ||
+            std::wcsstr(GetCommandLineW(), L" --vst3-effect-child ")) {
             for (int i = 1; i <= 5; ++i)
                 if (std::abs(value * 100.f - static_cast<float>(i)) < 0.001f) fault = i;
+            if (std::wcsstr(GetCommandLineW(), L" --vst3-effect-child ")) warmup = 2;
             if (fault == 4) TerminateProcess(GetCurrentProcess(), 74);
         }
         gain->setValueNotifyingHost(value);
     }
 
 private:
-    int fault{};
+    int fault{}, warmup{};
     juce::AudioParameterFloat* gain{};
 };
 }

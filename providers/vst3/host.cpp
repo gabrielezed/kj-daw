@@ -1,4 +1,4 @@
-#include "internal.hpp"
+#include "effect_host.hpp"
 #include "library.hpp"
 
 #include <charconv>
@@ -116,6 +116,40 @@ struct Definition {
             if (!std::isfinite(initial)) throw Error(ErrorCode::invalid, "Invalid VST3 parameter default");
             field.initial = field.value(std::clamp(initial, 0.0f, 1.0f));
         }
+        descriptors_from_metadata();
+    }
+
+    void describe_effect() {
+        const auto result = isolation::describe_effect(scan);
+        defaults = isolation::read_preset(result->defaults, scan.type, 1);
+        validate(defaults);
+        editor = result->editor != 0;
+        metadata.reserve(result->count);
+        for (unsigned i = 0; i < result->count; ++i) {
+            const auto& item = result->fields[i];
+            auto& field = metadata.emplace_back();
+            field.id = isolation::read_text(item.id);
+            field.label = isolation::read_text(item.label);
+            field.initial = isolation::decode(item.initial);
+            field.kind = static_cast<ParameterKind>(item.initial.kind);
+            if (!valid_device_id(field.id) || !valid_name(field.label) || item.steps >= INT32_MAX ||
+                (field.kind == ParameterKind::continuous) != (item.steps == 0) ||
+                (field.kind == ParameterKind::boolean && item.steps != 1) ||
+                (field.kind == ParameterKind::choice && item.steps >= item.choices.size()))
+                throw Error(ErrorCode::format, "Invalid isolated effect descriptor");
+            field.steps = static_cast<int>(item.steps);
+            if (field.kind == ParameterKind::choice) {
+                for (unsigned j = 0; j <= item.steps; ++j) {
+                    const auto label = isolation::read_text(item.choices[j]);
+                    if (!valid_name(label)) throw Error(ErrorCode::format, "Invalid effect choice");
+                    field.labels.emplace_back(label);
+                }
+            }
+        }
+        descriptors_from_metadata();
+    }
+
+    void descriptors_from_metadata() {
         for (auto& field : metadata) {
             if (field.kind == ParameterKind::choice)
                 for (std::size_t i = 0; i < field.labels.size(); ++i)
@@ -604,9 +638,13 @@ struct Host::Impl {
     std::function<void(std::string_view)> changed;
     std::vector<std::shared_ptr<const Registration>> registrations;
     std::unique_ptr<Library> library;
+    bool local_reference{};
 };
 
-Host::Host(DeviceCatalog& devices, std::function<void(std::string_view)> changed) : impl(std::make_unique<Impl>(devices, std::move(changed))) {}
+Host::Host(DeviceCatalog& devices, std::function<void(std::string_view)> changed, bool local_reference)
+    : impl(std::make_unique<Impl>(devices, std::move(changed))) {
+    impl->local_reference = local_reference;
+}
 Host::~Host() = default;
 
 void Host::start_library(std::function<void(juce::String, bool)> status, std::function<void()> offers_changed) {
@@ -640,16 +678,21 @@ void Host::prepare(const std::string& type) {
 }
 
 std::string Host::admit(const ScanEntry& entry) {
-    const auto binary = std::make_shared<LockedBinary>(juce::File(entry.description.fileOrIdentifier));
+    const bool isolated = !entry.description.isInstrument && !impl->local_reference;
+    const auto binary = isolated ? isolation::pin_effect(entry) :
+        std::make_shared<LockedBinary>(juce::File(entry.description.fileOrIdentifier));
     if (entry.fingerprint != binary->digest)
         throw Error(ErrorCode::conflict, "The VST3 binary changed since discovery. Scan it again.");
     auto definition = std::make_shared<Definition>(entry, binary);
-    auto plugin = create(entry.description, {48'000, 256, 2, false});
-    if (identity(preset(*plugin)) != entry.type)
-        throw Error(ErrorCode::conflict, "The instantiated class differs from the class discovered by the scanner");
-    definition->describe(*plugin);
-    definition->defaults = definition->capture(*plugin);
-    definition->editor = plugin->hasEditor();
+    if (isolated) definition->describe_effect();
+    else {
+        auto plugin = create(entry.description, {48'000, 256, 2, false});
+        if (identity(preset(*plugin)) != entry.type)
+            throw Error(ErrorCode::conflict, "The instantiated class differs from the class discovered by the scanner");
+        definition->describe(*plugin);
+        definition->defaults = definition->capture(*plugin);
+        definition->editor = plugin->hasEditor();
+    }
     auto entry_owner = std::make_shared<Registration>();
     entry_owner->definition = definition;
     auto& provider = entry_owner->provider;
@@ -663,11 +706,19 @@ std::string Host::admit(const ScanEntry& entry) {
     provider.fingerprint = binary->digest;
     provider.parameters = definition->descriptors;
     provider.post_note_seconds = device_max_tail_seconds;
-    provider.create_processor = [definition](const DeviceState& state, ProcessorSetup setup) {
-        return std::make_unique<Processor>(definition, state, setup);
-    };
-    provider.affinity = {true, true, true, true, true, true};
     provider.validate = [definition](const DeviceState& state) { definition->validate(state); };
+    if (isolated) {
+        provider.create_processor = [definition, validate = provider.validate](const DeviceState& state, ProcessorSetup setup) {
+            return isolation::effect_processor(definition->scan, state, setup, definition->descriptors, validate);
+        };
+        // Transport requests an owner clear at discontinuities. The owner only queues a flag.
+        provider.affinity.clear = true;
+    } else {
+        provider.create_processor = [definition](const DeviceState& state, ProcessorSetup setup) {
+            return std::make_unique<Processor>(definition, state, setup);
+        };
+        provider.affinity = {true, true, true, true, true, true};
+    }
     provider.sparse_parameters = true;
     provider.initial_state = [definition] { return definition->defaults; };
     impl->registrations.reserve(impl->registrations.size() + 1);

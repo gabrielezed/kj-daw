@@ -9,8 +9,8 @@ struct ProbePort {
 };
 
 bool run_block(BlockLink& link, ProbePort& port, ProcessorContext time, std::span<const ProcessorEvent> events,
-               std::span<float> left, std::span<float> right, bool reset) noexcept {
+               std::span<float> left, std::span<float> right, bool reset, bool exhausted) noexcept {
     if (reset) link.reset();
-    return link.process(port, time, events, left, right) && !link.timing_changed();
+    return link.process(port, time, events, left, right, exhausted) && !link.timing_changed();
 }
 } // namespace kj::vst3::isolation

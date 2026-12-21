@@ -3,6 +3,7 @@
 #include <kj/foundation.hpp>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -169,6 +170,9 @@ struct ProcessorContext {
     Tick tick;
     unsigned milli_bpm, numerator, denominator;
     bool looping;
+    // One absolute wait budget across the entire live callback, including all sub-blocks.
+    // Offline contexts have no live deadline.
+    std::chrono::steady_clock::time_point deadline{};
 };
 
 // The factory restores configuration. Only reset and process are real-time operations.
@@ -209,6 +213,8 @@ struct RetainedProcessor {
     // Audio thread, bounded, after process(): true once the reported latency differs from the
     // value activate() returned. The plan that admitted this processor is then invalid.
     virtual bool timing_changed() const noexcept { return false; }
+    // Bounded observation after process(). A failed offline block must never be published.
+    virtual bool processing_failed() const noexcept { return false; }
     virtual void deactivate() noexcept = 0;
     virtual DeviceState capture() const = 0; // Quiescent owner only.
 };
