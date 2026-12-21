@@ -135,6 +135,14 @@ async def run(args):
             assert kinds[f"{track_key}/automation:0:pan"]["fields"]["at.1920"]["after"] == 700
             assert (await history("compare", checkpoint=second, against="working"))["changeCount"] == 0
             await history("compare", checkpoint=first, against="0" * 64, error="missing")
+            # HISTORY-002 (ADR-042): bringing the first checkpoint back into the working music is a plan, not a write.
+            plan = await history("combine", checkpoint=second, theirs=first, take=[])
+            names = {operation["name"] for operation in plan["operations"]}
+            assert plan["conflicts"] == [] and plan["unsupported"] == [], plan
+            assert {"midi.remove-note", "tracks.set-gain", "devices.set-parameter", "automation.set"} <= names, plan
+            assert len(plan["batches"]) == 1 and plan["batches"][0].startswith("KJ-EDIT 1\n")
+            assert (await context())["workingSnapshot"] == unchanged["workingSnapshot"]
+            await history("combine", checkpoint=second, theirs=first, take=["bad key"], error="arguments")
             assert (await history("checkpoints", offset=0, limit=1))["nextOffset"] == 1
             assert (await history("checkpoints", offset=1, limit=1))["nextOffset"] is None
             asset = folder / "saved.kj.kj-assets" / (await query("assets"))[0]["digest"]

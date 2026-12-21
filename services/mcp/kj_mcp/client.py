@@ -8,6 +8,7 @@ import anyio
 from .registry import encode_batch, entity_id, registry
 from .wire import MAX_U64, OPAQUE_ID, LiveError, WindowsPipe, decode_result, quote_text, request_frame
 
+MAX_TAKE = 4096  # combine_max_take in kj/combine.hpp
 LOSS = {"unauthorized", "denied", "expired", "revoked", "session"}
 AUDIO_SCOPES = {"audio.render", "audio.analyze"}
 HISTORY_SCOPES = {"history.read", "history.checkpoint", "history.manage", "history.restore"}
@@ -357,6 +358,9 @@ class LiveClient:
                 args.append(value)
             elif kind == "target" and isinstance(value, str) and (value == "working" or re.fullmatch(OPAQUE_ID, value)):
                 args.append(value)
+            elif kind == "keys" and isinstance(value, list) and len(value) <= MAX_TAKE and all(
+                    isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9:/._-]{1,256}", key) for key in value):
+                args.append(",".join(value) if value else "-")
             elif kind in ("offset", "limit") and type(value) is int and value >= 0:
                 args.append(str(value))
             else:
