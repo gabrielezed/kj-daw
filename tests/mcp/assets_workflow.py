@@ -178,9 +178,25 @@ async def item_state(tool, base, track, asset):
     return edited["revision"]
 
 
-async def glue_items(tool, base, asset):
+async def glue_items(client, tool, base, asset):
     """API-007: glue renders items into a new asset inside the host and swaps them in one undoable step."""
     frames = min(int(asset["frames"]) // 2, 2000)
+    # #77: consecutive commits under one step name undo together. Another name starts a new step.
+    before = await invoke(client, "session_status")
+    revision = base
+    for name in ("Sketch A", "Sketch B"):
+        receipt = await tool("commit_transaction", base=revision, step="Agent sketch", operations=[op("tracks.add", name=name)])
+        revision = receipt["revision"]
+    receipt = await tool("commit_transaction", base=revision, step="Other", operations=[op("tracks.add", name="Sketch C")])
+    assert (await invoke(client, "session_status"))["undoStep"] == "Other"
+    receipt = await tool("undo", base=receipt["revision"])
+    named = await invoke(client, "session_status")
+    assert named["undoStep"] == "Agent sketch" and named["redoStep"] == "Other"
+    assert named["trackCount"] == before["trackCount"] + 2
+    receipt = await tool("undo", base=receipt["revision"])
+    assert (await invoke(client, "session_status"))["trackCount"] == before["trackCount"]
+    base = receipt["revision"]
+
     made = await tool("commit_transaction", base=base, operations=[op("tracks.add", name="MCP Glue")])
     track = made["created"][0]
     added = await tool("commit_transaction", base=made["revision"], operations=[
@@ -344,7 +360,7 @@ async def run(args):
             current = await sampler_history(tool, measure, sampler)
             current = await item_state(tool, current, sampler["track"], assets[1])
             current = await routing_entities(tool, current, sampler["track"])
-            current = await glue_items(tool, current, assets[1])
+            current = await glue_items(client, tool, current, assets[1])
             await step(directory, "assets-glued", app)
             # API-012: every field the desktop saved at this revision is readable through MCP.
             reads = await collect(tool, current, await invoke(client, "session_status"))

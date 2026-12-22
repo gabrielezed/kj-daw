@@ -255,10 +255,12 @@ public:
         return commit_result(commands, base, creation_limit).created;
     }
     EditResult commit_result(std::span<const Command> commands, Revision base,
-                             std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) {
+                             std::size_t creation_limit = std::numeric_limits<std::size_t>::max(),
+                             const HistoryStep* step = nullptr) {
         if (commands.empty()) return {view, {}};
         check_edit(commands);
-        auto result = session->commit(base, commands, creation_limit);
+        auto result = step ? session->commit(base, commands, creation_limit, *step)
+                           : session->commit(base, commands, creation_limit);
         if (result.state.revision != view.revision) {
             view = result.state;
             publish();
@@ -296,6 +298,7 @@ public:
         publish();
     }
     bool history_available(bool redo) const { return redo ? session->can_redo() : session->can_undo(); }
+    std::string step_name(bool redo) const { return session->step_name(redo); }
     void publish() {
         if (indexed != view.project) {
             if (!indexed || indexed->tempos != view.project->tempos)

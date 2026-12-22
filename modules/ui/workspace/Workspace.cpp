@@ -992,8 +992,12 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(export_wave, "Export Stereo WAV...", !export_busy);
         m.addItem(export_reference_wave, "Export Reference Mono WAV...", !export_busy);
     } else if (index == 1) {
-        m.addItem(undo, "Undo    Ctrl+Z", state.history_available(false));
-        m.addItem(redo, "Redo    Ctrl+Shift+Z", state.history_available(true));
+        const auto named = [this](const char* verb, bool forward) {
+            const auto step = state.step_name(forward);
+            return juce::String(verb) + (step.empty() ? "" : " " + juce::String::fromUTF8(step.c_str()));
+        };
+        m.addItem(undo, named("Undo", false) + "    Ctrl+Z", state.history_available(false));
+        m.addItem(redo, named("Redo", true) + "    Ctrl+Shift+Z", state.history_available(true));
         m.addSeparator();
         m.addItem(select_all, "Select All    Ctrl+A");
         const auto arranging = !state.selection.piano;
@@ -1272,8 +1276,10 @@ void Workspace::dispatch(int action) {
             if (!synchronize_device(false)) return;
             if (state.history_available(action == redo)) {
                 rack.cancel(); roll.cancel(); arrangement.cancel();
+                const auto step = state.step_name(action == redo);
                 state.history(action == redo);
-                report(action == undo ? "Undone" : "Redone", false);
+                report(juce::String(action == undo ? "Undone" : "Redone") +
+                       (step.empty() ? "" : ": " + juce::String::fromUTF8(step.c_str())), false);
             }
         } else if (action == add_track) {
             // A new desktop track starts without an instrument; the musician chooses one when it needs one.

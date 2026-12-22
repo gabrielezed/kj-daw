@@ -35,7 +35,7 @@ The `kj` MCP server is the standalone `kj-mcp` executable. It talks to one open 
 
 1. Plan the change and say what you will do in musical terms.
 2. `kj_preview_transaction` with `session`, `base` and an ordered list of `{name, fields}`. The batch holds at most 64 commands and is atomic. The preview returns provisional created IDs and changes nothing.
-3. Commit with `kj_commit_transaction`, using the same base and operations, only when the musician asked for the change. Each commit is one undo step in KJ.
+3. Commit with `kj_commit_transaction`, using the same base and operations, only when the musician asked for the change. Each commit is one undo step in KJ. When a change needs several commits, give each the same short `step` name (for example "Agent arrangement"): consecutive commits with that name undo together, and KJ shows the name. An edit by the musician, an undo or a reconnection closes the step.
 4. If you need IDs from a step (a new track or clip), commit that step first, read the returned `created` IDs and the new revision, then plan the next batch.
 5. On `conflict`, re-read status and the affected pages, then plan again. Never retry on an old base.
 6. On `uncertain`, call `kj_session_status`, inspect the material, then `kj_resolve_write` with `discard` or an explicit `retry`.

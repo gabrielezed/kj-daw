@@ -189,7 +189,7 @@ constexpr struct MethodInfo {
     {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
     {"ui.selection.get", "project.read", "", "selection"},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
-    {"transaction.commit", "project.write", "baseRevision + KJ-EDIT batch"},
+    {"transaction.commit", "project.write", "baseRevision [\"step\"] + KJ-EDIT batch"},
     {"history.undo", "project.write", "baseRevision"},
     {"history.redo", "project.write", "baseRevision"},
     {"history.discover", "project.read", ""},
@@ -248,7 +248,7 @@ var field(const char* name, const char* type, bool optional = false) {
         out.setProperty("itemPattern", "^[A-Za-z0-9:/._-]{1,256}$");
     }
     if (kind == "string")
-        out.setProperty("maxUtf8Bytes", key == "label" ? 64 : key == "operation" ? 96 :
+        out.setProperty("maxUtf8Bytes", key == "label" || key == "step" ? 64 : key == "operation" ? 96 :
             key == "arguments" ? 160 : key == "path" ? 512 : int(max_version_name_bytes));
     if (kind == "batch") {
         out.setProperty("follows", "KJ-EDIT 1");
@@ -306,7 +306,9 @@ juce::Array<var> method_fields(Method method) {
     case timing_position: return {revision, field("tick", "tick"), field("sampleRateHz", "integer")};
     case device_query: return {revision, field("channelId", "id"), field("slotId", "id"),
         field("operation", "string"), field("arguments", "string")};
-    case preview: case commit: return {base, field("operations", "batch")};
+    case preview: return {base, field("operations", "batch")};
+    // #77: consecutive commits that repeat one step name form one named undo step.
+    case commit: return {base, field("step", "string", true), field("operations", "batch")};
     case undo: case redo: return {base};
     case history_invoke: {
         juce::Array<var> actions, variants;
@@ -533,6 +535,7 @@ struct LiveSession::Request {
     unsigned sample_rate{};
     std::uint64_t slot{}, instance_generation{};
     std::optional<std::uint64_t> channel_filter;
+    std::optional<std::string> step;
     std::string device_operation, device_arguments;
     std::vector<Command> commands;
     bool candidate{};
@@ -644,6 +647,10 @@ struct LiveSession::Request {
             sample_rate = header.integer<unsigned>();
         }
         if (writing()) base = header.integer<Revision>();
+        if (method == commit && header.more()) {
+            step = header.name();
+            if (!valid_name(*step) || step->size() > max_step_name_bytes) throw Error(ErrorCode::invalid, "Invalid step name");
+        }
         if (method == assets_import) {
             base = header.integer<Revision>();
             destination = header.name();
@@ -872,7 +879,7 @@ void LiveSession::decide(const std::string& ticket, bool allow, bool write) {
     auto client = std::move(*pairing);
     pairing.reset();
     const auto scopes = client.scopes ? client.scopes : (project_read | (write ? project_write : 0u));
-    if (allow) grants.push_back({std::move(client), grant_now() + 30min, scopes, 0, {}, {}, 0, {}, {}, 0, {}, {}});
+    if (allow) grants.push_back({std::move(client), grant_now() + 30min, scopes, 0, {}, {}, 0, {}, {}, 0, {}, {}, ++grant_serial});
     else remember_loss(client.ticket, "denied");
 }
 
@@ -1307,6 +1314,8 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},
             {"patternCount", int(project.patterns.size())}, {"patternPlacementCount", int(project.pattern_placements.size())},
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
+            {"undoStep", juce::String::fromUTF8(state.step_name(false).c_str())},
+            {"redoStep", juce::String::fromUTF8(state.step_name(true).c_str())},
             {"permissions", scope_list(grant.scopes)}})));
     }
     if (r.method >= discover && r.method <= discover_routing) {
@@ -1604,7 +1613,10 @@ juce::var LiveSession::dispatch(const Request& r) {
                 return grant.last_response;
             }
             EditResult edited{};
-            if (r.method == commit) edited = state.commit_result(r.commands, r.base, creation_limit);
+            if (r.method == commit) {
+                const HistoryStep step{grant.serial, r.step.value_or("")};
+                edited = state.commit_result(r.commands, r.base, creation_limit, r.step ? &step : nullptr);
+            }
             else state.history(r.method == redo, r.base);
             grant.last_response = reply(object({{"revision", number(snapshot.revision)},
                 {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},

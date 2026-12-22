@@ -79,6 +79,7 @@ private:
         std::uint64_t last_audio{};
         std::string audio_request;
         juce::var audio_response;
+        std::uint64_t serial{}; // Owns this grant's named undo steps.
     };
     struct LostGrant { std::string ticket; const char* reason; };
 
@@ -86,6 +87,7 @@ private:
     Transport& transport;
     std::uint64_t generation{};
     std::string session_id;
+    std::uint64_t grant_serial{};
     std::optional<Pairing> pairing;
     Clock::time_point pairing_deadline{};
     std::unique_ptr<PendingImport> import_request;

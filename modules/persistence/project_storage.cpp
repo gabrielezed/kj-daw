@@ -785,6 +785,8 @@ void ProjectStorage::remove_variant(const std::string& name) {
 namespace {
 constexpr std::size_t undo_record_bytes = 160 * 1024;
 constexpr std::size_t max_undo_entries = 64;
+// Each entry is a complete document, so a save keeps only the steps nearest the working state.
+constexpr std::size_t saved_undo_entries = 32;
 
 std::string document_text(const Project& project) {
     std::ostringstream out;
@@ -793,9 +795,12 @@ std::string document_text(const Project& project) {
 }
 } // namespace
 
-void ProjectStorage::save_undo(const UndoEntries& entries) {
-    if (entries.undo.size() > max_undo_entries || entries.redo.size() > max_undo_entries)
-        throw Error(ErrorCode::limit, "Too many undo entries");
+void ProjectStorage::save_undo(const UndoEntries& session) {
+    const auto nearest = [](const auto& list) {
+        const auto skip = list.size() - std::min(list.size(), saved_undo_entries);
+        return std::vector(list.begin() + static_cast<std::ptrdiff_t>(skip), list.end());
+    };
+    const UndoEntries entries{nearest(session.undo), nearest(session.redo)};
     const auto current = impl_->unchanged();
     if (!current.saved) throw Error(ErrorCode::missing, "Save the project before keeping its undo history");
     const HistoryFiles files(impl_->target);

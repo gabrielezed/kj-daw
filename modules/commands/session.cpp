@@ -1009,10 +1009,29 @@ struct Apply {
     void operator()(const RemoveNote& cmd) { erase(notes(project, cmd.note), cmd.note); }
 };
 
-using History = std::deque<std::shared_ptr<const Project>>;
-void remember(History& history, const std::shared_ptr<const Project>& project) {
-    history.push_back(project);
-    if (history.size() > history_capacity) history.pop_front();
+// Approximate heap use of one snapshot. Audio content and opaque device state are shared.
+std::size_t estimated_bytes(const Project& project) {
+    const auto lanes = [](const std::vector<Automation>& list) {
+        std::size_t total = list.size() * sizeof(Automation);
+        for (const auto& lane : list) total += lane.points.size() * sizeof(AutomationPoint);
+        return total;
+    };
+    const auto chain = [](const std::vector<Insert>& list) {
+        std::size_t total = list.size() * sizeof(Insert);
+        for (const auto& insert : list) total += insert.state.parameters.size() * sizeof(DeviceParameter);
+        return total;
+    };
+    std::size_t bytes = sizeof(Project) + lanes(project.master_automation) + chain(project.master_inserts) +
+        project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement);
+    for (const auto& source : project.sources) bytes += sizeof(MidiSource) + source.notes.size() * sizeof(Note);
+    for (const auto& pattern : project.patterns) bytes += sizeof(Pattern) + pattern.lanes.size() * sizeof(PatternLane);
+    for (const auto& group : project.groups) bytes += sizeof(Group) + lanes(group.automation) + chain(group.inserts);
+    for (const auto& track : project.tracks) {
+        bytes += sizeof(Track) + track.clips.size() * sizeof(MidiClip) + track.regions.size() * sizeof(AudioRegion) +
+            track.instrument.parameters.size() * sizeof(DeviceParameter) + lanes(track.automation) + chain(track.inserts);
+        for (const auto& region : track.regions) bytes += region.takes.size() * sizeof(AudioTake);
+    }
+    return bytes;
 }
 
 } // namespace
@@ -1088,6 +1107,41 @@ EditResult Session::commit(Revision base, std::span<const Command> commands, std
     return result;
 }
 
+void Session::remember(Steps& steps, std::shared_ptr<const Project> project, std::string name) {
+    const auto bytes = estimated_bytes(*project);
+    steps.push_back({std::move(project), std::move(name), bytes});
+    std::size_t total = 0;
+    for (const auto& entry : steps) total += entry.bytes;
+    while (steps.size() > history_capacity || (steps.size() > history_floor && total > history_budget_bytes)) {
+        total -= steps.front().bytes;
+        steps.pop_front();
+    }
+}
+
+EditResult Session::commit(Revision base, std::span<const Command> commands, std::size_t creation_limit,
+                           const HistoryStep& step) {
+    if (!step.owner || step.name.size() > max_step_name_bytes || !valid_name(step.name))
+        throw Error(ErrorCode::invalid, "A step name needs 1 to 64 UTF-8 bytes without control characters");
+    const std::scoped_lock lock(mutex_);
+    check_base(base);
+    auto result = prepare(commands, creation_limit);
+    if (result.state.revision == state_.revision) return result;
+    const bool open = open_owner_ == step.owner && open_revision_ == state_.revision &&
+                      !undo_.empty() && undo_.back().name == step.name;
+    if (!open) remember(undo_, state_.project, step.name);
+    redo_.clear();
+    state_ = result.state;
+    open_owner_ = step.owner;
+    open_revision_ = state_.revision;
+    return result;
+}
+
+std::string Session::step_name(bool redo) const {
+    const std::scoped_lock lock(mutex_);
+    const auto& steps = redo ? redo_ : undo_;
+    return steps.empty() ? std::string{} : steps.back().name;
+}
+
 EditResult Session::amend(Revision base, std::span<const Command> commands, std::size_t creation_limit) {
     const std::scoped_lock lock(mutex_);
     check_base(base);
@@ -1099,15 +1153,15 @@ EditResult Session::amend(Revision base, std::span<const Command> commands, std:
     return result;
 }
 
-Snapshot Session::restore(Revision base, History& source, History& destination) {
+Snapshot Session::restore(Revision base, Steps& source, Steps& destination) {
     check_base(base);
     if (source.empty()) throw Error(ErrorCode::history, "No history entry available");
-    auto candidate = std::make_shared<Project>(*source.back());
+    auto candidate = std::make_shared<Project>(*source.back().project);
     candidate->next_id = state_.project->next_id;
     candidate->next_source_id = state_.project->next_source_id;
     candidate->next_timing_id = state_.project->next_timing_id;
     candidate->next_asset_id = state_.project->next_asset_id;
-    remember(destination, state_.project);
+    remember(destination, state_.project, source.back().name);
     source.pop_back();
     state_ = {state_.revision + 1, std::move(candidate)};
     return state_;
@@ -1115,7 +1169,10 @@ Snapshot Session::restore(Revision base, History& source, History& destination) 
 
 SessionHistory Session::history() const {
     const std::scoped_lock lock(mutex_);
-    return {{undo_.begin(), undo_.end()}, {redo_.begin(), redo_.end()}};
+    SessionHistory result;
+    for (const auto& entry : undo_) result.undo.push_back(entry.project);
+    for (const auto& entry : redo_) result.redo.push_back(entry.project);
+    return result;
 }
 
 void Session::restore_history(const SessionHistory& history) {
