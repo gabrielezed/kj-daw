@@ -87,7 +87,8 @@ TEST_CASE("Schema 1 sampler state migrates to identical playback", "[audio][samp
     DeviceState old{"kj.sampler", 1, {{"end", std::int32_t{333}}, {"level", 0.0}, {"mode", std::int32_t{1}},
         {"release", std::int32_t{30}}, {"root", std::int32_t{60}}, {"start", std::int32_t{250}}}};
     const auto state = catalog.effective(old);
-    CHECK(state.schema == 3);
+    CHECK(state.schema == 4);
+    CHECK_FALSE(std::get<bool>(*device_value(state, "stereo")));
     CHECK(std::get<double>(*device_value(state, "start")) == 25.0);
     CHECK(std::get<double>(*device_value(state, "end")) == Catch::Approx(33.3));
     CHECK(std::get<std::int32_t>(*device_value(state, "interpolation")) == 0);

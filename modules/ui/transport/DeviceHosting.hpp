@@ -64,7 +64,14 @@ class DeviceHosting {
 
     std::unique_ptr<Restart> job;
     std::uint64_t serial{};
-    std::vector<ProcessorBinding> slots;
+    // The last published lane and the exact request it satisfies. The registry never keeps a
+    // lane alive: schedules own it, and the last one to go retires the device.
+    struct Slot : ProcessorBinding {
+        std::weak_ptr<ProcessorLane> live{};
+        DeviceState state{};
+        unsigned rate{};
+    };
+    std::vector<Slot> slots;
 
     static const std::vector<Insert>* chain(const Project& project, std::uint64_t channel) {
         if (!channel) return &project.master_inserts;
@@ -84,20 +91,19 @@ class DeviceHosting {
         return item == inserts->end() || item->bypass ? nullptr : &item->state;
     }
 
-    static ProcessorLane* locate(const PlaybackPlan* plan, const ProcessorBinding& binding) {
+    static std::shared_ptr<ProcessorLane> locate(const PlaybackPlan* plan, const ProcessorBinding& binding) {
         if (!plan) return nullptr;
         if (!binding.slot.value) {
-            for (const auto& lane : plan->processors)
-                if (lane->monitor == binding.health) return lane.get();
+            for (const auto& track : plan->processors)
+                if (track.lane->monitor == binding.health) return track.lane;
         } else {
             for (const auto& lane : plan->effect_lanes)
-                if (lane->monitor == binding.health) return lane.get();
+                if (lane->monitor == binding.health) return lane;
         }
         return nullptr;
     }
 
 public:
-    const auto& bindings() const { return slots; }
     void cancel() {
         if (job) {
             job->worker.request_stop();
@@ -108,7 +114,7 @@ public:
     void clear() { cancel(); slots.clear(); }
 
     void observe(const Project& project, const DeviceCatalog& devices) {
-        std::vector<ProcessorBinding> next;
+        std::vector<Slot> next;
         const auto append = [&](std::uint64_t channel, SlotId slot, const DeviceState& state) {
             if (state.type.empty()) return;
             const auto* provider = slot.value ? devices.processor_effect(state.type) : devices.resolve(state);
@@ -117,7 +123,7 @@ public:
                 return b.owner == channel && b.slot == slot && b.type == state.type;
             });
             if (found != slots.end()) next.push_back(*found);
-            else next.push_back({channel, slot, state.type, std::make_shared<LiveHealth>(), {}, ++serial});
+            else next.push_back({{channel, slot, state.type, std::make_shared<LiveHealth>(), {}, ++serial}});
         };
         const auto inserts = [&](std::uint64_t channel, const std::vector<Insert>& items) {
             for (const auto& item : items) append(channel, item.id, item.state);
@@ -131,21 +137,50 @@ public:
         slots.swap(next);
     }
 
-    void published(const PlaybackPlan& plan) {
-        for (auto& b : slots) {
-            if (const auto* lane = locate(&plan, b)) {
-                if (lane->startup_failed) b.health->latch(ProcessorFault::startup);
-                b.generation = ++serial;
-                b.timing = {lane->latency, lane->tail};
-            }
+    // Requests for the next schedule. A running lane is offered for adoption when a fresh device
+    // would be identical: same state and rate, healthy, and no automated value left behind.
+    std::vector<ProcessorBinding> prepare(const Project& project, const MixPlan* mix, unsigned rate) const {
+        std::vector<ProcessorBinding> requests;
+        for (const auto& b : slots) {
+            ProcessorBinding request = b;
+            const auto lane = mix ? b.live.lock() : nullptr;
+            const auto* state = current_state(project, b.owner, b.slot);
+            if (lane && state && *state == b.state && rate == b.rate && lane->monitor == b.health &&
+                b.health->fault.load() == ProcessorFault::none && lane->instance && !lane->capture &&
+                !lane->instance->disconnected() && keeps_automation(*mix, project, lane.get()))
+                request.lane = lane;
+            requests.push_back(std::move(request));
         }
+        return requests;
+    }
+
+    // An adopted lane keeps its generation: the instance did not change.
+    void published(const PlaybackPlan& plan, const Project& project) {
+        for (auto& b : slots) {
+            const auto lane = locate(&plan, b);
+            if (!lane) continue;
+            if (lane->startup_failed) b.health->latch(ProcessorFault::startup);
+            b.timing = {lane->latency, lane->tail};
+            if (b.live.lock() == lane) continue;
+            b.generation = ++serial;
+            b.live = lane;
+            b.rate = plan.rate;
+            if (const auto* state = current_state(project, b.owner, b.slot)) b.state = *state;
+        }
+    }
+
+    // The running instrument already reproduces this committed state.
+    void acknowledge(const Project& project, TrackId track) {
+        const auto* state = current_state(project, track.value, {});
+        for (auto& b : slots)
+            if (state && b.owner == track.value && !b.slot.value) b.state = *state;
     }
 
     void service(const PlaybackPlan* plan, const Project* project, bool stable) {
         if (job && (!stable || job->source.get() != project)) cancel();
         if (job && job->worker.get_stop_token().stop_requested()) cancel();
         for (auto& b : slots) {
-            auto* lane = locate(plan, b);
+            const auto lane = locate(plan, b);
             if (!lane) continue;
             if (lane->instance && lane->instance->disconnected()) b.health->latch(ProcessorFault::exited);
             if (b.health->fault.load() == ProcessorFault::none) continue;
@@ -193,7 +228,7 @@ public:
             const auto* state = current_state(project, b.owner, b.slot);
             if (!state || state->type != b.type) continue;
             const auto fault = b.health->fault.load();
-            const auto* lane = locate(plan, b);
+            const auto lane = locate(plan, b);
             if (!lane && !starting && fault == ProcessorFault::none) continue;
             const bool restarting = job && job->health == b.health && job->generation == b.generation;
             const auto* phase = restarting ? "restarting" : fault == ProcessorFault::timeout ? "hung" :
@@ -203,9 +238,9 @@ public:
                 stable && lane && !job && fault != ProcessorFault::none});
         }
         if (plan && stable) {
-            for (const auto& lane : plan->processors) {
-                if (lane->monitor) continue;
-                const auto track = plan->tracks[lane->channel];
+            for (const auto& item : plan->processors) {
+                if (item.lane->monitor) continue;
+                const auto track = plan->tracks[item.channel];
                 const auto it = std::ranges::find(project.tracks, track, &Track::id);
                 if (it != project.tracks.end())
                     records.push_back({track.value, {}, it->instrument.type, schedule, "in-process", "running", ""});

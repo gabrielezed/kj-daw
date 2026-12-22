@@ -11,7 +11,7 @@ namespace {
 constexpr std::array modes{ParameterChoice{0, "One-shot"}, ParameterChoice{1, "Note-gated"},
                            ParameterChoice{2, "Sustain loop"}};
 constexpr std::array interpolations{ParameterChoice{0, "Linear"}, ParameterChoice{1, "Cubic"}};
-constexpr unsigned schema = 3;
+constexpr unsigned schema = 4;
 
 // DEVICE-001 (ADR-039): semantics, the conditions under which a parameter acts, and the published
 // form of validate_bounds() below.
@@ -81,6 +81,9 @@ constexpr std::array parameters{
              "How much note velocity scales the level; 0 plays every note at full level"),
     describe({"interpolation", "Interpolation", "", ParameterKind::choice, 0, 1, 1, std::int32_t{1}, interpolations, {}, "Output"},
              "Resampling quality when the pitch changes: linear or cubic"),
+    describe({"stereo", "Stereo", "", ParameterKind::boolean, 0, 1, 1, true, {}, {}, "Output"},
+             "Plays a two-channel sample in stereo. When off, both channels are summed to mono as (L + R) / 2; "
+             "mono samples play the same either way"),
 };
 constexpr std::array audio{AudioBindingDescriptor{"sample", "Sample", true, 2}};
 
@@ -156,16 +159,19 @@ void validate_bounds(const DeviceState& state) {
         throw Error(ErrorCode::invalid, "Loop start must be before loop end");
 }
 
+// Schemas 1 to 3 always summed stereo samples to mono.
+DeviceState keep_mono(DeviceState state) {
+    state.schema = schema;
+    const auto at = std::ranges::lower_bound(state.parameters, std::string_view("stereo"), {}, &DeviceParameter::id);
+    if (at == state.parameters.end() || at->id != "stereo") state.parameters.insert(at, {"stereo", false});
+    return state;
+}
+
 // Schema 1 stored start and end in whole permille and always interpolated linearly.
 DeviceState migrate(const DeviceState& original) {
-    if (original.schema == 2) {
-        auto updated = original;
-        updated.schema = schema;
-        return updated;
-    }
+    if (original.schema == 2 || original.schema == 3) return keep_mono(original);
     if (original.schema != 1) throw Error(ErrorCode::invalid, "Unsupported sampler state schema");
-    auto state = original;
-    state.schema = schema;
+    auto state = keep_mono(original);
     for (auto& parameter : state.parameters) {
         if (parameter.id != "start" && parameter.id != "end") continue;
         const auto* permille = std::get_if<std::int32_t>(&parameter.value);
@@ -201,7 +207,7 @@ struct Settings {
     double transpose;
     float level, velocity, sustain;
     unsigned attack_ms, decay_ms, release_ms;
-    bool reverse, gated, looping, keytrack, cubic, velocity_slices;
+    bool reverse, gated, looping, keytrack, cubic, velocity_slices, stereo;
     Cuts markers;
 };
 
@@ -219,10 +225,13 @@ struct Voice {
 };
 static_assert(sizeof(Voice) <= 64);
 
-float frame(const Settings& data, std::uint64_t index) noexcept {
+enum class Tap { sum, left, right };
+
+float frame(const Settings& data, std::uint64_t index, Tap tap) noexcept {
     const auto source = data.begin + (data.reverse ? data.length - 1 - index : index);
     const auto i = static_cast<std::size_t>(source) * data.channels;
-    if (data.channels == 1) return data.samples[i];
+    if (data.channels == 1 || tap == Tap::left) return data.samples[i];
+    if (tap == Tap::right) return data.samples[i + 1];
     return (data.samples[i] + data.samples[i + 1]) * 0.5f;
 }
 
@@ -232,21 +241,21 @@ struct Reader {
     std::uint64_t loop_begin, loop_end; // Voice-relative; empty when not looping.
 
     // Neighbours past the loop end wrap to the loop start, and the segment edges hold.
-    float at(std::int64_t index) const noexcept {
+    float at(std::int64_t index, Tap tap) const noexcept {
         if (index < 0) index = 0;
         auto position = static_cast<std::uint64_t>(index);
         if (loop_end > loop_begin && position >= loop_end)
             position = loop_begin + (position - loop_begin) % (loop_end - loop_begin);
         position = std::min(position, voice.length - 1);
-        return frame(data, voice.first + position);
+        return frame(data, voice.first + position, tap);
     }
 
-    float sample(double position) const noexcept {
+    float sample(double position, Tap tap) const noexcept {
         const auto whole = static_cast<std::int64_t>(position);
         const auto t = static_cast<float>(position - static_cast<double>(whole));
-        const auto y1 = at(whole), y2 = at(whole + 1);
+        const auto y1 = at(whole, tap), y2 = at(whole + 1, tap);
         if (!data.cubic) return std::lerp(y1, y2, t);
-        const auto y0 = at(whole - 1), y3 = at(whole + 2);
+        const auto y0 = at(whole - 1, tap), y3 = at(whole + 2, tap);
         // Catmull-Rom spline through the four neighbouring frames.
         const auto c1 = 0.5f * (y2 - y0);
         const auto c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
@@ -270,7 +279,9 @@ float envelope(const Settings& data, const Voice& voice, std::uint64_t at) noexc
     return shape(voice.held) * static_cast<float>(voice.release - elapsed) / static_cast<float>(voice.release);
 }
 
-void add_sample(const Voice& voice, const void* prepared, std::uint64_t offset, std::span<float> output) noexcept {
+// Adds the mono sum to `output` when `right` is empty, otherwise one source channel to each side.
+void add_sample(const Voice& voice, const void* prepared, std::uint64_t offset, std::span<float> output,
+                std::span<float> right) noexcept {
     const auto& data = static_cast<const Prepared*>(prepared)->data;
     std::uint64_t loop_begin = 0, loop_end = 0;
     if (data.looping) {
@@ -288,19 +299,27 @@ void add_sample(const Voice& voice, const void* prepared, std::uint64_t offset, 
         if (loop_end > loop_begin && position >= static_cast<double>(loop_end))
             position = static_cast<double>(loop_begin) + std::fmod(position - static_cast<double>(loop_begin), span);
         else if (loop_end == loop_begin && position >= length) break;
-        auto value = reader.sample(position);
-        if (crossfade > 0 && position >= static_cast<double>(loop_end) - crossfade) {
+        const auto read = [&](Tap tap) {
+            const auto value = reader.sample(position, tap);
+            if (!(crossfade > 0 && position >= static_cast<double>(loop_end) - crossfade)) return value;
             // The loop tail blends into the material that precedes the loop start.
             const auto t = static_cast<float>((position - (static_cast<double>(loop_end) - crossfade)) / crossfade);
-            value = std::lerp(value, reader.sample(position - span), t);
-        }
+            return std::lerp(value, reader.sample(position - span, tap), t);
+        };
         auto gain = voice.gain * envelope(data, voice, at);
         if (data.fade_in && unwrapped < static_cast<double>(data.fade_in))
             gain *= static_cast<float>(unwrapped / static_cast<double>(data.fade_in));
         if (data.fade_out && loop_end == loop_begin && length - position < static_cast<double>(data.fade_out))
             gain *= static_cast<float>((length - position) / static_cast<double>(data.fade_out));
-        output[i] += value * gain;
+        if (right.empty()) output[i] += read(Tap::sum) * gain;
+        else {
+            output[i] += read(Tap::left) * gain;
+            right[i] += read(Tap::right) * gain;
+        }
     }
+}
+void add_mono(const Voice& voice, const void* prepared, std::uint64_t offset, std::span<float> output) noexcept {
+    add_sample(voice, prepared, offset, output, {});
 }
 
 PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const ResolvedAudioAsset> resources) {
@@ -332,7 +351,8 @@ PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const R
         static_cast<float>(real(state, "sustain") / 100.0),
         static_cast<unsigned>(integral(state, "attack")), static_cast<unsigned>(integral(state, "decay")),
         static_cast<unsigned>(integral(state, "release")),
-        reverse, mode != 0, mode == 2, flag(state, "keytrack"), integral(state, "interpolation") == 1, flag(state, "velocity-slices"), state.opaque.empty() ? Cuts{} : boundaries(state),
+        reverse, mode != 0, mode == 2, flag(state, "keytrack"), integral(state, "interpolation") == 1, flag(state, "velocity-slices"),
+        resource.channels == 2 && flag(state, "stereo"), state.opaque.empty() ? Cuts{} : boundaries(state),
     });
     // The prepared instrument owns the settings, which own a copy of the immutable media handle.
     // Each note pins the same settings and carries its per-note values by value.
@@ -379,7 +399,8 @@ PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const R
             frames = std::min(frames, data.gated ? std::min(request.held_frames, audible) + voice.release : audible);
         }
         // The note pins the settings, which pin the media.
-        return PreparedNote::make<Voice, add_sample>(frames, voice, holder.shared_from_this());
+        return data.stereo ? PreparedNote::make_stereo<Voice, add_sample>(frames, voice, holder.shared_from_this())
+                           : PreparedNote::make<Voice, add_mono>(frames, voice, holder.shared_from_this());
     }};
 }
 
@@ -546,7 +567,7 @@ constexpr std::array operations{
 const InstrumentProvider& sampler() {
     static const InstrumentProvider provider{"kj.sampler", "Sampler", schema, parameters, nullptr, validate_bounds,
                                              migrate, audio, prepare, device_max_tail_seconds, {}, {}, {}, {}, {}, {},
-                                             {}, operations};
+                                             {}, operations, false, 2};
     return provider;
 }
 

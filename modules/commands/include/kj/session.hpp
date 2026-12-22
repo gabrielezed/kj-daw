@@ -166,7 +166,10 @@ using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
 inline constexpr std::size_t max_bulk_notes = 8192;
-inline constexpr std::size_t history_capacity = 32;
+// Undo depth. Beyond history_floor entries, older ones also yield to the estimated memory budget.
+inline constexpr std::size_t history_capacity = 128, history_floor = 32;
+inline constexpr std::size_t history_budget_bytes = 256 * 1024 * 1024;
+inline constexpr std::size_t max_step_name_bytes = 64;
 
 struct Snapshot {
     Revision revision;
@@ -182,6 +185,13 @@ struct EditResult {
 };
 
 // Undo and redo entries, oldest first. The last undo entry is the state before the current one.
+// Names an undo step that several commits build. Consecutive commits with the same nonzero owner and
+// name share one step until any other revision change; the next commit then starts a new step.
+struct HistoryStep {
+    std::uint64_t owner{};
+    std::string name;
+};
+
 struct SessionHistory {
     std::vector<std::shared_ptr<const Project>> undo, redo;
 };
@@ -210,6 +220,10 @@ public:
                        std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) const;
     EditResult commit(Revision base, std::span<const Command> commands,
                       std::size_t creation_limit = std::numeric_limits<std::size_t>::max());
+    // Commits into the caller's open named step, or opens it. The name is 1 to 64 UTF-8 bytes.
+    EditResult commit(Revision base, std::span<const Command> commands, std::size_t creation_limit, const HistoryStep& step);
+    // Name of the step that undo or redo would move, empty when there is none or it is unnamed.
+    std::string step_name(bool redo) const;
     // Commits as part of the latest undo step, for an edit made of dependent batches.
     EditResult amend(Revision base, std::span<const Command> commands,
                      std::size_t creation_limit = std::numeric_limits<std::size_t>::max());
@@ -222,15 +236,24 @@ public:
 private:
     void check_base(Revision base) const;
     EditResult prepare(std::span<const Command> commands, std::size_t creation_limit) const;
-    Snapshot restore(Revision base, std::deque<std::shared_ptr<const Project>>& source,
-                     std::deque<std::shared_ptr<const Project>>& destination);
+    // One step: the project on its far side, its name and its estimated memory.
+    struct Entry {
+        std::shared_ptr<const Project> project;
+        std::string name;
+        std::size_t bytes{};
+    };
+    using Steps = std::deque<Entry>;
+    static void remember(Steps& steps, std::shared_ptr<const Project> project, std::string name = {});
+    Snapshot restore(Revision base, Steps& source, Steps& destination);
 
     const DeviceCatalog& devices_;
     const MediaServices& media_;
     mutable std::mutex mutex_;
     Snapshot state_;
-    std::deque<std::shared_ptr<const Project>> undo_;
-    std::deque<std::shared_ptr<const Project>> redo_;
+    Steps undo_, redo_;
+    // The open named step: it accepts commits only while its last revision is current.
+    std::uint64_t open_owner_{};
+    Revision open_revision_{};
 };
 
 } // namespace kj

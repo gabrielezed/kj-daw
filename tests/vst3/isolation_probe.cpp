@@ -332,8 +332,8 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
                 else check(left == dry_left && right == dry_right, "Fault changed the dry track");
                 Sleep(120); // Six blocks outlast hang_after.
             }
-            check(plan.processors.size() == 2 && plan.processors.front()->instance->processing_failed() &&
-                  !plan.processors.back()->instance->processing_failed(), "Fault escaped the first instrument");
+            check(plan.processors.size() == 2 && plan.processors.front().lane->instance->processing_failed() &&
+                  !plan.processors.back().lane->instance->processing_failed(), "Fault escaped the first instrument");
         }
         check(active.snapshot().revision == state.revision && active.history().undo == history.undo &&
               active.history().redo == history.redo, "Fault changed history");

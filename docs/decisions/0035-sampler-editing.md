@@ -24,3 +24,7 @@ Status: implemented on `claude/project-thread-aatrhr` for INST-002, at the owner
 ## Schema 3 amendment for #40
 
 Keep the project format unchanged. The provider owns a boolean velocity mapping and an optional ordered list of interior boundaries in its blob, four little-endian bytes per boundary in billionths of the selected range. Validate order, bounds and count. An empty list retains exact integer division for prior schemas. Relative positions survive trims and rebinding. Fixed frame markers would require a policy for invalid positions after either edit. The operations in [Native Sampler](../engineering/native-sampler.md) expose every boundary without requiring a client to inspect the blob. Revisit for independent time stretching.
+
+## Schema 4 amendment for #76
+
+Prepared notes may now play two channels: `PreparedNote::make_stereo` adds one signal to each side and still gives the mono sum to mono readers. Notes stay stateless and inside the 64-byte payload, so stereo does not need the retained sampler assumed above. The mixer treats a channel with stereo notes like audio items: unity gain at centre and balance panning. The new `stereo` parameter defaults to on. Schemas 1 to 3 migrate with it off, because their projects were mixed around the mono sum and its constant-power pan. Discovery reports `outputs` 2 for instruments that can play stereo.

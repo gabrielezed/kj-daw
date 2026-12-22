@@ -34,8 +34,8 @@ TEST_CASE("Stateful track aligns stereo and reconstructs excerpts", "[architectu
     {
         const auto live = prepare_playback(reopened, 48000, catalog);
         REQUIRE(live.processors.size() == 1);
-        const auto& lane = *live.processors.front();
-        CHECK(lane.instance->capture() == reopened.tracks.front().instrument);
+        const auto& lane = live.processors.front();
+        CHECK(lane.lane->instance->capture() == reopened.tracks.front().instrument);
         REQUIRE(lane.events.size() == 6);
         CHECK(lane.events[1].message.velocity == 64);
         CHECK(lane.events[0].message.occurrence != lane.events[1].message.occurrence);
@@ -95,12 +95,12 @@ TEST_CASE("Linked pattern lanes retain independent stereo state through mute and
     project.tracks[1].mix.pan = pan_limit;
     const auto full = prepare_playback(project, 48000, catalog, {}, true);
     REQUIRE(full.processors.size() == 1);
-    REQUIRE(full.processors.front()->events.size() == 4);
-    CHECK(full.processors.front()->events[2].frame == 24000);
+    REQUIRE(full.processors.front().events.size() == 4);
+    CHECK(full.processors.front().events[2].frame == 24000);
     REQUIRE(full.voices.size() == 2);
     const auto loop = prepare_pattern_playback(project, {4}, 48000, catalog);
     REQUIRE(loop.looping);
-    REQUIRE(loop.processors.front()->events.size() == 2);
+    REQUIRE(loop.processors.front().events.size() == 2);
     const auto mix = prepare_mix(project, loop, true);
     project.tracks.front().mix.mute = true;
     const auto muted = prepare_mix(project, loop, true);

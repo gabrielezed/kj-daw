@@ -251,6 +251,7 @@ TEST_CASE("A complete sampler configuration round trips through public operation
         {"crossfade", std::int32_t{5}}, {"slices", std::int32_t{4}}, {"velocity-slices", true},
         {"attack", std::int32_t{10}}, {"decay", std::int32_t{20}}, {"sustain", 50.0}, {"release", std::int32_t{40}},
         {"level", -3.0}, {"velocity", std::int32_t{50}}, {"interpolation", std::int32_t{0}},
+        {"stereo", false},
     };
     // The reference case covers every control the provider declares.
     REQUIRE(configuration.size() == native::sampler().parameters.size());
@@ -279,7 +280,7 @@ TEST_CASE("A complete sampler configuration round trips through public operation
     // Inspect: the public state query reports the provider, schema, binding and every value exactly.
     const auto& instrument = track_named(*committed.state.project, "Sampler").instrument;
     CHECK(instrument.type == "kj.sampler");
-    CHECK(instrument.schema == 3);
+    CHECK(instrument.schema == 4);
     CHECK(bound_audio_asset(instrument, "sample") == asset);
     std::ostringstream state;
     write_instrument_state(state, catalog, instrument, false, true);

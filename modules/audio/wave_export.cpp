@@ -137,10 +137,10 @@ AssetBytes check_asset_budget(const Project& project, std::stop_token stop) {
 std::size_t schedule_bytes(const ProductionRender& render) {
     const auto& plan = render.plan;
     auto retained = plan.boundaries.capacity() * sizeof(MusicalBoundary) +
-                    plan.processors.capacity() * sizeof(std::unique_ptr<ProcessorTrack>);
-    for (const auto& lane : plan.processors)
-        retained += sizeof(ProcessorTrack) + lane->events.capacity() * sizeof(ProcessorTrack::Event);
-    retained += plan.effect_lanes.size() * (sizeof(EffectLane) + sizeof(std::unique_ptr<EffectLane>));
+                    plan.processors.capacity() * sizeof(ProcessorTrack);
+    for (const auto& track : plan.processors)
+        retained += sizeof(ProcessorLane) + track.events.capacity() * sizeof(ProcessorTrack::Event);
+    retained += plan.effect_lanes.size() * (sizeof(ProcessorLane) + sizeof(std::shared_ptr<ProcessorLane>));
     return retained + plan.regions.capacity() * sizeof(PreparedRegion) + plan.voices.capacity() * sizeof(PlaybackVoice) +
            plan.subtree_end.capacity() * sizeof(std::uint64_t) +
            (plan.tracks.capacity() + plan.unavailable.capacity()) * sizeof(TrackId) +

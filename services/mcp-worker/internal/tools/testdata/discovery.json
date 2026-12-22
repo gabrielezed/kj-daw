@@ -21,6 +21,7 @@
       ]},
       {"name":"transaction.commit","sequence":"write","fields":[
         {"name":"baseRevision","type":"revision","optional":false},
+        {"name":"step","type":"string","maxUtf8Bytes":64,"optional":true},
         {"name":"operations","type":"batch","follows":"KJ-EDIT 1","maxItems":64,"optional":false}
       ]},
       {"name":"history.undo","sequence":"write","fields":[{"name":"baseRevision","type":"revision","optional":false}]},

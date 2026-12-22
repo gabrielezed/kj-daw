@@ -834,7 +834,7 @@ void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, 
         first_type = false;
         stream << "{\"id\":" << std::quoted(provider->id) << ",\"name\":" << std::quoted(provider->name)
             << ",\"schema\":" << provider->schema << ",\"category\":\"instrument\",\"events\":\"midi-notes\","
-               "\"outputs\":1,\"available\":true";
+               "\"outputs\":" << (provider->create_processor ? 2u : provider->outputs) << ",\"available\":true";
         if (!provider->publisher.empty()) stream << ",\"publisher\":" << std::quoted(provider->publisher);
         if (!provider->version.empty()) stream << ",\"version\":" << std::quoted(provider->version);
         if (!provider->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(provider->fingerprint);
