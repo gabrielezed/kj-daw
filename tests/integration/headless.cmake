@@ -442,3 +442,24 @@ run(replaced_inspected inspect "${WORK}/bulk-replaced.kj")
 if(NOT replaced_created EQUAL 2 OR replaced_inspected MATCHES "note [0-9]+ 239940 " OR NOT replaced_inspected MATCHES "note [0-9]+ 480 480 64 95")
     message(FATAL_ERROR "midi.replace-notes did not replace the 4000-note phrase")
 endif()
+
+# Issue #73: read_batch prefixes parse errors with command index and operation name, and decode_parameter names accepted forms.
+file(WRITE "${WORK}/bad-param.kje" "KJ-EDIT 1\ntracks.add \"Drums\"\ndevices.set-parameter 1 \"reverse\" \"b:true\"\n")
+execute_process(COMMAND "${KJ}" preview "${source}" "${WORK}/bad-param.kje"
+    RESULT_VARIABLE bad_param_status ERROR_VARIABLE bad_param_error)
+if(bad_param_status EQUAL 0
+   OR NOT bad_param_error MATCHES "^format: command 1 \\(devices\\.set-parameter\\):"
+   OR NOT bad_param_error MATCHES "b:0"
+   OR NOT bad_param_error MATCHES "b:1"
+   OR NOT bad_param_error MATCHES "i:<integer>"
+   OR NOT bad_param_error MATCHES "f:<decimal>")
+    message(FATAL_ERROR "Unexpected error for devices.set-parameter b:true: ${bad_param_error}")
+endif()
+
+file(WRITE "${WORK}/missing-track.kje" "KJ-EDIT 1\nclips.move 1 960\n")
+execute_process(COMMAND "${KJ}" preview "${source}" "${WORK}/missing-track.kje"
+    RESULT_VARIABLE missing_track_status ERROR_VARIABLE missing_track_error)
+if(missing_track_status EQUAL 0
+   OR NOT missing_track_error MATCHES "^format: command 0 \\(clips\\.move\\):")
+    message(FATAL_ERROR "Unexpected error for clips.move missing field: ${missing_track_error}")
+endif()

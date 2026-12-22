@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
@@ -99,20 +101,39 @@ func (w *worker) add(name, description string, properties obj, required []string
 			d := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
 			d.UseNumber()
 			if d.Decode(&args) != nil || args == nil {
-				return result(nil, bad())
+				return result(nil, argError("arguments", nil, name, "", truncate(string(r.Params.Arguments)),
+					"JSON object", "invalid arguments object"))
 			}
 		}
+		unknown := []string{}
 		for key, value := range args {
 			if properties[key] == nil {
-				return result(nil, bad())
+				unknown = append(unknown, key)
+				continue
 			}
 			if value == nil {
 				delete(args, key)
 			}
 		}
+		if len(unknown) > 0 {
+			slices.Sort(unknown)
+			allowed := make([]string, 0, len(properties))
+			for key := range properties {
+				allowed = append(allowed, key)
+			}
+			slices.Sort(allowed)
+			expected := "no fields"
+			if len(allowed) > 0 {
+				expected = "only fields: " + strings.Join(allowed, ", ")
+			}
+			key := unknown[0]
+			return result(nil, argError("arguments", nil, name, key, formatReceived(args[key]), expected,
+				fmt.Sprintf("unknown field %q", key)))
+		}
 		for _, key := range required {
 			if args[key] == nil {
-				return result(nil, bad())
+				return result(nil, argError("arguments", nil, name, key, "", describeSchema(properties[key]),
+					fmt.Sprintf("missing required field %q", key)))
 			}
 		}
 		body, e := f(ctx, args)

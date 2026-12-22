@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -117,7 +118,13 @@ func (c *catalog) group(routes map[string]obj, selector, description string) *de
 		}
 		m := routes[strings.Join(parts, ".")]
 		if m == nil {
-			return nil, bad()
+			expected := make([]string, 0, len(routes))
+			for route := range routes {
+				expected = append(expected, route)
+			}
+			slices.Sort(expected)
+			return nil, argError("arguments", nil, selector, selector, formatReceived(strings.Join(parts, ".")),
+				"one of: "+strings.Join(expected, ", "), "unknown "+selector)
 		}
 		// V1 clients may serialize the default page arguments even for
 		// unpaged selectors. Only omit values equal to discovered defaults.
@@ -145,7 +152,8 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 		fields := list(snap["fields"])
 		id := encode("digest", a["checkpoint"])
 		if len(fields) == 0 || id == "" || !slices.Contains(list(dict(fields[0])["enum"]), any(name)) {
-			return nil, bad()
+			return nil, argError("arguments", nil, name, "checkpoint", formatReceived(a["checkpoint"]),
+				"digest string on a snapshot-capable query", `invalid value for field "checkpoint"`)
 		}
 		allowed["checkpoint"] = true
 		parts = append(parts, name, id)
@@ -164,22 +172,39 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 		}
 		if f["type"] == "batch" {
 			var e live.Error
-			records, e = c.batch(f, value)
+			records, e = c.batch(name, key, f, value)
 			if e != nil {
 				return nil, e
 			}
 			continue
 		}
+		if value == nil {
+			return nil, argError("arguments", nil, name, key, "", describeField(f),
+				fmt.Sprintf("missing required field %q", key))
+		}
 		part := encode(get(f, "type"), value)
 		if part == "" {
-			return nil, bad()
+			return nil, argError("arguments", nil, name, key, formatReceived(value), describeField(f),
+				fmt.Sprintf("invalid value for field %q", key))
 		}
 		parts = append(parts, part)
 	}
+	unknown := []string{}
 	for key := range a {
 		if !allowed[key] {
-			return nil, bad()
+			unknown = append(unknown, key)
 		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		allowedNames := make([]string, 0, len(allowed))
+		for key := range allowed {
+			allowedNames = append(allowedNames, key)
+		}
+		slices.Sort(allowedNames)
+		key := unknown[0]
+		return nil, argError("arguments", nil, name, key, formatReceived(a[key]),
+			"only fields: "+strings.Join(allowedNames, ", "), fmt.Sprintf("unknown field %q", key))
 	}
 	out, e := c.client.Call(ctx, get(a, "session"), name, strings.Join(parts, " "), records, get(m, "sequence"))
 	if e == nil && query && a["base"] != nil && (out["revision"] != a["base"] || out["checkpoint"] != a["checkpoint"]) {
@@ -207,36 +232,55 @@ func (c *catalog) historyTool() *definition {
 			}
 		}
 	}
+	slices.Sort(actions)
 	props := obj{"action": enum(actions), "base": str(), "token": str(), "fields": object(fields)}
 	return &definition{"Omit action for field schemas. Read context at base for a fresh token before invoking an action.", props, nil, func(ctx context.Context, a obj) (obj, live.Error) {
 		values := dict(a["fields"])
 		if a["fields"] != nil && values == nil {
-			return nil, bad()
+			return nil, argError("arguments", nil, "history", "fields", formatReceived(a["fields"]),
+				"object mapping field names to values", `invalid value for field "fields"`)
 		}
 		if a["action"] == nil {
-			if a["base"] != nil || a["token"] != nil || len(values) != 0 {
-				return nil, bad()
+			for _, extra := range []string{"base", "token", "fields"} {
+				if (extra == "fields" && len(values) != 0) || (extra != "fields" && a[extra] != nil) {
+					return nil, argError("arguments", nil, "history.discover", extra, formatReceived(a[extra]),
+						`omitted when "action" is not provided`, fmt.Sprintf("unexpected field %q without \"action\"", extra))
+				}
 			}
 			return c.read(ctx, "history.discover")
 		}
 		action := get(a, "action")
 		op := ops[action]
-		base := encode("revision", a["base"])
 		if op == nil {
-			return nil, live.Fail("method")
+			return nil, argError("method", nil, action, "action", formatReceived(a["action"]),
+				"one of: "+strings.Join(actions, ", "), "unknown history action")
 		}
-		if base == "" || op["requiresToken"] != (a["token"] != nil) {
-			return nil, bad()
+		base := encode("revision", a["base"])
+		if base == "" {
+			received := ""
+			if a["base"] != nil {
+				received = formatReceived(a["base"])
+			}
+			return nil, argError("arguments", nil, action, "base", received,
+				`decimal revision string (e.g. "0")`, `missing or invalid field "base"`)
+		}
+		if op["requiresToken"] == true && a["token"] == nil {
+			return nil, argError("arguments", nil, action, "token", "", "digest string", `missing required field "token"`)
+		}
+		if op["requiresToken"] != true && a["token"] != nil {
+			return nil, argError("arguments", nil, action, "token", formatReceived(a["token"]),
+				"omitted for this action", `unexpected field "token"`)
 		}
 		parts := []string{action, base}
 		if a["token"] != nil {
 			token := encode("digest", a["token"])
 			if token == "" {
-				return nil, bad()
+				return nil, argError("arguments", nil, action, "token", formatReceived(a["token"]),
+					"digest string", `invalid value for field "token"`)
 			}
 			parts = append(parts, token)
 		}
-		args, e := ordered(list(op["fieldSchema"]), values)
+		args, e := ordered(action, nil, list(op["fieldSchema"]), values)
 		if e != nil {
 			return nil, e
 		}

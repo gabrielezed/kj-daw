@@ -67,25 +67,48 @@ func Compatible(o Object) bool {
 	return true
 }
 
+func argFail(operation, field, received, expected, reason string) Error {
+	if len(received) > 80 {
+		limit := 77
+		end := 0
+		for i := range received {
+			if i > limit {
+				break
+			}
+			end = i
+		}
+		received = received[:end] + "..."
+	}
+	details := Object{"operation": operation, "field": field, "expected": expected}
+	msg := operation + ": " + reason + "; expected " + expected
+	if received != "" {
+		details["received"] = received
+		msg += ", got " + received
+	}
+	return Error{"code": "arguments", "message": msg, "details": details}
+}
+
 func (c *Client) Connect(ctx context.Context, endpoint string, scopes any) (Object, Error) {
 	if c.ticket != "" {
 		return nil, Fail("busy")
 	}
 	if pipe.PID(endpoint) == 0 {
-		return nil, Fail("arguments")
+		return nil, argFail("kj_connect", "endpoint", fmt.Sprintf("%q", endpoint), "local KJ endpoint name (e.g. kj-live-v1-<pid>)", `invalid value for field "endpoint"`)
 	}
 	project := scopes == nil
 	method, fields := "session.request", "\"KJ MCP adapter\""
 	if scopes != nil {
 		list, ok := scopes.([]any)
 		if !ok || len(list) == 0 {
-			return nil, Fail("arguments")
+			raw, _ := json.Marshal(scopes)
+			return nil, argFail("kj_connect", "scopes", string(raw), "non-empty array of scope names", `invalid value for field "scopes"`)
 		}
 		names := []string{}
 		for _, item := range list {
 			name, _ := item.(string)
 			if !scopeName.MatchString(name) {
-				return nil, Fail("arguments")
+				raw, _ := json.Marshal(item)
+				return nil, argFail("kj_connect", "scopes", string(raw), "scope names matching ^[a-z][a-z.-]*$", `invalid scope in field "scopes"`)
 			}
 			names = append(names, name)
 			project = project || name == "project.read"
@@ -235,7 +258,7 @@ func (c *Client) Resolve(ctx context.Context, session, action string) (Object, E
 	case "retry":
 		return c.send(ctx, c.uncertain, "write")
 	}
-	return nil, Fail("arguments")
+	return nil, argFail("kj_resolve_write", "action", fmt.Sprintf("%q", action), "one of: discard, retry", `invalid value for field "action"`)
 }
 
 func (c *Client) send(ctx context.Context, p *pending, sequence string) (Object, Error) {

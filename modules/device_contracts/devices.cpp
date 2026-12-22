@@ -9,12 +9,15 @@
 
 namespace kj {
 namespace {
+constexpr const char* invalid_parameter_encoding =
+    "Invalid device parameter encoding; expected b:0, b:1, i:<integer> or f:<decimal>";
+
 template<class T>
 T number(std::string_view text) {
     T value{};
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
     if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
-        throw Error(ErrorCode::format, "Invalid device parameter encoding");
+        throw Error(ErrorCode::format, invalid_parameter_encoding);
     return value;
 }
 }
@@ -68,7 +71,7 @@ ParameterValue decode_parameter(std::string_view text) {
         const auto value = number<double>(text.substr(2));
         if (std::isfinite(value)) return value;
     }
-    throw Error(ErrorCode::format, "Invalid device parameter encoding");
+    throw Error(ErrorCode::format, invalid_parameter_encoding);
 }
 
 void validate_parameter(const ParameterDescriptor& descriptor, const ParameterValue& value) {
