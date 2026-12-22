@@ -1,0 +1,149 @@
+#include "editor_channel.hpp"
+#include "fixture_editor.hpp"
+#include <fstream>
+
+namespace {
+using namespace kj;
+using namespace kj::vst3;
+using namespace kj::vst3::isolation;
+namespace p = kj::vst3::isolation::presentation;
+
+class Desktop final : public juce::DocumentWindow {
+public:
+    Desktop() : DocumentWindow("KJ editor verification", juce::Colours::grey, closeButton) {
+        centreWithSize(700, 500);
+        setVisible(true);
+    }
+    void closeButtonPressed() override {}
+};
+
+template<class ReadyCheck>
+void until(ReadyCheck predicate, const char* failure, DWORD timeout = 12000) {
+    const auto deadline = GetTickCount64() + timeout;
+    while (!predicate()) {
+        check(GetTickCount64() < deadline, failure);
+        MSG message{};
+        for (int i = 0; i < 32 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++i) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        Sleep(1);
+    }
+}
+void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, HWND main,
+           const wchar_t* phase, HANDLE trigger) {
+    const auto before = Reservation::count();
+    const auto begin = now();
+    const bool crash = phase[0] == L'C';
+    const bool hangs = phase[0] == L'H';
+    const auto stage = std::wstring_view(phase).substr(1);
+    check(SetEnvironmentVariableW(L"KJ_TEST_EDITOR_PHASE", phase) != 0, "test phase");
+    if (stage == L"create") SetEvent(trigger);
+    auto future = p::launch(entry, state, main);
+    until([&] { return future.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }, "worker");
+    auto child = future.get();
+    Handle process;
+    check(DuplicateHandle(GetCurrentProcess(), child->peer.process.value, GetCurrentProcess(), &process.value,
+                          0, FALSE, DUPLICATE_SAME_ACCESS) != 0, "process handle");
+    const auto initial = GetTickCount64();
+    auto capture = std::make_unique<p::Capture>();
+    const auto exchange = [&](p::Action action) {
+        child->submit(action);
+        until([&] { return child->peer.wait(0, 0) == WAIT_OBJECT_0; }, "no editor response", 1500);
+        *capture = child->view.data->capture;
+        check(child->link.receive(*capture, entry.description.isInstrument, [](auto) {
+            throw std::runtime_error("unexpected proposal");
+        }) && !capture->reply.failed, "invalid response");
+    };
+    out << entry.type << " " << juce::String(phase).toStdString() << std::flush;
+    if (stage != L"create") {
+        until([&] { return child->ready(); }, "no window");
+        exchange(p::Action::front);
+        const auto hwnd = child->window;
+        PROCESS_MEMORY_COUNTERS_EX memory{};
+        check(GetProcessMemoryInfo(process.value, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
+                                   sizeof memory) != 0, "memory");
+        out << " open_ms=" << 1000.0 * static_cast<double>(now() - begin) / static_cast<double>(frequency)
+            << " private_bytes=" << memory.PrivateUsage << std::flush;
+        const auto style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        check(IsWindowVisible(hwnd) && !GetWindow(hwnd, GW_OWNER) && (style & WS_EX_TOOLWINDOW) &&
+              !(style & (WS_EX_APPWINDOW | WS_EX_TOPMOST)), "wrong editor ownership or styles");
+        check(!GetModuleHandleW(binary_file(juce::File(entry.description.fileOrIdentifier)).getFileName().toWideCharPointer()),
+              "vendor module in parent");
+        if (!crash && !hangs) {
+            const auto time = now();
+            exchange(p::Action::differs);
+            check(!capture->reply.changed, "fresh editor differs");
+            out << " differs_ms=" << 1000.0 * static_cast<double>(now() - time) / static_cast<double>(frequency);
+            RECT original{};
+            GetWindowRect(hwnd, &original);
+            check(test::edit_fixture_level(hwnd, 3), "vendor resize");
+            until([&] {
+                RECT changed{};
+                GetWindowRect(hwnd, &changed);
+                return changed.right - changed.left != original.right - original.left;
+            }, "frame did not follow resize", 1500);
+            ShowWindow(main, SW_MINIMIZE);
+            exchange(p::Action::service);
+            check(!IsWindowVisible(hwnd), "editor stayed visible");
+            ShowWindow(main, SW_RESTORE);
+            exchange(p::Action::service);
+            check(IsWindowVisible(hwnd), "editor stayed hidden");
+            exchange(p::Action::front);
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            until([&] { exchange(p::Action::service); return capture->reply.closing != 0; }, "close", 1500);
+        } else {
+            SetEvent(trigger);
+            if (stage == L"capture") child->submit(p::Action::differs);
+            if (stage == L"gesture") test::edit_fixture_level(hwnd, 1);
+            if (stage == L"close") child->submit(p::Action::close);
+        }
+    }
+    if (crash || hangs) {
+        until([&] { return WaitForSingleObject(trigger, 0) == WAIT_TIMEOUT; }, "trigger not consumed");
+        if (crash) {
+            DWORD code{};
+            until([&] { return WaitForSingleObject(process.value, 0) == WAIT_OBJECT_0; }, "no exit");
+            check(GetExitCodeProcess(process.value, &code) && code == 75, "wrong exit");
+        } else {
+            check(WaitForSingleObject(process.value, 100) == WAIT_TIMEOUT, "hang exited");
+            if (stage == L"idle") {
+                child->submit(p::Action::service);
+                check(child->peer.wait(0, 100) == WAIT_TIMEOUT, "idle child still replied");
+            }
+            const auto sent = GetTickCount64();
+            check(PostMessageW(main, WM_APP + 93, 0, 0) != 0, "desktop post");
+            MSG message{};
+            check(PeekMessageW(&message, main, WM_APP + 93, WM_APP + 93, PM_REMOVE) != 0,
+                  "desktop input queue blocked");
+            ShowWindow(main, SW_MINIMIZE);
+            ShowWindow(main, SW_RESTORE);
+            check(GetTickCount64() - sent < 500, "desktop stalled");
+        }
+    }
+    p::retire(std::move(child));
+    until([&] { return WaitForSingleObject(process.value, 0) == WAIT_OBJECT_0 && Reservation::count() == before; },
+          "editor or reservation leaked", 3000);
+    if (!hangs && !crash) {
+        DWORD code{};
+        check(GetExitCodeProcess(process.value, &code) && code == 0, "unclean editor exit");
+    }
+    out << " PASS elapsed_ms=" << GetTickCount64() - initial << std::endl;
+}
+} // namespace
+
+void verify_editor_windows(std::ostream& out, const std::array<kj::vst3::ScanEntry, 2>& entries) {
+    Desktop desktop;
+    const auto name = "Local\\KJ-Editor-" + juce::Uuid().toString();
+    const Handle trigger(CreateEventW(nullptr, TRUE, FALSE, name.toWideCharPointer()));
+    check(trigger.value && SetEnvironmentVariableW(L"KJ_TEST_EDITOR_EVENT", name.toWideCharPointer()), "test event");
+    DeviceCatalog catalog;
+    Host host(catalog);
+    for (const auto& entry : entries) {
+        const auto id = host.admit(entry);
+        const auto state = entry.description.isInstrument ? catalog.defaults(id) : catalog.effect_defaults(id);
+        for (const auto* phase : {L"normal", L"Ccreate", L"Hcreate", L"Cidle", L"Hidle", L"Ccapture",
+                                  L"Hcapture", L"Cgesture", L"Hgesture", L"Cclose", L"Hclose", L"reopen"})
+            cycle(out, entry, state, static_cast<HWND>(desktop.getWindowHandle()), phase, trigger.value);
+    }
+}

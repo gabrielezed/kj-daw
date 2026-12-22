@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <windows.h>
+#include "editor_fault.hpp"
 
 namespace {
 struct Level final : juce::AudioParameterFloat {
@@ -48,6 +49,7 @@ public:
     }
 
     void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) override {
+        if (audio.getNumSamples() > 1) kj::test::editor_fault(L"monitor");
         if (crash && WaitForSingleObject(crash, 0) == WAIT_OBJECT_0) TerminateProcess(GetCurrentProcess(), 71);
         if (hang && WaitForSingleObject(hang, 0) == WAIT_OBJECT_0) Sleep(INFINITE);
         audio.clear();
@@ -70,9 +72,13 @@ public:
     }
 
     bool hasEditor() const override { return true; }
-    juce::AudioProcessorEditor* createEditor() override { return new Surface(*this); }
+    juce::AudioProcessorEditor* createEditor() override {
+        kj::test::editor_fault(L"create");
+        return new Surface(*this);
+    }
 
     void getStateInformation(juce::MemoryBlock& destination) override {
+        kj::test::editor_fault(L"capture");
         juce::MemoryOutputStream state(destination, false);
         state.writeFloat(level->get());
         state.writeBool(soft->get());
@@ -116,10 +122,12 @@ private:
             startTimerHz(30);
         }
 
+        ~Surface() override { kj::test::editor_fault(L"close"); }
         void resized() override { auto area = getLocalBounds().reduced(18); preset.setBounds(area.removeFromBottom(28)); slider.setBounds(area); }
 
     private:
         void timerCallback() override {
+            kj::test::editor_fault(L"idle");
             const auto* peer = getPeer();
             if (!peer || !IsWindowVisible(static_cast<HWND>(peer->getNativeHandle()))) return;
             // Deliberately drive the original slider from its own editor thread
@@ -128,6 +136,7 @@ private:
             const auto action = reinterpret_cast<UINT_PTR>(RemovePropW(handle, L"KJ ABI fixture: edit level"));
             if (action == 1) {
                 fixture.level->beginChangeGesture();
+                kj::test::editor_fault(L"gesture");
                 for (int i = 21; i <= 75; ++i) slider.setValue(i / 100.0, juce::sendNotificationSync);
             }
             if (action == 2) fixture.level->endChangeGesture();

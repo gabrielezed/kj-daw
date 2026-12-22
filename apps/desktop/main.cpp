@@ -62,7 +62,7 @@ public:
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
 #ifdef KJ_VST3_HOST
-        if (!args.isEmpty() && args[0] == "--vst3-processor-child") {
+        if (!args.isEmpty() && (args[0] == "--vst3-processor-child" || args[0] == "--vst3-editor-child")) {
             setApplicationReturnValue(kj::vst3::processor_child(args));
             quit();
             return;

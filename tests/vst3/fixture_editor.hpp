@@ -10,10 +10,10 @@
 #include <windows.h>
 
 namespace kj::test {
-inline bool edit_fixture_level(juce::DocumentWindow& window, UINT_PTR action) {
+inline bool edit_fixture_level(HWND window, UINT_PTR action) {
     struct Request { UINT_PTR action; std::vector<HWND> handles; } request{action, {}};
     auto& candidates = request.handles;
-    EnumChildWindows(static_cast<HWND>(window.getWindowHandle()), [](HWND child, LPARAM values) -> BOOL {
+    EnumChildWindows(window, [](HWND child, LPARAM values) -> BOOL {
         if (SetPropW(child, L"KJ ABI fixture: edit level", reinterpret_cast<HANDLE>(reinterpret_cast<Request*>(values)->action)))
             reinterpret_cast<Request*>(values)->handles.push_back(child);
         return TRUE;
@@ -36,4 +36,7 @@ inline bool edit_fixture_level(juce::DocumentWindow& window, UINT_PTR action) {
     return {};
 }
 
+inline bool edit_fixture_level(juce::DocumentWindow& window, UINT_PTR action) {
+    return edit_fixture_level(static_cast<HWND>(window.getWindowHandle()), action);
+}
 } // namespace kj::test

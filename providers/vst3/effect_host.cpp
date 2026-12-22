@@ -1,4 +1,4 @@
-#include "effect_channel.hpp"
+#include "editor_channel.hpp"
 #include <future>
 
 namespace kj::vst3 {
@@ -54,7 +54,8 @@ void wait_request(HANDLE event) {
 }
 
 int child_main(const juce::StringArray& args) {
-    check(args.size() == 7, "invalid handle list");
+    const bool window = args[0] == "--vst3-editor-child";
+    check(args.size() == (window ? 8 : 7), "invalid handle list");
     const auto inherited = [&](int index) {
         return reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(args[index].getLargeIntValue()));
     };
@@ -63,7 +64,7 @@ int child_main(const juce::StringArray& args) {
     const HANDLE reply[]{inherited(5), inherited(6)};
     const auto s = std::make_unique<Start>(view.data->start);
     check(valid(*s) && s->child == GetCurrentProcessId() && parent_matches(s->parent), "invalid start");
-    check(args[0] == "--isolation-probe-child" || !s->editor, "Invalid plug-in role");
+    check(args[0] == "--isolation-probe-child" || window == (s->editor != 0), "Invalid plug-in role");
     check(juce::File::isAbsolutePath(args[1]), "Invalid plug-in path");
     const juce::File path(args[1]);
     const LockedBinary binary(path);
@@ -101,6 +102,7 @@ int child_main(const juce::StringArray& args) {
         state.parameters.push_back({std::string(read_text(item.id)), decode(item.value)});
     }
     state = s->instrument ? catalog.effective(state) : catalog.effective_effect(state);
+    if (window) return presentation::run_window(host, state, *s, *view.data, inherited(7), request[0], reply[0]);
     if (s->editor) {
         auto editor = host.make_editor(state, [](DeviceState, auto) {}, [] {}, [](auto) {});
         return editor.first ? 0 : 1;
