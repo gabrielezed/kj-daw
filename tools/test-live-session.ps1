@@ -109,7 +109,8 @@ try {
             [bool]$method.parameters -eq ($method.fields.Count -gt 0)) "Missing fields for $($method.name)"
         foreach ($field in $method.fields) {
             Assert-Kj ($field.name -and $field.type -and $field.optional -is [bool]) "Incomplete field on $($method.name)"
-            if ($field.type -eq 'batch') { Assert-Kj ($field.follows -eq 'KJ-EDIT 1') 'Missing batch framing.' }
+            $signature = if ($method.name -eq 'assets.import-files') { 'KJ-IMPORT 1' } else { 'KJ-EDIT 1' }
+            if ($field.type -eq 'batch') { Assert-Kj ($field.follows -ceq $signature) "Missing batch framing on $($method.name)." }
         }
     }
     $invoke = $legacySchema.live.methods | Where-Object name -eq 'history.invoke'
