@@ -216,6 +216,7 @@ struct ProcessorAffinity {
 // Editor callbacks are owner-only. Delivery never borrows a processor across publications.
 // An empty ID withdraws the outstanding transient preview. Owner thread only.
 using ParameterSink = std::function<bool(std::string_view, ParameterValue)>;
+enum class EditorPhase { opening, open, unresponsive, failed };
 struct EditorSession {
     std::function<bool()> dirty;
     std::function<bool()> differs; // Conservative check at destructive or render boundaries.
@@ -225,6 +226,10 @@ struct EditorSession {
     // Optional. Feeds a copy of the live input of the edited effect so the editor's meters follow playback.
     // The editor processes it on the message thread and discards the output.
     std::function<void(std::span<const float>, std::span<const float>, unsigned rate)> monitor;
+    std::function<EditorPhase()> phase{};
+    std::function<void()> front{};
+    std::function<bool()> take_close{};
+    std::function<void()> end{};
 };
 
 // Fixed vocabulary. Never surface vendor diagnostics or paths on the callback.

@@ -168,7 +168,7 @@ func (c *Client) Status(ctx context.Context) (Object, Error) {
 	if result["session"] != c.session || len(permissions) == 0 || c.project && !validRevision(result["revision"]) {
 		return nil, Fail("response")
 	}
-	if result["apiVersion"] != json.Number("1") {
+	if result["apiVersion"] != json.Number("1") || !Compatible(result) {
 		return nil, Version()
 	}
 	c.state = "authorized"

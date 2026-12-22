@@ -87,9 +87,11 @@ int run_window(Host& host, const DeviceState& state, const Start& start, Shared&
     DWORD pid{};
     check(!main || (GetWindowThreadProcessId(main, &pid) && pid == start.parent), "Invalid desktop window");
     Window window(juce::String(state.type));
-    auto content = host.make_editor(state, [](auto, auto) {
-        throw Error(ErrorCode::conflict, "Editor checkpoint unavailable");
-    }, {}, [](auto) {});
+    auto snapshot = std::make_unique<Capture>();
+    Bridge bridge;
+    bridge.capture = snapshot.get();
+    auto content = host.make_editor(state, {}, start.instrument ? std::function<void()>([] {}) : nullptr,
+        [&](auto) { snapshot->reply.failed = 1; }, &bridge);
     window.setContentOwned(content.first.release(), true);
     window.centreWithSize(window.getWidth(), window.getHeight());
     const auto hwnd = native(window);
@@ -105,8 +107,10 @@ int run_window(Host& host, const DeviceState& state, const Start& start, Shared&
     pump.request = request;
     pump.dispatch = [&] {
         const auto command = box.command;
-        const auto action = action_of(command, 1, ++serial);
-        Reply result{};
+        const auto action = action_of(command, bridge.epoch, ++serial);
+        auto& result = snapshot->reply;
+        result = {};
+        bridge.begin(command);
         result.request = command.request;
         result.version = protocol;
         result.bytes = sizeof(Capture);
@@ -114,14 +118,36 @@ int run_window(Host& host, const DeviceState& state, const Start& start, Shared&
             shown = true;
             window.setVisible(true);
             window.toFront(true);
-        } else if (action == Action::differs) {
-            result.changed = content.second.differs();
-        } else if (action != Action::service && action != Action::close) {
-            result.failed = 1;
+        } else if (action == Action::restore) {
+            const auto update = std::make_unique<Restore>(box.restore);
+            require_frame(update->bytes >= 120 && update->bytes <= update->preset.size() &&
+                          update->count <= update->overrides.size());
+            DeviceState next{state.type, state.schema};
+            next.opaque = std::vector<std::uint8_t>(update->preset.begin(), update->preset.begin() + update->bytes);
+            for (U32 i = 0; i < update->count; ++i) {
+                const auto& item = update->overrides[i];
+                next.parameters.push_back({std::string(read_text(item.id)), decode(item.value)});
+            }
+            validate_device_state(next);
+            bridge.epoch = command.request.epoch;
+            content.second.restore(next);
+        } else {
+            try {
+                if (action == Action::differs) result.changed = content.second.differs();
+                if (action == Action::checkpoint) content.second.checkpoint();
+                if (action == Action::service) {
+                    bridge.tick();
+                    if (!start.instrument) box.monitor.drain(content.second);
+                }
+            } catch (const std::exception&) {
+                if (result.proposal.serial) throw;
+                result.failed = 1;
+            }
         }
         if (shown) follow(main, hwnd);
-        result.pending = content.second.dirty();
-        result.closing = window.closing;
+        result.pending = bridge.pending();
+        result.closing = std::exchange(window.closing, false);
+        if (result.preset_bytes) std::copy_n(snapshot->preset.begin(), result.preset_bytes, box.capture.preset.begin());
         box.capture.reply = result;
         check(SetEvent(reply) != 0, "Editor response failed");
         return action == Action::close;

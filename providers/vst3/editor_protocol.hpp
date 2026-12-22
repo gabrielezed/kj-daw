@@ -86,9 +86,11 @@ class Baseline {
     std::optional<Pending> pending;
     bool refused{};
 public:
+    Baseline() = default;
     explicit Baseline(DeviceState initial) : state(std::move(initial)) {}
     const DeviceState& committed() const { return state; }
     bool dirty(U64 notifications) const { return refused || pending || notifications != accepted; }
+    bool newer(U64 notifications) const { return pending && pending->notifications != notifications; }
     void propose(Ticket ticket, U64 notifications, DeviceState capture) {
         require_frame(!pending && ticket.epoch == epoch && ticket.serial && capture.type == state.type &&
                       capture.schema == state.schema && capture.parameters.empty() && capture.audio_bindings.empty() &&

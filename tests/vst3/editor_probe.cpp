@@ -47,12 +47,15 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
                           0, FALSE, DUPLICATE_SAME_ACCESS) != 0, "process handle");
     const auto initial = GetTickCount64();
     auto capture = std::make_unique<p::Capture>();
+    bool refuse{};
+    int commits{};
     const auto exchange = [&](p::Action action) {
         child->submit(action);
         until([&] { return child->peer.wait(0, 0) == WAIT_OBJECT_0; }, "no editor response", 1500);
         *capture = child->view.data->capture;
-        check(child->link.receive(*capture, entry.description.isInstrument, [](auto) {
-            throw std::runtime_error("unexpected proposal");
+        check(child->link.receive(*capture, entry.description.isInstrument, [&](auto) {
+            if (refuse) throw Error(ErrorCode::conflict, "Injected revision conflict");
+            ++commits;
         }) && !capture->reply.failed, "invalid response");
     };
     out << entry.type << " " << juce::String(phase).toStdString() << std::flush;
@@ -75,6 +78,16 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
             exchange(p::Action::differs);
             check(!capture->reply.changed, "fresh editor differs");
             out << " differs_ms=" << 1000.0 * static_cast<double>(now() - time) / static_cast<double>(frequency);
+            check(test::edit_fixture_level(hwnd, 1) && test::edit_fixture_level(hwnd, 2), "gesture");
+            refuse = true;
+            bool rejected{};
+            try { exchange(p::Action::checkpoint); }
+            catch (const Error& e) { rejected = e.code == ErrorCode::conflict; }
+            check(rejected && child->link.dirty() && !commits, "refusal lost pending edit");
+            refuse = false;
+            exchange(p::Action::checkpoint);
+            exchange(p::Action::differs);
+            check(commits == 1 && !child->link.dirty(), "retry did not settle once");
             RECT original{};
             GetWindowRect(hwnd, &original);
             check(test::edit_fixture_level(hwnd, 3), "vendor resize");
