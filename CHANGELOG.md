@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- #75 (partial), #114: `kj_discover_operations` without options lists every current operation and device type by name instead of the 37 timing operations. Listings name `omittedOperations` and `omittedSections`. Note, automation point and ID list fields are described with the JSON the worker accepts and a valid example.
+- #75: the `kj-daw` skill has a recipe from an empty project to the first loop, run unchanged by `tests/mcp/import_workflow.py`, and says how to register the server.
+
+- #75, #114: `kj_discover_operations` without options lists every current operation and device type by name instead of the 37 timing operations. Listings name `omittedOperations` and `omittedSections`. Note, automation point and ID list fields are described with the JSON the worker accepts and a valid example.
 
 - #115: failed audio jobs report `message` and, for exceeded budgets, `details` with `limit`, `actual` and `maximum`. Renders past the project extent are refused at submission, naming both ticks.
 

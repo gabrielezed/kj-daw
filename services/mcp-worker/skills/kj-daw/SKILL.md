@@ -7,6 +7,8 @@ description: Operate a running KJ DAW desktop session through the kj MCP server 
 
 The `kj` MCP server is the standalone `kj-mcp` executable. It talks to one open KJ desktop on Windows. The desktop owns the project, history, plug-ins and audio. You only propose and apply checked transactions, and the musician approves access in KJ.
 
+If no `kj_*` tool is available, the server is not registered. In Claude Code the musician runs `claude mcp add kj -- C:\path\kj-mcp.exe` once, with the path of the `kj-mcp.exe` next to `KJ.exe`, and starts a new session. Other clients launch the same executable over stdio without arguments.
+
 ## Connect
 
 1. `kj_list_sessions`. If several desktops are listed, ask which PID to use.
@@ -42,7 +44,57 @@ The `kj` MCP server is the standalone `kj-mcp` executable. It talks to one open 
 7. On `uncertain`, call `kj_session_status`, inspect the material, then `kj_resolve_write` with `discard` or an explicit `retry`.
 8. `kj_undo` and `kj_redo` move the musician's shared history and need the current base.
 
-Common operations:
+## From an empty project to the first loop
+
+Each block is one call. Replace every `$name` with the value from an earlier reply: `$session` and `$base` from `kj_session_status`, then `$base` with the `revision` of each commit. The shared `step` makes the whole loop one undo.
+
+1. Import a sample. The musician confirms it in KJ. Take `$asset` from `assetId`.
+
+```json
+{"tool": "kj_assets_import", "arguments": {"session": "$session", "base": "$base", "path": "$path", "name": "Hit"}}
+```
+
+2. Add a track. Take `$track` from `created[0]`.
+
+```json
+{"tool": "kj_commit_transaction", "arguments": {"session": "$session", "base": "$base", "step": "First loop", "operations": [
+  {"name": "tracks.add", "fields": {"name": "Loop"}}
+]}}
+```
+
+3. Give it a Sampler playing the asset and a one-bar clip. Take `$clip` from `created[0]`.
+
+```json
+{"tool": "kj_commit_transaction", "arguments": {"session": "$session", "base": "$base", "step": "First loop", "operations": [
+  {"name": "devices.assign-instrument", "fields": {"track": "$track", "type": "kj.sampler"}},
+  {"name": "devices.bind-audio", "fields": {"track": "$track", "binding": "sample", "asset": "$asset"}},
+  {"name": "clips.add", "fields": {"track": "$track", "name": "Loop", "start": 0, "length": 3840}}
+]}}
+```
+
+4. Render the notes as a candidate, which leaves the project unchanged. Notes are `[start, duration, pitch, velocity]`. Take `$render` from `jobId`.
+
+```json
+{"tool": "kj_render_audio", "arguments": {"session": "$session", "base": "$base", "profile": "production-stereo", "tick_range": {"start": 0, "end": 3840}, "operations": [
+  {"name": "midi.add-notes", "fields": {"clip": "$clip", "notes": [[0, 480, 60, 110], [960, 480, 60, 90], [1920, 480, 60, 110], [2640, 240, 60, 70], [2880, 480, 60, 90]]}}
+]}}
+```
+
+5. Poll `kj_audio_job` (`kind: render`, `action: status`) until `completed`, then measure. Poll the analysis the same way and read it with `action: result`.
+
+```json
+{"tool": "kj_analyze_audio", "arguments": {"session": "$session", "render_id": "$render", "analyzers": ["loudness"]}}
+```
+
+6. Commit the same notes when the measurement and the musician's request agree, then release both jobs with `action: release`.
+
+```json
+{"tool": "kj_commit_transaction", "arguments": {"session": "$session", "base": "$base", "step": "First loop", "operations": [
+  {"name": "midi.add-notes", "fields": {"clip": "$clip", "notes": [[0, 480, 60, 110], [960, 480, 60, 90], [1920, 480, 60, 110], [2640, 240, 60, 70], [2880, 480, 60, 90]]}}
+]}}
+```
+
+## Common operations
 
 | Goal | Operations |
 | --- | --- |
