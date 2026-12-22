@@ -8,6 +8,14 @@
 
 - PLUGIN-002: isolated VST3 plug-ins keep running when an edit does not change them. Editing notes, tempo or another device replaces only the schedule; a plug-in restarts only when its own state, the output rate or a removed automation requires it. Removing an effect parameter's automation now restores the parameter's committed value during playback.
 
+- #73 (partial): `kj-mcp` argument validation errors carry structured `details` (`command` in batches, `operation`, `field`, `received` truncated to 80 characters and `expected`) and mirror them in `message`, with `automationPoints` exposed as an array of `{tick, value}` integer objects; `read_batch` prefixes parse errors with command index and operation name while preserving `ErrorCode`, and `decode_parameter` names the accepted forms (`b:0`, `b:1`, `i:<integer>`, `f:<decimal>`).
+
+- ANALYSIS-001 / #79 (partial): independently validated `transients` at 44.1 and 48 kHz (`tests/unit/transient_validation.cpp`), added an optional generic event list (capped at 4,096 events with `total` and `truncated`) to `ListeningAnalyzer`, and added `--events` to `kj-headless analyze ... --analyzers` reporting each event's frame and `TempoIndex` project tick while keeping output without `--events` byte-identical.
+
+- MIX-003 / #81 (partial): added 0 to +24 dB `makeup` gain (default 0 dB, sample-identical on earlier projects) to `kj.compressor`, added stereo-linked 4x oversampled true-peak look-ahead limiter `kj.limiter` (reporting look-ahead latency for PDC) and 4x oversampled waveshaping `kj.distortion` (`drive`, non-automatable `curve` choice Soft Clip / Hard Clip / Fold, `tone`, `output`) under `providers/native/`, leaving `kj.drive` unchanged.
+
+- MIDI-004 ([ADR-050](docs/decisions/0050-standard-midi-files.md)): added Standard MIDI File (`.mid`) parser, command-based importer and format-1 writer (`modules/api/midi_file.cpp`), exposed via `kj-headless import-midi PROJECT MIDI OUTPUT [--report]` (formats 0 and 1, PPQ timing, multi-commit batching above 8,192 notes, explicit dropped-event report) and `kj-headless export-midi PROJECT MIDI` (format 1 at 960 PPQ, refusing overwrites and continuous tempo ramps).
+
 - #95: `kj_discover_operations` with one `operation` returns only that operation's schema and limits, without `instrumentTypes` or `effectTypes`, so its size no longer grows with registered providers; every reply lists its `sections`.
 
 - #98: live `automation.list` and MCP `kj_query` kind `automation` accept an optional `channel` (track, group or `0` for the master) that returns only that channel's lanes, also at checkpoints.

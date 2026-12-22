@@ -442,3 +442,102 @@ run(replaced_inspected inspect "${WORK}/bulk-replaced.kj")
 if(NOT replaced_created EQUAL 2 OR replaced_inspected MATCHES "note [0-9]+ 239940 " OR NOT replaced_inspected MATCHES "note [0-9]+ 480 480 64 95")
     message(FATAL_ERROR "midi.replace-notes did not replace the 4000-note phrase")
 endif()
+
+# Issue #73: read_batch prefixes parse errors with command index and operation name, and decode_parameter names accepted forms.
+file(WRITE "${WORK}/bad-param.kje" "KJ-EDIT 1\ntracks.add \"Drums\"\ndevices.set-parameter 1 \"reverse\" \"b:true\"\n")
+execute_process(COMMAND "${KJ}" preview "${source}" "${WORK}/bad-param.kje"
+    RESULT_VARIABLE bad_param_status ERROR_VARIABLE bad_param_error)
+if(bad_param_status EQUAL 0
+   OR NOT bad_param_error MATCHES "^format: command 1 \\(devices\\.set-parameter\\):"
+   OR NOT bad_param_error MATCHES "b:0"
+   OR NOT bad_param_error MATCHES "b:1"
+   OR NOT bad_param_error MATCHES "i:<integer>"
+   OR NOT bad_param_error MATCHES "f:<decimal>")
+    message(FATAL_ERROR "Unexpected error for devices.set-parameter b:true: ${bad_param_error}")
+endif()
+
+file(WRITE "${WORK}/missing-track.kje" "KJ-EDIT 1\nclips.move 1 960\n")
+execute_process(COMMAND "${KJ}" preview "${source}" "${WORK}/missing-track.kje"
+    RESULT_VARIABLE missing_track_status ERROR_VARIABLE missing_track_error)
+if(missing_track_status EQUAL 0
+   OR NOT missing_track_error MATCHES "^format: command 0 \\(clips\\.move\\):")
+    message(FATAL_ERROR "Unexpected error for clips.move missing field: ${missing_track_error}")
+endif()
+
+# ANALYSIS-001 / #79: --events outputs attack frames and TempoIndex project ticks, while omitting --events stays unchanged.
+set(ev_seed "${WORK}/transient-events-seed.kj")
+set(ev_proj "${WORK}/transient-events.kj")
+run(unused new "${ev_seed}" "Transient Events")
+file(WRITE "${WORK}/transient-events.kje"
+    "KJ-EDIT 1\n"
+    "tempo.add-point 1920 150000\n"
+    "tracks.add \"Perc\"\n"
+    "devices.assign-instrument 1 \"kj.poly-synth\"\n"
+    "devices.set-parameter 1 \"attack\" \"i:0\"\n"
+    "devices.set-parameter 1 \"decay\" \"i:35\"\n"
+    "devices.set-parameter 1 \"sustain\" \"i:0\"\n"
+    "devices.set-parameter 1 \"release\" \"i:10\"\n"
+    "clips.add 1 \"Hits\" 0 3840\n"
+    "midi.add-notes 2 0,120,72,110;960,120,72,110;1920,120,72,110;2880,120,72,110\n")
+run(unused apply "${ev_seed}" "${WORK}/transient-events.kje" "${ev_proj}")
+run(ev_plain analyze "${ev_proj}" --stereo --analyzers transients)
+if(ev_plain MATCHES "\"events\"")
+    message(FATAL_ERROR "analyze without --events must not include an events field: ${ev_plain}")
+endif()
+run(ev_full analyze "${ev_proj}" --stereo --analyzers transients --events)
+string(JSON ev_total GET "${ev_full}" listening events transients total)
+string(JSON ev_trunc GET "${ev_full}" listening events transients truncated)
+string(JSON ev_t0 GET "${ev_full}" listening events transients items 0 tick)
+string(JSON ev_t1 GET "${ev_full}" listening events transients items 1 tick)
+string(JSON ev_t2 GET "${ev_full}" listening events transients items 2 tick)
+string(JSON ev_t3 GET "${ev_full}" listening events transients items 3 tick)
+if(NOT ev_total EQUAL 4 OR ev_trunc
+   OR ev_t0 LESS 0 OR ev_t0 GREATER 16
+   OR ev_t1 LESS 960 OR ev_t1 GREATER 976
+   OR ev_t2 LESS 1920 OR ev_t2 GREATER 1936
+   OR ev_t3 LESS 2880 OR ev_t3 GREATER 2896)
+    message(FATAL_ERROR "Unexpected full-render transient events: ${ev_full}")
+endif()
+run(ev_part analyze "${ev_proj}" 1920 3840 --stereo --analyzers transients --events)
+string(JSON ev_ptotal GET "${ev_part}" listening events transients total)
+string(JSON ev_pt0 GET "${ev_part}" listening events transients items 0 tick)
+string(JSON ev_pt1 GET "${ev_part}" listening events transients items 1 tick)
+if(NOT ev_ptotal EQUAL 2
+   OR ev_pt0 LESS 1920 OR ev_pt0 GREATER 1936
+   OR ev_pt1 LESS 2880 OR ev_pt1 GREATER 2896)
+    message(FATAL_ERROR "Unexpected partial-range transient events: ${ev_part}")
+endif()
+
+# MIDI-004 (ADR-050): Standard MIDI File export-midi and import-midi round-trip, non-overwrite, and failure-atomicity.
+set(smf_out "${WORK}/roundtrip.mid")
+set(smf_base "${WORK}/smf-base.kj")
+set(smf_imported "${WORK}/smf-imported.kj")
+set(smf_bad_out "${WORK}/smf-should-not-exist.kj")
+file(REMOVE "${smf_out}" "${smf_base}" "${smf_imported}" "${smf_bad_out}")
+run(unused export-midi "${WORK}/bulk-replaced.kj" "${smf_out}")
+if(NOT EXISTS "${smf_out}")
+    message(FATAL_ERROR "export-midi did not create ${smf_out}")
+endif()
+execute_process(COMMAND "${KJ}" export-midi "${WORK}/bulk-replaced.kj" "${smf_out}"
+    RESULT_VARIABLE overwrite_status ERROR_VARIABLE overwrite_error)
+if(overwrite_status EQUAL 0 OR NOT overwrite_error MATCHES "^conflict:")
+    message(FATAL_ERROR "export-midi must refuse to overwrite an existing file: ${overwrite_error}")
+endif()
+run(unused new "${smf_base}" "SMF Import Base")
+run(midi_report import-midi "${smf_base}" "${smf_out}" "${smf_imported}" --report)
+string(JSON midi_tracks GET "${midi_report}" importedTracks)
+string(JSON midi_notes GET "${midi_report}" importedNotes)
+string(JSON midi_dropped_cc GET "${midi_report}" dropped controllers)
+if(NOT midi_tracks EQUAL 1 OR NOT midi_notes EQUAL 2 OR NOT midi_dropped_cc EQUAL 0)
+    message(FATAL_ERROR "Unexpected import-midi report: ${midi_report}")
+endif()
+run(smf_inspected inspect "${smf_imported}")
+if(NOT smf_inspected MATCHES "note [0-9]+ 0 480 60 100" OR NOT smf_inspected MATCHES "note [0-9]+ 480 480 64 95")
+    message(FATAL_ERROR "import-midi did not preserve exported notes: ${smf_inspected}")
+endif()
+file(WRITE "${WORK}/corrupt.mid" "NOT_A_MIDI_FILE")
+execute_process(COMMAND "${KJ}" import-midi "${smf_base}" "${WORK}/corrupt.mid" "${smf_bad_out}"
+    RESULT_VARIABLE bad_midi_status ERROR_VARIABLE bad_midi_error)
+if(bad_midi_status EQUAL 0 OR NOT bad_midi_error MATCHES "^format:" OR EXISTS "${smf_bad_out}")
+    message(FATAL_ERROR "Failed import-midi must return format error and write nothing: ${bad_midi_error}")
+endif()
