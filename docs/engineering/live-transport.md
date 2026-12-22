@@ -35,9 +35,9 @@ Device status reports `state` (`uninitialized`, `inactive`, `active`, `failed`),
 
 Runtime side effects use a request sequence separate from musical writes. Per grant, the latest exact request ID and payload can return its retained receipt. Reusing the ID with different content or submitting an older ID returns `duplicate_request`. Reads do not consume this sequence. A cancellation observed before desktop admission removes the request. An admitted operation can finish despite a lost reply. The MCP adapter returns `runtime_uncertain` for uncertain delivery and never resends automatically. Observe the transport before deciding on a new operation.
 
-## Effect hosting v1
+## Device hosting v1
 
-The hello and discovery metadata advertise `hostingVersion: 1`. With `project.read` the current `session.describe`, `resources.tracks`, `routing.list` and `plugins.list` replies carry that flag and a top-level `hosting` array. It covers the live schedule independently of page boundaries. Historical snapshots never borrow current health. Read again even at the same revision. A bypassed or inactive insert has no running instance. The array excludes offline processors and editor windows.
+The hello and discovery metadata advertise `hostingVersion: 1`. With `project.read` the current `session.describe`, `resources.tracks`, `routing.list` and `plugins.list` replies carry that flag and a top-level `hosting` array. It covers the live schedule independently of page boundaries. Historical snapshots never borrow current health. Read again even at the same revision. A bypassed or inactive insert has no running instance. The array excludes offline processors, transient auditions and editor windows. Windows VST3 processors report `isolated`. Original editors still execute in the desktop.
 
 | Field | Meaning |
 | --- | --- |
@@ -47,7 +47,7 @@ The hello and discovery metadata advertise `hostingVersion: 1`. With `project.re
 | `reason`, `faults`, `underruns` | Empty or bounded host diagnostic without paths, and decimal-string counters for this slot lifetime. One continuous outage counts once. |
 | `restartable` | The current slot is failed and eligible for a new attempt. Caller permissions still apply. |
 
-The `api.discover-routing` live method table includes `transport.restart-effect channelId slotId "type" generation`. The grant needs `project.read`, `transport.read` and `transport.control`. The normal session and ticket checks precede identity checks. Supplying another type, a stale generation, a bypassed slot, a healthy instance or a busy host fails with `conflict`. Extra arguments and bodies are rejected. Only one restart prepares at once. The result carries `accepted`, `session`, `revision` and hosting records. Acceptance starts work. Poll until the generation changes and verify `running`. On an uncertain reply observe before acting. A failed attempt remains silent. No project revision, dirty flag, history or file changes. The same action drives the FX row. The MCP worker groups this method under `kj_transport_control`.
+The `api.discover-routing` live method table includes `transport.restart-effect channelId slotId "type" generation` for inserts and `transport.restart-instrument channelId "type" generation` for track instruments. The latter addresses slot zero implicitly. The grant needs `project.read`, `transport.read` and `transport.control`. The normal session and ticket checks precede identity checks. Supplying another type, a stale generation, a bypassed slot, a healthy instance or a busy host fails with `conflict`. Extra arguments and bodies are rejected. Only one restart prepares at once. The result carries `accepted`, `session`, `revision` and hosting records. Acceptance starts work. Poll until the generation changes and verify `running`. On an uncertain reply observe before acting. A failed attempt remains silent. No project revision, dirty flag, history or file changes. The same operations drive the FX row and Track Instrument panel. The MCP worker groups both methods under `kj_transport_control`.
 
 ## Interactive playtest
 

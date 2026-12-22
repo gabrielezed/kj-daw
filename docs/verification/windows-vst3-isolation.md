@@ -1,6 +1,48 @@
 # PLUGIN-002 | Windows transport measurements and fault tests
 
-[ADR-049](../decisions/0049-vst3-process-isolation.md) is proposed. The Windows desktop isolates retained effect admission, processing and offline instances. Instruments and original editors still run in KJ. A verification executable exercises the production catalog as well as a separate measurement composition.
+[ADR-049](../decisions/0049-vst3-process-isolation.md) is proposed. The Windows desktop isolates instrument and effect admission, playback and production rendering. Original editor and monitor instances still run in KJ. A verification executable exercises the production catalog as well as a separate measurement composition.
+
+## Isolated instruments and effects
+
+Source `a23c18baf384cb2e65520b5a35325a0329bb570a`, plus a two-track test extension at `571b7501bbcbdc60b2dc12ab79108da6e474e700`. Windows x64 MSVC Release, [reproduction commands](#reproduce). The [recovery workflow](../../tests/mcp/vst3_workflow.py) connects a controller and a read-only client to the production workspace in verification mode. A synthetic endpoint drives playback at 48 kHz and 512 frames. Two fixture devices on track 1 receive distinct one-shot failure events.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cmake --build --preset desktop-release --parallel 6` and `ctest --preset desktop-release -L vst3` | PASS | Six tests. The desktop admits both fixture classes in children. The ABI workflow covers instrument state, parameters, repeated pitches and stereo audio. The [production graph](../../tests/vst3/isolation_probe.cpp) compares the whole PCM16 WAV against the local reference. Both SHA-256 values were `7ca756d928c87064203a3fd2a6deb3ddef616f566c260486c03d81c3b69b906a`. Exit and hang in either offline processor abort export without publishing a WAV. |
+| `ctest --preset desktop-release -LE vst3` | PASS | All 21, including live, portable priming, shared deadlines through inserts and split blocks, recovery and architecture tests. |
+| `ctest --preset desktop-release -R '^vst3-isolation-faults$' --output-on-failure` at `571b750` | PASS | 25.32 seconds. After the first track's insert fails, trigger its instrument as well. In both exit and hang cases the second instrument remains healthy and each output sample matches its solo reference. |
+| `ctest --test-dir .local/build/fxdebug -R vst3-isolation-faults --output-on-failure` and `python tests/mcp/vst3_workflow.py --recovery-only` at `571b750` | PASS | Local MSVC Debug two-track test in 175.38 seconds and both live devices recovered after exit and hang. See the [fixture arguments](#reproduce). |
+| `go test -count=1 ./...` and `python -m unittest discover -s tests/mcp` | PASS | Worker inventory, routing discovery and client tests. |
+| `tools/test-mcp.ps1` | PASS | All 14 workflows. Session status and the three live reads agree on the fault and a healthy peer. Permission, wrong type, stale generation and healthy restart requests fail. Restart from MCP after exit 71 and from each panel after a hang restores the committed levels and a master peak of 0.125. |
+| History and save in the same workflow | PASS | Revision, dirty flag and undo/redo availability stay unchanged. Save while faulted, compare the reopened project, undo and redo the edit, reopen and bypass the retained slot. |
+| `pwsh -File tools/generate-agent-state.ps1 -Headless .local/build/desktop-msvc/bin/kj-headless.exe` | PASS | No inventory drift. Both selectors are runtime methods in routing discovery. |
+| [CI](https://github.com/gabrielezed/kj-daw/actions/runs/51006794850) at `a23c18b`, `pwsh -File tools/check-docs.ps1` and [build and test commands](#reproduce) | PASS | All five jobs. Linux Release, ASan/UBSan, worker including race checks, Windows Release package and MSVC Debug. All 27 Windows tests passed. The 14 MCP workflows included the four forced failures, panel and controller recovery, candidate and committed renders. |
+| Windows CI hardware audition and playback | BLOCKED | No usable audio driver on the runner. The forced-fault workflow uses the synthetic endpoint. |
+| Physical audio deadlines, commercial plug-ins, isolated editors and independent fault injection into every analysis and candidate job | NOT RUN | Editor isolation is outside this increment. Job types share the checked render loop. |
+
+Local `recovery.json` values from `a23c18b` follow. Each outage added one fault and one underrun. Both counters survived replacement. Generations identify instances within this workspace only.
+
+| Target | Failure | Playing ticks before / during | Generation before / after restart | Cumulative faults / underruns |
+| --- | --- | ---: | ---: | ---: |
+| Insert 63 | Exit 71 | 61 / 266 | 4 / 5 | 1 / 1 |
+| Insert 63 | Hang | 1310 / 1556 | 5 / 6 | 2 / 2 |
+| Instrument, slot 0 | Exit 71 | 2293 / 2498 | 3 / 7 | 1 / 1 |
+| Instrument, slot 0 | Hang | 3911 / 4157 | 7 / 8 | 2 / 2 |
+
+FAIL during development after `e99dbc5`. The comparison test kept both live graphs while opening export, exhausting the eight reservations. Drain the comparison domain first. In a separate failure a hung insert used the entire remaining deadline, silencing a healthy instrument on the next track. Each synchronous wait now uses at most half the remaining interval. This leaves scheduling room without guaranteeing downstream deadlines under load.
+
+The Release full-period probe measured synchronous round-trip p99 of 22.2 / 26.9 / 36.5 µs for instruments and 16.7 / 16.0 / 25.9 µs for effects at 64 / 128 / 256 frames. Neither mode missed a full period. The single-instance probe does not test the tighter live deadline.
+
+[Windows CI Debug](https://github.com/gabrielezed/kj-daw/actions/runs/51006794850/job/157472902359) at `a23c18b` repeated the full-period experiment at 48 kHz, 512 blocks per row. Times are µs. Startup across these rows was 3.07–3.14 seconds per effect and 3.41–3.62 seconds per instrument.
+
+| Fixture | Frames | Synchronous round trip p50 / p99 | Pipeline completion p50 / p99 | Pipeline parent p99 | Misses sync / pipeline |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Instrument | 64 | 74.8 / 180.6 | 61.3 / 116.4 | 28.9 | 0 / 0 |
+| Instrument | 128 | 89.3 / 174.9 | 74.9 / 157.7 | 25.2 | 0 / 0 |
+| Instrument | 256 | 111.3 / 216.2 | 90.0 / 182.4 | 42.2 | 0 / 0 |
+| Effect | 64 | 45.5 / 70.7 | 39.8 / 97.0 | 22.4 | 0 / 0 |
+| Effect | 128 | 60.8 / 145.7 | 46.0 / 98.2 | 25.3 | 0 / 0 |
+| Effect | 256 | 85.5 / 183.2 | 62.6 / 127.7 | 48.2 | 0 / 0 |
 
 ## Desktop recovery and public API
 
