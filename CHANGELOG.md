@@ -8,6 +8,8 @@
 
 - MIX-003 / #81 (partial): added 0 to +24 dB `makeup` gain (default 0 dB, sample-identical on earlier projects) to `kj.compressor`, added stereo-linked 4x oversampled true-peak look-ahead limiter `kj.limiter` (reporting look-ahead latency for PDC) and 4x oversampled waveshaping `kj.distortion` (`drive`, non-automatable `curve` choice Soft Clip / Hard Clip / Fold, `tone`, `output`) under `providers/native/`, leaving `kj.drive` unchanged.
 
+- MIDI-004 ([ADR-050](docs/decisions/0050-standard-midi-files.md)): added Standard MIDI File (`.mid`) parser, command-based importer and format-1 writer (`modules/api/midi_file.cpp`), exposed via `kj-headless import-midi PROJECT MIDI OUTPUT [--report]` (formats 0 and 1, PPQ timing, multi-commit batching above 8,192 notes, explicit dropped-event report) and `kj-headless export-midi PROJECT MIDI` (format 1 at 960 PPQ, refusing overwrites and continuous tempo ramps).
+
 - #95: `kj_discover_operations` with one `operation` returns only that operation's schema and limits, without `instrumentTypes` or `effectTypes`, so its size no longer grows with registered providers; every reply lists its `sections`.
 
 - #98: live `automation.list` and MCP `kj_query` kind `automation` accept an optional `channel` (track, group or `0` for the master) that returns only that channel's lanes, also at checkpoints.
