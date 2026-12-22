@@ -121,6 +121,7 @@ async def run_path(args):
             await submit(base, client=editing, error="permission")
             await submit(str(int(base) - 1), error="conflict")
             await submit(base, tick_range={"start": 0, "end": 1_000_000}, error="limit")
+            await submit(base, tick_range={"start": 0, "end": 100_000}, error="invalid")  # Past the project, within 120 s.
 
             tracks = (await call(operator, "query", session=session, kind="tracks", base=base))["items"]
             clips = (await call(operator, "query", session=session, kind="clips", base=base,

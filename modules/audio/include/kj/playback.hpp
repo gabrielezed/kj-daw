@@ -2,6 +2,7 @@
 
 #include <kj/project.hpp>
 #include <kj/processor_domain.hpp>
+#include <kj/render_limits.hpp>
 #include <array>
 #include <atomic>
 #include <memory>

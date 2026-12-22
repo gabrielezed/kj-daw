@@ -54,6 +54,10 @@ var failure(std::uint64_t id, std::string_view code, const char* message, const 
         {"error", error}});
 }
 
+var limit_details(const std::string& limit, const std::string& actual, const std::string& maximum) {
+    return object({{"limit", juce::String(limit)}, {"actual", juce::String(actual)}, {"maximum", juce::String(maximum)}});
+}
+
 var success(std::uint64_t id, var result) {
     return object({{"protocol", int(protocol)}, {"id", number(id)}, {"ok", true}, {"result", result}});
 }
@@ -450,7 +454,13 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
         {"state", states[static_cast<std::size_t>(job.state)]}, {"queueMicros", number(job.queue_us)},
         {"runMicros", number(job.run_us)}});
     auto* out = result.getDynamicObject();
-    if (!job.error.empty()) out->setProperty("error", object({{"code", juce::String(job.error)}}));
+    if (!job.error.empty()) {
+        auto error = object({{"code", juce::String(job.error)},
+            {"message", juce::String::fromUTF8(job.error_message.c_str())}});
+        if (!job.error_limit.empty()) error.getDynamicObject()->setProperty("details",
+            limit_details(job.error_limit, job.error_actual, job.error_maximum));
+        out->setProperty("error", error);
+    }
     if (!job.render_id.empty()) out->setProperty("renderId", juce::String(job.render_id));
     if (!job.compare_render_id.empty()) out->setProperty("compareRenderId", juce::String(job.compare_render_id));
     if (!include_result || job.state != AudioJobState::completed) return result;
@@ -1707,6 +1717,9 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                                                  std::move(listening));
             }
             grant.audio_response = reply(describe_job(admitted));
+        } catch (const RenderLimitError& error) {
+            grant.audio_response = failure(r.id, code_name(error.code), error.what(), nullptr,
+                limit_details(error.limit, error.actual, error.maximum));
         } catch (const Error& error) {
             grant.audio_response = failure(r.id, code_name(error.code), error.what());
         } catch (const AudioBusy&) {

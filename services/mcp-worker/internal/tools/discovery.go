@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -18,6 +19,8 @@ type catalog struct {
 	history  obj
 	audio    obj
 }
+
+var deviceSections = []string{"instrumentTypes", "effectTypes"}
 
 var identifier = regexp.MustCompile("^[a-z][a-z0-9.-]*$")
 
@@ -166,15 +169,60 @@ func (w *worker) refresh(ctx context.Context) live.Error {
 	return nil
 }
 
-// Preserve the adapter's compact operation list and selected profile metadata.
-func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
-	profile := ""
-	if c.profiles["timing"] != nil {
-		profile = "timing"
+// List a profile's device types by ID and name, without their parameters.
+func deviceTypes(data obj) []any {
+	types := []any{}
+	for _, section := range deviceSections {
+		for _, raw := range list(data[section]) {
+			device := dict(raw)
+			types = append(types, obj{"id": device["id"], "name": device["name"],
+				"role": strings.TrimSuffix(section, "Types")})
+		}
 	}
+	return types
+}
+
+// Name what a listing leaves out and which profile flags return it (#75).
+func (c *catalog) markOmitted(out obj) {
+	listed := map[string]bool{}
+	for _, name := range list(out["operations"]) {
+		listed[fmt.Sprint(name)] = true
+	}
+	operations, sections := []any{}, obj{}
+	seen := map[string]bool{}
+	for _, profile := range c.order {
+		for _, raw := range list(c.profiles[profile]["commands"]) {
+			name := get(dict(raw), "name")
+			if !listed[name] && !seen[name] {
+				seen[name] = true
+				operations = append(operations, name)
+			}
+		}
+		for _, section := range deviceSections {
+			if _, here := out[section]; here || profile == "" || c.profiles[profile][section] == nil {
+				continue
+			}
+			sections[section] = append(list(sections[section]), profile)
+		}
+	}
+	if len(operations) > 0 {
+		out["omittedOperations"] = operations
+	}
+	if len(sections) > 0 {
+		out["omittedSections"] = sections
+	}
+}
+
+// Without options, list the most complete profile's operations and device types by name. A profile flag selects
+// that profile's operations and full device catalog, and names what it leaves out.
+func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
+	profile, selected := "", false
 	for _, key := range c.order {
+		if !selected && len(list(c.profiles[key]["commands"])) >= len(list(c.profiles[profile]["commands"])) {
+			profile = key // The most complete profile is the default.
+		}
 		if a[key] == true {
-			profile = key
+			profile, selected = key, true
 		}
 	}
 	// Explicit profile requests refresh their installed catalog within the grant.
@@ -191,13 +239,16 @@ func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
 		if op == nil {
 			return nil, live.Fail("method")
 		}
-		names = append(names, op)
+		names = append(names, describeOperation(op))
 		// #95: one operation's schema stays bounded however many providers are registered.
 		// The device catalog is read with the devices query or a profile listing.
 		keys = keys[:3]
 	} else {
 		for _, op := range list(data["commands"]) {
 			names = append(names, get(dict(op), "name"))
+		}
+		if !selected {
+			keys = keys[:3]
 		}
 	}
 	meta := dict(data["live"])
@@ -212,6 +263,15 @@ func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
 		}
 	}
 	// Say what the response holds, so a client knows nothing was dropped silently.
+	if get(a, "operation") == "" {
+		if !selected {
+			if types := deviceTypes(data); len(types) > 0 {
+				out["deviceTypes"] = types
+				sections = append(sections, "deviceTypes")
+			}
+		}
+		c.markOmitted(out)
+	}
 	out["sections"] = sections
 	return out, nil
 }

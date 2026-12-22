@@ -67,7 +67,8 @@ public:
     std::uint64_t active_generation() const { return current ? current->generation : 0; }
     std::uint64_t output_generation() const { return device_epoch.load(); }
     const char* preparation_status() const {
-        if (!device_rate.load()) return "device-unavailable";
+        // #116: the device opens on demand, so an idle session has not tried yet and nothing is wrong.
+        if (!device_rate.load()) return attempted ? "device-unavailable" : "device-not-opened";
         if (plan_failed) return "failed";
         if (prepared != observed_project || prepared_epoch != device_epoch.load() ||
             (current && current->generation != requested)) return "preparing";
