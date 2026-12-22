@@ -1,6 +1,16 @@
 # PLUGIN-002 | Windows transport measurements and fault tests
 
-[ADR-049](../decisions/0049-vst3-process-isolation.md) is proposed. The Windows desktop isolates instrument and effect admission, playback and production rendering. Original editor and monitor instances still run in KJ. A verification executable exercises the production catalog as well as a separate measurement composition.
+[ADR-049](../decisions/0049-vst3-process-isolation.md) is proposed. The Windows desktop isolates instrument and effect admission, playback and production rendering. Original editor and monitor instances run together in a separate process. A verification executable exercises the production catalog as well as a separate measurement composition.
+
+## Editor windows
+
+Run `ctest --preset desktop-release -R 'isolation-protocol|vst3-editor|production-desktop-workflow'` on Windows. The portable [protocol tests](../../tests/vst3/editor_protocol_tests.cpp) cover a late proposal, superseding restores, refusal, retry, further changes and malformed snapshots. The [window probe](../../tests/vst3/editor_probe.cpp) checks child identity, loaded modules in the parent, styles, vendor resize, minimize and restore, refusal and retry, process exit and reservation release. Its TSV-style log is `editor-isolation.txt` under the build root.
+
+[Workspace verification](../../tests/desktop/WorkspaceVerification.cpp) drives a 48 kHz, 512-frame synthetic endpoint. See `editor-workspace/Release/desktop-live.txt`. Arm one editor event at creation, idle, gesture, capture, effect monitor processing or close. Exercise both exit and indefinite stall. Check transport advancement, committed signal, both audio generations and fault counts, revision, undo and redo availability, tap and preview cleanup, save, reload and explicit reopen. The effect test then checks gesture publication, undo and redo. Instruments have no input monitor. The [MCP workflow](../../tests/mcp/vst3_workflow.py) checks conflict latency, editor reads, audio recovery and instrument gestures. See [reproduction](#reproduce).
+
+Before the fix, a temporary fake effect session on the #109 workspace saw zero captures or comparisons across Save, render admission and project close. The permanent production desktop test requires both captures and a render conflict. Keep this separate from processor fault recovery.
+
+Owner checks remain open for commercial instruments and effects, a WebView2 editor, taskbar and Alt+Tab, nested dialogs, physical keyboard and mouse, focus on close and mixed-DPI displays. Check Space in a vendor field and in the arrangement separately. Test a slow preset before discarding any real work.
 
 ## Integration review
 
