@@ -279,7 +279,7 @@ TEST_CASE("Independent validation: transients v1 misses kicks held under a limit
         }
         return mix;
     }();
-    const auto count = [&](double drive, bool limited) {
+    const auto render = [&](double drive, bool limited) {
         auto audio = make_silent(rate, dry.size(), false);
         double envelope = 0;
         for (std::size_t f = 0; f < dry.size(); ++f) {
@@ -287,11 +287,70 @@ TEST_CASE("Independent validation: transients v1 misses kicks held under a limit
             envelope = std::max(std::abs(x), envelope * std::exp(-1.0 / (0.05 * rate)));
             set_sample(audio, f, to_pcm16(limited && envelope > 0.9 ? x * 0.9 / envelope : x));
         }
-        return *measure(run_transients(audio).whole, "transients.count");
+        return audio;
+    };
+    const auto count = [&](double drive, bool limited) {
+        return *measure(run_transients(render(drive, limited)).whole, "transients.count");
     };
     CHECK(count(1.0, false) >= static_cast<double>(kicks));
     // Known limit, not a target: v1 misses more than half of the same kicks (it reports 6 of 16).
     CHECK(count(8.0, true) < static_cast<double>(kicks) / 2);
+
+    // `onsets` finds every kick and every offbeat hat in both versions. This crude limiter has no attack time, and its
+    // sudden gain steps on the bass count as up to 11 more onsets; the clean version has none.
+    for (const bool limited : {false, true}) {
+        CAPTURE(limited);
+        const auto found = listen(render(limited ? 8.0 : 1.0, limited), parse_listening_analyzers("onsets"), {}).events.at(0).frames;
+        const auto near = [](std::uint64_t a, std::uint64_t b) { return (a > b ? a - b : b - a) <= rate * 15 / 1000; };
+        std::size_t hit = 0, extra = 0;
+        for (std::size_t half = 0; half < 2 * kicks; ++half)
+            hit += std::ranges::any_of(found, [&](auto at) { return near(at, half * beat / 2); });
+        for (const auto at : found)
+            extra += !near(at, (at + beat / 4) / (beat / 2) * (beat / 2));
+        CHECK(hit == 2 * kicks);
+        CHECK(extra <= (limited ? 11u : 0u));
+    }
+}
+
+TEST_CASE("Independent validation: onsets on clicks, steady sounds, silence and chunking", "[audio]") {
+    const auto analyzers = parse_listening_analyzers("onsets");
+    for (const unsigned rate : {8'000u, 44'100u, 48'000u, 192'000u}) {
+        CAPTURE(rate);
+        const auto frames = [&](const OfflineAudio& audio) { return listen(audio, analyzers, {}).events.at(0).frames; };
+        const auto fill = [&](double seconds, const auto& signal) {
+            auto audio = make_silent(rate, static_cast<std::size_t>(seconds * rate), true);
+            for (std::size_t f = 0; f < audio.frame_count(); ++f) {
+                const auto value = to_pcm16(signal(static_cast<double>(f) / rate));
+                set_sample(audio, f, value, value);
+            }
+            return audio;
+        };
+        // Clicks in either channel or in opposite phase, within the stated 15 ms.
+        auto clicks = make_silent(rate, rate, true);
+        const std::size_t written[]{rate / 10, rate / 4, rate / 2, rate * 4 / 5};
+        set_sample(clicks, written[0], 20000, 0);
+        set_sample(clicks, written[1], 0, -24000);
+        set_sample(clicks, written[2], 16000, -16000);
+        set_sample(clicks, written[3], 20000, 20000);
+        const auto found = frames(clicks);
+        REQUIRE(found.size() == std::size(written));
+        for (std::size_t i = 0; i < found.size(); ++i)
+            CHECK(std::abs(static_cast<double>(found[i]) - static_cast<double>(written[i])) <= 0.015 * rate);
+
+        // A steady tone has one onset, where it starts. Random noise may add one false onset in four seconds.
+        CHECK(frames(fill(2, [](double t) { return .25 * std::sin(2 * std::numbers::pi * 440 * t); })).size() == 1);
+        std::mt19937 random(7);
+        std::uniform_real_distribution<double> noise(-0.3, 0.3);
+        CHECK(frames(fill(4, [&](double) { return noise(random); })).size() <= 2);
+        CHECK(frames(make_silent(rate, rate, true)).empty());
+
+        ListeningStream stream(analyzers, rate, 2);
+        const std::span<const std::int16_t> samples(clicks.stereo);
+        for (std::size_t at = 0; at < samples.size(); at += 14) stream.feed(samples.subspan(at, std::min<std::size_t>(14, samples.size() - at)));
+        CHECK(stream.finish({}).events.at(0).frames == found);
+    }
+    // A render shorter than one step has nothing to compare.
+    CHECK(listen(make_silent(48'000, 100, false), analyzers, {}).events.at(0).frames.empty());
 }
 
 TEST_CASE("Generic analyzer events contract: non-event analyzers unchanged, 4096 cap and byte-identical default output", "[audio][contract]") {
@@ -304,7 +363,7 @@ TEST_CASE("Generic analyzer events contract: non-event analyzers unchanged, 4096
         const auto no_events = listen(stereo, parse_listening_analyzers("loudness,bands,stereo"), {});
         CHECK(no_events.events.empty());
 
-        const auto with_transients = listen(stereo, parse_listening_analyzers("all"), {});
+        const auto with_transients = listen(stereo, parse_listening_analyzers("loudness,bands,stereo,transients"), {});
         REQUIRE(with_transients.events.size() == 1);
         CHECK(std::string(with_transients.events[0].analyzer) == "transients");
         CHECK(with_transients.events[0].total == 1);

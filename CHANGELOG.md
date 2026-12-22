@@ -8,7 +8,7 @@
 
 - #73: a command refused while a batch is applied names its index and operation in the message, in `kj-headless` and live sessions, and live errors carry structured `details` with `command`, `operation` and, for an unreadable field, `field`, `received` and `expected`.
 
-- #119: the `transients` analyzer's discovery description states that dense or heavily limited mixes report few attacks, with a fixture that documents it.
+- #119: added the `onsets` analyzer (headless, live and MCP), which finds attacks by spectral change also in dense or limited mixes. The `transients` analyzer's discovery description states that dense or heavily limited mixes report few attacks, with a fixture that documents it.
 
 - #76: the Sampler plays two-channel samples in stereo. The new Stereo switch is on for new Samplers; existing projects keep the mono sum and render the same. Instrument discovery reports `outputs` 2 for stereo instruments, including VST3.
 

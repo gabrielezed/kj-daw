@@ -14,6 +14,7 @@ Independent reference validation of `modules/audio/listening.cpp` (`loudness`, `
 | `bands` 1 (Analytic tones, noise, tilt) | Pure tones in all 10 named bands (40 Hz–16 kHz), analytic 60-tone band-limited noise in `mid` (560–940 Hz, -10.0 dB), analytic spectral tilts (-3.0 and +2.0 dB/oct), and 8 kHz Nyquist nulling | ±0.15 dB, ±15 Hz, ±0.15 dB/oct | PASS |
 | `stereo` 1 (Closed-form cases) | Identical (`L = R`), polarity-inverted (`R = -L`), quadrature decorrelated (`cos`/`sin` at 1 kHz), hard-panned L/R, constant-power pan angles (`pi/8`, `pi/6`, `pi/3`), partial correlation (`rho = ±0.5`), and split-band stereo (`bass` +1, `upperMid` -1) | ±1e-3 correlation/width, ±0.05 dB mid/side, ±0.02 LU mono loss | PASS |
 | `transients` 1 | Independent reference validation at 44.1 and 48 kHz (`tests/unit/transient_validation.cpp`): isolated mono/stereo clicks (including `-32768`), decaying noise bursts, ±327 vs ±328 threshold, spacing just below/at/above 25 ms (`rate/40`), sustained tone, 1 s linear fade-in, silence, final partial window, varied chunk sizes, 4,096-event truncation cap, and percussive fixture across tempo changes, linear ramps and non-zero render ranges | 0 frames on isolated clicks; `[0, +5 ms]` (1 analysis window) on bursts and percussive notes (`<= 16` ticks up to 150 BPM) | PASS |
+| `onsets` 1 | `tests/unit/transient_validation.cpp`: clicks in one channel, both and opposite phase, steady tone, white noise, silence and chunking at 8, 44.1, 48 and 192 kHz; a synthetic mix of 16 kicks, 16 hats and a bass, clean and driven 18 dB into a limiter | ±15 ms; 32 of 32 hits in both mixes; 0 false onsets clean and at most 11 limited (the test limiter has no attack time); at most 1 false onset in 4 s of noise | PASS |
 
 ## Deviations found and fixed
 
@@ -23,6 +24,8 @@ Two loudness-windowing deviations were found during audit and fixed in a separat
 2. **EBU Tech 3342 LRA relative gate boundary.** `gated()` used strict inequality (`>`) for both integrated loudness and LRA. Updated so BS.1770-4 integrated loudness keeps strict `>` while EBU Tech 3342 LRA uses `>=` per EBU Tech 3342 §3.
 
 No defects were found in `providers/analysis/transients.cpp` during independent validation.
+
+A manual run on the Glass Amen demo project (ticks 122880 to 180000, 48 kHz) compared detected events with the written notes, within 30 ms: `onsets` 1 found 97% of the kicks and every one of its 97 events matched a written note; `transients` 1 found 6%. Of all written notes, including soft slices that continue the previous sound, `onsets` found 49%.
 
 ## Observed edge notes
 

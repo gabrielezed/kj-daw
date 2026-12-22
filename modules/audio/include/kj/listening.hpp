@@ -3,6 +3,7 @@
 #include <kj/analysis.hpp>
 #include <kj/timing.hpp>
 
+#include <complex>
 #include <iosfwd>
 #include <memory>
 #include <optional>
@@ -48,6 +49,9 @@ struct ListeningAnalyzer {
     // Null for analyzers that only produce summary measures.
     std::vector<std::uint64_t> (*events)(const void* prepared, FrameRange, std::uint64_t total) = nullptr;
 };
+
+// In-place transform for analyzers. The size must be a power of two.
+void listening_fft(std::vector<std::complex<double>>&);
 
 std::span<const ListeningAnalyzer> listening_analyzers();
 const ListeningAnalyzer& listening_analyzer(std::string_view id);

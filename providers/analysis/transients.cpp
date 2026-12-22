@@ -75,6 +75,7 @@ constexpr MeasureInfo fields[]{
 }
 extern constexpr ListeningAnalyzer transients_analyzer{
     "transients", 1, "Linked peak rises above -40 dBFS with at least 25 ms between attacks. Each must double the recent peak, so dense or "
-    "heavily limited mixes report few or none: a low count there does not mean missing drums",
+    "heavily limited mixes report few or none: a low count there does not mean missing drums. "
+    "Prefer onsets for such material",
     fields, false, begin_attacks, measure_attacks, events_attacks};
 }
