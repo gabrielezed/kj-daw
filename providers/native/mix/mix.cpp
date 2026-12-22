@@ -33,18 +33,21 @@ struct Gate {
 struct Compressor {
     static constexpr std::array params{threshold, release,
         control("ratio", "Ratio", .2, "Compression ratio from 1:1 to 16:1."),
-        control("attack", "Attack", .1, "Gain attack time from 0.1 to 50.1 ms.")};
+        control("attack", "Attack", .1, "Gain attack time from 0.1 to 50.1 ms."),
+        control("makeup", "Makeup Gain", 0., "Output makeup gain, linear from 0 to +24 dB (flat at 0).")};
     double gain{1};
     void run(double rate, const auto& p, auto left, auto right) noexcept {
         const auto limit = std::pow(10., 3 * (p[0] - 1));
         const auto attack = std::exp(-1 / (rate * (.0001 + .05 * p[3])));
         const auto decay = std::exp(-1 / (rate * (.005 + .5 * p[1])));
+        const auto makeup = p[4] == 0. ? 1. : std::pow(10., 1.2 * p[4]);
         for (size_t i = 0; i < left.size(); ++i) {
             const auto peak = std::max(std::abs(left[i]), std::abs(right[i]));
             const auto target = peak <= limit ? 1 : std::pow(peak / limit, 1 / (1 + 15 * p[2]) - 1);
             gain = target + (gain - target) * (target < gain ? attack : decay);
-            left[i] *= static_cast<float>(gain);
-            right[i] *= static_cast<float>(gain);
+            const auto scale = static_cast<float>(gain * makeup);
+            left[i] *= scale;
+            right[i] *= scale;
         }
     }
 };

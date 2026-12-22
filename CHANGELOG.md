@@ -6,6 +6,8 @@
 
 - ANALYSIS-001 / #79 (partial): independently validated `transients` at 44.1 and 48 kHz (`tests/unit/transient_validation.cpp`), added an optional generic event list (capped at 4,096 events with `total` and `truncated`) to `ListeningAnalyzer`, and added `--events` to `kj-headless analyze ... --analyzers` reporting each event's frame and `TempoIndex` project tick while keeping output without `--events` byte-identical.
 
+- MIX-003 / #81 (partial): added 0 to +24 dB `makeup` gain (default 0 dB, sample-identical on earlier projects) to `kj.compressor`, added stereo-linked 4x oversampled true-peak look-ahead limiter `kj.limiter` (reporting look-ahead latency for PDC) and 4x oversampled waveshaping `kj.distortion` (`drive`, non-automatable `curve` choice Soft Clip / Hard Clip / Fold, `tone`, `output`) under `providers/native/`, leaving `kj.drive` unchanged.
+
 - #95: `kj_discover_operations` with one `operation` returns only that operation's schema and limits, without `instrumentTypes` or `effectTypes`, so its size no longer grows with registered providers; every reply lists its `sections`.
 
 - #98: live `automation.list` and MCP `kj_query` kind `automation` accept an optional `channel` (track, group or `0` for the master) that returns only that channel's lanes, also at checkpoints.
