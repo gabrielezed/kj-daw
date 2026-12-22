@@ -406,7 +406,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ", duration 1.." << max_tick << ", pitch 0..127, velocity 1..127; record must fit within maxRecordBytes; transaction capped at "
                 << max_bulk_notes << " created IDs)\""
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_notes
-                << ",\"maxTransactionNotes\":" << max_bulk_notes
+                << ",\"maxTransactionNotes\":" << max_bulk_notes << ",\"unit\":\"" << unit << "\""
                 << ",\"example\":\"0,480,60,100;480,480,64,90\"";
         } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;

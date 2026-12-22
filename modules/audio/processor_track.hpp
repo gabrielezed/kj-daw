@@ -62,8 +62,8 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
         const auto* provider = devices.processor_effect(slot.type);
         if (!provider) continue;
         if (plan.effect_lanes.size() == playback_max_effect_lanes)
-            throw Error(ErrorCode::limit, "effectLanes " + std::to_string(plan.effect_lanes.size() + 1) + " > " +
-                                              std::to_string(playback_max_effect_lanes));
+            throw RenderLimitError("effectLanes", std::to_string(plan.effect_lanes.size() + 1),
+                                   std::to_string(playback_max_effect_lanes));
         check_audio_stop(stop);
         prepare_boundaries(plan, project, looping);
         auto lane = activate_lane(owner, slot.id, *provider, devices.effective_effect(slot.state),
@@ -119,10 +119,9 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
                        std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames,
                        std::span<const ProcessorBinding> bindings) {
     if (plan.processors.size() >= 16)
-        throw Error(ErrorCode::limit, "processorTracks " + std::to_string(plan.processors.size() + 1) + " > 16");
+        throw RenderLimitError("processorTracks", std::to_string(plan.processors.size() + 1), "16");
     if (plan.tracks.size() == playback_max_tracks)
-        throw Error(ErrorCode::limit, "tracks " + std::to_string(plan.tracks.size() + 1) + " > " +
-                                          std::to_string(playback_max_tracks));
+        throw RenderLimitError("tracks", std::to_string(plan.tracks.size() + 1), std::to_string(playback_max_tracks));
     ProcessorTrack track;
     track.channel = static_cast<std::uint16_t>(plan.tracks.size());
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
@@ -135,9 +134,8 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
             if (begin == end) continue;
             if (active_frames && (begin < active_frames->first || begin >= active_frames->second)) continue;
             if (plan.voices.size() + plan.processor_notes >= limit)
-                throw Error(ErrorCode::limit, "soundingOccurrences " +
-                                                  std::to_string(plan.voices.size() + plan.processor_notes + 1) + " > " +
-                                                  std::to_string(limit));
+                throw RenderLimitError("soundingOccurrences", std::to_string(plan.voices.size() + plan.processor_notes + 1),
+                                       std::to_string(limit));
             const auto token = ++plan.processor_notes;
             track.events.push_back({begin, {0, data.pitch, data.velocity, token, true}});
             track.events.push_back({end, {0, data.pitch, 0, token, false}});
@@ -152,7 +150,7 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
     constexpr auto capacity = std::tuple_size_v<decltype(MixScratch::events)>;
     for (auto i = capacity; i < track.events.size(); ++i)
         if (track.events[i].frame - track.events[i - capacity].frame < playback_block)
-            throw Error(ErrorCode::limit, "blockEvents " + std::to_string(capacity + 1) + " > " + std::to_string(capacity));
+            throw RenderLimitError("blockEvents", std::to_string(capacity + 1), std::to_string(capacity));
 
     prepare_boundaries(plan, project, looping);
     check_audio_stop(stop);
@@ -161,10 +159,9 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
     const ProcessorTiming timing{track.lane->latency, track.lane->tail};
     const auto max_tail = std::uint64_t(plan.rate) * provider.post_note_seconds;
     if (timing.latency > playback_block)
-        throw Error(ErrorCode::limit, "processorLatency " + std::to_string(timing.latency) + " > " +
-                                          std::to_string(playback_block));
+        throw RenderLimitError("processorLatency", std::to_string(timing.latency), std::to_string(playback_block));
     if (timing.tail < 0 || static_cast<std::uint64_t>(timing.tail) > max_tail)
-        throw Error(ErrorCode::limit, "processorTail " + std::to_string(timing.tail) + " > " + std::to_string(max_tail));
+        throw RenderLimitError("processorTail", std::to_string(timing.tail), std::to_string(max_tail));
     plan.frames = std::max(plan.frames, track.events.back().frame + static_cast<std::uint64_t>(timing.tail));
     plan.tracks.push_back(id);
     plan.processors.push_back(std::move(track));
@@ -189,8 +186,8 @@ void check_combined_polyphony(const PlaybackPlan& plan, std::stop_token stop) {
         if (edge.second) ++active;
         else --active;
         if (active > playback_max_simultaneous)
-            throw Error(ErrorCode::limit, "simultaneousVoices " + std::to_string(active) + " > " +
-                                              std::to_string(playback_max_simultaneous));
+            throw RenderLimitError("simultaneousVoices", std::to_string(active),
+                                   std::to_string(playback_max_simultaneous));
     }
 }
 

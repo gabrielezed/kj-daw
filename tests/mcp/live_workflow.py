@@ -114,7 +114,7 @@ async def run(args):
             note = (await query("notes", base, parent=clip))["items"][0]
             chord_notes = (await query("notes", base, parent=chord))["items"]
             offline = json.loads(subprocess.check_output([args.headless, "discover"], cwd=args.headless.parent))
-            catalog = await invoke(writer, "discover_operations", session=session)
+            catalog = await invoke(writer, "discover_operations", session=session, timing=True)
             assert catalog["operations"] == [command["name"] for command in offline["commands"]]
             add_tempo = op("tempo.add-point", start=1920, milliBpm=132500)
             add_meter = op("meter.add-point", start=3840, numerator=3, denominator=4)

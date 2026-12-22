@@ -75,6 +75,7 @@ async def verify(exe, reports):
             device = await call(operator, "device_status", session=session)
             assert device["state"] == "uninitialized" and initial["positionTicks"] == 0
             assert initial["state"] == "stopped" and initial["positionSource"] == "requested"
+            assert initial["preparation"] == "device-not-opened", initial  # #116: nothing has failed yet.
             end = initial["extentTicks"]
             await control("seek", position_ticks=end + 1, error="invalid")
             faults = Faults(app.pid, session, "transport.read,transport.control")
@@ -85,6 +86,8 @@ async def verify(exe, reports):
             await control("seek", error="arguments")
             reply = await operator_play(operator, session)
             hardware = not reply.get("error")
+            attempted = (await status())["preparation"]
+            assert attempted != "device-not-opened" and (hardware or attempted == "device-unavailable"), attempted
             if hardware:
                 progressed = await until(lambda value: value["positionTicks"] > 70)
                 assert progressed["positionSource"] == "processed"

@@ -226,6 +226,38 @@ TEST_CASE("Audio worker enforces aggregate reservations and cancels queued or ru
 }
 } // namespace
 
+TEST_CASE("Failed audio jobs keep the reason and the exceeded limit", "[audio]") {
+    // 15 notes held for 120 s exceed the 60,000,000 note-frame budget, which only the worker can measure.
+    constexpr std::int64_t length = 60 * 4 * ticks_per_quarter;
+    MidiSource dense{{1}, "Dense", {length}, {}};
+    for (int i = 0; i < 15; ++i)
+        dense.notes.push_back({{static_cast<std::uint64_t>(10 + i)}, {{0}, {length}, static_cast<unsigned>(48 + i), 100}});
+    Project heavy{"Heavy", 120'000, 100, {{{1}, "T", {{{2}, "C", {0}, {length}, {1}}}}}, {std::move(dense)}, 2};
+    validate(heavy);
+    const auto source = std::make_shared<const Project>(std::move(heavy));
+    AudioJobs jobs(kj::test::devices());
+    jobs.submit_render("owner", "dense", {source, "session", 1, {}}, {48'000, {}});
+    const auto failed = finished(jobs, "dense", AudioJobKind::render);
+    REQUIRE(failed.state == AudioJobState::failed);
+    CHECK(failed.error == "limit");
+    CHECK(failed.error_limit == "noteFrames");
+    CHECK(failed.error_maximum == "60000000");
+    CHECK(failed.error_message == "noteFrames " + failed.error_actual + " > 60000000");
+
+    // A range past the project is refused at submission and names both ticks.
+    try {
+        jobs.submit_render("owner", "late", {source, "session", 1, {}},
+                           {48'000, TickRange{{length - 960}, {length + 960}}});
+        FAIL("Expected a range error");
+    } catch (const Error& error) {
+        CHECK(error.code == ErrorCode::invalid);
+        const std::string message(error.what());
+        CHECK(message.find(std::to_string(length + 960)) != std::string::npos);
+        CHECK(message.find("extent at tick " + std::to_string(length)) != std::string::npos);
+    }
+    CHECK(jobs.list("owner", AudioJobKind::render).size() == 1);
+}
+
 TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders", "[audio]") {
     Session session(score());
     const auto base = session.snapshot();
