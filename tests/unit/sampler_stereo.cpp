@@ -8,6 +8,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <random>
 
 namespace {
@@ -110,7 +112,7 @@ TEST_CASE("A stereo sample keeps its correlation through a production render", "
     const auto wide = render(*state.project);
     REQUIRE(wide.size() == samples.size());
     // Unity gain at centre: every frame matches the source within rounding.
-    for (std::size_t i = 0; i < wide.size(); i += 997) CHECK(std::abs(wide[i] - samples[i] * 32767) <= 1);
+    for (std::size_t i = 0; i < wide.size(); i += 997) CHECK(std::abs(wide[i] - samples[i] * 32767) <= 1.0f);
     CHECK(std::abs(correlation(wide)) < 0.05);
 
     const auto panned = session.commit(3, std::array<Command, 1>{SetTrackPan{track, -1000}}).state;

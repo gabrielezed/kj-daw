@@ -124,9 +124,7 @@ struct PreparedNote {
     // A note with two channels. Add writes the mono sum when `right` is empty.
     template<class Payload, void (*Add)(const Payload&, const void*, std::uint64_t, std::span<float>, std::span<float>) noexcept>
     static PreparedNote make_stereo(std::uint64_t frames, const Payload& payload, std::shared_ptr<const void> resource = {}) {
-        auto note = make<Payload, +[](const Payload& p, const void* owner, std::uint64_t offset, std::span<float> output) noexcept {
-            Add(p, owner, offset, output, {});
-        }>(frames, payload, std::move(resource));
+        auto note = make<Payload, add_sum<Payload, Add>>(frames, payload, std::move(resource));
         note.add_stereo_ = [](const PreparedNote& prepared, std::uint64_t offset, std::span<float> left,
                               std::span<float> right) noexcept {
             Payload local{};
@@ -154,6 +152,12 @@ struct PreparedNote {
     }
 
 private:
+    // The mono form of a stereo Add. A named function, because MSVC rejects a lambda as this template argument.
+    template<class Payload, void (*Add)(const Payload&, const void*, std::uint64_t, std::span<float>, std::span<float>) noexcept>
+    static void add_sum(const Payload& payload, const void* owner, std::uint64_t offset, std::span<float> output) noexcept {
+        Add(payload, owner, offset, output, {});
+    }
+
     std::array<std::byte, 64> data_{};
     void (*add_)(const PreparedNote&, std::uint64_t, std::span<float>) noexcept{};
     void (*add_stereo_)(const PreparedNote&, std::uint64_t, std::span<float>, std::span<float>) noexcept{};
