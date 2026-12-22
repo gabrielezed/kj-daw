@@ -50,7 +50,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 ## Device providers
 
 - Instruments: `kj.reference-sine` (0 parameters), `kj.poly-synth` (6 parameters), `kj.sampler` (22 parameters)
-- Effects: `kj.drive` (1 parameter), `kj.gate` (2 parameters), `kj.compressor` (4 parameters), `kj.filter` (3 parameters), `kj.eq` (3 parameters), `kj.delay` (3 parameters), `kj.reverb` (3 parameters)
+- Effects: `kj.drive` (1 parameter), `kj.gate` (2 parameters), `kj.compressor` (5 parameters), `kj.filter` (3 parameters), `kj.eq` (3 parameters), `kj.delay` (3 parameters), `kj.reverb` (3 parameters), `kj.limiter` (2 parameters), `kj.distortion` (4 parameters)
 - Windows x64 desktop builds add VST3 instruments and effects discovered at run time.
 
 ## Headless commands
@@ -73,11 +73,13 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS`
 - `kj-headless import-audio PROJECT WAV NAME [--report]`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
+- `kj-headless import-midi PROJECT MIDI OUTPUT [--report]`
+- `kj-headless export-midi PROJECT MIDI`
 - `kj-headless preview PROJECT BATCH [--report]`
 - `kj-headless apply PROJECT BATCH OUTPUT`
 - `kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]`
 - `kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]`
-- `kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B | --stems TRACK[,TRACK...]]`
+- `kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]`
 - `kj-headless graph PROJECT`
 - `kj-headless bench PROJECT`
 

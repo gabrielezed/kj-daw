@@ -598,7 +598,24 @@ void write_segment(std::ostream& out, const ListeningSegment& segment) {
     out << ",\"startFrame\":\"" << segment.frames.start << "\",\"endFrame\":\"" << segment.frames.end << "\",\"measures\":";
 }
 
-void write_body(std::ostream& out, const ListeningResult& result, std::span<const ListeningSegment> segments) {
+void write_events(std::ostream& out, const ListeningResult& result, const ListeningEventTiming& timing) {
+    out << '{';
+    for (std::size_t i = 0; i < result.events.size(); ++i) {
+        const auto& group = result.events[i];
+        out << (i ? "," : "") << std::quoted(group.analyzer) << ":{\"total\":" << group.total
+            << ",\"truncated\":" << (group.truncated ? "true" : "false") << ",\"items\":[";
+        for (std::size_t j = 0; j < group.frames.size(); ++j) {
+            const auto frame = group.frames[j];
+            const auto tick = timing.tempo->tick(SampleFrame{timing.start_frame + frame}).value;
+            out << (j ? "," : "") << "{\"frame\":" << frame << ",\"tick\":" << tick << '}';
+        }
+        out << "]}";
+    }
+    out << '}';
+}
+
+void write_body(std::ostream& out, const ListeningResult& result, std::span<const ListeningSegment> segments,
+                const ListeningEventTiming* events = nullptr) {
     out << "{\"analyzers\":[";
     for (std::size_t i = 0; i < result.analyzers.size(); ++i)
         out << (i ? "," : "") << "{\"id\":" << std::quoted(result.analyzers[i])
@@ -612,7 +629,12 @@ void write_body(std::ostream& out, const ListeningResult& result, std::span<cons
         write_measures(out, result.segments[i]);
         out << '}';
     }
-    out << "]}";
+    out << ']';
+    if (events && events->tempo) {
+        out << ",\"events\":";
+        write_events(out, result, *events);
+    }
+    out << '}';
 }
 
 } // namespace
@@ -708,6 +730,13 @@ ListeningResult ListeningStream::finish(std::span<const ListeningSegment> segmen
         append(result.whole, analyzer->measure(prepared.get(), whole, frames_));
         for (std::size_t i = 0; i < segments.size(); ++i)
             append(result.segments[i], analyzer->measure(prepared.get(), segments[i].frames, frames_));
+        if (analyzer->events) {
+            auto frames = analyzer->events(prepared.get(), whole, frames_);
+            const auto total = frames.size();
+            const bool truncated = total > listening_max_events;
+            if (truncated) frames.resize(listening_max_events);
+            result.events.push_back({analyzer->id, std::move(frames), total, truncated});
+        }
         result.analyzers.push_back(analyzer->id);
     }
     accumulators_.clear();
@@ -743,16 +772,18 @@ ListeningResult listen(const OfflineAudio& audio, std::span<const ListeningAnaly
     return stream.finish(segments);
 }
 
-void write_listening(std::ostream& out, const ListeningResult& result, std::span<const ListeningSegment> segments) {
-    write_body(out, result, segments);
+void write_listening(std::ostream& out, const ListeningResult& result, std::span<const ListeningSegment> segments,
+                     const ListeningEventTiming* events) {
+    write_body(out, result, segments, events);
 }
 
 void write_listening_comparison(std::ostream& out, const ListeningResult& a, std::span<const ListeningSegment> a_segments,
-                                const ListeningResult& b, std::span<const ListeningSegment> b_segments) {
+                                const ListeningResult& b, std::span<const ListeningSegment> b_segments,
+                                const ListeningEventTiming* a_events, const ListeningEventTiming* b_events) {
     out << "{\"a\":";
-    write_body(out, a, a_segments);
+    write_body(out, a, a_segments, a_events);
     out << ",\"b\":";
-    write_body(out, b, b_segments);
+    write_body(out, b, b_segments, b_events);
     out << ",\"delta\":{\"whole\":";
     write_measures(out, deltas(a.whole, b.whole));
     const bool aligned = a_segments.size() == b_segments.size() &&
@@ -771,7 +802,7 @@ void write_listening_comparison(std::ostream& out, const ListeningResult& a, std
 }
 
 void write_listening_stems(std::ostream& out, const ListeningResult& mix, std::span<const ListeningStem> stems,
-                           std::span<const ListeningSegment> segments) {
+                           std::span<const ListeningSegment> segments, const ListeningEventTiming* events) {
     const auto level = [](const ListeningResult& result, const Band& band) -> std::optional<double> {
         const auto name = "bands." + std::string(band.name);
         const auto found = std::ranges::find(result.whole, name, &Measure::name);
@@ -788,12 +819,12 @@ void write_listening_stems(std::ostream& out, const ListeningResult& mix, std::s
         out << '}';
     };
     out << "{\"mix\":";
-    write_body(out, mix, segments);
+    write_body(out, mix, segments, events);
     out << ",\"stems\":[";
     for (std::size_t i = 0; i < stems.size(); ++i) {
         out << (i ? "," : "") << "{\"track\":" << stems[i].track << ",\"name\":" << std::quoted(stems[i].name)
             << ",\"listening\":";
-        write_body(out, stems[i].result, segments);
+        write_body(out, stems[i].result, segments, events);
         if (has_bands) {
             out << ",\"contributionDb\":";
             write_difference(stems[i].result, mix);

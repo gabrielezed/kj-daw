@@ -1,4 +1,5 @@
 #include <kj/api.hpp>
+#include <kj/midi_file.hpp>
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
 #include <kj/listening.hpp>
@@ -10,6 +11,7 @@
 #include <kj/asset_media.hpp>
 #include <kj/wave_export.hpp>
 
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <csignal>
@@ -46,11 +48,13 @@ constexpr auto usage =
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
+    "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
+    "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
     "kj-headless graph PROJECT\n"
     "kj-headless bench PROJECT\n";
 
@@ -209,17 +213,18 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         index = 4;
     }
     std::optional<std::string> list, compare, stems;
-    bool bars{};
+    bool bars{}, events{};
     for (; index < args.size(); ++index) {
         const auto& option = args[index];
         if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
         else if (option == "--bars" && !bars) bars = true;
+        else if (option == "--events" && !events) events = true;
         else if (option == "--analyzers" && !list && index + 1 < args.size()) list = args[++index];
         else if (option == "--compare" && !compare && !stems && index + 1 < args.size()) compare = args[++index];
         else if (option == "--stems" && !stems && !compare && index + 1 < args.size()) stems = args[++index];
         else throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete analyze option: " + option);
     }
-    if (!list) throw Error(ErrorCode::invalid, "--bars, --compare and --stems need --analyzers");
+    if (!list) throw Error(ErrorCode::invalid, "--bars, --events, --compare and --stems need --analyzers");
     const auto analyzers = parse_listening_analyzers(*list);
     // Production stereo streams block by block, so it is bounded by the local export limit rather than the
     // retained 120-second analysis cap. The mono reference render stays retained.
@@ -233,6 +238,12 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     };
     const auto project = load_project(path(args[1]));
     const auto mix = measure(project, config);
+    std::optional<TempoIndex> mix_tempo;
+    std::optional<ListeningEventTiming> mix_events;
+    if (events) {
+        mix_tempo.emplace(project.tempos, mix.sample_rate);
+        mix_events.emplace(ListeningEventTiming{&*mix_tempo, mix.start_frame});
+    }
     std::cout << std::setprecision(10) << "{\"renderer\":\""
               << (config.production_stereo ? "native-stereo" : "reference-sine")
               << "\",\"rendererVersion\":1,\"sampleRateHz\":" << mix.sample_rate
@@ -266,16 +277,24 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
             measured.push_back({track.value, found->name, measure(*candidate, stem_config).result});
         }
         std::cout << "\"stems\":";
-        write_listening_stems(std::cout, mix.result, measured, mix.segments);
+        write_listening_stems(std::cout, mix.result, measured, mix.segments, mix_events ? &*mix_events : nullptr);
     } else if (compare) {
-        const auto other = measure(load_project(path(*compare)), config);
+        const auto other_project = load_project(path(*compare));
+        const auto other = measure(other_project, config);
         if (other.frames != mix.frames)
             throw Error(ErrorCode::invalid, "Compared renders must have the same length; pass the same tick range");
+        std::optional<TempoIndex> other_tempo;
+        std::optional<ListeningEventTiming> other_events;
+        if (events) {
+            other_tempo.emplace(other_project.tempos, other.sample_rate);
+            other_events.emplace(ListeningEventTiming{&*other_tempo, other.start_frame});
+        }
         std::cout << "\"comparison\":";
-        write_listening_comparison(std::cout, mix.result, mix.segments, other.result, other.segments);
+        write_listening_comparison(std::cout, mix.result, mix.segments, other.result, other.segments,
+                                   mix_events ? &*mix_events : nullptr, other_events ? &*other_events : nullptr);
     } else {
         std::cout << "\"listening\":";
-        write_listening(std::cout, mix.result, mix.segments);
+        write_listening(std::cout, mix.result, mix.segments, mix_events ? &*mix_events : nullptr);
     }
     std::cout << "}\n";
 }
@@ -346,6 +365,50 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 4 && op == "restore-audio") {
         ProjectStorage project(path(args[1]));
         project.restore_asset({number(args[2])}, AssetMedia::import(path(args[3])));
+    } else if (op == "import-midi" && (size == 4 || (size == 5 && args[4] == "--report"))) {
+        const auto project_path = path(args[1]);
+        const auto midi_path = path(args[2]);
+        const auto output_path = path(args[3]);
+        if (same_file(project_path, output_path) || same_file(midi_path, output_path))
+            throw Error(ErrorCode::invalid, "Import MIDI requires a separate output file");
+        std::ifstream midi_file(midi_path, std::ios::binary);
+        if (!midi_file) throw Error(ErrorCode::io, "Cannot open MIDI file");
+        std::vector<std::uint8_t> midi_bytes;
+        std::array<char, 16384> buffer{};
+        while (midi_file.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || midi_file.gcount() > 0) {
+            const auto got = static_cast<std::size_t>(midi_file.gcount());
+            if (midi_bytes.size() + got > midi_max_file_bytes)
+                throw Error(ErrorCode::limit,
+                            "MIDI file size exceeds limit of " + std::to_string(midi_max_file_bytes) + " bytes");
+            midi_bytes.insert(midi_bytes.end(), reinterpret_cast<const std::uint8_t*>(buffer.data()),
+                              reinterpret_cast<const std::uint8_t*>(buffer.data() + got));
+        }
+        if (midi_file.bad()) throw Error(ErrorCode::io, "Failed reading MIDI file");
+        Session session(load_project(project_path), devices, application_media_services());
+        const auto report = import_midi_file(session, midi_bytes);
+        save_project(output_path, *session.snapshot().project);
+        if (size == 5) {
+            write_midi_import_report(std::cout, report);
+            std::cout << '\n';
+        }
+    } else if (size == 3 && op == "export-midi") {
+        const auto project_path = path(args[1]);
+        const auto midi_path = path(args[2]);
+        if (same_file(project_path, midi_path))
+            throw Error(ErrorCode::invalid, "Export MIDI requires a separate output file");
+        if (std::filesystem::exists(midi_path))
+            throw Error(ErrorCode::conflict, "Output MIDI file already exists");
+        const auto bytes = write_midi_file(load_project(project_path));
+        std::ofstream out(midi_path, std::ios::binary);
+        if (!out) throw Error(ErrorCode::io, "Cannot open output MIDI file");
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        out.flush();
+        if (!out) {
+            out.close();
+            std::error_code ignored;
+            std::filesystem::remove(midi_path, ignored);
+            throw Error(ErrorCode::io, "Failed writing output MIDI file");
+        }
     } else if (op == "recover" && (size == 3 || size == 4)) {
         const auto& choice = args[2];
         if (size == 3 && choice == "status") {

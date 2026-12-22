@@ -543,3 +543,69 @@ func TestAssetImportWorkflow(t *testing.T) {
 		t.Fatalf("unexpected import receipt: %#v", got)
 	}
 }
+
+func TestActionableArgumentErrors(t *testing.T) {
+	p := start(t, "normal")
+	p.authorize()
+	// Batch: wrong type on field inside batch includes zero-based command index.
+	out := p.call("preview_transaction", obj{
+		"session": session,
+		"base":    "7",
+		"operations": []any{
+			obj{"name": "tracks.add", "fields": obj{"name": "Bass"}},
+			obj{"name": "future.change", "fields": obj{"z": "not-an-int", "a": "hi"}},
+		},
+	}, "arguments")
+	errObj := dict(out["error"])
+	details := dict(errObj["details"])
+	msg := get(errObj, "message")
+	if details["command"] != json.Number("1") || details["operation"] != "future.change" || details["field"] != "z" ||
+		details["received"] != `"not-an-int"` || get(details, "expected") == "" {
+		t.Fatalf("unexpected batch wrong-type details: %#v", errObj)
+	}
+	if !strings.Contains(msg, "command 1") || !strings.Contains(msg, "future.change") || !strings.Contains(msg, "z") {
+		t.Fatalf("unexpected batch wrong-type message: %q", msg)
+	}
+
+	// Batch: unknown operation keeps code "method" and includes command index.
+	out = p.call("preview_transaction", obj{
+		"session": session,
+		"base":    "7",
+		"operations": []any{
+			obj{"name": "future.missing", "fields": obj{}},
+		},
+	}, "method")
+	errObj = dict(out["error"])
+	details = dict(errObj["details"])
+	if details["command"] != json.Number("0") || details["operation"] != "future.missing" || details["field"] != "name" {
+		t.Fatalf("unexpected unknown-operation details: %#v", errObj)
+	}
+
+	// Non-batch: wrong type on base omits command index.
+	out = p.call("query", obj{"session": session, "kind": "tracks", "base": 7}, "arguments")
+	errObj = dict(out["error"])
+	details = dict(errObj["details"])
+	if _, hasCmd := details["command"]; hasCmd || details["operation"] != "tracks.list" || details["field"] != "base" || details["received"] != "7" {
+		t.Fatalf("unexpected non-batch details: %#v", errObj)
+	}
+
+	// Non-batch: unknown tool field omits command index.
+	out = p.call("query", obj{"session": session, "kind": "tracks", "base": "7", "bogus": 1}, "arguments")
+	errObj = dict(out["error"])
+	details = dict(errObj["details"])
+	if _, hasCmd := details["command"]; hasCmd || details["field"] != "bogus" || details["received"] != "1" {
+		t.Fatalf("unexpected unknown-field details: %#v", errObj)
+	}
+
+	// Sensitive unknown fields (such as ticket) must never echo their value.
+	out = p.call("connect", obj{"endpoint": "remote", "ticket": "sensitive-marker"}, "arguments")
+	raw, _ := json.Marshal(out)
+	if strings.Contains(string(raw), "sensitive-marker") {
+		t.Fatalf("sensitive field value echoed in error: %s", raw)
+	}
+	errObj = dict(out["error"])
+	details = dict(errObj["details"])
+	if details["field"] != "ticket" || details["received"] != "[redacted]" {
+		t.Fatalf("unexpected redacted details: %#v", errObj)
+	}
+}

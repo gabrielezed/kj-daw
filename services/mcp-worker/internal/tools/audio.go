@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -37,15 +38,25 @@ func (c *catalog) submission(method obj) *definition {
 		}
 	}
 	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
+		opName := get(method, "name")
 		var records []string
 		var parts []string
-		value := func(key string) string {
+		encodeField := func(key string) (string, live.Error) {
 			f := fields[key]
 			v := a[key]
 			if v == nil {
 				v = f["default"]
 			}
-			return encode(get(f, "type"), v)
+			if v == nil {
+				return "", argError("arguments", nil, opName, key, "", describeField(f),
+					fmt.Sprintf("missing required field %q", key))
+			}
+			encoded := encode(get(f, "type"), v)
+			if encoded == "" {
+				return "", argError("arguments", nil, opName, key, formatReceived(v), describeField(f),
+					fmt.Sprintf("invalid value for field %q", key))
+			}
+			return encoded, nil
 		}
 		unit := "frame"
 		if fields["source"] != nil {
@@ -53,14 +64,15 @@ func (c *catalog) submission(method obj) *definition {
 			source := "revision"
 			if a["operations"] != nil {
 				var e live.Error
-				records, e = c.batch(fields["operations"], a["operations"])
+				records, e = c.batch(opName, "operations", fields["operations"], a["operations"])
 				if e != nil {
 					return nil, e
 				}
 				source = "candidate"
 			}
 			if a["profile"] != nil && !slices.Contains(list(c.audio["renderProfiles"]), a["profile"]) {
-				return nil, bad()
+				return nil, argError("arguments", nil, opName, "profile", formatReceived(a["profile"]),
+					describeSchema(d.props["profile"]), `invalid value for field "profile"`)
 			}
 			if a["profile"] == "production-stereo" {
 				source += "-stereo"
@@ -69,45 +81,103 @@ func (c *catalog) submission(method obj) *definition {
 				source = "checkpoint-" + source
 			}
 			if !slices.Contains(list(fields["source"]["enum"]), any(source)) {
-				return nil, bad()
+				return nil, argError("arguments", nil, opName, "profile", formatReceived(source),
+					describeField(fields["source"]), "unsupported render source combination")
 			}
-			parts = append(parts, source, value("base"), value("sample_rate_hz"))
+			base, e := encodeField("base")
+			if e != nil {
+				return nil, e
+			}
+			rate, e := encodeField("sample_rate_hz")
+			if e != nil {
+				return nil, e
+			}
+			parts = append(parts, source, base, rate)
 		} else {
-			parts = append(parts, value("render_id"), value("waveform_bins"))
-		}
-		if r := a[unit+"_range"]; r != nil {
-			bounds := dict(r)
-			if len(bounds) != 2 {
-				return nil, bad()
+			renderID, e := encodeField("render_id")
+			if e != nil {
+				return nil, e
 			}
-			parts = append(parts, unit+"s", numeric(bounds["start"]), numeric(bounds["end"]))
+			bins, e := encodeField("waveform_bins")
+			if e != nil {
+				return nil, e
+			}
+			parts = append(parts, renderID, bins)
+		}
+		rangeKey := unit + "_range"
+		if r := a[rangeKey]; r != nil {
+			bounds := dict(r)
+			if bounds == nil {
+				return nil, argError("arguments", nil, opName, rangeKey, formatReceived(r),
+					`object with integer "start" and "end"`, fmt.Sprintf("invalid value for field %q", rangeKey))
+			}
+			extra := []string{}
+			for key := range bounds {
+				if key != "start" && key != "end" {
+					extra = append(extra, key)
+				}
+			}
+			if len(extra) > 0 {
+				slices.Sort(extra)
+				return nil, argError("arguments", nil, opName, rangeKey+"."+extra[0], formatReceived(bounds[extra[0]]),
+					`only "start" and "end"`, fmt.Sprintf("unknown field %q", extra[0]))
+			}
+			start, end := numeric(bounds["start"]), numeric(bounds["end"])
+			if start == "" {
+				return nil, argError("arguments", nil, opName, rangeKey+".start", formatReceived(bounds["start"]),
+					"integer", `missing or invalid field "start"`)
+			}
+			if end == "" {
+				return nil, argError("arguments", nil, opName, rangeKey+".end", formatReceived(bounds["end"]),
+					"integer", `missing or invalid field "end"`)
+			}
+			parts = append(parts, unit+"s", start, end)
 		} else {
 			parts = append(parts, "full")
 		}
 		if a["checkpoint"] != nil {
-			parts = append(parts, value("checkpoint"))
+			checkpoint, e := encodeField("checkpoint")
+			if e != nil {
+				return nil, e
+			}
+			parts = append(parts, checkpoint)
 		}
 		if _, ok := a["bars"].(bool); !ok && a["bars"] != nil {
-			return nil, bad()
+			return nil, argError("arguments", nil, opName, "bars", formatReceived(a["bars"]),
+				"boolean", `invalid value for field "bars"`)
 		}
 		if a["analyzers"] != nil {
-			parts = append(parts, "analyzers", value("analyzers"))
+			analyzers, e := encodeField("analyzers")
+			if e != nil {
+				return nil, e
+			}
+			parts = append(parts, "analyzers", analyzers)
 			if a["bars"] == true {
 				parts = append(parts, "bars")
 			}
 			if a["compare_render_id"] != nil {
-				parts = append(parts, "compare", value("compare_render_id"))
+				compareID, e := encodeField("compare_render_id")
+				if e != nil {
+					return nil, e
+				}
+				parts = append(parts, "compare", compareID)
 			}
 			if a["stems"] != nil {
-				parts = append(parts, "stems", value("stems"))
+				stems, e := encodeField("stems")
+				if e != nil {
+					return nil, e
+				}
+				parts = append(parts, "stems", stems)
 			}
-		} else if a["bars"] == true || a["compare_render_id"] != nil || a["stems"] != nil {
-			return nil, bad()
+		} else {
+			for _, dependent := range []string{"bars", "compare_render_id", "stems"} {
+				if (dependent == "bars" && a["bars"] == true) || (dependent != "bars" && a[dependent] != nil) {
+					return nil, argError("arguments", nil, opName, dependent, formatReceived(a[dependent]),
+						`requires "analyzers" to be set`, fmt.Sprintf("field %q requires \"analyzers\"", dependent))
+				}
+			}
 		}
-		if slices.Contains(parts, "") {
-			return nil, bad()
-		}
-		return c.client.Call(ctx, c.client.Session(), get(method, "name"), strings.Join(parts, " "), records, get(method, "sequence"))
+		return c.client.Call(ctx, c.client.Session(), opName, strings.Join(parts, " "), records, get(method, "sequence"))
 	}
 	return d
 }
