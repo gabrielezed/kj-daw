@@ -54,6 +54,23 @@ var failure(std::uint64_t id, std::string_view code, const char* message, const 
         {"error", error}});
 }
 
+// Adds which command of the batch failed, and the field when one could not be read.
+var failure(std::uint64_t id, const Error& source, std::span<const Command> commands = {}) {
+    const auto error = locate_error(source, commands);
+    var details;
+    if (error.fault && !error.fault->operation.empty()) {
+        const auto text = [](const std::string& value) { return juce::String::fromUTF8(value.data(), static_cast<int>(value.size())); };
+        details = object({{"command", static_cast<int>(error.fault->index)}, {"operation", text(error.fault->operation)}});
+        auto& fields = *details.getDynamicObject();
+        if (!error.fault->field.empty()) {
+            fields.setProperty("field", text(error.fault->field));
+            fields.setProperty("expected", text(error.fault->expected));
+        }
+        if (!error.fault->received.empty()) fields.setProperty("received", text(error.fault->received));
+    }
+    return failure(id, code_name(error.code), error.what(), nullptr, details);
+}
+
 var success(std::uint64_t id, var result) {
     return object({{"protocol", int(protocol)}, {"id", number(id)}, {"ok", true}, {"result", result}});
 }
@@ -969,7 +986,7 @@ std::string LiveSession::receive(std::string bytes, std::uint32_t pid, const pla
         }
         reply = future.get();
     } catch (const Error& error) {
-        reply = failure(request.id, code_name(error.code), error.what());
+        reply = failure(request.id, error);
     } catch (const LiveError& error) {
         reply = failure(request.id, error.code, error.message.c_str(), error.reason, error.details);
     } catch (const std::exception&) {
@@ -989,7 +1006,7 @@ void LiveSession::tick() {
         synchronize();
         if (job) job->result.set_value(dispatch(job->request));
     } catch (const Error& error) {
-        if (job) job->result.set_value(failure(job->request.id, code_name(error.code), error.what()));
+        if (job) job->result.set_value(failure(job->request.id, error, job->request.commands));
     } catch (const LiveError& error) {
         if (job) job->result.set_value(failure(job->request.id, error.code, error.message.c_str(), error.reason, error.details));
     } catch (const std::exception&) {
@@ -1148,6 +1165,7 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
 }
 
 juce::var LiveSession::dispatch(const Request& r) {
+    constexpr auto approval_seconds = static_cast<int>(std::chrono::seconds(approval_window).count());
     const auto reply = [&r](var result) {
         if (!r.checkpoint.empty() && r.method != history_invoke)
             result.getDynamicObject()->setProperty("checkpoint", juce::String(r.checkpoint));
@@ -1162,11 +1180,15 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == request_access || r.method == request_scopes) {
         if (pairing || grants.size() >= 4) throw LiveError{"busy", "No pairing slot is available"};
         pairing = Pairing{platform::LocalPipe::random_id(), r.label, r.pid, r.scopes};
-        pairing_deadline = grant_now() + 60s;
-        return reply(object({{"ticket", juce::String(pairing->ticket)}, {"approvalSeconds", 60}}));
+        pairing_deadline = grant_now() + approval_window;
+        return reply(object({{"ticket", juce::String(pairing->ticket)}, {"approvalSeconds", approval_seconds}}));
     }
-    if (pairing && same_ticket(r.credential, pairing->ticket))
-        throw LiveError{"pending", "Awaiting musician approval"};
+    if (pairing && same_ticket(r.credential, pairing->ticket)) {
+        // The requester can withdraw its own request, which frees the pairing slot at once.
+        if (r.method != disconnect) throw LiveError{"pending", "Awaiting musician approval"};
+        pairing.reset();
+        return reply(object({{"disconnected", true}}));
+    }
     const auto found = std::ranges::find_if(grants, [&](const Grant& grant) {
         return same_ticket(grant.client.ticket, r.credential);
     });
@@ -1204,8 +1226,8 @@ juce::var LiveSession::dispatch(const Request& r) {
         import_request = std::make_unique<PendingImport>(PendingImport{
             {import_id, grant.client.label, grant.client.pid, absolute_path, info.bytes, info.format, r.name_arg},
             grant.client.ticket, r.base, std::move(staged)});
-        import_deadline = grant_now() + 60s;
-        return reply(object({{"state", "pending"}, {"importId", juce::String(import_id)}, {"approvalSeconds", 60},
+        import_deadline = grant_now() + approval_window;
+        return reply(object({{"state", "pending"}, {"importId", juce::String(import_id)}, {"approvalSeconds", approval_seconds},
             {"path", juce::String::fromUTF8(absolute_path.c_str(), static_cast<int>(absolute_path.size()))},
             {"bytes", static_cast<juce::int64>(info.bytes)}, {"format", juce::String(info.format)},
             {"name", juce::String::fromUTF8(r.name_arg.c_str(), static_cast<int>(r.name_arg.size()))}}));
@@ -1623,7 +1645,7 @@ juce::var LiveSession::dispatch(const Request& r) {
                 {"createdSources", serialize_ids(edited.created_sources)}, {"createdTiming", serialize_ids(edited.created_timing)},
                 {"createdAssets", serialize_ids(edited.created_assets)}}));
         } catch (const Error& error) {
-            grant.last_response = failure(r.id, code_name(error.code), error.what());
+            grant.last_response = failure(r.id, error, r.commands);
         }
         return grant.last_response;
     }
@@ -1708,7 +1730,7 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
             }
             grant.audio_response = reply(describe_job(admitted));
         } catch (const Error& error) {
-            grant.audio_response = failure(r.id, code_name(error.code), error.what());
+            grant.audio_response = failure(r.id, error, r.commands);
         } catch (const AudioBusy&) {
             grant.audio_response = failure(r.id, "busy", "The audio job capacity is exhausted");
         }

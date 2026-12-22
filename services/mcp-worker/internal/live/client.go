@@ -133,7 +133,9 @@ func (c *Client) Connect(ctx context.Context, endpoint string, scopes any) (Obje
 		return nil, e
 	}
 	ticket, _ := reply["ticket"].(string)
-	if !digest.MatchString(ticket) || reply["approvalSeconds"] != json.Number("60") {
+	// The desktop owns the approval window and reports it.
+	window, _ := reply["approvalSeconds"].(json.Number)
+	if seconds, err := window.Int64(); err != nil || seconds < 1 || !digest.MatchString(ticket) {
 		return nil, Fail("response")
 	}
 	c.session, c.ticket, c.state = session, ticket, "pending"

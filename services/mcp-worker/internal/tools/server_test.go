@@ -95,7 +95,10 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		if d.mode == "legacy" || strings.HasSuffix(d.mode, "Version") || d.mode == "protocol" {
 			panic("consent requested despite incompatible hello")
 		}
-		out = obj{"ticket": secret, "approvalSeconds": 60}
+		out = obj{"ticket": secret, "approvalSeconds": 300}
+		if d.mode == "window" {
+			out["approvalSeconds"] = 0
+		}
 		d.pending = true
 	case "session.describe":
 		if d.pending {
@@ -377,6 +380,19 @@ func TestNegotiation(t *testing.T) {
 	if len(p.tools()) != 5 {
 		t.Fatal("incompatible methods published")
 	}
+}
+
+func TestApprovalWindowComesFromTheDesktop(t *testing.T) {
+	p := start(t, "normal")
+	if got := p.call("connect", obj{"endpoint": endpoint}, ""); got["approvalSeconds"] != json.Number("300") {
+		t.Fatalf("worker altered the approval window: %#v", got)
+	}
+	// Withdrawing a pending request lets the next one start at once.
+	if got := p.call("disconnect", obj{}, ""); got["desktopGrantRevoked"] != true {
+		t.Fatalf("pending request was not withdrawn: %#v", got)
+	}
+	p.call("connect", obj{"endpoint": endpoint}, "")
+	start(t, "window").call("connect", obj{"endpoint": endpoint}, "response")
 }
 
 func TestScopedPairingAndLoss(t *testing.T) {

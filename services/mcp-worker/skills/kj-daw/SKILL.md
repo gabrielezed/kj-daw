@@ -16,7 +16,7 @@ The `kj` MCP server is the standalone `kj-mcp` executable. It talks to one open 
    - importing local audio files: add `assets.import` (requires `project.write` and `project.read`; every file still requires musician confirmation in KJ)
    - playback: `transport.read`, and `transport.control` to play, pause, stop or seek
    - audio: `audio.render` and `audio.analyze` for temporary renders and measurements
-3. Tell the musician to open **Session → Review Connection Request** and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending, because it expires after 60 seconds.
+3. Tell the musician to click **Review Connection** in the KJ footer (or **Session → Review Connection Request**) and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending. It expires after `approvalSeconds` (five minutes); `kj_disconnect` withdraws it.
 
 ## Read before you write
 
@@ -38,7 +38,7 @@ The `kj` MCP server is the standalone `kj-mcp` executable. It talks to one open 
 3. Commit with `kj_commit_transaction`, using the same base and operations, only when the musician asked for the change. Each commit is one undo step in KJ. When a change needs several commits, give each the same short `step` name (for example "Agent arrangement"): consecutive commits with that name undo together, and KJ shows the name. An edit by the musician, an undo or a reconnection closes the step.
 4. If you need IDs from a step (a new track or clip), commit that step first, read the returned `created` IDs and the new revision, then plan the next batch.
 5. On `conflict`, re-read status and the affected pages, then plan again. Never retry on an old base.
-6. On `arguments` or `method`, read `details`: `command` (zero-based index in the batch), `operation`, `field`, `received` and `expected`. Correct that field and preview again instead of resending the same batch.
+6. When an error has `details` with a `command`, read them: `command` (zero-based index in the batch), `operation`, `field`, `received` and `expected`. Correct that field and preview again instead of resending the same batch.
 7. On `uncertain`, call `kj_session_status`, inspect the material, then `kj_resolve_write` with `discard` or an explicit `retry`.
 8. `kj_undo` and `kj_redo` move the musician's shared history and need the current base.
 

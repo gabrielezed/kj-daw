@@ -84,6 +84,9 @@ try {
     Denied-Kj (Invoke-KjLiveFrame $endpoint 'KJ-LIVE 1 bad session.hello - -') 'format'
     Denied-Kj (Invoke-KjLiveFrame $endpoint ('x' * 72000)) 'limit'
 
+    $withdrawn = Request-KjLiveAccess $endpoint 'KJ verification withdrawn request'
+    Assert-Kj (Invoke-KjLive @withdrawn -Method 'session.disconnect').ok 'A pending request could not be withdrawn.'
+    Denied-Kj (Invoke-KjLive @withdrawn -Method 'session.describe') 'unauthorized'
     $read = Request-KjLiveAccess $endpoint 'KJ verification reader'
     Denied-Kj (Invoke-KjLive @read -Method 'session.describe') 'pending'
     Step-Kj 'read'

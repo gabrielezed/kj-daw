@@ -271,6 +271,14 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     addChildComponent(export_status);
     addChildComponent(export_progress);
     addChildComponent(export_cancel);
+#ifdef _WIN32
+    addChildComponent(live_request);
+    live_request.setComponentID("live-request");
+    live_request.setTitle("Pending local access request");
+    live_request.setTooltip("An application is waiting for your answer. Click to review the request.");
+    live_request.setToggleState(true, juce::dontSendNotification);
+    live_request.onClick = [this] { dispatch(live.pending() ? live_review : live_review_import); };
+#endif
     export_status.setTitle("Export status");
     export_progress.setTitle("Export progress");
     export_cancel.onClick = [this] { cancel_wave_export(); };
@@ -587,6 +595,9 @@ void Workspace::resized() {
 
     audio_button.setBounds(transport_row.removeFromRight(75).reduced(2, 1));
     device_label.setBounds(footer.removeFromRight(std::min(getWidth() / 2, 380)).reduced(10, 0));
+#ifdef _WIN32
+    if (live_request.isVisible()) live_request.setBounds(footer.removeFromLeft(170).reduced(6, 2));
+#endif
     status.setBounds(footer.reduced(10, 0));
     if (export_busy) {
         auto row = bounds.removeFromBottom(export_row_size).reduced(8, 3);
@@ -896,6 +907,7 @@ void Workspace::timerCallback() {
         live_status = connection_status;
         update_title();
     }
+    show_live_request();
 #endif
     transport.update(state.view.project);
     transport.collect();
@@ -1531,6 +1543,16 @@ void Workspace::stop_live() {
 }
 
 #ifdef _WIN32
+// A footer button while a request waits for the musician. It only opens the review dialog.
+void Workspace::show_live_request() {
+    const bool connection = live.pending().has_value();
+    const bool waiting = connection || live.pending_import().has_value();
+    if (waiting) live_request.setButtonText(connection ? "Review Connection" : "Review Audio Import");
+    if (live_request.isVisible() == waiting) return;
+    live_request.setVisible(waiting);
+    resized();
+}
+
 void Workspace::review_connection() {
     const auto request = live.pending();
     if (!request) return;

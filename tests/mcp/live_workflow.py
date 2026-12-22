@@ -74,6 +74,9 @@ async def run(args):
             listing = await invoke(reader, "list_sessions")
             assert {endpoint, second} <= {value["endpoint"] for value in listing["endpoints"]}, listing
             assert (await invoke(reader, "session_status"))["state"] == "disconnected"
+            withdrawn = await invoke(reader, "connect", endpoint=endpoint)
+            assert withdrawn["approvalSeconds"] == 300, withdrawn
+            assert (await invoke(reader, "disconnect"))["desktopGrantRevoked"]
             denied = await invoke(reader, "connect", endpoint=endpoint)
             assert "ticket" not in denied
             assert (await invoke(reader, "session_status"))["state"] == "pending"
@@ -172,6 +175,9 @@ async def run(args):
                     batch = [*prerequisites.get(command["name"], ()), edit]
                     assert (await transaction(writer, base, batch, preview=True))["revision"] == base
             assert (await status())["revision"] == base
+            refused = await transaction(writer, base, [tone_edit, op("clips.remove", clip="999999")], error="missing")
+            assert refused["error"]["details"] == {"command": 1, "operation": "clips.remove"}, refused
+            assert refused["error"]["message"].startswith("command 1 (clips.remove): "), refused
             await transaction(writer, base, [op("midi.unknown", note="3")], error="method")
             await transaction(writer, base, [op("tracks.add", name="name\nmidi.remove-note 3")], error="arguments")
             await transaction(writer, base, [tone_edit] * 65, error="arguments")

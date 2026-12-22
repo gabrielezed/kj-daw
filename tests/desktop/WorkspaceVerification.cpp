@@ -2210,7 +2210,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             });
             checkpoint("timeout-import", [&] {
                 require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected pending import to time out");
-                live.advance_grant_clock(2min);
+                live.advance_grant_clock(LiveSession::approval_window + 1min);
                 live.tick();
                 require(!live.pending_import().has_value(), "Pending import did not expire");
             });
@@ -2634,7 +2634,9 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         if (mode == "--verify-mcp") checkpoint("deny", [&] {
             const auto pending = live.pending();
             require(pending.has_value(), "Expected an IPC pairing request to deny");
+            require(wait([&] { return live_request.isVisible(); }, 2s), "A pending request is not visible in the main window");
             live.decide(pending->ticket, false, false);
+            require(wait([&] { return !live_request.isVisible(); }, 2s), "An answered request is still announced");
         });
         checkpoint("read", [&] { approve(false); });
         checkpoint("write-a", [&] { approve(true); });
@@ -2730,7 +2732,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         checkpoint("revoke", [&] { dispatch(live_revoke); });
         checkpoint("expiring", [&] { approve(false); });
         checkpoint("expire-grant", [&] { live.advance_grant_clock(31min); });
-        checkpoint("expire-pairing", [&] { live.advance_grant_clock(2min); });
+        checkpoint("expire-pairing", [&] { live.advance_grant_clock(LiveSession::approval_window + 1min); });
         checkpoint("final-write", [&] { approve(true); });
         checkpoint("shutdown", [&] {
             const auto before = state.view.revision;

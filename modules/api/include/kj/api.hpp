@@ -35,6 +35,8 @@ inline constexpr HistoryOperation history_operations[]{
 };
 
 std::vector<Command> read_batch(std::istream& stream);
+// Names the command that failed while a decoded batch was applied. Other errors are returned unchanged.
+Error locate_error(const Error&, std::span<const Command>);
 enum class Discovery { legacy, timing, production, devices, assets, patterns, routing };
 void write_discovery(std::ostream&, const DeviceCatalog& = empty_device_catalog, Discovery = Discovery::timing);
 void write_instrument_types(std::ostream&, const DeviceCatalog&, bool legacy = false, bool include_audio = false);

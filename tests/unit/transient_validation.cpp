@@ -261,6 +261,39 @@ TEST_CASE("Independent validation: transients isolated clicks, thresholds, spaci
     }
 }
 
+TEST_CASE("Independent validation: transients v1 misses kicks held under a limiter", "[audio]") {
+    // #119: a 180 BPM kick, a sustained bass and offbeat hats, once with headroom and once driven 18 dB into a
+    // peak limiter. Both versions contain the same 16 kicks.
+    constexpr unsigned rate = 48'000;
+    constexpr std::size_t kicks = 16, beat = rate / 3;
+    const auto dry = [&] {
+        std::vector<double> mix(kicks * beat);
+        std::mt19937 random(119);
+        std::uniform_real_distribution<double> noise(-1.0, 1.0);
+        for (std::size_t f = 0; f < mix.size(); ++f) {
+            const double t = static_cast<double>(f % beat) / rate;
+            const double off = static_cast<double>((f + beat / 2) % beat) / rate;
+            const double phase = 2 * std::numbers::pi * (50.0 * t + 150.0 * 0.02 * (1 - std::exp(-t / 0.02)));
+            mix[f] = 0.8 * std::exp(-t / 0.08) * std::cos(phase) + 0.1 * std::exp(-off / 0.02) * noise(random) +
+                     0.12 * std::sin(2 * std::numbers::pi * 55.0 * static_cast<double>(f) / rate);
+        }
+        return mix;
+    }();
+    const auto count = [&](double drive, bool limited) {
+        auto audio = make_silent(rate, dry.size(), false);
+        double envelope = 0;
+        for (std::size_t f = 0; f < dry.size(); ++f) {
+            const double x = dry[f] * drive;
+            envelope = std::max(std::abs(x), envelope * std::exp(-1.0 / (0.05 * rate)));
+            set_sample(audio, f, to_pcm16(limited && envelope > 0.9 ? x * 0.9 / envelope : x));
+        }
+        return *measure(run_transients(audio).whole, "transients.count");
+    };
+    CHECK(count(1.0, false) >= static_cast<double>(kicks));
+    // Known limit, not a target: the count says nothing about the drums here.
+    CHECK(count(8.0, true) <= static_cast<double>(kicks) / 4);
+}
+
 TEST_CASE("Generic analyzer events contract: non-event analyzers unchanged, 4096 cap and byte-identical default output", "[audio][contract]") {
     constexpr unsigned rate = 8'000;
 

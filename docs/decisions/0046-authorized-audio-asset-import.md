@@ -31,7 +31,7 @@ Before any confirmation dialog is shown and before any audio body is read or dec
 
 ### Per-request confirmation and TOCTOU defense
 
-- At most one audio import confirmation may be pending across the live session (`busy` otherwise), with a 60-second expiry window.
+- At most one audio import confirmation may be pending across the live session (`busy` otherwise), with a five-minute expiry window (60 seconds before #96).
 - After pre-validation succeeds, the desktop keeps the opened read-only `LocalMediaFile` handle pinned inside the pending import state and presents a confirmation dialog to the musician showing the client label and PID, the absolute file path, the exact file size, the detected format and the requested asset name, with **Allow** and **Deny** actions.
 - **TOCTOU mitigation**: on Windows the pinned handle is opened with `FILE_SHARE_READ` only (no write or delete sharing), preventing modification, truncation or replacement while confirmation is pending. On POSIX the pinned file descriptor refers to the same inode throughout and `read_all()` re-verifies `fstat` regularity and exact size plus zero trailing bytes. When the musician clicks **Allow**, KJ reads and decodes from that exact pinned handle, never re-opening by path.
 - On **Deny**, timeout, cancellation, grant revocation, disconnect or project replacement, the pinned handle is closed immediately without reading the body, the project remains unchanged, and the client receives a clear error (`import_denied`, `timeout` or `cancelled`) without invalidating the session grant.

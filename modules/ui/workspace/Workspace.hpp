@@ -168,6 +168,8 @@ private:
     LiveSession live{state, transport};
     juce::String live_status;
     std::string prompted_import_id;
+    juce::TextButton live_request{"Review Connection"};
+    void show_live_request();
     void review_connection();
     void review_import();
 #endif

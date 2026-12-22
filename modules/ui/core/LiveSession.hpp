@@ -17,6 +17,9 @@ class Transport;
 // The GUI and this gateway share WorkspaceState on the JUCE message thread.
 class LiveSession {
 public:
+    // How long the musician has to answer a connection or audio import request.
+    static constexpr std::chrono::minutes approval_window{5};
+
     struct Pairing {
         std::string ticket, label;
         std::uint32_t pid;
