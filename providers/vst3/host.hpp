@@ -10,7 +10,7 @@ struct ScanEntry {
     std::string type, fingerprint;
 };
 
-int effect_child(const juce::StringArray&) noexcept;
+int processor_child(const juce::StringArray&) noexcept;
 juce::String scan_child(const juce::File& bundle);
 int write_scan_child_response(const juce::File& bundle) noexcept;
 std::vector<ScanEntry> scan_isolated(const juce::File& bundle, std::stop_token);

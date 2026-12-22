@@ -102,7 +102,7 @@ Tick playback_extent(const Project& project) {
 static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, const DeviceCatalog& devices,
                                      std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline,
                                      ProcessorDomain* domain, std::optional<std::pair<Tick, Tick>> window = std::nullopt,
-                                     std::span<const EffectBinding> bindings = {}) {
+                                     std::span<const ProcessorBinding> bindings = {}) {
     check_audio_stop(stop);
     PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
@@ -135,7 +135,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             }
             if (provider->create_processor) {
                 prepare_processor(plan, *provider, devices.effective(track.instrument), project, track.id,
-                                  placements->second, sounding_limit, preview != nullptr, offline, stop, domain, active_frames);
+                                  placements->second, sounding_limit, preview != nullptr, offline, stop, domain, active_frames, bindings);
                 return;
             }
             PreparedInstrument instrument{};
@@ -255,7 +255,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
 
 PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices,
                               std::stop_token stop, bool offline, ProcessorDomain* domain,
-                              std::span<const EffectBinding> bindings) {
+                              std::span<const ProcessorBinding> bindings) {
     validate(project);
     return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline, domain, {}, bindings);
 }
@@ -269,7 +269,7 @@ PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, cons
 
 PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, unsigned rate,
                                       const DeviceCatalog& devices, std::stop_token stop, ProcessorDomain* domain,
-                                      std::span<const EffectBinding> bindings) {
+                                      std::span<const ProcessorBinding> bindings) {
     validate(project);
     const auto* pattern = find_pattern(project, id);
     if (!pattern) throw Error(ErrorCode::missing, "Pattern no longer exists");
@@ -672,20 +672,17 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
     if (first >= end) return true;
     // Publish the single consumer's hazards before reading each latch. A
     // restart cannot divide automation and DSP across different instances.
-    struct EffectBlock {
+    struct ProcessorBlock {
         const PlaybackPlan& source;
-        explicit EffectBlock(const PlaybackPlan& schedule) noexcept : source(schedule) {
-            for (const auto& lane : source.effect_lanes) {
-                if (!lane->monitor) continue;
-                lane->consuming.store(true);
-                lane->block_muted = lane->monitor->fault.load() != ProcessorFault::none;
-            }
+        explicit ProcessorBlock(const PlaybackPlan& schedule) noexcept : source(schedule) {
+            for (const auto& lane : source.processors) lane->begin_block();
+            for (const auto& lane : source.effect_lanes) lane->begin_block();
         }
-        ~EffectBlock() {
-            for (const auto& lane : source.effect_lanes)
-                if (lane->monitor) lane->consuming.store(false);
+        ~ProcessorBlock() {
+            for (const auto& lane : source.processors) lane->end_block();
+            for (const auto& lane : source.effect_lanes) lane->end_block();
         }
-    } effect_block(plan);
+    } processor_block(plan);
     bool timing_valid = true;
     const auto last = first + std::min<std::uint64_t>(left.size(), end - first);
     constexpr auto none = std::numeric_limits<std::uint16_t>::max();

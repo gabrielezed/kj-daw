@@ -92,8 +92,8 @@ TEST_CASE("Live faults survive graph rebuilds and never leak into independent re
         SetTrackAudio{track, {1}, {0}}, AddInsert{track.value, "test.scale", 0}}).state;
     const auto& project = *state.project;
     const auto& insert = project.tracks.front().inserts.front();
-    auto health = std::make_shared<EffectHealth>();
-    const std::array bindings{EffectBinding{track.value, insert.id, insert.type, health, {0, 8}, 1}};
+    auto health = std::make_shared<LiveHealth>();
+    const std::array bindings{ProcessorBinding{track.value, insert.id, insert.type, health, {0, 8}, 1}};
     health->latch(ProcessorFault::exited);
     health->latch(ProcessorFault::timeout);
     const auto plan = prepare_playback(project, 8000, catalog, {}, false, nullptr, bindings);

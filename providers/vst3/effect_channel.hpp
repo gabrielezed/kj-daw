@@ -60,8 +60,9 @@ inline bool parent_matches(DWORD pid) {
     return false;
 }
 
+inline constexpr int limit_exit = 78;
 struct StartupExit : Error {
-    explicit StartupExit(DWORD value) : Error(ErrorCode::io, "Effect child exited during startup (" + std::to_string(value) + ")"), exit_code(value) {}
+    explicit StartupExit(DWORD value) : Error(ErrorCode::io, "Plug-in child exited during startup (" + std::to_string(value) + ")"), exit_code(value) {}
     DWORD exit_code;
 };
 
@@ -74,7 +75,7 @@ public:
     Reservation() {
         if (used.fetch_add(1) >= limit) {
             --used;
-            throw Error(ErrorCode::limit, "Effect host budget exhausted (8 children, 6144 MiB reserved)");
+            throw Error(ErrorCode::limit, "Plug-in host budget exhausted (8 children, 6144 MiB reserved)");
         }
     }
     Reservation(const Reservation&) = delete;
@@ -104,9 +105,9 @@ struct Peer {
 
     Peer(const ScanEntry& entry, const DeviceState& state, ProcessorSetup setup, bool admission,
          bool probe = false, bool editor = false) {
-        check(setup.channels == 2 && state.type == entry.type && entry.fingerprint.size() == 64, "Invalid effect setup");
+        check(setup.channels == 2 && state.type == entry.type && entry.fingerprint.size() == 64, "Invalid plug-in setup");
         const LockedBinary locked(juce::File(entry.description.fileOrIdentifier));
-        check(entry.fingerprint == locked.digest, "Effect binary changed since discovery");
+        check(entry.fingerprint == locked.digest, "Plug-in binary changed since discovery");
         constrain_job(job.value);
         std::array handles{mapping.value, send0.value, send1.value, done0.value, done1.value};
         ProcessAttributes attributes(handles);
@@ -114,7 +115,7 @@ struct Peer {
         startup.StartupInfo.cb = sizeof startup;
         startup.lpAttributeList = attributes.list;
         const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
-        auto command = "\"" + exe + (probe ? "\" --isolation-probe-child \"" : "\" --vst3-effect-child \"") + entry.description.fileOrIdentifier + "\"";
+        auto command = "\"" + exe + (probe ? "\" --isolation-probe-child \"" : "\" --vst3-processor-child \"") + entry.description.fileOrIdentifier + "\"";
         for (const auto handle : handles)
             command << " " << juce::String(static_cast<juce::int64>(reinterpret_cast<std::uintptr_t>(handle)));
         std::wstring line(command.toWideCharPointer());
@@ -126,7 +127,7 @@ struct Peer {
         const Handle thread(info.hThread);
         if (!AssignProcessToJobObject(job.value, process.value)) {
             TerminateProcess(process.value, 1);
-            throw Error(ErrorCode::io, "Could not assign effect child to its job");
+            throw Error(ErrorCode::io, "Could not assign plug-in child to its job");
         }
         auto& start = view.data->start;
         start.head = header<Start>(Kind::start, 1);
@@ -165,11 +166,13 @@ struct Peer {
         if (signal == WAIT_OBJECT_0 + 1) {
             DWORD code{};
             check(GetExitCodeProcess(process.value, &code) != 0, "read child exit code");
+            if (admission && code == limit_exit)
+                throw Error(ErrorCode::limit, "Plug-in exceeds admission limits");
             throw StartupExit(code);
         }
         check(signal == WAIT_OBJECT_0, "child did not start");
         ready = view.data->ready;
-        check(valid(ready, *local), "Invalid effect bus layout, timing or descriptor count");
+        check(valid(ready, *local), "Invalid plug-in bus layout, timing or descriptor count");
         if (!probe) return;
         PROCESS_MEMORY_COUNTERS_EX counters{};
         check(GetProcessMemoryInfo(process.value, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),

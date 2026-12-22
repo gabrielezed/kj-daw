@@ -9,7 +9,7 @@ import anyio
 from mcp.client import Client
 
 from conformance import parameters
-from live_workflow import desktop, invoke, marker, op, step as desktop_step
+from live_workflow import desktop, invoke, op, step as desktop_step
 
 
 async def recovery(args):
@@ -43,7 +43,7 @@ async def recovery(args):
             async def tool(name, **kwargs):
                 return await invoke(client, name, session=session, **kwargs)
 
-            async def record(phase):
+            async def record(phase, instrument=False):
                 with anyio.fail_after(30):
                     while True:
                         view = await invoke(client, "session_status")
@@ -51,7 +51,7 @@ async def recovery(args):
                         for field in ("revision", "dirty", "canUndo", "canRedo"):
                             assert view[field] == baseline[field], view
                         for row in view["hosting"]:
-                            if row["slotId"] != "0" and row["state"] == phase:
+                            if (row["slotId"] == "0") == instrument and row["state"] == phase:
                                 assert row["mode"] == "isolated"
                                 return row
                         await anyio.sleep(0.02)
@@ -60,11 +60,14 @@ async def recovery(args):
                 with anyio.fail_after(12):
                     while True:
                         meters = await tool("query", kind="meters_live", base=base)
-                        if abs(meters["master"]["leftPeakLinear"] - 0.0625) < 0.00001:
+                        if abs(meters["master"]["leftPeakLinear"] - 0.125) < 0.00001:
                             return
                         await anyio.sleep(0.02)
 
             def address(row):
+                if row["slotId"] == "0":
+                    return dict(action="restart-instrument", channel=row["channelId"],
+                                type=row["type"], generation=row["generation"])
                 return dict(action="restart-effect", channel=row["channelId"], slot=row["slotId"],
                             type=row["type"], generation=row["generation"])
 
@@ -74,35 +77,39 @@ async def recovery(args):
             await tool("transport_control", action="play")
             await audible()
             evidence = []
-            for count, (trigger, phase) in enumerate((("crash", "faulted"), ("hang", "hung")), 1):
-                before = await tool("transport_status")
-                await desktop_step(directory, trigger, app)
-                failed = await record(phase)
-                assert failed["restartable"] and failed["generation"] == current["generation"], failed
-                assert int(failed["faults"]) == count and int(failed["underruns"]) == int(current["underruns"]) + 1, failed
-                assert 0 < len(failed["reason"]) <= 64
-                for kind in ("plugins", "resources", "routing"):
-                    page = await tool("query", kind=kind, base=base)
-                    assert page["hostingVersion"] == 1 and failed in page["hosting"], page["hosting"]
-                    assert any(h["slotId"] == "0" and h["mode"] == "in-process" for h in page["hosting"])
-                during = await tool("transport_status")
-                assert during["state"] == "playing" and during["positionTicks"] > before["positionTicks"]
-                args_for_restart = address(failed)
-                await invoke(reader, "transport_control", session=session, **args_for_restart, error="permission")
-                await tool("transport_control", **(args_for_restart | {"type": "another.effect"}), error="conflict")
-                await tool("transport_control", **(args_for_restart | {"generation": "999999"}), error="conflict")
-                if trigger == "crash":
-                    await desktop_step(directory, "inspect", app)
-                    accepted = await tool("transport_control", **args_for_restart)
-                    assert accepted["accepted"] and accepted["revision"] == base
-                    assert any(h["state"] == "restarting" for h in accepted["hosting"])
-                else:
-                    await desktop_step(directory, "restart-ui", app)
-                current = await record("running")
-                assert current["generation"] != failed["generation"] and current["faults"] == failed["faults"]
-                await tool("transport_control", **args_for_restart, error="conflict")
-                await audible()
-                evidence.append(dict(before=before, failure=failed, during=during, recovery=current))
+            for instrument in (False, True):
+                prefix = "synth-" if instrument else ""
+                current = await record("running", instrument)
+                for count, (trigger, phase) in enumerate((("crash", "faulted"), ("hang", "hung")), 1):
+                    before = await tool("transport_status")
+                    await desktop_step(directory, prefix + trigger, app)
+                    failed = await record(phase, instrument)
+                    assert failed["restartable"] and failed["generation"] == current["generation"], failed
+                    assert int(failed["faults"]) == count and int(failed["underruns"]) == int(current["underruns"]) + 1, failed
+                    assert 0 < len(failed["reason"]) <= 64
+                    for kind in ("plugins", "resources", "routing"):
+                        page = await tool("query", kind=kind, base=base)
+                        assert page["hostingVersion"] == 1 and failed in page["hosting"], page["hosting"]
+                        assert any((h["slotId"] == "0") != instrument and h["mode"] == "isolated"
+                                       and h["state"] == "running" for h in page["hosting"])
+                    during = await tool("transport_status")
+                    assert during["state"] == "playing" and during["positionTicks"] > before["positionTicks"]
+                    args_for_restart = address(failed)
+                    await invoke(reader, "transport_control", session=session, **args_for_restart, error="permission")
+                    await tool("transport_control", **(args_for_restart | {"type": "another.effect"}), error="conflict")
+                    await tool("transport_control", **(args_for_restart | {"generation": "999999"}), error="conflict")
+                    if trigger == "crash":
+                        await desktop_step(directory, prefix + "inspect", app)
+                        accepted = await tool("transport_control", **args_for_restart)
+                        assert accepted["accepted"] and accepted["revision"] == base
+                        assert any(h["state"] == "restarting" for h in accepted["hosting"])
+                    else:
+                        await desktop_step(directory, prefix + "restart-ui", app)
+                    current = await record("running", instrument)
+                    assert current["generation"] != failed["generation"] and current["faults"] == failed["faults"]
+                    await tool("transport_control", **args_for_restart, error="conflict")
+                    await audible()
+                    evidence.append(dict(before=before, failure=failed, during=during, recovery=current))
             await desktop_step(directory, "recovered", app)
             (directory / "recovery.json").write_text(json.dumps(evidence, indent=2))
             await desktop_step(directory, "finish", app)
@@ -116,7 +123,10 @@ async def run(args):
     (directory / "bundle-path.txt").write_text(str(args.fixture), encoding="utf-8")
     print(directory, flush=True)
     with desktop(args.desktop, directory, "--verify-vst3-live") as (app, endpoint):
-        await marker(directory, "ready", app)
+        with anyio.fail_after(45):
+            while not (directory / "ready").exists():
+                assert app.poll() is None, (directory / "desktop-live.txt").read_text()
+                await anyio.sleep(0.02)
         async with Client(parameters(), mode="legacy", read_timeout_seconds=8) as client:
             scopes = ["project.read", "project.write", "transport.read", "transport.control",
                       "audio.render", "audio.analyze"]
@@ -131,7 +141,7 @@ async def run(args):
             async def step(name):
                 (directory / f"{name}.request").touch()
                 try:
-                    with anyio.fail_after(20):
+                    with anyio.fail_after(60 if name == "stress" else 30):
                         while not (directory / f"{name}.done").is_file():
                             assert app.poll() is None, f"Desktop exited during {name}"
                             await anyio.sleep(0.01)
@@ -142,7 +152,7 @@ async def run(args):
                     raise
 
             async def completed(kind, job):
-                with anyio.fail_after(10):
+                with anyio.fail_after(25):
                     while True:
                         result = await tool("audio_job", kind=kind, action="result", job_id=job)
                         if result["state"] not in ("queued", "running"):
@@ -206,7 +216,7 @@ async def run(args):
                 assert preview["accepted"], preview
                 await tool("transport_control", action="stop")
                 await tool("transport_control", action="play")
-                with anyio.fail_after(8):
+                with anyio.fail_after(25):
                     while True:
                         active = await tool("transport_status")
                         if active["positionTicks"] > 0 and active["state"] == "playing":

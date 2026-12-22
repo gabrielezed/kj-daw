@@ -53,7 +53,7 @@ inline bool valid(const Start& s) noexcept {
     return framed(s, Kind::start, 1) && s.parent && s.child && s.parent != s.child &&
         s.rate >= 8000 && s.rate <= 384000 && s.block && s.block <= frames_limit &&
         s.offline <= 1 && s.instrument <= 1 && s.editor <= 1 && !(s.editor && s.offline) &&
-        s.admission <= 1 && (s.admission ? (!s.editor && !s.instrument && s.preset_bytes == 64)
+        s.admission <= 1 && (s.admission ? (!s.editor && !s.offline && s.preset_bytes == 64)
                                     : s.preset_bytes >= 64 + 56 && s.preset_bytes <= s.preset.size()) &&
         std::ranges::all_of(s.class_id, hex) && std::all_of(s.preset.begin(), s.preset.begin() + 64, hex);
 }

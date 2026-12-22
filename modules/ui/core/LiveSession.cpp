@@ -93,7 +93,7 @@ enum Method {
     timing_position, device_query, selection, preview, commit, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_status, assets_import_cancel,
     runtime_discover, transport_status, device_status,
-    transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_meters, transport_latency,
+    transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
     analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
@@ -207,6 +207,7 @@ constexpr struct MethodInfo {
     {"transport.seek", "transport.control", "positionTicks"},
     {"transport.loop-pattern", "transport.control", "patternId"},
     {"transport.restart-effect", "transport.control", "channelId slotId \"type\" generation"},
+    {"transport.restart-instrument", "transport.control", "channelId \"type\" generation"},
     {"transport.meters", "transport.read", "revision offset limit", "meters_live"},
     {"transport.latency", "transport.read", ""},
     {"audio.discover", "authorized", ""},
@@ -326,6 +327,7 @@ juce::Array<var> method_fields(Method method) {
     }
     case assets_import: return {base, field("path", "string"), field("name", "string")};
     case assets_import_status: case assets_import_cancel: return {field("importId", "digest")};
+    case transport_restart_instrument: return {field("channelId", "id"), field("type", "string"), field("generation", "id")};
     case transport_restart_effect: return {field("channelId", "id"), field("slotId", "id"),
         field("type", "string"), field("generation", "id")};
     case transport_seek: return {field("positionTicks", "tick")};
@@ -352,12 +354,12 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
     for (const auto& method : std::span(methods).subspan(first, end - first)) {
         const auto bit = scope_for(method.permission);
         const auto index = static_cast<Method>(&method - methods);
-        if (index == transport_restart_effect && !routing) continue;
+        if ((index == transport_restart_effect || index == transport_restart_instrument) && !routing) continue;
         auto entry = object({{"name", method.name}, {"permission", method.permission},
             {"parameters", method.parameters}, {"fields", method_fields(index)}, {"granted", !bit || (scopes & bit) != 0}});
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
         if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
-        if (index >= transport_play && index <= transport_restart_effect) entry.getDynamicObject()->setProperty("sequence", "runtime");
+        if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
         if (index == render_submit || index == analysis_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
@@ -655,13 +657,13 @@ struct LiveSession::Request {
             audio_id = header.word();
             if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio import ID");
         }
-        if (method == transport_restart_effect) {
+        if (method == transport_restart_effect || method == transport_restart_instrument) {
             parent = header.integer<std::uint64_t>();
-            slot = header.integer<std::uint64_t>();
+            if (method == transport_restart_effect) slot = header.integer<std::uint64_t>();
             name_arg = header.name();
             instance_generation = header.integer<std::uint64_t>();
-            if (!slot || !instance_generation || !valid_device_id(name_arg))
-                throw Error(ErrorCode::invalid, "Invalid effect identity");
+            if (!(method == transport_restart_effect ? slot : parent) || !instance_generation || !valid_device_id(name_arg))
+                throw Error(ErrorCode::invalid, "Invalid device identity");
         }
         if (method == transport_seek) position = {header.integer<std::int64_t>()};
         if (method == transport_pattern_loop) parent = header.integer<std::uint64_t>();
@@ -737,7 +739,7 @@ struct LiveSession::Request {
 
 juce::String LiveSession::Pairing::scope_description() const {
     constexpr std::array labels{"Read musical material", "Edit musical material and use shared undo",
-        "Observe playback position and state", "Control playback and restart failed inserts with project read access",
+        "Observe playback position and state", "Control playback and restart failed devices with project read access",
         "Observe audio output status",
         "Render temporary audio in memory", "Read signal measurements of temporary audio",
         "Read historical music and variants", "Save durable checkpoints", "Create, rename and remove variant references",
@@ -1255,18 +1257,18 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"outputChannels", int(device.outputs)}, {"playbackReady", device.ready},
             {"error", device.failed ? var("device") : var{}}}));
     }
-    if (r.method >= transport_play && r.method <= transport_restart_effect) {
+    if (r.method >= transport_play && r.method <= transport_restart_instrument) {
         if (r.id == grant.last_runtime && r.raw == grant.runtime_request && !grant.runtime_response.isVoid())
             return grant.runtime_response;
         if (r.id <= grant.last_runtime) throw LiveError{"duplicate_request", "Runtime request ID was already used"};
         grant.runtime_request = r.raw;
         grant.runtime_response = var{};
         grant.last_runtime = r.id;
-        if (r.method == transport_restart_effect) {
+        if (r.method == transport_restart_effect || r.method == transport_restart_instrument) {
             if (!(grant.scopes & project_read))
-                throw missing_scope("project.read", grant.scopes, "Effect identity requires project.read");
-            if (!transport.restart_effect(snapshot.project, r.parent, SlotId{r.slot}, r.name_arg, r.instance_generation))
-                grant.runtime_response = failure(r.id, "conflict", "Effect unavailable, healthy, busy or stale. Refresh hosting.");
+                throw missing_scope("project.read", grant.scopes, "Device identity requires project.read");
+            if (!transport.restart_device(snapshot.project, r.parent, SlotId{r.slot}, r.name_arg, r.instance_generation))
+                grant.runtime_response = failure(r.id, "conflict", "Device unavailable, healthy, busy or stale. Refresh hosting.");
             else grant.runtime_response = reply(with_hosting(object({{"accepted", true},
                 {"session", juce::String(session_id)}, {"revision", number(snapshot.revision)}})));
             return grant.runtime_response;

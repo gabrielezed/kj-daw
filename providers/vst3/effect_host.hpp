@@ -40,23 +40,23 @@ struct Changes {
 };
 inline std::string_view read_text(const Text& field) {
     const auto end = std::ranges::find(field, '\0');
-    if (end == field.end()) throw Error(ErrorCode::format, "Unterminated effect metadata");
+    if (end == field.end()) throw Error(ErrorCode::format, "Unterminated plug-in metadata");
     return {field.data(), static_cast<std::size_t>(end - field.begin())};
 }
 inline ParameterValue decode(Value v) {
     if (!std::isfinite(v.scalar) || v.scalar < 0 || v.scalar > INT32_MAX)
-        throw Error(ErrorCode::format, "Invalid effect parameter");
+        throw Error(ErrorCode::format, "Invalid plug-in parameter");
     if (v.kind == static_cast<U32>(ParameterKind::continuous) && v.scalar <= 1) return v.scalar;
     if (v.kind == static_cast<U32>(ParameterKind::boolean) && (v.scalar == 0 || v.scalar == 1)) return v.scalar != 0;
     if ((v.kind == static_cast<U32>(ParameterKind::integer) || v.kind == static_cast<U32>(ParameterKind::choice)) &&
         std::floor(v.scalar) == v.scalar) return static_cast<std::int32_t>(v.scalar);
-    throw Error(ErrorCode::format, "Invalid effect parameter type or range");
+    throw Error(ErrorCode::format, "Invalid plug-in parameter type or range");
 }
 
-std::shared_ptr<LockedBinary> pin_effect(const ScanEntry&);
-std::unique_ptr<Description> describe_effect(const ScanEntry&);
+std::shared_ptr<LockedBinary> pin_binary(const ScanEntry&);
+std::unique_ptr<Description> describe_remote(const ScanEntry&);
 DeviceState read_preset(const Preset&, const std::string&, U64 sequence);
-std::unique_ptr<RetainedProcessor> effect_processor(const ScanEntry&, const DeviceState&, ProcessorSetup,
+std::unique_ptr<RetainedProcessor> remote_processor(const ScanEntry&, const DeviceState&, ProcessorSetup,
                                                    std::span<const ParameterDescriptor>,
                                                    std::function<void(const DeviceState&)>);
 } // namespace kj::vst3::isolation

@@ -119,8 +119,8 @@ struct Definition {
         descriptors_from_metadata();
     }
 
-    void describe_effect() {
-        const auto result = isolation::describe_effect(scan);
+    void describe_remote() {
+        const auto result = isolation::describe_remote(scan);
         defaults = isolation::read_preset(result->defaults, scan.type, 1);
         validate(defaults);
         editor = result->editor != 0;
@@ -136,12 +136,12 @@ struct Definition {
                 (field.kind == ParameterKind::continuous) != (item.steps == 0) ||
                 (field.kind == ParameterKind::boolean && item.steps != 1) ||
                 (field.kind == ParameterKind::choice && item.steps >= item.choices.size()))
-                throw Error(ErrorCode::format, "Invalid isolated effect descriptor");
+                throw Error(ErrorCode::format, "Invalid isolated plug-in descriptor");
             field.steps = static_cast<int>(item.steps);
             if (field.kind == ParameterKind::choice) {
                 for (unsigned j = 0; j <= item.steps; ++j) {
                     const auto label = isolation::read_text(item.choices[j]);
-                    if (!valid_name(label)) throw Error(ErrorCode::format, "Invalid effect choice");
+                    if (!valid_name(label)) throw Error(ErrorCode::format, "Invalid plug-in choice");
                     field.labels.emplace_back(label);
                 }
             }
@@ -678,13 +678,13 @@ void Host::prepare(const std::string& type) {
 }
 
 std::string Host::admit(const ScanEntry& entry) {
-    const bool isolated = !entry.description.isInstrument && !impl->local_reference;
-    const auto binary = isolated ? isolation::pin_effect(entry) :
+    const bool isolated = !impl->local_reference;
+    const auto binary = isolated ? isolation::pin_binary(entry) :
         std::make_shared<LockedBinary>(juce::File(entry.description.fileOrIdentifier));
     if (entry.fingerprint != binary->digest)
         throw Error(ErrorCode::conflict, "The VST3 binary changed since discovery. Scan it again.");
     auto definition = std::make_shared<Definition>(entry, binary);
-    if (isolated) definition->describe_effect();
+    if (isolated) definition->describe_remote();
     else {
         auto plugin = create(entry.description, {48'000, 256, 2, false});
         if (identity(preset(*plugin)) != entry.type)
@@ -709,7 +709,7 @@ std::string Host::admit(const ScanEntry& entry) {
     provider.validate = [definition](const DeviceState& state) { definition->validate(state); };
     if (isolated) {
         provider.create_processor = [definition, validate = provider.validate](const DeviceState& state, ProcessorSetup setup) {
-            return isolation::effect_processor(definition->scan, state, setup, definition->descriptors, validate);
+            return isolation::remote_processor(definition->scan, state, setup, definition->descriptors, validate);
         };
         // Transport requests an owner clear at discontinuities. The owner only queues a flag.
         provider.affinity.clear = true;

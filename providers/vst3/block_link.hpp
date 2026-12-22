@@ -16,6 +16,13 @@ struct Health {
     U64 faults{}, underruns{};
 };
 
+// An unresponsive child must leave time for later tracks. Keep the original
+// callback deadline as the identity of all splits, even when a wait ends early.
+inline auto wait_limit(std::chrono::steady_clock::time_point now,
+                       std::chrono::steady_clock::time_point deadline) noexcept {
+    return deadline <= now ? deadline : now + (deadline - now) / 2;
+}
+
 class BlockLink {
 public:
     Health status() const noexcept { return health; }

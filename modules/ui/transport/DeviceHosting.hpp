@@ -33,10 +33,10 @@ inline const char* fault_reason(ProcessorFault fault) noexcept {
 
 // Message-thread registry for one workspace. Active and pending schedules share
 // only the fault latch and counters. No processor or project enters a reply.
-class EffectHosting {
+class DeviceHosting {
     struct Restart {
         std::shared_ptr<const Project> source;
-        std::shared_ptr<EffectHealth> health;
+        std::shared_ptr<LiveHealth> health;
         std::uint64_t generation;
         ProcessorLease lease;
         ProcessorTiming timing{};
@@ -44,14 +44,14 @@ class EffectHosting {
         std::atomic<bool> done{};
         std::jthread worker;
 
-        Restart(std::shared_ptr<const Project> project, const EffectBinding& binding, const DeviceState& state,
+        Restart(std::shared_ptr<const Project> project, const ProcessorBinding& binding, const DeviceState& state,
                 const DeviceCatalog& devices, ProcessorDomain& domain, unsigned rate)
             : source(std::move(project)), health(binding.health), generation(binding.generation),
-              worker([this, state, devices, rate, &domain](std::stop_token token) {
+              worker([this, state, devices, rate, &domain, instrument = !binding.slot.value](std::stop_token token) {
                   try {
-                      const auto* provider = devices.processor_effect(state.type);
+                      const auto* provider = instrument ? devices.resolve(state) : devices.processor_effect(state.type);
                       if (provider && provider->isolated_processing) {
-                          timing = lease.acquire(*provider, devices.effective_effect(state),
+                          timing = lease.acquire(*provider, instrument ? devices.effective(state) : devices.effective_effect(state),
                               {rate, playback_block, 2, false}, &domain, token);
                           failure = ProcessorFault::none;
                       }
@@ -64,7 +64,7 @@ class EffectHosting {
 
     std::unique_ptr<Restart> job;
     std::uint64_t serial{};
-    std::vector<EffectBinding> slots;
+    std::vector<ProcessorBinding> slots;
 
     static const std::vector<Insert>* chain(const Project& project, std::uint64_t channel) {
         if (!channel) return &project.master_inserts;
@@ -73,10 +73,26 @@ class EffectHosting {
         return nullptr;
     }
 
-    static EffectLane* locate(const PlaybackPlan* plan, const EffectBinding& binding) {
-        if (plan)
+    static const DeviceState* current_state(const Project& project, std::uint64_t channel, SlotId slot) {
+        if (!slot.value) {
+            const auto track = std::ranges::find(project.tracks, TrackId{channel}, &Track::id);
+            return track == project.tracks.end() ? nullptr : &track->instrument;
+        }
+        const auto* inserts = chain(project, channel);
+        if (!inserts) return nullptr;
+        const auto item = std::ranges::find(*inserts, slot, &Insert::id);
+        return item == inserts->end() || item->bypass ? nullptr : &item->state;
+    }
+
+    static ProcessorLane* locate(const PlaybackPlan* plan, const ProcessorBinding& binding) {
+        if (!plan) return nullptr;
+        if (!binding.slot.value) {
+            for (const auto& lane : plan->processors)
+                if (lane->monitor == binding.health) return lane.get();
+        } else {
             for (const auto& lane : plan->effect_lanes)
                 if (lane->monitor == binding.health) return lane.get();
+        }
         return nullptr;
     }
 
@@ -92,22 +108,26 @@ public:
     void clear() { cancel(); slots.clear(); }
 
     void observe(const Project& project, const DeviceCatalog& devices) {
-        std::vector<EffectBinding> next;
-        const auto append = [&](std::uint64_t channel, const std::vector<Insert>& inserts) {
-            for (const auto& insert : inserts) {
-                if (insert.state.type.empty()) continue;
-                const auto* provider = devices.processor_effect(insert.type);
-                if (!provider || !provider->isolated_processing) continue;
-                const auto found = std::ranges::find_if(slots, [&](const auto& b) {
-                    return b.owner == channel && b.slot == insert.id && b.type == insert.type;
-                });
-                if (found != slots.end()) next.push_back(*found);
-                else next.push_back({channel, insert.id, insert.type, std::make_shared<EffectHealth>(), {}, ++serial});
-            }
+        std::vector<ProcessorBinding> next;
+        const auto append = [&](std::uint64_t channel, SlotId slot, const DeviceState& state) {
+            if (state.type.empty()) return;
+            const auto* provider = slot.value ? devices.processor_effect(state.type) : devices.resolve(state);
+            if (!provider || !provider->isolated_processing) return;
+            const auto found = std::ranges::find_if(slots, [&](const auto& b) {
+                return b.owner == channel && b.slot == slot && b.type == state.type;
+            });
+            if (found != slots.end()) next.push_back(*found);
+            else next.push_back({channel, slot, state.type, std::make_shared<LiveHealth>(), {}, ++serial});
         };
-        for (const auto& t : project.tracks) append(t.id.value, t.inserts);
-        for (const auto& g : project.groups) append(g.id.value, g.inserts);
-        append(0, project.master_inserts);
+        const auto inserts = [&](std::uint64_t channel, const std::vector<Insert>& items) {
+            for (const auto& item : items) append(channel, item.id, item.state);
+        };
+        for (const auto& t : project.tracks) {
+            append(t.id.value, {}, t.instrument);
+            inserts(t.id.value, t.inserts);
+        }
+        for (const auto& g : project.groups) inserts(g.id.value, g.inserts);
+        inserts(0, project.master_inserts);
         slots.swap(next);
     }
 
@@ -155,14 +175,12 @@ public:
                  const DeviceCatalog& devices, ProcessorDomain& domain, std::uint64_t channel,
                  SlotId slot, std::string_view type, std::uint64_t generation) {
         if (job) return false;
-        const auto* inserts = chain(*project, channel);
-        if (!inserts) return false;
-        const auto item = std::ranges::find(*inserts, slot, &Insert::id);
-        if (item == inserts->end() || item->bypass || item->type != type) return false;
+        const auto* state = current_state(*project, channel, slot);
+        if (!state || state->type != type) return false;
         for (const auto& b : slots) {
             if (b.owner != channel || b.slot != slot || b.type != type || b.generation != generation ||
                 b.health->fault.load() == ProcessorFault::none || !locate(&plan, b)) continue;
-            job = std::make_unique<Restart>(project, b, item->state, devices, domain, plan.rate);
+            job = std::make_unique<Restart>(project, b, *state, devices, domain, plan.rate);
             return true;
         }
         return false;
@@ -172,10 +190,8 @@ public:
                                     bool stable, std::uint64_t schedule) const {
         std::vector<HostingRecord> records;
         for (const auto& b : slots) {
-            const auto* inserts = chain(project, b.owner);
-            if (!inserts) continue;
-            const auto item = std::ranges::find(*inserts, b.slot, &Insert::id);
-            if (item == inserts->end() || item->type != b.type || item->bypass) continue;
+            const auto* state = current_state(project, b.owner, b.slot);
+            if (!state || state->type != b.type) continue;
             const auto fault = b.health->fault.load();
             const auto* lane = locate(plan, b);
             if (!lane && !starting && fault == ProcessorFault::none) continue;
@@ -188,6 +204,7 @@ public:
         }
         if (plan && stable) {
             for (const auto& lane : plan->processors) {
+                if (lane->monitor) continue;
                 const auto track = plan->tracks[lane->channel];
                 const auto it = std::ranges::find(project.tracks, track, &Track::id);
                 if (it != project.tracks.end())

@@ -262,6 +262,8 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
         std::ifstream input(output.path(), std::ios::binary);
         return std::vector<char>(std::istreambuf_iterator<char>(input), {});
     };
+    check(production.find(project.tracks.front().instrument.type)->isolated_processing &&
+          effect.isolated_processing, "Production chain must isolate both devices");
     const auto bytes = write(local, project, ".local.wav");
     check(bytes.size() > 44 && bytes == write(production, project, ".remote.wav"), "Export bytes differ");
     for (int mode : {1, 2}) {
@@ -275,26 +277,31 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
             CheckpointInsertState{channel, slot, fault_preset(reference, mode)}}).state;
         const auto history = active.history();
         const auto& bad = *state.project;
-        auto solo = bad;
-        solo.tracks.front().mix.mute = true;
-        solo.tracks.front().inserts.front().bypass = true;
-        const auto clean_plan = prepare_playback(solo, 48000, production, {}, false, &domain);
-        const auto clean_mix = prepare_mix(solo, clean_plan, true);
-        auto clean_work = std::make_unique<MixScratch>();
-        const auto plan = prepare_playback(bad, 48000, production, {}, false, &domain);
-        const auto mix = prepare_mix(bad, plan, true);
-        auto scratch = std::make_unique<MixScratch>();
-        std::array<float, 256> left{}, right{}, dry_left{}, dry_right{};
-        for (unsigned block = 0; block < 8; ++block) {
-            check(mix_stereo(clean_plan, clean_mix, block * 256, dry_left, dry_right, *clean_work), "Dry timing");
-            scratch->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(block < 2 ? 100 : 4);
-            check(mix_stereo(plan, mix, block * 256, left, right, *scratch), "Fault changed graph timing");
-            check(dry_left[128] != 0 && dry_right[128] != 0, "Inaudible dry track");
-            if (block < 2) check(left != dry_left, "Effect was silent before fault");
-            else check(left == dry_left && right == dry_right, "Fault changed the dry track");
-            Sleep(5);
+        // Drain both comparison graphs before opening the independent export.
+        // The two dry instruments and the three wet lanes share the job cap.
+        {
+            ProcessorDomain playback_domain;
+            auto solo = bad;
+            solo.tracks.front().mix.mute = true;
+            solo.tracks.front().inserts.front().bypass = true;
+            const auto clean_plan = prepare_playback(solo, 48000, production, {}, false, &playback_domain);
+            const auto clean_mix = prepare_mix(solo, clean_plan, true);
+            auto clean_work = std::make_unique<MixScratch>();
+            const auto plan = prepare_playback(bad, 48000, production, {}, false, &playback_domain);
+            const auto mix = prepare_mix(bad, plan, true);
+            auto scratch = std::make_unique<MixScratch>();
+            std::array<float, 256> left{}, right{}, dry_left{}, dry_right{};
+            for (unsigned block = 0; block < 8; ++block) {
+                check(mix_stereo(clean_plan, clean_mix, block * 256, dry_left, dry_right, *clean_work), "Dry timing");
+                scratch->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(block < 2 ? 100 : 4);
+                check(mix_stereo(plan, mix, block * 256, left, right, *scratch), "Fault changed graph timing");
+                check(dry_left[128] != 0 && dry_right[128] != 0, "Inaudible dry track");
+                if (block < 2) check(left != dry_left, "Effect was silent before fault");
+                else check(left == dry_left && right == dry_right, "Fault changed the dry track");
+                Sleep(5);
+            }
+            check(plan.effect_lanes.front()->instance->processing_failed(), "Effect did not latch");
         }
-        check(plan.effect_lanes.front()->instance->processing_failed(), "Effect did not latch");
         check(active.snapshot().revision == state.revision && active.history().undo == history.undo &&
               active.history().redo == history.redo, "Fault changed history");
         auto saved = path;
@@ -314,6 +321,23 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
         failed_path += ".failed.wav";
         check(aborted && !std::filesystem::exists(failed_path), "Failed render published");
     }
+
+    // Only the test synthesizer consumes these auto-reset events. Arm after
+    // admission, while the independent render owns the only playing instance.
+    const auto prefix = juce::String("Local\\KJExportTest") + juce::String::toHexString(GetCurrentProcessId());
+    check(SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()) != 0, "Test events unavailable");
+    for (const auto* suffix : {"SynthCrash", "SynthHang"}) {
+        const Handle event(CreateEventW(nullptr, FALSE, TRUE, (prefix + suffix).toWideCharPointer()));
+        check(event.value != nullptr, "Could not arm instrument fault");
+        bool aborted = false;
+        try { write(production, project, ".instrument-failed.wav"); }
+        catch (const Error& e) { aborted = e.code == ErrorCode::io; }
+        auto failed_path = path;
+        failed_path += ".instrument-failed.wav";
+        check(aborted && WaitForSingleObject(event.value, 0) == WAIT_TIMEOUT &&
+              !std::filesystem::exists(failed_path), "Instrument fault did not abort export");
+    }
+    SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", nullptr);
 }
 
 void project_probe(const std::array<ScanEntry, 2>& entries, const juce::File& directory) {
@@ -368,7 +392,7 @@ void project_probe(const std::array<ScanEntry, 2>& entries, const juce::File& di
 int verify_isolation(const juce::StringArray& args) {
     std::ofstream out;
     try {
-        if (args[0] == "--isolation-probe-child") return vst3::effect_child(args);
+        if (args[0] == "--isolation-probe-child") return vst3::processor_child(args);
         if (args.size() != 4 && (args.size() != 5 || args[4] != "--faults")) return 1;
         out.open(std::filesystem::path(args[3].toWideCharPointer()));
         if (args.size() == 4) out << std::fixed << std::setprecision(2)

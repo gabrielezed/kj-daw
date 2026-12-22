@@ -5,7 +5,7 @@ namespace kj::vst3 {
 namespace isolation {
 namespace {
 void put(Text& destination, std::string_view value) {
-    check(value.size() < destination.size(), "Effect metadata exceeds field limit");
+    check(value.size() < destination.size(), "Plug-in metadata exceeds field limit");
     std::ranges::copy(value, destination.begin());
     destination[value.size()] = 0;
 }
@@ -22,7 +22,7 @@ void write_description(Description& out, const InstrumentProvider& provider, boo
     out.head = header<Description>(Kind::describe, 1);
     out.editor = editor;
     write_preset(out.defaults, provider.initial_state(), 1);
-    check(provider.parameters.size() <= out.fields.size(), "Too many effect parameters");
+    check(provider.parameters.size() <= out.fields.size(), "Too many plug-in parameters");
     out.count = 0;
     for (const auto& descriptor : provider.parameters) {
         auto& field = out.fields[out.count++];
@@ -31,7 +31,7 @@ void write_description(Description& out, const InstrumentProvider& provider, boo
         field.initial = {std::visit([](auto value) { return static_cast<double>(value); }, descriptor.initial),
                          static_cast<U32>(descriptor.kind)};
         field.steps = descriptor.kind == ParameterKind::continuous ? 0u : static_cast<U32>(descriptor.maximum);
-        check(descriptor.choices.size() <= field.choices.size(), "Too many effect choices");
+        check(descriptor.choices.size() <= field.choices.size(), "Too many plug-in choices");
         for (std::size_t i = 0; i < descriptor.choices.size(); ++i)
             put(field.choices[i], descriptor.choices[i].label);
     }
@@ -43,10 +43,10 @@ void wait_request(HANDLE event) {
     for (;;) {
         const auto result = MsgWaitForMultipleObjectsEx(1, &event, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (result == WAIT_OBJECT_0) return;
-        check(result == WAIT_OBJECT_0 + 1, "Effect request failed");
+        check(result == WAIT_OBJECT_0 + 1, "Plug-in request failed");
         MSG message{};
         for (int i = 0; i < 32 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++i) {
-            check(message.message != WM_QUIT, "Effect child shutting down");
+            check(message.message != WM_QUIT, "Plug-in child shutting down");
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
@@ -63,22 +63,22 @@ int child_main(const juce::StringArray& args) {
     const HANDLE reply[]{inherited(5), inherited(6)};
     const auto s = std::make_unique<Start>(view.data->start);
     check(valid(*s) && s->child == GetCurrentProcessId() && parent_matches(s->parent), "invalid start");
-    check(args[0] == "--isolation-probe-child" || (!s->instrument && !s->editor), "Invalid effect role");
-    check(juce::File::isAbsolutePath(args[1]), "Invalid effect path");
+    check(args[0] == "--isolation-probe-child" || !s->editor, "Invalid plug-in role");
+    check(juce::File::isAbsolutePath(args[1]), "Invalid plug-in path");
     const juce::File path(args[1]);
     const LockedBinary binary(path);
     check(std::equal(binary.digest.begin(), binary.digest.end(), s->preset.begin()), "binary changed");
     juce::VST3PluginFormat format;
     juce::OwnedArray<juce::PluginDescription> descriptions;
     format.findAllTypesForFile(descriptions, path.getFullPathName());
-    check(descriptions.size() <= 32, "Too many effect classes");
+    check(descriptions.size() <= 32, "Too many plug-in classes");
     const juce::PluginDescription* match{};
     for (const auto* candidate : descriptions) {
         if (candidate->uniqueId != s->uid || candidate->isInstrument != (s->instrument != 0)) continue;
-        check(!match, "Ambiguous effect class");
+        check(!match, "Ambiguous plug-in class");
         match = candidate;
     }
-    check(match, "Effect class unavailable");
+    check(match, "Plug-in class unavailable");
     auto description = *match;
     description.fileOrIdentifier = path.getFullPathName();
     DeviceCatalog catalog;
@@ -88,14 +88,14 @@ int child_main(const juce::StringArray& args) {
     check(provider != nullptr, "missing provider");
     if (s->admission) {
         write_description(view.data->description, *provider, host.has_editor(provider));
-        view.data->ready = {header<Ready>(Kind::ready, 1), 2, 2, static_cast<U32>(provider->parameters.size()), 0, 0};
+        view.data->ready = {header<Ready>(Kind::ready, 1), s->instrument ? 0u : 2u, 2, static_cast<U32>(provider->parameters.size()), 0, 0};
         check(SetEvent(reply[0]) != 0, "Admission signal failed");
         return 0;
     }
     DeviceState state{id, 1};
     state.opaque = std::vector<std::uint8_t>(s->preset.begin(), s->preset.begin() + s->preset_bytes);
     const auto count = view.data->override_count;
-    check(count <= device_max_parameters, "Too many effect overrides");
+    check(count <= device_max_parameters, "Too many plug-in overrides");
     for (U32 i = 0; i < count; ++i) {
         const auto item = view.data->overrides[i];
         state.parameters.push_back({std::string(read_text(item.id)), decode(item.value)});
@@ -127,13 +127,13 @@ int child_main(const juce::StringArray& args) {
         const auto& changes = view.data->changes[slot];
         const auto updates = changes.count;
         const auto clear = changes.clear;
-        check(updates <= device_max_descriptors && clear <= 1, "Invalid effect changes");
+        check(updates <= device_max_descriptors && clear <= 1, "Invalid plug-in changes");
         if (clear) instance->clear();
         for (U32 i = 0; i < updates; ++i) {
             const auto update = changes.entries[i];
             const auto key = read_text(update.id);
             check(valid_device_id(key) && std::isfinite(update.value) && update.value >= 0 && update.value <= 1 &&
-                  instance->deliver(key, update.value), "Effect automation rejected");
+                  instance->deliver(key, update.value), "Plug-in automation rejected");
         }
         for (U32 i = 0; i < r.count; ++i) {
             const auto& e = r.events[i];
@@ -164,13 +164,13 @@ auto prepare_on_worker(F operation) {
     return operation();
 }
 
-class EffectProcessor final : public RetainedProcessor {
+class RemoteProcessor final : public RetainedProcessor {
 public:
-    EffectProcessor(const ScanEntry& entry, const DeviceState& state, ProcessorSetup setup,
+    RemoteProcessor(const ScanEntry& entry, const DeviceState& state, ProcessorSetup setup,
                     std::span<const ParameterDescriptor> parameters,
                     std::function<void(const DeviceState&)> validator)
         : type(state.type), validate(std::move(validator)), peer(entry, state, setup, false) {
-        check(parameters.size() == peer.ready.parameters, "Effect parameter layout changed");
+        check(parameters.size() == peer.ready.parameters, "Plug-in parameter layout changed");
         for (const auto& descriptor : parameters)
             if (descriptor.kind == ParameterKind::continuous) controls.emplace_back(descriptor.id);
         values = std::make_unique<std::atomic<double>[]>(controls.size());
@@ -178,7 +178,7 @@ public:
     }
 
     ProcessorTiming activate() override {
-        check(link.activate(*peer.local, peer.ready), "Invalid effect activation");
+        check(link.activate(*peer.local, peer.ready), "Invalid plug-in activation");
         return {peer.ready.latency, peer.ready.tail};
     }
     void reset() noexcept override { link.reset(); }
@@ -215,8 +215,9 @@ public:
             }
         }
         const auto count = pending.count;
-        peer.deadline = context.deadline;
-        const bool expired = peer.deadline != Peer::Clock::time_point{} && Peer::Clock::now() >= peer.deadline;
+        const auto began = Peer::Clock::now();
+        peer.deadline = wait_limit(began, context.deadline);
+        const bool expired = context.deadline != Peer::Clock::time_point{} && began >= peer.deadline;
         link.process(peer, context, events, left, right, expired);
         if (count && !pending.count) indices.fill(0);
     }
@@ -242,11 +243,11 @@ public:
     }
     DeviceState capture() const override {
         const auto sequence = link.control_sequence();
-        check(sequence && sequence == peer.sequence, "Effect is unavailable for capture");
+        check(sequence && sequence == peer.sequence, "Plug-in is unavailable for capture");
         Request request{};
         const auto slot = static_cast<unsigned>(sequence % 2);
         peer.submit(request, slot, Kind::capture);
-        check(peer.wait(slot, 5000) == WAIT_OBJECT_0, "Effect capture failed");
+        check(peer.wait(slot, 5000) == WAIT_OBJECT_0, "Plug-in capture failed");
         const auto snapshot = std::make_unique<Preset>(peer.view.data->captured);
         auto state = read_preset(*snapshot, type, sequence);
         validate(state);
@@ -268,42 +269,46 @@ private:
 
 DeviceState read_preset(const Preset& p, const std::string& id, U64 sequence) {
     check(framed(p, Kind::captured, sequence) && p.bytes >= 120 && p.bytes <= p.data.size(),
-          "Invalid effect checkpoint size");
+          "Invalid plug-in checkpoint size");
     DeviceState state{id, 1};
     state.opaque = std::vector<std::uint8_t>(p.data.begin(), p.data.begin() + p.bytes);
     validate_device_state(state);
     return state;
 }
 
-std::shared_ptr<LockedBinary> pin_effect(const ScanEntry& entry) {
+std::shared_ptr<LockedBinary> pin_binary(const ScanEntry& entry) {
     return prepare_on_worker([&] {
         return std::make_shared<LockedBinary>(juce::File(entry.description.fileOrIdentifier));
     });
 }
 
-std::unique_ptr<Description> describe_effect(const ScanEntry& entry) {
+std::unique_ptr<Description> describe_remote(const ScanEntry& entry) {
     return prepare_on_worker([&] {
         Peer peer(entry, DeviceState{entry.type, 1}, ProcessorSetup{48000, 256, 2, false}, true);
         auto result = std::make_unique<Description>(peer.view.data->description);
         check(framed(*result, Kind::describe, 1) && result->editor <= 1 &&
               result->count == peer.ready.parameters && result->count <= result->fields.size(),
-              "Invalid effect metadata");
+              "Invalid plug-in metadata");
         return result;
     });
 }
 
-std::unique_ptr<RetainedProcessor> effect_processor(const ScanEntry& entry, const DeviceState& state,
+std::unique_ptr<RetainedProcessor> remote_processor(const ScanEntry& entry, const DeviceState& state,
         ProcessorSetup setup, std::span<const ParameterDescriptor> parameters,
         std::function<void(const DeviceState&)> validate) {
+    if (setup.rate < 8000 || setup.rate > 384000 || !setup.max_block ||
+        setup.max_block > frames_limit || setup.channels != 2)
+        throw Error(ErrorCode::invalid, "Invalid plug-in setup");
     return prepare_on_worker([&] {
         validate(state);
-        return std::make_unique<EffectProcessor>(entry, state, setup, parameters, std::move(validate));
+        return std::make_unique<RemoteProcessor>(entry, state, setup, parameters, std::move(validate));
     });
 }
 } // namespace isolation
 
-int effect_child(const juce::StringArray& args) noexcept {
+int processor_child(const juce::StringArray& args) noexcept {
     try { return isolation::child_main(args); }
+    catch (const Error& e) { return e.code == ErrorCode::limit ? isolation::limit_exit : 1; }
     catch (...) { return 1; }
 }
 } // namespace kj::vst3

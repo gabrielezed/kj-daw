@@ -34,16 +34,8 @@ struct PlaybackVoice {
     float mono_scale{1};
 };
 
-struct ProcessorTrack : ProcessorLease {
-    struct Event { std::uint64_t frame; ProcessorEvent message; };
-    std::vector<Event> events;
-    std::uint16_t channel{};
-    unsigned latency{};
-    std::uint64_t tail{};
-    std::uint64_t next{~std::uint64_t{}};
-};
 // Shared across live graph replacements, never persisted.
-struct EffectHealth {
+struct LiveHealth {
     static_assert(std::atomic<ProcessorFault>::is_always_lock_free && std::atomic<bool>::is_always_lock_free &&
                   std::atomic<std::uint64_t>::is_always_lock_free);
     std::atomic<ProcessorFault> fault{};
@@ -56,23 +48,31 @@ struct EffectHealth {
 
 // A live slot keeps its terminal state across schedule replacement. Offline and
 // audition plans do not borrow live health or influence its counters.
-struct EffectBinding {
+struct ProcessorBinding {
     std::uint64_t owner{};
     SlotId slot{};
     std::string type;
-    std::shared_ptr<EffectHealth> health;
+    std::shared_ptr<LiveHealth> health;
     ProcessorTiming timing{};
     std::uint64_t generation{};
 };
-// One retained insert. Reported latency is compensated at mix edges (see MixPlan).
-struct EffectLane : ProcessorLease {
-    std::shared_ptr<EffectHealth> monitor;
+// Shared by retained instruments and inserts. Only live schedules attach health.
+struct ProcessorLane : ProcessorLease {
+    std::shared_ptr<LiveHealth> monitor;
     std::int64_t tail{};
     std::uint64_t reported_underruns{};
     std::atomic<std::uint64_t> version{};
     std::atomic<bool> consuming{};
     bool startup_failed{};
     bool block_muted{}; // single audio consumer, sampled before automation
+    void begin_block() noexcept {
+        if (!monitor) return;
+        consuming.store(true);
+        block_muted = monitor->fault.load() != ProcessorFault::none;
+    }
+    void end_block() noexcept {
+        if (monitor) consuming.store(false);
+    }
     void observe() noexcept {
         if (!monitor) return;
         const auto status = instance->health();
@@ -94,10 +94,18 @@ struct EffectLane : ProcessorLease {
         ++version;
         return true;
     }
-    std::uint64_t owner{};
-    SlotId slot{};
     unsigned latency{};
     std::uint64_t next{~std::uint64_t{}};
+};
+struct ProcessorTrack : ProcessorLane {
+    struct Event { std::uint64_t frame; ProcessorEvent message; };
+    std::vector<Event> events;
+    std::uint16_t channel{};
+    std::uint64_t primed_version{};
+};
+struct EffectLane : ProcessorLane {
+    std::uint64_t owner{};
+    SlotId slot{};
 };
 struct MusicalBoundary {
     std::uint64_t frame;
@@ -293,12 +301,12 @@ struct MixRamp {
 
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
                               std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr,
-                              std::span<const EffectBinding> = {});
+                              std::span<const ProcessorBinding> = {});
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
                                      std::stop_token, ProcessorDomain* = nullptr,
                                      std::optional<std::pair<Tick, Tick>> window = std::nullopt);
 PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&,
-                                      std::stop_token = {}, ProcessorDomain* = nullptr, std::span<const EffectBinding> = {});
+                                      std::stop_token = {}, ProcessorDomain* = nullptr, std::span<const ProcessorBinding> = {});
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
                               const Project* = nullptr);
 PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);

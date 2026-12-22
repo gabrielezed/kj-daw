@@ -11,7 +11,7 @@ public:
                                           .withOutput("Output", juce::AudioChannelSet::stereo(), true)) {
         // Verification only. A one-shot event belongs to this desktop test run.
         // The replacement reads the same preset but receives no fault trigger.
-        if (std::wcsstr(GetCommandLineW(), L" --vst3-effect-child ")) {
+        if (std::wcsstr(GetCommandLineW(), L" --vst3-processor-child ")) {
             const auto prefix = juce::SystemStats::getEnvironmentVariable("KJ_TEST_FX_EVENT", {});
             if (prefix.isNotEmpty()) {
                 crash = OpenEventW(SYNCHRONIZE, FALSE, (prefix + "Crash").toWideCharPointer());
@@ -67,10 +67,10 @@ public:
         const auto value = std::clamp(state.readFloat(), 0.0f, 1.0f);
         // Only a disposable isolation child arms the five fixture presets (JUCE rounds to hundredths).
         if (std::wcsstr(GetCommandLineW(), L" --isolation-probe-child ") ||
-            std::wcsstr(GetCommandLineW(), L" --vst3-effect-child ")) {
+            std::wcsstr(GetCommandLineW(), L" --vst3-processor-child ")) {
             for (int i = 1; i <= 5; ++i)
                 if (std::abs(value * 100.f - static_cast<float>(i)) < 0.001f) fault = i;
-            if (std::wcsstr(GetCommandLineW(), L" --vst3-effect-child ")) warmup = 2;
+            if (std::wcsstr(GetCommandLineW(), L" --vst3-processor-child ")) warmup = 2;
             if (fault == 4) TerminateProcess(GetCurrentProcess(), 74);
         }
         gain->setValueNotifyingHost(value);

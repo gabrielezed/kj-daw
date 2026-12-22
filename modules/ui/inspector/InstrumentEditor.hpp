@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../components/TimeGrid.hpp"
+#include "../components/RestartSwitch.hpp"
+#include "../transport/DeviceHosting.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "SourceMarkers.hpp"
 
@@ -86,6 +88,12 @@ class InstrumentEditor final : public juce::Component {
 public:
     InstrumentEditor(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
         setTitle("Track instrument");
+        addChildComponent(restart_button);
+        restart_button.setTitle("Restart instrument");
+        restart_button.onClick = [this] {
+            const auto record = fault;
+            if (record && record->restartable && restart) restart(*record);
+        };
         addAndMakeVisible(type);
         addAndMakeVisible(scroll);
         addAndMakeVisible(reset);
@@ -112,7 +120,26 @@ public:
         preview.onClick = [this] { if (audition) audition(track); };
     }
 
+    void refresh_host(std::span<const HostingRecord> records) {
+        const auto item = std::ranges::find_if(records, [&](const auto& entry) {
+            return entry.channel == track.value && !entry.slot.value && *entry.reason;
+        });
+        if (item == records.end()) {
+            if (!fault) return;
+            fault.reset();
+            restart_button.setVisible(false);
+        } else {
+            fault = *item;
+            restart_button.setVisible(true);
+            restart_button.setEnabled(item->restartable);
+            restart_button.setButtonText(std::string_view(item->state) == "restarting" ? "Restarting" : "Restart");
+            restart_button.setTooltip(juce::String(item->reason) + ". Restart from the last committed settings.");
+        }
+        repaint(0, 0, getWidth(), 42);
+    }
+
     void show(TrackId id) {
+        refresh_host({});
         track = id;
         refresh();
     }
@@ -222,7 +249,7 @@ public:
 
     void resized() override {
         auto bounds = getLocalBounds().reduced(12);
-        bounds.removeFromTop(30);
+        restart_button.setBounds(bounds.removeFromTop(30).removeFromRight(108).withHeight(25));
         type.setBounds(bounds.removeFromTop(28));
         bounds.removeFromTop(6);
         auto footer = bounds.removeFromBottom(28);
@@ -239,15 +266,19 @@ public:
 
     void paint(juce::Graphics& g) override {
         g.fillAll(theme.colors.panel);
-        text(g, title, {12, 0, getWidth() - 24, 38}, theme.colors.ink, 14, true);
+        text(g, fault ? juce::String(fault->reason) : title, {12, 0, getWidth() - (fault ? 138 : 24), 38},
+             fault ? theme.colors.danger : theme.colors.ink, 14, true);
     }
 
     std::function<bool(const InstrumentProvider*)> has_original;
     std::function<void(TrackId)> open_original;
     std::function<void(TrackId)> audition;
+    std::function<void(const HostingRecord&)> restart;
     std::function<void(const juce::String&)> report;
 
 private:
+    std::optional<HostingRecord> fault;
+    RestartSwitch restart_button;
     juce::TextButton original{"Open plugin editor"};
     struct Gesture { TrackId target; Revision base; std::uint64_t generation; };
     struct Field {

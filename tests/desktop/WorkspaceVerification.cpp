@@ -2817,13 +2817,27 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
         const auto prefix = juce::String("Local\\KJEffectTest") + juce::String::toHexString(GetCurrentProcessId());
         const Event crash{CreateEventW(nullptr, FALSE, FALSE, (prefix + "Crash").toWideCharPointer())};
         const Event hang{CreateEventW(nullptr, FALSE, FALSE, (prefix + "Hang").toWideCharPointer())};
-        require(crash.value && hang.value && SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()),
+        const Event synth_crash{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthCrash").toWideCharPointer())};
+        const Event synth_hang{CreateEventW(nullptr, FALSE, FALSE, (prefix + "SynthHang").toWideCharPointer())};
+        require(crash.value && hang.value && synth_crash.value && synth_hang.value &&
+                SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()),
                 "Could not arm effect verification");
         setSize(1280, 800);
         const auto track = TrackId{state.commit({AddTrack{"Recovery"}}).front()};
         state.commit({AssignInstrument{track, instrument_type}});
         const auto clip = ClipId{state.commit({AddClip{track, "Sustained", {}, {115200}}}).front()};
-        state.commit({AddNote{clip, {{0}, {115200}, 60, 100}}, AddInsert{track.value, effect_type, 0}});
+        // The restarted instrument must receive the next real onset. It must
+        // not replay already elapsed notes or synthesize an unpaired note-on.
+        std::vector<Command> phrase;
+        for (int tick = 0; tick < 115200; tick += 1920)
+            phrase.emplace_back(AddNote{clip, {{tick}, {1920}, 60, 100}});
+        const auto* instrument = state.devices.find(instrument_type);
+        require(instrument && instrument->isolated_processing, "Instrument is not isolated");
+        const auto level = std::ranges::find(instrument->parameters, "Level", &ParameterDescriptor::label);
+        require(level != instrument->parameters.end(), "Missing fixture level");
+        phrase.emplace_back(SetDeviceParameter{track, std::string(level->id), 0.5});
+        phrase.emplace_back(AddInsert{track.value, effect_type, 0});
+        state.commit(phrase, state.view.revision);
         const auto slot = state.view.project->tracks.front().inserts.front().id;
         const auto* provider = state.devices.processor_effect(effect_type);
         const auto gain = std::ranges::find(provider->parameters, "Gain", &ParameterDescriptor::label);
@@ -2859,7 +2873,7 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             action();
             require(folder.getChildFile(juce::String(name) + ".done").create().wasOk(), "Missing step acknowledgement");
         };
-        const auto sounding = [&] { return std::abs(transport.observed_playback_peak() - 0.0625f) < 0.00001f; };
+        const auto sounding = [&] { return std::abs(transport.observed_playback_peak() - 0.125f) < 0.00001f; };
         const auto unchanged = [&] {
             require(state.view.project == snapshot.project && state.view.revision == snapshot.revision &&
                     state.history_available(false) && !state.history_available(true) && state.dirty(),
@@ -2892,6 +2906,25 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             require(button && button->isEnabled(), "Missing FX recovery control");
             button->onClick();
         });
+        step("synth-crash", [&] { unchanged(); fault(synth_crash.value); });
+        step("synth-inspect", [&] {
+            unchanged();
+            require(transport.running() && transport.observed_playback_peak() == 0, "Crashed instrument leaked audio");
+            instrument_editor.show(track);
+            instrument_editor.refresh_host(transport.hosting(*state.view.project));
+            auto* button = control<juce::TextButton>(instrument_editor, "Restart instrument");
+            require(button && button->isVisible() && button->isEnabled(), "Missing instrument restart");
+            require(image(instrument_editor, folder.getChildFile("instrument-fault.png"), 1.f), "Instrument capture failed");
+        });
+        step("synth-hang", [&] { unchanged(); fault(synth_hang.value); });
+        step("synth-restart-ui", [&] {
+            unchanged();
+            require(transport.running() && transport.observed_playback_peak() == 0, "Hung instrument leaked audio");
+            instrument_editor.refresh_host(transport.hosting(*state.view.project));
+            auto* button = control<juce::TextButton>(instrument_editor, "Restart instrument");
+            require(button && button->isEnabled(), "Missing instrument recovery control");
+            button->onClick();
+        });
         step("recovered", [&] { unchanged(); require(sounding(), "Restart did not restore committed gain"); });
         step("finish", [&] {
             transport.stop();
@@ -2916,7 +2949,7 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
                 "Bypass changed slot identity or lost its committed state");
         transport.begin_shutdown();
         wait([&] { return transport.drained(); });
-        log.replaceWithText("PASS effect exit 71, hang, runtime and FX restart, gain, history and recovery");
+        log.replaceWithText("PASS instrument and effect exit 71, hang, runtime and panel restart, gain, history and recovery");
         return 0;
     } catch (const std::exception& e) {
         log.replaceWithText("FAIL " + juce::String(e.what()));
@@ -2933,7 +2966,9 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
         if (!live.enabled() || folder.getChildFile("ready").create().failed())
             throw std::runtime_error("Could not start the test endpoint");
         const auto wait = [&](auto condition) {
-            const auto deadline = std::chrono::steady_clock::now() + 10s;
+            // A marker can follow a candidate, a committed render and their
+            // analyses. Each render starts an independent instrument process.
+            const auto deadline = std::chrono::steady_clock::now() + 45s;
             while (std::chrono::steady_clock::now() < deadline) {
                 timerCallback();
                 if (const auto pending = live.pending(); pending && pending->label == "KJ MCP adapter")

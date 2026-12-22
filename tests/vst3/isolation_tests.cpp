@@ -56,6 +56,31 @@ TEST_CASE("Isolation control frames reject incompatible peers and impossible lay
     CHECK(link.status().reason == Reason::protocol);
 }
 
+TEST_CASE("A stalled host leaves time for later instruments within the original period", "[unit][isolation]") {
+    using namespace std::chrono_literals;
+    const auto start = std::chrono::steady_clock::time_point{} + 1s;
+    const auto deadline = start + 4ms;
+    const auto first = wait_limit(start, deadline);
+    CHECK(first == start + 2ms);
+    CHECK(wait_limit(first, deadline) == start + 3ms);
+    CHECK(wait_limit(deadline + 1ms, deadline) == deadline);
+}
+
+TEST_CASE("Instrument admission accepts only a digest and zero inputs", "[unit][isolation]") {
+    auto s = setup();
+    s->instrument = s->admission = 1;
+    s->preset_bytes = 64;
+    REQUIRE(valid(*s));
+    auto r = ready;
+    CHECK_FALSE(valid(r, *s));
+    r.inputs = 0;
+    CHECK(valid(r, *s));
+    SECTION("offline") { s->offline = 1; }
+    SECTION("editor") { s->editor = 1; }
+    SECTION("state") { s->preset_bytes = 120; }
+    CHECK_FALSE(valid(*s));
+}
+
 TEST_CASE("Isolation block validation bounds every event before indexing", "[unit][isolation]") {
     Request r{};
     r.head = header<Request>(Kind::process, 2);

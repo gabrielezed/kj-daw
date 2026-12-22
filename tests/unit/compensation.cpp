@@ -314,7 +314,8 @@ std::atomic<bool> probe_drifted{};
 std::vector<std::chrono::steady_clock::time_point> probe_deadlines;
 class Probe final : public RetainedProcessor {
 public:
-    ProcessorTiming activate() override { return {0, 0}; }
+    explicit Probe(ProcessorTiming timing = {}) : timing_(timing) {}
+    ProcessorTiming activate() override { return timing_; }
     void reset() noexcept override {}
     void process(ProcessorContext time, std::span<const ProcessorEvent>, std::span<float> l, std::span<float>) noexcept override {
         probe_calls.emplace_back(time.frame, l.size());
@@ -323,6 +324,8 @@ public:
     bool timing_changed() const noexcept override { return probe_drifted.load(); }
     void deactivate() noexcept override {}
     DeviceState capture() const override { return {}; }
+private:
+    ProcessorTiming timing_;
 };
 
 DeviceCatalog probes() {
@@ -361,6 +364,53 @@ TEST_CASE("Each stage hears the arrangement behind its upstream delay", "[unit][
     probe_calls.clear();
     CHECK(mix_stereo(plan, mix, 10, l, r, *scratch));
     CHECK(probe_calls == std::vector<std::pair<std::uint64_t, std::size_t>>{{0, 21}, {0, 43}, {0, 26}, {0, 38}});
+}
+
+TEST_CASE("Instrument priming, note blocks and inserts share one deadline through restart", "[unit][audio][isolation]") {
+    auto catalog = probes();
+    auto provider = std::make_shared<InstrumentProvider>();
+    provider->id = "test.synth";
+    provider->name = "Synth";
+    provider->schema = 1;
+    provider->post_note_seconds = 1;
+    provider->create_processor = [](const DeviceState&, ProcessorSetup) {
+        return std::make_unique<Probe>(ProcessorTiming{16, 8});
+    };
+    catalog.admit(provider);
+    Session session(Project{"Deadline", 120'000, 4, {{{1}, "Track", {{{2}, "Phrase", {}, {960}, {1}}}}},
+        {{{1}, "Notes", {960}, {{{3}, {{0}, {960}, 60, 100}}}}}, 2}, catalog);
+    const auto project = session.commit(0, std::array<Command, 2>{
+        AssignInstrument{{1}, "test.synth"}, AddInsert{1, "test.probe", 0}}).state.project;
+    auto health = std::make_shared<LiveHealth>();
+    const std::array bindings{ProcessorBinding{1, {}, "test.synth", health, {16, 8}, 1}};
+    auto plan = prepare_playback(*project, 8000, catalog, {}, false, nullptr, bindings);
+    REQUIRE(plan.processors.size() == 1);
+    auto& lane = *plan.processors.front();
+    REQUIRE(lane.monitor == health);
+    REQUIRE(plan.frames == lane.events.back().frame + 8);
+    plan.boundaries.push_back({10, 100000, {4, 4}});
+    plan.boundaries.push_back({30, 100000, {3, 4}});
+    const auto mix = prepare_mix(*project, plan, true);
+    auto scratch = std::make_unique<MixScratch>();
+    scratch->deadline = std::chrono::steady_clock::now();
+    std::array<float, 64> left{}, right{};
+    probe_deadlines.clear();
+    probe_calls.clear();
+    REQUIRE(mix_stereo(plan, mix, 0, left, right, *scratch));
+    CHECK(probe_deadlines == std::vector(7u, scratch->deadline));
+    CHECK(probe_calls == std::vector<std::pair<std::uint64_t, std::size_t>>{
+        {0, 10}, {10, 6}, {16, 14}, {30, 50}, {0, 10}, {10, 20}, {30, 34}});
+    health->latch(ProcessorFault::timeout);
+    const auto muted = prepare_playback(*project, 8000, catalog, {}, false, nullptr, bindings);
+    REQUIRE_FALSE(muted.processors.front()->instance);
+    CHECK(muted.frames == plan.frames);
+    ProcessorLease replacement;
+    replacement.acquire(*provider, project->tracks.front().instrument, {8000, 256, 2, false}, nullptr, {});
+    REQUIRE(lane.exchange_muted(replacement));
+    health->fault = ProcessorFault::none;
+    probe_calls.clear();
+    REQUIRE(mix_stereo(plan, mix, 64, left, right, *scratch));
+    CHECK(probe_calls == std::vector<std::pair<std::uint64_t, std::size_t>>{{64, 16}, {80, 64}, {64, 64}});
 }
 
 TEST_CASE("Every serial stage inherits the deadline across delay, tempo and meter splits", "[unit][audio][compensation]") {
