@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MIDI-004 ([ADR-050](docs/decisions/0050-standard-midi-files.md)): added Standard MIDI File (`.mid`) parser, command-based importer and format-1 writer (`modules/api/midi_file.cpp`), exposed via `kj-headless import-midi PROJECT MIDI OUTPUT [--report]` (formats 0 and 1, PPQ timing, multi-commit batching above 8,192 notes, explicit dropped-event report) and `kj-headless export-midi PROJECT MIDI` (format 1 at 960 PPQ, refusing overwrites and continuous tempo ramps).
+
 - #95: `kj_discover_operations` with one `operation` returns only that operation's schema and limits, without `instrumentTypes` or `effectTypes`, so its size no longer grows with registered providers; every reply lists its `sections`.
 
 - #98: live `automation.list` and MCP `kj_query` kind `automation` accept an optional `channel` (track, group or `0` for the master) that returns only that channel's lanes, also at checkpoints.

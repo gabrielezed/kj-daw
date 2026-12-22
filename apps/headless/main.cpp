@@ -1,4 +1,5 @@
 #include <kj/api.hpp>
+#include <kj/midi_file.hpp>
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
 #include <kj/listening.hpp>
@@ -10,6 +11,7 @@
 #include <kj/asset_media.hpp>
 #include <kj/wave_export.hpp>
 
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <csignal>
@@ -46,6 +48,8 @@ constexpr auto usage =
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
+    "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
+    "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
@@ -346,6 +350,50 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 4 && op == "restore-audio") {
         ProjectStorage project(path(args[1]));
         project.restore_asset({number(args[2])}, AssetMedia::import(path(args[3])));
+    } else if (op == "import-midi" && (size == 4 || (size == 5 && args[4] == "--report"))) {
+        const auto project_path = path(args[1]);
+        const auto midi_path = path(args[2]);
+        const auto output_path = path(args[3]);
+        if (same_file(project_path, output_path) || same_file(midi_path, output_path))
+            throw Error(ErrorCode::invalid, "Import MIDI requires a separate output file");
+        std::ifstream midi_file(midi_path, std::ios::binary);
+        if (!midi_file) throw Error(ErrorCode::io, "Cannot open MIDI file");
+        std::vector<std::uint8_t> midi_bytes;
+        std::array<char, 16384> buffer{};
+        while (midi_file.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || midi_file.gcount() > 0) {
+            const auto got = static_cast<std::size_t>(midi_file.gcount());
+            if (midi_bytes.size() + got > midi_max_file_bytes)
+                throw Error(ErrorCode::limit,
+                            "MIDI file size exceeds limit of " + std::to_string(midi_max_file_bytes) + " bytes");
+            midi_bytes.insert(midi_bytes.end(), reinterpret_cast<const std::uint8_t*>(buffer.data()),
+                              reinterpret_cast<const std::uint8_t*>(buffer.data() + got));
+        }
+        if (midi_file.bad()) throw Error(ErrorCode::io, "Failed reading MIDI file");
+        Session session(load_project(project_path), devices, application_media_services());
+        const auto report = import_midi_file(session, midi_bytes);
+        save_project(output_path, *session.snapshot().project);
+        if (size == 5) {
+            write_midi_import_report(std::cout, report);
+            std::cout << '\n';
+        }
+    } else if (size == 3 && op == "export-midi") {
+        const auto project_path = path(args[1]);
+        const auto midi_path = path(args[2]);
+        if (same_file(project_path, midi_path))
+            throw Error(ErrorCode::invalid, "Export MIDI requires a separate output file");
+        if (std::filesystem::exists(midi_path))
+            throw Error(ErrorCode::conflict, "Output MIDI file already exists");
+        const auto bytes = write_midi_file(load_project(project_path));
+        std::ofstream out(midi_path, std::ios::binary);
+        if (!out) throw Error(ErrorCode::io, "Cannot open output MIDI file");
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        out.flush();
+        if (!out) {
+            out.close();
+            std::error_code ignored;
+            std::filesystem::remove(midi_path, ignored);
+            throw Error(ErrorCode::io, "Failed writing output MIDI file");
+        }
     } else if (op == "recover" && (size == 3 || size == 4)) {
         const auto& choice = args[2];
         if (size == 3 && choice == "status") {

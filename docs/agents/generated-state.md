@@ -73,6 +73,8 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS`
 - `kj-headless import-audio PROJECT WAV NAME [--report]`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
+- `kj-headless import-midi PROJECT MIDI OUTPUT [--report]`
+- `kj-headless export-midi PROJECT MIDI`
 - `kj-headless preview PROJECT BATCH [--report]`
 - `kj-headless apply PROJECT BATCH OUTPUT`
 - `kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]`
