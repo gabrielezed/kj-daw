@@ -37,7 +37,7 @@ The third-provider proof adds `tests/providers/test_provider.hpp`, `tests/provid
 
 [ADR-021](../decisions/0021-retained-processors.md) adds an exclusive stereo track factory with [optional stage affinity](processor-lifecycle.md). Only verification compositions register retained providers. The native production catalog remains unchanged.
 
-Static [stereo effects](../decisions/0024-serial-routing.md) register through DeviceCatalog before publication. Providers own their descriptor, initialization, checked range and memoryless sample kernel. See [Drive](../../providers/native/drive/drive.cpp) and [composition](../../apps/composition/devices.cpp). A second effect meeting this contract requires provider, registration and verification changes only.
+Static [stereo effects](../decisions/0024-serial-routing.md) register through DeviceCatalog before publication. Providers own their descriptor, initialization, checked range and memoryless sample kernel. See [Drive](../../providers/native/drive/drive.cpp) and [composition](../../apps/composition/devices.cpp). A second effect meeting this contract requires provider, registration and verification changes only. Native processor effects (`kj.gate`, `kj.compressor` with 0 to +24 dB makeup gain, `kj.filter`, `kj.eq`, `kj.delay`, `kj.reverb` in `providers/native/mix/mix.cpp`, `kj.limiter` in `providers/native/limiter/limiter.cpp`, and `kj.distortion` in `providers/native/distortion/distortion.cpp`) register as retained processor effects in `apps/composition/devices.cpp` and report any look-ahead or oversampling latency through `ProcessorTiming::latency`.
 
 ## Programmability contract
 

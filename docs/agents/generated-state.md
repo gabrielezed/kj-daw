@@ -50,7 +50,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 ## Device providers
 
 - Instruments: `kj.reference-sine` (0 parameters), `kj.poly-synth` (6 parameters), `kj.sampler` (22 parameters)
-- Effects: `kj.drive` (1 parameter), `kj.gate` (2 parameters), `kj.compressor` (4 parameters), `kj.filter` (3 parameters), `kj.eq` (3 parameters), `kj.delay` (3 parameters), `kj.reverb` (3 parameters)
+- Effects: `kj.drive` (1 parameter), `kj.gate` (2 parameters), `kj.compressor` (5 parameters), `kj.filter` (3 parameters), `kj.eq` (3 parameters), `kj.delay` (3 parameters), `kj.reverb` (3 parameters), `kj.limiter` (2 parameters), `kj.distortion` (4 parameters)
 - Windows x64 desktop builds add VST3 instruments and effects discovered at run time.
 
 ## Headless commands
