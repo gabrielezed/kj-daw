@@ -7,6 +7,7 @@ FetchContent_Declare(Catch2
 FetchContent_MakeAvailable(Catch2)
 add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp unit/listening_validation.cpp unit/mix_graph.cpp unit/project_diff.cpp unit/combine.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp
     unit/sampler.cpp unit/patterns.cpp unit/editing.cpp unit/effects.cpp unit/compensation.cpp unit/automation.cpp unit/fades.cpp unit/history.cpp unit/items.cpp unit/coverage.cpp)
+target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 kj_configure(kj-tests)
 target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")

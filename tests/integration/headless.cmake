@@ -442,3 +442,47 @@ run(replaced_inspected inspect "${WORK}/bulk-replaced.kj")
 if(NOT replaced_created EQUAL 2 OR replaced_inspected MATCHES "note [0-9]+ 239940 " OR NOT replaced_inspected MATCHES "note [0-9]+ 480 480 64 95")
     message(FATAL_ERROR "midi.replace-notes did not replace the 4000-note phrase")
 endif()
+
+# ANALYSIS-001 / #79: --events outputs attack frames and TempoIndex project ticks, while omitting --events stays unchanged.
+set(ev_seed "${WORK}/transient-events-seed.kj")
+set(ev_proj "${WORK}/transient-events.kj")
+run(unused new "${ev_seed}" "Transient Events")
+file(WRITE "${WORK}/transient-events.kje"
+    "KJ-EDIT 1\n"
+    "tempo.add-point 1920 150000\n"
+    "tracks.add \"Perc\"\n"
+    "devices.assign-instrument 1 \"kj.poly-synth\"\n"
+    "devices.set-parameter 1 \"attack\" \"i:0\"\n"
+    "devices.set-parameter 1 \"decay\" \"i:35\"\n"
+    "devices.set-parameter 1 \"sustain\" \"i:0\"\n"
+    "devices.set-parameter 1 \"release\" \"i:10\"\n"
+    "clips.add 1 \"Hits\" 0 3840\n"
+    "midi.add-notes 2 0,120,72,110;960,120,72,110;1920,120,72,110;2880,120,72,110\n")
+run(unused apply "${ev_seed}" "${WORK}/transient-events.kje" "${ev_proj}")
+run(ev_plain analyze "${ev_proj}" --stereo --analyzers transients)
+if(ev_plain MATCHES "\"events\"")
+    message(FATAL_ERROR "analyze without --events must not include an events field: ${ev_plain}")
+endif()
+run(ev_full analyze "${ev_proj}" --stereo --analyzers transients --events)
+string(JSON ev_total GET "${ev_full}" listening events transients total)
+string(JSON ev_trunc GET "${ev_full}" listening events transients truncated)
+string(JSON ev_t0 GET "${ev_full}" listening events transients items 0 tick)
+string(JSON ev_t1 GET "${ev_full}" listening events transients items 1 tick)
+string(JSON ev_t2 GET "${ev_full}" listening events transients items 2 tick)
+string(JSON ev_t3 GET "${ev_full}" listening events transients items 3 tick)
+if(NOT ev_total EQUAL 4 OR ev_trunc
+   OR ev_t0 LESS 0 OR ev_t0 GREATER 16
+   OR ev_t1 LESS 960 OR ev_t1 GREATER 976
+   OR ev_t2 LESS 1920 OR ev_t2 GREATER 1936
+   OR ev_t3 LESS 2880 OR ev_t3 GREATER 2896)
+    message(FATAL_ERROR "Unexpected full-render transient events: ${ev_full}")
+endif()
+run(ev_part analyze "${ev_proj}" 1920 3840 --stereo --analyzers transients --events)
+string(JSON ev_ptotal GET "${ev_part}" listening events transients total)
+string(JSON ev_pt0 GET "${ev_part}" listening events transients items 0 tick)
+string(JSON ev_pt1 GET "${ev_part}" listening events transients items 1 tick)
+if(NOT ev_ptotal EQUAL 2
+   OR ev_pt0 LESS 1920 OR ev_pt0 GREATER 1936
+   OR ev_pt1 LESS 2880 OR ev_pt1 GREATER 2896)
+    message(FATAL_ERROR "Unexpected partial-range transient events: ${ev_part}")
+endif()

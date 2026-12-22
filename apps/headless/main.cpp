@@ -50,7 +50,7 @@ constexpr auto usage =
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
     "kj-headless graph PROJECT\n"
     "kj-headless bench PROJECT\n";
 
@@ -209,17 +209,18 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         index = 4;
     }
     std::optional<std::string> list, compare, stems;
-    bool bars{};
+    bool bars{}, events{};
     for (; index < args.size(); ++index) {
         const auto& option = args[index];
         if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
         else if (option == "--bars" && !bars) bars = true;
+        else if (option == "--events" && !events) events = true;
         else if (option == "--analyzers" && !list && index + 1 < args.size()) list = args[++index];
         else if (option == "--compare" && !compare && !stems && index + 1 < args.size()) compare = args[++index];
         else if (option == "--stems" && !stems && !compare && index + 1 < args.size()) stems = args[++index];
         else throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete analyze option: " + option);
     }
-    if (!list) throw Error(ErrorCode::invalid, "--bars, --compare and --stems need --analyzers");
+    if (!list) throw Error(ErrorCode::invalid, "--bars, --events, --compare and --stems need --analyzers");
     const auto analyzers = parse_listening_analyzers(*list);
     // Production stereo streams block by block, so it is bounded by the local export limit rather than the
     // retained 120-second analysis cap. The mono reference render stays retained.
@@ -233,6 +234,12 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     };
     const auto project = load_project(path(args[1]));
     const auto mix = measure(project, config);
+    std::optional<TempoIndex> mix_tempo;
+    std::optional<ListeningEventTiming> mix_events;
+    if (events) {
+        mix_tempo.emplace(project.tempos, mix.sample_rate);
+        mix_events.emplace(ListeningEventTiming{&*mix_tempo, mix.start_frame});
+    }
     std::cout << std::setprecision(10) << "{\"renderer\":\""
               << (config.production_stereo ? "native-stereo" : "reference-sine")
               << "\",\"rendererVersion\":1,\"sampleRateHz\":" << mix.sample_rate
@@ -266,16 +273,24 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
             measured.push_back({track.value, found->name, measure(*candidate, stem_config).result});
         }
         std::cout << "\"stems\":";
-        write_listening_stems(std::cout, mix.result, measured, mix.segments);
+        write_listening_stems(std::cout, mix.result, measured, mix.segments, mix_events ? &*mix_events : nullptr);
     } else if (compare) {
-        const auto other = measure(load_project(path(*compare)), config);
+        const auto other_project = load_project(path(*compare));
+        const auto other = measure(other_project, config);
         if (other.frames != mix.frames)
             throw Error(ErrorCode::invalid, "Compared renders must have the same length; pass the same tick range");
+        std::optional<TempoIndex> other_tempo;
+        std::optional<ListeningEventTiming> other_events;
+        if (events) {
+            other_tempo.emplace(other_project.tempos, other.sample_rate);
+            other_events.emplace(ListeningEventTiming{&*other_tempo, other.start_frame});
+        }
         std::cout << "\"comparison\":";
-        write_listening_comparison(std::cout, mix.result, mix.segments, other.result, other.segments);
+        write_listening_comparison(std::cout, mix.result, mix.segments, other.result, other.segments,
+                                   mix_events ? &*mix_events : nullptr, other_events ? &*other_events : nullptr);
     } else {
         std::cout << "\"listening\":";
-        write_listening(std::cout, mix.result, mix.segments);
+        write_listening(std::cout, mix.result, mix.segments, mix_events ? &*mix_events : nullptr);
     }
     std::cout << "}\n";
 }
