@@ -55,7 +55,7 @@ async def sampler_configuration(tool, measure, base, provider, binding, assets):
         "root": 57, "tune": 3, "fine": -25, "keytrack": False, "mode": 2,
         "loop-start": position(loop_first), "loop-end": position(loop_last), "crossfade": 5, "slices": 4,
         "attack": 10, "decay": 20, "sustain": 50.0, "release": 40, "level": -3.0, "velocity": 50, "interpolation": 0,
-        "velocity-slices": False,
+        "velocity-slices": False, "stereo": False,
     }
     # The workflow covers every control the provider publishes, and only values inside the published ranges.
     assert set(wanted) == set(rows), sorted(set(rows) ^ set(wanted))

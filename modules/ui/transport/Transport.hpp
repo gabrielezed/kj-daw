@@ -860,9 +860,10 @@ private:
             auto block = std::span(scratch).first(count);
             std::ranges::fill(block, 0.0f);
             std::array<float, playback_block> stereo{};
-            auto other = preview->schedule ? std::span(stereo).first(count) : block;
+            auto other = preview->schedule || preview->note.stereo() ? std::span(stereo).first(count) : block;
             if (preview->schedule)
                 mix_stereo(*preview->schedule, preview->mix, preview_frame, block, other, mixer->scratch);
+            else if (preview->note.stereo()) preview->note.add(preview_frame, block, other);
             else preview->note.add(preview_frame, block);
             if (preview_serial.load() != request) break;
             for (std::size_t i = 0; i < count; ++i) {

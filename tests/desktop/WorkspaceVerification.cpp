@@ -2316,7 +2316,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             DeviceState configured;
             checkpoint("assets-sampler-saved", [&] {
                 configured = sampler_track().instrument;
-                require(configured.type == "kj.sampler" && configured.schema == 3 && !configured.audio_bindings.empty(),
+                require(configured.type == "kj.sampler" && configured.schema == 4 && !configured.audio_bindings.empty(),
                         "The MCP sampler configuration did not reach the workspace");
                 state.save(saved.getFullPathName().toWideCharPointer());
                 const auto reopened = load_project(saved.getFullPathName().toWideCharPointer());

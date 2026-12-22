@@ -190,8 +190,11 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                     const auto tail = begin + prepared.frames;
                     plan.frames = std::max(plan.frames, tail);
                     const auto mono_scale = provider->id == plan.historical_type ? plan.historical_scale : 1.0f;
+                    const auto slot = static_cast<std::uint16_t>(plan.tracks.size());
+                    if (prepared.stereo() && (plan.stereo_channels.empty() || plan.stereo_channels.back() != slot))
+                        plan.stereo_channels.push_back(slot);
                     plan.voices.push_back({begin, end, tail, std::move(prepared),
-                        static_cast<std::uint16_t>(plan.tracks.size()), mono_scale});
+                        slot, mono_scale});
                 }
             }
             if (plan.voices.size() != initial) plan.tracks.push_back(track.id);
@@ -569,7 +572,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         if (found == mix.groups.end()) throw Error(ErrorCode::invalid, "Missing group");
         return static_cast<std::size_t>(found - mix.groups.begin());
     };
-    const auto production = !mix.groups.empty() || !project.master_inserts.empty() || force_production || plan.historical_type.empty() || project.master_gain != 0 ||
+    const auto production = !mix.groups.empty() || !project.master_inserts.empty() || force_production || !plan.stereo_channels.empty() || plan.historical_type.empty() || project.master_gain != 0 ||
         std::ranges::any_of(project.tracks, [&plan](const Track& track) {
             const auto& type = track.instrument.type.empty() ? plan.default_type : track.instrument.type;
             return !track.regions.empty() || !track.inserts.empty() || track.mix != TrackMix{} || type != plan.historical_type ||
@@ -590,7 +593,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         }
         const auto gain = track.mix.mute || (solo && !track.mix.solo) ? 0.0f : linear_gain(track.mix.gain);
         auto& route = mix.routes.back();
-        route.stereo = (!plan.regions.empty() && !track.regions.empty()) ||
+        route.stereo = std::ranges::binary_search(plan.stereo_channels, mix.tracks.size()) || (!plan.regions.empty() && !track.regions.empty()) ||
             std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane.channel == mix.tracks.size(); });
         route.silent = track.mix.mute || (solo && !track.mix.solo);
         route.static_gain = static_cast<float>(track.mix.gain);
@@ -782,19 +785,23 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         auto last_region = region;
         while (last_region < plan.regions.size() && plan.regions[last_region].channel == channel) ++last_region;
         const bool audio = last_region != region;
-        const bool stereo = plugin || audio;
+        // A stereo Sampler and other two-channel notes keep their image under the balance law.
+        const bool wide = !plugin && std::ranges::binary_search(plan.stereo_channels, channel);
+        const bool stereo = plugin || audio || wide;
         const bool delayed = route.output_line != no_delay_line || route.send_line != no_delay_line;
         if (!stereo && !delayed && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) continue;
         auto mono = std::span(work.mono).first(left.size());
         std::ranges::fill(mono, 0.0f);
+        auto other = stereo ? std::span(work.right).first(left.size()) : mono;
+        if (wide) std::ranges::fill(other, 0.0f);
         for (auto index = work.first[channel]; index != none; index = work.next[index]) {
             const auto& voice = plan.voices[work.voice[index]];
             const auto start = std::max(first, voice.begin);
             const auto finish = std::min(last, voice.tail_end);
-            voice.note.add(start - voice.begin, mono.subspan(static_cast<std::size_t>(start - first),
-                           static_cast<std::size_t>(finish - start)));
+            const auto at = static_cast<std::size_t>(start - first), count = static_cast<std::size_t>(finish - start);
+            if (wide) voice.note.add(start - voice.begin, mono.subspan(at, count), other.subspan(at, count));
+            else voice.note.add(start - voice.begin, mono.subspan(at, count));
         }
-        auto other = stereo ? std::span(work.right).first(left.size()) : mono;
         if (plugin) {
             std::ranges::fill(other, 0.0f);
             const auto count = static_cast<std::size_t>(last - first);
@@ -802,7 +809,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 timing_valid = false;
         }
         if (audio) {
-            if (!plugin) std::ranges::copy(mono, other.begin());
+            if (!plugin && !wide) std::ranges::copy(mono, other.begin());
             for (; region < last_region; ++region) {
                 const auto& item = plan.regions[region];
                 if (item.gain == 0.0f) continue;

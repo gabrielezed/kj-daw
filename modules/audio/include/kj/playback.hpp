@@ -154,6 +154,7 @@ struct PlaybackPlan {
     std::uint64_t effect_tail{};
     bool effect_tail_truncated{};
     std::vector<std::uint16_t> effect_channels{};
+    std::vector<std::uint16_t> stereo_channels{}; // Channels with stereo notes, ascending.
 };
 
 // Lock-free single-producer, single-consumer copy of one processor insert's input for an open editor.

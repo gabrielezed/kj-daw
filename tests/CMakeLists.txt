@@ -9,6 +9,7 @@ add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp
     unit/sampler.cpp unit/patterns.cpp unit/editing.cpp unit/effects.cpp unit/compensation.cpp unit/automation.cpp unit/fades.cpp unit/history.cpp unit/items.cpp unit/coverage.cpp)
 target_sources(kj-tests PRIVATE unit/device_reuse.cpp)
 target_sources(kj-tests PRIVATE unit/history_steps.cpp)
+target_sources(kj-tests PRIVATE unit/sampler_stereo.cpp)
 kj_configure(kj-tests)
 target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")

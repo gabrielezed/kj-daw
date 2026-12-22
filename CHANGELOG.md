@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #76: the Sampler plays two-channel samples in stereo. The new Stereo switch is on for new Samplers; existing projects keep the mono sum and render the same. Instrument discovery reports `outputs` 2 for stereo instruments, including VST3.
+
 - #77: `transaction.commit` and `kj_commit_transaction` accept an optional `step` name. Consecutive commits with the same name undo and redo as one step, which the Edit menu and `session.describe` (`undoStep`, `redoStep`) show. Undo keeps up to 128 steps instead of 32, within a memory budget; a saved project keeps the newest 32.
 
 - PLUGIN-002: isolated VST3 plug-ins keep running when an edit does not change them. Editing notes, tempo or another device replaces only the schedule; a plug-in restarts only when its own state, the output rate or a removed automation requires it. Removing an effect parameter's automation now restores the parameter's committed value during playback.

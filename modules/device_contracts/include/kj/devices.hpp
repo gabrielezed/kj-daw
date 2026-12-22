@@ -121,6 +121,33 @@ struct PreparedNote {
         return note;
     }
 
+    // A note with two channels. Add writes the mono sum when `right` is empty.
+    template<class Payload, void (*Add)(const Payload&, const void*, std::uint64_t, std::span<float>, std::span<float>) noexcept>
+    static PreparedNote make_stereo(std::uint64_t frames, const Payload& payload, std::shared_ptr<const void> resource = {}) {
+        auto note = make<Payload, +[](const Payload& p, const void* owner, std::uint64_t offset, std::span<float> output) noexcept {
+            Add(p, owner, offset, output, {});
+        }>(frames, payload, std::move(resource));
+        note.add_stereo_ = [](const PreparedNote& prepared, std::uint64_t offset, std::span<float> left,
+                              std::span<float> right) noexcept {
+            Payload local{};
+            std::memcpy(&local, prepared.data_.data(), sizeof local);
+            Add(local, prepared.resource.get(), offset, left, right);
+        };
+        return note;
+    }
+
+    bool stereo() const noexcept { return add_stereo_ != nullptr; }
+    // Equal-size outputs. A mono note adds the same signal to both.
+    void add(std::uint64_t offset, std::span<float> left, std::span<float> right) const noexcept {
+        if (!add_stereo_) {
+            add(offset, left);
+            add(offset, right);
+        } else if (offset < frames) {
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(left.size(), frames - offset));
+            add_stereo_(*this, offset, left.first(count), right.first(count));
+        }
+    }
+
     void add(std::uint64_t offset, std::span<float> output) const noexcept {
         if (add_ && offset < frames)
             add_(*this, offset, output.first(std::min<std::uint64_t>(output.size(), frames - offset)));
@@ -129,6 +156,7 @@ struct PreparedNote {
 private:
     std::array<std::byte, 64> data_{};
     void (*add_)(const PreparedNote&, std::uint64_t, std::span<float>) noexcept{};
+    void (*add_stereo_)(const PreparedNote&, std::uint64_t, std::span<float>, std::span<float>) noexcept{};
 };
 
 struct NoteRequest { unsigned rate, pitch, velocity; std::uint64_t held_frames; };
@@ -270,6 +298,7 @@ struct InstrumentProvider {
     std::string_view publisher{}, version{}, fingerprint{};
     std::span<const DeviceOperation> operations{};
     bool isolated_processing{};
+    unsigned outputs{1}; // Most channels a prepared note can play. Retained processors are stereo.
 };
 
 // API-010: the declared operation, or an `invalid` error naming no internals.
