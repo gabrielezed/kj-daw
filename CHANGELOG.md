@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #73 (partial): `kj-mcp` argument validation errors carry structured `details` (`command` in batches, `operation`, `field`, `received` truncated to 80 characters and `expected`) and mirror them in `message`, with `automationPoints` exposed as an array of `{tick, value}` integer objects; `read_batch` prefixes parse errors with command index and operation name while preserving `ErrorCode`, and `decode_parameter` names the accepted forms (`b:0`, `b:1`, `i:<integer>`, `f:<decimal>`).
+
 - #95: `kj_discover_operations` with one `operation` returns only that operation's schema and limits, without `instrumentTypes` or `effectTypes`, so its size no longer grows with registered providers; every reply lists its `sections`.
 
 - #98: live `automation.list` and MCP `kj_query` kind `automation` accept an optional `channel` (track, group or `0` for the master) that returns only that channel's lanes, also at checkpoints.

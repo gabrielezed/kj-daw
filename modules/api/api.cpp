@@ -464,19 +464,32 @@ std::vector<Command> read_batch(std::istream& stream) {
     header.end();
 
     std::vector<Command> commands;
-    while (read_record(stream, line)) {
-        if (commands.size() == max_batch) throw Error(ErrorCode::limit, "Batch command limit exceeded");
-        Record record(line);
-        const auto name = record.word();
-        const auto op = std::ranges::find(operations, name, &Operation::name);
-        if (op != operations.end()) commands.push_back(op->parse(record));
-        else {
-            const auto aliases = legacy::device_operations();
-            const auto alias = std::ranges::find(aliases, name, &legacy::Operation::name);
-            if (alias == aliases.end()) throw Error(ErrorCode::format, "Unknown command");
-            commands.push_back(alias->read(record));
+    for (;;) {
+        const auto index = commands.size();
+        try {
+            if (!read_record(stream, line)) break;
+        } catch (const Error& error) {
+            throw Error(error.code, "command " + std::to_string(index) + ": " + error.what());
         }
-        record.end();
+        if (index == max_batch) throw Error(ErrorCode::limit, "Batch command limit exceeded");
+        std::string name;
+        try {
+            Record record(line);
+            name = record.word();
+            const auto op = std::ranges::find(operations, name, &Operation::name);
+            if (op != operations.end()) commands.push_back(op->parse(record));
+            else {
+                const auto aliases = legacy::device_operations();
+                const auto alias = std::ranges::find(aliases, name, &legacy::Operation::name);
+                if (alias == aliases.end()) throw Error(ErrorCode::format, "Unknown command");
+                commands.push_back(alias->read(record));
+            }
+            record.end();
+        } catch (const Error& error) {
+            std::string prefix = "command " + std::to_string(index);
+            if (!name.empty()) prefix += " (" + name + ")";
+            throw Error(error.code, prefix + ": " + error.what());
+        }
     }
     return commands;
 }

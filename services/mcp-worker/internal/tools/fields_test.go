@@ -2,7 +2,9 @@ package tools
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestV1Records(t *testing.T) {
@@ -53,4 +55,157 @@ func TestNoteListSchema(t *testing.T) {
 	if items["type"] != "array" || items["minItems"] != 4 || items["maxItems"] != 4 || len(list(items["prefixItems"])) != 4 {
 		t.Fatalf("unexpected noteList tuple schema: %#v", items)
 	}
+}
+
+func TestAutomationPointsSchema(t *testing.T) {
+	f := obj{"name": "points", "type": "automationPoints", "minItems": json.Number("0"), "maxItems": json.Number("128")}
+	if !knownField(f) {
+		t.Fatal("automationPoints should be a known field")
+	}
+	s := schema(f)
+	if s["type"] != "array" || s["minItems"] != json.Number("0") || s["maxItems"] != json.Number("128") {
+		t.Fatalf("unexpected automationPoints schema: %#v", s)
+	}
+	items := dict(s["items"])
+	props := dict(items["properties"])
+	if items["type"] != "object" || items["additionalProperties"] != false ||
+		dict(props["tick"])["type"] != "integer" || dict(props["value"])["type"] != "integer" {
+		t.Fatalf("unexpected automationPoints item schema: %#v", items)
+	}
+	req, _ := items["required"].([]string)
+	if len(req) != 2 || req[0] != "tick" || req[1] != "value" {
+		t.Fatalf("unexpected automationPoints required fields: %#v", items["required"])
+	}
+}
+
+func TestTruncateReceived(t *testing.T) {
+	long := strings.Repeat("a", 120)
+	got := truncate(long)
+	if len(got) != 80 || !strings.HasSuffix(got, "...") {
+		t.Fatalf("unexpected truncation: len=%d got=%q", len(got), got)
+	}
+	utf8Long := strings.Repeat("é", 50)
+	gotUTF8 := truncate(utf8Long)
+	if len(gotUTF8) > 80 || !utf8.ValidString(gotUTF8) || !strings.HasSuffix(gotUTF8, "...") {
+		t.Fatalf("unexpected UTF-8 truncation: len=%d got=%q", len(gotUTF8), gotUTF8)
+	}
+}
+
+func TestActionableBatchErrors(t *testing.T) {
+	c := &catalog{
+		commands: map[string]obj{
+			"automation.set": {
+				"name": "automation.set",
+				"fields": []any{
+					obj{"name": "channel", "type": "channelId"},
+					obj{"name": "slot", "type": "slotId"},
+					obj{"name": "parameter", "type": "string"},
+					obj{"name": "points", "type": "automationPoints"},
+				},
+			},
+			"clips.move": {
+				"name": "clips.move",
+				"fields": []any{
+					obj{"name": "clip", "type": "clipId"},
+					obj{"name": "track", "type": "trackId"},
+					obj{"name": "start", "type": "tick", "minimum": json.Number("0"), "maximum": json.Number("1000000000")},
+				},
+			},
+		},
+	}
+	batchField := obj{"name": "operations", "type": "batch", "follows": "KJ-EDIT 1", "maxItems": json.Number("2")}
+
+	t.Run("automation.set string points", func(t *testing.T) {
+		_, e := c.batch("transaction.preview", "operations", batchField, []any{
+			obj{"name": "clips.move", "fields": obj{"clip": "2", "track": "1", "start": json.Number("0")}},
+			obj{"name": "automation.set", "fields": obj{"channel": "1", "slot": "0", "parameter": "gain", "points": "0:400000,3840:500000"}},
+		})
+		if e == nil || e.Code() != "arguments" {
+			t.Fatalf("expected arguments error, got %#v", e)
+		}
+		d := dict(e["details"])
+		msg, _ := e["message"].(string)
+		if d["command"] != 1 || d["operation"] != "automation.set" || d["field"] != "points" ||
+			d["received"] != `"0:400000,3840:500000"` || !strings.Contains(get(d, "expected"), `"tick"`) || !strings.Contains(get(d, "expected"), `"value"`) {
+			t.Fatalf("unexpected details: %#v", d)
+		}
+		for _, want := range []string{"command 1", "automation.set", "points", "0:400000,3840:500000", "tick"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("message %q missing %q", msg, want)
+			}
+		}
+	})
+
+	t.Run("clips.move missing track", func(t *testing.T) {
+		_, e := c.batch("render.submit", "operations", batchField, []any{
+			obj{"name": "clips.move", "fields": obj{"clip": "2", "start": json.Number("960")}},
+		})
+		if e == nil || e.Code() != "arguments" {
+			t.Fatalf("expected arguments error, got %#v", e)
+		}
+		d := dict(e["details"])
+		msg, _ := e["message"].(string)
+		if d["command"] != 0 || d["operation"] != "clips.move" || d["field"] != "track" || !strings.Contains(get(d, "expected"), "trackId") {
+			t.Fatalf("unexpected details: %#v", d)
+		}
+		for _, want := range []string{"command 0", "clips.move", "track", "trackId"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("message %q missing %q", msg, want)
+			}
+		}
+	})
+
+	t.Run("unknown field", func(t *testing.T) {
+		_, e := c.batch("transaction.preview", "operations", batchField, []any{
+			obj{"name": "clips.move", "fields": obj{"clip": "2", "track": "1", "start": json.Number("0"), "extra": "bogus"}},
+		})
+		if e == nil || e.Code() != "arguments" {
+			t.Fatalf("expected arguments error, got %#v", e)
+		}
+		d := dict(e["details"])
+		if d["command"] != 0 || d["operation"] != "clips.move" || d["field"] != "extra" || d["received"] != `"bogus"` || !strings.Contains(get(d, "expected"), "track") {
+			t.Fatalf("unexpected details: %#v", d)
+		}
+	})
+
+	t.Run("too many commands", func(t *testing.T) {
+		valid := obj{"name": "clips.move", "fields": obj{"clip": "2", "track": "1", "start": json.Number("0")}}
+		_, e := c.batch("transaction.preview", "operations", batchField, []any{valid, valid, valid})
+		if e == nil || e.Code() != "arguments" {
+			t.Fatalf("expected arguments error, got %#v", e)
+		}
+		d := dict(e["details"])
+		if _, hasCmd := d["command"]; hasCmd || d["operation"] != "transaction.preview" || d["field"] != "operations" || d["received"] != "3 commands" || d["expected"] != "1..2 commands" {
+			t.Fatalf("unexpected details: %#v", d)
+		}
+	})
+
+	t.Run("unknown operation keeps method code", func(t *testing.T) {
+		_, e := c.batch("transaction.preview", "operations", batchField, []any{
+			obj{"name": "clips.move", "fields": obj{"clip": "2", "track": "1", "start": json.Number("0")}},
+			obj{"name": "clips.teleport", "fields": obj{}},
+		})
+		if e == nil || e.Code() != "method" {
+			t.Fatalf("expected method error, got %#v", e)
+		}
+		d := dict(e["details"])
+		msg, _ := e["message"].(string)
+		if d["command"] != 1 || d["operation"] != "clips.teleport" || d["field"] != "name" || d["received"] != `"clips.teleport"` {
+			t.Fatalf("unexpected details: %#v", d)
+		}
+		if !strings.Contains(msg, "command 1") || !strings.Contains(msg, "clips.teleport") {
+			t.Fatalf("unexpected message: %q", msg)
+		}
+	})
+
+	t.Run("outside batch omits command", func(t *testing.T) {
+		_, e := ordered("checkpoint", nil, []any{obj{"name": "name", "type": "string"}}, obj{"name": json.Number("42")})
+		if e == nil || e.Code() != "arguments" {
+			t.Fatalf("expected arguments error, got %#v", e)
+		}
+		d := dict(e["details"])
+		if _, hasCmd := d["command"]; hasCmd || d["operation"] != "checkpoint" || d["field"] != "name" || d["received"] != "42" {
+			t.Fatalf("unexpected details: %#v", d)
+		}
+	})
 }

@@ -2,7 +2,10 @@ package tools
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -51,6 +54,15 @@ func schema(f obj) obj {
 		s = obj{"type": "array", "items": typ("integer"), "minItems": 1}
 	case "keys":
 		s = obj{"type": "array", "items": obj{"type": "string", "pattern": f["itemPattern"]}}
+	case "automationPoints":
+		s = obj{
+			"type": "array",
+			"items": object(obj{
+				"tick":  obj{"type": "integer", "minimum": 0, "maximum": 1000000000, "description": "project tick"},
+				"value": obj{"type": "integer", "description": "automation value"},
+			}, "tick", "value"),
+			"description": "Ordered {tick, value} automation points.",
+		}
 	case "noteList":
 		s = obj{
 			"type": "array",
@@ -212,45 +224,290 @@ func encode(kind string, value any) string {
 	return ""
 }
 
-func ordered(fields []any, values obj) ([]string, live.Error) {
-	if len(fields) != len(values) {
-		return nil, bad()
+const maxReceivedLen = 80
+
+func truncate(s string) string {
+	if len(s) <= maxReceivedLen {
+		return s
+	}
+	const ellipsis = "..."
+	limit := maxReceivedLen - len(ellipsis)
+	end := 0
+	for i := range s {
+		if i > limit {
+			break
+		}
+		end = i
+	}
+	return s[:end] + ellipsis
+}
+
+func formatReceived(value any) string {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return truncate(fmt.Sprintf("%v", value))
+	}
+	return truncate(string(raw))
+}
+
+func sensitiveField(field string) bool {
+	return strings.EqualFold(field, "ticket") || strings.EqualFold(field, "credential") ||
+		strings.EqualFold(field, "secret") || strings.EqualFold(field, "password") ||
+		strings.EqualFold(field, "authorization")
+}
+
+func argError(code string, command *int, operation, field, received, expected, reason string) live.Error {
+	details := obj{}
+	if command != nil {
+		details["command"] = *command
+	}
+	if operation != "" {
+		details["operation"] = operation
+	}
+	if field != "" {
+		details["field"] = field
+	}
+	if received != "" {
+		if sensitiveField(field) {
+			received = "[redacted]"
+		} else {
+			received = truncate(received)
+		}
+		details["received"] = received
+	}
+	if expected != "" {
+		details["expected"] = expected
+	}
+	var msg strings.Builder
+	if command != nil {
+		msg.WriteString("command ")
+		msg.WriteString(strconv.Itoa(*command))
+		if operation != "" {
+			msg.WriteString(" (")
+			msg.WriteString(operation)
+			msg.WriteByte(')')
+		}
+		msg.WriteString(": ")
+	} else if operation != "" {
+		msg.WriteString(operation)
+		msg.WriteString(": ")
+	}
+	msg.WriteString(reason)
+	if expected != "" {
+		msg.WriteString("; expected ")
+		msg.WriteString(expected)
+	}
+	if received != "" {
+		msg.WriteString(", got ")
+		msg.WriteString(received)
+	}
+	return live.Error{
+		"code":    code,
+		"message": msg.String(),
+		"details": details,
+	}
+}
+
+func describeField(f obj) string {
+	kind := get(f, "type")
+	switch {
+	case kind == "string":
+		if enc := get(f, "encoding"); enc != "" {
+			return "string (" + enc + ")"
+		}
+		return "string without control characters"
+	case kind == "id" || kind == "revision" || strings.HasSuffix(kind, "Id"):
+		return `decimal ` + kind + ` string (e.g. "1")`
+	case kind == "enum":
+		if vals := list(f["enum"]); len(vals) > 0 {
+			names := make([]string, 0, len(vals))
+			for _, v := range vals {
+				if s, ok := v.(string); ok {
+					names = append(names, s)
+				}
+			}
+			if len(names) > 0 {
+				return "one of: " + strings.Join(names, ", ")
+			}
+		}
+		return "enum string"
+	case kind == "digest":
+		return "digest string"
+	case kind == "target":
+		return "target string"
+	case kind == "flag":
+		return "boolean"
+	case kind == "noteList":
+		return "array of [start, duration, pitch, velocity] integer 4-tuples"
+	case kind == "automationPoints":
+		return `array of {"tick": <integer>, "value": <integer>} objects`
+	case kind == "csv":
+		return "array of strings"
+	case kind == "ids":
+		return "array of integers"
+	case kind == "keys":
+		return "array of key strings"
+	case strings.HasSuffix(kind, "Ids"):
+		return "array of decimal " + strings.TrimSuffix(kind, "s") + " strings"
+	case kind == "integer" || kind == "tick" || kind == "offset" || kind == "limit" || kind == "u32" || kind == "i32":
+		minVal, hasMin := f["minimum"]
+		maxVal, hasMax := f["maximum"]
+		if hasMin && hasMax {
+			return fmt.Sprintf("integer (%v..%v)", minVal, maxVal)
+		}
+		return "integer"
+	case kind == "batch":
+		if max, ok := f["maxItems"]; ok {
+			return fmt.Sprintf(`non-empty array of at most %v {"name", "fields"} operations`, max)
+		}
+		return `non-empty array of {"name", "fields"} operations`
+	default:
+		if kind != "" {
+			return kind
+		}
+		return "valid value"
+	}
+}
+
+func describeSchema(raw any) string {
+	s := dict(raw)
+	if s == nil {
+		return "valid value"
+	}
+	if vals := list(s["enum"]); len(vals) > 0 {
+		names := make([]string, 0, len(vals))
+		for _, v := range vals {
+			if strVal, ok := v.(string); ok {
+				names = append(names, strVal)
+			}
+		}
+		if len(names) > 0 {
+			return "one of: " + strings.Join(names, ", ")
+		}
+	}
+	if desc := get(s, "description"); desc != "" {
+		return desc
+	}
+	if t := get(s, "type"); t != "" {
+		return t
+	}
+	return "valid value"
+}
+
+func ordered(operation string, command *int, fields []any, values obj) ([]string, live.Error) {
+	known := make(map[string]bool, len(fields))
+	names := make([]string, 0, len(fields))
+	for _, item := range fields {
+		name := get(dict(item), "name")
+		known[name] = true
+		names = append(names, name)
 	}
 	var parts []string
 	for _, item := range fields {
 		f := dict(item)
-		value := encode(get(f, "type"), values[get(f, "name")])
+		name := get(f, "name")
+		raw, exists := values[name]
+		if !exists || raw == nil {
+			received := ""
+			if exists {
+				received = "null"
+			}
+			return nil, argError("arguments", command, operation, name, received, describeField(f),
+				fmt.Sprintf("missing required field %q", name))
+		}
+		value := encode(get(f, "type"), raw)
 		if value == "" {
-			return nil, bad()
+			return nil, argError("arguments", command, operation, name, formatReceived(raw), describeField(f),
+				fmt.Sprintf("invalid value for field %q", name))
 		}
 		parts = append(parts, value)
+	}
+	if len(values) != len(fields) {
+		unknown := make([]string, 0, len(values))
+		for key := range values {
+			if !known[key] {
+				unknown = append(unknown, key)
+			}
+		}
+		slices.Sort(unknown)
+		if len(unknown) > 0 {
+			key := unknown[0]
+			expected := "no fields"
+			if len(names) > 0 {
+				expected = "only fields: " + strings.Join(names, ", ")
+			}
+			return nil, argError("arguments", command, operation, key, formatReceived(values[key]), expected,
+				fmt.Sprintf("unknown field %q", key))
+		}
 	}
 	return parts, nil
 }
 
-func (c *catalog) batch(f obj, value any) ([]string, live.Error) {
-	items := list(value)
-	if len(items) == 0 || f["follows"] != "KJ-EDIT 1" {
-		return nil, bad()
+func (c *catalog) batch(operation, field string, f obj, value any) ([]string, live.Error) {
+	if f["follows"] != "KJ-EDIT 1" {
+		return nil, argError("arguments", nil, operation, field, formatReceived(value), describeField(f),
+			"unsupported batch grammar")
+	}
+	items, ok := value.([]any)
+	if !ok || len(items) == 0 {
+		return nil, argError("arguments", nil, operation, field, formatReceived(value), describeField(f),
+			fmt.Sprintf("invalid value for field %q", field))
 	}
 	if max, ok := f["maxItems"].(json.Number); ok {
 		n, err := max.Int64()
 		if err != nil || int64(len(items)) > n {
-			return nil, bad()
+			return nil, argError("arguments", nil, operation, field,
+				fmt.Sprintf("%d commands", len(items)),
+				fmt.Sprintf("1..%d commands", n),
+				fmt.Sprintf("too many commands in field %q", field))
 		}
 	}
 	var records []string
-	for _, item := range items {
+	for i, item := range items {
+		idx := i
 		entry := dict(item)
-		name := get(entry, "name")
+		if entry == nil {
+			return nil, argError("arguments", &idx, operation, field, formatReceived(item),
+				`object with "name" and "fields"`, "invalid batch command entry")
+		}
+		rawName, hasName := entry["name"]
+		name, ok := rawName.(string)
+		if !hasName || !ok || name == "" {
+			received := ""
+			if hasName {
+				received = formatReceived(rawName)
+			}
+			return nil, argError("arguments", &idx, "", "name", received,
+				"a discovered operation name", `missing or invalid field "name"`)
+		}
 		op := c.commands[name]
 		if op == nil {
-			return nil, live.Fail("method")
+			return nil, argError("method", &idx, name, "name", formatReceived(name),
+				"a discovered operation name", "unknown operation")
 		}
-		if len(entry) != 2 || dict(entry["fields"]) == nil {
-			return nil, bad()
+		extra := []string{}
+		for key := range entry {
+			if key != "name" && key != "fields" {
+				extra = append(extra, key)
+			}
 		}
-		parts, e := ordered(list(op["fields"]), dict(entry["fields"]))
+		if len(extra) > 0 {
+			slices.Sort(extra)
+			key := extra[0]
+			return nil, argError("arguments", &idx, name, key, formatReceived(entry[key]),
+				`only "name" and "fields"`, fmt.Sprintf("unknown field %q", key))
+		}
+		rawFields, hasFields := entry["fields"]
+		fieldValues := dict(rawFields)
+		if !hasFields || fieldValues == nil {
+			received := ""
+			if hasFields {
+				received = formatReceived(rawFields)
+			}
+			return nil, argError("arguments", &idx, name, "fields", received,
+				"object mapping field names to values", `missing or invalid field "fields"`)
+		}
+		parts, e := ordered(name, &idx, list(op["fields"]), fieldValues)
 		if e != nil {
 			return nil, e
 		}
