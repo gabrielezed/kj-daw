@@ -266,6 +266,7 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
           effect.isolated_processing, "Production chain must isolate both devices");
     const auto bytes = write(local, project, ".local.wav");
     check(bytes.size() > 44 && bytes == write(production, project, ".remote.wav"), "Export bytes differ");
+    const auto prefix = juce::String("Local\\KJExportTest") + juce::String::toHexString(GetCurrentProcessId());
     for (int mode : {1, 2}) {
         Session active(project, production);
         const auto dry = TrackId{active.commit(0, std::array<Command, 1>{AddTrack{"Unaffected"}}).created.front()};
@@ -287,11 +288,22 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
             const auto clean_plan = prepare_playback(solo, 48000, production, {}, false, &playback_domain);
             const auto clean_mix = prepare_mix(solo, clean_plan, true);
             auto clean_work = std::make_unique<MixScratch>();
+            const auto trigger = prefix + (mode == 1 ? "SynthCrash" : "SynthHang");
+            const Handle event(CreateEventW(nullptr, FALSE, FALSE, trigger.toWideCharPointer()));
+            check(event.value && SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()),
+                  "Could not arm live instrument fault");
             const auto plan = prepare_playback(bad, 48000, production, {}, false, &playback_domain);
+            SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", nullptr);
             const auto mix = prepare_mix(bad, plan, true);
             auto scratch = std::make_unique<MixScratch>();
             std::array<float, 256> left{}, right{}, dry_left{}, dry_right{};
-            for (unsigned block = 0; block < 8; ++block) {
+            for (unsigned block = 0; block < 16; ++block) {
+                // Both children have the event, but the first scheduled instrument
+                // consumes it before the sibling runs. The reference has no event.
+                if (block == 8) {
+                    check(plan.effect_lanes.front()->instance->processing_failed(), "Effect did not latch");
+                    check(SetEvent(event.value) != 0, "Instrument trigger failed");
+                }
                 check(mix_stereo(clean_plan, clean_mix, block * 256, dry_left, dry_right, *clean_work), "Dry timing");
                 scratch->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(block < 2 ? 100 : 4);
                 check(mix_stereo(plan, mix, block * 256, left, right, *scratch), "Fault changed graph timing");
@@ -300,7 +312,8 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
                 else check(left == dry_left && right == dry_right, "Fault changed the dry track");
                 Sleep(5);
             }
-            check(plan.effect_lanes.front()->instance->processing_failed(), "Effect did not latch");
+            check(plan.processors.size() == 2 && plan.processors.front()->instance->processing_failed() &&
+                  !plan.processors.back()->instance->processing_failed(), "Fault escaped the first instrument");
         }
         check(active.snapshot().revision == state.revision && active.history().undo == history.undo &&
               active.history().redo == history.redo, "Fault changed history");
@@ -324,7 +337,6 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
 
     // Only the test synthesizer consumes these auto-reset events. Arm after
     // admission, while the independent render owns the only playing instance.
-    const auto prefix = juce::String("Local\\KJExportTest") + juce::String::toHexString(GetCurrentProcessId());
     check(SetEnvironmentVariableW(L"KJ_TEST_FX_EVENT", prefix.toWideCharPointer()) != 0, "Test events unavailable");
     for (const auto* suffix : {"SynthCrash", "SynthHang"}) {
         const Handle event(CreateEventW(nullptr, FALSE, TRUE, (prefix + suffix).toWideCharPointer()));
