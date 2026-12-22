@@ -3,6 +3,8 @@
 #include "internal.hpp"
 
 namespace kj::vst3 {
+inline constexpr SIZE_T child_commit_limit = SIZE_T{768} * 1024 * 1024;
+
 struct ProcessAttributes {
     explicit ProcessAttributes(std::span<HANDLE> handles) {
         SIZE_T bytes{};
@@ -27,7 +29,7 @@ inline void constrain_job(HANDLE job) {
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
         JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
     limits.BasicLimitInformation.ActiveProcessLimit = 1;
-    limits.ProcessMemoryLimit = 768 * 1024 * 1024;
+    limits.ProcessMemoryLimit = child_commit_limit;
     if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits))
         throw Error(ErrorCode::io, "Could not constrain the child process");
 }

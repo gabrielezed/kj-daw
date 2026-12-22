@@ -12,6 +12,7 @@
 #include <kj/wave_export.hpp>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 
 namespace {
@@ -242,6 +243,22 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
         restored->deactivate();
     }
     {
+        // Two overlapping graphs of six inserts, as after an edit during playback.
+        std::array<std::future<std::unique_ptr<RetainedProcessor>>, 12> starting;
+        for (auto& item : starting) item = std::async(std::launch::async, [&] {
+            return effect.create_processor(original, {48000, 256, 2, true});
+        });
+        std::vector<std::unique_ptr<RetainedProcessor>> graph;
+        for (auto& item : starting) graph.push_back(item.get());
+        for (const auto& processor : graph) {
+            processor->activate();
+            std::array<float, 64> left{}, right{};
+            left.fill(1);
+            processor->process({0, {}, 120000, 4, 4, false}, {}, left, right);
+            check(!processor->processing_failed() && left[0] == 0.5f, "Concurrent effect instances");
+        }
+    }
+    {
         std::array<std::unique_ptr<Reservation>, Reservation::limit> held;
         for (auto& item : held) item = std::make_unique<Reservation>();
         bool refused = false;
@@ -310,7 +327,7 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
                 check(dry_left[128] != 0 && dry_right[128] != 0, "Inaudible dry track");
                 if (block < 2) check(left != dry_left, "Effect was silent before fault");
                 else check(left == dry_left && right == dry_right, "Fault changed the dry track");
-                Sleep(5);
+                Sleep(100); // Six blocks outlast hang_after.
             }
             check(plan.processors.size() == 2 && plan.processors.front()->instance->processing_failed() &&
                   !plan.processors.back()->instance->processing_failed(), "Fault escaped the first instrument");

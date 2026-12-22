@@ -2,6 +2,16 @@
 
 [ADR-049](../decisions/0049-vst3-process-isolation.md) is proposed. The Windows desktop isolates instrument and effect admission, playback and production rendering. Original editor and monitor instances still run in KJ. A verification executable exercises the production catalog as well as a separate measurement composition.
 
+## Integration review
+
+Review of `000b0cb` found three gaps between the fixtures and a real song. The current source replaces the values quoted in the older sections below.
+
+| Gap at `000b0cb` | Change | Check |
+| --- | --- | --- |
+| Eight children per desktop. An edit during playback overlaps two graphs, so five plug-ins exceeded the budget and preparation failure stops playback. Nine could not play. | 128 children, the processor domain's capacity, plus a free commit check before each launch. | `vst3-isolation-faults` runs twelve effect instances at once and still refuses work over the limit. |
+| Three missed callbacks latched hung, 4 ms at 64 frames. A short stall muted a healthy plug-in until a manual restart. | Misses must span 500 ms of callback time. | `isolation-protocol` covers recovery just under the window and a hang at its end. The graph test hangs both fixture types. |
+| Children processed at normal priority while the audio callback waited. | Live children process at time-critical thread priority. Offline children do not. | NOT RUN under load on physical hardware. |
+
 ## Isolated instruments and effects
 
 Source `a23c18baf384cb2e65520b5a35325a0329bb570a`, plus a two-track test extension at `571b7501bbcbdc60b2dc12ab79108da6e474e700`. Windows x64 MSVC Release, [reproduction commands](#reproduce). The [recovery workflow](../../tests/mcp/vst3_workflow.py) connects a controller and a read-only client to the production workspace in verification mode. A synthetic endpoint drives playback at 48 kHz and 512 frames. Two fixture devices on track 1 receive distinct one-shot failure events.
@@ -165,7 +175,7 @@ At 64 frames the maximum sync effect left 17.8 µs for all other work. Zero meas
 
 PASS local Windows x64 Release at `5b71dfcc260e7ec846885f07a922766c9ba9dc68`, MSVC 19.44.35230, CMake 4.4.4, Ninja, JUCE 8.0.13. All six VST3 tests and the remaining 21 CTests including live passed. Local sync p99 at 64 / 128 / 256 frames was 21.9 / 13.3 / 25.9 µs for the effect and 26.5 / 28.2 / 33.0 µs for the instrument. No live deadline miss in this run.
 
-- `vst3-isolation-faults` restores controlled effect presets. The disposable child exits in processing (71), restore (74) or editor creation (75), hangs indefinitely or sleeps 100 ms once. Check silent failed blocks, hung after three misses, late recovery, explicit restart with committed gain and fault count retention. Exit uses TerminateProcess to avoid interactive crash dialogs.
+- `vst3-isolation-faults` restores controlled effect presets. The disposable child exits in processing (71), restore (74) or editor creation (75), hangs indefinitely or sleeps 100 ms once. Check silent failed blocks, hung after three misses without a callback clock, late recovery, explicit restart with committed gain and fault count retention. Exit uses TerminateProcess to avoid interactive crash dialogs.
 - A session with unsaved edits stays open alongside the fault probes. Its revision and undo/redo entries survive. Saving and reopening preserve the project. Compare the complete non-silent stereo PCM16 vector of the instrument feeding the insert through `render_production_signal` at 48 kHz with the local and test-only isolated catalogs. The fault probes drive the link directly, outside the live transport.
 - `isolation-protocol` exercises framing, context, events, malformed responses, timing changes, NaN and infinity substitution, clamps, stale slots, timeouts, counter retention and explicit restart with a fake child. [Linux ASan/UBSan](https://github.com/gabrielezed/kj-daw/actions/runs/50827601244) passed at this revision.
 - FAIL during development. JUCE rounded the fault selector, corrected by using hundredths. The Linux Release dependency audit detected a compiler popcount helper. `2cd7abc` uses a direct power-of-two check. The audit inspects optimized portable consumer relocations with opaque send/read hooks. It cannot certify Win32 scheduling or memory behavior inside a driver.

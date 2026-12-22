@@ -112,6 +112,10 @@ int child_main(const juce::StringArray& args) {
     check(valid(ready, *s), "bad timing");
     view.data->ready = ready;
     check(SetEvent(reply[0]) != 0, "ready signal");
+    // The audio callback waits on this thread. At normal priority any busy process could
+    // starve it past the deadline. Offline children keep the default priority.
+    if (!s->offline)
+        check(SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != 0, "Audio priority failed");
     std::array<ProcessorEvent, event_limit> events{};
     for (U64 sequence = 2;; ++sequence) {
         const auto slot = sequence % 2;

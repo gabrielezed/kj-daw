@@ -66,16 +66,24 @@ struct StartupExit : Error {
     DWORD exit_code;
 };
 
-// Reserve the whole per-job commit ceiling up front. Reservations span construction,
-// publication, overlap with retiring graphs, offline jobs and teardown.
+// Bound live children to the processor domain's capacity, so isolation admits every graph
+// that domain accepts. Reservations span construction, publication, overlap with retiring
+// graphs, offline jobs and teardown. Each job caps its own commit. Before each launch the
+// system must also have one full job ceiling of commit left.
 class Reservation {
     inline static std::atomic<unsigned> used{};
 public:
-    static constexpr unsigned limit = 8;
+    static constexpr unsigned limit = 128;
     Reservation() {
         if (used.fetch_add(1) >= limit) {
             --used;
-            throw Error(ErrorCode::limit, "Plug-in host budget exhausted (8 children, 6144 MiB reserved)");
+            throw Error(ErrorCode::limit, "Plug-in host budget exhausted (" + std::to_string(limit) + " children)");
+        }
+        MEMORYSTATUSEX memory{};
+        memory.dwLength = sizeof memory;
+        if (!GlobalMemoryStatusEx(&memory) || memory.ullAvailPageFile < child_commit_limit) {
+            --used;
+            throw Error(ErrorCode::limit, "Not enough free memory to start another plug-in host");
         }
     }
     Reservation(const Reservation&) = delete;

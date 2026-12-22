@@ -23,6 +23,11 @@ inline auto wait_limit(std::chrono::steady_clock::time_point now,
     return deadline <= now ? deadline : now + (deadline - now) / 2;
 }
 
+// A child that loses the CPU briefly, or a plug-in that loads data in process(), recovers
+// by itself. Latch hung only after repeated misses span this much callback time. An
+// outstanding request is only polled, so the outage costs later tracks no waiting.
+inline constexpr std::chrono::milliseconds hang_after{500};
+
 class BlockLink {
 public:
     Health status() const noexcept { return health; }
@@ -140,10 +145,16 @@ private:
         if (offline) return fail(Reason::deadline);
         skipped = active_deadline;
         // Count one outage until valid audio resumes. Consecutive misses still
-        // advance the independent three-callback hang detector.
-        if (!missed) increment(health.underruns);
+        // advance the independent hang detector.
+        if (!missed) {
+            increment(health.underruns);
+            outage = active_deadline;
+        }
         reset_pending = true;
-        if (++missed == 3) return fail(Reason::deadline);
+        if (missed < 3) ++missed;
+        // Without a callback clock only the count applies.
+        const bool timed = active_deadline != std::chrono::steady_clock::time_point{};
+        if (missed == 3 && (!timed || active_deadline - outage >= hang_after)) return fail(Reason::deadline);
         return false;
     }
     bool finish(Signal signal) noexcept {
@@ -165,7 +176,7 @@ private:
         return fail(Reason::protocol);
     }
 
-    std::chrono::steady_clock::time_point active_deadline{}, skipped{};
+    std::chrono::steady_clock::time_point active_deadline{}, skipped{}, outage{};
     Health health{};
     Request request{};
     Result result{};

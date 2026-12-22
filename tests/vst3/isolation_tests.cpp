@@ -156,7 +156,7 @@ TEST_CASE("One hardware deadline covers serial inserts and every split", "[unit]
     upstream.child.signal = Signal::pending;
     ProcessorContext time{0, {}, 120000, 4, 4, false};
     for (unsigned callback = 1; callback <= 3; ++callback) {
-        time.deadline += std::chrono::milliseconds(2);
+        time.deadline += hang_after / 2;
         for (int split = 0; split < 4; ++split) {
             CHECK_FALSE(upstream.link.process(upstream.child, time, {}, upstream.left, upstream.right, split != 0));
             downstream.left.fill(1);
@@ -204,6 +204,46 @@ TEST_CASE("An expired slot is drained once and its samples never reach a later b
     CHECK_FALSE(run.block());
     CHECK(run.link.status().phase == Phase::running);
     CHECK(run.link.status().underruns == 2);
+}
+
+TEST_CASE("A brief stall across many callbacks recovers without latching a hang", "[unit][isolation]") {
+    using namespace std::chrono_literals;
+    Run run;
+    REQUIRE(run.link.activate(*setup(), ready));
+    ProcessorContext time{0, {}, 120000, 4, 4, false};
+    time.deadline += 1s;
+    const auto outage = time.deadline;
+    const auto block = [&] {
+        run.left.fill(1);
+        run.right.fill(1);
+        return run.link.process(run.child, time, {}, run.left, run.right);
+    };
+    run.child.signal = Signal::pending;
+    for (; time.deadline < outage + hang_after; time.deadline += 1ms) {
+        CHECK_FALSE(block());
+        CHECK(run.silent());
+    }
+    CHECK(run.link.status().phase == Phase::running);
+    CHECK(run.child.sends == 1);
+    SECTION("late reply") {
+        run.child.signal = Signal::ready;
+        CHECK(block());
+        CHECK(run.child.sent.reset == 1);
+        CHECK(run.link.status().underruns == 1);
+        CHECK(run.link.status().faults == 0);
+        // A later outage gets a fresh window.
+        run.child.signal = Signal::pending;
+        for (int i = 0; i < 4; ++i) {
+            time.deadline += 1ms;
+            CHECK_FALSE(block());
+        }
+        CHECK(run.link.status().phase == Phase::running);
+    }
+    SECTION("hang") {
+        CHECK_FALSE(block());
+        CHECK(run.link.status().phase == Phase::hung);
+        CHECK(run.link.status().faults == 1);
+    }
 }
 
 TEST_CASE("A signal consumed past the deadline cannot play or require a second drain", "[unit][isolation]") {
