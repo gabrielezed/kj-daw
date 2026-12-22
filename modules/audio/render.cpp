@@ -31,11 +31,17 @@ std::string format_seconds(std::uint64_t frames, unsigned rate) {
     return out.str();
 }
 
-Error limit_error(std::string_view name, std::string value, std::string threshold) {
-    return Error(ErrorCode::limit, std::string(name) + " " + std::move(value) + " > " + std::move(threshold));
+RenderLimitError limit_error(std::string name, std::string value, std::string threshold) {
+    return {std::move(name), std::move(value), std::move(threshold)};
 }
 
 } // namespace
+
+void require_render_extent(TickRange range, Tick extent) {
+    if (range.end > extent)
+        throw Error(ErrorCode::invalid, "Render range ends at tick " + std::to_string(range.end.value) +
+                    ", past the project extent at tick " + std::to_string(extent.value));
+}
 
 std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& timing) {
     const auto limit = static_cast<std::uint64_t>(config.sample_rate) * render_max_seconds;
@@ -63,7 +69,7 @@ ReferenceSignal render_signal(const Project& project, const RenderConfig& config
     const auto frame = [&](Tick tick) { return timing.frame(tick).value; };
     const auto extent = playback_extent(project);
     const auto ticks = config.range.value_or(TickRange{{}, extent});
-    if (ticks.end > extent) throw Error(ErrorCode::invalid, "Render range exceeds the project extent");
+    require_render_extent(ticks, extent);
     const auto start = frame(ticks.start), end_frame = frame(ticks.end);
     if (end_frame - start > budget)
         throw limit_error("renderSeconds", format_seconds(end_frame - start, sample_rate),
@@ -159,7 +165,7 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     const auto budget = retain_pcm ? render_frame_budget(config, plan.timing) :
                                      std::uint64_t{config.sample_rate} * wave_export_max_seconds;
     const auto ticks = config.range.value_or(TickRange{{}, plan.length});
-    if (ticks.end > plan.length) throw Error(ErrorCode::invalid, "Render range exceeds the project extent");
+    require_render_extent(ticks, plan.length);
     const auto start = plan.timing.frame(ticks.start).value;
     const auto end = config.range ? plan.timing.frame(ticks.end).value : plan.frames;
     if (config.range && end == start)

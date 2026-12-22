@@ -10,6 +10,12 @@
 
 - #119: added the `onsets` analyzer (headless, live and MCP), which finds attacks by spectral change also in dense or limited mixes. The `transients` analyzer's discovery description states that dense or heavily limited mixes report few attacks, with a fixture that documents it.
 
+- #75 (partial), #114: `kj_discover_operations` without options lists every current operation and device type by name instead of the 37 timing operations. Listings name `omittedOperations` and `omittedSections`. Note, automation point and ID list fields are described with the JSON the worker accepts and a valid example.
+
+- #115: failed audio jobs report `message` and, for exceeded budgets, `details` with `limit`, `actual` and `maximum`. Renders past the project extent are refused at submission, naming both ticks.
+
+- #116: `transport.status` reports `preparation: device-not-opened` until KJ first tries to open the audio device; `device-unavailable` now means that attempt failed or the device was lost.
+
 - #76: the Sampler plays two-channel samples in stereo. The new Stereo switch is on for new Samplers; existing projects keep the mono sum and render the same. Instrument discovery reports `outputs` 2 for stereo instruments, including VST3.
 
 - #77: `transaction.commit` and `kj_commit_transaction` accept an optional `step` name. Consecutive commits with the same name undo and redo as one step, which the Edit menu and `session.describe` (`undoStep`, `redoStep`) show. Undo keeps up to 128 steps instead of 32, within a memory budget; a saved project keeps the newest 32.

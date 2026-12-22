@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -110,6 +111,38 @@ func schema(f obj) obj {
 		s["maxLength"] = v
 	}
 	return s
+}
+
+// jsonExample is a valid argument for the types whose JSON shape differs from the
+// KJ-EDIT record encoding. It is nil for types sent exactly as the desktop describes them.
+func jsonExample(kind string) any {
+	switch {
+	case kind == "noteList":
+		return []any{[]any{0, 480, 60, 100}, []any{480, 480, 64, 90}}
+	case kind == "automationPoints":
+		return []any{obj{"tick": 0, "value": 0}, obj{"tick": 960, "value": -600}}
+	case strings.HasSuffix(kind, "Ids"):
+		return []any{"5", "6"}
+	}
+	return nil
+}
+
+// describeOperation replaces record encodings with the JSON this worker accepts (#114).
+// The catalog keeps the desktop description, so callers receive a copy.
+func describeOperation(op obj) obj {
+	out := maps.Clone(op)
+	fields := make([]any, 0, len(list(op["fields"])))
+	for _, raw := range list(op["fields"]) {
+		f := dict(raw)
+		if example := jsonExample(get(f, "type")); example != nil {
+			f = maps.Clone(f)
+			f["encoding"] = "JSON " + describeField(f) + "; the operation must still fit maxRecordBytes"
+			f["example"] = example
+		}
+		fields = append(fields, f)
+	}
+	out["fields"] = fields
+	return out
 }
 
 func argument(f obj, query bool) string {

@@ -30,7 +30,7 @@ func (c *catalog) definitions() map[string]*definition {
 				props[name] = typ("boolean")
 			}
 		}
-		defs["kj_discover_operations"] = &definition{"List operation names and the device catalog, or give one operation for its ordered fields, units and bounds only (no device catalog).", props, nil, c.discover}
+		defs["kj_discover_operations"] = &definition{"Without options, list every current operation and device type by name. Give one operation for its ordered fields, units, bounds and JSON examples. A profile flag returns that profile with full device parameters. omittedOperations and omittedSections name what a listing leaves out and the flags that return each section.", props, nil, c.discover}
 	}
 	for name, m := range c.methods {
 		prefix, suffix, _ := strings.Cut(name, ".")
