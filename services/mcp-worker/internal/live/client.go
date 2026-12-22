@@ -231,8 +231,7 @@ func (c *Client) call(ctx context.Context, method, session, ticket, fields strin
 	}
 	lines := []string{header}
 	if len(records) > 0 {
-		lines = append(lines, "KJ-EDIT 1")
-		lines = append(lines, records...)
+		lines = append(lines, records...) // The signature of the batch grammar comes first.
 	}
 	for _, line := range lines {
 		if len(line) > 1024 || strings.ContainsAny(line, "\r\n\x00") {

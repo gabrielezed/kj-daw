@@ -10,7 +10,10 @@ namespace {
 
 using kj::Error;
 using kj::ErrorCode;
+using kj::Project;
+using kj::Session;
 using kj::decode_parameter;
+using kj::locate_error;
 using kj::read_batch;
 
 } // namespace

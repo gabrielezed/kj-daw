@@ -2205,7 +2205,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             checkpoint("deny-import", [&] {
                 require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected pending import to deny");
                 const auto req = live.pending_import();
-                require(req && req->format == "WAV" && req->bytes > 44 && !req->path.empty(), "Invalid import metadata");
+                require(req && req->files.size() == 1 && req->files[0].format == "WAV" && req->bytes() > 44 && !req->files[0].path.empty(),
+                        "Invalid import metadata");
                 live.decide_import(req->id, false);
             });
             checkpoint("timeout-import", [&] {
@@ -2217,9 +2218,19 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             checkpoint("allow-import", [&] {
                 require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected pending import to allow");
                 const auto req = live.pending_import();
-                require(req && req->format == "WAV" && req->bytes > 44 && !req->path.empty(), "Invalid import metadata");
+                require(req && req->files.size() == 1 && req->files[0].format == "WAV" && req->bytes() > 44 && !req->files[0].path.empty(),
+                        "Invalid import metadata");
                 live.decide_import(req->id, true);
             });
+            for (const std::string_view name : {"deny-files", "corrupt-files", "allow-files"})
+                checkpoint(name.data(), [&] {
+                    require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected a pending import of several files");
+                    const auto req = live.pending_import();
+                    require(req && req->files.size() == 12 && req->files.back().name == "Kit 11" &&
+                            req->bytes() > 11 * req->files.front().bytes, "Invalid metadata for several files");
+                    live.decide_import(req->id, name != "deny-files");
+                    require(!live.pending_import().has_value(), "One answer did not cover every file");
+                });
             checkpoint("save-reopen", [&] {
                 state.save(saved.getFullPathName().toWideCharPointer());
                 state.replace(Project{"Cleared", 120'000, 1, {}});

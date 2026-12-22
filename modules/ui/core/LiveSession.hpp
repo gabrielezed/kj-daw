@@ -31,10 +31,14 @@ public:
         std::string id;
         std::string label;
         std::uint32_t pid{};
-        std::string path;
-        std::uint64_t bytes{};
-        std::string format;
-        std::string name;
+        struct File {
+            std::string path;
+            std::uint64_t bytes{};
+            std::string format;
+            std::string name;
+        };
+        std::vector<File> files; // One request, answered as a whole.
+        std::uint64_t bytes() const;
     };
 
     LiveSession(WorkspaceState& workspace, Transport& controller);
@@ -68,6 +72,7 @@ private:
         std::string error_code;
         std::string error_message;
         juce::var result;
+        juce::var error_details{};
     };
     struct Grant {
         Pairing client;
@@ -112,6 +117,8 @@ private:
     void synchronize();
     void remember_loss(const std::string& ticket, const char* reason);
     void record_import_outcome(ImportOutcome outcome);
+    // Decodes one approved file per call so clients can keep polling, then commits all of them as one revision.
+    void advance_import();
     void drop_imports_for(const std::string& owner);
     std::string receive(std::string, std::uint32_t, const platform::LocalPipe::Cancelled&);
     juce::var dispatch(const Request&);

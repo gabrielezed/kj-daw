@@ -120,6 +120,10 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "path", "type": "string", "optional": false, "maxUtf8Bytes": 512},
 					obj{"name": "name", "type": "string", "optional": false, "maxUtf8Bytes": 128},
 				}},
+				obj{"name": "assets.import-files", "permission": "assets.import", "parameters": "baseRevision", "fields": []any{
+					obj{"name": "baseRevision", "type": "revision", "optional": false},
+					obj{"name": "files", "type": "batch", "follows": "KJ-IMPORT 1", "minItems": 1, "maxItems": 3, "optional": false},
+				}},
 				obj{"name": "assets.import-status", "permission": "assets.import", "parameters": "importId", "fields": []any{
 					obj{"name": "importId", "type": "digest", "optional": false},
 				}},
@@ -159,6 +163,13 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 			d.importPolls = 0
 			out = obj{"state": "pending", "importId": session, "approvalSeconds": 60, "format": "WAV", "bytes": 48044}
 		}
+	case "assets.import-files":
+		if !strings.HasSuffix(string(body), " 7\nKJ-IMPORT 1\n\"C:\\\\Kit\\\\kick.wav\" \"Kick\"\n\"C:\\\\Kit\\\\snare.wav\" \"Snare \\\"tight\\\"\"\n") {
+			fail("format")
+			break
+		}
+		d.last, d.importPolls = "files", 0
+		out = obj{"state": "pending", "importId": session, "approvalSeconds": 300}
 	case "assets.import-status":
 		if len(words) != 7 || words[6] != session {
 			fail("format")
@@ -170,6 +181,8 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 			break
 		}
 		switch {
+		case d.last == "files":
+			out = obj{"state": "completed", "revision": "8", "changed": true, "createdAssets": []string{"1", "2"}, "assets": []any{obj{"assetId": "1"}, obj{"assetId": "2"}}}
 		case strings.Contains(d.last, `"deny"`):
 			fail("import_denied")
 		case strings.Contains(d.last, `"timeout"`):
@@ -557,6 +570,23 @@ func TestAssetImportWorkflow(t *testing.T) {
 	got := p.call("assets_import", obj{"session": session, "base": "7", "path": `C:\Samples\kick.wav`, "name": "Kick"}, "")
 	if got["assetId"] != "1" || got["revision"] != "8" || got["sampleRateHz"] != json.Number("48000") || got["channels"] != json.Number("1") || got["frames"] != json.Number("24000") || got["digest"] != session {
 		t.Fatalf("unexpected import receipt: %#v", got)
+	}
+}
+
+// #118: several files travel as one request and one confirmation.
+func TestAssetImportFiles(t *testing.T) {
+	p := start(t, "import")
+	p.authorize()
+	kick, snare := obj{"path": `C:\Kit\kick.wav`, "name": "Kick"}, obj{"path": `C:\Kit\snare.wav`, "name": `Snare "tight"`}
+	got := p.call("assets_import_files", obj{"session": session, "base": "7", "files": []any{kick, snare}}, "")
+	if len(list(got["assets"])) != 2 || got["revision"] != "8" {
+		t.Fatalf("unexpected import receipt: %#v", got)
+	}
+	for _, files := range [][]any{{}, {kick, snare, kick, snare}, {kick, obj{"path": "x"}}, {kick, obj{"path": "x", "name": "y", "more": 1}}, {"x"}} {
+		out := p.call("assets_import_files", obj{"session": session, "base": "7", "files": files}, "arguments")
+		if len(files) == 2 && !strings.Contains(get(dict(out["error"]), "message"), "file 1") {
+			t.Fatalf("the refused file is not named: %#v", out)
+		}
 	}
 }
 

@@ -4,6 +4,8 @@
 
 - #96: a pending connection or audio import request shows a button in the footer that opens its approval dialog, and waits five minutes instead of one. `session.disconnect` (`kj_disconnect`) withdraws a pending request and frees the pairing slot at once. `kj-mcp` accepts the window the desktop reports; update the worker together with KJ, because earlier workers accept only 60 seconds.
 
+- #118: live `assets.import-files` and `kj_assets_import_files` import up to 64 audio files (2 GiB in total) after one confirmation that lists every path, size and format. The import is one undo step, and one refused file imports nothing and is named. Earlier `kj-mcp` builds refuse a desktop with this method, so update both.
+
 - #73: a command refused while a batch is applied names its index and operation in the message, in `kj-headless` and live sessions, and live errors carry structured `details` with `command`, `operation` and, for an unreadable field, `field`, `received` and `expected`.
 
 - #119: the `transients` analyzer's discovery description states that dense or heavily limited mixes report few attacks, with a fixture that documents it.

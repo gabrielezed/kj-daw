@@ -1580,21 +1580,33 @@ void Workspace::review_import() {
     const auto request = live.pending_import();
     if (!request) return;
     const auto guard = juce::Component::SafePointer<Workspace>(this);
-    auto size_text = juce::String(static_cast<juce::int64>(request->bytes)) + " bytes";
-    if (request->bytes >= 1024u * 1024u)
-        size_text += " (" + juce::String(static_cast<double>(request->bytes) / (1024.0 * 1024.0), 2) + " MiB)";
-    else if (request->bytes >= 1024u)
-        size_text += " (" + juce::String(static_cast<double>(request->bytes) / 1024.0, 1) + " KiB)";
-    const auto path_text = juce::String::fromUTF8(request->path.c_str(), static_cast<int>(request->path.size()));
-    const auto name_text = juce::String::fromUTF8(request->name.c_str(), static_cast<int>(request->name.size()));
-    const auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) +
-        ") requests to import a local audio file into " + juce::String(state.view.project->name) + ".\n\n" +
-        "Path: " + path_text + "\n" +
-        "Size: " + size_text + "\n" +
-        "Format: " + juce::String(request->format) + "\n" +
-        "Asset name: " + name_text;
-    auto dialog = std::make_unique<juce::AlertWindow>("Allow audio file import?", message,
+    const auto text = [](const std::string& value) { return juce::String::fromUTF8(value.data(), static_cast<int>(value.size())); };
+    const auto size_text = [](std::uint64_t bytes) {
+        auto size = juce::String(static_cast<juce::int64>(bytes)) + " bytes";
+        if (bytes >= 1024u * 1024u) size += " (" + juce::String(static_cast<double>(bytes) / (1024.0 * 1024.0), 2) + " MiB)";
+        else if (bytes >= 1024u) size += " (" + juce::String(static_cast<double>(bytes) / 1024.0, 1) + " KiB)";
+        return size;
+    };
+    const auto& files = request->files;
+    const auto count = juce::String(files.size());
+    auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to import " +
+        (files.size() == 1 ? juce::String("a local audio file") : count + " local audio files") + " into " +
+        juce::String(state.view.project->name) + ".";
+    juce::String list;
+    if (files.size() == 1) {
+        const auto& file = files.front();
+        message += "\n\nPath: " + text(file.path) + "\nSize: " + size_text(file.bytes) + "\nFormat: " +
+            juce::String(file.format) + "\nAsset name: " + text(file.name);
+    } else {
+        message += "\n\nTotal size: " + size_text(request->bytes()) + ". Your answer applies to every file below.";
+        for (std::size_t i = 0; i < files.size(); ++i)
+            list += juce::String(i + 1) + ". " + text(files[i].name) + "  /  " + juce::String(files[i].format) + "  /  " +
+                size_text(files[i].bytes) + "\n" + text(files[i].path) + "\n";
+    }
+    auto dialog = std::make_unique<juce::AlertWindow>(
+        files.size() == 1 ? juce::String("Allow audio file import?") : "Allow import of " + count + " audio files?", message,
         juce::MessageBoxIconType::WarningIcon, this);
+    if (list.isNotEmpty()) dialog->addTextBlock(list); // Scrolls when the list is long.
     dialog->addButton("Allow", 1);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, id = request->id](int button) {

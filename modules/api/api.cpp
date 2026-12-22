@@ -538,8 +538,8 @@ Error locate_error(const Error& error, std::span<const Command> commands) {
     if (op == operations.end()) return error;
     auto where = *error.fault;
     where.operation = op->name;
-    return Error(error.code, "command " + std::to_string(where.index) + " (" + where.operation + "): " + error.what(),
-                 std::move(where));
+    const auto message = "command " + std::to_string(where.index) + " (" + where.operation + "): " + error.what();
+    return Error(error.code, message, std::move(where));
 }
 
 void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discovery profile) {

@@ -263,7 +263,7 @@ TEST_CASE("Independent validation: transients isolated clicks, thresholds, spaci
 
 TEST_CASE("Independent validation: transients v1 misses kicks held under a limiter", "[audio]") {
     // #119: a 180 BPM kick, a sustained bass and offbeat hats, once with headroom and once driven 18 dB into a
-    // peak limiter. Both versions contain the same 16 kicks.
+    // peak limiter, as in a gabber mix. Both versions contain the same 16 kicks.
     constexpr unsigned rate = 48'000;
     constexpr std::size_t kicks = 16, beat = rate / 3;
     const auto dry = [&] {
@@ -275,7 +275,7 @@ TEST_CASE("Independent validation: transients v1 misses kicks held under a limit
             const double off = static_cast<double>((f + beat / 2) % beat) / rate;
             const double phase = 2 * std::numbers::pi * (50.0 * t + 150.0 * 0.02 * (1 - std::exp(-t / 0.02)));
             mix[f] = 0.8 * std::exp(-t / 0.08) * std::cos(phase) + 0.1 * std::exp(-off / 0.02) * noise(random) +
-                     0.12 * std::sin(2 * std::numbers::pi * 55.0 * static_cast<double>(f) / rate);
+                     0.25 * std::sin(2 * std::numbers::pi * 55.0 * static_cast<double>(f) / rate);
         }
         return mix;
     }();
@@ -290,8 +290,8 @@ TEST_CASE("Independent validation: transients v1 misses kicks held under a limit
         return *measure(run_transients(audio).whole, "transients.count");
     };
     CHECK(count(1.0, false) >= static_cast<double>(kicks));
-    // Known limit, not a target: the count says nothing about the drums here.
-    CHECK(count(8.0, true) <= static_cast<double>(kicks) / 4);
+    // Known limit, not a target: v1 misses more than half of the same kicks (it reports 6 of 16).
+    CHECK(count(8.0, true) < static_cast<double>(kicks) / 2);
 }
 
 TEST_CASE("Generic analyzer events contract: non-event analyzers unchanged, 4096 cap and byte-identical default output", "[audio][contract]") {

@@ -54,6 +54,7 @@ Use an interactive Codex session that can prompt you for approval of MCP tool ca
 | `kj_preview_transaction`, `kj_commit_transaction` | Submit a session, base revision, and ordered `{name, fields}` objects. Preview is isolated. Commit requires edit scope and publishes one atomic revision. |
 | `kj_history` | Discover and invoke [durable history actions](../specifications/08-version-control.md#live-musical-history-v1). Use optional `checkpoint` on project pages and renders. |
 | `kj_undo`, `kj_redo` | Move one step in shared desktop history against the supplied session and base. Commits that repeat one `step` name form a single step. |
+| `kj_assets_import_files` | Import up to 64 local audio files (`base`, `files`: list of `{path, name}`) after one confirmation that lists them all. All files are imported in one undo step, or none; a refused file is named in `details` (`file`, `path`). Returns `assets` in request order. |
 | `kj_assets_import` | Request musician confirmation in KJ to import one local audio file (`base`, absolute `path`, `name`) behind the explicit `assets.import` scope ([ADR-046](../decisions/0046-authorized-audio-asset-import.md)). Returns `assetId`, `sampleRateHz`, `channels`, `frames`, `digest` and the new `revision`. |
 | `kj_runtime_discover`, `kj_transport_status`, `kj_transport_latency`, `kj_device_status` | Read [runtime permissions and observations](live-transport.md). Latency needs project and transport read grants. |
 | `kj_transport_control` | Pass `action` and, for seek, `position_ticks`, or for loop-pattern, `pattern_id`. |

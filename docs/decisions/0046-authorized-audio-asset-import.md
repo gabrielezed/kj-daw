@@ -44,6 +44,10 @@ Before any confirmation dialog is shown and before any audio body is read or dec
 - On completion, `assets.import` / `kj_assets_import` returns `assetId`, `name`, `sampleRateHz`, `channels`, `frames`, `digest`, `bytes`, `revision`, `changed` and `createdAssets`, allowing the next transaction to bind the asset with `devices.bind-audio`.
 - Headless `kj-headless import-audio PROJECT WAV NAME [--report]` reuses `StagedAudioImport` and `AdmitAudioAsset` and, with `--report`, emits the same JSON metadata receipt.
 
+### Several files in one request
+
+Amendment for [#118](https://github.com/gabrielezed/kj-daw/issues/118). `assets.import-files` takes a `baseRevision` followed by a `KJ-IMPORT 1` batch of 1 to 64 `"path" "name"` records, under the same `assets.import` scope and the single pending-confirmation slot. Every file passes the same pre-validation and stays pinned from then on, and together they may not exceed 2 GiB. The dialog lists every path, size, format and name with the total, and one answer covers them all. After approval KJ decodes one file per message-loop turn, so status polling stays responsive, then commits every asset as one revision and one undo step. Any refused file imports nothing: the error names it in the message and in `details` (`file`, the zero-based position, and `path`). MCP exposes it as `kj_assets_import_files`.
+
 ### Why not a raw `KJ-EDIT` batch command?
 
 Ordinary `KJ-EDIT 1` commands run under `project.write` in both `transaction.preview` and `transaction.commit` without per-file confirmation and must stay pure with respect to the local filesystem. Keeping file admission behind the `assets.import` scope and per-file confirmation preserves the security boundary while still sharing `AdmitAudioAsset`, shared undo/redo, durable companion storage and media verification.

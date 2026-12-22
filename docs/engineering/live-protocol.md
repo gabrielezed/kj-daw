@@ -47,6 +47,8 @@ A `permission` error names the missing scope in its message and carries `details
 
 An error from one command of a batch starts its message with `command N (operation)` and carries `details` with `command` (zero-based index) and `operation`. When a field could not be read, `details` also has `field`, `expected` (its discovery type or encoding) and `received` (the value, cut to 80 bytes, absent when the field is missing). Rules checked on the finished batch, such as device constraints, have no command and no `details`.
 
+The body of `assets.import-files` starts with `KJ-IMPORT 1` and lists one `"path" "name"` record per file. Its errors carry `details` with `file` (zero-based position) and `path`.
+
 The pipe requires the Windows process user's SID and rejects remote transport at creation. The single first instance remains open while enabled. Public methods disclose no project data. The ticket is returned only to the requesting connection and is kept out of logs, command-line arguments and discovery. Keep it in client memory. The PID and label help identify the request to the musician. Software with the same account privileges can still interfere with or impersonate other local software.
 
 ## Queries and transactions
@@ -76,6 +78,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `transaction.commit` | `baseRevision ["step"]` plus batch | Write. The optional `step` (1 to 64 UTF-8 bytes) names the undo step: consecutive commits by one connection with the same name share it. Any other revision change or a new connection closes it. Returns resulting `revision`, `changed`, and `created`, `createdSources`, `createdTiming` and `createdAssets` IDs in allocation order within each namespace. |
 | `history.undo`, `history.redo` | `baseRevision` | Write. Same receipt as commit with empty allocation lists. Shares history with the GUI. |
 | `assets.import` | `baseRevision "path" "name"` | Requires `assets.import` (with `project.write` and `project.read`). Validates the local audio file header without decoding, pins its file handle and prompts the musician in KJ with path, size and format ([ADR-046](../decisions/0046-authorized-audio-asset-import.md)). Returns `state: "pending"` and `importId`. |
+| `assets.import-files` | `baseRevision` + `KJ-IMPORT 1` batch | Requires `assets.import`. Same checks and confirmation for 1 to 64 files at once, 2 GiB in total. Returns `state: "pending"`, `importId`, `files` and total `bytes`. Its completed status holds `assets` (one entry per file, in order) with `revision`, `changed` and `createdAssets`. |
 | `assets.import-status` | `importId` | Requires `assets.import`. Polls a pending import until `state: "completed"` (returning `assetId`, `name`, `sampleRateHz`, `channels`, `frames`, `digest`, `bytes`, `mediaType`, `revision`, `changed`, `createdAssets`) or an error (`import_denied`, `timeout`, `cancelled`, `conflict`, `format`, `limit`, `io`). |
 | `assets.import-cancel` | `importId` | Requires `assets.import`. Cancels a pending import confirmation and releases its pinned file handle. |
 
