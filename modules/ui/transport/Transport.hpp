@@ -97,8 +97,9 @@ public:
     std::shared_ptr<const ProcessorCapture> capture(TrackId track) {
         if (!plan_ready() || previewing) return {};
         const auto& schedule = *current->schedule;
-        for (auto& lane : schedule.processors) {
-            if (schedule.tracks[lane->channel] != track) continue;
+        for (const auto& item : schedule.processors) {
+            if (schedule.tracks[item.channel] != track) continue;
+            const auto& lane = item.lane;
             if (!lane->instance || (lane->monitor && lane->monitor->fault.load() != ProcessorFault::none)) return {};
             auto receipt = std::make_shared<ProcessorCapture>();
             receipt->generation = ++requested;
@@ -133,8 +134,9 @@ public:
         if (id.empty()) { cancel_parameter_preview(); return false; }
         if (!plan_ready() || prepared.get() != &source || closing) return false;
         const auto& schedule = *current->schedule;
-        for (const auto& lane : schedule.processors)
-            if (schedule.tracks[lane->channel] == track) {
+        for (const auto& item : schedule.processors)
+            if (schedule.tracks[item.channel] == track) {
+                const auto& lane = item.lane;
                 if (!lane->instance || (lane->monitor && lane->monitor->fault.load() != ProcessorFault::none)) return false;
                 // Even a rejected delivery may already have touched the controller.
                 previewing = true;
@@ -157,6 +159,7 @@ public:
                           std::shared_ptr<const Project> next, std::uint64_t revision_id) {
         if (!prior || prepared.get() != prior || !deliver(track, *prior, edit.id, edit.value)) return false;
         previewing = false;
+        hosts.acknowledge(*next, track);
         if (preview_job || queued_preview || (current_preview && current_preview->schedule)) cancel_audition();
         revision(revision_id);
         prepared = observed_project = std::move(next);
@@ -204,8 +207,8 @@ public:
         // Only a plan this thread still owns can be in use. A reclaimed plan needs no clearing.
         const auto owned = [schedule](const std::unique_ptr<LivePlan>& plan) { return plan && plan->schedule.get() == schedule; };
         if (owned(current) || std::ranges::any_of(retired, owned)) {
-            for (auto& lane : schedule->processors) try { lane->clear(); } catch (...) {}
-            for (auto& lane : schedule->effect_lanes) try { lane->clear(); } catch (...) {}
+            for (const auto& track : schedule->processors) try { track.lane->clear(); } catch (...) {}
+            for (const auto& lane : schedule->effect_lanes) try { lane->clear(); } catch (...) {}
             clear_count.fetch_add(1, std::memory_order_relaxed);
         }
         clear_done.store(wanted, std::memory_order_release);
@@ -313,6 +316,7 @@ public:
                 prepared->sources == project->sources &&
                 prepared->patterns == project->patterns && prepared->pattern_placements == project->pattern_placements &&
                 same_audio_bindings(*prepared, *project) && same_effect_lanes(*prepared, *project) &&
+                keeps_automation(current->mix, *project) &&
                 prepared->groups.size() == project->groups.size();
             if (!reuse && previewing) cancel_parameter_preview();
             std::shared_ptr<const PlaybackPlan> schedule;
@@ -322,11 +326,17 @@ public:
                 return provider && provider->create_processor;
             })) {
                 if (!pending) {
-                    // Continue the last admitted schedule until its replacement is complete.
-                    if (current && !running()) { publish({}); prepared.reset(); }
                     hosts.observe(*project, devices);
+                    // Unchanged devices keep running and move to the new schedule. A timing change needs fresh ones.
+                    auto bindings = hosts.prepare(*project, current && !timing_rebuild ? &current->mix : nullptr, rate);
+                    // Continue the last admitted schedule until its replacement is complete. While stopped it
+                    // stays only to keep the devices the replacement adopts.
+                    if (current && !running() && std::ranges::none_of(bindings, [](const auto& b) { return b.lane != nullptr; })) {
+                        publish({});
+                        prepared.reset();
+                    }
                     pending = std::make_unique<Preparation>(project, preview_pattern, rate, devices, processors, requested,
-                                                            hosts.bindings());
+                                                            std::move(bindings));
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
                     return;
@@ -348,7 +358,7 @@ public:
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
                 reuse ? current->schedule_id : ++schedule_generation, loop_frames, requested, epoch, source_revision});
             if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
-            publish(std::move(next), reuse);
+            publish(std::move(next), reuse, project.get());
             last_error = std::exchange(timing_rebuild, false)
                 ? "A plug-in changed its latency. Playback stopped and delay compensation was rebuilt." : "";
             plan_failed = false;
@@ -742,12 +752,12 @@ private:
         collect();
     }
 
-    void publish(std::unique_ptr<LivePlan> plan, bool reuse = false) {
+    void publish(std::unique_ptr<LivePlan> plan, bool reuse = false, const Project* source = nullptr) {
         // Reserve before transferring ownership. Publication and reclamation run on the message thread.
         if (current) retired.push_back(std::move(current));
         if (!reuse) previewing = false;
         current = std::move(plan);
-        if (current && !reuse) hosts.published(*current->schedule);
+        if (current && !reuse && source) hosts.published(*current->schedule, *source);
         plan_id.fetch_add(1);
         offered.store(current.get());
         cursor.control([reuse](auto& p) { ++p.generation; if (!reuse) p.processed = false; });
@@ -896,8 +906,8 @@ private:
             used_compensation = live.mix.compensation.get();
             if (live.mix.compensation) live.mix.compensation->reset();
             bool owner_clear = false;
-            for (auto& lane : plan.processors) { lane->next = ~std::uint64_t{}; owner_clear |= lane->affinity.clear; }
-            for (auto& lane : plan.effect_lanes) { lane->next = ~std::uint64_t{}; owner_clear |= lane->affinity.clear; }
+            for (const auto& track : plan.processors) { track.lane->next = ~std::uint64_t{}; owner_clear |= track.lane->affinity.clear; }
+            for (const auto& lane : plan.effect_lanes) { lane->next = ~std::uint64_t{}; owner_clear |= lane->affinity.clear; }
             if (owner_clear) {
                 // The owner clears history on its next service. Until then nothing touches the
                 // processors, the output is explicitly silent and the cursor holds.

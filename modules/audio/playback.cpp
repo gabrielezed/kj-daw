@@ -68,6 +68,22 @@ bool same_effect_lanes(const Project& earlier, const Project& current) {
            same_lanes(std::vector<Master>{{0, earlier.master_inserts}}, std::vector<Master>{{0, current.master_inserts}});
 }
 
+bool keeps_automation(const MixPlan& mix, const Project& project, const ProcessorLane* only) {
+    const auto automation = [&](std::uint64_t owner) -> const std::vector<Automation>* {
+        if (!owner) return &project.master_automation;
+        for (const auto& track : project.tracks) if (track.id.value == owner) return &track.automation;
+        for (const auto& group : project.groups) if (group.id.value == owner) return &group.automation;
+        return nullptr;
+    };
+    return std::ranges::all_of(mix.parameters, [&](const ParameterAutomation& driven) {
+        if (only && driven.lane != only) return true;
+        const auto* lanes = automation(driven.lane->owner);
+        return lanes && std::ranges::any_of(*lanes, [&](const Automation& lane) {
+            return lane.slot == driven.lane->slot && lane.parameter == driven.parameter;
+        });
+    });
+}
+
 bool uses_processor_effects(const Project& project, const DeviceCatalog& devices) {
     const auto chain = [&](const std::vector<Insert>& slots) {
         return std::ranges::any_of(slots, [&](const Insert& slot) {
@@ -575,7 +591,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         const auto gain = track.mix.mute || (solo && !track.mix.solo) ? 0.0f : linear_gain(track.mix.gain);
         auto& route = mix.routes.back();
         route.stereo = (!plan.regions.empty() && !track.regions.empty()) ||
-            std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane->channel == mix.tracks.size(); });
+            std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane.channel == mix.tracks.size(); });
         route.silent = track.mix.mute || (solo && !track.mix.solo);
         route.static_gain = static_cast<float>(track.mix.gain);
         route.static_pan = static_cast<float>(track.mix.pan);
@@ -675,11 +691,11 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
     struct ProcessorBlock {
         const PlaybackPlan& source;
         explicit ProcessorBlock(const PlaybackPlan& schedule) noexcept : source(schedule) {
-            for (const auto& lane : source.processors) lane->begin_block();
+            for (const auto& track : source.processors) track.lane->begin_block();
             for (const auto& lane : source.effect_lanes) lane->begin_block();
         }
         ~ProcessorBlock() {
-            for (const auto& lane : source.processors) lane->end_block();
+            for (const auto& track : source.processors) track.lane->end_block();
             for (const auto& lane : source.effect_lanes) lane->end_block();
         }
     } processor_block(plan);
@@ -703,13 +719,13 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         std::fill_n(work.buses[i].right.begin(), right.size(), 0.0f);
         if constexpr (Profiled) record(profile->group_node[i], g_clear_t0, false);
     }
-    for (const auto& track : plan.processors) work.active[channels++] = track->channel;
+    for (const auto& track : plan.processors) work.active[channels++] = track.channel;
     std::size_t processor = 0, region = 0;
     // Regions are grouped by channel in track order. Admit each region-only channel once.
     auto admitted = none;
     for (const auto& item : plan.regions) {
         if (item.begin >= last || item.end <= first || work.first[item.channel] != none || item.channel == admitted) continue;
-        if (!std::ranges::any_of(plan.processors, [&](const auto& p) { return p->channel == item.channel; }))
+        if (!std::ranges::any_of(plan.processors, [&](const auto& p) { return p.channel == item.channel; }))
             work.active[channels++] = item.channel;
         admitted = item.channel;
     }
@@ -761,7 +777,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         const auto blend = [&](std::size_t j) {
             return sweep ? static_cast<float>(j) / span : smoothing ? position(j) : 1.0f;
         };
-        const bool plugin = processor < plan.processors.size() && plan.processors[processor]->channel == channel;
+        const bool plugin = processor < plan.processors.size() && plan.processors[processor].channel == channel;
         while (region < plan.regions.size() && plan.regions[region].channel < channel) ++region;
         auto last_region = region;
         while (last_region < plan.regions.size() && plan.regions[last_region].channel == channel) ++last_region;
@@ -782,7 +798,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         if (plugin) {
             std::ranges::fill(other, 0.0f);
             const auto count = static_cast<std::size_t>(last - first);
-            if (!process_track(plan, *plan.processors[processor++], first, mono.first(count), other.first(count), work))
+            if (!process_track(plan, plan.processors[processor++], first, mono.first(count), other.first(count), work))
                 timing_valid = false;
         }
         if (audio) {

@@ -46,6 +46,8 @@ struct LiveHealth {
     }
 };
 
+struct ProcessorLane;
+
 // A live slot keeps its terminal state across schedule replacement. Offline and
 // audition plans do not borrow live health or influence its counters.
 struct ProcessorBinding {
@@ -55,9 +57,16 @@ struct ProcessorBinding {
     std::shared_ptr<LiveHealth> health;
     ProcessorTiming timing{};
     std::uint64_t generation{};
+    // A running lane that already matches the project. The new schedule adopts it
+    // instead of starting another device.
+    std::shared_ptr<ProcessorLane> lane{};
 };
 // Shared by retained instruments and inserts. Only live schedules attach health.
+// Successive live schedules may own the same lane. One callback renders one schedule
+// at a time, so a lane never has two consumers, and the last schedule retires it.
 struct ProcessorLane : ProcessorLease {
+    std::uint64_t owner{};
+    SlotId slot{}; // Zero is the track instrument.
     std::shared_ptr<LiveHealth> monitor;
     std::int64_t tail{};
     std::uint64_t reported_underruns{};
@@ -96,16 +105,14 @@ struct ProcessorLane : ProcessorLease {
     }
     unsigned latency{};
     std::uint64_t next{~std::uint64_t{}};
-};
-struct ProcessorTrack : ProcessorLane {
-    struct Event { std::uint64_t frame; ProcessorEvent message; };
-    std::vector<Event> events;
-    std::uint16_t channel{};
     std::uint64_t primed_version{};
 };
-struct EffectLane : ProcessorLane {
-    std::uint64_t owner{};
-    SlotId slot{};
+// The schedule of one retained instrument. Events change with every note edit, the lane does not.
+struct ProcessorTrack {
+    struct Event { std::uint64_t frame; ProcessorEvent message; };
+    std::shared_ptr<ProcessorLane> lane;
+    std::vector<Event> events;
+    std::uint16_t channel{};
 };
 struct MusicalBoundary {
     std::uint64_t frame;
@@ -134,13 +141,13 @@ struct PlaybackPlan {
     std::vector<TrackId> unavailable{};
     std::string historical_type{}, default_type{};
     float historical_scale{1};
-    std::vector<std::unique_ptr<ProcessorTrack>> processors{};
+    std::vector<ProcessorTrack> processors{};
     std::vector<MusicalBoundary> boundaries{};
     bool looping{};
     std::size_t processor_notes{};
     std::vector<const EffectProvider*> effects{};
     std::vector<PreparedRegion> regions{};
-    std::vector<std::unique_ptr<EffectLane>> effect_lanes{};
+    std::vector<std::shared_ptr<ProcessorLane>> effect_lanes{};
     // Arrangement extension for effect tails: the longest track, group and master path of summed
     // serial insert tails, capped at playback_effect_tail_seconds. True when a reported tail was
     // unknown or a path exceeded the cap.
@@ -163,7 +170,7 @@ struct EffectTap {
 
 struct EffectStage {
     StereoKernel kernel{};
-    EffectLane* lane{};
+    ProcessorLane* lane{};
     // ADR-031: frames of compensated delay ahead of this stage. Its musical context trails the
     // mix frame by this amount.
     std::uint64_t upstream{};
@@ -230,7 +237,7 @@ struct AutomationCurve {
 // A processor insert parameter driven by automation. Delivered once per mix block at the
 // arrangement position the stage hears.
 struct ParameterAutomation {
-    EffectLane* lane{};
+    ProcessorLane* lane{};
     std::string parameter;
     AutomationCurve curve; // Millionths of the normalized range.
     std::uint64_t upstream{};
@@ -313,6 +320,9 @@ PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);
 bool same_audio_bindings(const Project&, const Project&) noexcept;
 // True when both projects request the same retained effect processors, so prepared lanes can be reused.
 bool same_effect_lanes(const Project&, const Project&);
+// True when the project still automates every parameter the mix drives, on one lane or on all of them.
+// A device keeps the last automated value, so dropping an automation needs a fresh instance.
+bool keeps_automation(const MixPlan&, const Project&, const ProcessorLane* only = nullptr);
 bool uses_processor_effects(const Project&, const DeviceCatalog&);
 // Allocates compensation delay lines. Throws a limit error above the compensation bounds.
 // With a pool, the delay rings are charged to it and a full pool rejects the mix with a limit error.

@@ -385,9 +385,9 @@ TEST_CASE("Instrument priming, note blocks and inserts share one deadline throug
     const std::array bindings{ProcessorBinding{1, {}, "test.synth", health, {16, 8}, 1}};
     auto plan = prepare_playback(*project, 8000, catalog, {}, false, nullptr, bindings);
     REQUIRE(plan.processors.size() == 1);
-    auto& lane = *plan.processors.front();
+    auto& lane = *plan.processors.front().lane;
     REQUIRE(lane.monitor == health);
-    REQUIRE(plan.frames == lane.events.back().frame + 8);
+    REQUIRE(plan.frames == plan.processors.front().events.back().frame + 8);
     plan.boundaries.push_back({10, 100000, {4, 4}});
     plan.boundaries.push_back({30, 100000, {3, 4}});
     const auto mix = prepare_mix(*project, plan, true);
@@ -402,7 +402,7 @@ TEST_CASE("Instrument priming, note blocks and inserts share one deadline throug
         {0, 10}, {10, 6}, {16, 14}, {30, 50}, {0, 10}, {10, 20}, {30, 34}});
     health->latch(ProcessorFault::timeout);
     const auto muted = prepare_playback(*project, 8000, catalog, {}, false, nullptr, bindings);
-    REQUIRE_FALSE(muted.processors.front()->instance);
+    REQUIRE_FALSE(muted.processors.front().lane->instance);
     CHECK(muted.frames == plan.frames);
     ProcessorLease replacement;
     replacement.acquire(*provider, project->tracks.front().instrument, {8000, 256, 2, false}, nullptr, {});

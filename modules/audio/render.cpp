@@ -177,10 +177,10 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
         const auto cap = std::uint64_t{config.sample_rate} * render_max_preroll_seconds;
         const auto min_pre = std::uint64_t{config.sample_rate} * render_min_preroll_seconds;
         std::uint64_t need = std::max({plan.effect_tail, min_pre, mix.latency});
-        for (const auto& lane : plan.processors) {
-            need = std::max(need, static_cast<std::uint64_t>(lane->tail));
+        for (const auto& track : plan.processors) {
+            need = std::max(need, static_cast<std::uint64_t>(track.lane->tail));
             std::map<std::uint64_t, std::uint64_t> active_onsets;
-            for (const auto& ev : lane->events) {
+            for (const auto& ev : track.events) {
                 if (ev.frame >= start) break;
                 if (ev.message.on) active_onsets[ev.message.occurrence] = ev.frame;
                 else active_onsets.erase(ev.message.occurrence);
@@ -239,8 +239,8 @@ ProductionLevels process_production_render(const ProductionRender& render, std::
         const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, boundary - block));
         if (!mix_stereo(render.plan, render.mix, block, std::span(left).first(frames), std::span(right).first(frames), scratch))
             throw Error(ErrorCode::conflict, "A plug-in changed its latency during the render. Render again to use the new delay");
-        for (const auto& lane : render.plan.processors)
-            if (lane->instance->processing_failed())
+        for (const auto& track : render.plan.processors)
+            if (track.lane->instance->processing_failed())
                 throw Error(ErrorCode::io, "An instrument stopped responding during rendering. No output was published.");
         for (const auto& lane : render.plan.effect_lanes)
             if (lane->instance->processing_failed())

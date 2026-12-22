@@ -2934,6 +2934,25 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             state.history(true);
             require(*state.view.project == *snapshot.project, "Restart altered redo");
         });
+        // An edit during playback replaces the schedule and keeps both isolated processes.
+        const auto running = [&] {
+            std::vector<std::uint64_t> generations;
+            for (const auto& host : transport.hosting(*state.view.project))
+                if (std::string_view(host.mode) == "isolated" && std::string_view(host.state) == "running")
+                    generations.push_back(host.generation);
+            return generations;
+        };
+        wait([&] { return transport.plan_ready(); });
+        const auto hosts = running();
+        const auto schedules = transport.schedule_count();
+        require(hosts.size() == 2, "Isolated devices are not running before the edit");
+        transport.toggle(state.view.project);
+        wait(sounding);
+        state.commit({SetTempo{100'000}});
+        wait([&] { return transport.schedule_count() > schedules && transport.plan_ready() && sounding(); });
+        require(transport.running() && running() == hosts, "An edit restarted an unchanged plug-in");
+        transport.stop();
+        state.history(false);
         endpoint.request_stop();
         endpoint.join();
         stop_live();
