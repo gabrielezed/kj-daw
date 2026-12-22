@@ -11,6 +11,7 @@ struct Session {
     std::unique_ptr<Connection> child;
     std::unique_ptr<Capture> snapshot = std::make_unique<Capture>();
     std::optional<DeviceState> update;
+    std::optional<DeviceParameter> rollback;
     DeviceState initial;
     bool instrument{}, show{true}, closing{}, ended{};
     EditorPhase phase{EditorPhase::opening};
@@ -129,7 +130,12 @@ struct Session {
         if (r.closing) closing = true;
         if (sink && (r.cancel || r.failed)) sink({}, 0.0);
         if (r.failed) throw Error(ErrorCode::conflict, "Cannot capture editor state. Finish the gesture and retry Apply.");
-        if (edit && !r.proposal.serial && sink) sink(edit->id, edit->value);
+        if (r.cancel || r.proposal.serial) rollback.reset();
+        if (edit && !r.proposal.serial && sink) {
+            rollback.reset();
+            if (sink(edit->id, edit->value) && r.revert >= 0)
+                rollback = DeviceParameter{edit->id, r.revert};
+        }
         if (r.audition && audition) audition();
         return true;
     }
@@ -206,6 +212,7 @@ EditorSession open(const ScanEntry& entry, const DeviceState& state, HWND main,
         [s] { return s->phase; },
         [s] { s->show = true; },
         [s] { return std::exchange(s->closing, false); },
-        [s] { s->end(); }};
+        [s] { s->end(); },
+        [s] { return std::exchange(s->rollback, {}); }};
 }
 } // namespace kj::vst3::isolation::presentation

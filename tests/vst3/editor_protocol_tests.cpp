@@ -125,6 +125,7 @@ TEST_CASE("Malformed editor exchanges cannot reach a project command", "[unit][c
     SECTION("short preset") { --r.preset_bytes; }
     SECTION("bad id") { r.parameter_bytes = 1; }
     SECTION("oversize id") { r.parameter_bytes = 97; }
+    SECTION("malformed rollback") { r.revert = -0.5; }
     SECTION("nonfinite") { r.parameter_bytes = 1; r.parameter[0] = 'a'; r.value = std::numeric_limits<double>::infinity(); }
     SECTION("effect preview") { instrument = false; r.parameter_bytes = 1; r.parameter[0] = 'a'; }
     SECTION("failure with capture") { r.failed = 1; }

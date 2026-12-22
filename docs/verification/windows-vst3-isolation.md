@@ -4,9 +4,18 @@
 
 ## Editor windows
 
-Run `ctest --preset desktop-release -R 'isolation-protocol|vst3-editor|production-desktop-workflow'` on Windows. The portable [protocol tests](../../tests/vst3/editor_protocol_tests.cpp) cover a late proposal, superseding restores, refusal, retry, further changes and malformed snapshots. The [window probe](../../tests/vst3/editor_probe.cpp) checks child identity, loaded modules in the parent, styles, vendor resize, minimize and restore, refusal and retry, process exit and reservation release. Its TSV-style log is `editor-isolation.txt` under the build root.
+Run `ctest --preset desktop-release -R 'isolation-protocol|vst3-editor|production-desktop-workflow'` on Windows. The portable [protocol tests](../../tests/vst3/editor_protocol_tests.cpp) cover a late proposal, superseding restores, refusal, retry, further changes and malformed snapshots. The [window probe](../../tests/vst3/editor_probe.cpp) checks child identity, loaded modules in the parent, styles, vendor resize, minimize and restore, refusal and retry, process exit and reservation release. Its timing log is `editor-isolation.txt` under the build root.
 
 [Workspace verification](../../tests/desktop/WorkspaceVerification.cpp) drives a 48 kHz, 512-frame synthetic endpoint. See `editor-workspace/Release/desktop-live.txt`. Arm one editor event at creation, idle, gesture, capture, effect monitor processing or close. Exercise both exit and indefinite stall. Check transport advancement, committed signal, both audio generations and fault counts, revision, undo and redo availability, tap and preview cleanup, save, reload and explicit reopen. The effect test then checks gesture publication, undo and redo. Instruments have no input monitor. The [MCP workflow](../../tests/mcp/vst3_workflow.py) checks conflict latency, editor reads, audio recovery and instrument gestures. See [reproduction](#reproduce).
+
+Local x64 MSVC 19.44 Release at `02ba6bf`, using the desktop-release preset with a separate build directory. PASS for both editor tests and production desktop workflow. The normal open and reopen samples include worker launch, vendor initialization and presentation. Private commit is the process counter after showing the window. Fresh reads and unchanged checkpoints below use the workspace proxy after each manual reopen, in microseconds.
+
+| ABI fixture | Open ms | Private bytes | Fresh differs µs | Checkpoint µs |
+| --- | --- | --- | --- | --- |
+| Effect | 630 / 540 | 95,604,736 / 95,457,280 | 41–183 | 26–34 |
+| Instrument | 637 / 659 | 111,861,760 / 111,992,832 | 349–584 | 173–369 |
+
+Opening returned to the workspace in 48–130 µs. Longest measured editor call on the KJ message thread was 99,843 µs for a hung capture. The 100 ms response deadline covers one editor, including any outstanding tick and restore. It does not bound disk access, project publication or the whole message loop. MCP adds pipe and worker scheduling. The workflow tests render, insert removal and undo separately against a one-second client guard. Slow or incompatible editors can report a conflict without being killed.
 
 Before the fix, a temporary fake effect session on the #109 workspace saw zero captures or comparisons across Save, render admission and project close. The permanent production desktop test requires both captures and a render conflict. Keep this separate from processor fault recovery.
 

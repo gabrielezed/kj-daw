@@ -7,7 +7,7 @@
 // the window answers with status and at most one immutable capture. The next
 // request carries the verdict. Never retain references into shared memory.
 namespace kj::vst3::isolation::presentation {
-inline constexpr U32 protocol = 1;
+inline constexpr U32 protocol = 2;
 enum class Action : U32 { service = 1, differs, checkpoint, restore, front, close };
 enum class Verdict : U32 { none, accept, refuse };
 
@@ -30,13 +30,13 @@ struct Reply {
     U32 version, bytes, pending, changed, failed, closing, audition, cancel;
     U32 preset_bytes, parameter_bytes;
     std::array<char, 96> parameter;
-    double value;
+    double value, revert; // -1 when no exact inverse was verified
 };
 struct Capture {
     Reply reply;
     std::array<std::uint8_t, device_max_opaque> preset;
 };
-static_assert(sizeof(Command) == 56 && sizeof(Reply) == 176);
+static_assert(sizeof(Command) == 56 && sizeof(Reply) == 184);
 static_assert(std::is_trivially_copyable_v<Command> && std::is_trivially_copyable_v<Capture>);
 
 inline void require_frame(bool ok) {
@@ -67,6 +67,7 @@ inline void validate(const Reply& r, const Command& sent, bool instrument) {
         (!proposes || sent.action == static_cast<U32>(Action::service) ||
                       sent.action == static_cast<U32>(Action::checkpoint)) &&
         (!r.failed || (!proposes && !r.audition && !r.parameter_bytes)) &&
+        std::isfinite(r.revert) && (r.revert == -1 || (r.revert >= 0 && r.revert <= 1)) &&
         (!r.audition || instrument) && r.parameter_bytes <= r.parameter.size() &&
         (r.parameter_bytes ? instrument && !r.cancel && (proposes || r.pending) &&
             valid_device_id({r.parameter.data(), r.parameter_bytes}) &&

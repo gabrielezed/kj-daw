@@ -78,6 +78,31 @@ void cycle(std::ostream& out, const ScanEntry& entry, const DeviceState& state, 
             exchange(p::Action::differs);
             check(!capture->reply.changed, "fresh editor differs");
             out << " differs_ms=" << 1000.0 * static_cast<double>(now() - time) / static_cast<double>(frequency);
+            if (entry.description.isInstrument) {
+                check(test::edit_fixture_level(hwnd, 10), "fixture modal");
+                HWND dialog{};
+                until([&] {
+                    EnumThreadWindows(GetWindowThreadProcessId(hwnd, nullptr), [](HWND candidate, LPARAM data) -> BOOL {
+                        wchar_t caption[64]{};
+                        if (GetWindowTextW(candidate, caption, 64) && juce::String(caption) == "KJ fixture modal")
+                            *reinterpret_cast<HWND*>(data) = candidate;
+                        return TRUE;
+                    }, reinterpret_cast<LPARAM>(&dialog));
+                    return dialog && IsWindowVisible(dialog);
+                }, "missing modal", 3000);
+                exchange(p::Action::differs);
+                check(IsWindow(dialog) && PostMessageW(dialog, WM_CLOSE, 0, 0), "modal was not responsive");
+                until([&] { return !IsWindow(dialog); }, "modal did not close", 3000);
+            } else {
+                std::array<float, 4096> input{};
+                for (auto rate : {44100u, 48000u}) {
+                    for (int i = 0; i < 3; ++i) child->view.data->monitor.push(input, input, rate);
+                    exchange(p::Action::service);
+                    const auto& ring = child->view.data->monitor;
+                    check(ring.written == ring.read && ring.read == (rate == 44100 ? 32u : 64u),
+                          "monitor overflow or drain");
+                }
+            }
             check(test::edit_fixture_level(hwnd, 1) && test::edit_fixture_level(hwnd, 2), "gesture");
             refuse = true;
             bool rejected{};

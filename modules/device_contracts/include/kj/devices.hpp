@@ -230,6 +230,8 @@ struct EditorSession {
     std::function<void()> front{};
     std::function<bool()> take_close{};
     std::function<void()> end{};
+    // Only a provider-verified inverse for the currently delivered single control.
+    std::function<std::optional<DeviceParameter>()> preview_revert{};
 };
 
 // Fixed vocabulary. Never surface vendor diagnostics or paths on the callback.

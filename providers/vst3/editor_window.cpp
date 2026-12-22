@@ -29,7 +29,9 @@ void follow(HWND main, HWND editor) {
         // Another editor or a KJ dialog may already be above the main window.
         for (auto h = GetWindow(main, GW_HWNDPREV); h; h = GetWindow(h, GW_HWNDPREV))
             if (h == editor) return;
-        SetWindowPos(editor, GetWindow(main, GW_HWNDPREV), 0, 0, 0, 0,
+        const auto above = GetWindow(main, GW_HWNDPREV);
+        const auto anchor = above && (GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST) ? HWND_TOP : above;
+        SetWindowPos(editor, anchor, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
@@ -73,20 +75,21 @@ public:
                 DispatchMessageW(&message);
             }
         }
+        KillTimer(hwnd, token);
         check(!failed, "Editor dispatch failed");
     }
     ~Pump() { active = nullptr; }
 };
 } // namespace
 
-int run_window(Host& host, const DeviceState& state, const Start& start, Shared& startup,
+int run_window(Host& host, const juce::String& name, const DeviceState& state, const Start& start, Shared& startup,
                HANDLE mapping, HANDLE request, HANDLE reply) {
     Mapping view(mapping);
     auto& box = *view.data;
     const auto main = reinterpret_cast<HWND>(box.main_window);
     DWORD pid{};
     check(!main || (GetWindowThreadProcessId(main, &pid) && pid == start.parent), "Invalid desktop window");
-    Window window(juce::String(state.type));
+    Window window(name);
     auto snapshot = std::make_unique<Capture>();
     Bridge bridge;
     bridge.capture = snapshot.get();

@@ -11,7 +11,7 @@
 #include <tlhelp32.h>
 
 namespace kj::test {
-inline HWND fixture_window(const std::string& type) {
+inline HWND fixture_window(bool effect = false) {
     std::vector<DWORD> children;
     const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32W entry{};
@@ -22,7 +22,7 @@ inline HWND fixture_window(const std::string& type) {
         } while (Process32NextW(snapshot, &entry));
     }
     CloseHandle(snapshot);
-    struct Search { const std::vector<DWORD>& pids; juce::String title; HWND result{}; } search{children, juce::String(type)};
+    struct Search { const std::vector<DWORD>& pids; juce::String title; HWND result{}; } search{children, effect ? "KJ ABI Effect" : "KJ ABI Instrument"};
     EnumWindows([](HWND window, LPARAM data) -> BOOL {
         auto& current = *reinterpret_cast<Search*>(data);
         DWORD pid{};

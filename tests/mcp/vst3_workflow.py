@@ -93,7 +93,8 @@ async def recovery(args):
                 assert timings[method] < 1000, timings
             print("Hung editor API round trips (ms)", timings, flush=True)
             await desktop_step(directory, "editor-discard", app)
-            assert not (await invoke(client, "session_status"))["editors"]
+            reopened = (await invoke(client, "session_status"))["editors"]
+            assert len(reopened) == 2 and all(e["state"] == "open" and not e["pending"] for e in reopened)
             assert (await record("running"))["generation"] == current["generation"]
             await audible()
             evidence = []
@@ -110,6 +111,7 @@ async def recovery(args):
                     for kind in ("plugins", "resources", "routing"):
                         page = await tool("query", kind=kind, base=base)
                         assert page["hostingVersion"] == 1 and failed in page["hosting"], page["hosting"]
+                        assert page["editorVersion"] == 1 and page["editors"] == reopened
                         assert any((h["slotId"] == "0") != instrument and h["mode"] == "isolated"
                                        and h["state"] == "running" for h in page["hosting"])
                     during = await tool("transport_status")
@@ -131,6 +133,7 @@ async def recovery(args):
                     await audible()
                     evidence.append(dict(before=before, failure=failed, during=during, recovery=current))
             await desktop_step(directory, "recovered", app)
+            assert not (await invoke(client, "session_status"))["editors"]
             (directory / "recovery.json").write_text(json.dumps(evidence, indent=2))
             await desktop_step(directory, "finish", app)
         assert app.wait(timeout=20) == 0

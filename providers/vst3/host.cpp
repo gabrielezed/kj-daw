@@ -351,7 +351,17 @@ public:
                     this->bridge->capture->reply.audition = play;
                 } else service([this](std::string_view id, ParameterValue value) {
                     if (id.empty()) this->bridge->capture->reply.cancel = 1;
-                    else send_parameter(id, value);
+                    else {
+                        send_parameter(id, value);
+                        if (!rollback || rollback->id != id) {
+                            double previous{};
+                            DeviceParameter parameter{std::string(id), value};
+                            const bool exact = reproduces(parameter, baseline.committed(), &previous);
+                            parameter.value = exact && std::isfinite(previous) && previous >= 0 && previous <= 1 ? previous : -1.0;
+                            rollback = std::move(parameter);
+                        }
+                        this->bridge->capture->reply.revert = std::get<double>(rollback->value);
+                    }
                     return true;
                 });
             };
@@ -412,6 +422,7 @@ public:
         }
         silent = false;
         requested = 0;
+        rollback.reset();
         gestures.store(0);
         last_sink = {};
         single.store(-1);
@@ -456,6 +467,7 @@ public:
             if (gestures.load()) throw Error(ErrorCode::conflict, "Finish the instrument gesture first");
             const auto serial = changes.load();
             // Consume eligibility before capture. Later callbacks belong to a new batch.
+            rollback.reset();
             auto live = incremental(single.exchange(-1));
             auto current = read_state();
             if (live && current != baseline.committed() && !reproduces(*live, current)) live.reset();
@@ -518,7 +530,7 @@ private:
     }
 
     // Replay the proposed change on an isolated component, never capture running DSP.
-    bool reproduces(const DeviceParameter& edit, const DeviceState& expected) {
+    bool reproduces(const DeviceParameter& edit, const DeviceState& expected, double* inverse = nullptr) {
         try {
             if (!reference) reference = create(definition->scan.description, {48'000, 256, 2, false});
             else reference->releaseResources();
@@ -529,7 +541,10 @@ private:
             const auto layout = reference->getBusesLayout();
             for (auto* p : reference->getParameters()) {
                 if (parameter_id(*p) != edit.id) continue;
-                p->setValue(static_cast<float>(std::get<double>(edit.value)));
+                // The baseline can include a formerly opaque controller value.
+                // Only use it for rollback if explicitly replaying it preserves every byte.
+                if (inverse) *inverse = p->getValue();
+                p->setValue(static_cast<float>(inverse ? *inverse : std::get<double>(edit.value)));
                 juce::AudioBuffer<float> scratch(2, 1);
                 scratch.clear();
                 juce::MidiBuffer midi;
@@ -639,6 +654,7 @@ private:
     presentation::Baseline baseline;
     presentation::Bridge* bridge{};
     int requested{};
+    std::optional<DeviceParameter> rollback;
     bool laying_out{};
     juce::TextButton apply{"Apply to track"}, preview{"Apply and audition"};
     juce::Label status;

@@ -144,5 +144,5 @@ EditorSession open(const ScanEntry&, const DeviceState&, HWND,
     std::function<void(DeviceState, std::optional<DeviceParameter>)>, std::function<void()>,
     std::function<void(juce::String)>);
 
-int run_window(Host&, const DeviceState&, const Start&, Shared&, HANDLE mapping, HANDLE request, HANDLE reply);
+int run_window(Host&, const juce::String&, const DeviceState&, const Start&, Shared&, HANDLE mapping, HANDLE request, HANDLE reply);
 } // namespace kj::vst3::isolation::presentation

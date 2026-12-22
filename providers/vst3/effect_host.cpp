@@ -102,7 +102,7 @@ int child_main(const juce::StringArray& args) {
         state.parameters.push_back({std::string(read_text(item.id)), decode(item.value)});
     }
     state = s->instrument ? catalog.effective(state) : catalog.effective_effect(state);
-    if (window) return presentation::run_window(host, state, *s, *view.data, inherited(7), request[0], reply[0]);
+    if (window) return presentation::run_window(host, description.name, state, *s, *view.data, inherited(7), request[0], reply[0]);
     if (s->editor) {
         auto editor = host.make_editor(state, [](DeviceState, auto) {}, [] {}, [](auto) {});
         return editor.first ? 0 : 1;

@@ -140,6 +140,7 @@ private:
                 for (int i = 21; i <= 75; ++i) slider.setValue(i / 100.0, juce::sendNotificationSync);
             }
             if (action == 2) fixture.level->endChangeGesture();
+            if (action == 10) MessageBoxW(handle, L"Nested fixture loop", L"KJ fixture modal", MB_OK);
             if (action == 3) preset.onClick();
             if (action == 4) fixture.trim = 0.4f; // deliberately silent opaque change
             if (action == 6) fixture.fail_capture = true;
@@ -149,7 +150,10 @@ private:
                 fixture.updateHostDisplay(ChangeDetails{}.withParameterInfoChanged(true));
             }
             if (action == 9) fixture.setLatencySamples(32);
-            if (action == 5) slider.setValue(0.9, juce::sendNotificationSync);
+            if (action == 5) {
+                kj::test::editor_fault(L"preview");
+                slider.setValue(0.9, juce::sendNotificationSync);
+            }
         }
 
         Fixture& fixture;

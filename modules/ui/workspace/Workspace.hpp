@@ -182,7 +182,7 @@ private:
     ChannelRack rack{state, theme};
     AssetLibrary assets{state, theme};
     std::unique_ptr<juce::CallOutBox> properties_popup;
-    void request_editor_close(bool effect, bool discard);
+    void request_editor_close(bool effect, bool discard, std::function<void()> resume = {});
     void service_editor(EditorSession&, bool effect);
     bool synchronize_editor(EditorSession&, bool effect);
     EditorFactory editor_factory;
@@ -195,6 +195,7 @@ private:
     bool applying_device{};
     void show_device_editor(TrackId);
     bool synchronize_device(bool close);
+    void withdraw_editor_preview();
     void close_device_editor();
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;

@@ -1598,7 +1598,16 @@ void Workspace::review_import() {
 #endif
 
 void Workspace::request_close(std::function<void()> continuation) {
-    if (!synchronize_device(true)) return;
+    if (!synchronize_device(true)) {
+        const auto stalled = [](const EditorSession& editor) {
+            return editor.phase && editor.phase() == EditorPhase::unresponsive;
+        };
+        if (stalled(editor_session) || stalled(fx_session)) {
+            request_editor_close(!stalled(editor_session), true,
+                [this, continuation = std::move(continuation)]() mutable { request_close(std::move(continuation)); });
+        }
+        return;
+    }
     if (!state.dirty()) { continuation(); return; }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     if (cancelled_save_prompts) { ++*cancelled_save_prompts; return; }
@@ -2268,6 +2277,10 @@ void Workspace::service_editor(EditorSession& session, bool effect) {
     if (!session.service) return;
     if (effect) session.service([](std::string_view, ParameterValue) { return false; });
     else session.service([this](std::string_view id, ParameterValue value) {
+        if (id.empty() && editor_session.phase && editor_session.phase() == EditorPhase::failed) {
+            withdraw_editor_preview();
+            return false;
+        }
         return transport.deliver(edited_track, *state.view.project, id, value);
     });
     if (session.phase && session.phase() == EditorPhase::failed) {
@@ -2280,7 +2293,7 @@ void Workspace::service_editor(EditorSession& session, bool effect) {
     } else if (session.take_close && session.take_close()) request_editor_close(effect, false);
 }
 
-void Workspace::request_editor_close(bool effect, bool discard) {
+void Workspace::request_editor_close(bool effect, bool discard, std::function<void()> resume) {
     auto& session = effect ? fx_session : editor_session;
     if (!discard && synchronize_editor(session, effect)) {
         if (effect) close_fx_editor();
@@ -2293,16 +2306,30 @@ void Workspace::request_editor_close(bool effect, bool discard) {
         effect ? "Discard effect edits?" : "Discard instrument edits?",
         "KJ could not capture this editor. Close it and discard its uncommitted edits?",
         "Discard edits", "Keep editor open", this,
-        juce::ModalCallbackFunction::create([guard, effect, id](int answer) {
-            if (!guard || answer != 1) return;
-            if (effect && id == guard->fx_editor_id) guard->close_fx_editor();
-            if (!effect && id == guard->editor_window_id) guard->close_device_editor();
+        juce::ModalCallbackFunction::create([guard, effect, id, resume = std::move(resume)](int answer) {
+            if (!guard || answer != 1 || id != (effect ? guard->fx_editor_id : guard->editor_window_id)) return;
+            if (effect) guard->close_fx_editor();
+            else guard->close_device_editor();
+            if (resume) resume();
         }));
+}
+
+void Workspace::withdraw_editor_preview() {
+    if (!transport.parameter_preview()) return;
+    if (editor_session.preview_revert && editor_generation == state.generation) {
+        const auto& project = state.view.project;
+        const auto track = std::ranges::find(project->tracks, edited_track, &Track::id);
+        const auto inverse = editor_session.preview_revert();
+        if (inverse && track != project->tracks.end() && track->instrument == editor_base &&
+            transport.acknowledge_edit(project.get(), edited_track, *inverse, project, state.view.revision))
+            return;
+    }
+    transport.cancel_parameter_preview();
 }
 
 void Workspace::close_device_editor() {
     ++editor_window_id;
-    transport.cancel_parameter_preview();
+    withdraw_editor_preview();
     if (editor_session.end) editor_session.end();
     editor_session = {};
 }

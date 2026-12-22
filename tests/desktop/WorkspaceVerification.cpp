@@ -2926,7 +2926,6 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             };
             for (const bool effect : {true, false}) {
                 auto& editor = effect ? fx_session : editor_session;
-                const auto& type = effect ? effect_type : instrument_type;
                 const auto open = [&] {
                     if (effect) show_fx_editor(track.value, slot);
                     else show_device_editor(track);
@@ -2937,9 +2936,9 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
                 };
                 const auto ready = [&] { return editor.phase && editor.phase() == EditorPhase::open; };
                 for (const auto* phase : {L"Ccreate", L"Hcreate", L"Cidle", L"Hidle", L"Cgesture", L"Hgesture",
-                                          L"Ccapture", L"Hcapture", L"Cmonitor", L"Hmonitor", L"Cclose", L"Hclose"}) {
+                                          L"Ccapture", L"Hcapture", L"Cmonitor", L"Hmonitor", L"Cpreview", L"Hpreview", L"Cclose", L"Hclose"}) {
                     const auto stage = std::wstring_view(phase).substr(1);
-                    if (!effect && stage == L"monitor") continue;
+                    if ((!effect && stage == L"monitor") || (effect && stage == L"preview")) continue;
                     log.appendText((effect ? "FX " : "Instrument ") + juce::String(phase) + " ");
                     require(SetEnvironmentVariableW(L"KJ_TEST_EDITOR_PHASE", phase) != 0, "Editor phase");
                     transport.seek({0});
@@ -2951,7 +2950,14 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
                         wait(ready);
                         SetEvent(trigger.value);
                         if (stage == L"gesture")
-                            kj::test::edit_fixture_level(kj::test::fixture_window(type), 1);
+                            kj::test::edit_fixture_level(kj::test::fixture_window(effect), 1);
+                        if (stage == L"preview") {
+                            const auto hwnd = kj::test::fixture_window(effect);
+                            require(kj::test::edit_fixture_level(hwnd, 1), "Could not start preview");
+                            wait([&] { return transport.parameter_preview() &&
+                                std::abs(transport.observed_playback_peak() - 0.1875f) < 0.00001f; });
+                            kj::test::edit_fixture_level(hwnd, 5);
+                        }
                         if (stage == L"capture") {
                             log.appendText(" capture_us=" + timed([&] {
                                 try { state.require_synchronized(); }
@@ -2993,7 +2999,7 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             stop_live();
             show_fx_editor(track.value, slot);
             wait([&] { return fx_session.phase && fx_session.phase() == EditorPhase::open; });
-            const auto handle = kj::test::fixture_window(effect_type);
+            const auto handle = kj::test::fixture_window(true);
             require(kj::test::edit_fixture_level(handle, 1), "No effect gesture");
             wait([&] { return state.editor_pending(); });
             require(kj::test::edit_fixture_level(handle, 2), "No effect release");
@@ -3023,6 +3029,10 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             SetEnvironmentVariableW(L"KJ_TEST_EDITOR_PHASE", nullptr);
             unchanged();
             require(!state.editor_pending() && !transport.effect_tap().slot.load(), "Hung effect stayed pending");
+            show_fx_editor(track.value, slot);
+            show_device_editor(track);
+            wait([&] { return editor_session.phase && fx_session.phase &&
+                editor_session.phase() == EditorPhase::open && fx_session.phase() == EditorPhase::open; });
         });
         step("crash", [&] { fault(crash.value); });
         step("inspect", [&] {
@@ -3064,7 +3074,13 @@ int kj::ui::Workspace::verify_effect_live(const juce::File& folder, const std::s
             require(button && button->isEnabled(), "Missing instrument recovery control");
             button->onClick();
         });
-        step("recovered", [&] { unchanged(); require(sounding(), "Restart did not restore committed gain"); });
+        step("recovered", [&] {
+            unchanged();
+            require(sounding(), "Restart did not restore committed gain");
+            require(editor_session.phase && fx_session.phase && editor_session.phase() == EditorPhase::open &&
+                    fx_session.phase() == EditorPhase::open, "Audio recovery closed a presentation window");
+            require(synchronize_device(true), "Could not close the independent presentation windows");
+        });
         step("finish", [&] {
             transport.stop();
             unchanged();
@@ -3160,7 +3176,7 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
                 throw std::runtime_error("Sparse GUI assignment fabricated parameter values");
             show_device_editor(track);
             wait([&] { return editor_session.phase && editor_session.phase() == EditorPhase::open; });
-            if (!kj::test::fixture_window(editor_base.type)) throw std::runtime_error("Original editor was not shown");
+            if (!kj::test::fixture_window()) throw std::runtime_error("Original editor was not shown");
             has_device = transport.open();
             if (has_device) {
                 audition_note(60, 100, track);
@@ -3208,7 +3224,7 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             if (has_device) wait([&] { return transport.running() && transport.meter(edited_track).peak.left > 0.19f; });
             const auto plans = transport.schedule_count();
             const auto start = std::chrono::steady_clock::now();
-            if (!editor_session.phase || !kj::test::edit_fixture_level(kj::test::fixture_window(editor_base.type), 1))
+            if (!editor_session.phase || !kj::test::edit_fixture_level(kj::test::fixture_window(), 1))
                 throw std::runtime_error("Gesture could not start");
             wait([&] { return editor_session.dirty(); });
             if (has_device) {
@@ -3218,9 +3234,9 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             }
             if (state.view.revision != prior || !editor_session.dirty())
                 throw std::runtime_error("Gesture committed before release");
-            if (!kj::test::edit_fixture_level(kj::test::fixture_window(editor_base.type), 5)) throw std::runtime_error("Second gesture update missed");
+            if (!kj::test::edit_fixture_level(kj::test::fixture_window(), 5)) throw std::runtime_error("Second gesture update missed");
             if (has_device) await_peak(0.89f);
-            if (!kj::test::edit_fixture_level(kj::test::fixture_window(editor_base.type), 2)) throw std::runtime_error("Missing release");
+            if (!kj::test::edit_fixture_level(kj::test::fixture_window(), 2)) throw std::runtime_error("Missing release");
             wait([&] { return state.view.revision == prior + 1; });
             if (!editor_session.phase || editor_session.dirty() || (has_device &&
                 (!transport.running() || plans != transport.schedule_count() || transport.active_revision() != prior + 1)))
@@ -3228,7 +3244,7 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             if (has_device) metrics += "No schedule rebuild during gesture. ";
         });
         const auto trigger = [&](UINT_PTR action) {
-            if (!editor_session.phase || !kj::test::edit_fixture_level(kj::test::fixture_window(editor_base.type), action))
+            if (!editor_session.phase || !kj::test::edit_fixture_level(kj::test::fixture_window(), action))
                 throw std::runtime_error("Missed fixture editor event");
         };
         checkpoint("pending-editor", [&] {
@@ -3270,7 +3286,7 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
         });
         checkpoint("save", [&] {
             const auto prior = state.view.revision;
-            if (!kj::test::edit_fixture_level(kj::test::fixture_window(editor_base.type), 2)) throw std::runtime_error("Missing gesture end");
+            if (!kj::test::edit_fixture_level(kj::test::fixture_window(), 2)) throw std::runtime_error("Missing gesture end");
             const std::filesystem::path path(folder.getChildFile("saved.kj").getFullPathName().toWideCharPointer());
             save_project_to(path, {});
             if (state.dirty() || !std::filesystem::exists(path) || state.view.revision != prior + 1 || !editor_session.phase ||
