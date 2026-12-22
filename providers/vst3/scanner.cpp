@@ -1,4 +1,4 @@
-#include "internal.hpp"
+#include "child_job.hpp"
 
 #include <chrono>
 #include <thread>
@@ -21,42 +21,16 @@ std::wstring quote(const std::wstring& argument) {
     return result + L"\"";
 }
 
-struct ProcessAttributes {
-    explicit ProcessAttributes(HANDLE output) {
-        SIZE_T bytes{};
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
-        storage.resize(bytes);
-        list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        if (!InitializeProcThreadAttributeList(list, 1, 0, &bytes))
-            throw Error(ErrorCode::io, "Could not initialize scanner process attributes");
-        inherited = output;
-        if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited,
-                                       sizeof inherited, nullptr, nullptr)) {
-            DeleteProcThreadAttributeList(list);
-            throw Error(ErrorCode::io, "Could not restrict scanner handle inheritance");
-        }
-    }
-    ~ProcessAttributes() { DeleteProcThreadAttributeList(list); }
-    std::vector<std::byte> storage;
-    HANDLE inherited{};
-    LPPROC_THREAD_ATTRIBUTE_LIST list{};
-};
-
 juce::String run(const juce::File& bundle, std::stop_token stop) {
     Handle job(CreateJobObjectW(nullptr, nullptr));
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
-        JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1;
-    limits.ProcessMemoryLimit = 768 * 1024 * 1024;
-    if (!job.value || !SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof limits))
-        throw Error(ErrorCode::io, "Could not constrain the scanner process");
+    constrain_job(job.value);
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     HANDLE read{}, write{};
     if (!CreatePipe(&read, &write, &security, 4096))
         throw Error(ErrorCode::io, "Could not open scanner output pipe");
     const Handle input(read), output(write);
-    ProcessAttributes attributes(output.value);
+    std::array inherited{output.value};
+    ProcessAttributes attributes(inherited);
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof startup;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;

@@ -67,6 +67,11 @@ func TestDesktopInventory(t *testing.T) {
 	w := worker{server: mcp.NewServer(&mcp.Implementation{Name: "inventory", Version: "1"}, nil)}
 	w.sessions()
 	defs := c.definitions()
+	for _, name := range []string{"transport.restart-effect", "transport.restart-instrument"} {
+		if action := c.methods[name]; action["sequence"] != "runtime" || defs["kj_transport_control"] == nil {
+			t.Fatalf("missing generation-checked runtime route %s", name)
+		}
+	}
 	if len(selectors) == 0 || defs["kj_query"] == nil || defs["kj_discover_operations"] == nil {
 		t.Fatal("missing discovery or query routes")
 	}

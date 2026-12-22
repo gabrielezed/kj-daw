@@ -21,6 +21,7 @@ foreach ($name in $Workflows) {
         $options += @('--headless', "$Build/bin/$Configuration/kj-headless.exe")
     }
     if ($name -eq 'vst3') {
+        $options += @('--effect', "$Build/kj-vst3-effect-fixture_artefacts/$Configuration/VST3/KJ ABI Effect.vst3")
         $options += @('--fixture', "$Build/kj-vst3-abi-fixture_artefacts/$Configuration/VST3/KJ ABI Instrument.vst3")
     }
     if ($name -in 'pattern','timing') {

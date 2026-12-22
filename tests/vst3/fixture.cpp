@@ -13,12 +13,25 @@ struct Level final : juce::AudioParameterFloat {
 class Fixture final : public juce::AudioProcessor {
 public:
     explicit Fixture(int count = 2045, int padding = 240 * 1024, bool mono = false) : AudioProcessor(BusesProperties().withOutput("Stereo", mono ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo(), true)), padding(padding), mono(mono) {
+        // The live recovery test arms one process call. Replacements inherit
+        // the committed preset but the auto-reset event has been consumed.
+        if (std::wcsstr(GetCommandLineW(), L" --vst3-processor-child ")) {
+            const auto prefix = juce::SystemStats::getEnvironmentVariable("KJ_TEST_FX_EVENT", {});
+            if (prefix.isNotEmpty()) {
+                crash = OpenEventW(SYNCHRONIZE, FALSE, (prefix + "SynthCrash").toWideCharPointer());
+                hang = OpenEventW(SYNCHRONIZE, FALSE, (prefix + "SynthHang").toWideCharPointer());
+            }
+        }
         addParameter(level = new Level);
         addParameter(soft = new juce::AudioParameterBool({"soft", 1}, "Soft", false));
         for (int i = 0; i < count; ++i)
             addParameter(new juce::AudioParameterFloat({"macro" + juce::String(i), 1}, "Macro " + juce::String(i), 0.f, 1.f, 0.f));
     }
 
+    ~Fixture() override {
+        if (crash) CloseHandle(crash);
+        if (hang) CloseHandle(hang);
+    }
     const juce::String getName() const override { return "KJ ABI Instrument"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
@@ -35,6 +48,8 @@ public:
     }
 
     void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) override {
+        if (crash && WaitForSingleObject(crash, 0) == WAIT_OBJECT_0) TerminateProcess(GetCurrentProcess(), 71);
+        if (hang && WaitForSingleObject(hang, 0) == WAIT_OBJECT_0) Sleep(INFINITE);
         audio.clear();
         int cursor = 0;
         const auto fill = [&](int end) {
@@ -133,6 +148,7 @@ private:
         juce::TextButton preset{"Soft preset"};
     };
 
+    HANDLE crash{}, hang{};
     Level* level{};
     juce::AudioParameterBool* soft{};
     int padding;

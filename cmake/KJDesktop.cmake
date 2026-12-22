@@ -63,6 +63,7 @@ if(WIN32)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|amd64|x86_64")
         add_library(kj_vst3_adapter OBJECT
             "${PROJECT_SOURCE_DIR}/providers/vst3/host.cpp"
+            "${PROJECT_SOURCE_DIR}/providers/vst3/effect_host.cpp"
             "${PROJECT_SOURCE_DIR}/providers/vst3/scanner.cpp")
         target_compile_features(kj_vst3_adapter PRIVATE cxx_std_20)
         # JUCE's module implementation sources are linked once by the desktop composition.
@@ -88,7 +89,7 @@ if(WIN32)
             add_test(NAME vst3-abi-workflow COMMAND kj-desktop --verify-vst3
                 "${CMAKE_BINARY_DIR}/kj-vst3-abi-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Instrument.vst3"
                 "${CMAKE_BINARY_DIR}/vst3-verification")
-            set_tests_properties(vst3-abi-workflow PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 65)
+            set_tests_properties(vst3-abi-workflow PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 180)
             juce_add_plugin(kj-vst3-effect-fixture COMPANY_NAME "KJ Tests"
                 PLUGIN_MANUFACTURER_CODE KjTs PLUGIN_CODE AbE1 IS_SYNTH FALSE NEEDS_MIDI_INPUT FALSE
                 FORMATS VST3 PRODUCT_NAME "KJ ABI Effect" COPY_PLUGIN_AFTER_BUILD FALSE)
@@ -101,6 +102,17 @@ if(WIN32)
                 "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
                 "${CMAKE_BINARY_DIR}/vst3-verification")
             set_tests_properties(vst3-effect-workflow PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 65)
+            target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/vst3/isolation_probe.cpp")
+            add_test(NAME vst3-isolation-probe COMMAND kj-desktop --verify-isolation
+                "${CMAKE_BINARY_DIR}/kj-vst3-abi-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Instrument.vst3"
+                "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
+                "${CMAKE_BINARY_DIR}/isolation.tsv")
+            set_tests_properties(vst3-isolation-probe PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 120)
+            add_test(NAME vst3-isolation-faults COMMAND kj-desktop --verify-isolation
+                "${CMAKE_BINARY_DIR}/kj-vst3-abi-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Instrument.vst3"
+                "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
+                "${CMAKE_BINARY_DIR}/isolation-faults.txt" --faults)
+            set_tests_properties(vst3-isolation-faults PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 300)
             add_test(NAME vst3-effect-determinism COMMAND kj-desktop --verify-effect-determinism
                 "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
                 "${CMAKE_BINARY_DIR}/vst3-verification")

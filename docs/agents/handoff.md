@@ -4,13 +4,13 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 ## In flight
 
-- **#39, #40, #43** on `codex/chop-and-mix`, based on #60 (56e9bbf) including #58 and #59. Six mix processors, Sampler schema 3 and streamed transient summaries. Check [coverage](../engineering/api-coverage.md) and MIX-003, CHOP-001 and ANALYSIS-001 before promotion. Separate #61 concerns history.
+- **PLUGIN-002** integrated in [#104](https://github.com/gabrielezed/kj-daw/pull/104), which includes #92. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [CI](../verification/windows-vst3-isolation.md) `a23c18b` sync p99 at 64/128/256 frames was 70.7/145.7/183.2 µs for FX and 180.6/174.9/216.2 for instruments. Neither mode missed a full period. Instruments and inserts share 128 child slots and one deadline. A stall latches hung after 500 ms. Both support explicit restart via desktop and MCP. First use waits, CI instrument startup reached 3.62 s. Every graph rebuild restarts all children in series. Next reuse or parallelize them, then isolate editors and monitors, which can still end sessions. Test commercial chains and samplers above 768 MiB.
 
 - **DEVICE-002** integrated in #47 (VERIFY): device rules apply once to the final state of each batch ([ADR-039](../decisions/0039-device-parameter-semantics.md#device-002-amendment), accepted with DEVICE-001 in #45).
 - **#38 and #41** in #48 (`fix/automation-chunks-and-headless-ids`): chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
-- **ANALYSIS-001**: [ADR-040](../decisions/0040-listening-analysis.md) accepted by the owner; increment 1 analyzers (loudness, bands, stereo), bar segments and A/B comparison work in `kj-headless analyze --analyzers`, live `analysis.submit` and MCP `kj_analyze_audio`; increment 2: stems in headless, live and MCP and streamed long headless renders are done; streaming for live jobs would need a non-retained job kind. API-010, API-011 and API-012 are done (#49 to #52); API-008 is VERIFY.
-- **HISTORY-002**: [ADR-041](../decisions/0041-semantic-project-diff.md) semantic diff done in headless (`diff`), live `history` and `kj_history` (`compare`); [ADR-042](../decisions/0042-three-way-combination.md) combination plan (`combine`) implemented in headless, live and `kj_history`. Next: reordering, insert chains and audio items.
-- **MIX-002** compensation: phase 1 done. Next are prepared epochs, loop-start priming, cascaded tails and timing invalidation ([ADR-031](../decisions/0031-serial-compensation-proposal.md)).
+- **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) implemented through stems and streamed headless renders. Live streaming needs a non-retained job kind. API-010 to API-012 done, API-008 VERIFY.
+- **HISTORY-002** semantic diff and combination available in headless, live and MCP ([ADR-042](../decisions/0042-three-way-combination.md)).
+- **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
 - **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-006.
 

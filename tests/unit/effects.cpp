@@ -81,6 +81,48 @@ std::shared_ptr<const AudioAssetContent> constant(std::uint32_t frames, std::int
     return content;
 }
 
+TEST_CASE("Live faults survive graph rebuilds and never leak into independent renders", "[unit][audio][isolation]") {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    catalog.admit_effect(scale_effect());
+    Session session(Project{"Recovery", 120'000, 1, {}}, catalog);
+    const auto setup = session.commit(0, std::array<Command, 2>{AdmitAudioAsset{"Tone", constant(800, 16384)},
+                                                              AddTrack{"Input"}}).state;
+    const auto track = setup.project->tracks.front().id;
+    const auto state = session.commit(setup.revision, std::array<Command, 2>{
+        SetTrackAudio{track, {1}, {0}}, AddInsert{track.value, "test.scale", 0}}).state;
+    const auto& project = *state.project;
+    const auto& insert = project.tracks.front().inserts.front();
+    auto health = std::make_shared<LiveHealth>();
+    const std::array bindings{ProcessorBinding{track.value, insert.id, insert.type, health, {0, 8}, 1}};
+    health->latch(ProcessorFault::exited);
+    health->latch(ProcessorFault::timeout);
+    const auto plan = prepare_playback(project, 8000, catalog, {}, false, nullptr, bindings);
+    REQUIRE(plan.effect_lanes.size() == 1);
+    auto& lane = *plan.effect_lanes.front();
+    CHECK_FALSE(lane.instance);
+    CHECK(health->faults.load() == 1);
+    CHECK(health->fault.load() == ProcessorFault::exited);
+    const auto mix = prepare_mix(project, plan, true);
+    auto scratch = std::make_unique<MixScratch>();
+    std::array<float, 64> left{}, right{};
+    REQUIRE(mix_stereo(plan, mix, 0, left, right, *scratch));
+    CHECK(left == std::array<float, 64>{});
+    const auto offline = prepare_playback(project, 8000, catalog, {}, true, nullptr, bindings);
+    CHECK(offline.effect_lanes.front()->instance);
+    CHECK_FALSE(offline.effect_lanes.front()->monitor);
+    ProcessorLease replacement;
+    replacement.acquire(*catalog.processor_effect(insert.type), insert.state, {8000, 256, 2, false}, nullptr, {});
+    lane.consuming = true;
+    CHECK_FALSE(lane.exchange_muted(replacement));
+    lane.consuming = false;
+    REQUIRE(lane.exchange_muted(replacement));
+    health->fault = ProcessorFault::none;
+    CHECK_FALSE(lane.exchange_muted(replacement));
+    REQUIRE(mix_stereo(plan, mix, 64, left, right, *scratch));
+    CHECK(left[0] > 0.f);
+    CHECK(health->faults.load() == 1);
+}
+
 TEST_CASE("Processor effects register separately from instruments", "[contract][architecture]") {
     DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
     catalog.admit_effect(scale_effect());

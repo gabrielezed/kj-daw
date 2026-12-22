@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/playback.hpp>
+#include "DeviceHosting.hpp"
 #include <kj/transport_state.hpp>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <array>
@@ -33,6 +34,7 @@ public:
     void begin_shutdown() {
         if (closing) return;
         closing = true;
+        hosts.clear();
         stop();
         if (pending) pending->worker.request_stop();
         manager.removeAudioCallback(this);
@@ -46,7 +48,7 @@ public:
         collect();
         if (pending && pending->done.load()) pending.reset();
         if (preview_job && preview_job->done.load()) preview_job.reset();
-        return closing && !pending && !preview_job && !processors.outstanding();
+        return closing && hosts.drained() && !pending && !preview_job && !processors.outstanding();
     }
 
     bool pending_play() const { return intent && intent_epoch == device_epoch.load(); }
@@ -97,6 +99,7 @@ public:
         const auto& schedule = *current->schedule;
         for (auto& lane : schedule.processors) {
             if (schedule.tracks[lane->channel] != track) continue;
+            if (!lane->instance || (lane->monitor && lane->monitor->fault.load() != ProcessorFault::none)) return {};
             auto receipt = std::make_shared<ProcessorCapture>();
             receipt->generation = ++requested;
             lane->capture = receipt;
@@ -132,6 +135,7 @@ public:
         const auto& schedule = *current->schedule;
         for (const auto& lane : schedule.processors)
             if (schedule.tracks[lane->channel] == track) {
+                if (!lane->instance || (lane->monitor && lane->monitor->fault.load() != ProcessorFault::none)) return false;
                 // Even a rejected delivery may already have touched the controller.
                 previewing = true;
                 if (lane->instance->deliver(id, value)) return true;
@@ -166,7 +170,24 @@ public:
         ++requested;
     }
 
+    std::vector<HostingRecord> hosting(const Project& project) const {
+        if (observed_project.get() != &project) return {};
+        const bool stable = current && prepared.get() == &project && current->generation == requested && !pending;
+        return hosts.read(project, current ? current->schedule.get() : nullptr, pending != nullptr,
+                            stable, current ? current->schedule_id : 0);
+    }
+
+    // Public runtime action shared by the workspace and the authorized live gateway.
+    bool restart_device(const std::shared_ptr<const Project>& project, std::uint64_t channel, SlotId slot,
+                        std::string_view type, std::uint64_t generation) {
+        if (closing || !current || pending || project != prepared || current->generation != requested ||
+            current->epoch != device_epoch.load()) return false;
+        hosts.service(current->schedule.get(), project.get(), true);
+        return hosts.restart(project, *current->schedule, devices, processors, channel, slot, type, generation);
+    }
+
     void replace_workspace() {
+        hosts.clear();
         ++requested;
         stop();
         if (pending) pending->worker.request_stop();
@@ -234,6 +255,9 @@ public:
     void update(std::shared_ptr<const Project> project) {
         if (closing) return;
         service_clear();
+        hosts.service(current ? current->schedule.get() : nullptr, project.get(),
+                        current && !pending && prepared == project && current->generation == requested &&
+                        current->epoch == device_epoch.load());
         if (timing_halt.load(std::memory_order_acquire)) {
             // ADR-031: a processor changed its latency. Stop, rebuild the compensation from freshly
             // activated processors and report it. The audio thread stays silent until then.
@@ -260,6 +284,7 @@ public:
             if (observed_project && (preview_job || queued_preview || (current_preview && current_preview->schedule)))
                 cancel_audition();
             observed_project = project;
+            hosts.observe(*project, devices);
             extent = pattern ? pattern->length : playback_extent(*project);
             cursor.control([&](auto& p) {
                 if (p.tick <= extent) return;
@@ -299,7 +324,9 @@ public:
                 if (!pending) {
                     // Continue the last admitted schedule until its replacement is complete.
                     if (current && !running()) { publish({}); prepared.reset(); }
-                    pending = std::make_unique<Preparation>(project, preview_pattern, rate, devices, processors, requested);
+                    hosts.observe(*project, devices);
+                    pending = std::make_unique<Preparation>(project, preview_pattern, rate, devices, processors, requested,
+                                                            hosts.bindings());
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
                     return;
@@ -576,6 +603,7 @@ public:
 
 private:
     ProcessorDomain processors;
+    DeviceHosting hosts;
     std::atomic<std::uint64_t> device_epoch{};
     std::uint64_t requested{}, observed_epoch{}, prepared_epoch{}, intent_epoch{};
     bool intent{}, closing{};
@@ -595,13 +623,13 @@ private:
         std::jthread worker; // Stop and join before destroying any borrowed fields.
 
         Preparation(std::shared_ptr<const Project> snapshot, PatternId id, unsigned hz, const DeviceCatalog& catalog,
-                    ProcessorDomain& domain, std::uint64_t serial)
+                    ProcessorDomain& domain, std::uint64_t serial, std::vector<ProcessorBinding> bindings = {})
             : source(std::move(snapshot)), pattern(id), rate(hz), generation(serial),
-              worker([this, catalog, &domain](std::stop_token token) {
+              worker([this, catalog, &domain, bindings = std::move(bindings)](std::stop_token token) {
                 try {
                     result = std::make_shared<const PlaybackPlan>(pattern.value ?
-                        prepare_pattern_playback(*source, pattern, rate, catalog, token, &domain) :
-                        prepare_playback(*source, rate, catalog, token, false, &domain));
+                        prepare_pattern_playback(*source, pattern, rate, catalog, token, &domain, bindings) :
+                        prepare_playback(*source, rate, catalog, token, false, &domain, bindings));
                 } catch (...) { failure = std::current_exception(); }
                 done.store(true);
             }) {}
@@ -719,6 +747,7 @@ private:
         if (current) retired.push_back(std::move(current));
         if (!reuse) previewing = false;
         current = std::move(plan);
+        if (current && !reuse) hosts.published(*current->schedule);
         plan_id.fetch_add(1);
         offered.store(current.get());
         cursor.control([reuse](auto& p) { ++p.generation; if (!reuse) p.processed = false; });
@@ -748,7 +777,11 @@ private:
     void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* outputs, int channels,
                                           int count, const juce::AudioIODeviceCallbackContext&) override {
         using Clock = std::chrono::steady_clock;
-        const auto started = silent ? Clock::now() : Clock::time_point{};
+        const auto started = Clock::now();
+        // Keep the final quarter of the hardware period for mixing and publication.
+        const auto callback_rate = device_rate.load();
+        mixer->scratch.deadline = started + std::chrono::nanoseconds(
+            callback_rate ? std::int64_t{count} * 750'000'000 / callback_rate : 0);
         for (int channel = 0; channel < channels; ++channel)
             if (outputs[channel]) std::fill_n(outputs[channel], count, 0.0f);
         int first = 0;

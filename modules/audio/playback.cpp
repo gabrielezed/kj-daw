@@ -101,7 +101,8 @@ Tick playback_extent(const Project& project) {
 
 static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, const DeviceCatalog& devices,
                                      std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline,
-                                     ProcessorDomain* domain, std::optional<std::pair<Tick, Tick>> window = std::nullopt) {
+                                     ProcessorDomain* domain, std::optional<std::pair<Tick, Tick>> window = std::nullopt,
+                                     std::span<const ProcessorBinding> bindings = {}) {
     check_audio_stop(stop);
     PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
@@ -134,7 +135,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             }
             if (provider->create_processor) {
                 prepare_processor(plan, *provider, devices.effective(track.instrument), project, track.id,
-                                  placements->second, sounding_limit, preview != nullptr, offline, stop, domain, active_frames);
+                                  placements->second, sounding_limit, preview != nullptr, offline, stop, domain, active_frames, bindings);
                 return;
             }
             PreparedInstrument instrument{};
@@ -184,7 +185,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             if (plan.tracks.empty() || plan.tracks.back() != track.id) return;
             std::uint64_t chain{};
             prepare_effects(plan, project, track.id.value, track.inserts, devices, preview != nullptr, offline, stop,
-                            domain, chain);
+                            domain, chain, bindings);
             track_tails.emplace_back(&track, chain);
         };
         if (preview || track.regions.empty()) {
@@ -220,11 +221,11 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         std::uint64_t input{}, chain{};
         for (const auto& [track, tail] : track_tails)
             if (track->output == group.id || track->send == group.id) input = std::max(input, tail);
-        prepare_effects(plan, project, group.id.value, group.inserts, devices, preview != nullptr, offline, stop, domain, chain);
+        prepare_effects(plan, project, group.id.value, group.inserts, devices, preview != nullptr, offline, stop, domain, chain, bindings);
         master_input = std::max(master_input, input + chain);
     }
     std::uint64_t master_chain{};
-    prepare_effects(plan, project, 0, project.master_inserts, devices, preview != nullptr, offline, stop, domain, master_chain);
+    prepare_effects(plan, project, 0, project.master_inserts, devices, preview != nullptr, offline, stop, domain, master_chain, bindings);
     if (master_input + master_chain > cap) plan.effect_tail_truncated = true;
     plan.effect_tail = std::min(cap, master_input + master_chain);
     if (!plan.effect_lanes.empty()) plan.frames += plan.effect_tail;
@@ -253,9 +254,10 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
 }
 
 PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices,
-                              std::stop_token stop, bool offline, ProcessorDomain* domain) {
+                              std::stop_token stop, bool offline, ProcessorDomain* domain,
+                              std::span<const ProcessorBinding> bindings) {
     validate(project);
-    return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline, domain);
+    return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline, domain, {}, bindings);
 }
 
 PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, const DeviceCatalog& devices,
@@ -266,11 +268,12 @@ PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, cons
 }
 
 PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, unsigned rate,
-                                      const DeviceCatalog& devices, std::stop_token stop, ProcessorDomain* domain) {
+                                      const DeviceCatalog& devices, std::stop_token stop, ProcessorDomain* domain,
+                                      std::span<const ProcessorBinding> bindings) {
     validate(project);
     const auto* pattern = find_pattern(project, id);
     if (!pattern) throw Error(ErrorCode::missing, "Pattern no longer exists");
-    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false, domain);
+    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false, domain, {}, bindings);
 }
 
 PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& state,
@@ -667,6 +670,19 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
     // Sources end at plan.frames. Compensated paths drain for mix.latency more frames.
     const auto end = plan.frames + mix.latency;
     if (first >= end) return true;
+    // Publish the single consumer's hazards before reading each latch. A
+    // restart cannot divide automation and DSP across different instances.
+    struct ProcessorBlock {
+        const PlaybackPlan& source;
+        explicit ProcessorBlock(const PlaybackPlan& schedule) noexcept : source(schedule) {
+            for (const auto& lane : source.processors) lane->begin_block();
+            for (const auto& lane : source.effect_lanes) lane->begin_block();
+        }
+        ~ProcessorBlock() {
+            for (const auto& lane : source.processors) lane->end_block();
+            for (const auto& lane : source.effect_lanes) lane->end_block();
+        }
+    } processor_block(plan);
     bool timing_valid = true;
     const auto last = first + std::min<std::uint64_t>(left.size(), end - first);
     constexpr auto none = std::numeric_limits<std::uint16_t>::max();
@@ -706,9 +722,13 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         // Block-rate parameter automation at the position the stage hears.
         const auto value = std::clamp(automation.curve.at(behind(first, automation.upstream)) /
                                       static_cast<float>(automation_normalized), 0.0f, 1.0f);
-        if (value != automation.delivered && automation.lane->instance &&
-            automation.lane->instance->deliver(automation.parameter, static_cast<double>(value)))
+        if (automation.lane->block_muted) continue;
+        const auto version = automation.lane->version.load();
+        if ((value != automation.delivered || version != automation.version) && automation.lane->instance &&
+            automation.lane->instance->deliver(automation.parameter, static_cast<double>(value))) {
             automation.delivered = value;
+            automation.version = version;
+        }
     }
     const auto span = static_cast<float>(left.size());
     std::sort(work.active.begin(), work.active.begin() + channels);
@@ -717,7 +737,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
     const auto apply = [&](const EffectStage& stage, std::span<float> a, std::span<float> b) {
         if (stage.lane) {
             if (monitored && stage.lane->slot.value == monitored) tap->write(a, b);
-            if (!process_effect(plan, *stage.lane, first, stage.upstream, a, b)) timing_valid = false;
+            if (!process_effect(plan, *stage.lane, first, stage.upstream, a, b, work.deadline)) timing_valid = false;
         }
         else stage.kernel.process(stage.kernel.coefficient, a, b);
     };

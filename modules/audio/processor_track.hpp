@@ -19,9 +19,35 @@ void prepare_boundaries(PlaybackPlan& plan, const Project& project, bool looping
     std::ranges::stable_sort(plan.boundaries, {}, &MusicalBoundary::frame);
 }
 
+ProcessorTiming activate_lane(ProcessorLane& lane, std::uint64_t owner, SlotId slot,
+                              const InstrumentProvider& provider, const DeviceState& state, ProcessorSetup setup,
+                              ProcessorDomain* domain, std::stop_token stop, std::span<const ProcessorBinding> bindings) {
+    const auto binding = std::ranges::find_if(bindings, [&](const ProcessorBinding& b) {
+        return b.owner == owner && b.slot == slot && b.type == state.type;
+    });
+    ProcessorTiming timing{};
+    if (!setup.offline && binding != bindings.end()) {
+        lane.monitor = binding->health;
+        timing = binding->timing;
+        lane.affinity = provider.affinity;
+    }
+    if (!lane.monitor || lane.monitor->fault.load() == ProcessorFault::none) {
+        try {
+            timing = lane.acquire(provider, state, setup, domain, stop);
+        } catch (const Error& error) {
+            // Capacity and validation failures still reject the complete preparation.
+            if (!lane.monitor || error.code != ErrorCode::io) throw;
+            check_audio_stop(stop);
+            // Only an accepted publication may affect the live slot.
+            lane.startup_failed = true;
+        }
+    }
+    return timing;
+}
+
 void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t owner, const std::vector<Insert>& slots,
                      const DeviceCatalog& devices, bool looping, bool offline, std::stop_token stop,
-                     ProcessorDomain* domain, std::uint64_t& tail) {
+                     ProcessorDomain* domain, std::uint64_t& tail, std::span<const ProcessorBinding> bindings) {
     bool any = false;
     for (const auto& slot : slots) {
         if (slot.bypass || slot.state.type.empty()) continue;
@@ -35,8 +61,9 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
         auto lane = std::make_unique<EffectLane>();
         lane->owner = owner;
         lane->slot = slot.id;
-        const auto timing = lane->acquire(*provider, devices.effective_effect(slot.state),
-                                          {plan.rate, playback_block, 2, offline}, domain, stop);
+        const auto timing = activate_lane(*lane, owner, slot.id, *provider, devices.effective_effect(slot.state),
+                                          {plan.rate, playback_block, 2, offline}, domain, stop, bindings);
+        lane->tail = timing.tail;
         // Serial inserts add their tails. Unknown or infinite tails consume the whole cap.
         const auto cap = std::uint64_t{plan.rate} * playback_effect_tail_seconds;
         tail = std::min(cap, tail + (timing.tail < 0 ? cap : std::min<std::uint64_t>(cap, static_cast<std::uint64_t>(timing.tail))));
@@ -55,7 +82,12 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
 // The stage hears the arrangement `upstream` frames behind the mix frame (ADR-031), so its
 // musical context is offset by that delay and split at tempo and meter boundaries.
 bool process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t first, std::uint64_t upstream,
-                    std::span<float> left, std::span<float> right) noexcept {
+                    std::span<float> left, std::span<float> right, std::chrono::steady_clock::time_point deadline) noexcept {
+    if (lane.block_muted || !lane.instance) {
+        std::ranges::fill(left, 0.f);
+        std::ranges::fill(right, 0.f);
+        return true;
+    }
     if (first != lane.next) lane.instance->reset();
     lane.next = first + left.size();
     for (auto mixed = first; !left.empty();) {
@@ -69,18 +101,20 @@ bool process_effect(const PlaybackPlan& plan, EffectLane& lane, std::uint64_t fi
         else if (boundary != plan.boundaries.end()) count = std::min(count, static_cast<std::size_t>(boundary->frame - frame));
         const auto position = plan.timing.tick({frame});
         lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
-                                musical.meter.denominator, plan.looping}, {}, left.first(count), right.first(count));
+                                musical.meter.denominator, plan.looping, deadline}, {}, left.first(count), right.first(count));
         mixed += count;
         left = left.subspan(count);
         right = right.subspan(count);
     }
+    lane.observe();
     return !lane.instance->timing_changed();
 }
 
 void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, const DeviceState& state,
                        const Project& project, TrackId id, std::span<const SourceOccurrence> placements,
                        std::size_t limit, bool looping, bool offline, std::stop_token stop, ProcessorDomain* domain,
-                       std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames = std::nullopt) {
+                       std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames,
+                       std::span<const ProcessorBinding> bindings) {
     if (plan.processors.size() >= 16)
         throw Error(ErrorCode::limit, "processorTracks " + std::to_string(plan.processors.size() + 1) + " > 16");
     if (plan.tracks.size() == playback_max_tracks)
@@ -119,7 +153,8 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
 
     prepare_boundaries(plan, project, looping);
     check_audio_stop(stop);
-    const auto timing = lane->acquire(provider, state, {plan.rate, playback_block, 2, offline}, domain, stop);
+    const auto timing = activate_lane(*lane, id.value, {}, provider, state,
+                                      {plan.rate, playback_block, 2, offline}, domain, stop, bindings);
     const auto max_tail = std::uint64_t(plan.rate) * provider.post_note_seconds;
     if (timing.latency > playback_block)
         throw Error(ErrorCode::limit, "processorLatency " + std::to_string(timing.latency) + " > " +
@@ -127,8 +162,8 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
     if (timing.tail < 0 || static_cast<std::uint64_t>(timing.tail) > max_tail)
         throw Error(ErrorCode::limit, "processorTail " + std::to_string(timing.tail) + " > " + std::to_string(max_tail));
     lane->latency = timing.latency;
-    lane->tail = static_cast<std::uint64_t>(timing.tail);
-    plan.frames = std::max(plan.frames, lane->events.back().frame + lane->tail);
+    lane->tail = timing.tail;
+    plan.frames = std::max(plan.frames, lane->events.back().frame + static_cast<std::uint64_t>(lane->tail));
     plan.tracks.push_back(id);
     plan.processors.push_back(std::move(lane));
 }
@@ -159,6 +194,11 @@ void check_combined_polyphony(const PlaybackPlan& plan, std::stop_token stop) {
 
 bool process_track(const PlaybackPlan& plan, ProcessorTrack& lane, std::uint64_t first,
                    std::span<float> left, std::span<float> right, MixScratch& work) noexcept {
+    if (lane.block_muted || !lane.instance) {
+        std::ranges::fill(left, 0.f);
+        std::ranges::fill(right, 0.f);
+        return true;
+    }
     const auto run = [&](std::uint64_t frame, std::span<float> l, std::span<float> r) {
         auto event = std::ranges::lower_bound(lane.events, frame, {}, &ProcessorTrack::Event::frame);
         while (!l.empty()) {
@@ -174,14 +214,16 @@ bool process_track(const PlaybackPlan& plan, ProcessorTrack& lane, std::uint64_t
             }
             const auto position = plan.timing.tick({frame});
             lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
-                                    musical.meter.denominator, plan.looping},
+                                    musical.meter.denominator, plan.looping, work.deadline},
                                    std::span(work.events).first(n), l.first(count), r.first(count));
             frame += count;
             l = l.subspan(count);
             r = r.subspan(count);
         }
     };
-    if (first != lane.next) {
+    const auto version = lane.version.load();
+    if (first != lane.next || lane.primed_version != version) {
+        lane.primed_version = version;
         lane.instance->reset();
         if (lane.latency) {
             std::array<float, playback_block> discard_l{}, discard_r{};
@@ -190,6 +232,7 @@ bool process_track(const PlaybackPlan& plan, ProcessorTrack& lane, std::uint64_t
     }
     run(first + lane.latency, left, right);
     lane.next = first + left.size();
+    lane.observe();
     return !lane.instance->timing_changed();
 }
 

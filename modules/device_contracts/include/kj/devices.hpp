@@ -3,6 +3,7 @@
 #include <kj/foundation.hpp>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -169,6 +170,9 @@ struct ProcessorContext {
     Tick tick;
     unsigned milli_bpm, numerator, denominator;
     bool looping;
+    // One absolute wait budget across the entire live callback, including all sub-blocks.
+    // Offline contexts have no live deadline.
+    std::chrono::steady_clock::time_point deadline{};
 };
 
 // The factory restores configuration. Only reset and process are real-time operations.
@@ -191,6 +195,13 @@ struct EditorSession {
     std::function<void(std::span<const float>, std::span<const float>, unsigned rate)> monitor;
 };
 
+// Fixed vocabulary. Never surface vendor diagnostics or paths on the callback.
+enum class ProcessorFault { none, exited, timeout, invalid_reply, communication, startup, capacity, timing };
+struct ProcessorHealth {
+    ProcessorFault fault{};
+    std::uint64_t underruns{};
+};
+
 struct RetainedProcessor {
     // Opt in only with a thread-safe handoff to process(). False requires reconstruction.
     virtual bool deliver(std::string_view, ParameterValue) { return false; }
@@ -209,6 +220,12 @@ struct RetainedProcessor {
     // Audio thread, bounded, after process(): true once the reported latency differs from the
     // value activate() returned. The plan that admitted this processor is then invalid.
     virtual bool timing_changed() const noexcept { return false; }
+    // Bounded observation after process(). A failed offline block must never be published.
+    virtual bool processing_failed() const noexcept { return false; }
+    // Single audio consumer, after process(). The owner may poll disconnected()
+    // concurrently, without touching DSP state or consuming a reply.
+    virtual ProcessorHealth health() const noexcept { return {}; }
+    virtual bool disconnected() const noexcept { return false; }
     virtual void deactivate() noexcept = 0;
     virtual DeviceState capture() const = 0; // Quiescent owner only.
 };
@@ -252,6 +269,7 @@ struct InstrumentProvider {
     std::function<DeviceState()> initial_state{};
     std::string_view publisher{}, version{}, fingerprint{};
     std::span<const DeviceOperation> operations{};
+    bool isolated_processing{};
 };
 
 // API-010: the declared operation, or an `invalid` error naming no internals.

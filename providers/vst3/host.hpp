@@ -10,6 +10,7 @@ struct ScanEntry {
     std::string type, fingerprint;
 };
 
+int processor_child(const juce::StringArray&) noexcept;
 juce::String scan_child(const juce::File& bundle);
 int write_scan_child_response(const juce::File& bundle) noexcept;
 std::vector<ScanEntry> scan_isolated(const juce::File& bundle, std::stop_token);
@@ -17,7 +18,7 @@ juce::Array<juce::File> default_locations();
 
 class Host {
 public:
-    Host(DeviceCatalog&, std::function<void(std::string_view)> changed = {});
+    Host(DeviceCatalog&, std::function<void(std::string_view)> changed = {}, bool local_reference = false);
     ~Host();
     // Scans installed locations and added folders in the background, reusing the cache for unchanged modules.
     // Status text goes to `status`; `offers_changed` runs on the message thread when a scan completes.

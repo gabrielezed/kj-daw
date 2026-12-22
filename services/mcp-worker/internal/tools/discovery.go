@@ -67,7 +67,7 @@ func (c *catalog) profile(ctx context.Context, name string) live.Error {
 	if data["apiVersion"] != json.Number("1") || meta["protocol"] != json.Number("1") || meta["methodSchemaVersion"] != json.Number("1") || !live.Compatible(meta) {
 		return live.Version()
 	}
-	if name == "api.discover" {
+	if name == "api.discover" || name == "api.discover-routing" {
 		if e := c.methodsFrom(meta); e != nil {
 			return e
 		}

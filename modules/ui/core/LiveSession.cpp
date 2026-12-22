@@ -93,7 +93,7 @@ enum Method {
     timing_position, device_query, selection, preview, commit, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_status, assets_import_cancel,
     runtime_discover, transport_status, device_status,
-    transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_meters, transport_latency,
+    transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
     analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
@@ -206,6 +206,8 @@ constexpr struct MethodInfo {
     {"transport.stop", "transport.control", ""},
     {"transport.seek", "transport.control", "positionTicks"},
     {"transport.loop-pattern", "transport.control", "patternId"},
+    {"transport.restart-effect", "transport.control", "channelId slotId \"type\" generation"},
+    {"transport.restart-instrument", "transport.control", "channelId \"type\" generation"},
     {"transport.meters", "transport.read", "revision offset limit", "meters_live"},
     {"transport.latency", "transport.read", ""},
     {"audio.discover", "authorized", ""},
@@ -325,6 +327,9 @@ juce::Array<var> method_fields(Method method) {
     }
     case assets_import: return {base, field("path", "string"), field("name", "string")};
     case assets_import_status: case assets_import_cancel: return {field("importId", "digest")};
+    case transport_restart_instrument: return {field("channelId", "id"), field("type", "string"), field("generation", "id")};
+    case transport_restart_effect: return {field("channelId", "id"), field("slotId", "id"),
+        field("type", "string"), field("generation", "id")};
     case transport_seek: return {field("positionTicks", "tick")};
     case transport_pattern_loop: return {field("patternId", "id")};
     case render_submit: return {
@@ -344,16 +349,17 @@ juce::Array<var> method_fields(Method method) {
     }
 }
 
-var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(methods)) {
+var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(methods), bool routing = false) {
     juce::Array<var> live_methods;
     for (const auto& method : std::span(methods).subspan(first, end - first)) {
         const auto bit = scope_for(method.permission);
         const auto index = static_cast<Method>(&method - methods);
+        if ((index == transport_restart_effect || index == transport_restart_instrument) && !routing) continue;
         auto entry = object({{"name", method.name}, {"permission", method.permission},
             {"parameters", method.parameters}, {"fields", method_fields(index)}, {"granted", !bit || (scopes & bit) != 0}});
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
         if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
-        if (index >= transport_play && index <= transport_pattern_loop) entry.getDynamicObject()->setProperty("sequence", "runtime");
+        if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
         if (index == render_submit || index == analysis_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
@@ -367,7 +373,7 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
 var with_versions(var data) {
     auto& out = *data.getDynamicObject();
     for (const auto* key : {"timingVersion", "productionVersion", "deviceVersion", "assetVersion",
-                            "patternVersion", "routingVersion", "historyVersion", "methodSchemaVersion"})
+                            "patternVersion", "routingVersion", "hostingVersion", "historyVersion", "methodSchemaVersion"})
         out.setProperty(key, 1);
     return data;
 }
@@ -379,7 +385,7 @@ var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) 
     schema["access"].getDynamicObject()->setProperty("liveSession", true);
     schema.getDynamicObject()->setProperty("live",
         with_versions(object({{"protocol", int(protocol)}, {"maxBatch", int(batch_limit)}, {"maxCreated", int(creation_limit)},
-                              {"pageLimit", page_limit}, {"methods", methods_for(scopes, 0)},
+                              {"pageLimit", page_limit}, {"methods", methods_for(scopes, 0, std::size(methods), profile == Discovery::routing)},
                               {"notifications", "revision polling"}})));
     return schema;
 }
@@ -525,7 +531,7 @@ struct LiveSession::Request {
     unsigned scopes{};
     Tick position{};
     unsigned sample_rate{};
-    std::uint64_t slot{};
+    std::uint64_t slot{}, instance_generation{};
     std::optional<std::uint64_t> channel_filter;
     std::string device_operation, device_arguments;
     std::vector<Command> commands;
@@ -651,6 +657,14 @@ struct LiveSession::Request {
             audio_id = header.word();
             if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio import ID");
         }
+        if (method == transport_restart_effect || method == transport_restart_instrument) {
+            parent = header.integer<std::uint64_t>();
+            if (method == transport_restart_effect) slot = header.integer<std::uint64_t>();
+            name_arg = header.name();
+            instance_generation = header.integer<std::uint64_t>();
+            if (!(method == transport_restart_effect ? slot : parent) || !instance_generation || !valid_device_id(name_arg))
+                throw Error(ErrorCode::invalid, "Invalid device identity");
+        }
         if (method == transport_seek) position = {header.integer<std::int64_t>()};
         if (method == transport_pattern_loop) parent = header.integer<std::uint64_t>();
         if (method == render_submit) {
@@ -725,7 +739,7 @@ struct LiveSession::Request {
 
 juce::String LiveSession::Pairing::scope_description() const {
     constexpr std::array labels{"Read musical material", "Edit musical material and use shared undo",
-        "Observe playback position and state", "Play, pause, stop and reposition playback",
+        "Observe playback position and state", "Control playback and restart failed devices with project read access",
         "Observe audio output status",
         "Render temporary audio in memory", "Read signal measurements of temporary audio",
         "Read historical music and variants", "Save durable checkpoints", "Create, rename and remove variant references",
@@ -1215,6 +1229,20 @@ juce::var LiveSession::dispatch(const Request& r) {
         stored.emplace(history_writer(state)->open_version(r.checkpoint));
     }
     const auto& project = stored ? *stored : *snapshot.project;
+    // One bounded list keyed by channel and slot, independent of page offsets.
+    // Never attach the running workspace to a historical snapshot.
+    const auto with_hosting = [&](var result) {
+        if (stored) return result;
+        juce::Array<var> records;
+        for (const auto& h : transport.hosting(project))
+            records.add(object({{"channelId", number(h.channel)}, {"slotId", number(h.slot.value)},
+                {"type", juce::String(h.type)}, {"generation", number(h.generation)},
+                {"mode", h.mode}, {"state", h.state}, {"reason", h.reason},
+                {"faults", number(h.faults)}, {"underruns", number(h.underruns)}, {"restartable", h.restartable}}));
+        result.getDynamicObject()->setProperty("hostingVersion", 1);
+        result.getDynamicObject()->setProperty("hosting", records);
+        return result;
+    };
     if (r.method == permissions)
         return reply(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
             {"runtimeVersion", 1}, {"permissions", scope_list(grant.scopes)}}));
@@ -1229,13 +1257,22 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"outputChannels", int(device.outputs)}, {"playbackReady", device.ready},
             {"error", device.failed ? var("device") : var{}}}));
     }
-    if (r.method >= transport_play && r.method <= transport_pattern_loop) {
+    if (r.method >= transport_play && r.method <= transport_restart_instrument) {
         if (r.id == grant.last_runtime && r.raw == grant.runtime_request && !grant.runtime_response.isVoid())
             return grant.runtime_response;
         if (r.id <= grant.last_runtime) throw LiveError{"duplicate_request", "Runtime request ID was already used"};
         grant.runtime_request = r.raw;
         grant.runtime_response = var{};
         grant.last_runtime = r.id;
+        if (r.method == transport_restart_effect || r.method == transport_restart_instrument) {
+            if (!(grant.scopes & project_read))
+                throw missing_scope("project.read", grant.scopes, "Device identity requires project.read");
+            if (!transport.restart_device(snapshot.project, r.parent, SlotId{r.slot}, r.name_arg, r.instance_generation))
+                grant.runtime_response = failure(r.id, "conflict", "Device unavailable, healthy, busy or stale. Refresh hosting.");
+            else grant.runtime_response = reply(with_hosting(object({{"accepted", true},
+                {"session", juce::String(session_id)}, {"revision", number(snapshot.revision)}})));
+            return grant.runtime_response;
+        }
         constexpr std::array actions{TransportAction::play, TransportAction::pause,
             TransportAction::stop, TransportAction::seek};
         static_assert(actions.size() == transport_seek - transport_play + 1);
@@ -1263,14 +1300,14 @@ juce::var LiveSession::dispatch(const Request& r) {
         return grant.runtime_response;
     }
     if (r.method == describe) {
-        return reply(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
+        return reply(with_hosting(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
             {"projectName", juce::String(project.name)}, {"revision", number(snapshot.revision)},
             {"milliBpm", int(project.initial_tempo())}, {"initialMilliBpm", int(project.initial_tempo())},
             {"variableTempo", project.tempos.size() > 1}, {"trackCount", int(project.tracks.size())},
             {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},
             {"patternCount", int(project.patterns.size())}, {"patternPlacementCount", int(project.pattern_placements.size())},
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
-            {"permissions", scope_list(grant.scopes)}}));
+            {"permissions", scope_list(grant.scopes)}})));
     }
     if (r.method >= discover && r.method <= discover_routing) {
         constexpr std::array profiles{Discovery::legacy, Discovery::timing, Discovery::production, Discovery::devices,
@@ -1319,7 +1356,7 @@ juce::var LiveSession::dispatch(const Request& r) {
         std::ostringstream descriptors;
         write_instrument_types(descriptors, state.devices, historical, include_audio);
         result.getDynamicObject()->setProperty("instrumentTypes", juce::JSON::parse(juce::String(descriptors.str())));
-        return reply(result);
+        return reply(include_audio ? with_hosting(result) : result);
     }
     if (r.method == transport_latency) {
         if (!(grant.scopes & project_read)) throw missing_scope("project.read", grant.scopes, "Mix edge addresses require project.read");
@@ -1401,11 +1438,11 @@ juce::var LiveSession::dispatch(const Request& r) {
         // Discovered plug-in classes, loaded or not. inserts.add and devices.assign-instrument load an
         // offered type on first use, as choosing it in the desktop does.
         auto offers = state.offers.list ? state.offers.list() : std::vector<DeviceOffer>{};
-        return reply(page(snapshot.revision, offers, r.offset, r.count, [&](const DeviceOffer& offer) {
+        return reply(with_hosting(page(snapshot.revision, offers, r.offset, r.count, [&](const DeviceOffer& offer) {
             return object({{"type", juce::String(offer.type)}, {"name", juce::String(offer.name)},
                 {"publisher", juce::String(offer.publisher)}, {"kind", offer.instrument ? "instrument" : "effect"},
                 {"loaded", DeviceOffers::loaded(state.devices, offer.type)}});
-        }));
+        })));
     }
     if (r.method == automation_list) {
         // AUTO-001 lanes of every channel: tracks, then groups, then the master (channel 0).
@@ -1456,7 +1493,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             std::size_t size() const { return source.tracks.size() + source.groups.size() + 1; }
             std::size_t operator[](std::size_t i) const { return i; }
         };
-        return reply(page(snapshot.revision, Channels{project}, r.offset, r.count, [&](std::size_t index) {
+        return reply(with_hosting(page(snapshot.revision, Channels{project}, r.offset, r.count, [&](std::size_t index) {
             if (index < project.tracks.size()) {
                 const auto& t = project.tracks[index];
                 juce::Array<var> regions;
@@ -1488,7 +1525,7 @@ juce::var LiveSession::dispatch(const Request& r) {
             const auto& g = project.groups[index - project.tracks.size()];
             return object({{"kind", "group"}, {"id", number(g.id.value)}, {"name", juce::String(g.name)},
                 {"gain", g.gain}, {"output", "0"}, {"inserts", slots(g.inserts)}});
-        }));
+        })));
     }
     if (r.method == patterns_list) {
         return reply(page(snapshot.revision, project.patterns, r.offset, r.count, [](const Pattern& pattern) {

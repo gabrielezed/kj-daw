@@ -1,7 +1,8 @@
 #pragma once
 
 #include "../core/WorkspaceState.hpp"
-#include "../theme/Theme.hpp"
+#include "../components/RestartSwitch.hpp"
+#include "../transport/DeviceHosting.hpp"
 
 namespace kj::ui {
 
@@ -16,10 +17,43 @@ public:
     std::function<void(const juce::String&)> report;
     std::function<juce::String(std::uint64_t, SlotId)> timing;
 
+    std::function<std::vector<HostingRecord>()> hosting;
+    std::function<void(const HostingRecord&)> restart;
+
+    void refresh_hosts() {
+        const auto* chain = slots();
+        const auto records = hosting ? hosting() : std::vector<HostingRecord>{};
+        bool layout_changed = false;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto& row = rows[i];
+            const auto match = std::ranges::find_if(records, [&](const HostingRecord& record) {
+                return chain && i < chain->size() && record.channel == owner && record.slot == (*chain)[i].id &&
+                       record.type == (*chain)[i].type && *record.reason;
+            });
+            const bool show_fault = match != records.end();
+            layout_changed |= show_fault != row.restart.isVisible();
+            row.restart.setVisible(show_fault);
+            row.fault.reset();
+            if (!show_fault) continue;
+            row.fault = *match;
+            const auto restarting = std::string_view(match->state) == "restarting";
+            row.restart.setEnabled(match->restartable);
+            row.restart.setButtonText(restarting ? "Restarting" : "Restart");
+            row.restart.setTooltip(juce::String(match->reason) + ". Restart from the last committed settings.");
+            row.restart.setTitle("Restart insert " + juce::String(static_cast<int>(i + 1)));
+        }
+        if (layout_changed) resized();
+    }
+
     void refresh_timing() {
+        refresh_hosts();
         const auto* slot = current();
         if (!slot || slot->state.type.empty()) return;
-        const auto text = !state.devices.processor_effect(slot->type) ? juce::String("Unavailable plug-in. Check the Scan Report.")
+        const auto& fault = rows[static_cast<std::size_t>(active)].fault;
+        const auto text = fault ? (std::string_view(fault->state) == "restarting" ?
+                        juce::String("Restoring committed settings...") :
+                        juce::String(fault->reason) + ". Restart or bypass this insert.") :
+                        !state.devices.processor_effect(slot->type) ? juce::String("Unavailable plug-in. Check the Scan Report.")
                         : slot->bypass ? juce::String("Bypassed. No delay added.")
                         : timing ? timing(owner, slot->id) : juce::String("Timing unavailable");
         control.setText(text, juce::dontSendNotification);
@@ -37,6 +71,11 @@ public:
             auto& row = rows[i];
             addChildComponent(row.power);
             addChildComponent(row.name);
+            addChildComponent(row.restart);
+            row.restart.onClick = [this, i] {
+                const auto fault = rows[i].fault;
+                if (fault && fault->restartable && generation == state.generation && restart) restart(*fault);
+            };
             row.power.setClickingTogglesState(false);
             row.power.setTooltip("Enable or bypass this effect");
             row.power.onClick = [this, i] {
@@ -85,7 +124,7 @@ public:
         base = state.view.revision;
         generation = state.generation;
         if (!chain) {
-            for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); }
+            for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); row.restart.setVisible(false); }
             return false;
         }
         heading.setText("FX  /  " + juce::String(label()), juce::dontSendNotification);
@@ -107,6 +146,7 @@ public:
             row.power.setToggleState(!slot.bypass, juce::dontSendNotification);
             row.power.setTitle((slot.bypass ? "Enable " : "Bypass ") + name);
         }
+        refresh_hosts();
         const auto* slot = current();
         add.setEnabled(count < static_cast<int>(max_chain));
         remove.setEnabled(slot != nullptr);
@@ -149,6 +189,7 @@ public:
             auto line = area.removeFromTop(30).reduced(0, 2);
             row.power.setBounds(line.removeFromLeft(44));
             line.removeFromLeft(4);
+            if (row.restart.isVisible()) row.restart.setBounds(line.removeFromRight(112).reduced(3, 0));
             row.name.setBounds(line);
         }
         area.removeFromTop(6);
@@ -165,7 +206,11 @@ public:
     }
 
 private:
-    struct Row { juce::TextButton power, name; };
+    struct Row {
+        juce::TextButton power, name;
+        RestartSwitch restart;
+        std::optional<HostingRecord> fault;
+    };
     WorkspaceState& state;
     Theme& theme;
     std::array<Row, max_chain> rows;
