@@ -100,7 +100,12 @@ jobs:
             cmake --build .local/build/msvc-debug --config Debug --parallel $jobs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             ctest --test-dir .local/build/msvc-debug -C Debug --output-on-failure --output-junit "$PWD/.local/reports/results.xml"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) {
+              $code = $LASTEXITCODE
+              # The desktop is a GUI process, so its verification errors only reach this file.
+              Get-Content .local/build/msvc-debug/isolation-faults.txt -ErrorAction SilentlyContinue
+              exit $code
+            }
             $binary = '.local/build/msvc-debug/bin/Debug/kj-headless.exe'
             $cache = '.local/build/msvc-debug/CMakeCache.txt'
             Copy-Item .local/build/msvc-debug/isolation.tsv .local/reports/

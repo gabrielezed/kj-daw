@@ -244,12 +244,15 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
     }
     {
         // Two overlapping graphs of six inserts, as after an edit during playback.
-        std::array<std::future<std::unique_ptr<RetainedProcessor>>, 12> starting;
-        for (auto& item : starting) item = std::async(std::launch::async, [&] {
-            return effect.create_processor(original, {48000, 256, 2, true});
-        });
+        // Start in pairs. Twelve Debug children launched together can exceed the startup
+        // deadline on a small runner, and playback preparation launches them in series.
         std::vector<std::unique_ptr<RetainedProcessor>> graph;
-        for (auto& item : starting) graph.push_back(item.get());
+        const auto launch = [&] { return effect.create_processor(original, {48000, 256, 2, true}); };
+        while (graph.size() < 12) {
+            auto sibling = std::async(std::launch::async, launch);
+            graph.push_back(launch());
+            graph.push_back(sibling.get());
+        }
         for (const auto& processor : graph) {
             processor->activate();
             std::array<float, 64> left{}, right{};
@@ -327,7 +330,7 @@ void production_checks(const Project& project, const DeviceCatalog& local, const
                 check(dry_left[128] != 0 && dry_right[128] != 0, "Inaudible dry track");
                 if (block < 2) check(left != dry_left, "Effect was silent before fault");
                 else check(left == dry_left && right == dry_right, "Fault changed the dry track");
-                Sleep(100); // Six blocks outlast hang_after.
+                Sleep(120); // Six blocks outlast hang_after.
             }
             check(plan.processors.size() == 2 && plan.processors.front()->instance->processing_failed() &&
                   !plan.processors.back()->instance->processing_failed(), "Fault escaped the first instrument");
