@@ -240,8 +240,8 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
     if (!input.work.signal) throw Error(ErrorCode::invalid, "Analysis requires a completed render");
     (void) analysis_range(input.work.signal->audio.frame_count(), config);
     if (listening.analyzers.empty() &&
-        (listening.bars || !listening.compare_render_id.empty() || !listening.stems.empty()))
-        throw Error(ErrorCode::invalid, "Bars, comparison and stems need listening analyzers");
+        (listening.bars || listening.events || !listening.compare_render_id.empty() || !listening.stems.empty()))
+        throw Error(ErrorCode::invalid, "Bars, events, comparison and stems need listening analyzers");
     if (!listening.analyzers.empty() && config.range)
         throw Error(ErrorCode::invalid, "Listening analyzers measure the whole render; choose the range when rendering");
     if (!listening.compare_render_id.empty() && !listening.stems.empty())
@@ -302,21 +302,27 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
         };
         try {
             const auto [segments, result] = measure(*signal, *project);
+            const TempoIndex tempo{project->tempos, signal->audio.sample_rate};
+            const ListeningEventTiming timing{&tempo, signal->start_frame};
+            const auto* events = listening.events ? &timing : nullptr;
             std::ostringstream out;
             out.imbue(std::locale::classic());
             out << std::setprecision(10);
             if (other_signal) {
                 const auto [other_segments, other_result] = measure(*other_signal, *other_project);
-                write_listening_comparison(out, result, segments, other_result, other_segments);
+                const TempoIndex other_tempo{other_project->tempos, other_signal->audio.sample_rate};
+                const ListeningEventTiming other_timing{&other_tempo, other_signal->start_frame};
+                write_listening_comparison(out, result, segments, other_result, other_segments, events,
+                                           events ? &other_timing : nullptr);
             } else if (!listening.stems.empty()) {
                 std::vector<ListeningStem> stems;
                 for (const auto& stem : listening.stems) {
                     const auto rendered = render_signal(*stem.project, stem_config, catalog, stop);
                     stems.push_back({stem.track, stem.name, measure(rendered, *stem.project).second});
                 }
-                write_listening_stems(out, result, stems, segments);
+                write_listening_stems(out, result, stems, segments, events);
             } else {
-                write_listening(out, result, segments);
+                write_listening(out, result, segments, events);
             }
             work.listening = std::make_shared<const std::string>(out.str());
         } catch (const Error&) {

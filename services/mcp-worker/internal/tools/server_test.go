@@ -218,7 +218,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		d.last = string(body)
 		return nil, true, errors.New("lost")
 	case "analysis.submit":
-		if strings.Join(words[6:], " ") != session+" 0 frames 5 15 analyzers a,b bars compare "+session {
+		if strings.Join(words[6:], " ") != session+" 0 frames 5 15 analyzers a,b bars events compare "+session {
 			fail("format")
 		}
 	case "render.list", "render.describe", "analysis.result":
@@ -495,7 +495,8 @@ func TestV1Selectors(t *testing.T) {
 	}
 	p.call("audio_job", obj{"session": session, "kind": "render", "action": "list", "job_id": session}, "arguments")
 	p.call("analyze_audio", obj{"session": session, "render_id": session, "frame_range": obj{"start": 5, "end": 15},
-		"analyzers": []string{"a", "b"}, "bars": true, "compare_render_id": session}, "")
+		"analyzers": []string{"a", "b"}, "bars": true, "events": true, "compare_render_id": session}, "")
+	p.call("analyze_audio", obj{"session": session, "render_id": session, "events": true}, "arguments")
 }
 
 func TestBatchBound(t *testing.T) {

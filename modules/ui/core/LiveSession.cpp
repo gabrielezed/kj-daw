@@ -248,7 +248,7 @@ constexpr struct MethodInfo {
     {"render.describe", "audio.render", "jobId"},
     {"render.cancel", "audio.render", "jobId"},
     {"render.release", "audio.render", "jobId"},
-    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames [startFrame endFrame] [analyzers all|ID,... [bars] [compare renderId|stems trackId,...]]"},
+    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames [startFrame endFrame] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
@@ -379,7 +379,7 @@ juce::Array<var> method_fields(Method method) {
         field("operations", "batch", true)};
     case analysis_submit: return {field("renderId", "digest"), field("waveformBins", "integer"),
         choices("range", {"full", "frames"}), field("startFrame", "integer", true), field("endFrame", "integer", true),
-        field("analyzers", "csv", true), field("bars", "flag", true), field("compareRenderId", "digest", true),
+        field("analyzers", "csv", true), field("bars", "flag", true), field("events", "flag", true), field("compareRenderId", "digest", true),
         field("stems", "ids", true)};
     default:
         if ((method >= render_status && method <= render_release) || (method >= analysis_status && method <= analysis_release))
@@ -754,11 +754,13 @@ struct LiveSession::Request {
                 if (header.more()) {
                     if (header.word() != "analyzers") throw Error(ErrorCode::format, "Expected analyzers");
                     listening.analyzers = parse_listening_analyzers(header.word());
-                    for (bool bars_seen{}; header.more();) {
+                    while (header.more()) {
                         const auto option = header.word();
                         const bool chosen = !listening.compare_render_id.empty() || !stem_tracks.empty();
-                        if (option == "bars" && !bars_seen && !chosen) {
-                            listening.bars = bars_seen = true;
+                        if (option == "bars" && !listening.bars && !chosen) {
+                            listening.bars = true;
+                        } else if (option == "events" && !listening.events && !chosen) {
+                            listening.events = true;
                         } else if (option == "stems" && !chosen) {
                             std::istringstream list(header.word());
                             for (std::string item; std::getline(list, item, ',');) {
@@ -777,7 +779,7 @@ struct LiveSession::Request {
                             if (!opaque_id(listening.compare_render_id))
                                 throw Error(ErrorCode::invalid, "Invalid audio job ID");
                         } else {
-                            throw Error(ErrorCode::format, "Expected bars or compare after analyzers");
+                            throw Error(ErrorCode::format, "Expected bars, events, compare or stems after analyzers");
                         }
                     }
                 }

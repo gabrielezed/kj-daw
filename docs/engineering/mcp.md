@@ -59,7 +59,7 @@ Use an interactive Codex session that can prompt you for approval of MCP tool ca
 | `kj_runtime_discover`, `kj_transport_status`, `kj_transport_latency`, `kj_device_status` | Read [runtime permissions and observations](live-transport.md). Latency needs project and transport read grants. |
 | `kj_transport_control` | Pass `action` and, for seek, `position_ticks`, or for loop-pattern, `pattern_id`. |
 | `kj_audio_discover`, `kj_render_audio` | Inspect budgets and profiles. Render a `base` revision, optional `checkpoint` or candidate `operations`. Supply `tick_range` with `start` and `end` for a window. |
-| `kj_analyze_audio` | Supply `render_id`, optional `frame_range`, `waveform_bins` and `analyzers`. Listening options include `bars`, `compare_render_id` or `stems`. |
+| `kj_analyze_audio` | Supply `render_id`, optional `frame_range`, `waveform_bins` and `analyzers`. Listening options include `bars`, `events` (attack positions in frames and ticks), `compare_render_id` or `stems`. |
 | `kj_audio_job` | Choose `kind` render or analysis and `action` list, status, result, cancel or release. Supply `job_id` except for list. Release completed jobs to free capacity. |
 | `kj_resolve_write` | Inspect status and musical state first. Choose `discard` to clear a pending receipt, or explicitly `retry` the same payload and ID. A retry can apply an originally unadmitted write. |
 

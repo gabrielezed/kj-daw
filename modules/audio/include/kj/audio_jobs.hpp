@@ -45,6 +45,7 @@ struct ListeningRequest {
     bool bars{};
     std::string compare_render_id{};
     std::vector<ListeningStemSource> stems{}; // Rendered one at a time over the source render's tick range.
+    bool events{}; // Adds the bounded event lists of the analyzers that report them (#79).
 };
 
 enum class AudioJobKind { render, analysis };

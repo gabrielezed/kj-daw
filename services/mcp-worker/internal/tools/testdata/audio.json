@@ -90,6 +90,11 @@
           "optional": true
         },
         {
+          "name": "events",
+          "type": "flag",
+          "optional": true
+        },
+        {
           "name": "compareRenderId",
           "type": "digest",
           "optional": true

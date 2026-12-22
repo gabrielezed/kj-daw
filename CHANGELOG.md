@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #79 (partial): `analysis.submit` and `kj_analyze_audio` accept `events`, which adds the frame and tick of each attack found by `onsets` and `transients` (`--events` in `kj-headless`), so an agent can compare what sounds with the written notes. Analyzer discovery reports `reportsEvents` and `maxEvents`.
+
 - #96: a pending connection or audio import request shows a button in the footer that opens its approval dialog, and waits five minutes instead of one. `session.disconnect` (`kj_disconnect`) withdraws a pending request and frees the pairing slot at once. `kj-mcp` accepts the window the desktop reports; update the worker together with KJ, because earlier workers accept only 60 seconds.
 
 - #118: live `assets.import-files` and `kj_assets_import_files` import up to 64 audio files (2 GiB in total) after one confirmation that lists every path, size and format. The import is one undo step, and one refused file imports nothing and is named. Earlier `kj-mcp` builds refuse a desktop with this method, so update both.

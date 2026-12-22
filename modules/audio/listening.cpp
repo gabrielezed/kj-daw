@@ -854,7 +854,8 @@ void write_listening_analyzers(std::ostream& out) {
         const auto& analyzer = table[i];
         out << (i ? "," : "") << "{\"id\":" << std::quoted(analyzer.id) << ",\"version\":" << analyzer.version
             << ",\"description\":" << std::quoted(analyzer.description)
-            << ",\"requiresStereo\":" << (analyzer.needs_stereo ? "true" : "false") << ",\"measures\":[";
+            << ",\"requiresStereo\":" << (analyzer.needs_stereo ? "true" : "false")
+            << ",\"reportsEvents\":" << (analyzer.events ? "true" : "false") << ",\"measures\":[";
         for (std::size_t j = 0; j < analyzer.measures.size(); ++j) {
             const auto& measure = analyzer.measures[j];
             out << (j ? "," : "") << "{\"name\":" << std::quoted(std::string(analyzer.id) + '.' + std::string(measure.name))
@@ -864,7 +865,7 @@ void write_listening_analyzers(std::ostream& out) {
         }
         out << "]}";
     }
-    out << "],\"maxSegments\":" << listening_max_segments << ",\"blockMilliseconds\":100}";
+    out << "],\"maxSegments\":" << listening_max_segments << ",\"maxEvents\":" << listening_max_events << ",\"blockMilliseconds\":100}";
 }
 
 } // namespace kj
