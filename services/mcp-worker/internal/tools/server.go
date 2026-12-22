@@ -101,7 +101,7 @@ func (w *worker) add(name, description string, properties obj, required []string
 			d := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
 			d.UseNumber()
 			if d.Decode(&args) != nil || args == nil {
-				return result(nil, argError("arguments", nil, name, "", truncate(string(r.Params.Arguments)),
+				return result(nil, argError("arguments", nil, name, "", "",
 					"JSON object", "invalid arguments object"))
 			}
 		}

@@ -250,6 +250,12 @@ func formatReceived(value any) string {
 	return truncate(string(raw))
 }
 
+func sensitiveField(field string) bool {
+	return strings.EqualFold(field, "ticket") || strings.EqualFold(field, "credential") ||
+		strings.EqualFold(field, "secret") || strings.EqualFold(field, "password") ||
+		strings.EqualFold(field, "authorization")
+}
+
 func argError(code string, command *int, operation, field, received, expected, reason string) live.Error {
 	details := obj{}
 	if command != nil {
@@ -262,7 +268,11 @@ func argError(code string, command *int, operation, field, received, expected, r
 		details["field"] = field
 	}
 	if received != "" {
-		received = truncate(received)
+		if sensitiveField(field) {
+			received = "[redacted]"
+		} else {
+			received = truncate(received)
+		}
 		details["received"] = received
 	}
 	if expected != "" {

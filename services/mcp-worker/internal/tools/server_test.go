@@ -596,4 +596,16 @@ func TestActionableArgumentErrors(t *testing.T) {
 	if _, hasCmd := details["command"]; hasCmd || details["field"] != "bogus" || details["received"] != "1" {
 		t.Fatalf("unexpected unknown-field details: %#v", errObj)
 	}
+
+	// Sensitive unknown fields (such as ticket) must never echo their value.
+	out = p.call("connect", obj{"endpoint": "remote", "ticket": "sensitive-marker"}, "arguments")
+	raw, _ := json.Marshal(out)
+	if strings.Contains(string(raw), "sensitive-marker") {
+		t.Fatalf("sensitive field value echoed in error: %s", raw)
+	}
+	errObj = dict(out["error"])
+	details = dict(errObj["details"])
+	if details["field"] != "ticket" || details["received"] != "[redacted]" {
+		t.Fatalf("unexpected redacted details: %#v", errObj)
+	}
 }
