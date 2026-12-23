@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <limits>
 #include <map>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -194,6 +196,63 @@ struct RawMeter {
     Meter meter{};
 };
 
+struct RawControl {
+    std::int64_t tick{};
+    int value{};
+};
+using RawControls = std::map<unsigned, std::vector<RawControl>>;
+
+// Controllers that switch or select. Their values never glide.
+constexpr bool stepped_control(unsigned control) {
+    return control == 0 || control == 6 || control == 32 || control == 38 || (control >= 64 && control <= 69) ||
+           (control >= 96 && control <= 101);
+}
+
+// The value a MIDI device starts from, when the standard gives one.
+constexpr std::optional<int> resting_value(unsigned control) {
+    if (control == control_pitch_bend || control == control_pressure || control == 1 || (control >= 64 && control <= 69)) return 0;
+    if (control == 11) return 127;
+    return {};
+}
+
+// A MIDI control holds its value until the next event. Events closer than this are samples of one movement, so a line
+// joins them; a longer wait holds the value and then steps.
+constexpr std::int64_t control_glide = ticks_per_quarter / 16;
+
+// The lane that a run of events in file order draws over a source. Nothing is returned when it never leaves rest.
+std::optional<ControlLane> control_lane(unsigned control, const std::vector<RawControl>& events, std::int64_t length) {
+    ControlLane lane{control, {}};
+    auto& points = lane.points;
+    const auto rest = resting_value(control);
+    if (rest && !events.empty() && events.front().tick > 0) points.push_back({{0}, *rest});
+    for (const auto& event : events) {
+        if (event.tick >= length) break;
+        if (points.empty()) {
+            points.push_back({{event.tick}, event.value});
+            continue;
+        }
+        const auto previous = points.back();
+        if (previous.at.value == event.tick) {
+            points.back().value = event.value;
+            continue;
+        }
+        const auto wait = event.tick - previous.at.value;
+        if (previous.value != event.value && wait > 1 && (stepped_control(control) || wait > control_glide))
+            points.push_back({{event.tick - 1}, previous.value});
+        points.push_back({{event.tick}, event.value});
+    }
+    // Drop the middle of level runs.
+    std::vector<AutomationPoint> kept;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const bool level = !kept.empty() && kept.back().value == points[i].value;
+        if (level && (i + 1 == points.size() || points[i + 1].value == points[i].value)) continue;
+        kept.push_back(points[i]);
+    }
+    points = std::move(kept);
+    if (points.empty() || (rest && points.size() == 1 && points.front().value == *rest)) return {};
+    return lane;
+}
+
 void sort_notes(std::vector<NoteData>& notes) {
     std::ranges::sort(notes, [](const NoteData& a, const NoteData& b) {
         return std::tie(a.start.value, a.pitch, a.duration.value, a.velocity) <
@@ -374,6 +433,26 @@ ParsedMidiFile parse_midi_file(std::span<const std::uint8_t> bytes) {
         std::map<std::uint16_t, std::deque<ActiveNote>> active;
         std::array<std::vector<NoteData>, 16> format0_channel_notes;
         std::vector<NoteData> format1_track_notes;
+        std::array<RawControls, 16> channel_controls; // Format 1 keeps every channel of a track in the first one.
+
+        const auto keep_control = [&](unsigned channel, unsigned control, int value, Tick at) {
+            channel_controls[format == 0u ? channel : 0u][control].push_back({at.value, value});
+        };
+        // Moves the controls of one KJ track into its data. Those past the last note have nothing to shape.
+        const auto take_controls = [&](MidiTrackData& track, RawControls& raw) {
+            for (const auto& [control, events] : raw) {
+                const auto kept = static_cast<std::size_t>(std::ranges::count_if(events, [&](const RawControl& event) {
+                    return event.tick < track.length.value;
+                }));
+                result.controls += kept;
+                auto& dropped = control == control_pitch_bend ? result.dropped.pitch_bend
+                    : control == control_pressure ? result.dropped.aftertouch : result.dropped.controllers;
+                dropped += events.size() - kept;
+                if (kept)
+                    if (auto lane = control_lane(control, events, track.length.value)) track.controls.push_back(std::move(*lane));
+            }
+            raw.clear();
+        };
 
         const auto close_note = [&](unsigned channel, unsigned pitch, Tick end_tick, bool unterminated) {
             const auto key = static_cast<std::uint16_t>((channel << 7u) | pitch);
@@ -514,9 +593,10 @@ ParsedMidiFile parse_midi_file(std::span<const std::uint8_t> bytes) {
                     }
                     break;
                     case 0xB0u: {
-                        (void)read_data_byte(tr, "Control Change controller");
-                        (void)read_data_byte(tr, "Control Change value");
-                        ++result.dropped.controllers;
+                        const unsigned controller = read_data_byte(tr, "Control Change controller");
+                        const int value = read_data_byte(tr, "Control Change value");
+                        if (controller > max_controller) ++result.dropped.controllers; // Channel mode messages.
+                        else keep_control(channel, controller, value, kj_tick);
                     }
                     break;
                     case 0xC0u: {
@@ -525,14 +605,14 @@ ParsedMidiFile parse_midi_file(std::span<const std::uint8_t> bytes) {
                     }
                     break;
                     case 0xD0u: {
-                        (void)read_data_byte(tr, "Channel Pressure value");
-                        ++result.dropped.aftertouch;
+                        const int value = read_data_byte(tr, "Channel Pressure value");
+                        keep_control(channel, control_pressure, value, kj_tick);
                     }
                     break;
                     case 0xE0u: {
-                        (void)read_data_byte(tr, "Pitch Bend LSB");
-                        (void)read_data_byte(tr, "Pitch Bend MSB");
-                        ++result.dropped.pitch_bend;
+                        const int low = read_data_byte(tr, "Pitch Bend LSB");
+                        const int high = read_data_byte(tr, "Pitch Bend MSB");
+                        keep_control(channel, control_pitch_bend, (high << 7) + low - pitch_bend_limit, kj_tick);
                     }
                     break;
                     default: {
@@ -564,6 +644,7 @@ ParsedMidiFile parse_midi_file(std::span<const std::uint8_t> bytes) {
                 }
                 const auto length = compute_track_length(notes);
                 result.tracks.push_back({std::move(track_name), length, std::move(notes)});
+                take_controls(result.tracks.back(), channel_controls[ch]);
             }
         } else if (!format1_track_notes.empty()) {
             sort_notes(format1_track_notes);
@@ -571,7 +652,11 @@ ParsedMidiFile parse_midi_file(std::span<const std::uint8_t> bytes) {
             auto track_name = sanitize_name(raw_track_name, fallback);
             const auto length = compute_track_length(format1_track_notes);
             result.tracks.push_back({std::move(track_name), length, std::move(format1_track_notes)});
+            take_controls(result.tracks.back(), channel_controls[0]);
         }
+        // Controls of a channel without notes have no source to live in.
+        MidiTrackData silent;
+        for (auto& raw : channel_controls) take_controls(silent, raw);
     }
 
     // Consolidate tempo events: ascending tick, last event wins on equal ticks.
@@ -629,6 +714,14 @@ MidiImportReport import_midi_file(Session& session, std::span<const std::uint8_t
         initial_project->sources.size() + parsed.tracks.size() > max_entities) {
         throw Error(ErrorCode::limit, "Importing MIDI file would exceed KJ project entity limit");
     }
+
+    std::size_t control_points = 0;
+    for (const auto& source : initial_project->sources)
+        for (const auto& lane : source.controls) control_points += lane.points.size();
+    for (const auto& track : parsed.tracks)
+        for (const auto& lane : track.controls) control_points += lane.points.size();
+    if (control_points > max_control_points)
+        throw Error(ErrorCode::limit, "Importing MIDI file would exceed the limit of MIDI control points");
 
     std::size_t commits = 0;
     std::vector<Command> batch;
@@ -714,6 +807,12 @@ MidiImportReport import_midi_file(Session& session, std::span<const std::uint8_t
             }
         }
         flush_notes();
+
+        // 5. The controls of each source, one lane per command.
+        for (std::size_t i = 0; i < parsed.tracks.size(); ++i)
+            for (const auto& lane : parsed.tracks[i].controls)
+                batch.emplace_back(SetSourceControl{clip_res.created_sources.at(i), lane.control, lane.points});
+        commit_commands(session, batch, commits);
     }
 
     return MidiImportReport{
@@ -721,6 +820,7 @@ MidiImportReport import_midi_file(Session& session, std::span<const std::uint8_t
         parsed.ppq,
         parsed.tracks.size(),
         total_notes,
+        parsed.controls,
         parsed.tempos.size(),
         parsed.meters.size(),
         commits,
@@ -799,24 +899,50 @@ std::vector<std::uint8_t> write_midi_file(const Project& project) {
     append_chunk(file, "MTrk", conductor);
 
     // Tracks 1..N: one SMF track per KJ track (clips + pattern placements bound to that track).
-    struct NoteEvent {
+    struct TrackEvent {
         std::int64_t tick{};
-        unsigned kind{}; // 0 = Note Off, 1 = Note On (Off precedes On at equal ticks)
+        // At equal ticks a note ends first, then a finished source lets go of its controls, the controls of the next
+        // one apply, and its notes begin.
+        enum Kind : unsigned { note_off, release, control, note_on } kind{};
         std::uint8_t pitch{};
         std::int64_t end_tick{};
         std::uint8_t velocity{};
+        unsigned number{}; // Control number of `release` and `control`.
+        int value{};
     };
+    // Steps no finer than this carry a glide.
+    constexpr std::int64_t control_step = ticks_per_quarter / 96;
 
     for (const auto& track : project.tracks) {
-        std::vector<NoteEvent> events;
+        std::vector<TrackEvent> events;
         const auto emit_source = [&](Tick origin, const MidiSource& src) {
             events.reserve(events.size() + src.notes.size() * 2u);
             for (const auto& note : src.notes) {
                 const auto start = origin.value + note.data.start.value;
                 const auto end = start + note.data.duration.value;
-                events.push_back({start, 1u, static_cast<std::uint8_t>(note.data.pitch), end,
+                events.push_back({start, TrackEvent::note_on, static_cast<std::uint8_t>(note.data.pitch), end,
                                   static_cast<std::uint8_t>(note.data.velocity)});
-                events.push_back({end, 0u, static_cast<std::uint8_t>(note.data.pitch), end, 0u});
+                events.push_back({end, TrackEvent::note_off, static_cast<std::uint8_t>(note.data.pitch), end, 0u});
+            }
+            for (const auto& lane : src.controls) {
+                const auto send = [&](std::int64_t at, TrackEvent::Kind kind, int value) {
+                    events.push_back({origin.value + at, kind, 0, 0, 0, lane.control, value});
+                };
+                const auto& points = lane.points;
+                auto sent = points.front().value;
+                send(0, TrackEvent::control, sent);
+                for (std::size_t i = 0; i < points.size(); ++i) {
+                    if (points[i].value != sent) send(points[i].at.value, TrackEvent::control, sent = points[i].value);
+                    if (i + 1 == points.size() || points[i + 1].value == points[i].value) continue;
+                    const auto span = points[i + 1].at.value - points[i].at.value;
+                    for (auto at = control_step; at < span; at += control_step) {
+                        const auto progress = automation_progress(points[i].curve, static_cast<double>(at) / static_cast<double>(span));
+                        const auto value = static_cast<int>(std::lround(std::lerp(points[i].value, points[i + 1].value, progress)));
+                        if (value != sent) send(points[i].at.value + at, TrackEvent::control, sent = value);
+                    }
+                }
+                if (const auto rest = resting_value(lane.control); rest && sent != *rest)
+                    send(src.length.value, TrackEvent::release, *rest);
             }
         };
 
@@ -830,9 +956,9 @@ std::vector<std::uint8_t> write_midi_file(const Project& project) {
             }
         }
 
-        std::ranges::sort(events, [](const NoteEvent& a, const NoteEvent& b) {
-            return std::tie(a.tick, a.kind, a.pitch, a.end_tick, a.velocity) <
-                   std::tie(b.tick, b.kind, b.pitch, b.end_tick, b.velocity);
+        std::ranges::stable_sort(events, [](const TrackEvent& a, const TrackEvent& b) {
+            return std::tie(a.tick, a.kind, a.pitch, a.end_tick, a.velocity, a.number) <
+                   std::tie(b.tick, b.kind, b.pitch, b.end_tick, b.velocity, b.number);
         });
 
         std::vector<std::uint8_t> track_bytes;
@@ -841,9 +967,23 @@ std::vector<std::uint8_t> write_midi_file(const Project& project) {
         for (const auto& ev : events) {
             write_vlq(track_bytes, static_cast<std::uint64_t>(ev.tick - prev_tick));
             prev_tick = ev.tick;
-            track_bytes.push_back(ev.kind == 1u ? static_cast<std::uint8_t>(0x90u) : static_cast<std::uint8_t>(0x80u));
-            track_bytes.push_back(ev.pitch);
-            track_bytes.push_back(ev.velocity);
+            if (ev.kind == TrackEvent::note_on || ev.kind == TrackEvent::note_off) {
+                track_bytes.push_back(ev.kind == TrackEvent::note_on ? 0x90u : 0x80u);
+                track_bytes.push_back(ev.pitch);
+                track_bytes.push_back(ev.velocity);
+            } else if (ev.number == control_pitch_bend) {
+                const auto wheel = static_cast<unsigned>(ev.value + pitch_bend_limit);
+                track_bytes.push_back(0xE0u);
+                track_bytes.push_back(static_cast<std::uint8_t>(wheel & 0x7Fu));
+                track_bytes.push_back(static_cast<std::uint8_t>((wheel >> 7u) & 0x7Fu));
+            } else if (ev.number == control_pressure) {
+                track_bytes.push_back(0xD0u);
+                track_bytes.push_back(static_cast<std::uint8_t>(ev.value));
+            } else {
+                track_bytes.push_back(0xB0u);
+                track_bytes.push_back(static_cast<std::uint8_t>(ev.number));
+                track_bytes.push_back(static_cast<std::uint8_t>(ev.value));
+            }
         }
         write_end_of_track(track_bytes);
         append_chunk(file, "MTrk", track_bytes);
@@ -857,6 +997,7 @@ void write_midi_import_report(std::ostream& out, const MidiImportReport& report)
         << ",\"ppq\":" << report.ppq
         << ",\"importedTracks\":" << report.imported_tracks
         << ",\"importedNotes\":" << report.imported_notes
+        << ",\"importedControls\":" << report.imported_controls
         << ",\"importedTempos\":" << report.imported_tempos
         << ",\"importedMeters\":" << report.imported_meters
         << ",\"commits\":" << report.commits
