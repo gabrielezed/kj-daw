@@ -262,6 +262,45 @@ async def routing_entities(tool, base, track):
     return edited["revision"]
 
 
+async def described_project(tool, base):
+    """AGENT-002: a description becomes one edit, repeats without effect and leaves the rest alone."""
+    before = await pages(tool, "routing", base)
+    description = {
+        "groups": [{"as": "$bus", "name": "Described bus", "gain": -200}],
+        "tracks": [{"as": "$lead", "name": "Described lead", "output": "$bus", "gain": -300,
+                    "instrument": {"type": "kj.poly-synth", "parameters": {"level": 250}},
+                    "inserts": [{"type": "kj.compressor", "parameters": {"threshold": "-18db"}}],
+                    "automation": [{"parameter": "gain", "points": [{"tick": 960 * i, "value": -10 * i} for i in range(200)]}]}],
+    }
+    plan = await tool("project_plan", base=base, description=description)
+    assert plan["stepCount"] == len(plan["operations"]) > 5 and plan["revision"] == base, plan
+    tracks = await pages(tool, "tracks", base)
+    assert [row["id"] for row in plan["untouched"] if row["kind"] == "track"] == [row["id"] for row in tracks], plan["untouched"]
+    # The plan is a transaction like any other.
+    preview = await tool("preview_transaction", base=base,
+                         operations=[{"name": row["name"], "fields": row["fields"]} for row in plan["operations"]])
+    assert preview["changed"], preview
+    applied = await tool("project_apply", base=base, step="Described", description=description)
+    assert applied["names"] == plan["names"] and applied["operationCount"] == plan["stepCount"], applied
+    assert (await tool("project_plan", base=applied["revision"], description=description))["operations"] == []
+    description["tracks"][0]["inserts"][0]["parameters"]["threshold"] = "-12db"
+    change = await tool("project_plan", base=applied["revision"], description=description)
+    assert [row["name"] for row in change["operations"]] == ["inserts.set-parameter"], change
+    await tool("project_plan", base=base, description=description, error="conflict")
+    await tool("project_plan", base=applied["revision"], description={"tracks": [{"name": "A", "volume": 1}]}, error="format")
+    undone = await tool("undo", base=applied["revision"])
+    assert await pages(tool, "routing", undone["revision"]) == before
+
+    # One transaction can name what it creates.
+    named = [{"name": "tracks.add", "as": "$lead", "fields": {"name": "Named"}},
+             {"name": "clips.add", "as": "$riff", "fields": {"track": "$lead", "name": "Riff", "start": 0, "length": 3840}},
+             {"name": "sources.add-notes", "fields": {"source": "$riff", "notes": [[0, 480, 60, 100]]}}]
+    preview = await tool("preview_transaction", base=undone["revision"], operations=named)
+    committed = await tool("commit_transaction", base=undone["revision"], operations=named)
+    assert committed["names"] == preview["names"] and committed["names"]["$lead"] == committed["created"][0], committed
+    return (await tool("undo", base=committed["revision"]))["revision"]
+
+
 async def run(args):
     args.reports.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="assets-mcp-", dir=args.reports))
@@ -373,6 +412,7 @@ async def run(args):
             current = await sampler_history(tool, measure, sampler)
             current = await item_state(tool, current, sampler["track"], assets[1])
             current = await routing_entities(tool, current, sampler["track"])
+            current = await described_project(tool, current)
             current = await glue_items(client, tool, current, assets[1])
             await step(directory, "assets-glued", app)
             # API-012: every field the desktop saved at this revision is readable through MCP.

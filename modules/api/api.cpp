@@ -8,6 +8,8 @@
 #include <type_traits>
 #include <iomanip>
 #include <locale>
+#include <iterator>
+#include <map>
 #include <optional>
 #include <sstream>
 
@@ -53,8 +55,6 @@ std::vector<Id> id_list(Record& record) {
 }
 
 std::vector<NoteId> note_ids(Record& record) { return id_list<NoteId>(record); }
-
-inline constexpr std::size_t max_record_automation_points = 128;
 
 // "none" (when allow_none is set) or comma-separated tick:value pairs in ascending tick order.
 // A value may instead be a number with its unit, resolved against the target when the command applies.
@@ -554,52 +554,193 @@ CommandFault unread_field(const Record& record, std::string_view input, const st
 
 } // namespace
 
-std::vector<Command> read_batch(std::istream& stream) {
+namespace {
+
+void read_batch_header(std::istream& stream) {
     std::string line;
     if (!read_record(stream, line)) throw Error(ErrorCode::format, "Missing batch signature");
     Record header(line);
     if (header.word() != "KJ-EDIT") throw Error(ErrorCode::format, "Unknown batch signature");
     if (header.integer<unsigned>() != api_version) throw Error(ErrorCode::version, "Unsupported API version");
     header.end();
+}
 
-    std::vector<Command> commands;
-    for (;;) {
-        const auto index = commands.size();
-        try {
-            if (!read_record(stream, line)) break;
-        } catch (const Error& error) {
-            throw Error(error.code, "command " + std::to_string(index) + ": " + error.what());
-        }
-        if (index == max_batch) throw Error(ErrorCode::limit, "Batch command limit exceeded");
-        std::string name;
-        std::string_view input;
-        Record record(line);
-        try {
-            name = record.word();
-            const auto op = std::ranges::find(operations, name, &Operation::name);
-            if (op != operations.end()) {
-                input = op->input;
-                commands.push_back(op->parse(record));
-            } else {
-                const auto aliases = legacy::device_operations();
-                const auto alias = std::ranges::find(aliases, name, &legacy::Operation::name);
-                if (alias == aliases.end()) throw Error(ErrorCode::format, "Unknown command");
-                input = alias->fields;
-                commands.push_back(alias->read(record));
-            }
-            input = {}; // Every field was read; a later error is not about one of them.
-            record.end();
-        } catch (const Error& error) {
-            std::string prefix = "command " + std::to_string(index);
-            if (!name.empty()) prefix += " (" + name + ")";
-            auto where = unread_field(record, input, name);
-            where.index = index;
-            std::string message = prefix + ": " + error.what();
-            if (!where.field.empty()) message += " (field " + where.field + ", expected " + where.expected + ")";
-            throw Error(error.code, message, std::move(where));
-        }
+bool read_command_record(std::istream& stream, std::string& line, std::size_t index) {
+    try {
+        if (!read_record(stream, line)) return false;
+    } catch (const Error& error) {
+        throw Error(error.code, "command " + std::to_string(index) + ": " + error.what());
     }
+    if (index == max_batch) throw Error(ErrorCode::limit, "Batch command limit exceeded");
+    return true;
+}
+
+Command read_command(const std::string& line, std::size_t index) {
+    std::string name;
+    std::string_view input;
+    Record record(line);
+    try {
+        name = record.word();
+        const auto op = std::ranges::find(operations, name, &Operation::name);
+        std::optional<Command> command;
+        if (op != operations.end()) {
+            input = op->input;
+            command = op->parse(record);
+        } else {
+            const auto aliases = legacy::device_operations();
+            const auto alias = std::ranges::find(aliases, name, &legacy::Operation::name);
+            if (alias == aliases.end()) throw Error(ErrorCode::format, "Unknown command");
+            input = alias->fields;
+            command = alias->read(record);
+        }
+        input = {}; // Every field was read; a later error is not about one of them.
+        record.end();
+        return *std::move(command);
+    } catch (const Error& error) {
+        std::string prefix = "command " + std::to_string(index);
+        if (!name.empty()) prefix += " (" + name + ")";
+        auto where = unread_field(record, input, name);
+        where.index = index;
+        std::string message = prefix + ": " + error.what();
+        if (!where.field.empty()) message += " (field " + where.field + ", expected " + where.expected + ")";
+        throw Error(error.code, message, std::move(where));
+    }
+}
+
+// The words of a record. A quoted string is one word, with its quotes.
+std::vector<std::string_view> record_words(std::string_view line) {
+    std::vector<std::string_view> words;
+    for (std::size_t i = 0; i < line.size();) {
+        if (line[i] == ' ' || line[i] == '\t' || line[i] == '\r') { ++i; continue; }
+        const auto first = i;
+        if (line[i] == '"') {
+            for (++i; i < line.size() && line[i] != '"'; ++i)
+                if (line[i] == '\\') ++i;
+            i = std::min(i + 1, line.size());
+        } else {
+            while (i < line.size() && line[i] != ' ' && line[i] != '\t' && line[i] != '\r') ++i;
+        }
+        words.push_back(line.substr(first, i - first));
+    }
+    return words;
+}
+
+// Everything one command created, by the kind of ID.
+struct CreatedIds { std::vector<std::uint64_t> entities, sources, timing, assets; };
+
+const std::vector<std::uint64_t>& ids_for(const CreatedIds& ids, std::string_view type) {
+    if (type.starts_with("source")) return ids.sources;
+    if (type.starts_with("tempoPoint") || type.starts_with("meterPoint")) return ids.timing;
+    if (type.starts_with("audioAsset")) return ids.assets;
+    return ids.entities;
+}
+
+} // namespace
+
+std::vector<Command> read_batch(std::istream& stream) {
+    read_batch_header(stream);
+    std::vector<Command> commands;
+    for (std::string line; read_command_record(stream, line, commands.size());)
+        commands.push_back(read_command(line, commands.size()));
     return commands;
+}
+
+bool valid_batch_name(std::string_view name) noexcept {
+    return name.size() > 1 && name.size() <= 33 && name.front() == '$' && std::ranges::all_of(name.substr(1), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+    });
+}
+
+bool batch_uses_names(std::string_view batch) {
+    for (std::size_t start = 0; start < batch.size();) {
+        const auto end = std::min(batch.find('\n', start), batch.size());
+        for (const auto word : record_words(batch.substr(start, end - start)))
+            if (word.front() == '$' || (word.front() != '"' && word.find(",$") != std::string_view::npos)) return true;
+        start = end + 1;
+    }
+    return false;
+}
+
+NamedBatch read_named_batch(const std::string& batch, const PreviewBatch& preview) {
+    std::istringstream stream(batch);
+    read_batch_header(stream);
+    NamedBatch result;
+    std::map<std::string, CreatedIds, std::less<>> created;
+    const auto try_out = [&] {
+        try { return preview(result.commands); }
+        catch (const Error& error) { throw locate_error(error, result.commands); }
+    };
+    for (std::string line; read_command_record(stream, line, result.commands.size());) {
+        const auto index = result.commands.size();
+        auto words = record_words(line);
+        const auto refuse = [&](ErrorCode code, const std::string& reason) {
+            throw Error(code, "command " + std::to_string(index) + ": " + reason);
+        };
+        std::string name;
+        if (!words.empty() && words.front().starts_with('$')) {
+            name = words.front();
+            if (!valid_batch_name(name)) refuse(ErrorCode::format, "A name is $ and up to 32 letters, digits, - or _");
+            if (words.size() < 3 || words[1] != "=") refuse(ErrorCode::format, "Expected $name = operation");
+            if (created.contains(name)) refuse(ErrorCode::invalid, "The name " + name + " is already used");
+            words.erase(words.begin(), words.begin() + 2);
+        }
+        const auto op = words.empty() ? operations.end() : std::ranges::find(operations, words.front(), &Operation::name);
+        std::string text;
+        std::istringstream fields(op == operations.end() ? std::string{} : std::string(op->input));
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            std::string type;
+            if (i) fields >> type;
+            type.erase(0, type.find(':') + 1);
+            if (i) text += ' ';
+            const bool many = type.ends_with("Ids");
+            if (!many && !type.ends_with("Id")) { text += words[i]; continue; }
+            for (std::size_t start = 0; start <= words[i].size();) {
+                const auto end = many ? std::min(words[i].find(',', start), words[i].size()) : words[i].size();
+                const auto item = words[i].substr(start, end - start);
+                if (start) text += ',';
+                if (item.starts_with('$')) {
+                    const auto known = created.find(item);
+                    if (known == created.end()) refuse(ErrorCode::missing, "Unknown name " + std::string(item));
+                    const auto& ids = ids_for(known->second, type);
+                    if (ids.empty()) refuse(ErrorCode::invalid, std::string(item) + " does not name a " + type.substr(0, type.rfind("Id")));
+                    // A list takes everything the command created, such as the notes of one sources.add-notes.
+                    for (std::size_t n = 0; n < (many ? ids.size() : 1); ++n) text += (n ? "," : "") + std::to_string(ids[n]);
+                } else {
+                    text += item;
+                }
+                start = end + 1;
+            }
+        }
+        // IDs follow from the commands before, so trying the batch up to here shows what this command creates.
+        EditResult before;
+        if (!name.empty() && index) before = try_out();
+        result.commands.push_back(read_command(text, index));
+        if (name.empty()) continue;
+        const auto after = try_out();
+        CreatedIds ids;
+        const auto added = [](const auto& now, const auto& earlier, auto& into) {
+            for (auto i = earlier.size(); i < now.size(); ++i) {
+                if constexpr (requires { now[i].value; }) into.push_back(now[i].value);
+                else into.push_back(now[i]);
+            }
+        };
+        added(after.created, before.created, ids.entities);
+        added(after.created_sources, before.created_sources, ids.sources);
+        added(after.created_timing, before.created_timing, ids.timing);
+        added(after.created_assets, before.created_assets, ids.assets);
+        for (const auto* list : {&ids.entities, &ids.sources, &ids.timing, &ids.assets})
+            if (!list->empty()) { result.names.emplace(name, list->front()); break; }
+        if (!result.names.contains(name)) refuse(ErrorCode::invalid, "This operation creates nothing to name " + name);
+        created.emplace(name, std::move(ids));
+    }
+    return result;
+}
+
+void write_batch_names(std::ostream& out, const BatchNames& names) {
+    out << '{';
+    for (auto name = names.begin(); name != names.end(); ++name)
+        out << (name == names.begin() ? "" : ",") << json_quote(name->first) << ":\"" << name->second << '"';
+    out << '}';
 }
 
 Error locate_error(const Error& error, std::span<const Command> commands) {
@@ -732,7 +873,7 @@ void write_asset_page(std::ostream& out, const Snapshot& snapshot, AudioAssetId 
     out << '}';
 }
 
-void write_edit_receipt(std::ostream& out, Revision base, const EditResult& result, bool preview) {
+void write_edit_receipt(std::ostream& out, Revision base, const EditResult& result, bool preview, const BatchNames* names) {
     const auto ids = [&](const auto& values) {
         out << '[';
         for (std::size_t i = 0; i < values.size(); ++i) {
@@ -752,6 +893,10 @@ void write_edit_receipt(std::ostream& out, Revision base, const EditResult& resu
     ids(result.created_timing);
     out << ",\"createdAssets\":";
     ids(result.created_assets);
+    if (names) {
+        out << ",\"names\":";
+        write_batch_names(out, *names);
+    }
     out << '}';
 }
 

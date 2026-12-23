@@ -8,6 +8,7 @@
 #include <kj/records.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
+#include <kj/project_plan.hpp>
 
 #include <array>
 #include <cctype>
@@ -121,7 +122,7 @@ enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, device_query, selection, preview, commit, undo, redo, history_discover, history_invoke, history_snapshot,
+    timing_position, device_query, selection, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, files_status, files_cancel,
     runtime_discover, transport_status, device_status,
@@ -224,8 +225,11 @@ constexpr struct MethodInfo {
     // read audio also require audio.analyze.
     {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
     {"ui.selection.get", "project.read", "", "selection"},
+    // ADR-059: the operations that reach a described project, and one edit that applies them.
+    {"project.plan", "project.write", "baseRevision + KJ-PLAN document"},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
     {"transaction.commit", "project.write", "baseRevision [\"step\"] + KJ-EDIT batch"},
+    {"project.apply", "project.write", "baseRevision [\"step\"] + KJ-PLAN document"},
     {"history.undo", "project.write", "baseRevision"},
     {"history.redo", "project.write", "baseRevision"},
     {"history.discover", "project.read", ""},
@@ -299,6 +303,10 @@ var field(const char* name, const char* type, bool optional = false) {
         out.setProperty("minItems", 1);
         out.setProperty("maxItems", int(batch_limit));
     }
+    if (kind == "document") {
+        out.setProperty("follows", "KJ-PLAN 1");
+        out.setProperty("maxUtf8Bytes", int(max_plan_document_bytes));
+    }
     if (key == "sampleRateHz") bounds(int(render_min_rate), int(render_max_rate));
     if (key == "waveformBins") bounds(0, int(max_waveform_bins));
     if (key == "startFrame" || key == "endFrame") bounds(0, int(render_max_seconds * render_max_rate));
@@ -318,6 +326,13 @@ var field(const char* name, const char* type, bool optional = false) {
     if (key == "limit") out.setProperty("default", page_limit);
     if (key == "sampleRateHz") out.setProperty("default", 48000);
     if (key == "slotId") out.setProperty("default", "0");
+    return result;
+}
+
+// ADR-059: an operation may name what it creates for the ID fields of later ones.
+var named_batch(bool optional = false) {
+    auto result = field("operations", "batch", optional);
+    result.getDynamicObject()->setProperty("namePattern", "^\\$[A-Za-z0-9_-]{1,32}$");
     return result;
 }
 
@@ -355,9 +370,11 @@ juce::Array<var> method_fields(Method method) {
     case timing_position: return {revision, field("tick", "tick"), field("sampleRateHz", "integer")};
     case device_query: return {revision, field("channelId", "id"), field("slotId", "id"),
         field("operation", "string"), field("arguments", "string")};
-    case preview: return {base, field("operations", "batch")};
+    case plan_document: return {base, field("description", "document")};
+    case apply_document: return {base, field("step", "string", true), field("description", "document")};
+    case preview: return {base, named_batch()};
     // #77: consecutive commits that repeat one step name form one named undo step.
-    case commit: return {base, field("step", "string", true), field("operations", "batch")};
+    case commit: return {base, field("step", "string", true), named_batch()};
     case undo: case redo: return {base};
     case history_invoke: {
         juce::Array<var> actions, variants;
@@ -403,7 +420,7 @@ juce::Array<var> method_fields(Method method) {
             "checkpoint-revision", "checkpoint-candidate", "checkpoint-revision-stereo", "checkpoint-candidate-stereo"}),
         base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
         field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true), field("checkpointId", "digest", true),
-        field("operations", "batch", true)};
+        named_batch(true)};
     case analysis_submit: return {field("renderId", "digest"), field("waveformBins", "integer"),
         choices("range", {"full", "frames", "section"}), field("startFrame", "integer", true), field("endFrame", "integer", true),
         field("section", "string", true),
@@ -574,11 +591,17 @@ var musical_location(const MusicalPosition& location) {
 
 // Loads discovered plug-in types that a batch adds or assigns, as choosing them in the desktop does.
 // A type nothing offers is left for the command's own validation to reject.
-void load_offered(WorkspaceState& state, const std::vector<Command>& commands) {
+void load_offered(WorkspaceState& state, std::span<const Command> commands) {
     for (const auto& command : commands) {
         if (const auto* insert = std::get_if<AddInsert>(&command)) state.offers.ensure(state.devices, insert->type);
         else if (const auto* assign = std::get_if<AssignInstrument>(&command)) state.offers.ensure(state.devices, assign->type);
     }
+}
+
+var name_map(const BatchNames& names) {
+    auto result = object({});
+    for (const auto& [name, id] : names) result.getDynamicObject()->setProperty(juce::Identifier(juce::String(name)), number(id));
+    return result;
 }
 
 var runtime_status(const Transport& transport, const WorkspaceState& state, const std::string& session) {
@@ -643,9 +666,13 @@ struct LiveSession::Request {
     std::optional<std::string> section; // Named range, resolved against the project that is rendered.
     std::string audio_id, checkpoint, action, token, name_arg, destination;
     std::vector<std::string> take;
+    std::string document;    // A project description.
+    std::string named_batch; // An edit whose names need the project to resolve.
+    BatchNames names;
     const HistoryOperation* operation{};
 
-    bool writing() const { return method >= preview && method <= redo; }
+    bool writing() const { return method >= plan_document && method <= redo; }
+    bool describes() const { return method == plan_document || method == apply_document; }
     bool replayable() const { return (method >= commit && method <= redo) || (operation && operation->mutation); }
 
     static std::vector<TrackId> read_tracks(Record& record, std::size_t limit) {
@@ -661,6 +688,20 @@ struct LiveSession::Request {
         }
         if (tracks.empty()) throw Error(ErrorCode::format, "Expected track IDs");
         return tracks;
+    }
+
+    [[noreturn]] static void refuse_batch_size() {
+        throw Error(ErrorCode::limit, "Live batches require between 1 and 64 commands");
+    }
+
+    // Turns names into the IDs that the commands before them will create.
+    void resolve_names(const PreviewBatch& preview_batch) {
+        if (named_batch.empty()) return;
+        auto resolved = read_named_batch(named_batch, preview_batch);
+        if (resolved.commands.size() > batch_limit) refuse_batch_size();
+        commands = std::move(resolved.commands);
+        names = std::move(resolved.names);
+        named_batch.clear();
     }
 
     void read_tick_range(Record& record) {
@@ -768,7 +809,7 @@ struct LiveSession::Request {
             sample_rate = header.integer<unsigned>();
         }
         if (writing()) base = header.integer<Revision>();
-        if (method == commit && header.more()) {
+        if ((method == commit || method == apply_document) && header.more()) {
             step = header.name();
             if (!valid_name(*step) || step->size() > max_step_name_bytes) throw Error(ErrorCode::invalid, "Invalid step name");
         }
@@ -861,9 +902,18 @@ struct LiveSession::Request {
         }
         header.end();
         if (method == preview || method == commit || (method == render_submit && candidate)) {
-            commands = read_batch(input);
-            if (commands.empty() || commands.size() > batch_limit)
-                throw Error(ErrorCode::limit, "Live batches require between 1 and 64 commands");
+            const std::string batch(std::istreambuf_iterator<char>(input), {});
+            if (batch_uses_names(batch)) {
+                if (std::ranges::count(batch, '\n') > static_cast<std::ptrdiff_t>(batch_limit) + 1) refuse_batch_size();
+                named_batch = batch;
+            } else {
+                std::istringstream records(batch);
+                commands = read_batch(records);
+                if (commands.empty() || commands.size() > batch_limit) refuse_batch_size();
+            }
+        } else if (describes()) {
+            if (!read_record(input, line) || line != "KJ-PLAN 1") throw Error(ErrorCode::format, "Unknown description signature");
+            document.assign(std::istreambuf_iterator<char>(input), {});
         } else if (method == assets_import_files) {
             if (!read_record(input, line) || line != "KJ-IMPORT 1") throw Error(ErrorCode::format, "Unknown import signature");
             while (read_record(input, line)) {
@@ -1452,7 +1502,7 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
         {"checkpoint", juce::String(id)}, {"sessionEnded", replacing}});
 }
 
-juce::var LiveSession::dispatch(const Request& r) {
+juce::var LiveSession::dispatch(Request& r) {
     constexpr auto approval_seconds = static_cast<int>(std::chrono::seconds(approval_window).count());
     const auto reply = [&r](var result) {
         if (!r.checkpoint.empty() && r.method != history_invoke)
@@ -1987,13 +2037,34 @@ juce::var LiveSession::dispatch(const Request& r) {
                 {"duration", tick_value(note.data.duration)}, {"pitch", int(note.data.pitch)}, {"velocity", int(note.data.velocity)}});
         }));
     }
+    const auto try_batch = [&](std::span<const Command> commands) {
+        load_offered(state, commands);
+        return state.preview(commands, r.base, creation_limit);
+    };
     if (r.method == preview || r.method == commit) load_offered(state, r.commands);
+    // Plug-ins the description names load first, as for a batch.
+    const auto plan_description = [&] {
+        if (r.base != snapshot.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+        const auto types = plan_types(r.document);
+        for (const auto* list : {&types.instruments, &types.effects})
+            for (const auto& type : *list) state.offers.ensure(state.devices, type);
+        return plan_project(project, r.document, state.devices);
+    };
+    if (r.method == plan_document) {
+        const auto plan = plan_description();
+        std::ostringstream out;
+        write_project_plan(out, plan);
+        auto result = juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
     if (r.method == preview) {
+        r.resolve_names(try_batch);
         const auto candidate = state.preview(r.commands, r.base, creation_limit);
         return reply(object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
             {"changed", candidate.state.revision != snapshot.revision}, {"created", serialize_ids(candidate.created)},
             {"createdSources", serialize_ids(candidate.created_sources)}, {"createdTiming", serialize_ids(candidate.created_timing)},
-            {"createdAssets", serialize_ids(candidate.created_assets)}}));
+            {"createdAssets", serialize_ids(candidate.created_assets)}, {"names", name_map(r.names)}}));
     }
     if (r.replayable()) {
         if (r.id == grant.last_write && r.raw == grant.last_request && !grant.last_response.isVoid())
@@ -2009,7 +2080,14 @@ juce::var LiveSession::dispatch(const Request& r) {
                 return grant.last_response;
             }
             EditResult edited{};
-            if (r.method == commit) {
+            if (r.method == commit || r.method == apply_document) {
+                if (r.method == apply_document) {
+                    const auto plan = plan_description();
+                    r.commands = plan_commands(plan);
+                    r.names = plan.names;
+                } else {
+                    r.resolve_names(try_batch);
+                }
                 const HistoryStep step{grant.serial, r.step.value_or("")};
                 edited = state.commit_result(r.commands, r.base, creation_limit, r.step ? &step : nullptr);
             }
@@ -2017,7 +2095,9 @@ juce::var LiveSession::dispatch(const Request& r) {
             grant.last_response = reply(object({{"revision", number(snapshot.revision)},
                 {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},
                 {"createdSources", serialize_ids(edited.created_sources)}, {"createdTiming", serialize_ids(edited.created_timing)},
-                {"createdAssets", serialize_ids(edited.created_assets)}}));
+                {"createdAssets", serialize_ids(edited.created_assets)}, {"names", name_map(r.names)}}));
+            if (r.method == apply_document)
+                grant.last_response["result"].getDynamicObject()->setProperty("operationCount", int(r.commands.size()));
         } catch (const Error& error) {
             grant.last_response = failure(r.id, error, r.commands);
         }
@@ -2104,7 +2184,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     return reply(result);
 }
 
-juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
+juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
     const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
     if (r.method == audio_discover)
         return reply(object({{"audioVersion", 1}, {"methods", methods_for(grant.scopes, audio_discover)},
@@ -2148,10 +2228,15 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                     source.checkpoint = r.checkpoint;
                     if (r.candidate) {
                         Session isolated(std::move(project), state.devices);
+                        r.resolve_names([&](std::span<const Command> commands) { return isolated.preview(0, commands, creation_limit); });
                         source.project = isolated.preview(0, r.commands, creation_limit).state.project;
                         source.candidate = platform::LocalPipe::random_id();
                     } else source.project = std::make_shared<const Project>(std::move(project));
                 } else if (r.candidate) {
+                    r.resolve_names([&](std::span<const Command> commands) {
+                        load_offered(state, commands);
+                        return state.preview(commands, r.base, creation_limit);
+                    });
                     load_offered(state, r.commands);
                     source.project = state.preview(r.commands, r.base, creation_limit).state.project;
                     source.candidate = platform::LocalPipe::random_id();

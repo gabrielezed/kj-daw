@@ -6,6 +6,7 @@
 #include <kj/mix_graph.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
+#include <kj/project_plan.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
@@ -18,6 +19,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
+#include <sstream>
 #include <thread>
 
 #ifdef _WIN32
@@ -39,6 +42,7 @@ constexpr auto usage =
     "kj-headless migrate PROJECT NEW_OUTPUT\n"
     "kj-headless versions PROJECT | checkpoint PROJECT NAME\n"
     "kj-headless diff PROJECT_A PROJECT_B\n"
+    "kj-headless plan PROJECT DESCRIPTION.json [OUTPUT]\n"
     "kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]\n"
     "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
@@ -512,8 +516,18 @@ int run(const std::vector<std::string>& args) {
         Session session(load_project(path(args[1])), devices, application_media_services());
         std::ifstream batch(path(args[2]), std::ios::binary);
         if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
-        const auto commands = read_batch(batch);
         const auto revision = session.snapshot().revision;
+        const std::string text(std::istreambuf_iterator<char>(batch), {});
+        NamedBatch named;
+        const bool uses_names = batch_uses_names(text);
+        if (uses_names) {
+            named = read_named_batch(text, [&](std::span<const Command> part) { return session.preview(revision, part); });
+        } else {
+            std::istringstream records(text);
+            named.commands = read_batch(records);
+        }
+        const auto& commands = named.commands;
+        const auto* names = uses_names ? &named.names : nullptr;
         const auto located = [&](auto&& edit) {
             try { return edit(); }
             catch (const Error& error) { throw locate_error(error, commands); }
@@ -521,7 +535,7 @@ int run(const std::vector<std::string>& args) {
         if (op == "preview") {
             const auto result = located([&] { return session.preview(revision, commands); });
             if (size == 4) {
-                write_edit_receipt(std::cout, revision, result, true);
+                write_edit_receipt(std::cout, revision, result, true, names);
                 std::cout << '\n';
             } else {
                 write_project(std::cout, *result.state.project);
@@ -533,9 +547,29 @@ int run(const std::vector<std::string>& args) {
             }
             const auto result = located([&] { return session.commit(revision, commands); });
             save_project(output, *result.state.project);
-            write_edit_receipt(std::cout, revision, result, false);
+            write_edit_receipt(std::cout, revision, result, false, names);
             std::cout << '\n';
         }
+    } else if (op == "plan" && (size == 3 || size == 4)) {
+        // AGENT-002: the operations that reach the described project; with OUTPUT, one edit that applies them.
+        std::ifstream file(path(args[2]), std::ios::binary);
+        if (!file) throw Error(ErrorCode::io, "Cannot open the project description");
+        std::string document(max_plan_document_bytes + 1, '\0');
+        file.read(document.data(), static_cast<std::streamsize>(document.size()));
+        document.resize(static_cast<std::size_t>(file.gcount()));
+        const auto project = load_project(path(args[1]));
+        const auto plan = plan_project(project, document, devices);
+        if (size == 4) {
+            const auto output = path(args[3]);
+            if (same_file(path(args[1]), output) || same_file(path(args[2]), output))
+                throw Error(ErrorCode::invalid, "A plan requires a separate output file");
+            Session session(project, devices, application_media_services());
+            const auto commands = plan_commands(plan);
+            if (!commands.empty()) (void)session.commit(session.snapshot().revision, commands);
+            save_project(output, *session.snapshot().project);
+        }
+        write_project_plan(std::cout, plan);
+        std::cout << '\n';
     } else if (size == 3 && op == "diff") {
         write_project_diff(std::cout, diff_projects(load_project(path(args[1])), load_project(path(args[2]))));
         std::cout << '\n';

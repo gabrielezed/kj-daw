@@ -233,8 +233,10 @@ func (c *Client) call(ctx context.Context, method, session, ticket, fields strin
 	if len(records) > 0 {
 		lines = append(lines, records...) // The signature of the batch grammar comes first.
 	}
-	for _, line := range lines {
-		if len(line) > 1024 || strings.ContainsAny(line, "\r\n\x00") {
+	for i, line := range lines {
+		// A project description is one JSON line after its signature, bounded by the request alone.
+		document := i == 2 && lines[1] == "KJ-PLAN 1"
+		if len(line) > 1024 && !document || strings.ContainsAny(line, "\r\n\x00") {
 			return nil, Fail("limit")
 		}
 	}

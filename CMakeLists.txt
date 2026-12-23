@@ -52,7 +52,7 @@ kj_module(compatibility modules/compatibility/legacy_instruments.cpp)
 kj_module(project modules/project/project.cpp modules/project/timing.cpp modules/project/assets.cpp
     modules/project/project_diff.cpp)
 kj_module(commands modules/commands/session.cpp)
-kj_module(api modules/api/api.cpp modules/api/legacy_device_api.cpp modules/api/combine.cpp modules/api/midi_file.cpp)
+kj_module(api modules/api/api.cpp modules/api/legacy_device_api.cpp modules/api/combine.cpp modules/api/json.cpp modules/api/project_plan.cpp modules/api/midi_file.cpp)
 kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name.cpp modules/platform/project_file.cpp)
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp)
 kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp)

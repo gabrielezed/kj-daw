@@ -253,3 +253,47 @@ func TestDescribedExamplesAreAccepted(t *testing.T) {
 		t.Fatal("a string encoding was replaced")
 	}
 }
+
+func TestNamedOperations(t *testing.T) {
+	c := &catalog{commands: map[string]obj{
+		"tracks.add": {"name": "tracks.add", "fields": []any{obj{"name": "name", "type": "string"}}},
+		"notes.move": {"name": "notes.move", "fields": []any{obj{"name": "track", "type": "trackId"}, obj{"name": "notes", "type": "noteIds"}}},
+	}}
+	field := obj{"name": "operations", "type": "batch", "follows": "KJ-EDIT 1", "namePattern": "^x$"}
+	named := []any{
+		obj{"name": "tracks.add", "as": "$lead", "fields": obj{"name": "Lead"}},
+		obj{"name": "notes.move", "fields": obj{"track": "$lead", "notes": []any{"4", "$notes"}}},
+	}
+	records, e := c.batch("transaction.preview", "operations", field, named)
+	if e != nil || len(records) != 3 || records[1] != `$lead = tracks.add "Lead"` || records[2] != "notes.move $lead 4,$notes" {
+		t.Fatalf("unexpected records: %#v %#v", records, e)
+	}
+	for _, as := range []any{"lead", "$", "$a b", json.Number("4")} {
+		_, e := c.batch("transaction.preview", "operations", field, []any{obj{"name": "tracks.add", "as": as, "fields": obj{"name": "Lead"}}})
+		if e == nil || dict(e["details"])["field"] != "as" {
+			t.Fatalf("accepted name %#v: %#v", as, e)
+		}
+	}
+	// A desktop that does not announce names receives none.
+	delete(field, "namePattern")
+	if _, e := c.batch("transaction.preview", "operations", field, named); e == nil || dict(e["details"])["field"] != "as" {
+		t.Fatalf("unexpected result: %#v", e)
+	}
+	if encode("id", "$lead") != "" || encode("revision", "$lead") != "" {
+		t.Fatal("a request field took a name")
+	}
+}
+
+func TestProjectDescription(t *testing.T) {
+	field := obj{"name": "description", "type": "document", "follows": "KJ-PLAN 1", "maxUtf8Bytes": json.Number("65536")}
+	if !knownField(field) || schema(field)["type"] != "object" || schema(field)["maxLength"] != nil {
+		t.Fatalf("unexpected schema: %#v", schema(field))
+	}
+	text := encode("document", obj{"tracks": []any{obj{"name": "Lead\n", "gain": json.Number("-300")}}})
+	if text != `{"tracks":[{"gain":-300,"name":"Lead\n"}]}` {
+		t.Fatalf("unexpected document: %s", text)
+	}
+	if encode("document", "text") != "" {
+		t.Fatal("accepted a description that is not an object")
+	}
+}

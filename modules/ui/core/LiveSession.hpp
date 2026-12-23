@@ -162,9 +162,9 @@ private:
     void advance_export();
     juce::var dispatch_files(const Request&, const Grant&);
     std::string receive(std::string, std::uint32_t, const platform::LocalPipe::Cancelled&);
-    juce::var dispatch(const Request&);
+    juce::var dispatch(Request&);
     juce::var history_result(const Request&, unsigned scopes);
-    juce::var dispatch_audio(const Request&, Grant&);
+    juce::var dispatch_audio(Request&, Grant&);
 };
 
 } // namespace kj::ui

@@ -4,10 +4,14 @@
 
 #include <functional>
 #include <iosfwd>
+#include <map>
+#include <string>
+#include <string_view>
 
 namespace kj {
 
 inline constexpr unsigned api_version = 1;
+inline constexpr std::size_t max_record_automation_points = 128;
 
 // Durable history operations live outside the musical command batch. Each wire
 // request also carries a working revision, and all except context pin the history token.
@@ -35,6 +39,19 @@ inline constexpr HistoryOperation history_operations[]{
 };
 
 std::vector<Command> read_batch(std::istream& stream);
+// ADR-059: a record such as `$lead = tracks.add "Lead"` names what it creates, and later ID fields take `$lead`.
+// The field's type picks the ID, so one name serves for a clip and for its source.
+using BatchNames = std::map<std::string, std::uint64_t>;
+using PreviewBatch = std::function<EditResult(std::span<const Command>)>;
+struct NamedBatch {
+    std::vector<Command> commands;
+    BatchNames names; // The first ID each named command created.
+};
+bool valid_batch_name(std::string_view) noexcept;
+bool batch_uses_names(std::string_view batch);
+// `preview` tries commands on the project that the batch will change, without changing it.
+NamedBatch read_named_batch(const std::string& batch, const PreviewBatch& preview);
+void write_batch_names(std::ostream&, const BatchNames&);
 // Names the command that failed while a decoded batch was applied. Other errors are returned unchanged.
 Error locate_error(const Error&, std::span<const Command>);
 enum class Discovery { legacy, timing, production, devices, assets, patterns, routing };
@@ -60,6 +77,6 @@ void write_item_levels(std::ostream&, const Project&, const AudioRegion&);
 void write_project_item_levels(std::ostream&, const Project&);
 void write_asset_page(std::ostream&, const Snapshot&, AudioAssetId after, std::size_t limit);
 // Writes the live-transaction receipt shape (revision, changed and created IDs) for CLI apply and preview --report.
-void write_edit_receipt(std::ostream&, Revision base, const EditResult&, bool preview = false);
+void write_edit_receipt(std::ostream&, Revision base, const EditResult&, bool preview = false, const BatchNames* = nullptr);
 
 } // namespace kj
