@@ -167,7 +167,7 @@ void Arrangement::paint_band_header(juce::Graphics& g, const Palette& p, const A
     g.fillRect(0, box.top, 5, box.height - 1);
     const auto* stored = find_automation(channel, target);
     // The value at the playhead, beside a LED that is lit when the lane holds points.
-    const int value = stored ? static_cast<int>(std::lround(automation_value(*stored, playhead))) : automation_default(channel, target);
+    const int value = stored ? static_cast<int>(std::lround(automation_value(*stored, playhead, bounds.scale, bounds.first, bounds.second))) : automation_default(channel, target);
     g.setColour(stored ? p.meter : p.line);
     g.fillEllipse(static_cast<float>(header_width - 18), static_cast<float>(box.top + 9), 7.0f, 7.0f);
     text(g, (channel.track ? juce::String() : juce::String(channel.name) + ": ") + automation_label(channel, target),

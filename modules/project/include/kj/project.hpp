@@ -255,6 +255,9 @@ const Marker& find_section(const Project&, std::string_view name);
 // Range of an automation target, or nothing when the channel has no such parameter.
 // The structural range of a lane. Inserts accept any bounded value here; the provider's descriptor narrows it.
 std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation&);
+// Value of a lane at a tick: straight or bent between breakpoints, held before the first and after the last.
+// `scale`, `low` and `high` describe a device parameter, whose values divide along its scale.
+double automation_value(const Automation&, Tick, ParameterScale scale = ParameterScale::linear, double low = 0, double high = 1) noexcept;
 // Project tick just past the last frame of the region under the project's tempo map.
 Tick region_end(const Project&, const AudioRegion&);
 
