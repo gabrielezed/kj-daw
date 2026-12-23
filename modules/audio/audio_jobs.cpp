@@ -372,6 +372,28 @@ AudioJobInfo AudioJobs::submit_table(std::string owner, std::string id, RenderSo
     return impl_->enqueue(std::move(job));
 }
 
+AudioJobInfo AudioJobs::submit_notes(std::string owner, std::string id, const Project& project, SampleSource source,
+                                     std::optional<FrameRange> range) {
+    const auto content = available_asset(project, source.asset);
+    const auto& media = content->metadata();
+    const auto frames = range.value_or(FrameRange{0, media.frames});
+    check_sample_range(frames, media.frames, media.rate);
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check();
+    auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
+    job.info.listening_key = "notes";
+    job.info.sample = std::move(source);
+    job.work.process = [content, frames](JobWork& work, std::stop_token stop) {
+        const auto& audio = content->metadata();
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::setprecision(10);
+        write_sample_notes(out, detect_sample_notes(content->samples(), audio.rate, audio.channels, frames, stop));
+        work.listening = std::make_shared<const std::string>(out.str());
+    };
+    return impl_->enqueue(std::move(job));
+}
+
 std::shared_ptr<const Project> AudioJobs::render_project(const std::string& owner, const std::string& render_id) const {
     std::scoped_lock lock(impl_->mutex);
     const auto& input = **impl_->find(owner, render_id, AudioJobKind::render);

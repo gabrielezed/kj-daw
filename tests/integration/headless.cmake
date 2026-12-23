@@ -198,6 +198,20 @@ if(NOT root_operation STREQUAL "detect-root" OR root_note LESS 0 OR root_note GR
    OR NOT samples_before STREQUAL samples_after)
     message(FATAL_ERROR "The Sampler root query failed or changed the project: ${root}")
 endif()
+# ADR-062: notes of an asset over a frame range, in the asset's own frames.
+string(JSON kick_id GET "${library}" items 0 id)
+run(asset_notes asset-notes "${samples}" ${kick_id} 100 4100)
+string(JSON notes_start GET "${asset_notes}" startFrame)
+string(JSON notes_end GET "${asset_notes}" endFrame)
+string(JSON notes_algorithm GET "${asset_notes}" algorithm)
+if(NOT notes_start EQUAL 100 OR NOT notes_end EQUAL 4100 OR NOT notes_algorithm STREQUAL "sample-notes")
+    message(FATAL_ERROR "Unexpected asset notes: ${asset_notes}")
+endif()
+execute_process(COMMAND "${KJ}" asset-notes "${samples}" 999999
+    RESULT_VARIABLE bad_notes_status OUTPUT_VARIABLE unused ERROR_VARIABLE bad_notes_error)
+if(bad_notes_status EQUAL 0 OR NOT bad_notes_error MATCHES "^missing:")
+    message(FATAL_ERROR "An unknown asset must be refused: ${bad_notes_error}")
+endif()
 execute_process(COMMAND "${KJ}" device-query "${samples}" 1 match-root none
     RESULT_VARIABLE mutation_query ERROR_VARIABLE mutation_error)
 if(mutation_query EQUAL 0 OR NOT mutation_error MATCHES "^invalid:")

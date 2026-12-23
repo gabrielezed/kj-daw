@@ -31,7 +31,7 @@ Time-domain analysis version 1 uses immutable retained PCM and the mono channel 
 - `wholeRenderPreClampOverRangeSamples` counts floating mix samples strictly outside [−1,+1], over the entire render. `postClampSaturationSamples` counts retained PCM at or above +32767 or at or below −32767 in the analysis window. Rounding can bring an in-range sample to an output rail. The two counts have different provenance and can cover different intervals.
 - Waveform bins are optional. Zero omits the waveform. The effective count is the smaller of the requested count and window length. Bin boundary i is `start + floor(i * length / effectiveBins)`. Bins are contiguous, ordered and non-empty, with signed linear min/max and render-relative frame bounds.
 
-Asset analysis and live analysis are deferred. Listening measures (including transients) are below.
+Live playback analysis is deferred. [Notes of a sample](#notes-of-a-sample) reads audio assets. Listening measures (including transients) are below.
 
 ## Listening analyzers
 
@@ -76,6 +76,22 @@ Duration and scheduled work are checked before allocating the sample mix. PCM re
 
 Queued cancellation discards inputs without starting work. Running cancellation is cooperative during project scanning, voice scheduling, synthesis, conversion and analysis, normally checked within 4,096 samples. Bounded buffer allocation is synchronous within the worker. Cancellation and publication share a lock. A cancellation that acquires it first prevents publication. If completion won, cancel returns completed. Release accepts terminal jobs. Expiry clears retained outputs. Revocation, grant expiry, disconnect RPC, project replacement and stopping the gateway discard results and cancel pending work. Desktop destruction joins the worker. A dropped per-request connection or cancelled MCP tool call can leave admitted work running. Normal adapter exit sends disconnect. A killed adapter is bounded by the same expiry and resource limits.
 
+## Notes of a sample
+
+`analysis.notes` lists the notes that one voice or instrument plays in an audio asset, as recorded and without a render ([ADR-062](../decisions/0062-sample-notes.md)). The headless form is `kj-headless asset-notes PROJECT ASSET_ID [START_FRAME END_FRAME]`. The job result holds `source` (session, revision and asset) and `notes`:
+
+| Field | Meaning |
+| --- | --- |
+| `algorithm`, `version` | `sample-notes`, 1 |
+| `startFrame`, `endFrame`, `sampleRateHz` | The analyzed range in the asset's own frames |
+| `texture` | `single`: one clear pitch for at least half of the sounding time. `unclear`: chords, several voices, noise or percussion; no segments are listed. `silent` |
+| `pitchedPercent` | Share of the sounding time with one clear pitch. Read it together with `texture`: a mix that one part dominates can pass |
+| `tuningCents` | Offset that the notes share from A4 = 440 Hz |
+| `segments` | Contiguous `note`, `unpitched` and `silent` parts with `startFrame` and `endFrame`. A note adds `note` (nearest MIDI number), `cents`, `frequencyHz` (median) and `confidence` (0 to 100, how periodic the sound is) |
+| `total`, `truncated` | Segments found; at most 2,048 are listed |
+
+The range is at most 300 seconds and the pitch between 40 and 2,100 Hz. Notes shorter than 60 ms are not reported. Up to 50 ms of unpitched sound right before a note, such as a consonant, belongs to it. A part is silent below -60 dBFS or 50 dB under the loudest moment of the range. See the [measured accuracy](../verification/sample-notes.md).
+
 ## Live methods
 
 `session.hello` advertises `audioVersion: 1`. `audio.discover` reports the methods, scopes and budgets. Protocol and batch versions remain 1. Header fields below follow the [protocol framing](live-protocol.md#connection-and-framing). `candidate` appends the usual KJ-EDIT batch body. Render range metadata gives `milliBpm` at the range start, `initialMilliBpm` at project start and `variableTempo` for a map with additional points.
@@ -86,6 +102,7 @@ Queued cancellation discards inputs without starting work. Running cancellation 
 | `render.submit` | `revision\|candidate baseRevision sampleRateHz full\|ticks [startTick endTick]` |
 | `analysis.submit` | `renderId waveformBins full\|frames [startFrame endFrame] [analyzers all\|ID,... [bars] [events] [compare renderId\|stems trackId,...]]` |
 | `analysis.tracks` | `baseRevision sampleRateHz full\|ticks\|section [startTick endTick \| "section"] barsPerSection all\|ID,... [trackId,...]` |
+| `analysis.notes` | `baseRevision assetId full\|frames [startFrame endFrame]` |
 | `render.list`, `analysis.list` | — |
 | `render.status`, `analysis.status` | `jobId` |
 | `render.describe`, `analysis.result` | `jobId` |
@@ -98,7 +115,7 @@ Submission uses a shared increasing request-ID sequence across render and analys
 
 ## MCP and headless
 
-Use `kj_audio_discover`, `kj_render_audio`, `kj_analyze_audio`, `kj_analyze_tracks` and `kj_audio_job`. The last one accepts render/analysis and list/status/result/cancel/release. Tool schemas use snake_case, explicit range objects and the registry command schema. An older desktop produces `unsupported` for the audio capability.
+Use `kj_audio_discover`, `kj_render_audio`, `kj_analyze_audio`, `kj_analyze_tracks`, `kj_analyze_notes` and `kj_audio_job`. The last one accepts render/analysis and list/status/result/cancel/release. Tool schemas use snake_case, explicit range objects and the registry command schema. An older desktop produces `unsupported` for the audio capability.
 
 Run `kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME]` for full-window peak, RMS and saturation JSON at 48 kHz on a file. Add `--analyzers all|ID[,ID...]` with optional `--stereo`, `--bars` and `--compare PROJECT_B` or `--stems TRACKS` for [listening analyzers](#listening-analyzers). The synchronous C++ DSP additionally supports explicit frame windows, bins and cancellation. GUI and headless WAV commands keep their existing output contract. Live clients publish a file with `export.wav` ([ADR-051](../decisions/0051-agent-save-and-export.md)).
 
