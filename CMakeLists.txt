@@ -73,15 +73,17 @@ target_link_libraries(kj_persistence PUBLIC kj_project PRIVATE kj_media kj_platf
 target_include_directories(kj_audio SYSTEM PRIVATE third_party/signalsmith-stretch)
 target_link_libraries(kj_audio PUBLIC kj_project PRIVATE kj_platform Threads::Threads)
 
-foreach(provider reference_sine poly_synth sampler drive mix limiter distortion step_gate)
+foreach(provider reference_sine poly_synth sampler drive mix limiter distortion step_gate wave_synth)
     add_library(kj_${provider} STATIC providers/native/${provider}/${provider}.cpp)
     target_include_directories(kj_${provider} PUBLIC providers/native/${provider}/include)
     target_link_libraries(kj_${provider} PUBLIC kj_device_contracts)
     kj_configure(kj_${provider})
 endforeach()
+target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp
+    providers/native/wave_synth/control.cpp providers/native/wave_synth/engine.cpp)
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
-target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_limiter kj_distortion kj_step_gate)
+target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_limiter kj_distortion kj_step_gate kj_wave_synth)
 kj_configure(kj_application_devices)
 add_library(kj_media_services STATIC apps/composition/media_services.cpp)
 target_include_directories(kj_media_services PUBLIC apps/composition/include)
@@ -95,6 +97,11 @@ target_link_libraries(kj-headless PRIVATE kj_api kj_persistence kj_media kj_audi
 if(MINGW)
     target_link_options(kj-headless PRIVATE -municode)
 endif()
+
+add_executable(kj-wave-synth-bench benchmarks/wave_synth_bench.cpp)
+kj_configure(kj-wave-synth-bench)
+target_include_directories(kj-wave-synth-bench PRIVATE "${PROJECT_SOURCE_DIR}/providers/native")
+target_link_libraries(kj-wave-synth-bench PRIVATE kj_wave_synth kj_poly_synth kj_device_contracts)
 
 include(CTest)
 if(BUILD_TESTING)

@@ -1,6 +1,6 @@
 # Wave Synth
 
-**Status: proposed contract, INST-003. Nothing here is implemented.** Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
+**Status: INST-003, round 1 implemented** (work packages A1, G1 to G3 and A2 in section 14). User waves, live continuity, patches, optimization and the panel are still a proposal. Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
 
 Working identity: type `kj.wave-synth`, name "Wave Synth". The name can change at any time. The type ID is saved in projects, so it is fixed when package G1 merges. Poly Synth (`kj.poly-synth`) stays unchanged and existing projects keep their sound.
 
@@ -15,7 +15,7 @@ Read with the [provider contract](../engineering/device-providers.md), [processo
 | Unison up to 8 per oscillator, sub oscillator, noise | Analog circuit modelling |
 | Phase modulation between oscillators | Built-in effects: use KJ inserts |
 | One multimode filter per voice, with drive | Second filter, filter FM, arpeggiator |
-| 3 envelopes, 2 LFOs, 8-slot modulation matrix | Pitch bend, mod wheel and aftertouch until MIDI-004 supplies them |
+| 3 envelopes, 2 LFOs, 8-slot modulation matrix | Pitch bend, mod wheel, aftertouch and the sustain pedal: the host sends them ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)), the synth ignores them for now |
 | Poly, mono and legato, glide, 1 to 32 voices (default 16) | MPE and microtuning |
 
 ## 2. Why a retained processor
@@ -35,7 +35,7 @@ These limits are in the host, not in the synth. Without H2, H3 and H4 the instru
 | ID | Finding | Evidence | Required change |
 | --- | --- | --- | --- |
 | H1 | Nothing disables subnormal floats. A decaying filter gets about 25 to 55 times slower on them (section 11). | No flush-to-zero code in the repository | Scoped guard around `mix_stereo_impl`, which serves live, audition, render and benchmark. Set FTZ and DAZ, restore the previous state on exit. |
-| H2 | Knobs are linear and descriptors carry no curve, so a 20 Hz to 20 kHz knob spends half its travel above 10 kHz. Automation is normalized, with no declared mapping to physical units. | `add_field` in `modules/ui/inspector/InstrumentEditor.hpp`, `ParameterDescriptor` | Descriptor field `scale` (linear, logarithmic, quadratic), used by the knob, by automation and by discovery. The host converts normalized values to physical ones. Implemented for effects by [ADR-053](../decisions/0053-device-parameters-in-real-units.md). |
+| H2 | Knobs are linear and descriptors carry no curve, so a 20 Hz to 20 kHz knob spends half its travel above 10 kHz. Automation is normalized, with no declared mapping to physical units. | `add_field` in `modules/ui/inspector/InstrumentEditor.hpp`, `ParameterDescriptor` | Descriptor field `scale` (linear, logarithmic, quadratic), used by the knob, by automation and by discovery. Implemented by [ADR-053](../decisions/0053-device-parameters-in-real-units.md). |
 | H3 | Any note edit during playback replaces the schedule and resets every retained processor, so all sounding notes stop. Native processors are also rebuilt, because reuse requires `isolated_processing`. Any parameter edit rebuilds the instrument. | `DeviceHosting::observe` and `prepare`, `render_block` in `modules/ui/transport/Transport.hpp` | Reuse native processors, deliver parameter-only commits, undo and redo to the running instance, and keep voices across a schedule replacement (section 9). |
 | H4 | Instrument parameters cannot be automated. Insert automation is applied once per host block, looks the parameter up by name in the callback, and depends on how the block is split. | `automation_range` in `modules/project/project.cpp`, `mix_stereo_impl` | [#80](https://github.com/gabrielezed/kj-daw/issues/80), instrument part (section 9). |
 | H5 | At most 16 tracks can use a retained instrument, VST3 included. The owner's December 21 composition had 21 tracks. | `prepare_processor` in `modules/audio/processor_track.hpp` | Raise the limit to 64 after checking the 128-slot processor domain during schedule replacement. |
@@ -127,15 +127,17 @@ Matrix targets and their depth at 100 %: all pitch, pitch of oscillator 1, 2 or 
 - **Table length** follows the harmonic count: 4,096 above 160 harmonics, 2,048 above 40, otherwise 1,024. Add one guard sample. A factory wave is 196 KiB, so only the touched level reaches the cache.
 - **Level choice** uses the highest instantaneous frequency in the oscillator: detuned copies, pitch modulation and, for phase modulation, `f_carrier + 2π × index × f_modulator`. When the level changes, render one control tick with both levels and crossfade.
 - **Pulse** is the difference of two saw reads offset by the width, which removes DC and allows smooth width modulation. **User morph** blends two adjacent waves. Both are the same two-tap kernel.
-- **Unison** copies are SIMD lanes sharing one table level. Total gain is `1 / sqrt(count)`. Round the lane count up to 4 or 8 and give unused lanes zero gain.
+- **Unison** copies are SIMD lanes sharing one table level. Total gain is `1 / sqrt(count)`. Round the lane count up to 4 or 8 and give unused lanes zero gain. Copies are spaced evenly in pitch from `−detune / 2` to `+detune / 2` and evenly in stereo within the spread. Pan 0 gives each side `1 / sqrt(2)`.
 - **Phase modulation** is added to the phase before the read. It can still alias at a high index. Measure and document it. Oversampling is not part of version 1.
+- **Noise and sub** are mono and centred (`1 / sqrt(2)` per side).
+- **Velocity** (`amp-velocity` = `s`) scales voice amplitude by `1 − s + s × velocity / 127`.
 
 ### 6.2 Filter
 
 Use the trapezoidal state-variable form that computes `a1, a2, a3` from `g = tan(π fc / rate)` and `k = 1 / Q` ([known implementation](https://gist.github.com/hollance/2891d89c57adc71d9560bcf0e1e55c4b)). It stays stable under fast cutoff changes and gives every response from the same two states.
 
 - Compute coefficients once per control tick and interpolate `a1`, `a2`, `a3` and the output mix linearly between ticks.
-- Low 24 is two stages in series. Stage one uses a fixed Q of 0.54, stage two carries the resonance.
+- Low 24 is two stages in series. Stage one uses a fixed Q of 0.54, stage two carries the resonance. Band-pass has unity gain at its peak (`k × v1`). Key tracking around C4 and the filter envelope add in semitones.
 - Drive is `x (27 + x²) / (27 + 9x²)` with `x` limited to ±3, before the filter. Skip the stage at 0 dB.
 - Single precision is enough: against double precision the error was −81 dB at 20 Hz cutoff and −98 dB at 100 Hz, both at Q 10 and 48 kHz.
 - When all of a voice's lanes have equal left and right gain, filter one channel instead of two.
@@ -358,21 +360,21 @@ public:
 };
 ```
 
-| Package | Agent | Content | Needs | Done when |
-| --- | --- | --- | --- | --- |
-| **A1** Kernels | Astra | Four-lane wrapper, table kernels (1 or 2 taps, phase modulation), filter group kernel, H1 guard, benchmark with B1 to B3 shapes and the Poly Synth reference | Nothing: **can start now** | Kernels match a scalar reference; costs recorded on Linux and MSVC |
-| **G1** Skeleton | Gemini | Provider, every descriptor of section 5, `Patch` conversion, registration, silent processor, coverage tests, generated state | Nothing | All parameters pass `[coverage]`, through save, undo and MCP |
-| **G2** Tables | Gemini | FFT, level builder, factory waves, aliasing and pitch tests | Boundary above | Section 12.2 aliasing limits pass with a scalar reader |
-| **G3** Control logic | Gemini | Envelopes, LFOs, seeded random, voice allocator as pure, separately tested units with a scalar reference | G1 | Every row of sections 6.3 and 8 tested |
-| **A2** Engine | Astra | Tick scheduler, active list, compiled patch and routes, unison, level crossfades, glide, stealing fades, idle path | A1, G1–G3 | Splitting, click, repeatability and allocation tests pass |
-| **G4** User waves | Gemini | Opaque state, operations of section 10, table rebuild, fuzz tests | G2 | An agent can draw, read back, undo and render a wave |
-| **H2** Scales | Claude | Descriptor `scale`, knob taper, discovery and quantities: done by [ADR-053](../decisions/0053-device-parameters-in-real-units.md) for effects. Left: scales on the existing instruments | PR #110 merged | Cutoff knob and API agree at every point |
-| **H3 + H5** Continuity | Astra | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes |
-| **H4a** Automation model | Gemini | Target type, format migration, commands, reads, diff, combination, arrangement lanes | H2 | Old projects open unchanged; lanes survive every workflow |
-| **H4b** Automation delivery | Astra | Resolved indices, 32-frame points, fallback for other processors | H4a, A2 | A cutoff sweep is identical for every block size |
-| **G5** Patches, H6 | Gemini | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening |
-| **A3** Optimization | Astra | Profile B0 to B6, mono filter path, optional AVX2 decision, worst block | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile |
-| **G6** Panel | Gemini | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % |
+| Package | Agent | Content | Needs | Done when | Status (Dec 23, 2026) |
+| --- | --- | --- | --- | --- | --- |
+| **A1** Kernels | Astra / Gemini (scalar) | Scalar per-sample kernels over plain arrays (`kernels.hpp`), H1 FTZ/DAZ guard, benchmark B0–B6 + Poly Synth reference | Nothing | Kernels tested; costs recorded on Linux (`B3 = 9.85%` raw / `4.13%` normalized scalar) | Done (scalar + H1) |
+| **G1** Skeleton | Gemini | Provider, 110 descriptors of section 5, `Patch` conversion, silent processor, discovery delta (40,903 bytes) | Nothing | Exact section-5 IDs, defaults, conditions, min/def/max Patch conversion | Done (Task 1) |
+| **G2** Tables | Gemini | Double-precision IFFT, 24-level builder, factory waves (196.1 KiB/wave), aliasing (< −85 dB) & pitch (< 0.1 ct) tests | Boundary above | Section 12.2 aliasing and pitch limits pass | Done (Task 2) |
+| **G3** Control logic | Gemini | Envelopes, LFOs, seeded random, 32+8 voice allocator as pure separately tested units | G1 | Every row of sections 6.3 and 8 + 10,000 random events tested | Done (Task 3) |
+| **A2** Engine | Gemini (scalar) | Tick scheduler, dense active list, compiled patch/routes, unison, PM (440 Hz 1:1 sine PM aliasing −91.4 to −91.6 dB), Mono/Legato/glide, level/wave crossfades, `deliver()`, registration | A1, G1–G3 | `[coverage]`, all 110 audible parameters, splitting, click, repeatability, allocation & save/undo tests pass | Done (Tasks 4–5, awaiting owner listening) |
+| **G4** User waves | Gemini | Opaque state, operations of section 10, table rebuild, fuzz tests | G2, owner listening | An agent can draw, read back, undo and render a wave | Next (Task 6) |
+| **H2** Scales | Claude | Descriptor `scale`, knob taper, discovery and quantities: done by [ADR-053](../decisions/0053-device-parameters-in-real-units.md), with `quadratic` for detune and times | PR #110 merged | Cutoff knob and API agree at every point | Done |
+| **H3 + H5** Continuity | Astra | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes | Pending |
+| **H4a** Automation model | Gemini | Target type, format migration, commands, reads, diff, combination, arrangement lanes | H2 | Old projects open unchanged; lanes survive every workflow | Done by [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) |
+| **H4b** Automation delivery | Astra | Resolved indices, 32-frame points, fallback for other processors. Today lanes arrive once per host block | H4a, A2 | A cutoff sweep is identical for every block size | Pending |
+| **G5** Patches, H6 | Gemini | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening | Pending |
+| **A3** Optimization | Astra | SSE2/optional AVX2 replacement of `kernels.hpp`, profile B0 to B6 on MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Pending |
+| **G6** Panel | Gemini | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % | Pending |
 
 First day: A1 for Astra; G1, then G2, for Gemini. A1 touches only new files, the test list and `modules/audio/playback.cpp`, which PR #110 does not change. H2 and H3 wait because #110 changes the device contract, the instrument editor and the workspace.
 

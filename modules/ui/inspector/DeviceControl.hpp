@@ -139,11 +139,11 @@ inline DeviceControl make_device_control(const ParameterDescriptor& descriptor, 
     auto* control = slider.get();
     const bool integral = descriptor.kind == ParameterKind::integer;
     control->setWantsKeyboardFocus(true);
-    if (descriptor.scale == ParameterScale::logarithmic) {
-        // Equal turns are equal ratios.
+    if (descriptor.scale == ParameterScale::logarithmic || descriptor.scale == ParameterScale::quadratic) {
+        // Turning the knob moves along the parameter's scale, not evenly in its unit.
         juce::NormalisableRange<double> range(descriptor.minimum, descriptor.maximum,
-            [](double low, double high, double position) { return scale_value(ParameterScale::logarithmic, low, high, position); },
-            [](double low, double high, double value) { return scale_position(ParameterScale::logarithmic, low, high, value); },
+            [scale = descriptor.scale](double low, double high, double position) { return scale_value(scale, low, high, position); },
+            [scale = descriptor.scale](double low, double high, double value) { return scale_position(scale, low, high, value); },
             [step = descriptor.step](double low, double high, double value) {
                 return juce::jlimit(low, high, step > 0 ? std::round(value / step) * step : value);
             });

@@ -1,0 +1,43 @@
+# Wave Synth
+
+The application composition root registers `kj.wave-synth` at provider schema 1 ([specification](../specifications/18-wave-synth.md)). Wave Synth is a general-purpose polyphonic wavetable synthesizer implemented as a stereo `RetainedProcessor` ([ADR-021](../decisions/0021-retained-processors.md)). It depends only on `kj_device_contracts` and exposes 110 descriptor-backed parameters across oscillators, phase modulation, sub, noise, multimode filter, envelopes, LFOs, an 8-slot modulation matrix and voice settings.
+
+## Signal path and DSP
+
+Each voice renders in order **Osc 3 → Osc 2 → Osc 1** so modulators precede their carriers:
+
+- **Oscillators (`osc1`–`osc3`)**: 24-level band-limited wavetables (two levels per octave from 20 Hz, 4,096 / 2,048 / 1,024 samples plus guard sample) with linear interpolation and a shared normalization gain across levels. Shapes: `Sine`, `Triangle`, `Saw`, `Pulse` (difference of two saw reads offset by `oscN-width`, zero DC) and `User` (morphs between built-in Sine and Saw via `oscN-position`; custom user waves follow in Task 6 / G4). Unison supports 1–8 copies spaced evenly in `[−detune/2, +detune/2]` and stereo spread, scaled by `1 / sqrt(count)`. Pan 0 gives `1 / sqrt(2)` per side.
+- **Phase modulation (`pm-3-2`, `pm-3-1`, `pm-2-1`)**: takes the modulator's normalized mono unison sum before its level, so a level-zero modulator still modulates its carrier. Depth is quadratic up to 2 cycles peak (`2 × (percent / 100)²`). Table level selection widens bandwidth by `f_carrier + 2π × index × f_modulator`.
+- **Sub and noise**: mono, centered (`1 / sqrt(2)` per side). Sub plays Sine or Square at `−1` or `−2` octaves and can bypass drive and filter (`sub-direct`). Noise uses a deterministic `(start_frame, pitch)`-seeded generator with a one-pole low-pass tone (`noise-color`).
+- **Drive and filter**: Padé waveshaper `x(27 + x²) / (27 + 9x²)` clamped to ±3 (0–24 dB, bypassed at 0 dB) into a trapezoidal SVF (`Off`, `Low 12`, `Low 24`, `Band 12` with unity peak gain, `High 12`, `Notch`). Cutoff is capped at 45 % of the sample rate; resonance maps logarithmically to Q 0.5–20 without self-oscillation. Key tracking around C4 and `filter-envelope` (Env 2) add in semitones.
+- **Envelopes and LFOs**: three closed-form exponential ADSR envelopes (`amp`, `env2`, `env3`, 16-frame minimum segment, release from current value to exact zero; zero sustain ends the voice after decay). `amp-velocity` scales amplitude by `1 − s + s × velocity / 127`. Two LFOs (`lfo1`, `lfo2`) with 6 shapes (`Sine`, `Triangle`, `Ramp up`, `Ramp down`, `Square`, `Random`), free rate (0.01–40 Hz) or 18 tempo divisions (`4 bars` to `1/32T`), per-note fade-in or shared phase anchored to frame/tick.
+- **Modulation matrix (`mod1`–`mod8`)**: sources `Off`, `Env 2`, `Env 3`, `LFO 1`, `LFO 2`, `Velocity` (0..1), `Key` (`(pitch − 60) / 60`), `Random` (−1..1); 20 targets covering pitch, oscillator levels/shapes, detune, PM depths, cutoff (±60 st), resonance, pan, amplitude and LFO rates (±4 octaves). Multiple slots targeting the same destination sum and clamp to the target range.
+- **Voice modes**: `Poly` (1–32 voices + 8 spare 64-frame stealing fade slots), `Mono` (last-note priority, retrigger from current envelope value, glide on every note) and `Legato` (overlapping notes glide without restarting envelopes or phase). Output `level` spans −60 dB (exact silence) to +12 dB.
+
+## Phase modulation aliasing
+
+Measured at 48 kHz with a 440 Hz 1:1 sine carrier and sine modulator (`osc2-level = 0%`, 4,096-point 4-term Blackman-Harris spectrum up to 20 kHz):
+
+| `pm-2-1` | Peak phase deviation | Worst non-harmonic component (< 20 kHz) |
+| --- | --- | --- |
+| 25 % | 0.125 cycles | −91.4 dB |
+| 50 % | 0.500 cycles | −91.5 dB |
+| 75 % | 1.125 cycles | −91.6 dB |
+| 100 % | 2.000 cycles | −91.5 dB |
+
+High carrier/modulator frequencies with non-sinusoidal waveforms and high PM index can still fold above Nyquist; oversampling is not part of version 1.
+
+## Programmatic workflow
+
+Assign the instrument with `devices.assign-instrument TRACK "kj.wave-synth"` and configure any subset of its 110 parameters with `devices.set-parameter` in physical units (Hz, ms, st, ct, %, dB, deg; percentage levels convert internally as `(percent / 100)²`). Discovery (`discover-routing` / `kj_discover_operations`) publishes every parameter's description, group, choices, `activeWhen` conditions, `automatable` status and `scale`: logarithmic for cutoff and LFO rates, quadratic for detune, envelope times, LFO fade and glide, linear for the rest. Preview, commit, candidate render, undo/redo and save/reopen work identically to other native instruments.
+
+See `tests/fixtures/wave-synth-showcase.kj` for a four-track arrangement (Bass, Pad, Pluck and Lead) built entirely through public operations.
+
+## Current limits (round 1)
+
+- Custom user wave editing operations (`wave-set-points`, `wave-set-harmonics`, etc.) follow in Task 6 (G4); `User` wave currently morphs built-in Sine to Saw.
+- Editing a note while playing restarts the retained instrument and cuts sounding notes (H3).
+- Turning a knob in the desktop generic editor is heard on release (H6).
+- Lanes drive every continuous parameter except the releases, once per host block (H4b).
+- Pitch bend, the sustain pedal and other MIDI controllers are ignored.
+- At most 16 tracks can host retained instruments simultaneously (H5).

@@ -988,7 +988,8 @@ void write_parameter(std::ostream& stream, const InstrumentProvider& provider, c
     // DEVICE-001 (ADR-039): semantics, published rules and automation capability.
     if (!parameter.description.empty()) stream << ",\"description\":" << std::quoted(parameter.description);
     if (parameter.scale != ParameterScale::normalized)
-        stream << ",\"scale\":\"" << (parameter.scale == ParameterScale::logarithmic ? "logarithmic" : "linear") << '"';
+        stream << ",\"scale\":\"" << (parameter.scale == ParameterScale::logarithmic ? "logarithmic"
+                                        : parameter.scale == ParameterScale::quadratic ? "quadratic" : "linear") << '"';
     if (!parameter.active_when.empty()) {
         stream << ",\"activeWhen\":[";
         for (std::size_t i = 0; i < parameter.active_when.size(); ++i) {
