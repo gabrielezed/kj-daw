@@ -107,7 +107,7 @@ Preview never advances revision or history. Successful no-ops report `changed: f
 {"protocol":1,"id":"43","ok":false,"error":{"code":"conflict","message":"Working revision changed"}}
 ```
 
-Request IDs, revisions and entity IDs in JSON are decimal strings. The response ID is null if it could not be decoded. Accept responses by ID and code. Error messages are for display. Canonical codes include `format`, `version`, `invalid`, `missing`, `limit`, `conflict` and `history`. Gateway codes add `method`, `session`, `pending`, `unauthorized`, `permission`, `busy`, `duplicate_request`, `timeout` and `internal`. I/O failure or an incomplete frame may close the connection without a response.
+Request IDs, revisions and entity IDs in JSON are decimal strings. The response ID is null if it could not be decoded. Accept responses by ID and code. Error messages are for display. While the desktop opens a project and its plug-ins, every request gets `busy`. Canonical codes include `format`, `version`, `invalid`, `missing`, `limit`, `conflict` and `history`. Gateway codes add `method`, `session`, `pending`, `unauthorized`, `permission`, `busy`, `duplicate_request`, `timeout` and `internal`. I/O failure or an incomplete frame may close the connection without a response.
 
 The additive [audio extension](render-analysis.md#live-methods) is advertised by `audioVersion: 1` in hello. It defines separate render/analysis permissions and asynchronous submission sequencing within the existing framing and mailbox.
 

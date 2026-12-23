@@ -1,6 +1,7 @@
 #include "Workspace.hpp"
 #include "AudioImport.hpp"
 #include "../core/FloatingWindow.hpp"
+#include "../core/Paths.hpp"
 #include <kj_build_identity.hpp>
 
 #include <charconv>
@@ -13,23 +14,6 @@ namespace kj::ui {
 namespace {
 constexpr int menu_size = 27, transport_size = 52, header_size = 34, footer_size = 26;
 constexpr int export_row_size = 34;
-
-std::filesystem::path file_path(const juce::File& file) {
-#ifdef _WIN32
-    return std::filesystem::path(file.getFullPathName().toWideCharPointer());
-#else
-    return std::filesystem::path(file.getFullPathName().toStdString());
-#endif
-}
-
-juce::File juce_path(const std::filesystem::path& path) {
-    if (path.empty()) return {};
-#ifdef _WIN32
-    return juce::File(juce::String(path.c_str()));
-#else
-    return juce::File(juce::String(path.string()));
-#endif
-}
 
 juce::File output_file(const juce::File& selected, const char* extension) {
     if (selected.hasFileExtension(extension)) return selected;
@@ -564,6 +548,9 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 }
 
 Workspace::~Workspace() {
+    plugin_job.request_stop();
+    if (open_job.joinable()) open_job.join();
+    if (plugin_job.joinable()) plugin_job.join();
     settings_window.reset();
     versions_window.reset();
     render_view.reset();
@@ -615,6 +602,7 @@ void Workspace::paint(juce::Graphics& g) {
 
 void Workspace::resized() {
     auto bounds = getLocalBounds();
+    if (opening_panel) opening_panel->setBounds(bounds);
     auto top = bounds.removeFromTop(menu_size);
     mixing.setBounds(top.removeFromRight(88).reduced(1));
     production_button.setBounds(top.removeFromRight(110).reduced(1));
@@ -818,7 +806,8 @@ void Workspace::refresh() {
         track_name.setVisible(false);
         current_generation = state.generation;
         if (!state.live_restore) juce::MessageManager::callAsync([guard = juce::Component::SafePointer<Workspace>(this)] {
-            if (guard) guard->load_project_plugins();
+            // Opening a project loads them itself. This covers new documents, recovery and restored versions.
+            if (guard && guard->plugins_generation != guard->state.generation) guard->load_project_plugins(true);
         });
         close_properties();
         layout_revision = ~Revision{};
@@ -948,7 +937,7 @@ void Workspace::timerCallback() {
     if (mixer.isVisible()) mixer.tick(transport);
 #ifdef _WIN32
     live.tick();
-    if (isShowing()) {
+    if (isShowing() && !state.opening) {
         if (const auto import_req = live.pending_import(); import_req && import_req->id != prompted_import_id) {
             prompted_import_id = import_req->id;
             review_import();
@@ -1162,6 +1151,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
 }
 
 bool Workspace::keyPressed(const juce::KeyPress& key) {
+    if (state.opening) return true;
     if (dynamic_cast<juce::TextEditor*>(getCurrentlyFocusedComponent())) return false;
     const auto code = key.getKeyCode();
     const bool shift = key.getModifiers().isShiftDown();
@@ -1269,6 +1259,7 @@ juce::String Workspace::build_details() {
 }
 
 void Workspace::dispatch(int action) {
+    if (state.opening) return;
     try {
 #ifdef _WIN32
         if (action == live_enable) { live.start(); return; }
@@ -1302,15 +1293,15 @@ void Workspace::dispatch(int action) {
                         file = file.getSiblingFile(name.dropLastCharacters(suffix.length()));
                     }
                     if (state.generation != generation || state.view.revision != opened_from)
-                        request_close([this, file] { load(file); });
-                    else load(file);
+                        request_close([this, file] { open(file); });
+                    else open(file);
                 });
             });
         } else if (action == about) {
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("About KJ")
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
         }
-        else if (action == rescan_plugins && plugin_host.rescan) plugin_host.rescan();
+        else if (action == rescan_plugins) rescan_project_plugins();
         else if (action == add_plugin_folder && plugin_host.add_folder) plugin_host.add_folder();
         else if (action == plugin_report && plugin_host.show_report) plugin_host.show_report();
         else if (action == split_items) split_at_playhead();
@@ -1929,53 +1920,6 @@ void Workspace::save_action(bool choose, std::function<void()> continuation) {
     });
 }
 
-bool Workspace::load(const juce::File& file, bool as_copy) {
-    const auto path = file_path(file);
-    try {
-        if (as_copy) {
-            state.replace(load_project(path));
-            report("Project copy  /  Save As to keep your changes", false);
-            return true;
-        }
-        auto owner = state.refers_to(path) ? state.writer() : nullptr;
-        if (!owner) owner = std::make_shared<ProjectStorage>(path);
-        auto result = owner->open();
-        if (result.candidate) {
-            show_recovery(std::move(owner), result.saved.has_value());
-            return true;
-        }
-        if (!result.saved) throw Error(ErrorCode::missing, "The project file does not exist.");
-        const auto migrate = result.saved_format < project_format_version;
-        state.replace(std::move(*result.saved), owner->path(), owner, migrate);
-        if (!migrate) {
-            try {
-                if (const auto entries = owner->load_undo()) state.restore_history(*entries);
-            } catch (const std::exception&) {
-                report("The saved undo history could not be read. The project opened without it.", false);
-            }
-        }
-        if (result.interrupted) report("An incomplete save was set aside. The last saved version is open.", false);
-        else if (migrate) report("Opened an older project  /  Save As to keep the original", false);
-        else report("Opened  /  " + file.getFileName(), false);
-        return true;
-    } catch (const Error& e) {
-        if (e.code == ErrorCode::conflict || e.code == ErrorCode::format || e.code == ErrorCode::io) {
-            try {
-                auto saved = load_project(path);
-                const auto reason = e.code == ErrorCode::conflict
-                    ? "This file is open for saving elsewhere or has changed on disk."
-                    : "KJ could not verify recovery or open this file for saving. Existing files were kept.";
-                show_read_only(path, std::move(saved), reason);
-                return true;
-            } catch (const std::exception&) {
-                // Report the original error when there is no readable saved project.
-            }
-        }
-        report(e.what());
-        return false;
-    } catch (const std::exception& e) { report(e.what()); return false; }
-}
-
 void Workspace::show_read_only(const std::filesystem::path& path, Project saved, juce::String reason) {
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto generation = state.generation;
@@ -2027,7 +1971,7 @@ void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_sa
                             const auto path = file_path(output_file(file, "kj"));
                             owner->copy_candidate(path);
                             (void)owner->keep_saved();
-                            guard->load(juce_path(path));
+                            guard->open(juce_path(path));
                         });
                     return;
                 }
@@ -2209,35 +2153,6 @@ void Workspace::set_device_editor(std::function<bool(const InstrumentProvider*)>
 void Workspace::set_plugin_host(PluginHost host) {
     plugin_host = std::move(host);
     state.offers = plugin_host.offers;
-}
-
-void Workspace::plugins_changed() {
-    load_project_plugins();
-    if (fx_window) fx_chain.refresh();
-    instrument_editor.refresh();
-}
-
-void Workspace::load_project_plugins() {
-    // Offered plug-ins that the open project uses load without asking. Missing ones keep their saved state.
-    if (!state.offers.list) return;
-    std::vector<std::string> types;
-    const auto& project = *state.view.project;
-    const auto add = [&](const std::string& type) {
-        if (!type.empty() && std::ranges::find(types, type) == types.end()) types.push_back(type);
-    };
-    const auto chain = [&](const std::vector<Insert>& inserts) { for (const auto& slot : inserts) add(slot.type); };
-    for (const auto& track : project.tracks) {
-        add(track.instrument.type);
-        chain(track.inserts);
-    }
-    for (const auto& group : project.groups) chain(group.inserts);
-    chain(project.master_inserts);
-    juce::StringArray failed;
-    for (const auto& type : types) {
-        try { state.offers.ensure(state.devices, type); }
-        catch (const std::exception& e) { failed.add(e.what()); }
-    }
-    if (!failed.isEmpty()) report("Some plug-ins in this project could not load: " + failed.joinIntoString("; "), true);
 }
 
 void Workspace::refresh_devices(std::string_view new_type) {
@@ -2588,7 +2503,7 @@ void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) 
 }
 
 bool Workspace::isInterestedInFileDrag(const juce::StringArray& files) {
-    return !asset_busy && !files.isEmpty() && files.size() <= 16 &&
+    return !asset_busy && !state.opening && !files.isEmpty() && files.size() <= 16 &&
         std::ranges::all_of(files, [](const auto& file) { return audio_import::supported(file); });
 }
 

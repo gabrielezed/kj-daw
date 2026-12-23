@@ -717,6 +717,10 @@ std::string identity(const juce::MemoryBlock& state) {
     return id;
 }
 
+namespace {
+std::shared_ptr<const Registration> describe(const ScanEntry&, bool isolated);
+}
+
 struct Host::Impl {
     Impl(DeviceCatalog& devices, std::function<void(std::string_view)> changed) : devices(devices), changed(std::move(changed)) {}
     DeviceCatalog& devices;
@@ -724,6 +728,10 @@ struct Host::Impl {
     std::vector<std::shared_ptr<const Registration>> registrations;
     std::unique_ptr<Library> library;
     bool local_reference{};
+    bool loaded(const std::string& type) const {
+        return std::ranges::any_of(registrations, [&](const auto& entry) { return entry->provider.id == type; });
+    }
+    void publish(std::shared_ptr<const Registration>);
 };
 
 Host::Host(DeviceCatalog& devices, std::function<void(std::string_view)> changed, bool local_reference)
@@ -751,19 +759,50 @@ std::vector<ScanEntry> Host::offers() const {
 }
 
 void Host::prepare(const std::string& type) {
-    if (std::ranges::any_of(impl->registrations, [&](const auto& entry) { return entry->provider.id == type; })) return;
+    const auto load = begin(type);
+    if (!load.work) return;
+    load.work();
+    load.finish();
+}
+
+Host::Load Host::begin(const std::string& type) {
+    if (impl->loaded(type)) return {};
     const auto offered = offers();
     const auto entry = std::ranges::find(offered, type, &ScanEntry::type);
     if (entry == offered.end()) throw Error(ErrorCode::missing, "This plug-in was not found by the last scan");
-    try { admit(*entry); }
-    catch (const std::exception& error) {
-        if (impl->library) impl->library->failed_to_load(entry->description.name, error.what());
-        throw Error(ErrorCode::invalid, (entry->description.name + ": " + error.what()).toStdString());
-    }
+    struct Attempt {
+        ScanEntry entry;
+        std::shared_ptr<const Registration> result;
+        std::string error;
+    };
+    const auto attempt = std::make_shared<Attempt>(Attempt{*entry, {}, {}});
+    return {[attempt, isolated = !impl->local_reference] {
+                try { attempt->result = describe(attempt->entry, isolated); }
+                catch (const std::exception& error) { attempt->error = error.what(); }
+            },
+            [this, attempt] {
+                // An agent request can load the same class while this one was starting.
+                if (impl->loaded(attempt->entry.type)) return;
+                const auto& name = attempt->entry.description.name;
+                try {
+                    if (!attempt->result) throw Error(ErrorCode::invalid, attempt->error.empty() ? "Loading was cancelled" : attempt->error);
+                    impl->publish(attempt->result);
+                } catch (const std::exception& error) {
+                    if (impl->library) impl->library->failed_to_load(name, error.what());
+                    throw Error(ErrorCode::invalid, (name + ": " + error.what()).toStdString());
+                }
+            }};
 }
 
 std::string Host::admit(const ScanEntry& entry) {
-    const bool isolated = !impl->local_reference;
+    impl->publish(describe(entry, !impl->local_reference));
+    return entry.type;
+}
+
+namespace {
+// Verifies the binary and reads the class description. Isolated classes are described by their own process, so
+// this may run on any thread for them. A local reference stays on the message thread.
+std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolated) {
     const auto binary = isolated ? isolation::pin_binary(entry) :
         std::make_shared<LockedBinary>(juce::File(entry.description.fileOrIdentifier));
     if (entry.fingerprint != binary->digest)
@@ -807,12 +846,18 @@ std::string Host::admit(const ScanEntry& entry) {
     }
     provider.sparse_parameters = true;
     provider.initial_state = [definition] { return definition->defaults; };
-    impl->registrations.reserve(impl->registrations.size() + 1);
-    if (entry.description.isInstrument) impl->devices.admit(std::shared_ptr<const InstrumentProvider>(entry_owner, &provider));
-    else impl->devices.admit_effect(std::shared_ptr<const InstrumentProvider>(entry_owner, &provider));
-    impl->registrations.push_back(std::move(entry_owner));
-    if (impl->changed) impl->changed(provider.id);
-    return entry.type;
+    return entry_owner;
+}
+} // namespace
+
+void Host::Impl::publish(std::shared_ptr<const Registration> entry) {
+    const auto& provider = entry->provider;
+    registrations.reserve(registrations.size() + 1);
+    const std::shared_ptr<const InstrumentProvider> shared(entry, &provider);
+    if (entry->definition->scan.description.isInstrument) devices.admit(shared);
+    else devices.admit_effect(shared);
+    registrations.push_back(std::move(entry));
+    if (changed) changed(provider.id);
 }
 
 EditorSession Host::open_editor(const DeviceState& state, void* main_window,

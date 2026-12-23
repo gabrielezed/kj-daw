@@ -1400,6 +1400,7 @@ void LiveSession::tick() {
     }
     try {
         synchronize();
+        if (job && state.opening) throw LiveError{"busy", "KJ is opening a project"};
         if (job) job->result.set_value(dispatch(job->request));
     } catch (const Error& error) {
         if (job) job->result.set_value(failure(job->request.id, error, job->request.commands));
@@ -1408,6 +1409,7 @@ void LiveSession::tick() {
     } catch (const std::exception&) {
         if (job) job->result.set_value(failure(job->request.id, "internal", "Could not execute the live request"));
     }
+    if (state.opening) return;
     advance_import();
     advance_export();
 }
