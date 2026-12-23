@@ -17,7 +17,7 @@
 // It depends only on `foundation`, so a provider can use it too. Never call it from the audio thread.
 namespace kj {
 
-inline constexpr unsigned sample_analysis_version = 1;
+inline constexpr unsigned sample_analysis_version = 2;
 inline constexpr unsigned sample_analysis_max_seconds = 600;
 inline constexpr std::size_t sample_analysis_max_segments = 2048, sample_analysis_max_cuts = 1024;
 inline constexpr double sample_notes_lowest_hz = 40, sample_notes_highest_hz = 2100;
@@ -78,6 +78,7 @@ struct SampleKeys {
     std::vector<SampleKey> candidates;      // Best first. Empty when the sound has no clear pitch classes.
     bool ambiguous{};                       // The second candidate is about as good as the first.
     std::vector<SampleKeySection> sections; // Contiguous. Empty without candidates.
+    std::array<double, 12> pitch_classes{}; // How long each one sounds, from C, relative to each other.
 };
 SampleKeys detect_sample_keys(const SampleView&, std::stop_token = {});
 std::string sample_key_name(int tonic, SampleScale);
@@ -107,12 +108,74 @@ inline constexpr double sample_default_pause = 0.15;
 // The phrases alone. Fast enough to run inside a transaction.
 SampleCuts detect_sample_phrases(const SampleView&, double shortest_pause = sample_default_pause, std::stop_token = {});
 
-// --- Tempo: assumes that it stays constant ---
+// --- Tempo ---
 
+// What a candidate rests on. `rhythm`: attacks that repeat. `length`: also a range of whole bars, as a loop has. `file`:
+// a value written in the file or its name that the audio supports. `voice`: where a voice alone places its notes, a
+// weak hint to confirm by ear.
+enum class SampleTempoOrigin { rhythm, length, file, voice };
 struct SampleTempo {
     double bpm, confidence;   // From 0 to 100: how regularly attacks repeat at this beat.
     std::uint64_t first_beat; // Source frame of the first beat in the range.
-    unsigned beats{};         // Set when the range is a whole number of bars of four beats, as a loop is.
+    unsigned beats{};         // Set when the range is a whole number of bars, as a loop is.
+    std::uint64_t first_bar{}; // Source frame of the first beat that seems to start a bar.
+    unsigned beats_per_bar{4}; // 3 also stands for 6/8, counted in quarters.
+    SampleTempoOrigin origin{SampleTempoOrigin::rhythm};
+};
+// A tempo that moves. `beats` are source frames, up to `sample_analysis_max_beats`.
+struct SamplePulse {
+    double slowest, fastest;
+    std::vector<std::uint64_t> beats;
+};
+inline constexpr std::size_t sample_analysis_max_beats = 4096;
+
+// A tempo that someone confirmed. `first_beat` starts bar 1, in frames of the whole sample.
+struct SampleGrid {
+    double bpm;
+    std::uint64_t first_beat;
+    unsigned beats_per_bar;
+    bool operator==(const SampleGrid&) const = default;
+};
+struct SamplePosition {
+    std::int64_t bar; // The first beat starts bar 1. What comes before it lies in bar 0 and below.
+    double beat;      // From 1
+};
+SamplePosition sample_position(const SampleGrid&, std::uint64_t frame, unsigned rate);
+
+// What is known about a sample besides its audio.
+struct SampleContext {
+    std::optional<SampleGrid> grid{};
+    std::vector<double> hints{};           // BPM written in the file or its name. Used only where the audio agrees.
+    std::optional<double> project_bpm{};   // Chooses between a tempo, its half and its double: the least stretching wins.
+};
+// BPM in a name such as `Loop 92bpm`, and in the `acid` chunk of a WAV file.
+std::vector<double> sample_tempo_hints(std::string_view name, std::span<const std::uint8_t> file);
+
+// --- Scales ---
+
+// Every set of seven notes that a major or natural minor scale, one of its modes, or a harmonic minor scale can use.
+struct SampleScaleFit {
+    int root;             // Of the major or harmonic minor scale with these notes, 0 is C.
+    bool harmonic_minor;
+    double inside;        // Percent of the sounding time on notes of the scale
+    unsigned outside, unused; // Pitch classes heard outside the scale, and in the scale but never heard. Bit 0 is C.
+};
+unsigned sample_scale_notes(int root, bool harmonic_minor); // Pitch classes, bit 0 is C.
+// The scales with these notes, the likeliest first: C major, A minor, D dorian and so on.
+std::vector<std::string> sample_scale_names(int root, bool harmonic_minor);
+// Best first. Empty without clear pitch classes. Scales that hold much less of the sound than the best are left out.
+std::vector<SampleScaleFit> fit_sample_scales(const std::array<double, 12>& pitch_classes);
+
+// --- Phrases in music terms, for a reader that does not want every note ---
+
+struct SampleBarNotes {
+    std::int64_t bar;                               // 0 without a grid, where the phrase is one entry.
+    std::vector<std::pair<int, double>> notes;      // MIDI note and percent of the bar's notes, most first, up to 4.
+};
+struct SamplePhrase {
+    FrameRange frames;
+    std::optional<int> lowest{}, highest{};         // MIDI notes, for a single voice
+    std::vector<SampleBarNotes> bars{};
 };
 
 // --- Everything at once ---
@@ -123,11 +186,22 @@ struct SampleAnalysis {
     SampleNotes notes;
     SampleKeys keys;
     SampleCuts cuts;
-    std::vector<SampleTempo> tempos; // Best first, usually with its half or double. Empty without a regular beat.
+    std::vector<SampleTempo> tempos; // Best first, usually with its half or double. Empty without a beat.
+    std::optional<SamplePulse> pulse{}; // Set when the tempo changes along the range.
+    std::optional<SampleGrid> grid{};   // The confirmed tempo it was analyzed with.
+    std::vector<SampleScaleFit> scales{};
 };
+SampleAnalysis analyze_sample(const SampleView&, const SampleContext&, std::stop_token = {});
 SampleAnalysis analyze_sample(const SampleView&, std::stop_token = {});
-// The JSON object documented in docs/engineering/sample-analysis.md.
-void write_sample_analysis(std::ostream&, const SampleAnalysis&);
+std::vector<SamplePhrase> summarize_phrases(const SampleAnalysis&);
+
+// The JSON object documented in docs/engineering/sample-analysis.md. `phrases` writes a page of the phrases in music
+// terms instead of every note and cut.
+struct SamplePage {
+    std::size_t offset{}, limit{};
+};
+inline constexpr std::size_t sample_phrase_page = 128;
+void write_sample_analysis(std::ostream&, const SampleAnalysis&, std::optional<SamplePage> phrases = {});
 
 // In-place transform. The size must be a power of two.
 void signal_fft(std::vector<std::complex<double>>&);

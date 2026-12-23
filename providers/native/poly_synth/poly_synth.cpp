@@ -115,6 +115,7 @@ const InstrumentProvider& poly_synth() {
     static const InstrumentProvider provider = [] {
         InstrumentProvider result{"kj.poly-synth", "Poly Synth", 1, parameters, prepare, validate};
         result.modulation = true;
+        result.written_pitch = [](const DeviceState&) { return true; };
         return result;
     }();
     return provider;

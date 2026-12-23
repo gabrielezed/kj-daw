@@ -273,6 +273,8 @@ inline constexpr std::size_t max_entities = 100'000;
 inline constexpr std::size_t max_project_device_bytes = 16 * 1024 * 1024;
 void validate(const Project& project);
 const AudioAsset* find_asset(const Project&, AudioAssetId);
+// The audio item with this ID and, when asked for, the track that holds it.
+const AudioRegion* find_region(const Project&, AudioRegionId, const Track** owner = nullptr);
 // API-009: exact levels of a frame range of loaded audio, before fades and gains. Reads the asset's
 // multi-resolution peak cache, so the cost grows with the logarithm of the range.
 struct AudioLevels {

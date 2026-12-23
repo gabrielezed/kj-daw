@@ -1048,6 +1048,8 @@ struct Apply {
         created_assets.push_back(id);
     }
     void operator()(const RenameAudioAsset& cmd) { get(project.assets, cmd.asset).name = cmd.name; }
+    void operator()(const SetAssetTempo& cmd) { get(project.assets, cmd.asset).tempo = cmd.tempo; }
+    void operator()(const ClearAssetTempo& cmd) { get(project.assets, cmd.asset).tempo.reset(); }
     void operator()(const RemoveAudioAsset& cmd) { erase(project.assets, cmd.asset); }
     void operator()(const ReattachAudioAsset& cmd) {
         const auto& original = get(project.assets, cmd.asset).metadata;

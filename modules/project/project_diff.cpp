@@ -143,6 +143,9 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "sampleRate", number(asset.metadata.rate));
         Builder::set(e, "channels", number(asset.metadata.channels));
         Builder::set(e, "frames", number(asset.metadata.frames));
+        // One value, so that a merge never mixes the first beat of one tempo with the BPM of another.
+        const auto& tempo = asset.tempo;
+        Builder::set(e, "tempo", json_text(tempo ? number(tempo->milli_bpm) + ':' + number(tempo->first_beat) + ':' + number(tempo->beats_per_bar) : "none"));
     }
     for (const auto& source : project.sources) {
         auto& e = b.add("source", "source:" + number(source.id.value));

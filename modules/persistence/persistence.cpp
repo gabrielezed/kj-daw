@@ -110,6 +110,9 @@ Project read_records(std::istream& stream, unsigned format) {
                 {asset.word(), asset.word(), asset.integer<std::uint64_t>(), asset.integer<unsigned>(),
                  asset.integer<unsigned>(), asset.integer<std::uint64_t>()},
             });
+            // Format 23 appends the confirmed tempo, if any.
+            if (format >= 23 && asset.more())
+                project.assets.back().tempo = AssetTempo{asset.integer<unsigned>(), asset.integer<std::uint64_t>(), asset.integer<unsigned>()};
             asset.end();
         }
     }
@@ -375,7 +378,10 @@ void write_project(std::ostream& stream, const Project& project) {
         emit([&](auto& line) {
             line << "audio-asset " << asset.id.value << ' ' << std::quoted(asset.name) << ' '
                  << media.digest << ' ' << media.media_type << ' ' << media.bytes << ' '
-                 << media.rate << ' ' << media.channels << ' ' << media.frames << '\n';
+                 << media.rate << ' ' << media.channels << ' ' << media.frames;
+            if (const auto& tempo = asset.tempo)
+                line << ' ' << tempo->milli_bpm << ' ' << tempo->first_beat << ' ' << tempo->beats_per_bar;
+            line << '\n';
         });
     }
     for (const auto& point : project.tempos)
