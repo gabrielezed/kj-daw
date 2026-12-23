@@ -41,7 +41,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release" AN
         -P "${CMAKE_CURRENT_SOURCE_DIR}/vst3/check_rt.cmake")
     set_tests_properties(isolation-callback-dependencies PROPERTIES LABELS "audio;vst3")
 endif()
-target_sources(kj-tests PRIVATE vst3/isolation_tests.cpp)
+target_sources(kj-tests PRIVATE vst3/isolation_tests.cpp vst3/editor_protocol_tests.cpp)
 add_test(NAME isolation-protocol COMMAND kj-tests "[isolation]")
 set_tests_properties(isolation-protocol PROPERTIES LABELS "unit;vst3")
 target_sources(kj-tests PRIVATE providers/provider_tests.cpp providers/processor_tests.cpp)

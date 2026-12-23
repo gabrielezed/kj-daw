@@ -14,6 +14,27 @@
 
 namespace kj::ui {
 
+struct EditorRecord {
+    std::uint64_t channel{}, slot{};
+    std::string type;
+    EditorPhase phase{};
+    bool pending{};
+    const char* status() const {
+        switch (phase) {
+            case EditorPhase::opening: return "opening";
+            case EditorPhase::open: return "open";
+            case EditorPhase::unresponsive: return "not responding";
+            case EditorPhase::failed: return "failed";
+        }
+        return "failed";
+    }
+    const char* reason() const {
+        if (phase == EditorPhase::unresponsive) return "Editor did not respond within the deadline";
+        if (phase == EditorPhase::failed) return "Editor unavailable. Uncommitted edits lost";
+        return pending ? "Pending editor changes" : "";
+    }
+};
+
 struct ClipView {
     const Track* track{};
     const MidiClip* clip{};
@@ -339,6 +360,7 @@ public:
     std::function<void()> history_changed = [] {};
     std::function<void()> changed;
     std::function<void(std::span<const Command>)> check_edit = [](auto) {};
+    std::function<std::vector<EditorRecord>()> editors = [] { return std::vector<EditorRecord>{}; };
     std::function<bool()> editor_pending = [] { return false; };
     std::function<void()> require_synchronized = [] {};
 
