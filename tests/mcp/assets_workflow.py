@@ -307,10 +307,12 @@ async def run(args):
             assert binding["category"] == "audio-asset" and binding["required"]
             assert provider["parameters"]
             # DEVICE-001: semantics, conditions, constraints and automation capability reach the agent.
-            assert all(row["description"] and row["automatable"] is False for row in provider["parameters"]), provider
-            assert "AUTO-001" in provider["automation"]["limits"]
+            assert all(row["description"] for row in provider["parameters"]), provider
+            assert provider["automation"]["parameter"] == "instrument:PARAMETER", provider["automation"]
             rows = {row["id"]: row for row in provider["parameters"]}
             if provider["id"] == "kj.sampler":
+                assert rows["tune"]["automatable"] and rows["tune"]["follows"] == "sounding-notes", rows["tune"]
+                assert rows["reverse"]["automatable"] is False, rows["reverse"]
                 assert rows["start"]["constraints"] == [{"relation": "less", "parameter": "end"}], rows["start"]
                 assert {"parameter": "mode", "values": [2]} in rows["loop-start"]["activeWhen"], rows["loop-start"]
             base = status["revision"]
