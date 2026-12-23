@@ -361,6 +361,22 @@ async def run(args):
             assets = page["items"] + tail["items"]
             assert len(assets) == 4 and len({row["digest"] for row in assets}) == 4
             assert all(row["availability"] == "available" for row in assets)
+            # ADR-062: the music in an asset as recorded, without a render.
+            frames = int(assets[1]["frames"])
+            receipt = await tool("analyze_asset", base=base, asset_id=assets[1]["id"],
+                                 frame_range={"start": 0, "end": frames // 2})
+            heard = await finished("analysis", receipt["jobId"])
+            assert heard["source"]["assetId"] == assets[1]["id"] and heard["source"]["revision"] == base, heard
+            sample = heard["sample"]
+            assert sample["algorithm"] == "sample-analysis" and sample["endFrame"] == frames // 2, heard
+            assert sample["notes"]["texture"] in ("single", "unclear", "silent"), heard
+            assert len(sample["notes"]["segments"]) == sample["notes"]["total"] and "render" not in heard, heard
+            assert len(sample["cuts"]["items"]) == sample["cuts"]["total"], heard
+            assert {"key", "phrases", "tempo"} <= sample.keys(), heard
+            await tool("audio_job", kind="analysis", action="release", job_id=receipt["jobId"])
+            await tool("analyze_asset", base=base, asset_id="999999", error="missing")
+            await tool("analyze_asset", base=base, asset_id=assets[1]["id"],
+                       frame_range={"start": 0, "end": frames + 1}, error="invalid")
             assert all(0 < row["levels"]["peak"] <= 1 and len(row["levels"]["channels"]) == row["channels"] for row in assets)
             original = await tool("query", kind="resources", base=base)
             track = original["items"][0]

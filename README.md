@@ -1,8 +1,19 @@
-# KJ
+<p align="center">
+  <img src="apps/desktop/assets/kj-icon.svg" alt="KJ logo" width="144">
+</p>
 
-KJ is a native DAW for making music with an AI agent beside you, not a generator that makes it for you. The musician composes, arranges and mixes in a normal desktop workspace. An agent connected over MCP works on the same open session through the same operations the GUI uses.
+<h1 align="center">KJ</h1>
 
-KJ is pre-release and under active development. The desktop runs on Windows x64. The core and the command-line tool also build on Linux.
+<p align="center"><strong>A native DAW for making music with an AI agent beside you.</strong></p>
+
+> [!WARNING]
+> **KJ is a heavy work in progress.** It is pre-release software that changes every day. Expect bugs, missing features and breaking changes. There is no installer or stable release yet, audio recording is not implemented, and many features still await acceptance testing. Keep backups of any project you care about.
+
+![KJ arrangement view with thirteen tracks of audio regions and MIDI clips](docs/images/arrangement.png)
+
+KJ is not a generator that makes the music for you. The musician composes, arranges and mixes in a normal desktop workspace. An agent connected over MCP works on the same open session through the same operations the GUI uses.
+
+The desktop runs on Windows x64. The core and the command-line tool also build on Linux.
 
 ## What makes it different
 
@@ -12,6 +23,29 @@ KJ is pre-release and under active development. The desktop runs on Windows x64.
 - **Explicit permission.** The musician enables access, sees each connection request and grants read-only or read-and-edit scope. Transport control is a separate scope.
 - **The agent can listen.** It can render a committed revision or an uncommitted candidate and analyze the audio, so it measures the result instead of guessing.
 - **Checkpoints and variants.** Musical versions live next to the project and are reachable from the agent as well as the desktop.
+
+## A look inside
+
+**Mixing.** The Sound Engineer layout docks the mixer under the arrangement, with channel strips, group buses, inserts, pan and automation.
+
+![Sound Engineer layout with the audio asset list, the arrangement and the docked mixer](docs/images/mixer.png)
+
+**Writing.** The Piano Roll opens under the arrangement, with a lane for velocity, pitch bend and MIDI controls.
+
+![Piano Roll showing a four-bar chord progression and its velocity lane](docs/images/piano-roll.png)
+
+**Built-in instruments.** The Sampler slices and loops audio. The Wave Synth layers three oscillators.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/sampler.png" alt="Sampler editor with a drum break waveform and its sample, pitch and playback knobs"></td>
+    <td width="50%"><img src="docs/images/wave-synth.png" alt="Wave Synth editor with the knob panels of its three oscillators"></td>
+  </tr>
+  <tr>
+    <td align="center">Sampler</td>
+    <td align="center">Wave Synth</td>
+  </tr>
+</table>
 
 ## A session with an agent
 
@@ -24,7 +58,9 @@ Setup for Codex and other MCP clients is in the [MCP guide](docs/engineering/mcp
 
 ## What works today
 
-Arrangement with nested tracks, MIDI clips, reusable patterns and a Channel Rack; Piano Roll with a typing keyboard; audio import, regions, takes and fades; tempo and meter maps; a mixer with groups, sends, inserts and automation; built-in Poly Synth and Sampler; VST3 instruments and effects on Windows; recoverable saves and long stereo WAV export. See [current state](docs/agents/current-state.md) for the boundaries.
+This list describes what is implemented, not what is finished.
+
+Arrangement with nested tracks, MIDI clips, reusable patterns and a Channel Rack; Piano Roll with a typing keyboard; audio import, regions, takes and fades; tempo and meter maps; a mixer with groups, sends, inserts and automation; built-in Poly Synth, Wave Synth and Sampler; VST3 instruments and effects on Windows; recoverable saves and long stereo WAV export. See [current state](docs/agents/current-state.md) for the boundaries.
 
 ## Build
 

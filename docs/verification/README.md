@@ -40,6 +40,8 @@ Run `benchmarks/reference-render.ps1` against a known CLI to sample wall-clock p
 
 [Listening analysis validation](listening-analysis-validation.md) independently validates `loudness` (ITU-R BS.1770-4, EBU Tech 3341/3342), `bands` (naive DFT and analytic references) and `stereo` (closed-form cases) for ANALYSIS-001.
 
+[Sample analysis accuracy](sample-analysis.md) measures notes, keys, tempo and phrase cuts of audio assets on rendered instruments, synthetic singing, drum patterns and mixes for #154.
+
 [Production export verification](windows-production-export.md) records the long-form, native and publication evidence. The [pending owner acceptance inventory](owner-acceptance.md) collects practical checks and build references across increments.
 
 [Retained processor foundation](windows-retained-processors.md) records the first fixture and original admission risks.

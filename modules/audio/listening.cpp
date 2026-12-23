@@ -1,4 +1,5 @@
 #include <kj/listening.hpp>
+#include <kj/sample_analysis.hpp>
 #include <kj/timing.hpp>
 
 #include "production_render.hpp"
@@ -16,25 +17,7 @@ extern const ListeningAnalyzer transients_analyzer;
 extern const ListeningAnalyzer onsets_analyzer;
 
 void listening_fft(std::vector<std::complex<double>>& values) {
-    const auto n = values.size();
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        auto bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(values[i], values[j]);
-    }
-    for (std::size_t length = 2; length <= n; length <<= 1) {
-        const auto angle = -2 * std::numbers::pi / static_cast<double>(length);
-        const std::complex<double> step(std::cos(angle), std::sin(angle));
-        for (std::size_t i = 0; i < n; i += length) {
-            std::complex<double> w(1);
-            for (std::size_t k = 0; k < length / 2; ++k, w *= step) {
-                const auto u = values[i + k], v = values[i + k + length / 2] * w;
-                values[i + k] = u + v;
-                values[i + k + length / 2] = u - v;
-            }
-        }
-    }
+    signal_fft(values);
 }
 
 namespace {

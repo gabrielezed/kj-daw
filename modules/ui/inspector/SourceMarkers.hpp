@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../theme/Theme.hpp"
+#include "DeviceControl.hpp"
 
 #include <kj/assets.hpp>
 #include <kj/devices.hpp>
@@ -9,12 +9,23 @@ namespace kj::ui {
 
 // Generic waveform with draggable markers for parameters that declare a position within one
 // audio binding (ParameterDescriptor::binding). It knows nothing about the provider: the
-// descriptor range maps linearly onto the bound source frames.
+// descriptor range maps linearly onto the bound source frames. It can also draw the notes heard in the source and
+// the places that divide it (ADR-062): drag a division to move it, Alt+click to add one, double-click to remove one.
 class SourceMarkers final : public juce::Component {
 public:
     struct Marker {
         const ParameterDescriptor* descriptor;
         double value;
+    };
+    // A note over the waveform, in fractions of the source, at a MIDI pitch.
+    struct Note {
+        double first, last, pitch;
+    };
+
+    // A named stretch, such as a key, in fractions of the source.
+    struct Section {
+        double first, last;
+        juce::String name;
     };
 
     explicit SourceMarkers(Theme& appearance) : theme(appearance) {
@@ -23,13 +34,46 @@ public:
     }
 
     void show(std::shared_ptr<const AudioAssetContent> source, std::vector<Marker> next) {
-        if (source != content) view_first = 0, view_last = 1;
+        if (source != content) view_first = part.first, view_last = part.second;
         content = std::move(source);
         if (!dragging) markers = std::move(next);
         repaint();
     }
 
+    void show_notes(std::vector<Note> next) {
+        notes = std::move(next);
+        repaint();
+    }
+
+    void show_sections(std::vector<Section> next) {
+        sections = std::move(next);
+        repaint();
+    }
+
+    // Without markers, the part that plays: the view opens on it and dims the rest.
+    void show_part(double first, double last) {
+        if (part == std::pair{first, last}) return;
+        part = {first, last};
+        view_first = first, view_last = last;
+        repaint();
+    }
+
+    // Fractions of the source in increasing order. Proposed ones are not part of the project yet.
+    void show_divisions(std::vector<double> places, bool unsaved) {
+        if (dragging) return;
+        divisions = std::move(places);
+        proposed = unsaved;
+        repaint();
+    }
+
+    const std::vector<double>& shown_divisions() const noexcept { return divisions; }
     bool has_markers() const noexcept { return !markers.empty(); }
+
+    // The first region that two markers bound is the part that plays.
+    std::pair<double, double> played() const {
+        const auto regions = pairs();
+        return regions.empty() ? part : std::pair{std::get<0>(regions.front()), std::get<1>(regions.front())};
+    }
 
     void paint(juce::Graphics& g) override {
         const auto area = getLocalBounds().toFloat();
@@ -77,12 +121,36 @@ public:
             g.drawVerticalLine(static_cast<int>(px), wave.getCentreY() - std::clamp(high, -1.0f, 1.0f) * half,
                                wave.getCentreY() - std::clamp(low, -1.0f, 1.0f) * half + 1.0f);
         }
-        // The first region (the played part) stays bright; the rest of the source is dimmed.
-        if (!regions.empty()) {
-            const auto from = x_of(std::get<0>(regions.front())), to = x_of(std::get<1>(regions.front()));
+        // The played part stays bright; the rest of the source is dimmed.
+        {
+            const auto from = x_of(played().first), to = x_of(played().second);
             g.setColour(theme.colors.backdrop.withAlpha(0.62f));
             if (from > area.getX()) g.fillRect(juce::Rectangle<float>(area.getX(), area.getY(), from - area.getX(), area.getHeight()));
             if (to < area.getRight()) g.fillRect(juce::Rectangle<float>(to, area.getY(), area.getRight() - to, area.getHeight()));
+        }
+        paint_notes(g, wave);
+        for (std::size_t i = 0; i < sections.size(); ++i) {
+            const auto left = std::max(area.getX(), x_of(sections[i].first)), right = std::min(area.getRight(), x_of(sections[i].last));
+            if (right <= left) continue;
+            const juce::Rectangle<float> band(left, area.getBottom() - 24, right - left - 1, 13);
+            g.setColour(theme.colors.focus.withAlpha(i % 2 ? 0.28f : 0.45f));
+            g.fillRoundedRectangle(band, 2.0f);
+            text(g, sections[i].name, band.toNearestInt().reduced(4, 0), theme.colors.ink, 10.5f, true, juce::Justification::centred);
+        }
+        for (std::size_t i = 0; i < divisions.size(); ++i) {
+            const auto x = x_of(divisions[i]);
+            if (x < area.getX() - 1 || x > area.getRight() + 1) continue;
+            const bool active = static_cast<int>(markers.size() + i) == (dragging ? dragged : hovered);
+            g.setColour(active ? theme.colors.focus : theme.colors.accent.brighter(proposed ? 0.5f : 0.1f));
+            if (proposed) {
+                constexpr float dashes[]{4.0f, 3.0f};
+                g.drawDashedLine({x, wave.getY(), x, wave.getBottom()}, dashes, 2, active ? 2.0f : 1.5f);
+            } else {
+                g.drawLine(x, wave.getY(), x, wave.getBottom(), active ? 2.0f : 1.5f);
+            }
+            juce::Path handle;
+            handle.addTriangle(x - 4.5f, wave.getY(), x + 4.5f, wave.getY(), x, wave.getY() + 7);
+            g.fillPath(handle);
         }
         for (std::size_t i = 0; i < markers.size(); ++i) {
             const auto x = x_of(fraction(markers[i]));
@@ -114,13 +182,27 @@ public:
     void mouseExit(const juce::MouseEvent&) override { hovered = -1; repaint(); }
 
     void mouseDown(const juce::MouseEvent& event) override {
+        moved = false;
+        if (event.mods.isAltDown() && on_divisions && content) {
+            if (on_drag_start && !proposed) on_drag_start();
+            divisions.insert(std::ranges::upper_bound(divisions, fraction_at(event.position.x)), fraction_at(event.position.x));
+            on_divisions(divisions);
+            return;
+        }
         dragged = nearest(event.position.x);
         dragging = dragged >= 0;
-        if (dragging && on_drag_start) on_drag_start();
+        if (dragging && on_drag_start && !dragged_division()) on_drag_start();
     }
 
     void mouseDrag(const juce::MouseEvent& event) override {
         if (!dragging) return;
+        const bool started = !std::exchange(moved, true);
+        if (const auto division = dragged_division()) {
+            if (started && on_drag_start && !proposed) on_drag_start(); // A click alone changes nothing.
+            divisions[*division] = fraction_at(event.position.x);
+            repaint();
+            return;
+        }
         auto& marker = markers[static_cast<std::size_t>(dragged)];
         marker.value = quantize(*marker.descriptor, fraction_at(event.position.x));
         repaint();
@@ -128,12 +210,26 @@ public:
 
     void mouseUp(const juce::MouseEvent&) override {
         if (!std::exchange(dragging, false)) return;
+        if (dragged_division()) {
+            std::ranges::sort(divisions);
+            if (moved && on_divisions) on_divisions(divisions);
+            return;
+        }
         const auto& marker = markers[static_cast<std::size_t>(dragged)];
         if (on_commit) on_commit(*marker.descriptor, marker.value);
     }
 
-    void mouseDoubleClick(const juce::MouseEvent&) override {
-        view_first = 0, view_last = 1;
+    void mouseDoubleClick(const juce::MouseEvent& event) override {
+        dragging = false;
+        dragged = nearest(event.position.x);
+        if (const auto division = dragged_division(); division && on_divisions) {
+            if (on_drag_start && !proposed) on_drag_start();
+            divisions.erase(divisions.begin() + static_cast<std::ptrdiff_t>(*division));
+            hovered = -1;
+            on_divisions(divisions);
+            return;
+        }
+        view_first = part.first, view_last = part.second;
         repaint();
     }
 
@@ -155,6 +251,7 @@ public:
 
     std::function<void()> on_drag_start;
     std::function<void(const ParameterDescriptor&, double)> on_commit;
+    std::function<void(std::vector<double>)> on_divisions; // Unset when the provider has none.
 
 private:
     Theme& theme;
@@ -162,7 +259,38 @@ private:
     std::vector<Marker> markers;
     double view_first{}, view_last{1};
     int hovered{-1}, dragged{-1};
-    bool dragging{};
+    bool dragging{}, moved{}, proposed{};
+    std::vector<Note> notes;
+    std::vector<Section> sections;
+    std::pair<double, double> part{0.0, 1.0};
+    std::vector<double> divisions;
+
+    std::optional<std::size_t> dragged_division() const {
+        const auto index = static_cast<std::size_t>(std::max(dragged, 0));
+        if (dragged < 0 || index < markers.size() || index - markers.size() >= divisions.size()) return std::nullopt;
+        return index - markers.size();
+    }
+
+    // A small piano roll over the waveform, scaled to the notes it holds.
+    void paint_notes(juce::Graphics& g, juce::Rectangle<float> wave) const {
+        if (notes.empty()) return;
+        const auto [low, high] = std::ranges::minmax(notes, {}, &Note::pitch);
+        const auto middle = (low.pitch + high.pitch) / 2, span = std::max(12.0, high.pitch - low.pitch + 2);
+        const auto height = std::clamp(wave.getHeight() / static_cast<float>(span), 4.0f, 11.0f);
+        for (const auto& note : notes) {
+            const auto left = std::max(wave.getX(), x_of(note.first)), right = std::min(wave.getRight(), x_of(note.last));
+            if (right <= left) continue;
+            const auto y = wave.getCentreY() - static_cast<float>((note.pitch - middle) / span) * (wave.getHeight() - height);
+            const juce::Rectangle<float> bar(left, y - height / 2, std::max(2.0f, right - left - 1), height);
+            g.setColour(theme.colors.backdrop.withAlpha(0.8f));
+            g.fillRoundedRectangle(bar.expanded(1), 2.0f);
+            g.setColour(theme.colors.focus.withAlpha(0.9f));
+            g.fillRoundedRectangle(bar, 2.0f);
+            if (bar.getWidth() >= 24)
+                text(g, note_name(std::clamp(juce::roundToInt(note.pitch), 0, 127)),
+                     bar.withY(bar.getY() - 12).withHeight(12).toNearestInt(), theme.colors.ink, 10, true);
+        }
+    }
 
     static double position(double value) { return std::clamp(value, 0.0, 1.0); }
 
@@ -220,6 +348,10 @@ private:
             const auto d = std::abs(x_of(fraction(markers[i])) - x);
             if (d < distance) distance = d, best = static_cast<int>(i);
         }
+        if (on_divisions)
+            for (std::size_t i = 0; i < divisions.size(); ++i)
+                if (const auto d = std::abs(x_of(divisions[i]) - x); d < distance)
+                    distance = d, best = static_cast<int>(markers.size() + i);
         return best;
     }
 };
