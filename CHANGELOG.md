@@ -4,6 +4,8 @@
 
 - #146: KJ has an icon and a splash screen. The splash shows the current step, such as "Loading plug-ins 3 of 8", and gives way to the main window when the project is ready or KJ has a question. Projects are read and their plug-ins loaded outside the interface thread, so the window no longer freezes; File > Open shows the same progress in the window. Plug-ins that fail or are missing are named. Live requests get `busy` while a project opens.
 
+- Wave Synth: phase modulation from oscillator 2 alone no longer reads unset memory, which could make two renders of the same project differ.
+
 - #150: large VST3 plug-ins no longer stop others from loading. The size of an agent's discovery reply used to limit the parameters of all loaded plug-ins together, so the loading order decided which ones worked. Now each plug-in has its own limit, and a refusal names the plug-in with the used and available amounts. When discovery would be too long, the largest devices keep only `parameterCount` and `parametersOmitted`, and the new `devices.describe` (`kj_query` kind `device_type`) reads one device's parameters in pages or by name ([ADR-060](docs/decisions/0060-device-description-budgets.md)).
 
 - #83: agents can describe the tracks, groups, devices, inserts and routing they want, and KJ makes only the changes that are needed (`project.plan`, `project.apply`, `kj-headless plan`). Applying a description twice changes nothing, and what it leaves out stays. A batch can name what it creates, such as `$lead`, and use the name in later operations ([format](docs/engineering/project-descriptions.md)).
