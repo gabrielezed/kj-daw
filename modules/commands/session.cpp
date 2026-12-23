@@ -428,9 +428,12 @@ struct Apply {
         auto& item = region(cmd.region);
         // Fades stay attached to their timeline ends and shrink to fit a shorter region.
         auto removed_head = cmd.offset > item.offset ? cmd.offset - item.offset : 0;
+        if (cmd.frames > max_audio_asset_samples) throw Error(ErrorCode::invalid, "Audio region exceeds its asset");
         const auto old_end = item.offset + item.frames, new_end = cmd.offset + cmd.frames;
         auto removed_tail = old_end > new_end ? old_end - new_end : 0;
         if (item.reversed) std::swap(removed_head, removed_tail);
+        if (removed_head) removed_head = played_frames(removed_head, item.stretch);
+        if (removed_tail) removed_tail = played_frames(removed_tail, item.stretch);
         item.start = cmd.start;
         // Alternate takes follow the window shift of the active take.
         for (auto& take : item.takes) {
@@ -440,12 +443,13 @@ struct Apply {
         }
         item.offset = cmd.offset;
         item.frames = cmd.frames;
-        item.fade_in = std::min(item.fade_in > removed_head ? item.fade_in - removed_head : 0, item.frames);
-        item.fade_out = std::min(item.fade_out > removed_tail ? item.fade_out - removed_tail : 0, item.frames - item.fade_in);
+        item.fade_in = std::min(item.fade_in > removed_head ? item.fade_in - removed_head : 0, played_frames(item));
+        item.fade_out = std::min(item.fade_out > removed_tail ? item.fade_out - removed_tail : 0, played_frames(item) - item.fade_in);
     }
     void operator()(const SetRegionFades& cmd) {
         auto& item = region(cmd.region);
-        if (cmd.fade_in > item.frames || cmd.fade_out > item.frames - cmd.fade_in)
+        const auto played = played_frames(item);
+        if (cmd.fade_in > played || cmd.fade_out > played - cmd.fade_in)
             throw Error(ErrorCode::invalid, "Fades must fit inside the region without overlapping");
         item.fade_in = cmd.fade_in;
         item.fade_out = cmd.fade_out;
@@ -458,6 +462,21 @@ struct Apply {
         item.muted = cmd.muted;
         item.reversed = cmd.reversed;
         item.colour = cmd.colour;
+    }
+    void operator()(const SetRegionTimePitch& cmd) {
+        auto& item = region(cmd.region);
+        if (cmd.stretch < min_stretch || cmd.stretch > max_stretch || cmd.pitch < -max_region_pitch || cmd.pitch > max_region_pitch)
+            throw Error(ErrorCode::invalid, "Stretch must be 25% to 400% and pitch -2400 to 2400 cents");
+        item.stretch = cmd.stretch;
+        item.pitch = cmd.pitch;
+        // Fades keep their length in time and shrink only to fit.
+        item.fade_in = std::min(item.fade_in, played_frames(item));
+        item.fade_out = std::min(item.fade_out, played_frames(item) - item.fade_in);
+    }
+    void operator()(const SetRegionSpeed& cmd) {
+        if (cmd.pitch < -max_region_pitch || cmd.pitch > max_region_pitch)
+            throw Error(ErrorCode::invalid, "Pitch must be -2400 to 2400 cents");
+        (*this)(SetRegionTimePitch{cmd.region, tape_stretch(cmd.pitch), cmd.pitch});
     }
     void operator()(const SetRegionGroup& cmd) { region(cmd.region).group = cmd.group; }
     void operator()(const AddTake& cmd) {
@@ -513,7 +532,9 @@ struct Apply {
         const auto& asset = region_asset(item.asset);
         const TempoIndex clock(project.tempos, asset.metadata.rate);
         if (cmd.at.value <= item.start.value) throw Error(ErrorCode::invalid, "Split position must be inside the region");
-        const auto cut = clock.frame(cmd.at).value - clock.frame(item.start).value;
+        // The cut falls on a played frame; the source window is divided behind it.
+        const auto played_cut = clock.frame(cmd.at).value - clock.frame(item.start).value;
+        const auto cut = source_frames(played_cut, item.stretch);
         if (cut == 0 || cut >= item.frames) throw Error(ErrorCode::invalid, "Split position must be inside the region");
         // The head keeps the fade-in and the tail the fade-out, each clipped to its part.
         AudioRegion tail = item;
@@ -523,7 +544,7 @@ struct Apply {
         for (auto& take : tail.takes) if (!item.reversed) take.offset += cut;
         tail.frames = item.frames - cut;
         tail.fade_in = 0;
-        tail.fade_out = std::min(item.fade_out, item.frames - cut);
+        tail.fade_out = std::min(item.fade_out, played_frames(tail));
         auto& head = region(cmd.region);
         // A reversed head plays the end of the source window.
         if (head.reversed) {
@@ -531,7 +552,7 @@ struct Apply {
             head.offset += head.frames - cut;
         }
         head.frames = cut;
-        head.fade_in = std::min(head.fade_in, cut);
+        head.fade_in = std::min(head.fade_in, played_frames(head));
         head.fade_out = 0;
         owner->regions.push_back(tail);
     }

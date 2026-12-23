@@ -57,7 +57,7 @@ kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp)
 kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp)
 kj_module(audio modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/wave_export.cpp
-    modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/listening.cpp modules/audio/listening_table.cpp modules/audio/mix_graph.cpp providers/analysis/transients.cpp providers/analysis/onsets.cpp)
+    modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/listening.cpp modules/audio/listening_table.cpp modules/audio/stretch.cpp modules/audio/mix_graph.cpp providers/analysis/transients.cpp providers/analysis/onsets.cpp)
 target_link_libraries(kj_device_contracts PUBLIC kj_foundation)
 target_link_libraries(kj_compatibility PUBLIC kj_device_contracts)
 target_link_libraries(kj_project PUBLIC kj_device_contracts)
@@ -70,6 +70,7 @@ if(WIN32 AND KJ_BUILD_DESKTOP)
 endif()
 target_link_libraries(kj_media PUBLIC kj_project PRIVATE kj_platform Threads::Threads)
 target_link_libraries(kj_persistence PUBLIC kj_project PRIVATE kj_media kj_platform kj_compatibility)
+target_include_directories(kj_audio SYSTEM PRIVATE third_party/signalsmith-stretch)
 target_link_libraries(kj_audio PUBLIC kj_project PRIVATE kj_platform Threads::Threads)
 
 foreach(provider reference_sine poly_synth sampler drive mix limiter distortion step_gate)

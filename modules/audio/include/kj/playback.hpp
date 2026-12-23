@@ -131,9 +131,11 @@ struct PreparedRegion {
     std::uint64_t begin, end;
     std::uint16_t channel;
     std::uint64_t offset{}, frames{};
-    std::uint64_t fade_in{}, fade_out{}; // Asset frames from each end, equal-power.
+    std::uint64_t fade_in{}, fade_out{}; // Played frames from each end, equal-power.
     float gain{1.0f};                    // Item gain; zero when the item is muted.
     bool reversed{};
+    // Audio prepared for a stretched or repitched region. The window then covers these samples instead of the asset's.
+    std::shared_ptr<const std::vector<float>> prepared{};
 };
 
 struct PlaybackPlan {

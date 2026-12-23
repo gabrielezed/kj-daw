@@ -813,9 +813,26 @@ bool Workspace::verify_production(const juce::File& folder) {
                     toggle->setToggleState(true, juce::dontSendNotification);
                     toggle->onClick();
                 }
-                arrangement.item_panel->gain.setValue(-6.0, juce::sendNotificationSync);
+                arrangement.item_panel->gain().setValue(-6.0, juce::sendNotificationSync);
                 const auto edited = state.view.project->tracks[0].regions.front();
                 require(edited.muted && edited.reversed && edited.gain == -600, "Item properties did not apply");
+                {
+                    // CHOP-001: pitch and length are independent, Tape links them, and Fit to bars ends on a bar.
+                    auto& panel = *arrangement.item_panel;
+                    const auto now = [&] { return state.view.project->tracks[0].regions.front(); };
+                    panel.pitch().setValue(3, juce::sendNotificationSync);
+                    require(now().pitch == 300 && now().stretch == unit_stretch, "The pitch knob changed the length");
+                    panel.length().setValue(150, juce::sendNotificationSync);
+                    require(now().pitch == 300 && now().stretch == 1'500'000, "The length knob changed the pitch");
+                    panel.fit.onClick();
+                    const auto end = region_end(*state.view.project, now());
+                    require(MeterIndex(state.view.project->meters).position(end).beat_tick <= 1, "Fit to bars missed the bar");
+                    require(image(panel, folder.getChildFile("item-properties.png"), 2), "Could not capture the item properties");
+                    panel.tape.setToggleState(true, juce::dontSendNotification);
+                    panel.pitch().setValue(-12, juce::sendNotificationSync);
+                    require(now().pitch == -1200 && now().stretch == 2'000'000, "Tape did not link pitch and length");
+                    state.commit({SetRegionTimePitch{item.id, unit_stretch, 0}});
+                }
                 if (auto* box = arrangement.item_panel->findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
                 const auto* media = find_asset(*state.view.project, item.asset);
                 const TempoIndex clock(state.view.project->tempos, media->metadata.rate);

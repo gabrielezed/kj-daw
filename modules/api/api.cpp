@@ -360,6 +360,12 @@ constexpr std::array operations{
         return SetRegionProperties{entity<AudioRegionId>(r), r.integer<int>(), flag(r), flag(r), r.integer<std::uint32_t>()};
     }>("audio-regions.set-properties", "region:audioRegionId gain:i32 muted:u32 reversed:u32 colour:u32"),
     operation<[](Record& r) {
+        return SetRegionTimePitch{entity<AudioRegionId>(r), r.integer<std::uint32_t>(), r.integer<int>()};
+    }>("audio-regions.set-time-pitch", "region:audioRegionId stretch:u32 pitch:i32"),
+    operation<[](Record& r) {
+        return SetRegionSpeed{entity<AudioRegionId>(r), r.integer<int>()};
+    }>("audio-regions.set-speed", "region:audioRegionId pitch:i32"),
+    operation<[](Record& r) {
         return SetRegionGroup{entity<AudioRegionId>(r), r.integer<std::uint32_t>()};
     }>("audio-regions.set-group", "region:audioRegionId group:u32"),
     operation<[](Record& r) {
@@ -472,6 +478,11 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"default\":0,\"silenceValue\":" << silent_gain;
         } else if (key == "pan") {
             out << ",\"unit\":\"permille\",\"minimum\":" << -pan_limit << ",\"maximum\":" << pan_limit << ",\"default\":0";
+        } else if (operation_name.starts_with("audio-regions.") && key == "stretch") {
+            out << ",\"unit\":\"millionths of the source length\",\"minimum\":" << min_stretch << ",\"maximum\":" << max_stretch
+                << ",\"default\":" << unit_stretch;
+        } else if (operation_name.starts_with("audio-regions.") && key == "pitch") {
+            out << ",\"unit\":\"cents\",\"minimum\":" << -max_region_pitch << ",\"maximum\":" << max_region_pitch << ",\"default\":0";
         } else if (key == "colour") {
             out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
         } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||

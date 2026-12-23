@@ -1888,7 +1888,8 @@ juce::var LiveSession::dispatch(const Request& r) {
                         {"fadeIn", static_cast<juce::int64>(region.fade_in)}, {"fadeOut", static_cast<juce::int64>(region.fade_out)},
                         {"gain", region.gain}, {"muted", region.muted}, {"reversed", region.reversed},
                         {"colour", static_cast<juce::int64>(region.colour)}, {"group", static_cast<juce::int64>(region.group)},
-                        {"takeGain", region.take_gain}, {"take", static_cast<juce::int64>(region.take)}, {"takes", takes},
+                        {"takeGain", region.take_gain}, {"stretch", static_cast<juce::int64>(region.stretch)}, {"pitch", region.pitch},
+                        {"playedFrames", number(played_frames(region))}, {"take", static_cast<juce::int64>(region.take)}, {"takes", takes},
                         {"levels", item_levels(project, region)}}));
                 }
                 const auto* lead = t.regions.empty() ? nullptr : &t.regions.front();

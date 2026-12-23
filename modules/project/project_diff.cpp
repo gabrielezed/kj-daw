@@ -191,6 +191,8 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
             Builder::set(r, "colour", number(std::uint64_t{region.colour}));
             Builder::set(r, "group", number(std::uint64_t{region.group}));
             Builder::set(r, "takeGain", number(region.take_gain));
+            Builder::set(r, "stretch", number(std::uint64_t{region.stretch}));
+            Builder::set(r, "pitch", number(region.pitch));
             Builder::set(r, "take", number(std::uint64_t{region.take}));
             for (std::size_t t = 0; t < region.takes.size(); ++t) {
                 const auto& take = region.takes[t];

@@ -237,6 +237,11 @@ Project read_records(std::istream& stream, unsigned format) {
                 for (std::uint32_t i = 0; i < takes; ++i)
                     item.takes.push_back({{record.integer<std::uint64_t>()}, record.integer<std::uint64_t>(), record.integer<int>()});
             }
+            // Format 21 appends stretch and pitch. Regions that play their source unchanged omit them.
+            if (format >= 21 && record.more()) {
+                track->regions.back().stretch = record.integer<std::uint32_t>();
+                track->regions.back().pitch = record.integer<int>();
+            }
         } else if (format >= 8 && kind == "route" && track && !routed) {
             routed = true;
             track->output = {record.integer<std::uint64_t>()};
@@ -444,6 +449,7 @@ void write_project(std::ostream& stream, const Project& project) {
                      << region.gain << ' ' << region.muted << ' ' << region.reversed << ' ' << region.colour << ' ' << region.group << ' ' << region.take_gain << ' ' << region.take << ' '
                      << region.takes.size();
                 for (const auto& take : region.takes) line << ' ' << take.asset.value << ' ' << take.offset << ' ' << take.gain;
+                if (region.stretch != unit_stretch || region.pitch) line << ' ' << region.stretch << ' ' << region.pitch;
                 line << '\n';
             });
         if (track.output.value || track.send.value || track.send_gain)
