@@ -37,6 +37,13 @@ void signal_fft(std::vector<std::complex<double>>& values) {
 }
 
 // Sums to mono, removes the mean and divides rates of 40 kHz and more by a whole factor, to at least 20 kHz.
+std::vector<double> sample::hann(std::size_t size) {
+    std::vector<double> window(size);
+    for (std::size_t i = 0; i < size; ++i)
+        window[i] = 0.5 - 0.5 * std::cos(2 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(size));
+    return window;
+}
+
 Signal sample::prepare(const SampleView& view, std::stop_token stop) {
     const auto& [input, rate, channels, range] = view;
     if (rate == 0 || channels == 0 || input.size() % channels != 0) throw Error(ErrorCode::invalid, "Invalid sample layout");

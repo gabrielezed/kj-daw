@@ -4,7 +4,8 @@ What a recorded sample contains musically: notes, likely keys, phrases, cuts and
 
 | Client | Entry |
 | --- | --- |
-| Desktop | **Analyze** in the Analysis panel under a sampler's waveform, over the played part |
+| Desktop, Sampler | **Analyze** in the Analysis panel under a sampler's waveform, over the played part |
+| Desktop, audio items | **Analyze** in Item Properties (F2), over the part of the recording that the item plays. No instrument is needed |
 | Live | `analysis.asset`: `baseRevision assetId full\|frames [startFrame endFrame]`, then the [analysis job methods](render-analysis.md#live-methods) |
 | MCP | `kj_analyze_asset`, then `kj_audio_job` with kind analysis |
 | Headless | `kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME]` |
@@ -18,13 +19,23 @@ The live job result holds `source` (session, revision and asset) and `sample`. E
 | `notes.texture` | `single`: one clear pitch for at least half of the sounding time. `unclear`: chords, several voices, noise or percussion; no segments are listed. `silent` |
 | `notes.pitchedPercent`, `notes.tuningCents` | Share of the sounding time with one clear pitch, and the offset the notes share from A4 = 440 Hz |
 | `notes.segments` | Contiguous `note`, `unpitched` and `silent` parts. A note adds `note` (MIDI), `cents`, `frequencyHz` (median) and `confidence` (0 to 100, how periodic the sound is) |
-| `key.candidates` | Up to six keys, best first: `name`, `tonic` (0 is C), `scale` and `score` (0 to 100, how well the pitch classes fit). Empty without pitched sound or a fitting key |
-| `key.ambiguous`, `key.tuningCents` | True when the second key is within 10 points of the first; the offset from A4 = 440 Hz |
+| `key.candidates` | Up to six keys, best first: `name`, `tonic` (0 is C), `scale` and `score` (0 to 100, how well the key fits). Empty without pitched sound or a fitting key |
+| `key.scores` | The scores of all 24 keys: C to B major, then C to B minor. Moving the audio up by n semitones moves each score n places within its scale. Empty without candidates |
+| `key.ambiguous`, `key.tuningCents` | True when the second key is close to the first: within 10 points, or up to 20 for a melody of fewer than 24 notes; the offset from A4 = 440 Hz |
+| `key.sections` | Contiguous stretches with one key each: `startFrame`, `endFrame`, `name`, `tonic`, `scale`, `score` and `ambiguous`. More than one means that the key seems to change |
 | `phrases` | Sounding stretches with at least 150 ms of pause between them |
 | `cuts.items` | `frame`, `kind` (`phrase` or `note`) and `strength`: 50 to 100 for a phrase, growing with the pause, below 50 for a note or attack |
 | `tempo.candidates` | Up to three: `bpm`, `confidence` (0 to 100, how regularly attacks repeat), `firstBeatFrame` and `loopBeats`, the length in beats when the range holds whole 4/4 bars, or null |
 
-Lists carry `total` and `truncated`. Limits: 300 seconds, 2,048 segments and 1,024 cuts. Notes shorter than 60 ms are not reported, and up to 50 ms of unpitched sound right before a note, such as a consonant, belongs to it. A part is silent below -60 dBFS or 50 dB under the loudest moment. A pause lies 30 dB under the loud parts, or just above louder background noise.
+Lists carry `total` and `truncated`. Limits: 600 seconds, 2,048 segments and 1,024 cuts. Notes shorter than 60 ms are not reported, and up to 50 ms of unpitched sound right before a note, such as a consonant, belongs to it. A part is silent below -60 dBFS or 50 dB under the loudest moment. A pause lies 30 dB under the loud parts, or just above louder background noise.
+
+## How the key is found
+
+A single voice or melody is judged by its notes over time: how long each pitch class sounds, on which notes phrases and long notes come to rest, how the melody ends, and falls from the fifth to the tonic. Later rests count more. Chords and mixes have no separate notes, so only the time each pitch class sounds counts there. Longer material gives a safer answer: a whole song is usually enough, a few seconds often fit several keys. A stretch of its own needs at least 5 seconds, and a move to a relative key, which shares every note, is not split.
+
+## Using it on an audio item
+
+Item Properties shows the notes and key stretches as the item plays them, with its pitch and length applied. **Match Key** beside the chosen key and scale sets the item's pitch with `audio-regions.set-time-pitch` in one undo step. An agent does the same: analyze the asset over the item's source frames, choose the change of at most 6 semitones with the best entry of `key.scores` for the target, and set it as the item's pitch in cents.
 
 ## Using it in the Sampler
 

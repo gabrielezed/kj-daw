@@ -4,7 +4,7 @@ Evidence for [ADR-062](../decisions/0062-sample-analysis.md), algorithm `sample-
 
 ## In the test suite
 
-`tests/unit/sample_analysis.cpp` plays a generated melody of eight notes at 8, 44.1, 48 and 96 kHz: every note is found within 0.1 semitone and 50 ms at both ends. A vibrato of half a semitone each way stays one note. Four generated chords and noise report no notes. The same file checks known keys, an ambiguous fifth, phrase cuts, loops at 92, 120 and 140 BPM, limits and cancellation.
+`tests/unit/sample_analysis.cpp` plays a generated melody of eight notes at 8, 44.1, 48 and 96 kHz: every note is found within 0.1 semitone and 50 ms at both ends. A vibrato of half a semitone each way stays one note. Four generated chords and noise report no notes. The same file checks known keys, an ambiguous fifth, melodies on the same notes that rest on C or on A, a change of key, phrase cuts, loops at 92, 120 and 140 BPM, limits and cancellation.
 
 ## Notes: rendered instruments
 
@@ -38,14 +38,44 @@ Major, minor, seventh and power chords from piano, strings, organ, guitar and sa
 
 ## Keys
 
+### Folk songs
+
+480 songs of the Essen folk song collection (as distributed with music21 9.3.0), whose encodings name the tonic. The scale is read from the thirds above it. Each is rendered as a bare melody with a voice "ooh", clarinet, violin or trumpet patch, in a random transposition. Weights were tuned on one half; the numbers are from the other 240.
+
+| Material | Songs | Right key first | In the first three | `ambiguous` | Wrong first without `ambiguous` |
+| --- | --- | --- | --- | --- | --- |
+| All | 240 | 90% | 97% | 25% | 0.8% |
+| Major | 133 | 96% | 100% | 14% | 0% |
+| Minor | 107 | 83% | 94% | 37% | 1.9% |
+
+Pitch classes alone, the method before this one, gave 53%, 80% and 10.8% wrong without warning. That was measured on the tuning half. 1.7% of the songs were split into sections although the collection names one key.
+
+### Fragments
+
+Excerpts of the same held-out songs, scored against the key of the whole song. Some passages really are in another key, which these numbers count as errors.
+
+| Length | Excerpts | Right key first | In the first three | `ambiguous` | Wrong first without `ambiguous` |
+| --- | --- | --- | --- | --- | --- |
+| 5 s | 110 | 48% | 75% | 77% | 14% |
+| 10 s | 98 | 66% | 86% | 59% | 7% |
+| 20 s | 44 | 52% | 75% | 50% | 20% |
+
+A key heard in a fragment is a hint, and `ambiguous` does not catch every error.
+
+### Changes of key
+
+Forty pairs of songs joined into one file. Of 33 pairs in unrelated keys, 26 were split, all within 2 s of the change, and 21 had both keys right. One of 3 pairs a fifth apart was split. None of 4 pairs in the same or a relative key was.
+
+### Known tunes
+
 Ten known tunes (five major, five minor) in random keys, rendered with piano, organ, violin, flute, choir, bass, strings and a saw lead.
 
 | Material | Files | Right key first | In the first two | In the first three | Wrong first without `ambiguous` |
 | --- | --- | --- | --- | --- | --- |
-| Melody alone | 80 | 69% | 83% | 91% | 7.5% |
+| Melody alone | 80 | 70% | 83% | 86% | 5% |
 | Melody with four chords | 60 | 97% | 100% | 100% | 0% |
 
-`ambiguous` was set for 50% of the melodies and 12% of the harmonized ones. Every wrong major tune was heard in the key a fifth above. Minor tunes were mostly heard there or in a relative major, and the Dorian "Drunken Sailor" fits neither profile well. White noise and three drum loops report no key.
+These excerpts are short. "Für Elise" and the Dorian "Drunken Sailor" cause most of the errors; the second fits neither scale. White noise and three drum loops report no key.
 
 ## Tempo
 
@@ -72,7 +102,7 @@ Reverberation hides pauses of 300 ms and less. On the six drum patterns, 115 of 
 
 ## Desktop
 
-`KJ --verify-sample-ui` (CTest `sample-analysis-desktop-workflow`) analyzes a melody of two phrases, edits and applies the proposed cuts, moves an applied cut, matches a key and undoes each step. PASS on a Linux debug build under Xvfb.
+`KJ --verify-sample-ui` (CTest `sample-analysis-desktop-workflow`) analyzes a melody of two phrases, edits and applies the proposed cuts, moves an applied cut, matches a key and undoes each step. It then analyzes an audio item that moves from C to C# major, finds both sections, and sets the item's pitch with Match Key. PASS on a Linux debug build under Xvfb.
 
 ## Not run
 

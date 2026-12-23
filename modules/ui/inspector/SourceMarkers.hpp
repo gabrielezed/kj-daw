@@ -22,13 +22,19 @@ public:
         double first, last, pitch;
     };
 
+    // A named stretch, such as a key, in fractions of the source.
+    struct Section {
+        double first, last;
+        juce::String name;
+    };
+
     explicit SourceMarkers(Theme& appearance) : theme(appearance) {
         setWantsKeyboardFocus(false);
         setRepaintsOnMouseActivity(true);
     }
 
     void show(std::shared_ptr<const AudioAssetContent> source, std::vector<Marker> next) {
-        if (source != content) view_first = 0, view_last = 1;
+        if (source != content) view_first = part.first, view_last = part.second;
         content = std::move(source);
         if (!dragging) markers = std::move(next);
         repaint();
@@ -36,6 +42,19 @@ public:
 
     void show_notes(std::vector<Note> next) {
         notes = std::move(next);
+        repaint();
+    }
+
+    void show_sections(std::vector<Section> next) {
+        sections = std::move(next);
+        repaint();
+    }
+
+    // Without markers, the part that plays: the view opens on it and dims the rest.
+    void show_part(double first, double last) {
+        if (part == std::pair{first, last}) return;
+        part = {first, last};
+        view_first = first, view_last = last;
         repaint();
     }
 
@@ -53,7 +72,7 @@ public:
     // The first region that two markers bound is the part that plays.
     std::pair<double, double> played() const {
         const auto regions = pairs();
-        return regions.empty() ? std::pair{0.0, 1.0} : std::pair{std::get<0>(regions.front()), std::get<1>(regions.front())};
+        return regions.empty() ? part : std::pair{std::get<0>(regions.front()), std::get<1>(regions.front())};
     }
 
     void paint(juce::Graphics& g) override {
@@ -102,14 +121,22 @@ public:
             g.drawVerticalLine(static_cast<int>(px), wave.getCentreY() - std::clamp(high, -1.0f, 1.0f) * half,
                                wave.getCentreY() - std::clamp(low, -1.0f, 1.0f) * half + 1.0f);
         }
-        // The first region (the played part) stays bright; the rest of the source is dimmed.
-        if (!regions.empty()) {
-            const auto from = x_of(std::get<0>(regions.front())), to = x_of(std::get<1>(regions.front()));
+        // The played part stays bright; the rest of the source is dimmed.
+        {
+            const auto from = x_of(played().first), to = x_of(played().second);
             g.setColour(theme.colors.backdrop.withAlpha(0.62f));
             if (from > area.getX()) g.fillRect(juce::Rectangle<float>(area.getX(), area.getY(), from - area.getX(), area.getHeight()));
             if (to < area.getRight()) g.fillRect(juce::Rectangle<float>(to, area.getY(), area.getRight() - to, area.getHeight()));
         }
         paint_notes(g, wave);
+        for (std::size_t i = 0; i < sections.size(); ++i) {
+            const auto left = std::max(area.getX(), x_of(sections[i].first)), right = std::min(area.getRight(), x_of(sections[i].last));
+            if (right <= left) continue;
+            const juce::Rectangle<float> band(left, area.getBottom() - 24, right - left - 1, 13);
+            g.setColour(theme.colors.focus.withAlpha(i % 2 ? 0.28f : 0.45f));
+            g.fillRoundedRectangle(band, 2.0f);
+            text(g, sections[i].name, band.toNearestInt().reduced(4, 0), theme.colors.ink, 10.5f, true, juce::Justification::centred);
+        }
         for (std::size_t i = 0; i < divisions.size(); ++i) {
             const auto x = x_of(divisions[i]);
             if (x < area.getX() - 1 || x > area.getRight() + 1) continue;
@@ -202,7 +229,7 @@ public:
             on_divisions(divisions);
             return;
         }
-        view_first = 0, view_last = 1;
+        view_first = part.first, view_last = part.second;
         repaint();
     }
 
@@ -234,6 +261,8 @@ private:
     int hovered{-1}, dragged{-1};
     bool dragging{}, moved{}, proposed{};
     std::vector<Note> notes;
+    std::vector<Section> sections;
+    std::pair<double, double> part{0.0, 1.0};
     std::vector<double> divisions;
 
     std::optional<std::size_t> dragged_division() const {

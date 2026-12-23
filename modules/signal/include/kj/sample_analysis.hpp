@@ -18,7 +18,7 @@
 namespace kj {
 
 inline constexpr unsigned sample_analysis_version = 1;
-inline constexpr unsigned sample_analysis_max_seconds = 300;
+inline constexpr unsigned sample_analysis_max_seconds = 600;
 inline constexpr std::size_t sample_analysis_max_segments = 2048, sample_analysis_max_cuts = 1024;
 inline constexpr double sample_notes_lowest_hz = 40, sample_notes_highest_hz = 2100;
 
@@ -63,13 +63,21 @@ enum class SampleScale { major, minor };
 struct SampleKey {
     int tonic; // 0 is C
     SampleScale scale;
-    double score; // How well the sounding pitch classes match this key, from 0 to 100.
+    double score; // How much evidence supports this key, from 0 to 100.
 };
+// A stretch in one key. A sample that changes key has several.
+struct SampleKeySection {
+    FrameRange frames;
+    SampleKey key;
+    bool ambiguous;
+};
+// Evidence from the whole range: how long each pitch class sounds and, for a melody, where its phrases come to rest.
 struct SampleKeys {
-    std::array<double, 12> weights{}; // Share of each pitch class from C, summing to 1. All zero without pitch.
-    double tuning{};                  // Offset from A4 = 440 Hz in cents.
-    std::vector<SampleKey> candidates; // Best first. Empty when the sound has no clear pitch classes.
-    bool ambiguous{};                  // The second candidate is about as good as the first.
+    std::array<double, 24> scores{}; // Every key from C: major, then minor.
+    double tuning{};                 // Offset from A4 = 440 Hz in cents.
+    std::vector<SampleKey> candidates;      // Best first. Empty when the sound has no clear pitch classes.
+    bool ambiguous{};                       // The second candidate is about as good as the first.
+    std::vector<SampleKeySection> sections; // Contiguous. Empty without candidates.
 };
 SampleKeys detect_sample_keys(const SampleView&, std::stop_token = {});
 std::string sample_key_name(int tonic, SampleScale);

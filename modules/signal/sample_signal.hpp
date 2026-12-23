@@ -38,6 +38,7 @@ struct Signal {
     }
 };
 
+std::vector<double> hann(std::size_t size);
 Signal prepare(const SampleView&, std::stop_token);
 std::vector<double> levels(const Signal&, std::stop_token); // dBFS per frame
 double silence_level(const std::vector<double>& levels);
