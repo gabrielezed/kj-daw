@@ -141,6 +141,10 @@ if(WIN32)
     set_source_files_properties("${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
         PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
 endif()
+# The notices of code compiled into KJ travel with it.
+add_custom_command(TARGET kj-desktop POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/third_party/signalsmith-stretch/licenses"
+            "$<TARGET_FILE_DIR:kj-desktop>/licenses/signalsmith" VERBATIM)
 add_custom_command(TARGET kj-desktop POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${PROJECT_SOURCE_DIR}/tests/fixtures/evening-desktop.kj"
