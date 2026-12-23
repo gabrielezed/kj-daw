@@ -224,7 +224,7 @@ At the same frame, note-offs arrive before note-ons.
 4. The host passes a sorted list of `{offset, index, value}` with the note events, one point per lane every 32 frames, aligned to absolute frames. Processors that do not support it keep block-rate delivery.
 5. Assigning another instrument keeps no lane that the new one lacks, and reports what was dropped.
 
-Pitch bend and controllers stay in MIDI-004. When they exist they become matrix sources.
+Pitch bend and controllers of a source ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)) become matrix sources.
 
 These changes touch public or persistent contracts, so each needs a decision record before code.
 

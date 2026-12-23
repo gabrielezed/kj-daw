@@ -1078,6 +1078,22 @@ bool Workspace::verify_production(const juce::File& folder) {
                     require(state.view.project->master_automation.empty(), "The master lane edit did not undo");
                     arrangement.reveal(owner);
                 }
+                {
+                    // #80: the lane menu offers the parameters of the track's instrument, in their own units.
+                    const auto base = state.view.revision;
+                    state.commit({AssignInstrument{owner, "kj.sampler"}});
+                    state.commit({SetAutomation{owner.value, {}, "instrument:tune", {{{0}, 0}, {{4 * ticks_per_quarter}, 12'000}}}});
+                    const Arrangement::AutomationTarget tune{{}, "instrument:tune"};
+                    const Arrangement::AutomationChannel channel(state.view.project->tracks.front());
+                    require(arrangement.automation_label(channel, tune) == "Sampler: Transpose" &&
+                            arrangement.automation_text(channel, tune, 12'000).startsWith("12"),
+                            "The instrument lane has no name or unit");
+                    require(image(arrangement, run.getChildFile("automation-instrument.png"), 2), "Instrument lane capture failed");
+                    dispatch(undo);
+                    dispatch(undo);
+                    require(state.view.revision > base && state.view.project->tracks.front().automation.size() == 1,
+                            "The instrument lane did not undo");
+                }
                 dispatch(automation_lanes_view);
                 require(!arrangement.automation_lanes, "Automation lanes did not close");
                 dispatch(undo);
@@ -1096,6 +1112,39 @@ bool Workspace::verify_production(const juce::File& folder) {
                         "The Piano Roll did not replace the docked mixer");
                 require(roll.getHeight() >= getHeight() * 2 / 5, "The Piano Roll did not open large");
                 require(image(*this, run.getChildFile("piano-focus.png"), 1), "Piano Roll focus capture failed");
+                {
+                    // #80: the strip below the notes draws pitch bend and controllers through the public operation.
+                    const auto revision = state.view.revision;
+                    const auto lanes = [&] { return state.selection.editing(*state.view.project).source->controls; };
+                    state.commit({AddNote{focus, {{0}, {2 * ticks_per_quarter}, 48, 100}}});
+                    roll.show_control(control_pitch_bend);
+                    const auto x = [&](std::int64_t tick) { return keyboard_width + juce::roundToInt(roll.timeline.x(tick)); };
+                    const auto top = roll.getHeight() - velocity_height, middle = top + velocity_height / 2;
+                    const juce::Point<int> from{x(ticks_per_quarter), middle}, to{x(ticks_per_quarter), top + 6};
+                    roll.mouseDown(mouse(roll, from));
+                    roll.mouseDrag(mouse(roll, to, 1, from, true));
+                    roll.mouseUp(mouse(roll, to, 1, from, true));
+                    require(state.view.revision == revision + 2 && lanes().size() == 1 && lanes().front().points ==
+                                std::vector<AutomationPoint>{{{0}, 0}, {{ticks_per_quarter}, pitch_bend_limit - 1}},
+                            "Dragging in the pitch bend strip did not draw a bend from rest");
+                    const juce::Point<int> low{x(2 * ticks_per_quarter), middle}, segment{x(ticks_per_quarter / 2), middle};
+                    roll.mouseDown(mouse(roll, low));
+                    roll.mouseUp(mouse(roll, low));
+                    require(lanes().front().points.size() == 3 && lanes().front().points.back().value == 0,
+                            "A click in the middle of the strip did not return the bend to rest");
+                    roll.mouseDown(mouse(roll, segment, 1, {}, false, juce::ModifierKeys::shiftModifier));
+                    roll.mouseDrag(mouse(roll, segment.translated(0, 30), 1, segment, true, juce::ModifierKeys::shiftModifier));
+                    roll.mouseUp(mouse(roll, segment.translated(0, 30), 1, segment, true, juce::ModifierKeys::shiftModifier));
+                    require(lanes().front().points.front().curve == 30, "Shift+drag did not bend the pitch bend segment");
+                    require(image(*this, run.getChildFile("piano-pitch-bend.png"), 2), "Pitch bend strip capture failed");
+                    roll.mouseDown(mouse(roll, low, 2));
+                    roll.mouseUp(mouse(roll, low, 2));
+                    require(lanes().front().points.size() == 2, "A double-click did not remove the bend point");
+                    roll.controls.clear(*state.selection.editing(*state.view.project).source);
+                    require(lanes().empty(), "The pitch bend lane was not cleared");
+                    roll.show_control({});
+                    while (state.view.revision > revision && !state.selection.editing(*state.view.project).source->notes.empty()) dispatch(undo);
+                }
                 dispatch(piano_view);
                 require(!roll.isVisible() && mixer.isVisible(), "Closing the Piano Roll did not restore the mixer");
                 state.selection.choose(drums, {}, false);

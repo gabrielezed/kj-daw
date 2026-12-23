@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 21
+RECORDS = """KJ-PROJECT 22
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40
@@ -11,6 +11,11 @@ meter 2 0 4 4
 marker 14 "Drop A" 960 1920
 source 1 "Phrase" 1920
 note 3 0 480 60 100
+control cc11
+point 0 90
+control pitch-bend
+point 0 0 30
+point 960 -8192
 track 4 "Lead" -300 250 1 0 "kj.sampler" 2 1 0
 parameter root i:57
 parameter level f:-3.5
@@ -41,7 +46,10 @@ def reads():
         "tempos": [{"id": "1", "start": 0, "milliBpm": 120000, "ramp": False}],
         "meters": [{"id": "2", "start": 0, "numerator": 4, "denominator": 4}],
         "markers": [{"id": "14", "name": "Drop A", "start": 960, "length": 1920}],
-        "sources": [{"id": "1", "name": "Phrase", "length": 1920}],
+        "sources": [{"id": "1", "name": "Phrase", "length": 1920, "controls": ["cc11", "pitch-bend"]}],
+        "source_controls": {"1": [{"control": "cc11", "tick": 0, "value": 90, "curve": 0},
+                                  {"control": "pitch-bend", "tick": 0, "value": 0, "curve": 30},
+                                  {"control": "pitch-bend", "tick": 960, "value": -8192, "curve": 0}]},
         "source_notes": {"1": [{"id": "3", "start": 0, "duration": 480, "pitch": 60, "velocity": 100}]},
         "resources": [{"id": "4", "name": "Lead", "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False},
                        "instrument": {"deviceType": "kj.sampler", "schema": 2, "opaqueBytes": 0,
@@ -96,7 +104,7 @@ class FieldCoverageTests(unittest.TestCase):
         self.assertEqual(compare(RECORDS, public), ["tempo 1 ramp: stored False, read True"])
 
     def test_unknown_records_and_new_fields_fail(self):
-        problems = compare(RECORDS.replace("end\n", "scene 1 \"Intro\"\nend\n"), reads())
+        problems = compare(RECORDS.replace("\nend\n", "\nscene 1 \"Intro\"\nend\n"), reads())
         self.assertEqual(problems, ["persistent record 'scene' has no public-read mapping"])
         problems = compare(RECORDS.replace("meter 2 0 4 4", "meter 2 0 4 4 1"), reads())
         self.assertEqual(problems, ["meter has 5 fields, the coverage table expects 4"])

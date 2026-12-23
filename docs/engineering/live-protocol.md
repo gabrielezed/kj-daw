@@ -69,6 +69,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `midi.notes.list` | `revision clipId offset limit` | Read. The clip's source note `id`, source-relative `start`, `duration`, `pitch` and `velocity`. |
 | `sources.list` | `revision offset limit` | Read. Source `id`, `name`, `length`, reference count `uses` including lane bindings, and `noteCount`. |
 | `sources.notes.list` | `revision sourceId offset limit` | Read. Same source note records, including unplaced sources. |
+| `sources.controls.list` | `revision sourceId offset limit` | Read. MIDI control points of a source, one row per point: `control` (`pitch-bend`, `pressure` or `cc0` to `cc119`), `tick`, `value` and `curve`. `sources.list` names the controls each source has. |
 | `tempo.list` | `revision offset limit` | Read. Tempo point `id`, absolute `start`, `milliBpm` and `ramp` (true when a linear ramp runs from this point to the next, set by `tempo.set-ramp`). |
 | `meter.list` | `revision offset limit` | Read. Meter point `id`, absolute `start`, `numerator`, `denominator`. |
 | `markers.list` | `revision offset limit` | Read. Markers in project order: `id`, `name`, absolute `start` and `length` in ticks. Length 0 is a point marker, otherwise a [named section](../decisions/0052-named-sections.md). |

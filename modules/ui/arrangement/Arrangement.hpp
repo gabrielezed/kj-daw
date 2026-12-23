@@ -844,6 +844,9 @@ public:
         return false;
     }
 
+    juce::String automation_label(const AutomationChannel&, const AutomationTarget&) const;
+    juce::String automation_text(const AutomationChannel&, const AutomationTarget&, int value) const;
+
 private:
     WorkspaceState& state;
     Theme& theme;
@@ -1393,8 +1396,6 @@ private:
     const ParameterDescriptor* automation_descriptor(const AutomationChannel&, const AutomationTarget&) const;
     AutomationBounds automation_bounds(const AutomationChannel&, const AutomationTarget&) const;
     int automation_default(const AutomationChannel&, const AutomationTarget&) const;
-    juce::String automation_label(const AutomationChannel&, const AutomationTarget&) const;
-    juce::String automation_text(const AutomationChannel&, const AutomationTarget&, int value) const;
     float automation_y(int value, AutomationBounds bounds, EnvelopeBox) const;
     int automation_value_at(int y, AutomationBounds bounds, EnvelopeBox) const;
     void paint_automation(juce::Graphics&, const Palette&, const Track&, int lane) const;
