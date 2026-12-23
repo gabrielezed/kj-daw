@@ -433,7 +433,7 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
 var with_versions(var data) {
     auto& out = *data.getDynamicObject();
     for (const auto* key : {"timingVersion", "productionVersion", "deviceVersion", "assetVersion",
-                            "patternVersion", "routingVersion", "hostingVersion", "historyVersion", "methodSchemaVersion"})
+                            "patternVersion", "routingVersion", "hostingVersion", "editorVersion", "historyVersion", "methodSchemaVersion"})
         out.setProperty(key, 1);
     return data;
 }
@@ -1553,6 +1553,13 @@ juce::var LiveSession::dispatch(const Request& r) {
                 {"faults", number(h.faults)}, {"underruns", number(h.underruns)}, {"restartable", h.restartable}}));
         result.getDynamicObject()->setProperty("hostingVersion", 1);
         result.getDynamicObject()->setProperty("hosting", records);
+        juce::Array<var> editors;
+        for (const auto& editor : state.editors())
+            editors.add(object({{"channelId", number(editor.channel)}, {"slotId", number(editor.slot)},
+                {"type", juce::String(editor.type)}, {"state", editor.status()},
+                {"reason", editor.reason()}, {"pending", editor.pending}}));
+        result.getDynamicObject()->setProperty("editorVersion", 1);
+        result.getDynamicObject()->setProperty("editors", editors);
         return result;
     };
     if (r.method == permissions)

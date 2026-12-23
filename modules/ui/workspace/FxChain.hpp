@@ -22,10 +22,14 @@ public:
 
     void refresh_hosts() {
         const auto* chain = slots();
+        const auto editors = state.editors();
         const auto records = hosting ? hosting() : std::vector<HostingRecord>{};
         bool layout_changed = false;
         for (std::size_t i = 0; i < rows.size(); ++i) {
             auto& row = rows[i];
+            if (chain && i < chain->size())
+                layout_changed |= row.editor.update(editors, owner, (*chain)[i].id.value);
+            else row.editor.setVisible(false);
             const auto match = std::ranges::find_if(records, [&](const HostingRecord& record) {
                 return chain && i < chain->size() && record.channel == owner && record.slot == (*chain)[i].id &&
                        record.type == (*chain)[i].type && *record.reason;
@@ -71,6 +75,11 @@ public:
             auto& row = rows[i];
             addChildComponent(row.power);
             addChildComponent(row.name);
+            addChildComponent(row.editor);
+            row.editor.onClick = [this, i] {
+                const auto* chain = slots();
+                if (chain && i < chain->size() && open_editor) open_editor(owner, (*chain)[i].id);
+            };
             addChildComponent(row.restart);
             row.restart.onClick = [this, i] {
                 const auto fault = rows[i].fault;
@@ -124,7 +133,7 @@ public:
         base = state.view.revision;
         generation = state.generation;
         if (!chain) {
-            for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); row.restart.setVisible(false); }
+            for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); row.editor.setVisible(false); row.restart.setVisible(false); }
             return false;
         }
         heading.setText("FX  /  " + juce::String(label()), juce::dontSendNotification);
@@ -190,6 +199,7 @@ public:
             row.power.setBounds(line.removeFromLeft(44));
             line.removeFromLeft(4);
             if (row.restart.isVisible()) row.restart.setBounds(line.removeFromRight(112).reduced(3, 0));
+            if (row.editor.isVisible()) row.editor.setBounds(line.removeFromRight(126).reduced(3, 0));
             row.name.setBounds(line);
         }
         area.removeFromTop(6);
@@ -209,6 +219,7 @@ private:
     struct Row {
         juce::TextButton power, name;
         RestartSwitch restart;
+        EditorSwitch editor;
         std::optional<HostingRecord> fault;
     };
     WorkspaceState& state;

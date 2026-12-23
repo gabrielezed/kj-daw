@@ -29,6 +29,8 @@ public:
         scroll.setScrollBarsShown(true, false);
         type.setTitle("Instrument type");
         addAndMakeVisible(original);
+        addChildComponent(editor_status);
+        editor_status.onClick = [this] { if (open_original) open_original(track); };
         original.onClick = [this] { if (open_original) open_original(track); };
         type.onChange = [this] {
             if (type.getSelectedId() == audio_only_item) {
@@ -48,6 +50,8 @@ public:
     }
 
     void refresh_host(std::span<const HostingRecord> records) {
+        editor_status.update(state.editors(), track.value, 0);
+        original.setVisible(original_available && !editor_status.isVisible());
         const auto item = std::ranges::find_if(records, [&](const auto& entry) {
             return entry.channel == track.value && !entry.slot.value && *entry.reason;
         });
@@ -143,7 +147,9 @@ public:
         }
         preview.setEnabled(playable);
         reset.setVisible(provider && !provider->sparse_parameters && !provider->parameters.empty());
-        original.setVisible(provider && has_original && has_original(provider));
+        original_available = provider && has_original && has_original(provider);
+        editor_status.update(state.editors(), track.value, 0);
+        original.setVisible(original_available && !editor_status.isVisible());
         for (auto& field : fields) {
             if (const auto* value = device_value(effective, field->descriptor.id)) field->update(*value);
         }
@@ -183,6 +189,7 @@ public:
         preview.setBounds(footer.removeFromRight(92));
         reset.setBounds(footer.removeFromLeft(reset.isVisible() ? 112 : 0));
         original.setBounds(footer.removeFromLeft(140));
+        editor_status.setBounds(original.getBounds());
         bounds.removeFromBottom(4);
         scroll.setBounds(bounds);
         auto width = bounds.getWidth();
@@ -206,6 +213,8 @@ public:
 private:
     std::optional<HostingRecord> fault;
     RestartSwitch restart_button;
+    EditorSwitch editor_status;
+    bool original_available{};
     juce::TextButton original{"Open plugin editor"};
     struct Gesture { TrackId target; Revision base; std::uint64_t generation; };
     struct Field {

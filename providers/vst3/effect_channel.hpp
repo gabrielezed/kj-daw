@@ -74,6 +74,7 @@ class Reservation {
     inline static std::atomic<unsigned> used{};
 public:
     static constexpr unsigned limit = 128;
+    static unsigned count() noexcept { return used.load(); }
     Reservation() {
         if (used.fetch_add(1) >= limit) {
             --used;
@@ -112,18 +113,20 @@ struct Peer {
         : Peer(entry, state, ProcessorSetup{48000, frames_limit, 2, offline}, false, true, editor) {}
 
     Peer(const ScanEntry& entry, const DeviceState& state, ProcessorSetup setup, bool admission,
-         bool probe = false, bool editor = false) {
+         bool probe = false, bool editor = false, HANDLE presentation_mapping = nullptr) {
         check(setup.channels == 2 && state.type == entry.type && entry.fingerprint.size() == 64, "Invalid plug-in setup");
         const LockedBinary locked(juce::File(entry.description.fileOrIdentifier));
         check(entry.fingerprint == locked.digest, "Plug-in binary changed since discovery");
         constrain_job(job.value);
-        std::array handles{mapping.value, send0.value, send1.value, done0.value, done1.value};
+        std::array inherited{mapping.value, send0.value, send1.value, done0.value, done1.value, presentation_mapping};
+        const auto handles = std::span(inherited).first(presentation_mapping ? 6u : 5u);
         ProcessAttributes attributes(handles);
         STARTUPINFOEXW startup{};
         startup.StartupInfo.cb = sizeof startup;
         startup.lpAttributeList = attributes.list;
         const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
-        auto command = "\"" + exe + (probe ? "\" --isolation-probe-child \"" : "\" --vst3-processor-child \"") + entry.description.fileOrIdentifier + "\"";
+        const auto role = presentation_mapping ? "--vst3-editor-child" : probe ? "--isolation-probe-child" : "--vst3-processor-child";
+        auto command = "\"" + exe + "\" " + role + " \"" + entry.description.fileOrIdentifier + "\"";
         for (const auto handle : handles)
             command << " " << juce::String(static_cast<juce::int64>(reinterpret_cast<std::uintptr_t>(handle)));
         std::wstring line(command.toWideCharPointer());
@@ -170,6 +173,7 @@ struct Peer {
         }
         local = std::make_unique<Start>(start);
         check(valid(*local) && ResumeThread(thread.value) != DWORD(-1), "start child");
+        if (presentation_mapping) return;
         const auto signal = wait(0, 12000);
         if (signal == WAIT_OBJECT_0 + 1) {
             DWORD code{};
