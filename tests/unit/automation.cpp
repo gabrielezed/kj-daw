@@ -193,6 +193,33 @@ TEST_CASE("Gain automation ramps the channel level", "[unit][automation][audio]"
     CHECK(std::abs(master[100] - 0.5f * std::pow(10.0f, -0.3f)) < 1e-3f);
 }
 
+// #124: a lane used to replace the fader, so an automated channel ignored it.
+TEST_CASE("Volume automation runs in series before the fader", "[unit][automation][audio]") {
+    const auto catalog = knobs();
+    Session session(Project{"Series", 120'000, 1, {}}, catalog);
+    auto state = audio_track(session);
+    const auto track = state.project->tracks[0].id;
+    state = session.commit(state.revision, std::array<Command, 1>{AddGroup{"Bus"}}).state;
+    const auto group = state.project->groups[0].id;
+    state = session.commit(state.revision, std::array<Command, 1>{SetOutput{track, group}}).state;
+    const auto level = [&](std::uint64_t channel, Command fader) {
+        const std::array<Command, 2> edit{SetAutomation{channel, {}, "gain", {{{0}, -600}}}, std::move(fader)};
+        return mix_left(*session.preview(state.revision, edit).state.project, catalog, 128)[100];
+    };
+    const auto expected = 0.5f * std::pow(10.0f, -0.6f); // -6 dB lane and -6 dB fader.
+    CHECK(std::abs(level(track.value, SetTrackGain{track, -600}) - expected) < 1e-4f);
+    CHECK(std::abs(level(group.value, SetGroupGain{group, -600}) - expected) < 1e-4f);
+    CHECK(std::abs(level(0, SetMasterGain{-600}) - expected) < 1e-4f);
+    CHECK(level(track.value, SetTrackGain{track, silent_gain}) == 0.0f);
+    CHECK(level(group.value, SetGroupGain{group, silent_gain}) == 0.0f);
+    CHECK(level(0, SetMasterGain{silent_gain}) == 0.0f);
+
+    // The fader also scales a channel whose pan is automated.
+    const std::array<Command, 2> panned{SetAutomation{track.value, {}, "pan", {{{0}, -500}}}, SetTrackGain{track, -600}};
+    CHECK(std::abs(mix_left(*session.preview(state.revision, panned).state.project, catalog, 128)[100] -
+                   0.5f * std::pow(10.0f, -0.3f)) < 1e-4f);
+}
+
 TEST_CASE("Plug-in parameter automation is delivered at block rate", "[unit][automation][audio]") {
     const auto catalog = knobs();
     Session session(Project{"Knob", 120'000, 1, {}}, catalog);

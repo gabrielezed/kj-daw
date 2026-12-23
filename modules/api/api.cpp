@@ -460,7 +460,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             if (control)
                 out << ",\"units\":\"MIDI values: pitch-bend " << -pitch_bend_limit << ".." << pitch_bend_limit - 1
                     << " over the instrument's bend range; pressure and cc0 to cc119 0..127\"";
-            else out << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
+            else out << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << " before the fader, which multiplies it; slot 0 pan: permille "
                 << -pan_limit << ".." << pan_limit << "; slot 0 instrument:PARAMETER of a track, and an effect parameter: with a scale thousandths of its unit; other "
                    "parameters: millionths 0.." << automation_normalized << "; a value may instead carry its unit, such as 200hz or -6db\"";
         } else if (type == "noteList") {

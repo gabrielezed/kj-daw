@@ -40,7 +40,7 @@ The transport's third musical position field shows which quarter of the meter-de
 
 ## Desktop walkthrough
 
-1. Choose **File → Open Lantern Crossing** for an editable copy, or start a blank project and create a MIDI track and pattern. Use **Duplicate Linked** for repetitions.
+1. Open a copy of `tests/fixtures/lantern-crossing.kj`, or start a blank project and create a MIDI track and pattern. Use **Duplicate Linked** for repetitions.
 2. At tick zero, double-click the transport BPM to set the initial tempo. Open **Conductor** above the arrangement. Double-click a tempo lane position to add a point. Use the BPM and Project tick fields to set exact values. Right-click a marker to edit, move or remove it.
 3. Double-click the Meter lane near a bar start and choose 3/4 or 6/8. The editor proposes the nearest bar boundary. If the proposed edit would leave a later point off a bar boundary, the edit is rejected.
 4. Click the ruler to seek. With the conductor visible and the arrangement focused, use Alt+Left/Right to step through bar boundaries. Alt+T and Alt+M open the tempo and meter actions at the playhead. Read the effective BPM, time signature, bar position and elapsed time in the transport.

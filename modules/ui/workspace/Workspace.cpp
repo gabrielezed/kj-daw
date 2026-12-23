@@ -188,9 +188,8 @@ private:
 };
 } // namespace
 
-Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* settings, bool silent_audio,
-                     std::span<const ExampleProject> bundled_examples)
-    : preferences(settings), examples(bundled_examples), state(catalog), transport(catalog, silent_audio),
+Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* settings, bool silent_audio)
+    : preferences(settings), state(catalog), transport(catalog, silent_audio),
       arrangement(state, theme), roll(state, theme),
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
@@ -208,6 +207,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         dock_mixer = preferences->getBoolValue("mixerDocked", false);
         dock_height = preferences->getIntValue("mixerDockHeight", dock_height);
         roll.typing_keyboard = preferences->getBoolValue("typingKeyboard", true);
+        transport.follow_automation(preferences->getBoolValue("previewAutomation", false));
     }
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
@@ -427,6 +427,15 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             throw Error(ErrorCode::conflict, "Apply or close the effect editor first");
     };
     mixer.report = arrangement.report;
+    mixer.show_automation = [this](std::uint64_t channel) {
+        show_mixer = false;
+        resized();
+        arrangement.reveal_automation(channel);
+    };
+    mixer.preview = [this](const Command* command) {
+        if (command) transport.preview_level(*command);
+        else transport.end_level_preview();
+    };
     mixer.edit_instrument = [this](TrackId track) { show_instrument(track); };
     mixer.open_fx = arrangement.open_fx = [this](std::uint64_t channel) { show_fx(channel); };
     fx_chain.timing = [this](std::uint64_t owner, SlotId slot) {
@@ -1025,8 +1034,6 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(new_project, "New Project    Ctrl+N");
         m.addItem(open_project, "Open Project...    Ctrl+O");
         m.addItem(recover_project, "Recover Project...");
-        for (std::size_t example = 0; example < examples.size(); ++example)
-            m.addItem(example_action + static_cast<int>(example), "Open " + juce::String(examples[example].name));
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
@@ -1074,6 +1081,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(typing_keys, "Typing Keyboard to Piano", show_piano, roll.typing_keyboard);
+        m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
         m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
     } else if (index == 2) {
@@ -1287,16 +1295,6 @@ void Workspace::dispatch(int action) {
         } else if (action == about) {
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("About KJ")
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
-        } else if (action >= example_action && static_cast<std::size_t>(action - example_action) < examples.size()) {
-            request_close([this, example = examples[static_cast<std::size_t>(action - example_action)]] {
-                const auto file = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile(example.file);
-                if (load(file, true)) {
-                    if (example.conductor) arrangement.conductor = true;
-                    if (example.mixer) show_mixer = true;
-                    resized();
-                    refresh();
-                }
-            });
         }
         else if (action == rescan_plugins && plugin_host.rescan) plugin_host.rescan();
         else if (action == add_plugin_folder && plugin_host.add_folder) plugin_host.add_folder();
@@ -1426,9 +1424,15 @@ void Workspace::dispatch(int action) {
         else if (action == automation_view) {
             arrangement.cancel();
             arrangement.automation = !arrangement.automation;
-            arrangement.repaint();
+            arrangement.layout_changed();
             report(arrangement.automation ? "Automation: click a track to add points, drag to move, double-click to remove, "
                                             "right-click to choose the parameter" : "Automation hidden", false);
+        }
+        else if (action == preview_automation) {
+            transport.follow_automation(!transport.auditions_follow_automation());
+            if (preferences) preferences->setValue("previewAutomation", transport.auditions_follow_automation());
+            report(transport.auditions_follow_automation() ? "Note and sample previews follow the volume automation at the playhead"
+                                                           : "Previews follow only the master fader", false);
         }
         else if (action == automation_lanes_view) {
             arrangement.set_automation_lanes(!arrangement.automation_lanes);
@@ -1916,7 +1920,7 @@ bool Workspace::load(const juce::File& file, bool as_copy) {
     try {
         if (as_copy) {
             state.replace(load_project(path));
-            report("Demo copy  /  Save As to keep your changes", false);
+            report("Project copy  /  Save As to keep your changes", false);
             return true;
         }
         auto owner = state.refers_to(path) ? state.writer() : nullptr;
@@ -2558,7 +2562,7 @@ void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) 
     const auto found = std::ranges::find(tracks, track, &Track::id);
     audition_track = track;
     audition_instrument = found == tracks.end() ? DeviceState{} : found->instrument;
-    if (!transport.audition(pitch, velocity, audition_instrument, state.view.project.get()) && transport.error().isNotEmpty())
+    if (!transport.audition(pitch, velocity, audition_instrument, state.view.project.get(), track) && transport.error().isNotEmpty())
         report(transport.error());
 }
 
