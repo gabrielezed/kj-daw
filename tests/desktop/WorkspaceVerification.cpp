@@ -2159,6 +2159,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const auto asset_workflow = history_workflow || mode == "--verify-assets-live";
         const auto rack_workflow = mode == "--verify-rack-live";
         const auto import_workflow = mode == "--verify-import-live";
+        const auto files_workflow = mode == "--verify-files-live";
         const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                                  .getSiblingFile(asset_workflow || rack_workflow ? "after-hours.kj" :
                                      production ? "copper-coast.kj" : "live-session.kj");
@@ -2183,6 +2184,16 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const auto wait = [&](const auto& predicate, std::chrono::milliseconds timeout) {
             const auto deadline = std::chrono::steady_clock::now() + timeout;
             while (std::chrono::steady_clock::now() < deadline) {
+#ifdef _WIN32
+                // A WAV export reports its end through the message queue, which this loop has to serve itself.
+                if (files_workflow) {
+                    MSG event{};
+                    while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
+                        TranslateMessage(&event);
+                        DispatchMessageW(&event);
+                    }
+                }
+#endif
                 timerCallback();
                 if (predicate()) return true;
                 juce::Thread::sleep(10);
@@ -2273,6 +2284,68 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             });
             checkpoint("done", [&] { stop_live(); });
             report_file.replaceWithText("PASS: scoped audio import, confirmation deny/timeout/allow, Sampler render, undo/redo, save/reopen.");
+            return 0;
+        }
+        if (files_workflow) {
+            // API-004-EXPORT (ADR-051): the proposals land in an isolated folder instead of the user's documents.
+            const auto outputs = folder.getChildFile("outputs");
+            require(outputs.createDirectory().wasOk(), "Cannot create the isolated output folder");
+            const std::filesystem::path root(outputs.getFullPathName().toWideCharPointer());
+            live.file_actions.folder = [root] { return root; };
+            const auto request = [&](bool exporting, const wchar_t* name) {
+                require(wait([&] { return live.pending_file().has_value(); }, 10s), "Expected a pending save or export");
+                const auto pending = *live.pending_file();
+                require(pending.exporting == exporting && pending.path.filename() == name &&
+                            std::filesystem::equivalent(pending.path.parent_path(), root) && pending.content.empty() != exporting,
+                        "Unexpected destination or content in the confirmation");
+                return pending.id;
+            };
+            checkpoint("pair-reader", [&] { approve(false); });
+            checkpoint("pair-files", [&] { approve(false); });
+            checkpoint("deny-save", [&] { live.decide_file(request(false, L"Glass.kj"), false); });
+            checkpoint("timeout-save", [&] {
+                request(false, L"Glass.kj");
+                live.advance_grant_clock(LiveSession::approval_window + 1min);
+                live.tick();
+                require(!live.pending_file(), "The pending save did not expire");
+            });
+            checkpoint("conflict-save", [&] {
+                const auto id = request(false, L"Glass.kj");
+                state.commit({RenameTrack{state.view.project->tracks.front().id, "Renamed"}});
+                bool refused = false;
+                try { live.decide_file(id, true); } catch (const Error& error) { refused = error.code == ErrorCode::conflict; }
+                require(refused && state.path.empty(), "A save replaced the revision that the client observed");
+            });
+            checkpoint("allow-save", [&] {
+                live.decide_file(request(false, L"Glass.kj"), true);
+                require(state.path.filename() == "Glass.kj" && !state.dirty(), "Save As did not attach the new file");
+            });
+            checkpoint("choose-save", [&] {
+                // The musician picked another location in the native dialog.
+                live.decide_file(request(false, L"Glass 2.kj"), true, root / "Chosen.kj");
+                require(state.path.filename() == "Chosen.kj", "The chosen location was not used");
+            });
+            checkpoint("deny-export", [&] { live.decide_file(request(true, L"Drop A.wav"), false); });
+            checkpoint("allow-export", [&] { live.decide_file(request(true, L"Drop A.wav"), true); });
+            checkpoint("allow-second", [&] {
+                live.decide_file(request(true, L"Drop A 2.wav"), true);
+                require(wait([&] { return !export_busy; }, 20s), "The second export did not finish");
+            });
+            checkpoint("cancel-export", [&] {
+                live.decide_file(request(true, L"Cancelled.wav"), true);
+                cancel_wave_export();
+                require(wait([&] { return !export_busy; }, 20s), "The cancelled export did not stop");
+            });
+            checkpoint("reopen", [&] {
+                const auto markers = state.view.project->markers;
+                require(markers.size() == 1 && markers.front().name == "Drop A", "The named section is absent");
+                state.replace(Project{"Cleared", 120'000, 1, {}});
+                require(load(outputs.getChildFile("Chosen.kj")) && state.view.project->markers == markers,
+                        "The named section did not survive save and reopen");
+                require(image(*this, folder.getChildFile("sections-lane.png"), 1), "Could not capture the sections lane");
+            });
+            checkpoint("done", [&] { stop_live(); });
+            report_file.replaceWithText("PASS: confirmed Save As and WAV export, denial, timeout, conflict, cancellation, sections.");
             return 0;
         }
         if (history_workflow) {

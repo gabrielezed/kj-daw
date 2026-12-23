@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory)][string]$Server,
     [string]$Python = 'python',
     [string[]]$Workflows = @('conformance','live','vst3','transport','pattern','timing','production',
-                             'provider','assets','import','history','channel_rack','render_analysis','retained')
+                             'provider','assets','import','files','history','channel_rack','render_analysis','retained')
 )
 $ErrorActionPreference = 'Stop'
 $env:KJ_MCP_SERVER = (Resolve-Path -LiteralPath $Server).Path

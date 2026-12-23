@@ -22,6 +22,11 @@ struct AddMeterPoint { Tick start; Meter meter; };
 struct EditMeterPoint { MeterPointId point; Meter meter; };
 struct MoveMeterPoint { MeterPointId point; Tick start; };
 struct RemoveMeterPoint { MeterPointId point; };
+struct AddMarker { std::string name; Tick start, length; };
+struct RenameMarker { MarkerId marker; std::string name; };
+struct MoveMarker { MarkerId marker; Tick start; };
+struct ResizeMarker { MarkerId marker; Tick length; };
+struct RemoveMarker { MarkerId marker; };
 struct AddTrack { std::string name; };
 struct AddChildTrack { TrackId parent; std::string name; };
 struct SetTrackParent { TrackId track, parent; };
@@ -161,7 +166,8 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
                              ReplaceAutomationRange, RemoveAutomationRange, SetRegionFades, SetRegionProperties,
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
-                             InvokeDeviceOperation, InvokeInsertOperation>;
+                             InvokeDeviceOperation, InvokeInsertOperation,
+                             AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

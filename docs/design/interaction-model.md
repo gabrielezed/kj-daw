@@ -12,6 +12,7 @@ The floating **Channel Rack** (Ctrl+R, draggable and resizable within KJ, Escape
 | Arrangement | Double-click a lane to create a one-bar clip, or select Draw and click. Double-click a clip to focus the piano roll. Click or Shift-click/Control-click to select clips. Drag over empty lane space for a dashed rectangle that selects every clip and audio item it touches; Shift or Control adds to the selection. Drag horizontally or to another track. Drag the right edge of a single clip to resize it. Clip Properties edits name, start and length. Clip overlap is allowed. Resize preserves notes and cannot trim through a note. |
 | Automation lanes | View > Automation Lanes or Alt+A shows a lane below each track for every automated parameter. Click a lane to add a breakpoint and drag it, double-click a breakpoint to remove it, right-click a lane to show another parameter or clear one. Press A for the overlay envelope on the track rows. |
 | Conductor | Toggle the Tempo and Meter lanes above tracks. Double-click to enter a point or edit its exact values. Right-click a marker to edit, move or remove it. Only the initial points' values can change. Edits share project Undo and Redo. |
+| Sections | The SECTIONS lane appears with the first section. View > Add section names the time selection or the bar at the playhead. Click a section to select its time range, drag it to move it, drag its right edge to resize it, double-click to edit its name and exact values, right-click for more. Length 0 is a point marker. |
 | Track instrument | Select a track and use Track Instrument from the Track menu or its mixer strip. Select an instrument, shape the oscillator and envelope, and use Audition. The piano roll uses the placed track's instrument or Reference Sine in the pattern library. |
 | Mixer | Choose Mixing or View → Mixer. Select a channel name or pinned bus to inspect its ordered slots. Choose a slot to edit, bypass, reorder or remove it. Scroll horizontally for more tracks. Edit gain or pan by slider or numeric field. Mute and Solo act on the routed signal. The master has its own gain, stereo meter and clipping indication. |
 | WAV export | Choose File → Export Stereo WAV and confirm replacement if needed. The export row reports real frame progress for the admitted project snapshot. Cancel export stops the worker before publication and preserves the previous destination. Playback and editing remain available. [Local export](../engineering/production-export.md) |
@@ -19,7 +20,7 @@ The floating **Channel Rack** (Ctrl+R, draggable and resizable within KJ, Escape
 | Velocity | Drag a handle vertically to adjust the note or the existing selection, preserving relative velocity up to MIDI limits. Nearby simultaneous notes have staggered handles. Select a note in the grid to target a handle when several values overlap, or enter its exact velocity in the inspector. |
 | Navigation | Use each horizontal scrollbar or Shift+wheel. Wheel scrolls tracks or pitches. Control+wheel zooms about the pointer. Alt+wheel changes pitch height. Click either ruler to seek. |
 | Layout | Open the Inspector through View, I or a Properties context item. Escape or an outside click dismisses it, and arrangement and piano roll retain the full width. Toggle Piano Roll in View or open a clip. Drag the divider to adjust editor height. Window bounds, theme and editor layout persist separately from the project. |
-| Session on Windows | Enable Local Access opens the local endpoint. Review Connection Request shows the client's name and PID. Choose Read Only, Read and Edit or Deny. The menu shows authorized client scopes. Revoke All Access clears grants. Disable Local Access also closes the endpoint. |
+| Session on Windows | Enable Local Access opens the local endpoint. Review Connection Request shows the client's name and PID. Choose Read Only, Read and Edit or Deny. Audio imports, Save As and WAV exports that a client requests open their own confirmation, also from the footer button. The menu shows authorized client scopes. Revoke All Access clears grants. Disable Local Access also closes the endpoint. |
 
 | Shortcut | Action |
 | --- | --- |
@@ -28,6 +29,7 @@ The floating **Channel Rack** (Ctrl+R, draggable and resizable within KJ, Escape
 | Ctrl+B | Toggle Patterns |
 | Ctrl+M | Toggle Mixer |
 | Alt+T, Alt+M | Tempo or meter actions at the playhead |
+| Alt+K | Add a section |
 | Alt+Left/Right | Seek to the previous or next bar with the conductor visible and arrangement focused |
 | Ctrl+Shift+D | Duplicate selected placements linked |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, Redo |

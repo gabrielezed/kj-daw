@@ -117,6 +117,12 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "numerator", number(meter.meter.numerator));
         Builder::set(e, "denominator", number(meter.meter.denominator));
     }
+    for (const auto& marker : project.markers) {
+        auto& e = b.add("marker", "marker:" + number(marker.id.value));
+        Builder::set(e, "name", json_text(marker.name));
+        Builder::set(e, "start", number(marker.start.value));
+        Builder::set(e, "length", number(marker.length.value));
+    }
     for (const auto& asset : project.assets) {
         auto& e = b.add("asset", "asset:" + number(asset.id.value));
         Builder::set(e, "name", json_text(asset.name));

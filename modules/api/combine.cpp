@@ -108,7 +108,7 @@ public:
         // exist before dependent steps or removals run. Patterns run before sources so patterns.resize
         // updates lane-owned sources before source diffs are evaluated.
         static constexpr std::array forward_kinds{
-            "asset", "tempo", "meter", "project", "group", "track", "insert", "pattern", "source", "note", "clip",
+            "asset", "tempo", "meter", "marker", "project", "group", "track", "insert", "pattern", "source", "note", "clip",
             "audioItem", "patternLane", "patternPlacement", "automation"};
         for (const auto* kind : forward_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, false);
@@ -116,7 +116,7 @@ public:
         // removed before their sources, assets or groups.
         static constexpr std::array reverse_kinds{
             "automation", "patternPlacement", "patternLane", "pattern", "audioItem", "clip", "note",
-            "insert", "track", "group", "source", "meter", "tempo", "asset", "project"};
+            "insert", "track", "group", "source", "marker", "meter", "tempo", "asset", "project"};
         for (const auto* kind : reverse_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, true);
         reordered();
@@ -538,6 +538,7 @@ private:
         static const std::map<std::string, std::pair<std::string, std::string>> removals{
             {"asset", {"assets.remove", "asset"}},
             {"tempo", {"tempo.remove-point", "point"}}, {"meter", {"meter.remove-point", "point"}},
+            {"marker", {"markers.remove", "marker"}},
             {"group", {"groups.remove", "group"}},
             {"track", {"tracks.remove", "track"}}, {"source", {"sources.remove", "source"}},
             {"note", {"midi.remove-note", "note"}}, {"clip", {"clips.remove", "clip"}},
@@ -629,6 +630,10 @@ private:
             if (const auto r = step(key, "meter.add-point", {number("start", get("start")), number("numerator", get("numerator")),
                                                              number("denominator", get("denominator"))});
                 r && !r->created_timing.empty()) created(key, "meter", r->created_timing.front());
+        } else if (kind == "marker") {
+            if (const auto r = step(key, "markers.add", {text("name", get("name")), number("start", get("start")),
+                                                         number("length", get("length"))});
+                r && !r->created.empty()) created(key, "marker", r->created.front());
         } else if (kind == "group") {
             if (const auto r = step(key, "groups.add", {text("name", get("name"))}); r && !r->created.empty()) {
                 created(key, "group", r->created.front());
@@ -917,6 +922,10 @@ private:
                 step(key, "meter.edit-point", {number("point", *id), number("numerator", value("numerator")),
                                                number("denominator", value("denominator"))});
             if (use({"start"})) step(key, "meter.move-point", {number("point", *id), number("start", value("start"))});
+        } else if (kind == "marker") {
+            if (use({"name"})) step(key, "markers.rename", {number("marker", *id), text("name", value("name"))});
+            if (use({"start"})) step(key, "markers.move", {number("marker", *id), number("start", value("start"))});
+            if (use({"length"})) step(key, "markers.resize", {number("marker", *id), number("length", value("length"))});
         } else if (kind == "group") {
             if (use({"gain"})) step(key, "groups.set-gain", {number("group", *id), number("gain", value("gain"))});
             if (use({"name"})) issue(key, "name", "Group rename has no public operation");

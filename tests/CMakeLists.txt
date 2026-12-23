@@ -14,11 +14,12 @@ target_sources(kj-tests PRIVATE unit/argument_errors.cpp)
 target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
 target_sources(kj-tests PRIVATE unit/midi_file.cpp)
+target_sources(kj-tests PRIVATE unit/markers.cpp unit/output_name.cpp)
 kj_configure(kj-tests)
 target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
-target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_media kj_media_services
+target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_media kj_platform kj_media_services
     kj_application_devices kj_sampler Threads::Threads)
 foreach(tier unit contract persistence audio)
     add_test(NAME ${tier} COMMAND kj-tests "[${tier}]")

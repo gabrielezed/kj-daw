@@ -270,6 +270,13 @@ struct Apply {
         require_non_initial(get(project.meters, cmd.point).start);
         erase(project.meters, cmd.point);
     }
+    void operator()(const AddMarker& cmd) {
+        project.markers.push_back({{allocate()}, cmd.name, cmd.start, cmd.length});
+    }
+    void operator()(const RenameMarker& cmd) { get(project.markers, cmd.marker).name = cmd.name; }
+    void operator()(const MoveMarker& cmd) { get(project.markers, cmd.marker).start = cmd.start; }
+    void operator()(const ResizeMarker& cmd) { get(project.markers, cmd.marker).length = cmd.length; }
+    void operator()(const RemoveMarker& cmd) { erase(project.markers, cmd.marker); }
     void operator()(const AddTrack& cmd) {
         auto instrument = devices.default_type().empty() ? DeviceState{} : devices.defaults(devices.default_type());
         project.tracks.push_back({{allocate()}, cmd.name, {}, std::move(instrument)});
@@ -1022,7 +1029,8 @@ std::size_t estimated_bytes(const Project& project) {
         return total;
     };
     std::size_t bytes = sizeof(Project) + lanes(project.master_automation) + chain(project.master_inserts) +
-        project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement);
+        project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement) +
+        project.markers.size() * sizeof(Marker);
     for (const auto& source : project.sources) bytes += sizeof(MidiSource) + source.notes.size() * sizeof(Note);
     for (const auto& pattern : project.patterns) bytes += sizeof(Pattern) + pattern.lanes.size() * sizeof(PatternLane);
     for (const auto& group : project.groups) bytes += sizeof(Group) + lanes(group.automation) + chain(group.inserts);
@@ -1089,6 +1097,7 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     apply.finish();
     std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
     std::ranges::sort(candidate->meters, {}, &MeterPoint::start);
+    std::ranges::sort(candidate->markers, {}, [](const Marker& marker) { return std::pair{marker.start, marker.id}; });
     validate(*candidate);
     if (*candidate == *state_.project && std::ranges::equal(candidate->assets, state_.project->assets,
         {}, &AudioAsset::content, &AudioAsset::content)) return {state_, {}};

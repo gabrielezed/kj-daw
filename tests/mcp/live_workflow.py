@@ -41,7 +41,7 @@ async def step(directory, name, process):
     await marker(directory, f"{name}.done", process)
 
 
-async def invoke(client, name, *, error=None, **args):
+async def invoke(client, name, /, *, error=None, **args):
     reply = await client.call_tool("kj_" + name, args)
     body = reply.structured_content
     if error in ("revoked", "expired"):

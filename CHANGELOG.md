@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- #78: agents can save and export. With the new `project.save` scope, `project.save` (`kj_project_save`) writes the project's own file and `project.save-as` (`kj_project_save_as`) asks the musician to save under a proposed file name. With `audio.export`, `export.wav` (`kj_export_wav`) exports a WAV after one confirmation and reports progress through `files.status`. Clients never choose a folder and never replace a file ([ADR-051](docs/decisions/0051-agent-save-and-export.md)). `session.describe` adds `fileName` and `saveAsRequired`.
+
+- #82: named sections and point markers in the project, with `markers.*` operations, `markers.list`, a SECTIONS lane in the arrangement (Alt+K adds one) and undo. Renders, analyses and exports accept a section name, also with `--section` in `kj-headless`. Project format 18; older projects migrate without markers ([ADR-052](docs/decisions/0052-named-sections.md)).
+
 - AUTO-001: the arrangement shows and edits the volume automation of groups and the master below the last track, in automation mode and in Automation Lanes. Lane headers show the value at the playhead, and a dragged point shows its own. In the mixer an A light marks automated channels and opens their lanes, and an arrow beside the fader follows the volume lane. Note and sample previews now play through the master fader; Edit > Previews Follow Automation also applies the volume automation at the playhead.
 
 - #124: volume automation on a track, group or the master is now a gain stage in series before the fader, so the fader always scales the result and `-inf` silences the channel. Before, a volume lane replaced the fader. Projects that have both a volume lane and a fader away from 0 dB sound different; set that fader to 0 dB to hear the lane alone. Dragging a track, group or master fader, a pan knob or a send level is heard at once, still commits one undo step on release, and Escape cancels it. Group and send level changes ramp over 5 ms like the other levels.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -11,7 +12,7 @@ import (
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
 )
 
-var importPollInterval = 100 * time.Millisecond
+var confirmationPollInterval = 100 * time.Millisecond
 
 type definition struct {
 	description string
@@ -42,9 +43,13 @@ func (c *catalog) definitions() map[string]*definition {
 		case name == "history.discover":
 			defs["kj_history"] = c.historyTool()
 		case name == "assets.import":
-			defs["kj_assets_import"] = c.assetImportTool(m, "Request musician confirmation in KJ to import a local audio file as a project asset")
+			defs["kj_assets_import"] = c.confirmedTool(m, "Request musician confirmation in KJ to import a local audio file as a project asset", importConfirmation)
 		case name == "assets.import-files":
-			defs["kj_assets_import_files"] = c.assetImportTool(m, "Request one musician confirmation in KJ to import several local audio files as project assets, all or none, in one undo step")
+			defs["kj_assets_import_files"] = c.confirmedTool(m, "Request one musician confirmation in KJ to import several local audio files as project assets, all or none, in one undo step", importConfirmation)
+		case name == "project.save-as":
+			defs["kj_project_save_as"] = c.confirmedTool(m, "Request musician confirmation in KJ to save the project to a new file. Propose a file name without a folder. KJ shows the destination and never replaces an existing file without the musician", fileConfirmation)
+		case name == "export.wav":
+			defs["kj_export_wav"] = c.confirmedTool(m, "Request musician confirmation in KJ to export this revision as a WAV file. Propose a file name without a folder. Returns state running with a requestId once approved: follow it with kj_files_status until completed", fileConfirmation)
 		case m["sequence"] == "runtime":
 			controls[suffix] = m
 		case name == "render.submit" || name == "analysis.submit":
@@ -294,23 +299,32 @@ func (c *catalog) historyTool() *definition {
 	}}
 }
 
-// ADR-046: pass the path string through to KJ, which validates, confirms with
-// the musician, and decodes the file. Poll status so the single pipe never blocks.
-func (c *catalog) assetImportTool(m obj, purpose string) *definition {
+// confirmation names the record fields and methods that follow one request the musician must answer.
+type confirmation struct {
+	id, status, cancel string
+}
+
+var (
+	importConfirmation = confirmation{"importId", "assets.import-status", "assets.import-cancel"}
+	fileConfirmation   = confirmation{"requestId", "files.status", "files.cancel"}
+)
+
+// ADR-046 and ADR-051: KJ validates the request, asks the musician and does the file work. Poll the status so
+// the single pipe never blocks. A running export returns at once: the agent follows it with kj_files_status.
+func (c *catalog) confirmedTool(m obj, purpose string, flow confirmation) *definition {
 	d := &definition{
 		description: purpose + " (" + get(m, "permission") + "). " + get(m, "parameters"),
 		props:       obj{},
 	}
+	fields := map[string]obj{}
 	for _, item := range list(m["fields"]) {
 		f := dict(item)
 		key := argument(f, false)
-		d.props[key] = schema(f)
-		if f["optional"] != true && f["default"] == nil {
-			d.required = append(d.required, key)
-		}
+		fields[key] = f
+		d.add(key, f)
 	}
 	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
-		out, e := c.invoke(ctx, m, a, false)
+		out, e := c.submitConfirmed(ctx, m, fields, a)
 		if e != nil {
 			return nil, e
 		}
@@ -320,34 +334,34 @@ func (c *catalog) assetImportTool(m obj, purpose string) *definition {
 		if get(out, "state") != "pending" {
 			return nil, live.Fail("response")
 		}
-		importID := encode("digest", out["importId"])
-		if importID == "" {
+		requestID := encode("digest", out[flow.id])
+		if requestID == "" {
 			return nil, live.Fail("response")
 		}
-		if c.methods["assets.import-status"] == nil {
+		if c.methods[flow.status] == nil {
 			return out, nil
 		}
 		session := get(a, "session")
-		ticker := time.NewTicker(importPollInterval)
+		ticker := time.NewTicker(confirmationPollInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				if c.methods["assets.import-cancel"] != nil {
+				if c.methods[flow.cancel] != nil {
 					cancelCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-					_, _ = c.client.Call(cancelCtx, session, "assets.import-cancel", importID, nil, "")
+					_, _ = c.client.Call(cancelCtx, session, flow.cancel, requestID, nil, "")
 					cancel()
 				}
 				return nil, live.Fail("timeout")
 			case <-ticker.C:
-				status, err := c.client.Call(ctx, session, "assets.import-status", importID, nil, "")
+				status, err := c.client.Call(ctx, session, flow.status, requestID, nil, "")
 				if err != nil {
 					return nil, err
 				}
 				switch get(status, "state") {
 				case "pending":
 					continue
-				case "completed":
+				case "running", "completed":
 					return status, nil
 				default:
 					return nil, live.Fail("response")
@@ -356,4 +370,22 @@ func (c *catalog) assetImportTool(m obj, purpose string) *definition {
 		}
 	}
 	return d
+}
+
+// submitConfirmed folds the MCP range arguments of an export back into its tagged record.
+func (c *catalog) submitConfirmed(ctx context.Context, m obj, fields map[string]obj, a obj) (obj, live.Error) {
+	if fields["range"] == nil {
+		return c.invoke(ctx, m, a, false)
+	}
+	bounds, e := rangeParts(get(m, "name"), "tick", fields, a)
+	if e != nil {
+		return nil, e
+	}
+	flat := maps.Clone(a)
+	delete(flat, "tick_range")
+	flat["range"] = bounds[0]
+	if bounds[0] == "ticks" {
+		flat["start_tick"], flat["end_tick"] = json.Number(bounds[1]), json.Number(bounds[2])
+	}
+	return c.invoke(ctx, m, flat, false)
 }

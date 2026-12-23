@@ -4,7 +4,7 @@ namespace kj::ui {
 
 void Arrangement::paint_patterns(juce::Graphics& g, const Palette& palette) const {
     const auto& project = *state.view.project;
-    const int y = conductor_bottom();
+    const int y = marker_bottom();
     g.setColour(palette.line);
     g.drawHorizontalLine(y + pattern_height - 1, 0, static_cast<float>(getWidth() - header_width));
     std::map<PatternId, int> uses;
