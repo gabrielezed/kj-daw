@@ -46,6 +46,7 @@ set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementSections.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementAutomation.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/core/FloatingWindow.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
@@ -191,6 +192,7 @@ if(BUILD_TESTING)
         target_sources(kj-provider-test-desktop PRIVATE
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementSections.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementAutomation.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/FloatingWindow.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"

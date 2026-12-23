@@ -40,6 +40,11 @@
           "optional": true
         },
         {
+          "name": "section",
+          "type": "string",
+          "optional": true
+        },
+        {
           "name": "checkpointId",
           "type": "digest",
           "optional": true
@@ -77,6 +82,11 @@
         {
           "name": "endFrame",
           "type": "integer",
+          "optional": true
+        },
+        {
+          "name": "section",
+          "type": "string",
           "optional": true
         },
         {
