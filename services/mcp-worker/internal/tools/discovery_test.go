@@ -32,7 +32,7 @@ func TestListingsNameWhatTheyOmit(t *testing.T) {
 		"operations":        "[tracks.add inserts.add automation.set]",
 		"omittedOperations": "[old.alias]",
 		"omittedSections":   "map[effectTypes:[routing] instrumentTypes:[legacy routing]]",
-		"deviceTypes":       "[map[id:test.keys name:Keys role:instrument] map[id:test.shape name:Shape role:effect]]",
+		"deviceTypes":       "[map[id:test.keys name:Keys parameterCount:1 role:instrument] map[id:test.shape name:Shape parameterCount:0 role:effect]]",
 		"sections":          "[operations limits deviceTypes]",
 	} {
 		if fmt.Sprint(got[key]) != want {

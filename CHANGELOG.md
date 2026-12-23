@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #157: shorter MCP replies. `kj_discover_operations` accepts one `device` and returns only its parameters and operations, with a `parameter` filter and pages. Replies are summaries that name what they leave out, and `detail: "full"` adds everything KJ publishes. Profile flags such as `routing: true` now list devices by name, and need `detail: "full"` for the complete catalogs. `kj-mcp` splits a long note list into several commands of the same batch, says how many items fit when another command is too long, and names the JSON type of an ID sent as a number.
+
 - #83: agents can describe the tracks, groups, devices, inserts and routing they want, and KJ makes only the changes that are needed (`project.plan`, `project.apply`, `kj-headless plan`). Applying a description twice changes nothing, and what it leaves out stays. A batch can name what it creates, such as `$lead`, and use the name in later operations ([format](docs/engineering/project-descriptions.md)).
 
 - #80: instruments follow automation, pitch bend and MIDI controllers. The lane menu offers every automatable parameter of the track's instrument, and the Piano Roll strip edits pitch bend, pressure and controllers besides velocity. `automation.*` accepts `instrument:PARAMETER` at slot 0, and `sources.set-control` and `sources.replace-control-range` write controls into a source. The Sampler and Poly Synth follow bends (new **Bend Range**), CC 7, CC 11 and the sustain pedal; VST3 instruments receive every controller. MIDI files keep controllers, bends and channel pressure. Project format 22; older projects sound the same ([ADR-058](docs/decisions/0058-instrument-automation-and-midi-controls.md)).

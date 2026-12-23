@@ -188,7 +188,7 @@ async def run(args):
                 analysis = await tool("analyze_audio", render_id=render["jobId"], waveform_bins=8)
                 return (await completed("analysis", analysis["jobId"]))["channelMeasurements"]
 
-            schema = await tool("discover_operations", devices=True, patterns=True)
+            schema = await tool("discover_operations", devices=True, patterns=True, detail="full")
             size = len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False).encode())
             print(f"Discovery compact JSON {size} bytes", flush=True)
             assert size < 2 * 1024 * 1024

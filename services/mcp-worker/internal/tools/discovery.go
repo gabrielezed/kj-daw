@@ -175,14 +175,18 @@ func deviceTypes(data obj) []any {
 	for _, section := range deviceSections {
 		for _, raw := range list(data[section]) {
 			device := dict(raw)
+			count := device["parameterCount"]
+			if count == nil {
+				count = len(list(device["parameters"]))
+			}
 			types = append(types, obj{"id": device["id"], "name": device["name"],
-				"role": strings.TrimSuffix(section, "Types")})
+				"role": strings.TrimSuffix(section, "Types"), "parameterCount": count})
 		}
 	}
 	return types
 }
 
-// Name what a listing leaves out and which profile flags return it (#75).
+// Name what a listing leaves out and which profile flags return it (#75), for device catalogs with detail full.
 func (c *catalog) markOmitted(out obj) {
 	listed := map[string]bool{}
 	for _, name := range list(out["operations"]) {
@@ -213,9 +217,45 @@ func (c *catalog) markOmitted(out obj) {
 	}
 }
 
+// discoveryOptions declares the arguments of kj_discover_operations. Each profile the desktop offers is a flag.
+func (c *catalog) discoveryOptions() obj {
+	props := obj{
+		"operation": obj{"type": "string", "description": "one operation name, for its fields"},
+		"device":    obj{"type": "string", "description": "one device type ID from deviceTypes, or from kj_query kind plugins once loaded, for its parameters and operations"},
+		"parameter": obj{"type": "string", "description": "with device: only parameters whose ID or label contains this text"},
+		"offset":    obj{"type": "integer", "minimum": 0, "description": "with device: first parameter, from nextOffset"},
+		"limit":     obj{"type": "integer", "minimum": 1, "maximum": devicePage, "description": "with device: parameters per page"},
+		"detail": obj{"type": "string", "enum": detailLevels, "default": "summary",
+			"description": "full adds descriptions, conditions and constraints to a device, and complete device catalogs to a listing, which can be very large with plug-ins loaded"},
+	}
+	for name := range c.profiles {
+		if name != "" {
+			props[name] = typ("boolean")
+		}
+	}
+	return props
+}
+
 // Without options, list the most complete profile's operations and device types by name. A profile flag selects
-// that profile's operations and full device catalog, and names what it leaves out.
+// another profile. Everything longer is read one operation or device at a time, or asked for with detail full.
 func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
+	const tool = "kj_discover_operations"
+	if detail := a["detail"]; detail != nil && detail != "summary" && detail != "full" {
+		return nil, argError("arguments", nil, tool, "detail", formatReceived(detail),
+			"one of: "+strings.Join(detailLevels, ", "), `invalid value for field "detail"`)
+	}
+	full := a["detail"] == "full"
+	if a["device"] == nil {
+		for _, key := range []string{"parameter", "offset", "limit"} {
+			if a[key] != nil {
+				return nil, argError("arguments", nil, tool, key, formatReceived(a[key]),
+					`"device" with a device type ID`, fmt.Sprintf("field %q reads the parameters of one device", key))
+			}
+		}
+	} else if a["operation"] != nil {
+		return nil, argError("arguments", nil, tool, "operation", formatReceived(a["operation"]),
+			`either "operation" or "device"`, "one call describes one operation or one device")
+	}
 	profile, selected := "", false
 	for _, key := range c.order {
 		if !selected && len(list(c.profiles[key]["commands"])) >= len(list(c.profiles[profile]["commands"])) {
@@ -225,30 +265,32 @@ func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
 			profile, selected = key, true
 		}
 	}
+	if a["device"] != nil {
+		return c.device(ctx, a, profile, selected, full)
+	}
 	// Explicit profile requests refresh their installed catalog within the grant.
-	if profile != "" && a[profile] == true {
+	if selected && profile != "" {
 		if e := c.profile(ctx, "api.discover-"+profile); e != nil {
 			return nil, e
 		}
 	}
 	data := c.profiles[profile]
 	names := []any{}
-	keys := []string{"apiVersion", "ticksPerQuarter", "maxRecordBytes", "effectTypes", "instrumentTypes"}
-	if name := get(a, "operation"); name != "" {
+	keys := []string{"apiVersion", "ticksPerQuarter", "maxRecordBytes"}
+	name := get(a, "operation")
+	if name != "" {
 		op := c.commands[name]
 		if op == nil {
 			return nil, live.Fail("method")
 		}
-		names = append(names, describeOperation(op))
-		// #95: one operation's schema stays bounded however many providers are registered.
-		// The device catalog is read with the devices query or a profile listing.
-		keys = keys[:3]
+		names = append(names, c.describeOperation(op))
 	} else {
 		for _, op := range list(data["commands"]) {
 			names = append(names, get(dict(op), "name"))
 		}
-		if !selected {
-			keys = keys[:3]
+		// #95: one operation's schema stays bounded however many providers are registered.
+		if full {
+			keys = append(keys, "effectTypes", "instrumentTypes")
 		}
 	}
 	meta := dict(data["live"])
@@ -263,14 +305,13 @@ func (c *catalog) discover(ctx context.Context, a obj) (obj, live.Error) {
 		}
 	}
 	// Say what the response holds, so a client knows nothing was dropped silently.
-	if get(a, "operation") == "" {
-		if !selected {
-			if types := deviceTypes(data); len(types) > 0 {
-				out["deviceTypes"] = types
-				sections = append(sections, "deviceTypes")
-			}
+	if name == "" {
+		if types := deviceTypes(data); !full && len(types) > 0 {
+			out["deviceTypes"] = types
+			sections = append(sections, "deviceTypes")
 		}
 		c.markOmitted(out)
+		out["more"] = `Pass "operation" with one name for its fields, or "device" with one ID from deviceTypes for its parameters.`
 	}
 	out["sections"] = sections
 	return out, nil

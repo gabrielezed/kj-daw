@@ -122,7 +122,7 @@ func TestActionableBatchErrors(t *testing.T) {
 	batchField := obj{"name": "operations", "type": "batch", "follows": "KJ-EDIT 1", "maxItems": json.Number("2")}
 
 	t.Run("automation.set string points", func(t *testing.T) {
-		_, e := c.batch("transaction.preview", "operations", batchField, []any{
+		_, _, e := c.batch("transaction.preview", "operations", batchField, []any{
 			obj{"name": "clips.move", "fields": obj{"clip": "2", "track": "1", "start": json.Number("0")}},
 			obj{"name": "automation.set", "fields": obj{"channel": "1", "slot": "0", "parameter": "gain", "points": "0:400000,3840:500000"}},
 		})
@@ -143,7 +143,7 @@ func TestActionableBatchErrors(t *testing.T) {
 	})
 
 	t.Run("clips.move missing track", func(t *testing.T) {
-		_, e := c.batch("render.submit", "operations", batchField, []any{
+		_, _, e := c.batch("render.submit", "operations", batchField, []any{
 			obj{"name": "clips.move", "fields": obj{"clip": "2", "start": json.Number("960")}},
 		})
 		if e == nil || e.Code() != "arguments" {
@@ -162,7 +162,7 @@ func TestActionableBatchErrors(t *testing.T) {
 	})
 
 	t.Run("unknown field", func(t *testing.T) {
-		_, e := c.batch("transaction.preview", "operations", batchField, []any{
+		_, _, e := c.batch("transaction.preview", "operations", batchField, []any{
 			obj{"name": "clips.move", "fields": obj{"clip": "2", "track": "1", "start": json.Number("0"), "extra": "bogus"}},
 		})
 		if e == nil || e.Code() != "arguments" {
@@ -176,7 +176,7 @@ func TestActionableBatchErrors(t *testing.T) {
 
 	t.Run("too many commands", func(t *testing.T) {
 		valid := obj{"name": "clips.move", "fields": obj{"clip": "2", "track": "1", "start": json.Number("0")}}
-		_, e := c.batch("transaction.preview", "operations", batchField, []any{valid, valid, valid})
+		_, _, e := c.batch("transaction.preview", "operations", batchField, []any{valid, valid, valid})
 		if e == nil || e.Code() != "arguments" {
 			t.Fatalf("expected arguments error, got %#v", e)
 		}
@@ -187,7 +187,7 @@ func TestActionableBatchErrors(t *testing.T) {
 	})
 
 	t.Run("unknown operation keeps method code", func(t *testing.T) {
-		_, e := c.batch("transaction.preview", "operations", batchField, []any{
+		_, _, e := c.batch("transaction.preview", "operations", batchField, []any{
 			obj{"name": "clips.move", "fields": obj{"clip": "2", "track": "1", "start": json.Number("0")}},
 			obj{"name": "clips.teleport", "fields": obj{}},
 		})
@@ -210,7 +210,7 @@ func TestActionableBatchErrors(t *testing.T) {
 			t.Fatalf("expected arguments error, got %#v", e)
 		}
 		d := dict(e["details"])
-		if _, hasCmd := d["command"]; hasCmd || d["operation"] != "checkpoint" || d["field"] != "name" || d["received"] != "42" {
+		if _, hasCmd := d["command"]; hasCmd || d["operation"] != "checkpoint" || d["field"] != "name" || d["received"] != "the number 42" {
 			t.Fatalf("unexpected details: %#v", d)
 		}
 	})
@@ -222,7 +222,7 @@ func TestDescribedExamplesAreAccepted(t *testing.T) {
 	for name, kind := range kinds {
 		source := obj{"name": "test.edit", "fields": []any{obj{"name": name, "type": kind, "minItems": json.Number("1"),
 			"maxItems": json.Number("128"), "encoding": "record encoding", "example": "0,480,60,100"}}}
-		described := describeOperation(source)
+		described := (&catalog{}).describeOperation(source)
 		field := dict(list(described["fields"])[0])
 		if strings.Contains(get(field, "encoding"), "record encoding") || field["minItems"] == nil {
 			t.Fatalf("%s: unexpected description %#v", kind, field)
@@ -243,12 +243,12 @@ func TestDescribedExamplesAreAccepted(t *testing.T) {
 		}
 		c := &catalog{commands: map[string]obj{"test.edit": source}}
 		batch := obj{"name": "operations", "type": "batch", "follows": "KJ-EDIT 1", "maxItems": json.Number("2")}
-		if _, e := c.batch("transaction.preview", "operations", batch,
+		if _, _, e := c.batch("transaction.preview", "operations", batch,
 			[]any{obj{"name": "test.edit", "fields": obj{name: example}}}); e != nil {
 			t.Fatalf("%s: the published example was rejected: %#v", kind, e)
 		}
 	}
-	plain := describeOperation(obj{"name": "x", "fields": []any{obj{"name": "value", "type": "string", "encoding": "b:0|b:1"}}})
+	plain := (&catalog{}).describeOperation(obj{"name": "x", "fields": []any{obj{"name": "value", "type": "string", "encoding": "b:0|b:1"}}})
 	if get(dict(list(plain["fields"])[0]), "encoding") != "b:0|b:1" {
 		t.Fatal("a string encoding was replaced")
 	}
@@ -264,19 +264,19 @@ func TestNamedOperations(t *testing.T) {
 		obj{"name": "tracks.add", "as": "$lead", "fields": obj{"name": "Lead"}},
 		obj{"name": "notes.move", "fields": obj{"track": "$lead", "notes": []any{"4", "$notes"}}},
 	}
-	records, e := c.batch("transaction.preview", "operations", field, named)
+	records, _, e := c.batch("transaction.preview", "operations", field, named)
 	if e != nil || len(records) != 3 || records[1] != `$lead = tracks.add "Lead"` || records[2] != "notes.move $lead 4,$notes" {
 		t.Fatalf("unexpected records: %#v %#v", records, e)
 	}
 	for _, as := range []any{"lead", "$", "$a b", json.Number("4")} {
-		_, e := c.batch("transaction.preview", "operations", field, []any{obj{"name": "tracks.add", "as": as, "fields": obj{"name": "Lead"}}})
+		_, _, e := c.batch("transaction.preview", "operations", field, []any{obj{"name": "tracks.add", "as": as, "fields": obj{"name": "Lead"}}})
 		if e == nil || dict(e["details"])["field"] != "as" {
 			t.Fatalf("accepted name %#v: %#v", as, e)
 		}
 	}
 	// A desktop that does not announce names receives none.
 	delete(field, "namePattern")
-	if _, e := c.batch("transaction.preview", "operations", field, named); e == nil || dict(e["details"])["field"] != "as" {
+	if _, _, e := c.batch("transaction.preview", "operations", field, named); e == nil || dict(e["details"])["field"] != "as" {
 		t.Fatalf("unexpected result: %#v", e)
 	}
 	if encode("id", "$lead") != "" || encode("revision", "$lead") != "" {
