@@ -101,12 +101,16 @@ TEST_CASE("Mix graph derives exact nodes, edges and critical paths on existing f
         const auto graph = build_mix_graph(project, plan, mix);
         check_dag_invariants(graph);
 
-        // Without groups or inserts, every sounding track feeds master directly (level_count = 2).
-        const auto expected_nodes = plan.tracks.size() + 1;
-        CHECK(graph.nodes.size() == expected_nodes);
-        CHECK(graph.edges.size() == plan.tracks.size());
+        // Without groups, every sounding track feeds master through its own inserts.
+        std::size_t stages = 0, longest = 0;
+        for (const auto& route : mix.routes) {
+            stages += route.chain.size();
+            longest = std::max(longest, route.chain.size());
+        }
+        CHECK(graph.nodes.size() == plan.tracks.size() + 1 + stages);
+        CHECK(graph.edges.size() == plan.tracks.size() + stages);
         if (!plan.tracks.empty()) {
-            CHECK(graph.critical_path.size() == 2);
+            CHECK(graph.critical_path.size() == 2 + longest);
             CHECK(graph.nodes[graph.critical_path.front()].kind == "track");
             CHECK(graph.nodes[graph.critical_path.back()].kind == "master");
         }

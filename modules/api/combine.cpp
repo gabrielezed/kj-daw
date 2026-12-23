@@ -572,7 +572,8 @@ private:
                 key.starts_with(owner + '/') || at(ours_, key, kind) == id ||
                 (kind == "track" && kind_of(key) == "track" && at(ours_, key, "parent") == id) ||
                 (kind == "group" && kind_of(key) == "track" &&
-                 (at(ours_, key, "output") == id || at(ours_, key, "send") == id));
+                 (at(ours_, key, "output") == id || at(ours_, key, "send") == id)) ||
+                ((kind == "track" || kind == "group") && kind_of(key) == "insert" && at(ours_, key, "key") == id);
             if (inside && differs_from_base(key, fields)) return key;
         }
         return std::nullopt;
@@ -1011,6 +1012,13 @@ private:
                 step(key, "inserts.set", {number("channel", *channel), number("slot", *id), number("value", value("value"))});
             if (use({"bypass"}))
                 step(key, "inserts.bypass", {number("channel", *channel), number("slot", *id), flag("bypass", value("bypass"))});
+            if (use({"key", "keyPre"})) {
+                const auto source = value("key");
+                const auto from = theirs_.contains("group:" + source) ? mapped("group", source) : mapped("track", source);
+                if (from) step(key, "inserts.set-key", {number("channel", *channel), number("slot", *id), number("source", *from),
+                                                        flag("pre", value("keyPre"))});
+                else issue(key, "key", "The key channel is not in ours");
+            }
             parameters(key, fields, left, "state.parameter.", [&](const std::string& parameter, const std::string& encoded) {
                 step(key, "inserts.set-parameter", {number("channel", *channel), number("slot", *id),
                                                     text("parameter", record_text(parameter)),

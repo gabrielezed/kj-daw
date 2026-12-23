@@ -89,6 +89,13 @@ struct TrackMix {
 
 inline constexpr std::size_t max_groups = 16, max_chain = 8, max_inserts = 128;
 
+// ROUTE-002: the signal that drives an effect's detector in place of its own input (ADR-055).
+struct InsertKey {
+    std::uint64_t channel{}; // Track or group ID; zero means the effect listens to itself.
+    bool pre{};              // Before the channel's fader and mute instead of after them.
+    bool operator==(const InsertKey&) const = default;
+};
+
 // A static kernel insert uses value. A retained processor effect keeps its complete
 // configuration in state, whose type equals the insert type, and ignores value.
 struct Insert {
@@ -97,6 +104,7 @@ struct Insert {
     int value{};
     bool bypass{};
     DeviceState state{};
+    InsertKey key{};
     bool operator==(const Insert&) const = default;
 };
 
@@ -231,6 +239,11 @@ std::vector<ResolvedAudioAsset> resolve_device_audio(const Project&, const Instr
 // Silence needs no gain and returns 0.
 int normalization_take_gain(float peak, int target = 0) noexcept;
 bool uses_audio_asset(const Project&, AudioAssetId) noexcept;
+// Track and group IDs in an order where every channel follows the channels it hears through its input or
+// through a key. Empty when no insert has a key. Throws when a key closes a loop.
+std::vector<std::uint64_t> keyed_channel_order(const Project&);
+// Tracks and then groups that effects on a channel may use as a key without closing a loop. Zero is the master.
+std::vector<std::uint64_t> key_sources(const Project&, std::uint64_t channel);
 const MidiSource* find_source(const Project&, SourceId);
 MidiSource* find_source(Project&, SourceId);
 const MidiSource& source_of(const Project&, const MidiClip&);

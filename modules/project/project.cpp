@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <queue>
 #include <set>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace kj {
@@ -124,6 +126,77 @@ const Marker& find_section(const Project& project, std::string_view name) {
     return *found;
 }
 
+namespace {
+// Tracks and then groups, and who hears whom through outputs, sends and keys. The master hears everything last.
+struct ChannelGraph {
+    explicit ChannelGraph(const Project& project) {
+        for (const auto& track : project.tracks) channels.push_back(track.id.value);
+        for (const auto& group : project.groups) channels.push_back(group.id.value);
+        for (std::size_t i = 0; i < channels.size(); ++i) position.emplace(channels[i], i);
+        listeners.resize(channels.size());
+        for (const auto& track : project.tracks) {
+            connect(track.id.value, track.output.value);
+            connect(track.id.value, track.send.value);
+            keys(track.id.value, track.inserts);
+        }
+        for (const auto& group : project.groups) keys(group.id.value, group.inserts);
+        keys(0, project.master_inserts);
+    }
+    void connect(std::uint64_t from, std::uint64_t to) {
+        const auto source = position.find(from);
+        if (source == position.end()) throw Error(ErrorCode::invalid, "The key channel does not exist");
+        if (to) listeners[source->second].push_back(position.at(to));
+    }
+    void keys(std::uint64_t owner, const std::vector<Insert>& inserts) {
+        for (const auto& insert : inserts) if (insert.key.channel) connect(insert.key.channel, owner);
+    }
+    std::vector<std::uint64_t> channels;
+    std::unordered_map<std::uint64_t, std::size_t> position;
+    std::vector<std::vector<std::size_t>> listeners;
+};
+}
+
+std::vector<std::uint64_t> keyed_channel_order(const Project& project) {
+    const auto keyed = [](const std::vector<Insert>& inserts) {
+        return std::ranges::any_of(inserts, [](const Insert& insert) { return insert.key.channel != 0; });
+    };
+    if (!keyed(project.master_inserts) &&
+        std::ranges::none_of(project.tracks, [&](const Track& track) { return keyed(track.inserts); }) &&
+        std::ranges::none_of(project.groups, [&](const Group& group) { return keyed(group.inserts); })) return {};
+    const ChannelGraph graph(project);
+    std::vector<std::size_t> waiting(graph.channels.size());
+    for (const auto& targets : graph.listeners) for (const auto target : targets) ++waiting[target];
+    std::priority_queue<std::size_t, std::vector<std::size_t>, std::greater<>> ready;
+    for (std::size_t i = 0; i < waiting.size(); ++i) if (!waiting[i]) ready.push(i);
+    std::vector<std::uint64_t> order;
+    while (!ready.empty()) {
+        const auto next = ready.top();
+        ready.pop();
+        order.push_back(graph.channels[next]);
+        for (const auto listener : graph.listeners[next]) if (!--waiting[listener]) ready.push(listener);
+    }
+    if (order.size() != graph.channels.size())
+        throw Error(ErrorCode::invalid, "The key channel already hears this effect's channel, which would close a loop");
+    return order;
+}
+
+std::vector<std::uint64_t> key_sources(const Project& project, std::uint64_t channel) {
+    const ChannelGraph graph(project);
+    std::vector<bool> hears(graph.channels.size());
+    std::vector<std::size_t> pending;
+    if (const auto own = graph.position.find(channel); own != graph.position.end()) pending.push_back(own->second);
+    while (!pending.empty()) {
+        const auto next = pending.back();
+        pending.pop_back();
+        if (hears[next]) continue;
+        hears[next] = true;
+        pending.insert(pending.end(), graph.listeners[next].begin(), graph.listeners[next].end());
+    }
+    std::vector<std::uint64_t> sources;
+    for (std::size_t i = 0; i < hears.size(); ++i) if (!hears[i]) sources.push_back(graph.channels[i]);
+    return sources;
+}
+
 void validate(const Project& project) {
     require(valid_name(project.name), "Invalid project name");
     require(project.master_gain >= silent_gain && project.master_gain <= max_gain, "Invalid master gain");
@@ -193,6 +266,7 @@ void validate(const Project& project) {
                 require(insert.state.type == insert.type && insert.value == 0 && insert.state.audio_bindings.empty(),
                         "Invalid processor effect state");
             }
+            require(insert.key == InsertKey{} || (insert.key.channel != 0 && !insert.state.type.empty()), "Invalid insert key");
         }
     };
     GroupId previous{};
@@ -281,6 +355,7 @@ void validate(const Project& project) {
             require(source && source->length == pattern.length, "Pattern lane requires a source of the pattern length");
         }
     }
+    (void)keyed_channel_order(project);
     std::size_t lanes{}, points{};
     const auto automated = [&](const std::vector<Automation>& automation, const std::vector<Insert>& inserts, bool track) {
         std::set<std::pair<std::uint64_t, std::string_view>> targets;

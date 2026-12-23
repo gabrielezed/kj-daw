@@ -97,7 +97,8 @@ struct PlanClock final : MusicalClock {
 // The stage hears the arrangement `upstream` frames behind the mix frame (ADR-031), so its
 // musical context is offset by that delay and split at tempo and meter boundaries.
 bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::uint64_t first, std::uint64_t upstream,
-                    std::span<float> left, std::span<float> right, std::chrono::steady_clock::time_point deadline) noexcept {
+                    std::span<float> left, std::span<float> right, std::chrono::steady_clock::time_point deadline,
+                    std::span<const float> key_left = {}, std::span<const float> key_right = {}) noexcept {
     if (lane.block_muted || !lane.instance) {
         std::ranges::fill(left, 0.f);
         std::ranges::fill(right, 0.f);
@@ -117,7 +118,13 @@ bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::uint64_t
         else if (boundary != plan.boundaries.end()) count = std::min(count, static_cast<std::size_t>(boundary->frame - frame));
         const auto position = plan.timing.tick({frame});
         lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
-                                musical.meter.denominator, plan.looping, deadline, &clock}, {}, left.first(count), right.first(count));
+                                musical.meter.denominator, plan.looping, deadline, &clock,
+                                key_left.first(std::min(count, key_left.size())),
+                                key_right.first(std::min(count, key_right.size()))}, {}, left.first(count), right.first(count));
+        if (!key_left.empty()) {
+            key_left = key_left.subspan(count);
+            key_right = key_right.subspan(count);
+        }
         mixed += count;
         left = left.subspan(count);
         right = right.subspan(count);

@@ -181,6 +181,7 @@ struct EffectStage {
     // ADR-031: frames of compensated delay ahead of this stage. Its musical context trails the
     // mix frame by this amount.
     std::uint64_t upstream{};
+    std::size_t key{~std::size_t{}}; // Index in MixPlan::keys, or none.
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -267,6 +268,8 @@ struct ChannelRoute {
     AutomationCurve gain_curve{}, pan_curve{}; // Centi-dB and permille.
     int static_gain{}, static_pan{};
     bool stereo{}, silent{};
+    bool muted{}; // By its own switch. `silent` also covers the solo of another track.
+    bool tapped{}; // Feeds a key, so it is processed even when it is silent.
     bool automated() const noexcept { return !gain_curve.empty() || !pan_curve.empty(); }
 };
 
@@ -277,6 +280,19 @@ struct GroupMix {
     std::uint64_t input_latency{}, chain_latency{}, output_delay{};
     std::size_t output_line{no_delay_line};
     AutomationCurve gain_curve{}; // Centi-dB.
+    bool tapped{};
+};
+
+struct StereoBlock { std::array<float, playback_block> left, right; };
+
+// ROUTE-002 (ADR-055): one stage's key signal. The mix copies it from the key channel, which is processed
+// first, and aligns it with the stage's input: the earlier of the two waits for the other.
+struct KeyFeed {
+    std::size_t source{~std::size_t{}}; // Track channel, or the number of channels plus the group index. None is silent.
+    bool pre{};
+    std::uint64_t delay{}, wait{}; // Frames the key waits for the input, and the input for the key.
+    std::size_t delay_line{no_delay_line}, wait_line{no_delay_line};
+    StereoBlock audio{}; // Scratch within one block.
 };
 
 struct MixPlan {
@@ -291,6 +307,10 @@ struct MixPlan {
     std::vector<std::uint16_t> compensated_channels{}; // Processed every block to advance their lines.
     AutomationCurve master_curve{}; // Centi-dB.
     std::vector<ParameterAutomation> parameters{};
+    mutable std::vector<KeyFeed> keys{};
+    // Channels and then groups, numbered as in KeyFeed::source, each after the ones it hears.
+    // Empty without keys: channels then run in order, followed by the groups.
+    std::vector<std::size_t> order{};
 };
 
 // True when both mixes delay the same edges by the same amounts, so delay state can carry over.
@@ -306,7 +326,7 @@ struct MixScratch {
     std::array<float, playback_block> mono, right;
     std::array<float, playback_block> edge_left, edge_right;
     std::array<ProcessorEvent, 512> events;
-    struct Bus { std::array<float, playback_block> left, right; };
+    using Bus = StereoBlock;
     std::array<Bus, max_groups> buses;
 };
 

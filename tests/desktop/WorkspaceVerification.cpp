@@ -1150,6 +1150,29 @@ bool Workspace::verify_production(const juce::File& folder) {
                     close_fx_editor();
                     for (int i = 0; i < 3; ++i) dispatch(undo);
                 }
+                {
+                    // #81: the sidechain panel offers the other channels, and Pre/Post commits the tap.
+                    const auto kick = state.view.project->tracks.at(1).id.value;
+                    state.commit({AddInsert{drums.value, "kj.compressor", 0}});
+                    show_fx_editor(drums.value, state.view.project->tracks.front().inserts.back().id);
+                    const auto key = [&] { return state.view.project->tracks.front().inserts.back().key; };
+                    auto* source = control<juce::ComboBox>(*fx_editor_window, "Sidechain source");
+                    auto* pre = control<juce::Button>(*fx_editor_window, "PRE");
+                    auto* post = control<juce::Button>(*fx_editor_window, "POST");
+                    require(source && pre && post && !pre->isEnabled() && source->getSelectedId() == 1 &&
+                            source->getItemText(1) == juce::String::fromUTF8(state.view.project->tracks.at(1).name.c_str()),
+                            "The sidechain panel is incomplete");
+                    source->setSelectedId(2, juce::sendNotificationSync);
+                    require(key() == InsertKey{kick, false} && post->getToggleState(), "The sidechain source was not committed");
+                    pre->onClick();
+                    require(key() == InsertKey{kick, true} && pre->getToggleState() && !post->getToggleState(),
+                            "The Pre tap was not committed");
+                    require(image(*fx_editor_window->getContentComponent(), run.getChildFile("sidechain.png"), 2), "Sidechain capture failed");
+                    dispatch(undo);
+                    require(post->getToggleState(), "Undo did not refresh the sidechain panel");
+                    close_fx_editor();
+                    for (int i = 0; i < 2; ++i) dispatch(undo);
+                }
                 // Every native effect with parameters opens a panel that fits its controls.
                 for (const auto* provider : state.devices.processor_effects()) {
                     if (!fx_chain.has_editor(provider->id)) continue;

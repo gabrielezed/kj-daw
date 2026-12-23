@@ -325,6 +325,9 @@ constexpr std::array operations{
         "inserts.move", "channel:channelId slot:slotId position:u32"),
     operation<[](Record& r) { return BypassInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), flag(r)}; }>(
         "inserts.bypass", "channel:channelId slot:slotId bypass:u32"),
+    operation<[](Record& r) {
+        return SetInsertKey{r.integer<std::uint64_t>(), entity<SlotId>(r), {r.integer<std::uint64_t>(), flag(r)}};
+    }>("inserts.set-key", "channel:channelId slot:slotId source:channelId pre:u32"),
     operation<[](Record& r) { return SetInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<int>()}; }>(
         "inserts.set", "channel:channelId slot:slotId value:i32"),
     operation<[](Record& r) {
@@ -645,6 +648,8 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
             if (!p->version.empty()) stream << ",\"version\":" << std::quoted(p->version);
             if (!p->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(p->fingerprint);
             write_parameters(stream, *p, true);
+            if (p->key_input) stream << ",\"keyInput\":{\"operation\":\"inserts.set-key\",\"source\":\"track or group, 0 for none\","
+                                        "\"pre\":\"1 before the source's fader and mute, 0 after them\"}";
             stream << ",\"automation\":{\"operation\":\"automation.set\","
                       "\"operations\":[\"automation.set\",\"automation.add-points\",\"automation.replace-range\",\"automation.remove-range\"],"
                       "\"rate\":\"block\",\"encoding\":"
