@@ -185,17 +185,17 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
 
     table.columns = {{"peak", "dBFS"}, {"level", "dBFS RMS"}, {"contribution", "dB relative to the mix"}};
     for (const auto* analyzer : request.analyzers)
-        for (const auto& measure : analyzer->measures)
-            table.columns.push_back({std::string(analyzer->id) + '.' + std::string(measure.name), std::string(measure.unit)});
+        for (const auto& value : analyzer->measures)
+            table.columns.push_back({std::string(analyzer->id) + '.' + std::string(value.name), std::string(value.unit)});
     const auto cells = [&](const LevelMeter::Sum& own, const LevelMeter::Sum& mix, const std::vector<Measure>& measures) {
         std::vector<std::optional<double>> values(table.columns.size());
         const auto level = LevelMeter::level(own), total = LevelMeter::level(mix);
         values[0] = LevelMeter::peak(own);
         values[1] = level;
         if (level && total) values[2] = *level - *total;
-        for (const auto& measure : measures) {
-            const auto column = std::ranges::find(table.columns, measure.name, &ListeningTable::Column::name);
-            if (column != table.columns.end()) values[static_cast<std::size_t>(column - table.columns.begin())] = measure.value;
+        for (const auto& heard : measures) {
+            const auto column = std::ranges::find(table.columns, heard.name, &ListeningTable::Column::name);
+            if (column != table.columns.end()) values[static_cast<std::size_t>(column - table.columns.begin())] = heard.value;
         }
         return values;
     };
