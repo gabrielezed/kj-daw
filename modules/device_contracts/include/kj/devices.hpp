@@ -56,6 +56,11 @@ struct DeviceState {
 
 inline constexpr std::size_t device_max_descriptors = 2048;
 inline constexpr std::size_t device_max_parameters = 512;
+// ADR-060: estimated descriptor bytes of one parameter or one provider's operations, of one provider, and of a session.
+// Every plug-in inside the descriptor and choice bounds of the VST3 host fits its own allowance.
+inline constexpr std::size_t device_max_descriptor_bytes = 256 * 1024;
+inline constexpr std::size_t device_max_description_bytes = 16 * 1024 * 1024;
+inline constexpr std::size_t device_session_description_bytes = 128 * 1024 * 1024;
 inline constexpr std::size_t device_max_opaque = 256 * 1024;
 inline constexpr std::size_t device_max_audio_bindings = 8;
 inline constexpr unsigned device_max_tail_seconds = 120;

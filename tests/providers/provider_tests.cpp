@@ -5,7 +5,9 @@
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <array>
+#include <memory>
 #include <sstream>
 
 TEST_CASE("A separately registered device can use the whole canonical signal and edit path", "[architecture][audio][contract]") {
@@ -90,35 +92,156 @@ TEST_CASE("Sparse inventory and persisted state have independent budgets", "[arc
     CHECK_THROWS_AS(validate_device_state(state), Error);
 }
 
-TEST_CASE("Dynamic catalog admission bounds escaped wire discovery", "[architecture][contract]") {
+namespace {
+// Stands in for a large plug-in. The provider only views its text, so the fixture owns it.
+struct GeneratedPlugin {
+    std::string id, name;
+    std::vector<std::string> ids;
+    std::vector<kj::ParameterDescriptor> fields;
+    GeneratedPlugin(std::string type, std::size_t count, std::string_view text, std::span<const kj::ParameterChoice> choices = {})
+        : id("test." + type), name("Large " + type) {
+        ids.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            ids.push_back("p" + std::to_string(10'000 + i));
+            fields.push_back({ids.back(), text, "", kj::ParameterKind::continuous, 0, 1, 0, 0.0});
+            fields.back().description = text;
+            if (choices.empty()) continue;
+            fields.back().kind = kj::ParameterKind::choice;
+            fields.back().initial = choices.front().value;
+            fields.back().maximum = static_cast<double>(choices.size() - 1);
+            fields.back().choices = choices;
+        }
+    }
+    std::shared_ptr<kj::InstrumentProvider> provider() const {
+        auto result = std::make_shared<kj::InstrumentProvider>(kj::test::pulse_fixture());
+        result->id = id;
+        result->name = name;
+        result->sparse_parameters = true;
+        result->parameters = fields;
+        result->operations = {};
+        return result;
+    }
+};
+
+std::size_t occurrences(std::string_view text, std::string_view part) {
+    std::size_t count = 0;
+    for (auto at = text.find(part); at != std::string_view::npos; at = text.find(part, at + part.size())) ++count;
+    return count;
+}
+
+std::string refusal(auto&& action) {
+    try { action(); }
+    catch (const kj::Error& error) {
+        CHECK(error.code == kj::ErrorCode::limit);
+        return error.what();
+    }
+    return {};
+}
+}
+
+TEST_CASE("Large plug-ins load in any order and discovery stays within its budget", "[architecture][contract]") {
     using namespace kj;
     const std::string escaped(160, '"');
-    std::vector<std::string> ids;
-    std::vector<ParameterDescriptor> fields;
-    ids.reserve(512);
-    for (int i = 0; i < 512; ++i) {
-        ids.push_back("parameter" + std::to_string(i));
-        fields.push_back({ids.back(), escaped, escaped, ParameterKind::continuous, 0, 1, 0, 0.0});
-    }
+    std::vector<GeneratedPlugin> plugins;
+    for (const auto& [type, count] : {std::pair{"huge", 2048u}, {"large", 1288u}, {"middle", 950u}, {"small", 20u}})
+        plugins.emplace_back(type, count, escaped);
+    std::vector<std::size_t> order{0, 1, 2, 3};
+    constexpr std::size_t budget = 1536 * 1024;
+    do {
+        DeviceCatalog catalog;
+        for (const auto index : order) REQUIRE_NOTHROW(catalog.admit(plugins[index].provider()));
+        std::ostringstream full, wire;
+        write_discovery(full, catalog, Discovery::devices);
+        write_discovery(wire, catalog, Discovery::devices, budget);
+        CHECK(full.str().size() > budget);
+        CHECK(occurrences(full.str(), "parametersOmitted") == 0);
+        CHECK(wire.str().size() < 2 * 1024 * 1024);
+        for (const auto& plugin : plugins) CHECK(occurrences(wire.str(), "{\"id\":\"" + plugin.id + "\"") == 1);
+        // The largest devices lose their parameters, whatever the loading order.
+        CHECK(occurrences(wire.str(), "\"parametersOmitted\":true") == 2);
+        CHECK(wire.str().find("\"parameterCount\":2048") != std::string::npos);
+        CHECK(wire.str().find("\"parameterCount\":1288") != std::string::npos);
+        std::ostringstream types;
+        write_instrument_types(types, catalog, false, true, budget);
+        CHECK(types.str().size() < budget);
+        CHECK(occurrences(types.str(), "\"parametersOmitted\":true") == 2);
+    } while (std::ranges::next_permutation(order).found);
+}
+
+TEST_CASE("Every parameter of a device can be read in pages and by name", "[architecture][contract]") {
+    using namespace kj;
+    std::vector<std::string> names;
+    std::vector<ParameterChoice> choices;
+    for (int i = 0; i < 300; ++i) names.push_back(std::string(150, '"') + std::to_string(1000 + i));
+    for (int i = 0; i < 300; ++i) choices.push_back({i, names[static_cast<std::size_t>(i)]});
+    // Choices this long end a page before 128 parameters.
+    const GeneratedPlugin wide("wide", 100, "Shape", choices), plain("plain", 300, "Cutoff");
     DeviceCatalog catalog;
-    for (const auto id : {"test.first", "test.second", "test.third"}) {
-        auto instrument = std::make_shared<InstrumentProvider>(test::pulse_fixture());
-        instrument->id = id;
-        instrument->sparse_parameters = true;
-        instrument->parameters = fields;
-        catalog.admit(instrument);
+    catalog.admit(wide.provider());
+    catalog.admit(plain.provider());
+    for (const auto* plugin : {&wide, &plain}) {
+        std::size_t offset = 0, seen = 0, pages = 0;
+        for (;;) {
+            std::ostringstream out;
+            write_device_description(out, catalog, plugin->id, offset);
+            const auto page = out.str();
+            REQUIRE(page.size() < 1536 * 1024);
+            const auto count = occurrences(page, "\"automatable\":");
+            REQUIRE(count > 0);
+            for (auto i = seen; i < seen + count; ++i) CHECK(page.find('"' + plugin->ids[i] + '"') != std::string::npos);
+            seen += count;
+            ++pages;
+            const std::string_view key = "\"nextOffset\":";
+            const auto next = page.substr(page.rfind(key) + key.size());
+            if (next == "null}") break;
+            offset = std::stoul(next);
+            CHECK(offset == seen);
+        }
+        CHECK(seen == plugin->ids.size());
+        CHECK(pages > (plugin == &wide ? 2u : 1u));
     }
-    auto excess = std::make_shared<InstrumentProvider>(test::pulse_fixture());
-    excess->id = "test.excess";
-    excess->sparse_parameters = true;
-    excess->parameters = fields;
-    CHECK_THROWS_AS(catalog.admit(excess), Error);
-    std::ostringstream wire;
-    write_discovery(wire, catalog, Discovery::devices);
-    CHECK(wire.str().size() > 1024 * 1024);
-    CHECK(wire.str().size() < 2 * 1024 * 1024);
-    CHECK(wire.str().find("test.third") != std::string::npos);
-    CHECK_FALSE(catalog.find("test.excess"));
+    std::ostringstream found, named, none;
+    write_device_description(found, catalog, "test.plain", 0, 128, "P10007");
+    CHECK(found.str().find("\"role\":\"instrument\"") != std::string::npos);
+    CHECK(found.str().ends_with("\"total\":1,\"offset\":0,\"nextOffset\":null}"));
+    write_device_description(named, catalog, "test.plain", 0, 1, "cutoff");
+    CHECK(named.str().ends_with("\"total\":300,\"offset\":0,\"nextOffset\":1}"));
+    write_device_description(none, catalog, "test.plain", 0, 128, "resonance");
+    CHECK(none.str().find("\"parameters\":[]") != std::string::npos);
+    CHECK_THROWS_AS(write_device_description(none, catalog, "test.absent"), Error);
+    CHECK_THROWS_AS(write_device_description(none, catalog, "test.plain", 301), Error);
+    CHECK_THROWS_AS(write_device_description(none, catalog, "test.plain", 0, 129), Error);
+
+    const auto native = test::provider_test_catalog();
+    std::ostringstream operations;
+    write_device_description(operations, native, "test.pulse");
+    CHECK(operations.str().find("\"name\":\"device:test.pulse/scale\"") != std::string::npos);
+}
+
+TEST_CASE("A refused plug-in is named with the used and available amounts", "[architecture][contract]") {
+    using namespace kj;
+    const std::string label(160, 'x');
+    const std::vector<ParameterChoice> most(16, ParameterChoice{0, label}), excess(24, ParameterChoice{0, label});
+    // The most a VST3 plug-in can describe through the host fits one plug-in's allowance.
+    DeviceCatalog catalog;
+    std::vector<GeneratedPlugin> plugins;
+    for (int i = 0; i < 12; ++i) plugins.emplace_back("full" + std::to_string(i), device_max_descriptors, label, most);
+    std::string message;
+    std::size_t loaded = 0;
+    for (; loaded < plugins.size() && message.empty(); ++loaded)
+        message = refusal([&] { catalog.admit(plugins[loaded].provider()); });
+    INFO(message);
+    CHECK(loaded > 8);
+    CHECK(message.find("Large full" + std::to_string(loaded - 1)) != std::string::npos);
+    CHECK(message.find("131072 KiB") != std::string::npos);
+    CHECK(message.find("are available") != std::string::npos);
+    CHECK_FALSE(catalog.find("test.full" + std::to_string(loaded - 1)));
+
+    const GeneratedPlugin huge("excess", device_max_descriptors, label, excess);
+    message = refusal([&] { DeviceCatalog{}.admit(huge.provider()); });
+    INFO(message);
+    CHECK(message.find("The plug-in \"Large excess\" needs") != std::string::npos);
+    CHECK(message.find("16384 KiB") != std::string::npos);
 }
 
 TEST_CASE("A separately registered device declares semantic operations without core changes", "[architecture][contract]") {
