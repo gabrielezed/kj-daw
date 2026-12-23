@@ -59,6 +59,7 @@
 | [ADR-056](0056-track-table.md) | One streamed render measures every track, group and the mix per section | Accepted, ANALYSIS-001 |
 | [ADR-057](0057-region-pitch-and-stretch.md) | Independent pitch and length of audio regions, Signalsmith Stretch, format 21 | Accepted, #40 |
 | [ADR-058](0058-instrument-automation-and-midi-controls.md) | Instrument parameter lanes, pitch bend and controllers in sources, format 22 | Accepted, #80 |
+| [ADR-059](0059-project-descriptions.md) | Project descriptions as minimal edits, names inside a batch | Accepted, #83 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

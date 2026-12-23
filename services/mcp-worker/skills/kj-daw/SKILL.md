@@ -39,11 +39,26 @@ If no `kj_*` tool is available, the server is not registered. In Claude Code the
 1. Plan the change and say what you will do in musical terms.
 2. `kj_preview_transaction` with `session`, `base` and an ordered list of `{name, fields}`. The batch holds at most 64 commands and is atomic. The preview returns provisional created IDs and changes nothing.
 3. Commit with `kj_commit_transaction`, using the same base and operations, only when the musician asked for the change. Each commit is one undo step in KJ. When a change needs several commits, give each the same short `step` name (for example "Agent arrangement"): consecutive commits with that name undo together, and KJ shows the name. An edit by the musician, an undo or a reconnection closes the step.
-4. If you need IDs from a step (a new track or clip), commit that step first, read the returned `created` IDs and the new revision, then plan the next batch.
+4. To use something you create in the same batch, name it: `{"name": "tracks.add", "as": "$lead", "fields": {...}}`, then pass `"$lead"` as the ID of later operations. The field picks the ID, so a clip's name also serves for its `source`. The receipt returns the IDs in `names`.
 5. On `conflict`, re-read status and the affected pages, then plan again. Never retry on an old base.
 6. When an error has `details` with a `command`, read them: `command` (zero-based index in the batch), `operation`, `field`, `received` and `expected`. Correct that field and preview again instead of resending the same batch.
 7. On `uncertain`, call `kj_session_status`, inspect the material, then `kj_resolve_write` with `discard` or an explicit `retry`.
 8. `kj_undo` and `kj_redo` move the musician's shared history and need the current base.
+
+## Build or adjust a mix by describing it
+
+For tracks, groups, instruments, inserts, routing and automation, prefer `kj_project_apply` over removing and rebuilding. Send the state you want in `description`:
+
+```json
+{"groups": [{"as": "$drums", "name": "Drums", "inserts": [{"type": "kj.compressor", "parameters": {"threshold": "-18db"}}]}],
+ "tracks": [{"name": "Kick", "output": "$drums", "gain": -200}, {"name": "Old idea", "remove": true}],
+ "master": {"inserts": [{"type": "kj.limiter"}]}}
+```
+
+- KJ matches entries by `id` or `name`, inserts by `id` or `type`, and makes only the missing changes as one undo step. Sending the same description again changes nothing, so adjust a value and send it again.
+- What you leave out stays. Only `"remove": true` deletes, and you need the musician's request for that.
+- `kj_project_plan` shows the operations first. Read `untouched` for leftovers, such as a second compressor on the master.
+- Clips, notes and audio items keep their own operations.
 
 ## From an empty project to the first loop
 

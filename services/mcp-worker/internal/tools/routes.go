@@ -75,7 +75,14 @@ func (c *catalog) definitions() map[string]*definition {
 			case "history.undo", "history.redo":
 				tool = "kj_" + suffix
 			}
-			d := &definition{description: name + " (" + get(m, "permission") + "). " + get(m, "parameters"), props: obj{}}
+			about := get(m, "parameters")
+			switch name {
+			case "project.plan":
+				about = "List the fewest operations that turn the project into the one you describe, without changing it. untouched lists what the description leaves out"
+			case "project.apply":
+				about = "Apply a description as one edit and one undo step. Applying it again changes nothing. Use project_plan to see the operations first"
+			}
+			d := &definition{description: name + " (" + get(m, "permission") + "). " + about, props: obj{}}
 			for _, item := range list(m["fields"]) {
 				f := dict(item)
 				key := argument(f, false)
@@ -197,6 +204,10 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 		if part == "" {
 			return nil, argError("arguments", nil, name, key, formatReceived(value), describeField(f),
 				fmt.Sprintf("invalid value for field %q", key))
+		}
+		if f["type"] == "document" {
+			records = []string{get(f, "follows"), part}
+			continue
 		}
 		parts = append(parts, part)
 	}

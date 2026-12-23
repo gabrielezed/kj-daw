@@ -13,10 +13,11 @@ import (
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
 )
 
-// The two record grammars that can follow a request header.
+// The grammars that can follow a request header: records, or one JSON document.
 const (
-	editBatch   = "KJ-EDIT 1"
-	importBatch = "KJ-IMPORT 1"
+	editBatch    = "KJ-EDIT 1"
+	importBatch  = "KJ-IMPORT 1"
+	planDocument = "KJ-PLAN 1"
 )
 
 func typ(t string) obj { return obj{"type": t} }
@@ -38,6 +39,8 @@ func knownField(f obj) bool {
 	switch t {
 	case "batch":
 		return f["follows"] == editBatch || f["follows"] == importBatch
+	case "document":
+		return f["follows"] == planDocument
 	case "id", "revision", "integer", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "keys", "object", "flag", "u32", "i32", "automationPoints", "noteList":
 		return true
 	default:
@@ -56,7 +59,13 @@ func schema(f obj) obj {
 			s = obj{"type": "array", "items": object(obj{"path": str(), "name": str()}, "path", "name"), "description": "Absolute local audio files and the asset name for each. One musician confirmation covers the whole list."}
 			break
 		}
-		s = obj{"type": "array", "items": object(obj{"name": str(), "fields": typ("object")}, "name", "fields"), "description": "Ordered KJ-EDIT operations. Discover each name for field types, units and bounds."}
+		props := obj{"name": str(), "fields": typ("object")}
+		s = obj{"type": "array", "items": object(props, "name", "fields"), "description": "Ordered KJ-EDIT operations. Discover each name for field types, units and bounds."}
+		if pattern := get(f, "namePattern"); pattern != "" {
+			props["as"] = obj{"type": "string", "pattern": pattern, "description": "Names what this operation creates. ID fields of later operations take the name, such as {\"track\": \"$lead\"}."}
+		}
+	case "document":
+		s = descriptionSchema()
 	case "flag":
 		s = typ("boolean")
 	case "csv":
@@ -108,9 +117,51 @@ func schema(f obj) obj {
 			s[key] = value
 		}
 	}
-	if v := f["maxUtf8Bytes"]; v != nil {
+	if v := f["maxUtf8Bytes"]; v != nil && kind == "string" {
 		s["maxLength"] = v
 	}
+	return s
+}
+
+// descriptionSchema outlines the project description. KJ checks it and names the place of a mistake.
+func descriptionSchema() obj {
+	list := func(items obj, about string) obj {
+		return obj{"type": "array", "items": items, "description": about}
+	}
+	automation := list(object(obj{
+		"parameter": str(),
+		"insert":    obj{"type": "string", "description": "insert of this channel by ID, type or $name; omit for the channel and its instrument"},
+		"points":    schema(obj{"type": "automationPoints"}),
+	}, "parameter", "points"), "Complete lanes. No points removes a lane.")
+	inserts := list(object(obj{
+		"as": str(), "id": str(), "type": str(),
+		"value":      obj{"type": "integer", "description": "only for effects with a single value"},
+		"bypass":     typ("boolean"),
+		"parameters": obj{"type": "object", "description": "parameter ID to value, or to a number with its unit such as \"-18db\""},
+		"key":        obj{"type": []any{"object", "null"}, "description": "{\"source\": track or group, \"pre\": boolean}, or null to remove the sidechain"},
+		"remove":     typ("boolean"),
+	}), "Matched by id, or by type in chain order. Listed inserts take this order. Others stay.")
+	entry := func(more obj) obj {
+		props := obj{"as": str(), "id": str(), "name": str(), "gain": typ("integer"), "inserts": inserts, "automation": automation, "remove": typ("boolean")}
+		for key, value := range more {
+			props[key] = value
+		}
+		return object(props)
+	}
+	reference := func(what string) obj {
+		return obj{"type": []any{"string", "null"}, "description": what + " by ID, name or $name, null for none"}
+	}
+	s := object(obj{
+		"groups": list(entry(nil), "Matched by id or name, created when the name is new."),
+		"tracks": list(entry(obj{
+			"parent": reference("track"), "output": reference("group"),
+			"pan": typ("integer"), "mute": typ("boolean"), "solo": typ("boolean"),
+			"send":       obj{"type": []any{"object", "null"}, "description": "{\"to\": group, \"gain\": centi-dB}"},
+			"instrument": obj{"type": []any{"object", "null"}, "description": "{\"type\", \"audio\": {binding: asset}, \"parameters\": {id: value}}, null for audio only"},
+		}), "Matched by id or name, created when the name is new."),
+		"master": object(obj{"gain": typ("integer"), "inserts": inserts, "automation": automation}),
+	})
+	s["description"] = "The state you want, in the units of the operations. What you leave out stays as it is. Only an entry with \"remove\": true deletes."
 	return s
 }
 
@@ -178,6 +229,9 @@ var word = regexp.MustCompile("^[a-zA-Z0-9_.-]+$")
 // A number with its unit, as the desktop reads it in an automation value.
 var quantity = regexp.MustCompile(`^-?([0-9]+\.?[0-9]*|\.[0-9]+)[A-Za-z%:][A-Za-z0-9%]{0,15}$`)
 
+// The name an operation gives to what it creates.
+var batchName = regexp.MustCompile(`^\$[A-Za-z0-9_-]{1,32}$`)
+
 var keyToken = regexp.MustCompile("^[A-Za-z0-9:/._-]+$")
 
 func numeric(value any) string {
@@ -198,9 +252,19 @@ func encode(kind string, value any) string {
 		}
 		return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(s) + "\""
 	case kind == "id" || kind == "revision" || strings.HasSuffix(kind, "Id"):
-		if unsigned.MatchString(s) {
+		// Operation fields also take a name that an earlier operation of the batch gave.
+		if unsigned.MatchString(s) || strings.HasSuffix(kind, "Id") && batchName.MatchString(s) {
 			return s
 		}
+	case kind == "document":
+		if dict(value) == nil {
+			return ""
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return ""
+		}
+		return string(raw)
 	case kind == "digest" || kind == "target" || kind == "enum":
 		if word.MatchString(s) {
 			return s
@@ -269,7 +333,7 @@ func encode(kind string, value any) string {
 					return ""
 				}
 			default:
-				part = encode("id", item)
+				part = encode("itemId", item)
 			}
 			if part == "" {
 				return ""
@@ -390,6 +454,8 @@ func describeField(f obj) string {
 			}
 		}
 		return "enum string"
+	case kind == "document":
+		return `object with "groups", "tracks" and "master"`
 	case kind == "digest":
 		return "digest string"
 	case kind == "target":
@@ -555,7 +621,7 @@ func (c *catalog) batch(operation, field string, f obj, value any) ([]string, li
 		}
 		extra := []string{}
 		for key := range entry {
-			if key != "name" && key != "fields" {
+			if key != "name" && key != "fields" && (key != "as" || f["namePattern"] == nil) {
 				extra = append(extra, key)
 			}
 		}
@@ -579,7 +645,16 @@ func (c *catalog) batch(operation, field string, f obj, value any) ([]string, li
 		if e != nil {
 			return nil, e
 		}
-		records = append(records, strings.Join(append([]string{name}, parts...), " "))
+		record := strings.Join(append([]string{name}, parts...), " ")
+		if as := entry["as"]; as != nil {
+			alias, _ := as.(string)
+			if !batchName.MatchString(alias) {
+				return nil, argError("arguments", &idx, name, "as", formatReceived(as),
+					`"$" and 1 to 32 letters, digits, - or _`, `invalid value for field "as"`)
+			}
+			record = alias + " = " + record
+		}
+		records = append(records, record)
 	}
 	return records, nil
 }
