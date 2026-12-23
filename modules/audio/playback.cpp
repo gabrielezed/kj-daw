@@ -70,6 +70,13 @@ bool same_effect_lanes(const Project& earlier, const Project& current) {
            same_lanes(std::vector<Master>{{0, earlier.master_inserts}}, std::vector<Master>{{0, current.master_inserts}});
 }
 
+bool same_instrument_automation(const Track& earlier, const Track& current, const DeviceCatalog& devices) {
+    const auto* provider = devices.resolve(current.instrument);
+    if (provider && provider->create_processor) return true;
+    const auto driven = std::views::filter([](const Automation& lane) { return !instrument_parameter(lane).empty(); });
+    return std::ranges::equal(earlier.automation | driven, current.automation | driven);
+}
+
 bool keeps_automation(const MixPlan& mix, const Project& project, const ProcessorLane* only) {
     const auto automation = [&](std::uint64_t owner) -> const std::vector<Automation>* {
         if (!owner) return &project.master_automation;

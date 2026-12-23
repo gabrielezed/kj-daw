@@ -380,6 +380,8 @@ PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);
 bool same_audio_bindings(const Project&, const Project&) noexcept;
 // True when both projects request the same retained effect processors, so prepared lanes can be reused.
 bool same_effect_lanes(const Project&, const Project&);
+// False when an instrument automation change needs new prepared notes. Running processors read theirs from the mix.
+bool same_instrument_automation(const Track& earlier, const Track& current, const DeviceCatalog&);
 // True when the project still automates every parameter the mix drives, on one lane or on all of them.
 // A device keeps the last automated value, so dropping an automation needs a fresh instance.
 bool keeps_automation(const MixPlan&, const Project&, const ProcessorLane* only = nullptr);
