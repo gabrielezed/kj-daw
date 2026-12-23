@@ -1039,22 +1039,6 @@ bool Workspace::verify_production(const juce::File& folder) {
                 const auto& lane = state.view.project->tracks.front().automation;
                 require(state.view.revision == revision + 1 && lane.size() == 1 && lane.front().points.size() == 3,
                         "A click in the automation lane did not add one breakpoint");
-                {
-                    // The master has no row: its volume lane sits below the last track and edits channel 0.
-                    const auto bus = arrangement.bus_lane_of(0);
-                    require(bus.has_value(), "The master automation lane is missing");
-                    const auto before_master = state.view.revision;
-                    arrangement.reveal_automation(0);
-                    const auto at = *arrangement.bus_lane_of(0) + Arrangement::band_height / 2;
-                    arrangement.mouseDown(mouse(arrangement, {header_width + 60, at}));
-                    arrangement.mouseUp(mouse(arrangement, {header_width + 60, at}));
-                    require(state.view.revision == before_master + 1 && state.view.project->master_automation.size() == 1,
-                            "A click in the master lane did not add a breakpoint");
-                    require(image(arrangement, run.getChildFile("automation-master.png"), 1), "Master lane capture failed");
-                    dispatch(undo);
-                    require(state.view.project->master_automation.empty(), "The master lane edit did not undo");
-                    arrangement.reveal(owner);
-                }
                 require(image(arrangement, run.getChildFile("automation-lanes.png"), 1), "Automation lane capture failed");
                 {
                     // #117: Shift+drag bends a segment, and a time selection repeats its shape.
@@ -1077,6 +1061,22 @@ bool Workspace::verify_production(const juce::File& folder) {
                     require(image(arrangement, run.getChildFile("automation-repeat.png"), 2), "Repeated automation capture failed");
                     dispatch(undo);
                     dispatch(undo);
+                }
+                {
+                    // The master has no row: its volume lane sits below the last track and edits channel 0.
+                    const auto bus = arrangement.bus_lane_of(0);
+                    require(bus.has_value(), "The master automation lane is missing");
+                    const auto before_master = state.view.revision;
+                    arrangement.reveal_automation(0);
+                    const auto at = *arrangement.bus_lane_of(0) + Arrangement::band_height / 2;
+                    arrangement.mouseDown(mouse(arrangement, {header_width + 60, at}));
+                    arrangement.mouseUp(mouse(arrangement, {header_width + 60, at}));
+                    require(state.view.revision == before_master + 1 && state.view.project->master_automation.size() == 1,
+                            "A click in the master lane did not add a breakpoint");
+                    require(image(arrangement, run.getChildFile("automation-master.png"), 1), "Master lane capture failed");
+                    dispatch(undo);
+                    require(state.view.project->master_automation.empty(), "The master lane edit did not undo");
+                    arrangement.reveal(owner);
                 }
                 dispatch(automation_lanes_view);
                 require(!arrangement.automation_lanes, "Automation lanes did not close");
