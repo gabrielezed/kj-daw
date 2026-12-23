@@ -622,6 +622,11 @@ bool Workspace::verify_production(const juce::File& folder) {
         gain->setValue(-8, juce::sendNotificationSync);
         gain->setValue(-6, juce::sendNotificationSync);
         require(state.view.revision == base, "Fader drag published intermediate edits");
+        require(gain->getParentComponent()->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not cancel the fader drag");
+        gain->onDragEnd();
+        require(state.view.revision == base && std::abs(gain->getValue() + 1.8) < 0.001, "A cancelled fader drag changed the project");
+        gain->onDragStart();
+        gain->setValue(-6, juce::sendNotificationSync);
         gain->onDragEnd();
         require(state.view.revision == base + 1 && state.view.project->tracks.front().mix.gain == -600,
                 "Fader drag did not produce one transaction");
@@ -1016,6 +1021,22 @@ bool Workspace::verify_production(const juce::File& folder) {
                 const auto& lane = state.view.project->tracks.front().automation;
                 require(state.view.revision == revision + 1 && lane.size() == 1 && lane.front().points.size() == 3,
                         "A click in the automation lane did not add one breakpoint");
+                {
+                    // The master has no row: its volume lane sits below the last track and edits channel 0.
+                    const auto bus = arrangement.bus_lane_of(0);
+                    require(bus.has_value(), "The master automation lane is missing");
+                    const auto before_master = state.view.revision;
+                    arrangement.reveal_automation(0);
+                    const auto at = *arrangement.bus_lane_of(0) + Arrangement::band_height / 2;
+                    arrangement.mouseDown(mouse(arrangement, {header_width + 60, at}));
+                    arrangement.mouseUp(mouse(arrangement, {header_width + 60, at}));
+                    require(state.view.revision == before_master + 1 && state.view.project->master_automation.size() == 1,
+                            "A click in the master lane did not add a breakpoint");
+                    require(image(arrangement, run.getChildFile("automation-master.png"), 1), "Master lane capture failed");
+                    dispatch(undo);
+                    require(state.view.project->master_automation.empty(), "The master lane edit did not undo");
+                    arrangement.reveal(owner);
+                }
                 require(image(arrangement, run.getChildFile("automation-lanes.png"), 1), "Automation lane capture failed");
                 dispatch(automation_lanes_view);
                 require(!arrangement.automation_lanes, "Automation lanes did not close");
