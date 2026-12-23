@@ -175,6 +175,12 @@ Project read_records(std::istream& stream, unsigned format) {
                 // Format 10 appends the processor effect configuration to every insert record.
                 const auto stateful = record.integer<unsigned>();
                 if (stateful > 1) throw Error(ErrorCode::format, "Expected an insert state flag");
+                if (format >= 20 && record.more()) {
+                    // Format 20 adds the key channel and its tap. Effects that listen to themselves omit them.
+                    chain.back().key.channel = record.integer<std::uint64_t>();
+                    chain.back().key.pre = flag(record);
+                    if (!chain.back().key.channel) throw Error(ErrorCode::format, "Expected an insert key channel");
+                }
                 if (stateful) {
                     record.end();
                     auto device = next(stream);
@@ -400,7 +406,9 @@ void write_project(std::ostream& stream, const Project& project) {
         for (const auto& slot : slots) {
             emit([&](auto& line) {
                 line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
-                     << slot.value << ' ' << slot.bypass << ' ' << !slot.state.type.empty() << '\n';
+                     << slot.value << ' ' << slot.bypass << ' ' << !slot.state.type.empty();
+                if (slot.key.channel) line << ' ' << slot.key.channel << ' ' << slot.key.pre;
+                line << '\n';
             });
             if (!slot.state.type.empty()) write_device("insert-device", slot.state);
         }

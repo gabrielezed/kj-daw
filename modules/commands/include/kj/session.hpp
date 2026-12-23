@@ -85,6 +85,7 @@ struct RemoveInsert { std::uint64_t channel; SlotId slot; };
 struct MoveInsert { std::uint64_t channel; SlotId slot; unsigned position; };
 struct BypassInsert { std::uint64_t channel; SlotId slot; bool bypass; };
 struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
+struct SetInsertKey { std::uint64_t channel; SlotId slot; InsertKey key; }; // Key channel zero removes the key.
 struct SetInsertParameter {
     std::uint64_t channel;
     SlotId slot;
@@ -197,7 +198,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,
                              PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
                              RemovePatternPlacement,
-                             AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
+                             AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert, SetInsertKey,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
                              ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetRegionFades, SetRegionProperties,

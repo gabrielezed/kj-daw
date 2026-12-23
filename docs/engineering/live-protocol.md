@@ -32,7 +32,7 @@ Hello advertises the discovery extension versions before consent. Hello and the 
 | `api.discover-production` | — | Read. Returns 44 operations and typed instrument parameter descriptors. Negotiated by `live.productionVersion` equal to 1. |
 | `api.discover-devices` | — | Read. Returns 45 canonical operations and installed descriptors keyed by qualified type and stable parameter IDs. Negotiated by `live.deviceVersion` equal to 1. |
 | `api.discover-routing` | — | Read. Negotiated by live.routingVersion 1. [75-operation profile](api-coverage.md#routing-profile). |
-| `routing.list` | revision offset limit | Read. Paged channel destinations and insert state. |
+| `routing.list` | revision offset limit | Read. Paged channel destinations and insert state. An insert with a key input reports `key` with `source` (`"0"` for none) and `pre`. |
 | `api.discover-patterns` | — | Read. Returns the 63-operation descriptor profile. Negotiated by `live.patternVersion` equal to 1. |
 | `production.tracks` | `revision offset limit` | Read. Returns a page with instrument `type`, named parameter values and each track's mixer state, plus `master.gain` and the available instrument descriptors at the requested revision. |
 | `devices.tracks` | `revision offset limit` | Read. Returns a page of canonical slot state, including the string type, schema, availability, typed values and opaque byte count, along with mixer state and installed descriptors. |

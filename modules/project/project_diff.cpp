@@ -70,6 +70,10 @@ public:
             set(e, "type", json_text(insert.type));
             set(e, "value", number(insert.value));
             set(e, "bypass", boolean(insert.bypass));
+            if (!insert.state.type.empty()) {
+                set(e, "key", number(insert.key.channel));
+                set(e, "keyPre", boolean(insert.key.pre));
+            }
             if (insert.state != DeviceState{}) device(e, "state.", insert.state);
         }
     }

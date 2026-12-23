@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DeviceControl.hpp"
+#include "KeyPanel.hpp"
 #include "StepBank.hpp"
 
 namespace kj::ui {
@@ -11,7 +12,9 @@ class EffectEditor final : public juce::Component {
 public:
     using Write = std::function<void(StepBank::Changes)>;
 
-    EffectEditor(Theme& appearance, const InstrumentProvider& source, Write write) : provider(source), panels(appearance) {
+    // `write_key` commits `inserts.set-key` for an effect with a key input.
+    EffectEditor(Theme& appearance, const InstrumentProvider& source, Write write, std::function<void(InsertKey)> write_key)
+        : provider(source), panels(appearance) {
         setTitle(juce::String(std::string(provider.name)) + " controls");
         addAndMakeVisible(panels);
         for (const auto& descriptor : provider.parameters) {
@@ -41,7 +44,15 @@ public:
             panels.addAndMakeVisible(field.label);
             panels.addAndMakeVisible(*field.control.component);
         }
+        if (provider.key_input) {
+            key = std::make_unique<KeyPanel>(appearance, std::move(write_key));
+            panels.addAndMakeVisible(*key);
+        }
         resize();
+    }
+
+    void show_key(std::vector<KeyPanel::Source> sources, InsertKey value) {
+        if (key) key->show(std::move(sources), value);
     }
 
     void show(const DeviceState& state) {
@@ -53,7 +64,14 @@ public:
 
     void resized() override {
         panels.setBounds(getLocalBounds().reduced(10));
-        panels.panels = {{panels.getLocalBounds(), juce::String(std::string(provider.name))}};
+        auto area = panels.getLocalBounds();
+        panels.panels.clear();
+        if (key) {
+            key->setBounds(area.removeFromBottom(KeyPanel::height));
+            panels.panels.push_back({key->getBounds(), "Sidechain"});
+            area.removeFromBottom(key_gap);
+        }
+        panels.panels.insert(panels.panels.begin(), {area, juce::String(std::string(provider.name))});
         int total = 0;
         for (const auto& field : fields) total += span(*field);
         auto x = (panels.getWidth() - total) / 2;
@@ -88,14 +106,16 @@ private:
         int width = 0;
         for (const auto& field : fields) width += span(*field);
         for (const auto& bank : banks) width = std::max(width, bank.second->shown() * StepBank::step_width);
-        setSize(std::max(300, width + 40), ControlPanels::header + 118 + 20 + static_cast<int>(banks.size()) * bank_height);
+        setSize(std::max(300, width + 40), ControlPanels::header + 118 + 20 + static_cast<int>(banks.size()) * bank_height +
+                                             (key ? KeyPanel::height + key_gap : 0));
     }
-    static constexpr int cell = 84, bank_height = 118;
+    static constexpr int cell = 84, bank_height = 118, key_gap = 8;
     static int span(const Field& field) { return field.descriptor.kind == ParameterKind::choice ? 130 : cell; }
     const InstrumentProvider& provider;
     ControlPanels panels;
     std::vector<std::unique_ptr<Field>> fields;
     std::vector<Bank> banks;
+    std::unique_ptr<KeyPanel> key;
 };
 
 } // namespace kj::ui

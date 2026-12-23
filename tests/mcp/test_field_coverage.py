@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 19
+RECORDS = """KJ-PROJECT 20
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40

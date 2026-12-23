@@ -8,7 +8,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 - **#38 and #41** in #48 (`fix/automation-chunks-and-headless-ids`): chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) implemented through stems and streamed headless renders. Live streaming needs a non-retained job kind. API-010 to API-012 done, API-008 VERIFY.
-- **#103, #105, #106, #107** integrated together. Open: MIDI-004 live/MCP, sidechain (#81), tracks by sections table (#79).
+- **#103, #105, #106, #107** integrated together. Open: MIDI-004 live/MCP, tracks by sections table (#79).
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
 - **API-004-EXPORT and TIME-003** (#78, #82): save, export and sections for agents. Next: owner check of the dialogs and the SECTIONS lane, then EXPORT-002 stems.

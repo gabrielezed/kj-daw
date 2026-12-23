@@ -1815,6 +1815,9 @@ juce::var LiveSession::dispatch(const Request& r) {
                     {"kind", processor ? "processor" : "kernel"}, {"value", slot.value}, {"bypass", slot.bypass},
                     {"available", available}});
                 if (processor) {
+                    const auto* provider = state.devices.processor_effect(slot.type);
+                    if (slot.key.channel || (provider && provider->key_input))
+                        item.getDynamicObject()->setProperty("key", object({{"source", number(slot.key.channel)}, {"pre", slot.key.pre}}));
                     std::ostringstream data;
                     write_effect_state(data, slot.state);
                     item.getDynamicObject()->setProperty("device", juce::JSON::parse(juce::String(data.str())));

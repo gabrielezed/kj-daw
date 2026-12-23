@@ -2247,6 +2247,7 @@ void Workspace::refresh_fx() {
     }
     if (fx_window && !fx_chain.refresh()) fx_window.reset();
     if (!fx_editor_window || applying_fx) return;
+    show_fx_key();
     const auto* slot = find_insert(fx_owner, fx_slot);
     if (!slot || slot->state.type != fx_base.type || slot->state.schema != fx_base.schema ||
         !state.devices.processor_effect(slot->type)) {
@@ -2260,6 +2261,22 @@ void Workspace::refresh_fx() {
             report(e.what());
         }
     }
+}
+
+void Workspace::show_fx_key() {
+    const auto* slot = find_insert(fx_owner, fx_slot);
+    if (!slot || !fx_controls) return;
+    const auto& project = *state.view.project;
+    std::vector<KeyPanel::Source> sources;
+    for (const auto id : key_sources(project, fx_owner)) {
+        const auto add = [&](const auto& channels) {
+            for (const auto& item : channels)
+                if (item.id.value == id) sources.push_back({id, juce::String::fromUTF8(item.name.c_str())});
+        };
+        add(project.tracks);
+        add(project.groups);
+    }
+    fx_controls->show_key(std::move(sources), slot->key);
 }
 
 std::pair<std::unique_ptr<juce::Component>, EditorSession> Workspace::descriptor_editor(
@@ -2280,8 +2297,18 @@ std::pair<std::unique_ptr<juce::Component>, EditorSession> Workspace::descriptor
             if (!updated || !guard->fx_session.restore) return;
             guard->fx_base = updated->state;
             guard->fx_session.restore(guard->state.devices.effective_effect(updated->state));
+        },
+        [guard, window_id, channel, slot](InsertKey key) {
+            if (!guard || guard->fx_editor_id != window_id) return;
+            try {
+                const Command command{SetInsertKey{channel, slot, key}};
+                guard->state.commit(std::span(&command, 1), guard->state.view.revision);
+            }
+            catch (const std::exception& e) { guard->report(e.what()); }
+            guard->show_fx_key(); // The committed key again when the edit was refused.
         });
     editor->show(device);
+    fx_controls = editor.get();
     EditorSession session;
     session.restore = [view = juce::Component::SafePointer<EffectEditor>(editor.get())](const DeviceState& next) {
         if (view) view->show(next);
@@ -2330,6 +2357,7 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
         window->setContentOwned(content.first.release(), true);
         window->centreAroundComponent(this, window->getWidth(), window->getHeight());
         fx_session = std::move(content.second);
+        show_fx_key();
         transport.effect_tap().clear();
         transport.effect_tap().slot.store(slot_id.value);
         fx_editor_window = std::move(window);

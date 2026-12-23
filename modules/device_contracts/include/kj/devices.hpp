@@ -239,6 +239,9 @@ struct ProcessorContext {
     std::chrono::steady_clock::time_point deadline{};
     // Valid during process() only. Null where the host has no tempo map, such as an isolated plug-in process.
     const MusicalClock* clock{};
+    // The signal that drives the detector of a `key_input` effect, aligned with its input and of equal
+    // length. Empty when the effect listens to itself.
+    std::span<const float> key_left{}, key_right{};
 };
 
 // The factory restores configuration. Only reset and process are real-time operations.
@@ -339,6 +342,7 @@ struct InstrumentProvider {
     unsigned outputs{1}; // Most channels a prepared note can play. Retained processors are stereo.
     // Converts one automation value written against an older schema. Required when a migration changes units.
     int (*migrate_automation)(unsigned schema, std::string_view parameter, int value){};
+    bool key_input{}; // An effect whose detector can follow another channel through ProcessorContext.
 };
 
 // API-010: the declared operation, or an `invalid` error naming no internals.

@@ -15,14 +15,18 @@ constexpr auto frequency = quantity("frequency", "Frequency", "Hz", 20, 20'000, 
 constexpr auto resonance = quantity("resonance", "Resonance", "Q", .5, 5.5, .01, .7, "Sharpness around the frequency.");
 constexpr auto mix = quantity("mix", "Wet Mix", "%", 0, 100, .1, 25., "Crossfade from dry to fully wet.");
 
+// What a detector listens to: the effect's own input or another channel.
+struct Key { std::span<const float> left, right; };
+
 struct Gate {
     static constexpr std::array params{threshold, release};
+    static constexpr bool keyed = true;
     double gain{};
-    void run(double rate, const auto& p, auto left, auto right) noexcept {
+    void run(double rate, const auto& p, auto left, auto right, Key key) noexcept {
         const auto limit = std::pow(10., p[0] / 20);
         const auto decay = std::exp(-1 / (rate * p[1] / 1000));
         for (size_t i = 0; i < left.size(); ++i) {
-            gain = std::max(std::abs(left[i]), std::abs(right[i])) >= limit ? 1 : gain * decay;
+            gain = std::max(std::abs(key.left[i]), std::abs(key.right[i])) >= limit ? 1 : gain * decay;
             left[i] *= static_cast<float>(gain);
             right[i] *= static_cast<float>(gain);
         }
@@ -33,14 +37,15 @@ struct Compressor {
         quantity("ratio", "Ratio", ":1", 1, 16, .01, 4., "Compression ratio above the threshold."),
         quantity("attack", "Attack", "ms", .1, 50.1, .01, 5.1, "Gain reduction time."),
         quantity("makeup", "Makeup Gain", "dB", 0, 24, .01, 0., "Output gain after compression.")};
+    static constexpr bool keyed = true;
     double gain{1};
-    void run(double rate, const auto& p, auto left, auto right) noexcept {
+    void run(double rate, const auto& p, auto left, auto right, Key key) noexcept {
         const auto limit = std::pow(10., p[0] / 20);
         const auto attack = std::exp(-1 / (rate * p[3] / 1000));
         const auto decay = std::exp(-1 / (rate * p[1] / 1000));
         const auto makeup = p[4] == 0. ? 1. : std::pow(10., p[4] / 20);
         for (size_t i = 0; i < left.size(); ++i) {
-            const auto peak = std::max(std::abs(left[i]), std::abs(right[i]));
+            const auto peak = std::max(std::abs(key.left[i]), std::abs(key.right[i]));
             const auto target = peak <= limit ? 1 : std::pow(peak / limit, 1 / p[2] - 1);
             gain = target + (gain - target) * (target < gain ? attack : decay);
             const auto scale = static_cast<float>(gain * makeup);
@@ -277,7 +282,9 @@ template<class Dsp> struct Processor final : RetainedProcessor {
         for (size_t i = 0; i < count; ++i) p[i] = values[i].load(std::memory_order_relaxed);
         if constexpr (std::is_same_v<Dsp, Echo<false>>)
             if (p[3] != 0) return dsp.run_synced(rate, p, time, left, right);
-        dsp.run(rate, p, left, right);
+        if constexpr (requires { Dsp::keyed; })
+            dsp.run(rate, p, left, right, time.key_left.empty() ? Key{left, right} : Key{time.key_left, time.key_right});
+        else dsp.run(rate, p, left, right);
     }
 };
 // Schema 1 stored the filter response as a position: low-pass below a third, high-pass from two thirds.
@@ -299,6 +306,7 @@ template<class Dsp> InstrumentProvider effect(std::string_view id, std::string_v
     InstrumentProvider provider{id, name, 2, Dsp::params, nullptr, {}, migrate_state<Dsp>, {}, {}, 10,
         [](const DeviceState& state, ProcessorSetup setup) { return std::make_unique<Processor<Dsp>>(state, setup); }};
     provider.migrate_automation = migrate_lane<Dsp>;
+    provider.key_input = requires { Dsp::keyed; };
     return provider;
 }
 }
