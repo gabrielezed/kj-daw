@@ -333,6 +333,45 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
     return impl_->enqueue(std::move(job));
 }
 
+AudioJobInfo AudioJobs::submit_table(std::string owner, std::string id, RenderSource source, RenderConfig config,
+                                     ListeningTableRequest request) {
+    if (!source.project) throw Error(ErrorCode::invalid, "Invalid render source");
+    if (request.analyzers.empty()) throw Error(ErrorCode::invalid, "A table needs listening analyzers");
+    if (config.range) require_render_extent(*config.range, playback_extent(*source.project));
+    for (const auto track : request.tracks)
+        if (std::ranges::find(source.project->tracks, track, &Track::id) == source.project->tracks.end())
+            throw Error(ErrorCode::missing, "Unknown track");
+    const DeviceCatalog catalog(devices_);
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check();
+    auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
+    job.info.listening_key = "table";
+    job.expires = job.admitted + table_lifetime;
+    job.work.process = [source = std::move(source), config, request = std::move(request), catalog](JobWork& work,
+                                                                                                std::stop_token stop) {
+        const auto table = listen_to_tracks(*source.project, config, catalog, request, stop);
+        RenderDescription render{};
+        render.session = source.session;
+        render.candidate = source.candidate;
+        render.base_revision = source.base_revision;
+        render.ticks = table.ticks;
+        render.start_frame = table.start_frame;
+        render.frames = table.frames;
+        render.sample_rate = table.sample_rate;
+        render.milli_bpm = tempo_at(source.project->tempos, table.ticks.start);
+        render.initial_milli_bpm = source.project->initial_tempo();
+        render.variable_tempo = source.project->tempos.size() > 1;
+        render.channels = 2;
+        work.render = std::move(render);
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::setprecision(10);
+        write_listening_table(out, table);
+        work.listening = std::make_shared<const std::string>(out.str());
+    };
+    return impl_->enqueue(std::move(job));
+}
+
 std::shared_ptr<const Project> AudioJobs::render_project(const std::string& owner, const std::string& render_id) const {
     std::scoped_lock lock(impl_->mutex);
     const auto& input = **impl_->find(owner, render_id, AudioJobKind::render);

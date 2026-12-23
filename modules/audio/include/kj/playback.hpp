@@ -328,6 +328,9 @@ struct MixScratch {
     std::array<ProcessorEvent, 512> events;
     using Bus = StereoBlock;
     std::array<Bus, max_groups> buses;
+    // Offline measurement: when set, receives every channel and then every group after its fader, numbered
+    // as in KeyFeed::source and before delay compensation. Live playback leaves it empty.
+    std::span<StereoBlock> outputs{};
 };
 
 // A level control being dragged. It replaces one committed mixer value until the gesture commits.

@@ -60,7 +60,7 @@ struct AudioJobInfo {
     std::shared_ptr<const SignalAnalysis> analysis;
     std::shared_ptr<const SignalAnalysis> right_analysis{};
     std::shared_ptr<const std::string> listening{}; // JSON from write_listening, _comparison or _stems.
-    std::string_view listening_key{"listening"};      // "listening", "comparison" or "stems".
+    std::string_view listening_key{"listening"};      // "listening", "comparison", "stems" or "table".
     std::string compare_render_id{};
     std::string error;         // Stable code, empty unless the job failed.
     std::string error_message; // Reason for people and agents, never a file path.
@@ -78,6 +78,7 @@ public:
     static constexpr std::size_t entry_limit = 12;
     static constexpr std::uint64_t pcm_limit = 96 * 1024 * 1024;
     static constexpr auto lifetime = std::chrono::minutes(2);
+    static constexpr auto table_lifetime = std::chrono::minutes(15); // A whole song may take longer to measure.
     static constexpr auto expiry_notice = std::chrono::seconds(30);
 
     explicit AudioJobs(const DeviceCatalog&);
@@ -89,6 +90,9 @@ public:
     AudioJobInfo submit_render(std::string owner, std::string id, RenderSource source, RenderConfig config);
     AudioJobInfo submit_analysis(std::string owner, std::string id, std::string render_id, AnalysisConfig config,
                                  ListeningRequest listening = {});
+    // Measures tracks by sections in one streamed render of the source, without a prior render job.
+    AudioJobInfo submit_table(std::string owner, std::string id, RenderSource source, RenderConfig config,
+                              ListeningTableRequest request);
     // The immutable project a completed render of this owner was made from, to derive stem candidates.
     std::shared_ptr<const Project> render_project(const std::string& owner, const std::string& render_id) const;
     AudioJobInfo status(const std::string& owner, const std::string& id, AudioJobKind kind) const;

@@ -235,11 +235,13 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
 }
 
 ProductionLevels process_production_render(const ProductionRender& render, std::size_t block_frames,
-    std::stop_token stop, const std::function<void(std::span<const std::int16_t>)>& consume) {
+    std::stop_token stop, const std::function<void(std::span<const std::int16_t>)>& consume,
+    const ChannelObserver& observer) {
     if (block_frames == 0 || block_frames > playback_block)
         throw Error(ErrorCode::invalid, "Invalid production block length");
     ProductionLevels levels;
     MixScratch scratch;
+    scratch.outputs = observer.outputs;
     std::array<float, playback_block> left{}, right{};
     std::array<std::int16_t, playback_block * 2> pcm;
     const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
@@ -260,10 +262,11 @@ ProductionLevels process_production_render(const ProductionRender& render, std::
         for (const auto& lane : render.plan.effect_lanes)
             if (lane->instance->processing_failed())
                 throw Error(ErrorCode::io, "An effect stopped responding during rendering. No output was published.");
+        if (observer.block) observer.block(block, frames);
         if (block < start) { block += frames; continue; }
         const auto quantize = [](float sample, std::uint64_t& over) {
             over += sample < -1.0f || sample > 1.0f;
-            return static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767));
+            return quantize_pcm16(sample);
         };
         for (std::size_t i = 0; i < frames; ++i) {
             pcm[2 * i] = quantize(left[i], levels.left_over);

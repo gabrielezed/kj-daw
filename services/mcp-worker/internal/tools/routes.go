@@ -50,6 +50,10 @@ func (c *catalog) definitions() map[string]*definition {
 			defs["kj_project_save_as"] = c.confirmedTool(m, "Request musician confirmation in KJ to save the project to a new file. Propose a file name without a folder. KJ shows the destination and never replaces an existing file without the musician", fileConfirmation)
 		case name == "export.wav":
 			defs["kj_export_wav"] = c.confirmedTool(m, "Request musician confirmation in KJ to export this revision as a WAV file. Propose a file name without a folder. Returns state running with a requestId once approved: follow it with kj_files_status until completed", fileConfirmation)
+		case name == "analysis.tracks":
+			d := &definition{description: "Measure every track, group and the mix per section in one job, for a song of any length: peak, level, contribution to the mix, loudness and band energy. Sections are the named ones, or runs of bars_per_section bars (" + get(m, "permission") + " and audio.render). Poll kj_audio_job with kind analysis; the result holds table", props: obj{}}
+			d.run = d.ranged(c, m)
+			defs["kj_analyze_tracks"] = d
 		case m["sequence"] == "runtime":
 			controls[suffix] = m
 		case name == "render.submit" || name == "analysis.submit":
@@ -316,15 +320,9 @@ func (c *catalog) confirmedTool(m obj, purpose string, flow confirmation) *defin
 		description: purpose + " (" + get(m, "permission") + "). " + get(m, "parameters"),
 		props:       obj{},
 	}
-	fields := map[string]obj{}
-	for _, item := range list(m["fields"]) {
-		f := dict(item)
-		key := argument(f, false)
-		fields[key] = f
-		d.add(key, f)
-	}
+	submit := d.ranged(c, m)
 	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
-		out, e := c.submitConfirmed(ctx, m, fields, a)
+		out, e := submit(ctx, a)
 		if e != nil {
 			return nil, e
 		}
@@ -372,20 +370,29 @@ func (c *catalog) confirmedTool(m obj, purpose string, flow confirmation) *defin
 	return d
 }
 
-// submitConfirmed folds the MCP range arguments of an export back into its tagged record.
-func (c *catalog) submitConfirmed(ctx context.Context, m obj, fields map[string]obj, a obj) (obj, live.Error) {
-	if fields["range"] == nil {
-		return c.invoke(ctx, m, a, false)
+// ranged publishes the method's fields and folds the MCP range arguments back into its tagged record.
+func (d *definition) ranged(c *catalog, m obj) handler {
+	fields := map[string]obj{}
+	for _, item := range list(m["fields"]) {
+		f := dict(item)
+		key := argument(f, false)
+		fields[key] = f
+		d.add(key, f)
 	}
-	bounds, e := rangeParts(get(m, "name"), "tick", fields, a)
-	if e != nil {
-		return nil, e
+	return func(ctx context.Context, a obj) (obj, live.Error) {
+		if fields["range"] == nil {
+			return c.invoke(ctx, m, a, false)
+		}
+		bounds, e := rangeParts(get(m, "name"), "tick", fields, a)
+		if e != nil {
+			return nil, e
+		}
+		flat := maps.Clone(a)
+		delete(flat, "tick_range")
+		flat["range"] = bounds[0]
+		if bounds[0] == "ticks" {
+			flat["start_tick"], flat["end_tick"] = json.Number(bounds[1]), json.Number(bounds[2])
+		}
+		return c.invoke(ctx, m, flat, false)
 	}
-	flat := maps.Clone(a)
-	delete(flat, "tick_range")
-	flat["range"] = bounds[0]
-	if bounds[0] == "ticks" {
-		flat["start_tick"], flat["end_tick"] = json.Number(bounds[1]), json.Number(bounds[2])
-	}
-	return c.invoke(ctx, m, flat, false)
 }
