@@ -1013,9 +1013,9 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         }
         if (channel < work.outputs.size())
             for (std::size_t j = 0; j < mono.size(); ++j) {
-                const auto fraction = blend(j);
-                work.outputs[channel].left[j] = mono[j] * std::lerp(initial.left, gain.left, fraction);
-                work.outputs[channel].right[j] = other[j] * std::lerp(initial.right, gain.right, fraction);
+                const auto fader = fader_at(j);
+                work.outputs[channel].left[j] = mono[j] * fader.left;
+                work.outputs[channel].right[j] = other[j] * fader.right;
             }
         const auto track_post_t0 = now();
         auto* out_l = route.output == max_groups ? left.data() : work.buses[route.output].left.data();
