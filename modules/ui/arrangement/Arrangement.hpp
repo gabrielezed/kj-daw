@@ -143,6 +143,9 @@ public:
         std::string parameter{"gain"};
         bool operator==(const AutomationTarget&) const = default;
     };
+    // Writes the lane's shape inside `range` again, right after it.
+    void repeat_automation(std::uint64_t channel, const AutomationTarget&, std::pair<Tick, Tick> range, std::uint32_t times, Revision,
+                           std::uint64_t generation);
     std::map<std::uint64_t, AutomationTarget> automation_targets;
     // UX-005: automation lanes below each track, one per automated parameter, as REAPER and FL Studio show them.
     // Workspace-local presentation: the lanes edit through the same public automation operations.
@@ -1374,6 +1377,7 @@ private:
         std::size_t index;
         bool changed;
         bool band{}; // In a lane of its own, or over the clips in automation mode.
+        std::optional<std::pair<int, int>> bend{}; // The mouse row and curve where a Shift+drag on a segment began.
     };
     std::optional<AutomationDrag> automation_drag;
     std::optional<AutomationChannel> automation_channel(std::uint64_t id) const;

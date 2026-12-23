@@ -396,7 +396,8 @@ float AutomationCurve::at(std::uint64_t frame) const noexcept {
     if (next == frames.begin()) return values.front();
     if (next == frames.end()) return values.back();
     const auto i = static_cast<std::size_t>(next - frames.begin());
-    const auto t = static_cast<float>(frame - frames[i - 1]) / static_cast<float>(frames[i] - frames[i - 1]);
+    auto t = static_cast<float>(frame - frames[i - 1]) / static_cast<float>(frames[i] - frames[i - 1]);
+    if (!bends.empty()) t = static_cast<float>(automation_progress(bends[i - 1], t));
     return std::lerp(values[i - 1], values[i], t);
 }
 
@@ -427,6 +428,8 @@ AutomationCurve resolve_curve(const PlaybackPlan& plan, const Automation& lane) 
     for (const auto& point : lane.points) {
         curve.frames.push_back(plan.timing.frame(point.at).value);
         curve.values.push_back(static_cast<float>(point.value));
+        if (point.curve) curve.bends.resize(lane.points.size());
+        if (point.curve) curve.bends[curve.values.size() - 1] = static_cast<std::int8_t>(point.curve);
     }
     return curve;
 }

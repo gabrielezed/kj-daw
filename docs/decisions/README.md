@@ -54,6 +54,7 @@
 | [ADR-051](0051-agent-save-and-export.md) | Save, Save As and WAV export requested by an agent and confirmed in KJ | Proposed, implemented, #78 |
 | [ADR-052](0052-named-sections.md) | Named sections, ranges by name and format 18 | Proposed, implemented, #82 |
 | [ADR-053](0053-device-parameters-in-real-units.md) | Device parameters and automation in real units, with conversion of saved projects | Proposed, implemented, #101 |
+| [ADR-054](0054-grid-effects-and-automation-shapes.md) | Musical clock for processors, step gate, synchronized delay, automation curves, repeated ranges and format 19 | Proposed, implemented, #117 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

@@ -179,9 +179,10 @@ def compare(text, reads):
             lane = lanes.get((channel[1] if channel[0] != "master" else "0", fields[0], fields[1]), {})
             check(where + " lane", fields[1], lane.get("parameter"))
             lane = {"points": iter(lane.get("points", []))}
-        elif record == "point" and arity(fields, 2, record):
+        elif record == "point" and arity(fields, 3 if len(fields) == 3 else 2, record):
             read = next(lane["points"], {}) if lane else {}
-            check(where + " point", (fields[0], int(fields[1])), (str(read.get("tick")), read.get("value")))
+            check(where + " point", (fields[0], int(fields[1]), int(fields[2]) if len(fields) == 3 else 0),
+                  (str(read.get("tick")), read.get("value"), read.get("curve")))
         elif record == "group" and arity(fields, 3, record):
             channel = ("group", fields[0])
             row = channels.get(channel, {})

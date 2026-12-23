@@ -120,6 +120,12 @@ double scale_value(ParameterScale scale, double minimum, double maximum, double 
                                                 : minimum + position * (maximum - minimum);
 }
 
+double automation_progress(int curve, double position) noexcept {
+    if (curve == 0) return position;
+    const auto bend = curve * .08;
+    return std::expm1(bend * position) / std::expm1(bend);
+}
+
 int automation_encode(const ParameterDescriptor& descriptor, double value) {
     return static_cast<int>(std::lround(descriptor.scale == ParameterScale::normalized
         ? scale_position(descriptor.scale, descriptor.minimum, descriptor.maximum, value) * automation_normalized

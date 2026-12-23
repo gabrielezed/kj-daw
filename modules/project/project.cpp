@@ -296,6 +296,7 @@ void validate(const Project& project) {
             for (const auto& point : lane.points) {
                 require(point.at.value > previous.value && point.at.value < max_tick, "Automation points must be ordered ticks");
                 require(point.value >= range->first && point.value <= range->second, "Automation value out of range");
+                require(std::abs(point.curve) <= automation_curve_limit, "Automation curve out of range");
                 previous = point.at;
             }
         }
@@ -344,7 +345,7 @@ double automation_value(const Automation& lane, Tick at, ParameterScale scale, d
     const auto& before = *std::prev(next);
     const auto t = static_cast<double>(at.value - before.at.value) / static_cast<double>(next->at.value - before.at.value);
     const auto a = scale_position(scale, low, high, before.value), b = scale_position(scale, low, high, next->value);
-    return scale_value(scale, low, high, a + t * (b - a));
+    return scale_value(scale, low, high, a + automation_progress(before.curve, t) * (b - a));
 }
 
 } // namespace kj

@@ -1022,6 +1022,29 @@ bool Workspace::verify_production(const juce::File& folder) {
                 const auto& lane = state.view.project->tracks.front().automation;
                 require(state.view.revision == revision + 1 && lane.size() == 1 && lane.front().points.size() == 3,
                         "A click in the automation lane did not add one breakpoint");
+                require(image(arrangement, run.getChildFile("automation-lanes.png"), 1), "Automation lane capture failed");
+                {
+                    // #117: Shift+drag bends a segment, and a time selection repeats its shape.
+                    const auto bend = [&](juce::Point<int> at) {
+                        return mouse(arrangement, at, 1, {}, false, juce::ModifierKeys::shiftModifier);
+                    };
+                    const juce::Point<int> from{header_width + 60, lane_y};
+                    arrangement.mouseDown(bend(from));
+                    arrangement.mouseDrag(bend(from.translated(0, -45)));
+                    arrangement.mouseUp(bend(from.translated(0, -45)));
+                    const auto points = state.view.project->tracks.front().automation.front().points;
+                    require(state.view.revision == revision + 2 && points.size() == 3 && std::abs(points.front().curve) == 45,
+                            "Shift+drag did not bend the automation segment");
+                    require(image(arrangement, run.getChildFile("automation-curve.png"), 2), "Automation curve capture failed");
+                    arrangement.repeat_automation(owner.value, {{}, "gain"}, {Tick{0}, Tick{4 * ticks_per_quarter}}, 3,
+                                                  state.view.revision, state.generation);
+                    const auto& repeated = state.view.project->tracks.front().automation.front().points;
+                    require(state.view.revision == revision + 3 && repeated.back().at.value >= 16 * ticks_per_quarter - 1 &&
+                            repeated.front() == points.front(), "The time selection did not repeat");
+                    require(image(arrangement, run.getChildFile("automation-repeat.png"), 2), "Repeated automation capture failed");
+                    dispatch(undo);
+                    dispatch(undo);
+                }
                 {
                     // The master has no row: its volume lane sits below the last track and edits channel 0.
                     const auto bus = arrangement.bus_lane_of(0);
@@ -1038,7 +1061,6 @@ bool Workspace::verify_production(const juce::File& folder) {
                     require(state.view.project->master_automation.empty(), "The master lane edit did not undo");
                     arrangement.reveal(owner);
                 }
-                require(image(arrangement, run.getChildFile("automation-lanes.png"), 1), "Automation lane capture failed");
                 dispatch(automation_lanes_view);
                 require(!arrangement.automation_lanes, "Automation lanes did not close");
                 dispatch(undo);
@@ -1104,6 +1126,30 @@ bool Workspace::verify_production(const juce::File& folder) {
                 require(cutoff->getValue() == 120.0 && response->getSelectedId() == 1, "Undo did not refresh the effect panel");
                 close_fx_editor();
                 for (int i = 0; i < 3; ++i) dispatch(undo);
+                {
+                    // #117: drawing across the steps of a bank commits once, and 32 steps widen the panel.
+                    state.commit({AddInsert{drums.value, "kj.step-gate", 0}});
+                    show_fx_editor(drums.value, state.view.project->tracks.front().inserts.back().id);
+                    auto* bank = control<StepBank>(*fx_editor_window, "Level steps");
+                    require(bank && bank->shown() == 16, "The step gate does not show 16 steps");
+                    const auto revision = state.view.revision;
+                    bank->mouseDown(mouse(*bank, {13, 30}));
+                    bank->mouseDrag(mouse(*bank, {13 + 7 * StepBank::step_width, 85}));
+                    bank->mouseUp(mouse(*bank, {13 + 7 * StepBank::step_width, 85}));
+                    const auto level = [&](const char* id) {
+                        return std::get<double>(*device_value(state.view.project->tracks.front().inserts.back().state, id));
+                    };
+                    require(state.view.revision == revision + 1 && level("level-1") > level("level-4") &&
+                            level("level-4") > level("level-8") && level("level-9") == 100, "The drawn steps were not committed together");
+                    require(image(*fx_editor_window->getContentComponent(), run.getChildFile("step-gate.png"), 2), "Step gate capture failed");
+                    auto* count = control<juce::ComboBox>(*fx_editor_window, "Steps");
+                    require(count, "The step count is missing");
+                    count->setSelectedId(2, juce::sendNotificationSync);
+                    require(bank->shown() == 32 && fx_editor_window->getContentComponent()->getWidth() >= 32 * StepBank::step_width,
+                            "32 steps did not fit the panel");
+                    close_fx_editor();
+                    for (int i = 0; i < 3; ++i) dispatch(undo);
+                }
                 // Every native effect with parameters opens a panel that fits its controls.
                 for (const auto* provider : state.devices.processor_effects()) {
                     if (!fx_chain.has_editor(provider->id)) continue;

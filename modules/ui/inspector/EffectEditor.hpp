@@ -1,19 +1,32 @@
 #pragma once
 
 #include "DeviceControl.hpp"
+#include "StepBank.hpp"
 
 namespace kj::ui {
 
 // Editor of a processor insert that brings none of its own, built from the provider's descriptors.
-// Every control commits one `inserts.set-parameter`.
+// Every control commits one `inserts.set-parameter`; drawing over the steps of a bank commits them together.
 class EffectEditor final : public juce::Component {
 public:
-    using Write = std::function<void(const std::string& parameter, ParameterValue)>;
+    using Write = std::function<void(StepBank::Changes)>;
 
     EffectEditor(Theme& appearance, const InstrumentProvider& source, Write write) : provider(source), panels(appearance) {
         setTitle(juce::String(std::string(provider.name)) + " controls");
         addAndMakeVisible(panels);
         for (const auto& descriptor : provider.parameters) {
+            if (!descriptor.bank.empty()) {
+                const auto title = juce::String(std::string(descriptor.bank));
+                auto bank = std::ranges::find(banks, title, &Bank::first);
+                if (bank == banks.end()) {
+                    banks.emplace_back(title, std::make_unique<StepBank>(appearance, title, write));
+                    bank = std::prev(banks.end());
+                    bank->second->setTooltip(juce::String(std::string(descriptor.description)));
+                    panels.addAndMakeVisible(*bank->second);
+                }
+                bank->second->add(descriptor);
+                continue;
+            }
             auto& field = *fields.emplace_back(std::make_unique<Field>(descriptor));
             const auto label = juce::String(std::string(descriptor.label));
             field.label.setText(label, juce::dontSendNotification);
@@ -21,21 +34,21 @@ public:
             field.label.setFont(font(11.5f));
             field.label.setColour(juce::Label::textColourId, appearance.colors.muted);
             field.control = make_device_control(descriptor, appearance, cell - 6, [] {},
-                [write, id = std::string(descriptor.id)](ParameterValue value, bool) { write(id, value); });
+                [write, id = std::string(descriptor.id)](ParameterValue value, bool) { write({{id, value}}); });
             field.control.component->setTitle(label);
             if (auto* tip = dynamic_cast<juce::SettableTooltipClient*>(field.control.component.get()))
                 tip->setTooltip(juce::String(std::string(descriptor.description)));
             panels.addAndMakeVisible(field.label);
             panels.addAndMakeVisible(*field.control.component);
         }
-        int width = 0;
-        for (const auto& field : fields) width += span(*field);
-        setSize(std::max(300, width + 40), ControlPanels::header + 118 + 20);
+        resize();
     }
 
     void show(const DeviceState& state) {
         for (auto& field : fields)
             if (const auto* value = device_value(state, field->descriptor.id)) field->control.update(*value);
+        for (auto& bank : banks) bank.second->show(state);
+        resize();
     }
 
     void resized() override {
@@ -52,6 +65,12 @@ public:
             field->label.setBounds(area.withTop(top + 78).reduced(1, 0));
             x += area.getWidth();
         }
+        auto y = top + 114;
+        for (auto& bank : banks) {
+            const auto width = bank.second->shown() * StepBank::step_width;
+            bank.second->setBounds((panels.getWidth() - width) / 2, y, width, bank_height - 12);
+            y += bank_height;
+        }
     }
 
     void paint(juce::Graphics& g) override { g.fillAll(findColour(juce::ResizableWindow::backgroundColourId)); }
@@ -63,11 +82,20 @@ private:
         juce::Label label;
         DeviceControl control;
     };
-    static constexpr int cell = 84;
+    using Bank = std::pair<juce::String, std::unique_ptr<StepBank>>;
+    // A pattern that shows more or fewer steps changes the size of the panel.
+    void resize() {
+        int width = 0;
+        for (const auto& field : fields) width += span(*field);
+        for (const auto& bank : banks) width = std::max(width, bank.second->shown() * StepBank::step_width);
+        setSize(std::max(300, width + 40), ControlPanels::header + 118 + 20 + static_cast<int>(banks.size()) * bank_height);
+    }
+    static constexpr int cell = 84, bank_height = 118;
     static int span(const Field& field) { return field.descriptor.kind == ParameterKind::choice ? 130 : cell; }
     const InstrumentProvider& provider;
     ControlPanels panels;
     std::vector<std::unique_ptr<Field>> fields;
+    std::vector<Bank> banks;
 };
 
 } // namespace kj::ui

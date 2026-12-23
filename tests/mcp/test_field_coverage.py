@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 18
+RECORDS = """KJ-PROJECT 19
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40
@@ -21,7 +21,7 @@ route 8 8 -600
 insert 6 "kj.drive" 600 1 0
 clip 7 "Phrase" 0 1920 1
 automation 6 "drive"
-point 0 100
+point 0 100 -40
 point 960 200
 group 8 "Bus" -200
 master
@@ -60,7 +60,8 @@ def reads():
              "inserts": [{"id": "10", "type": "kj.drive", "value": 300, "bypass": False, "kind": "kernel"}]}],
         "ordinary_clips": {"4": [{"id": "7", "name": "Phrase", "start": 0, "length": 1920, "sourceId": "1"}]},
         "automation": [{"channelId": "4", "slotId": "6", "parameter": "drive",
-                        "points": [{"tick": "0", "value": 100}, {"tick": "960", "value": 200}]}],
+                        "points": [{"tick": "0", "value": 100, "curve": -40},
+                                   {"tick": "960", "value": 200, "curve": 0}]}],
         "patterns": [{"id": "11", "name": "Beat", "length": 3840}],
         "pattern_lanes": {"11": [{"id": "12", "name": "Kick", "trackId": "4", "sourceId": "1"}]},
         "pattern_placements": [{"id": "13", "patternId": "11", "start": 0}],

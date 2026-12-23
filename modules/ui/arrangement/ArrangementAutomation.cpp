@@ -203,7 +203,19 @@ void Arrangement::paint_envelope(juce::Graphics& g, const Palette& p, const Auto
     juce::Path path;
     const auto x_of = [&](const AutomationPoint& point) { return static_cast<float>(timeline.x(point.at.value)); };
     path.startNewSubPath(0.0f, automation_y(points.front().value, bounds, box));
-    for (const auto& point : points) path.lineTo(std::max(0.0f, x_of(point)), automation_y(point.value, bounds, box));
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto x = x_of(points[i]), y = automation_y(points[i].value, bounds, box);
+        path.lineTo(std::max(0.0f, x), y);
+        if (!points[i].curve || i + 1 == points.size()) continue;
+        const auto next_x = x_of(points[i + 1]), next_y = automation_y(points[i + 1].value, bounds, box);
+        if (next_x <= 0 || x >= width) continue;
+        const auto pieces = juce::jlimit(4, 64, static_cast<int>((next_x - x) / 4));
+        for (int piece = 1; piece < pieces; ++piece) {
+            const auto t = static_cast<float>(piece) / static_cast<float>(pieces);
+            const auto at = x + t * (next_x - x);
+            if (at > 0) path.lineTo(at, y + static_cast<float>(automation_progress(points[i].curve, t)) * (next_y - y));
+        }
+    }
     path.lineTo(width, automation_y(points.back().value, bounds, box));
     if (!label) {
         // A lane fills below its envelope so the level reads at a glance.
@@ -270,6 +282,16 @@ void Arrangement::automation_mouse(const juce::MouseEvent& e, const AutomationCh
         });
         return;
     }
+    if (!hit && e.mods.isShiftDown()) {
+        // Shift+drag bends the segment under the mouse.
+        const auto next = std::ranges::upper_bound(points, timeline.tick(x), {}, [](const AutomationPoint& p) { return p.at.value; });
+        if (next == points.begin() || next == points.end()) return;
+        const auto index = static_cast<std::size_t>(next - points.begin()) - 1;
+        const auto curve = points[index].curve;
+        automation_drag = AutomationDrag{state.view.revision, state.generation, channel.id, target, std::move(points), index, false, band,
+                                         std::pair{e.y, curve}};
+        return;
+    }
     if (!hit) {
         const auto raw = timeline.tick(x);
         const auto tick = std::clamp<std::int64_t>(e.mods.isAltDown() ? raw : snapped(raw), 0, max_tick - 1);
@@ -306,6 +328,15 @@ void Arrangement::automation_move(const juce::MouseEvent& e) {
     const auto channel = automation_channel(d.channel);
     const auto box = automation_box(d);
     if (!channel || !box) { cancel(); return; }
+    if (d.bend) {
+        // The segment follows the mouse: up lifts its middle, down lowers it.
+        const auto rising = d.points[d.index + 1].value >= d.points[d.index].value;
+        const auto moved = (e.y - d.bend->first) * (rising ? 1 : -1);
+        d.points[d.index].curve = juce::jlimit(-automation_curve_limit, automation_curve_limit, d.bend->second + moved);
+        d.changed = true;
+        repaint();
+        return;
+    }
     const auto bounds = automation_bounds(*channel, d.target);
     const auto raw = timeline.tick(e.x - header_width);
     auto tick = e.mods.isAltDown() ? raw : snapped(raw);
@@ -315,7 +346,8 @@ void Arrangement::automation_move(const juce::MouseEvent& e) {
     tick = std::clamp(tick, lower, std::max(lower, upper));
     auto value = automation_value_at(e.y, bounds, *box);
     if (d.target.slot.value == 0 && d.target.parameter == "gain" && value <= bounds.first) value = silent_gain;
-    d.points[d.index] = {{tick}, value};
+    d.points[d.index].at = {tick};
+    d.points[d.index].value = value;
     d.changed = true;
     repaint();
 }
@@ -327,6 +359,15 @@ void Arrangement::automation_release() {
     perform([&] {
         const Command command = SetAutomation{d.channel, d.target.slot, d.target.parameter, d.points};
         state.commit(std::span(&command, 1), d.base);
+    });
+}
+
+void Arrangement::repeat_automation(std::uint64_t channel, const AutomationTarget& target, std::pair<Tick, Tick> range, std::uint32_t times,
+                                    Revision revision, std::uint64_t generation) {
+    if (state.generation != generation || state.view.revision != revision) return;
+    perform([&] {
+        const Command command = RepeatAutomationRange{channel, target.slot, target.parameter, range.first, range.second, times};
+        state.commit(std::span(&command, 1), revision);
     });
 }
 
@@ -360,11 +401,18 @@ void Arrangement::automation_menu(const AutomationChannel& channel, juce::Point<
     m.addSeparator();
     const auto clear_id = static_cast<int>(targets.size()) + 1;
     m.addItem(clear_id, "Clear " + automation_label(channel, current) + " Automation", has(current));
+    // Copies the shape inside the time selection, one or more times, right after it.
+    static constexpr std::array<std::uint32_t, 10> copies{1, 2, 3, 4, 7, 8, 15, 16, 31, 32};
+    juce::PopupMenu repeats;
+    for (std::size_t i = 0; i < copies.size(); ++i)
+        repeats.addItem(clear_id + 1 + static_cast<int>(i), copies[i] == 1 ? "Once" : juce::String(copies[i]) + " times");
+    m.addSubMenu("Repeat Time Selection", repeats, has(current) && time_selection.has_value());
+    const auto selection = time_selection;
     const auto guard = juce::Component::SafePointer<Arrangement>(this);
     const auto revision = state.view.revision;
     const auto generation = state.generation;
     const auto id = channel.id;
-    m.showMenuAsync({}, [guard, targets, current, clear_id, id, revision, generation](int result) {
+    m.showMenuAsync({}, [guard, targets, current, clear_id, selection, id, revision, generation](int result) {
         if (!guard || result <= 0) return;
         if (result == clear_id) {
             if (guard->state.generation != generation || guard->state.view.revision != revision) return;
@@ -372,6 +420,11 @@ void Arrangement::automation_menu(const AutomationChannel& channel, juce::Point<
                 const Command command = SetAutomation{id, current.slot, current.parameter, {}};
                 guard->state.commit(std::span(&command, 1), revision);
             });
+            return;
+        }
+        if (result > clear_id) {
+            if (selection) guard->repeat_automation(id, current, *selection, copies[static_cast<std::size_t>(result - clear_id - 1)],
+                                                    revision, generation);
             return;
         }
         guard->choose_automation_target(id, targets[static_cast<std::size_t>(result - 1)]);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #117: rhythm without point lists. The new `kj.step-gate` effect opens and closes on the grid with 16 or 32 steps, each with its level and length, and follows tempo changes and ramps. `kj.delay` has `sync` for note values. Automation segments bend (`curve` on a point, Shift+drag in the desktop), and `automation.repeat-range` or Repeat Time Selection copies a stretch of a lane up to N times. Project format 19; older projects load with straight segments. Update `kj-mcp` with KJ to send curves ([ADR-054](docs/decisions/0054-grid-effects-and-automation-shapes.md)).
+
 - #101: native effects store, show and automate real units. Gate, compressor, filter, EQ, delay, reverb, limiter and distortion use Hz, ms, dB and ratios instead of 0 to 1 positions. Projects and automation convert on opening and sound the same; an earlier KJ shows the converted effects as unavailable. `inserts.set-parameter`, `devices.set-parameter` and automation points accept a number with its unit (`120hz`, `-6db`), and discovery publishes `scale`. Clients that sent positions must send real values, and `kj-mcp` must be updated with KJ to send units in automation points. The filter response and the new EQ shape (Bell, Low Shelf, High Shelf) are choices. Native effects open a panel of knobs in the desktop ([ADR-053](docs/decisions/0053-device-parameters-in-real-units.md)).
 
 - KJ no longer ships the old example projects (Evening Study, Harbor Signals, Lantern Crossing, Copper Coast, After Hours and Yard Signal). Their **File** menu entries, their copies beside `KJ.exe` and the `--demo` option are gone; an old shortcut with `--demo` opens an empty project. The files remain in `tests/fixtures` for the tests.

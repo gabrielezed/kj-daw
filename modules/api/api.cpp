@@ -70,7 +70,15 @@ template<class Edit> Edit automation_points(Record& record, Edit edit, bool allo
         std::int64_t at{};
         int value{};
         const auto tick_text = pair.substr(0, colon);
-        const auto value_text = colon == std::string_view::npos ? std::string_view{} : pair.substr(colon + 1);
+        auto value_text = colon == std::string_view::npos ? std::string_view{} : pair.substr(colon + 1);
+        int curve{};
+        if (const auto bend = value_text.find('~'); bend != std::string_view::npos) {
+            const auto text = value_text.substr(bend + 1);
+            const auto parsed = std::from_chars(text.data(), text.data() + text.size(), curve);
+            if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+                throw Error(ErrorCode::format, "Expected a curve from -100 to 100 after ~");
+            value_text = value_text.substr(0, bend);
+        }
         const auto a = std::from_chars(tick_text.data(), tick_text.data() + tick_text.size(), at);
         auto b = std::from_chars(value_text.data(), value_text.data() + value_text.size(), value);
         if (b.ec != std::errc{} || b.ptr != value_text.data() + value_text.size()) {
@@ -85,7 +93,7 @@ template<class Edit> Edit automation_points(Record& record, Edit edit, bool allo
             throw Error(ErrorCode::format, allow_none
                 ? "Expected none or comma-separated tick:value automation points"
                 : "Expected comma-separated tick:value automation points");
-        points.push_back({{at}, value});
+        points.push_back({{at}, value, curve});
         if (points.size() > max_record_automation_points)
             throw Error(ErrorCode::limit, "Too many automation points in one operation");
         if (delimiter == std::string_view::npos) break;
@@ -336,6 +344,10 @@ constexpr std::array operations{
         return automation_points(r, ReplaceAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r), {}});
     }>("automation.replace-range", "channel:channelId slot:slotId parameter:string start:tick end:tick points:automationPoints"),
     operation<[](Record& r) {
+        return RepeatAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r),
+                                     r.integer<std::uint32_t>()};
+    }>("automation.repeat-range", "channel:channelId slot:slotId parameter:string start:tick end:tick times:u32"),
+    operation<[](Record& r) {
         return RemoveAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r)};
     }>("automation.remove-range", "channel:channelId slot:slotId parameter:string start:tick end:tick"),
     operation<[](Record& r) {
@@ -416,10 +428,13 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":1,\"maximum\":32";
         } else if (key == "fadeIn" || key == "fadeOut") {
             out << ",\"unit\":\"asset-frame\",\"minimum\":0,\"maximum\":" << max_audio_asset_samples;
+        } else if (operation_name == "automation.repeat-range" && key == "times") {
+            out << ",\"minimum\":1,\"maximum\":" << max_automation_points;
         } else if (type == "automationPoints") {
             const bool allow_none = operation_name != "automation.add-points";
             out << ",\"encoding\":\"" << (allow_none ? "none | " : "")
-                << "tick:value,tick:value,... (ascending project ticks; record must fit within maxRecordBytes)\""
+                << "tick:value,tick:value~curve,... (ascending project ticks; record must fit within maxRecordBytes)\""
+                << ",\"curve\":\"optional shape of the segment after the point: 0 straight, up to 100 starts slowly, down to -100 starts fast\""
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_automation_points
                 << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << " before the fader, which multiplies it; slot 0 pan: permille "
                 << -pan_limit << ".." << pan_limit << "; effect parameter with a scale: thousandths of its unit; other effect "
@@ -493,7 +508,7 @@ CommandFault unread_field(const Record& record, std::string_view input, const st
     const auto colon = field.find(':');
     const auto type = field.substr(colon + 1);
     where.field = field.substr(0, colon);
-    if (type == "automationPoints") where.expected = "tick:value,tick:value,...";
+    if (type == "automationPoints") where.expected = "tick:value,tick:value~curve,...";
     else if (type == "noteList") where.expected = "start,duration,pitch,velocity;...";
     else if (operation.ends_with(".set-parameter") && where.field == "value")
         where.expected = "b:0|b:1|i:<integer>|f:<decimal>|<number><unit>";

@@ -24,6 +24,8 @@ func TestV1Records(t *testing.T) {
 		{"automationPoints", []any{}, "none"},
 		{"automationPoints", []any{obj{"value": json.Number("-4"), "tick": json.Number("8")}}, "8:-4"},
 		{"automationPoints", []any{obj{"tick": json.Number("8")}}, ""},
+		{"automationPoints", []any{obj{"tick": json.Number("8"), "value": json.Number("5"), "curve": json.Number("-40")}}, "8:5~-40"},
+		{"automationPoints", []any{obj{"tick": json.Number("8"), "value": "200hz", "curve": "x"}}, ""},
 		{"automationPoints", []any{obj{"tick": json.Number("0"), "value": "200hz"}, obj{"tick": json.Number("8"), "value": "-6.5dB"}}, "0:200hz,8:-6.5dB"},
 		{"automationPoints", []any{obj{"tick": json.Number("0"), "value": "4:1"}}, "0:4:1"},
 		{"automationPoints", []any{obj{"tick": json.Number("0"), "value": "1hz,8:2"}}, ""},
