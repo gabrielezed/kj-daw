@@ -1,5 +1,6 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <windows.h>
+#include "editor_fault.hpp"
 #include <cwchar>
 
 namespace {
@@ -41,6 +42,7 @@ public:
                layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
     }
     void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer&) override {
+        if (audio.getNumSamples() > 1) kj::test::editor_fault(L"monitor");
         if (crash && WaitForSingleObject(crash, 0) == WAIT_OBJECT_0) TerminateProcess(GetCurrentProcess(), 71);
         if (hang && WaitForSingleObject(hang, 0) == WAIT_OBJECT_0) Sleep(INFINITE);
         if (warmup > 0) --warmup;
@@ -55,9 +57,13 @@ public:
     bool hasEditor() const override { return true; }
     juce::AudioProcessorEditor* createEditor() override {
         if (fault == 5) TerminateProcess(GetCurrentProcess(), 75);
-        return new juce::GenericAudioProcessorEditor(*this);
+        kj::test::editor_fault(L"create");
+        if (!std::wcsstr(GetCommandLineW(), L" --vst3-editor-child "))
+            return new juce::GenericAudioProcessorEditor(*this);
+        return new Surface(*this);
     }
     void getStateInformation(juce::MemoryBlock& destination) override {
+        kj::test::editor_fault(L"capture");
         juce::MemoryOutputStream state(destination, false);
         state.writeFloat(gain->get());
     }
@@ -77,6 +83,30 @@ public:
     }
 
 private:
+    struct Surface final : juce::AudioProcessorEditor, private juce::Timer {
+        explicit Surface(GainFixture& effect) : AudioProcessorEditor(effect), fixture(effect), controls(effect) {
+            addAndMakeVisible(controls);
+            setSize(440, 130);
+            startTimerHz(30);
+        }
+        ~Surface() override { kj::test::editor_fault(L"close"); }
+        void resized() override { controls.setBounds(getLocalBounds()); }
+        void timerCallback() override {
+            kj::test::editor_fault(L"idle");
+            if (!getPeer()) return;
+            const auto action = reinterpret_cast<UINT_PTR>(RemovePropW(
+                static_cast<HWND>(getPeer()->getNativeHandle()), L"KJ ABI fixture: edit level"));
+            if (action == 1) {
+                fixture.gain->beginChangeGesture();
+                kj::test::editor_fault(L"gesture");
+                fixture.gain->setValueNotifyingHost(0.75f);
+            }
+            if (action == 2) fixture.gain->endChangeGesture();
+            if (action == 3) setSize(540, 190);
+        }
+        GainFixture& fixture;
+        juce::GenericAudioProcessorEditor controls;
+    };
     HANDLE crash{}, hang{};
     int fault{}, warmup{};
     juce::AudioParameterFloat* gain{};

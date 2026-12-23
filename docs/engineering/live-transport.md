@@ -37,7 +37,7 @@ Runtime side effects use a request sequence separate from musical writes. Per gr
 
 ## Device hosting v1
 
-The hello and discovery metadata advertise `hostingVersion: 1`. With `project.read` the current `session.describe`, `resources.tracks`, `routing.list` and `plugins.list` replies carry that flag and a top-level `hosting` array. It covers the live schedule independently of page boundaries. Historical snapshots never borrow current health. Read again even at the same revision. A bypassed or inactive insert has no running instance. The array excludes offline processors, transient auditions and editor windows. Windows VST3 processors report `isolated`. Original editors still execute in the desktop.
+The hello and discovery metadata advertise `hostingVersion: 1`. With `project.read` the current `session.describe`, `resources.tracks`, `routing.list` and `plugins.list` replies carry that flag and a top-level `hosting` array. It covers the live schedule independently of page boundaries. Historical snapshots never borrow current health. Read again even at the same revision. A bypassed or inactive insert has no running instance. The array excludes offline processors, transient auditions and editor windows. Windows VST3 processors report `isolated`. See the independent editor read below.
 
 | Field | Meaning |
 | --- | --- |
@@ -48,6 +48,12 @@ The hello and discovery metadata advertise `hostingVersion: 1`. With `project.re
 | `restartable` | The current slot is failed and eligible for a new attempt. Caller permissions still apply. |
 
 The `api.discover-routing` live method table includes `transport.restart-effect channelId slotId "type" generation` for inserts and `transport.restart-instrument channelId "type" generation` for track instruments. The latter addresses slot zero implicitly. The grant needs `project.read`, `transport.read` and `transport.control`. The normal session and ticket checks precede identity checks. Supplying another type, a stale generation, a bypassed slot, a healthy instance or a busy host fails with `conflict`. Extra arguments and bodies are rejected. Only one restart prepares at once. The result carries `accepted`, `session`, `revision` and hosting records. Acceptance starts work. Poll until the generation changes and verify `running`. On an uncertain reply observe before acting. A failed attempt remains silent. No project revision, dirty flag, history or file changes. The same operations drive the FX row and Track Instrument panel. The MCP worker groups both methods under `kj_transport_control`.
+
+## Editor windows v1
+
+The hello and discovery responses advertise `editorVersion: 1`. With `project.read`, current `session.describe`, `plugins.list`, `resources.tracks` and `routing.list` include that version and an `editors` array independent of paging. Historical replies omit runtime state. Each entry contains decimal strings `channelId` and `slotId` (slot zero for instruments), device `type`, `state` (`opening`, `open`, `not responding` or `failed`), a fixed English `reason` under 64 bytes and boolean `pending`. Failed rows remain visible for manual reopen. Read again after a conflict even when revision is unchanged.
+
+A fresh comparison before render, history, replacement or a same-device mutation can detect an otherwise silent change. A timeout returns `conflict`. Wait for recovery or ask the musician to apply or explicitly discard. Window controls cannot be invoked remotely. No processor generation, project revision or history entry belongs to a window.
 
 ## Interactive playtest
 
@@ -75,4 +81,4 @@ Use preparation (device-not-opened, device-unavailable, preparing, failed, unava
 
 Audition restores a separate instrument into a short stereo schedule with a 320-tick note and room for note-off. Preview is capped at two seconds and can overlay arrangement or pattern playback. Latest preview wins. Stop, source change, restart and close invalidate it. See [hazards and stale blocks](processor-lifecycle.md).
 
-For interactive instruments, `editorPending` indicates an observed gesture or unconsumed change. A silent internal preset edit can require Apply before it is detected. `parameterPreview` indicates a live schedule touched by the editor. Its `activeRevision` is zero until acknowledgement or replacement. Read `revision` for the committed project. Revision-pinned rendering checks editor synchronization before admission and never borrows the live processor. See [ADR-023](../decisions/0023-vst3-instrument-admission.md).
+For instruments and effects, `editorPending` indicates an observed gesture, unconsumed change or unresponsive editor. A silent internal preset edit can require Apply before it is detected. `parameterPreview` indicates a live schedule touched by the editor. Its `activeRevision` is zero until acknowledgement or replacement. Read `revision` for the committed project. Revision-pinned rendering checks editor synchronization before admission and never borrows the live processor. See [ADR-023](../decisions/0023-vst3-instrument-admission.md).
