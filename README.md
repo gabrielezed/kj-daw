@@ -6,11 +6,14 @@
 
 <p align="center"><strong>A native DAW for making music with an AI agent beside you.</strong></p>
 
+> [!WARNING]
+> **KJ is a heavy work in progress.** It is pre-release software that changes every day. Expect bugs, missing features and breaking changes. There is no installer or stable release yet, audio recording is not implemented, and many features still await acceptance testing. Keep backups of any project you care about.
+
 ![KJ arrangement view with thirteen tracks of audio regions and MIDI clips](docs/images/arrangement.png)
 
 KJ is not a generator that makes the music for you. The musician composes, arranges and mixes in a normal desktop workspace. An agent connected over MCP works on the same open session through the same operations the GUI uses.
 
-KJ is pre-release and under active development. The desktop runs on Windows x64. The core and the command-line tool also build on Linux.
+The desktop runs on Windows x64. The core and the command-line tool also build on Linux.
 
 ## What makes it different
 
@@ -54,6 +57,8 @@ KJ is pre-release and under active development. The desktop runs on Windows x64.
 Setup for Codex and other MCP clients is in the [MCP guide](docs/engineering/mcp.md). An agent skill that teaches the workflow is in `services/mcp-worker/skills/kj-daw/`.
 
 ## What works today
+
+This list describes what is implemented, not what is finished.
 
 Arrangement with nested tracks, MIDI clips, reusable patterns and a Channel Rack; Piano Roll with a typing keyboard; audio import, regions, takes and fades; tempo and meter maps; a mixer with groups, sends, inserts and automation; built-in Poly Synth, Wave Synth and Sampler; VST3 instruments and effects on Windows; recoverable saves and long stereo WAV export. See [current state](docs/agents/current-state.md) for the boundaries.
 
