@@ -265,9 +265,16 @@ public:
         // A MIDI pitch/channel has no portable per-occurrence voice identity.
         // Retrigger the most recent onset and release only after the final paired off.
         for (const auto& event : events) {
-            auto& count = held[event.pitch];
             const auto pitch = static_cast<int>(event.pitch);
             const auto offset = static_cast<int>(event.offset);
+            if (event.kind != ProcessorEventKind::note) {
+                const auto value = static_cast<int>(event.velocity);
+                midi.addEvent(event.kind == ProcessorEventKind::pitch_bend ? juce::MidiMessage::pitchWheel(1, value)
+                              : event.kind == ProcessorEventKind::pressure ? juce::MidiMessage::channelPressureChange(1, value)
+                                                                           : juce::MidiMessage::controllerEvent(1, pitch, value), offset);
+                continue;
+            }
+            auto& count = held[event.pitch];
             if (event.on) {
                 if (count++) midi.addEvent(juce::MidiMessage::noteOff(1, pitch), offset);
                 midi.addEvent(juce::MidiMessage::noteOn(1, pitch, static_cast<juce::uint8>(event.velocity)), offset);

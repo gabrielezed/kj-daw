@@ -1,6 +1,11 @@
 #pragma once
 
+#include "expression.hpp"
 #include "occurrences.hpp"
+#include <atomic>
+#include <limits>
+#include <optional>
+#include <set>
 #include <tuple>
 #include <algorithm>
 
@@ -133,6 +138,74 @@ bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::uint64_t
     return !lane.instance->timing_changed();
 }
 
+inline constexpr std::uint64_t control_event_frames = 128;
+inline constexpr std::size_t max_control_events = 1'000'000;
+
+ProcessorEvent control_event(unsigned id, int value) {
+    if (id == control_pitch_bend)
+        return {0, 0, static_cast<unsigned>(value + pitch_bend_limit), 0, false, ProcessorEventKind::pitch_bend};
+    return {0, id == control_pressure ? 0 : id, static_cast<unsigned>(value), 0, false,
+            id == control_pressure ? ProcessorEventKind::pressure : ProcessorEventKind::controller};
+}
+unsigned control_of(const ProcessorEvent& event) noexcept {
+    return event.kind == ProcessorEventKind::pitch_bend ? control_pitch_bend
+         : event.kind == ProcessorEventKind::pressure ? control_pressure : event.pitch;
+}
+// The value at rest of a control that must not leak from one source into another, as "reset all controllers" sets it.
+std::optional<int> resting_control(unsigned id) noexcept {
+    if (id == control_expression) return 127;
+    if (id == control_pitch_bend || id == control_pressure || id == 1 || (id >= 64 && id <= 69)) return 0;
+    return {};
+}
+
+// Adds the MIDI controls of a track's sources to its events. Moving values are sent every control_event_frames.
+void prepare_controls(ProcessorTrack& track, const TempoIndex& timing, std::span<const SourceOccurrence> placements,
+                      std::uint64_t end, std::size_t& total, std::stop_token stop) {
+    std::set<unsigned> used;
+    for (const auto& item : placements)
+        for (const auto& lane : item.source->controls) used.insert(lane.control);
+    if (used.size() > MixScratch::control_capacity)
+        throw RenderLimitError("midiControls", std::to_string(used.size()), std::to_string(MixScratch::control_capacity));
+    for (const auto id : used) {
+        std::vector<ProcessorTrack::Event> values;
+        std::vector<const SourceOccurrence*> ordered;
+        for (const auto& item : placements) ordered.push_back(&item);
+        std::ranges::stable_sort(ordered, {}, [](const SourceOccurrence* item) { return item->start; });
+        const auto send = [&](std::uint64_t frame, int value) {
+            if (++total > max_control_events)
+                throw RenderLimitError("controlEvents", std::to_string(total), std::to_string(max_control_events));
+            values.push_back({frame, control_event(id, value)});
+        };
+        for (const auto* item : ordered) {
+            check_audio_stop(stop);
+            const auto begin = timing.frame(item->start).value;
+            if (begin >= end) break;
+            // A later placement takes over from an earlier one that is still sounding.
+            while (!values.empty() && values.back().frame >= begin) values.pop_back();
+            const auto* lane = find_control(*item->source, id);
+            if (!lane) {
+                if (const auto rest = resting_control(id)) send(begin, *rest);
+                continue;
+            }
+            const auto curve = resolve_points(timing, lane->points, item->start);
+            const auto at = [&](std::uint64_t frame) { return static_cast<int>(std::lround(curve.at(frame))); };
+            auto last = at(begin);
+            send(begin, last);
+            const auto step = [&](std::uint64_t frame) {
+                if (frame <= begin || frame >= end) return;
+                if (const auto value = at(frame); value != last) send(frame, last = value);
+            };
+            for (std::size_t i = 0; i < curve.frames.size(); ++i) {
+                step(curve.frames[i]);
+                if (i + 1 == curve.frames.size() || curve.values[i] == curve.values[i + 1]) continue;
+                for (auto frame = curve.frames[i] + control_event_frames; frame < curve.frames[i + 1]; frame += control_event_frames)
+                    step(frame);
+            }
+        }
+        track.events.insert(track.events.end(), values.begin(), values.end());
+    }
+}
+
 void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, const DeviceState& state,
                        const Project& project, TrackId id, std::span<const SourceOccurrence> placements,
                        std::size_t limit, bool looping, bool offline, std::stop_token stop, ProcessorDomain* domain,
@@ -162,12 +235,26 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
         }
     }
     if (track.events.empty()) return;
-    std::ranges::sort(track.events, [&stop](const auto& a, const auto& b) {
+    const auto last_note = std::ranges::max(track.events, {}, &ProcessorTrack::Event::frame).frame;
+    prepare_controls(track, plan.timing, placements, active_frames ? active_frames->second : last_note + 1, plan.control_events, stop);
+    // Notes end first, then controls move, then notes start.
+    const auto order = [](const ProcessorEvent& event) { return event.kind != ProcessorEventKind::note ? 1 : event.on ? 2 : 0; };
+    std::ranges::stable_sort(track.events, [&](const auto& a, const auto& b) {
         check_audio_stop(stop);
-        return std::tie(a.frame, a.message.on, a.message.occurrence) <
-               std::tie(b.frame, b.message.on, b.message.occurrence);
+        return std::tuple(a.frame, order(a.message), a.message.occurrence) <
+               std::tuple(b.frame, order(b.message), b.message.occurrence);
     });
-    constexpr auto capacity = std::tuple_size_v<decltype(MixScratch::events)>;
+    if (track.events.size() > std::numeric_limits<std::uint32_t>::max()) throw Error(ErrorCode::limit, "Too many processor events");
+    for (std::size_t i = 0; i < track.events.size(); ++i) {
+        if (track.events[i].message.kind == ProcessorEventKind::note) continue;
+        const auto id = control_of(track.events[i].message);
+        auto found = std::ranges::find(track.controls, id, &ProcessorTrack::Control::id);
+        if (found == track.controls.end()) found = track.controls.insert(found, {id, {}});
+        found->events.push_back(static_cast<std::uint32_t>(i));
+    }
+    static std::atomic<std::uint64_t> serial{};
+    track.serial = ++serial;
+    constexpr auto capacity = MixScratch::event_capacity - MixScratch::control_capacity;
     for (auto i = capacity; i < track.events.size(); ++i)
         if (track.events[i].frame - track.events[i - capacity].frame < playback_block)
             throw RenderLimitError("blockEvents", std::to_string(capacity + 1), std::to_string(capacity));
@@ -182,7 +269,7 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
         throw RenderLimitError("processorLatency", std::to_string(timing.latency), std::to_string(playback_block));
     if (timing.tail < 0 || static_cast<std::uint64_t>(timing.tail) > max_tail)
         throw RenderLimitError("processorTail", std::to_string(timing.tail), std::to_string(max_tail));
-    plan.frames = std::max(plan.frames, track.events.back().frame + static_cast<std::uint64_t>(timing.tail));
+    plan.frames = std::max(plan.frames, last_note + static_cast<std::uint64_t>(timing.tail));
     plan.tracks.push_back(id);
     plan.processors.push_back(std::move(track));
 }
@@ -196,7 +283,8 @@ void check_combined_polyphony(const PlaybackPlan& plan, std::stop_token stop) {
         edges.emplace_back(voice.tail_end, false);
     }
     for (const auto& track : plan.processors)
-        for (const auto& event : track.events) edges.emplace_back(event.frame, event.message.on);
+        for (const auto& event : track.events)
+            if (event.message.kind == ProcessorEventKind::note) edges.emplace_back(event.frame, event.message.on);
     std::ranges::sort(edges, [&stop](const auto& a, const auto& b) {
         check_audio_stop(stop);
         return a < b;
@@ -220,6 +308,7 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
         return true;
     }
     const PlanClock clock(plan.timing);
+    std::size_t chased = 0; // Control events already at the front of the scratch list.
     const auto run = [&](std::uint64_t frame, std::span<float> l, std::span<float> r) {
         auto event = std::ranges::lower_bound(track.events, frame, {}, &ProcessorTrack::Event::frame);
         while (!l.empty()) {
@@ -227,9 +316,10 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
             const auto& musical = *std::prev(boundary);
             const auto count = boundary == plan.boundaries.end() ? l.size() :
                 std::min(l.size(), static_cast<std::size_t>(boundary->frame - frame));
-            std::size_t n = 0;
+            auto n = std::exchange(chased, 0);
             while (event != track.events.end() && event->frame < frame + count) {
                 work.events[n] = event->message;
+                if (event->message.kind != ProcessorEventKind::note) lane.sent_controls.set(control_of(event->message));
                 work.events[n++].offset = static_cast<unsigned>(event->frame - frame);
                 ++event;
             }
@@ -242,15 +332,37 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
             r = r.subspan(count);
         }
     };
+    // Values the controls have before `frame`, for a device that starts there or played another schedule.
+    const auto chase = [&](std::uint64_t frame) {
+        chased = 0;
+        const auto rest = [&](unsigned id) {
+            if (const auto value = resting_control(id); value && lane.sent_controls.test(id)) work.events[chased++] = control_event(id, *value);
+        };
+        for (const auto& control : track.controls) {
+            const auto next = std::ranges::lower_bound(control.events, frame, {}, [&](std::uint32_t i) { return track.events[i].frame; });
+            if (next == control.events.begin()) rest(control.id);
+            else {
+                work.events[chased++] = track.events[*std::prev(next)].message;
+                lane.sent_controls.set(control.id);
+            }
+        }
+        for (unsigned id = 0; id < lane.sent_controls.size() && chased < MixScratch::control_capacity; ++id)
+            if (lane.sent_controls.test(id) && std::ranges::find(track.controls, id, &ProcessorTrack::Control::id) == track.controls.end())
+                rest(id);
+        lane.primed_events = track.serial;
+    };
     const auto version = lane.version.load();
+    if (lane.primed_version != version) lane.sent_controls.reset();
     if (first != lane.next || lane.primed_version != version) {
         lane.primed_version = version;
         lane.instance->reset();
+        chase(first);
         if (lane.latency) {
             std::array<float, playback_block> discard_l{}, discard_r{};
             run(first, std::span(discard_l).first(lane.latency), std::span(discard_r).first(lane.latency));
         }
     }
+    if (lane.primed_events != track.serial) chase(first + lane.latency);
     run(first + lane.latency, left, right);
     lane.next = first + left.size();
     lane.observe();

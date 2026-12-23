@@ -143,7 +143,7 @@ int child_main(const juce::StringArray& args) {
         }
         for (U32 i = 0; i < r.count; ++i) {
             const auto& e = r.events[i];
-            events[i] = {e.offset, e.pitch, e.velocity, e.occurrence, e.on != 0};
+            events[i] = {e.offset, e.pitch, e.velocity, e.occurrence, (e.flags & 1) != 0, static_cast<ProcessorEventKind>(e.flags >> 1)};
         }
         Result output{header<Result>(Kind::result, sequence), r.frames, 0, 0, r.pcm};
         if (r.reset) instance->reset();

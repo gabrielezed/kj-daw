@@ -25,6 +25,16 @@ bool flag(Record& record) {
     return value == 1;
 }
 
+AutomationPoint curve_point(Record& record, unsigned format) {
+    AutomationPoint point{{record.integer<std::int64_t>()}, record.integer<int>()};
+    if (format >= 19 && record.more()) {
+        // Format 19 adds the segment curve. Straight segments keep two fields.
+        point.curve = record.integer<int>();
+        if (!point.curve) throw Error(ErrorCode::format, "Invalid automation curve");
+    }
+    return point;
+}
+
 constexpr std::size_t blob_chunk = 480;
 constexpr std::string_view hex = "0123456789abcdef";
 
@@ -112,8 +122,9 @@ Project read_records(std::istream& stream, unsigned format) {
     bool pattern_section = false;
     std::size_t device_bytes{};
     const auto record_limit = (format == 1 ? max_entities : (format >= 10 ? 5 : format >= 9 ? 4 : format >= 8 ? 3 : 2) * max_entities + 2 * max_timing_points) +
-        (format >= 11 ? max_automation_lanes + max_automation_points : 0);
+        (format >= 11 ? max_automation_lanes + max_automation_points : 0) + (format >= 22 ? 2 * max_control_points : 0);
     Automation* lane = nullptr;
+    ControlLane* control = nullptr;
     for (std::size_t count = 0;; ++count) {
         auto record = next(stream);
         const auto kind = record.word();
@@ -132,12 +143,15 @@ Project read_records(std::istream& stream, unsigned format) {
             lane = &lanes.back();
         } else if (format >= 11 && kind == "point" && lane) {
             if (lane->points.size() >= max_automation_points) throw Error(ErrorCode::limit, "Too much automation");
-            auto& point = lane->points.emplace_back(AutomationPoint{{record.integer<std::int64_t>()}, record.integer<int>()});
-            if (format >= 19 && record.more()) {
-                // Format 19 adds the segment curve. Straight segments keep two fields.
-                point.curve = record.integer<int>();
-                if (!point.curve) throw Error(ErrorCode::format, "Invalid automation curve");
-            }
+            lane->points.push_back(curve_point(record, format));
+        } else if (format >= 22 && kind == "control" && source) {
+            // Format 22 follows the notes of a source with its MIDI control lanes and their points.
+            const auto id = decode_control(record.word());
+            if (!id) throw Error(ErrorCode::format, "Unknown MIDI control");
+            source->controls.push_back({*id, {}});
+            control = &source->controls.back();
+        } else if (kind == "point" && control) {
+            control->points.push_back(curve_point(record, format));
         } else if (format >= 7 && kind == "pattern" && project.pattern_placements.empty()) {
             pattern_section = true;
             lane = nullptr;
@@ -272,7 +286,9 @@ Project read_records(std::istream& stream, unsigned format) {
             project.sources.push_back({{record.integer<std::uint64_t>()}, record.name(),
                                        {record.integer<std::int64_t>()}, {}});
             source = &project.sources.back();
+            control = nullptr;
         } else if (kind == "track") {
+            control = nullptr;
             project.tracks.push_back({{record.integer<std::uint64_t>()}, record.name(), {}});
             routed = arranged = false;
             track = &project.tracks.back();
@@ -378,6 +394,14 @@ void write_project(std::ostream& stream, const Project& project) {
             line << "marker " << marker.id.value << ' ' << std::quoted(marker.name) << ' ' << marker.start.value
                  << ' ' << marker.length.value << '\n';
         });
+    const auto curve_points = [&](const std::vector<AutomationPoint>& points) {
+        for (const auto& point : points)
+            emit([&](auto& line) {
+                line << "point " << point.at.value << ' ' << point.value;
+                if (point.curve) line << ' ' << point.curve;
+                line << '\n';
+            });
+    };
     for (const auto& source : project.sources) {
         emit([&](auto& line) {
             line << "source " << source.id.value << ' ' << std::quoted(source.name) << ' ' << source.length.value << '\n';
@@ -387,6 +411,10 @@ void write_project(std::ostream& stream, const Project& project) {
                 line << "note " << id.value << ' ' << data.start.value << ' ' << data.duration.value
                      << ' ' << data.pitch << ' ' << data.velocity << '\n';
             });
+        }
+        for (const auto& lane : source.controls) {
+            emit([&](auto& line) { line << "control " << control_name(lane.control) << '\n'; });
+            curve_points(lane.points);
         }
     }
     const auto device_body = [&](const DeviceState& device) {
@@ -421,12 +449,7 @@ void write_project(std::ostream& stream, const Project& project) {
     const auto automation = [&](const std::vector<Automation>& lanes) {
         for (const auto& item : lanes) {
             emit([&](auto& line) { line << "automation " << item.slot.value << ' ' << std::quoted(item.parameter) << '\n'; });
-            for (const auto& point : item.points)
-                emit([&](auto& line) {
-                    line << "point " << point.at.value << ' ' << point.value;
-                    if (point.curve) line << ' ' << point.curve;
-                    line << '\n';
-                });
+            curve_points(item.points);
         }
     };
     for (const auto& track : project.tracks) {

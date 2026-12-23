@@ -102,6 +102,11 @@ template<class Edit> Edit automation_points(Record& record, Edit edit, bool allo
     return edit;
 }
 
+unsigned midi_control(Record& record) {
+    if (const auto control = decode_control(record.name())) return *control;
+    throw Error(ErrorCode::format, "Expected pitch-bend, pressure or cc0 to cc119");
+}
+
 // A typed value, or a number with its unit that the command resolves against the parameter.
 template<class Edit> Edit parameter_value(Record& record, Edit edit) {
     const auto text = record.name();
@@ -227,6 +232,12 @@ constexpr std::array operations{
         "sources.add-notes", "source:sourceId notes:noteList"),
     operation<[](Record& r) { return ReplaceSourceNotes{entity<SourceId>(r), note_list(r, true)}; }>(
         "sources.replace-notes", "source:sourceId notes:noteList"),
+    operation<[](Record& r) {
+        return automation_points(r, SetSourceControl{entity<SourceId>(r), midi_control(r), {}});
+    }>("sources.set-control", "source:sourceId control:string points:automationPoints"),
+    operation<[](Record& r) {
+        return automation_points(r, ReplaceSourceControlRange{entity<SourceId>(r), midi_control(r), tick(r), tick(r), {}});
+    }>("sources.replace-control-range", "source:sourceId control:string start:tick end:tick points:automationPoints"),
     operation<[](Record& r) { return MoveSourceNotes{entity<SourceId>(r), tick(r), r.integer<int>(), note_ids(r)}; }>(
         "sources.move-notes", "source:sourceId offset:tick semitones:i32 notes:noteIds"),
     operation<[](Record& r) { return QuantizeSourceNotes{entity<SourceId>(r), tick(r), note_ids(r)}; }>(
@@ -441,12 +452,16 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":1,\"maximum\":" << max_automation_points;
         } else if (type == "automationPoints") {
             const bool allow_none = operation_name != "automation.add-points";
+            const bool control = operation_name.starts_with("sources.");
             out << ",\"encoding\":\"" << (allow_none ? "none | " : "")
-                << "tick:value,tick:value~curve,... (ascending project ticks; record must fit within maxRecordBytes)\""
+                << "tick:value,tick:value~curve,... (ascending " << (control ? "source" : "project") << " ticks; record must fit within maxRecordBytes)\""
                 << ",\"curve\":\"optional shape of the segment after the point: 0 straight, up to 100 starts slowly, down to -100 starts fast\""
-                << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_automation_points
-                << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
-                << -pan_limit << ".." << pan_limit << "; effect parameter with a scale: thousandths of its unit; other effect "
+                << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_automation_points;
+            if (control)
+                out << ",\"units\":\"MIDI values: pitch-bend " << -pitch_bend_limit << ".." << pitch_bend_limit - 1
+                    << " over the instrument's bend range; pressure and cc0 to cc119 0..127\"";
+            else out << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
+                << -pan_limit << ".." << pan_limit << "; slot 0 instrument:PARAMETER of a track, and an effect parameter: with a scale thousandths of its unit; other "
                    "parameters: millionths 0.." << automation_normalized << "; a value may instead carry its unit, such as 200hz or -6db\"";
         } else if (type == "noteList") {
             const bool allow_none = operation_name == "sources.replace-notes" || operation_name == "midi.replace-notes";
@@ -615,7 +630,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     };
     for (const auto& op : operations) {
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
-                         op.name == "sources.add-notes" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
+                         op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
                          op.name == "tracks.set-audio" || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "devices.remove-instrument" ||
@@ -862,7 +877,11 @@ void write_parameters(std::ostream& stream, const InstrumentProvider& provider, 
         }
         // The device type's `automation` entry states the encoding and limits once.
         stream << ",\"automatable\":"
-               << (effect && parameter.kind == ParameterKind::continuous && parameter.automatable ? "true" : "false");
+               << ((effect ? parameter.kind == ParameterKind::continuous && parameter.automatable
+                           : automatable_instrument_parameter(provider, parameter)) ? "true" : "false");
+        if (!effect && automatable_instrument_parameter(provider, parameter))
+            stream << ",\"follows\":\""
+                   << (provider.create_processor || parameter.response != ParameterResponse::note ? "sounding-notes" : "note-start") << '"';
         stream << ",\"choices\":[";
         bool first_choice = true;
         for (const auto& choice : parameter.choices) {
@@ -947,7 +966,17 @@ void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, 
         if (!provider->version.empty()) stream << ",\"version\":" << std::quoted(provider->version);
         if (!provider->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(provider->fingerprint);
         write_parameters(stream, *provider);
-        stream << ",\"automation\":{\"limits\":\"Instrument parameters are not automatable yet (AUTO-001)\"}";
+        // ADR-058: lanes on the track, and the MIDI controls of sources this instrument follows.
+        stream << ",\"automation\":{\"operation\":\"automation.set\",\"slot\":\"0\",\"parameter\":\"instrument:PARAMETER\","
+                  "\"encoding\":\"thousandths of the unit from minimum to maximum where the parameter has a scale, "
+                  "otherwise millionths 0..1000000 of the range\"},\"midiControls\":";
+        if (provider->create_processor)
+            stream << "{\"operation\":\"sources.set-control\",\"controls\":[\"pitch-bend\",\"pressure\",\"cc0..cc119\"],"
+                      "\"note\":\"sent to the plug-in, which decides what they do\"}";
+        else if (provider->modulation)
+            stream << "{\"operation\":\"sources.set-control\",\"controls\":[\"pitch-bend\",\"cc7\",\"cc11\",\"cc64\"],"
+                      "\"note\":\"pitch bend over the bend range parameter, volume, expression and sustain pedal\"}";
+        else stream << "{\"controls\":[]}";
         if (include_audio) {
             stream << ",\"postNoteSeconds\":" << provider->post_note_seconds << ",\"audioBindings\":[";
             bool first_binding = true;

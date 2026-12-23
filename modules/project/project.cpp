@@ -1,6 +1,7 @@
 #include <kj/project.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <map>
 #include <queue>
@@ -84,6 +85,22 @@ bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
         return std::ranges::find(track.regions, id, &AudioRegion::asset) != track.regions.end() || std::ranges::find(track.instrument.audio_bindings, id, &DeviceAudioBinding::asset) !=
             track.instrument.audio_bindings.end();
     });
+}
+
+std::string control_name(unsigned control) {
+    return control == control_pitch_bend ? "pitch-bend" : control == control_pressure ? "pressure" : "cc" + std::to_string(control);
+}
+
+std::optional<unsigned> decode_control(std::string_view name) noexcept {
+    if (name == "pitch-bend") return control_pitch_bend;
+    if (name == "pressure") return control_pressure;
+    if (!name.starts_with("cc")) return {};
+    name.remove_prefix(2);
+    unsigned number{};
+    const auto parsed = std::from_chars(name.data(), name.data() + name.size(), number);
+    if (parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size() || number > max_controller ||
+        (name.size() > 1 && name.front() == '0')) return {};
+    return number;
 }
 
 const MidiSource& source_of(const Project& project, const MidiClip& clip) {
@@ -243,6 +260,7 @@ void validate(const Project& project) {
         require(ids.insert(id.value).second, "Duplicate entity ID");
     };
     SourceId prior{};
+    std::size_t control_points{};
     for (const auto& source : project.sources) {
         require(source.id > prior && source.id.value < project.next_source_id,
                 "Source IDs must be unique, ordered and below the source allocator");
@@ -255,6 +273,22 @@ void validate(const Project& project) {
                     "Note must fit in its MIDI source");
             require(note.data.pitch <= 127 && note.data.velocity > 0 &&
                     note.data.velocity <= 127, "Invalid MIDI pitch or velocity");
+        }
+        const ControlLane* before{};
+        for (const auto& lane : source.controls) {
+            require((lane.control <= max_controller || lane.control == control_pitch_bend || lane.control == control_pressure) &&
+                    (!before || before->control < lane.control) && !lane.points.empty(), "Invalid MIDI control lane");
+            before = &lane;
+            control_points += lane.points.size();
+            if (control_points > max_control_points) throw Error(ErrorCode::limit, "Too many MIDI control points");
+            const auto range = control_range(lane.control);
+            Tick last{-1};
+            for (const auto& point : lane.points) {
+                require(point.at > last && point.at < source.length, "MIDI control points must be ordered and fit in their source");
+                require(point.value >= range.first && point.value <= range.second, "MIDI control value out of range");
+                require(std::abs(point.curve) <= automation_curve_limit, "Automation curve out of range");
+                last = point.at;
+            }
         }
     }
     if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group limit exceeded");
@@ -411,6 +445,8 @@ std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& c
     if (lane.slot.value == 0) {
         if (lane.parameter == "gain") return std::pair{silent_gain, max_gain};
         if (track && lane.parameter == "pan") return std::pair{-pan_limit, pan_limit};
+        const auto parameter = instrument_parameter(lane);
+        if (track && valid_device_id(parameter)) return std::pair{-max_automation_value, max_automation_value};
         return {};
     }
     const auto insert = std::ranges::find(chain, lane.slot, &Insert::id);

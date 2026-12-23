@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/foundation.hpp>
+#include <kj/modulation.hpp>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -78,6 +79,10 @@ struct ParameterCondition { std::string_view parameter; std::span<const std::int
 // `normalized` parameters keep automation values in millionths of the range (hosted plug-ins). The other
 // scales store thousandths of the parameter's own unit and move evenly or by equal ratios.
 enum class ParameterScale { normalized, linear, logarithmic };
+// ADR-058: what automation of an instrument parameter moves while a note sounds. `note` parameters are read once,
+// when a note starts. The others name the quantity, so the host can prepare it for every sounding note.
+// `bend_range` marks the parameter that holds how many semitones a full pitch bend covers.
+enum class ParameterResponse { note, semitones, cents, decibels, amplitude, bend_range };
 struct ParameterDescriptor {
     std::string_view id, label, unit;
     ParameterKind kind;
@@ -102,6 +107,7 @@ struct ParameterDescriptor {
     // Optional presentation hint: numeric parameters with the same bank are the steps of one pattern, in
     // descriptor order. Generic editors draw a bank as one row of faders. `label` names the single step.
     std::string_view bank{};
+    ParameterResponse response{};
 };
 // A number with a unit, as a client writes it: "120hz", "-6db", "250ms", "4:1".
 struct ParameterQuantity { double number{}; std::string unit; };
@@ -159,6 +165,22 @@ struct PreparedNote {
         return note;
     }
 
+    // A note that follows pitch and level while it sounds (ADR-058). Add writes the mono sum when `right` is empty.
+    template<class Payload, void (*Add)(const Payload&, const void*, const NoteModulation&, std::uint64_t, std::span<float>,
+                                        std::span<float>) noexcept>
+    static PreparedNote make_modulated(std::uint64_t frames, const Payload& payload, std::shared_ptr<const void> resource,
+                                       NoteModulation modulation, bool stereo) {
+        static_assert(std::is_trivially_copyable_v<Payload> && sizeof(Payload) <= 64);
+        PreparedNote note;
+        note.frames = frames;
+        note.resource = std::move(resource);
+        note.modulation_ = std::move(modulation);
+        std::memcpy(note.data_.data(), &payload, sizeof payload);
+        note.add_ = add_modulated_mono<Payload, Add>;
+        if (stereo) note.add_stereo_ = add_modulated<Payload, Add>;
+        return note;
+    }
+
     bool stereo() const noexcept { return add_stereo_ != nullptr; }
     // Equal-size outputs. A mono note adds the same signal to both.
     void add(std::uint64_t offset, std::span<float> left, std::span<float> right) const noexcept {
@@ -183,12 +205,31 @@ private:
         Add(payload, owner, offset, output, {});
     }
 
+    template<class Payload, void (*Add)(const Payload&, const void*, const NoteModulation&, std::uint64_t, std::span<float>,
+                                        std::span<float>) noexcept>
+    static void add_modulated(const PreparedNote& prepared, std::uint64_t offset, std::span<float> left,
+                              std::span<float> right) noexcept {
+        Payload local{};
+        std::memcpy(&local, prepared.data_.data(), sizeof local);
+        Add(local, prepared.resource.get(), prepared.modulation_, offset, left, right);
+    }
+    template<class Payload, void (*Add)(const Payload&, const void*, const NoteModulation&, std::uint64_t, std::span<float>,
+                                        std::span<float>) noexcept>
+    static void add_modulated_mono(const PreparedNote& prepared, std::uint64_t offset, std::span<float> output) noexcept {
+        add_modulated<Payload, Add>(prepared, offset, output, {});
+    }
+
+    NoteModulation modulation_{};
     std::array<std::byte, 64> data_{};
     void (*add_)(const PreparedNote&, std::uint64_t, std::span<float>) noexcept{};
     void (*add_stereo_)(const PreparedNote&, std::uint64_t, std::span<float>, std::span<float>) noexcept{};
 };
 
-struct NoteRequest { unsigned rate, pitch, velocity; std::uint64_t held_frames; };
+struct NoteRequest {
+    unsigned rate, pitch, velocity;
+    std::uint64_t held_frames;
+    NoteModulation modulation{}; // Only for providers that declare `modulation`.
+};
 struct PreparedInstrument {
     std::shared_ptr<const void> state;
     PreparedNote (*prepare_note)(const void*, NoteRequest);
@@ -217,10 +258,14 @@ struct ProcessorTiming {
     // Negative indicates an unknown or unbounded release.
     std::int64_t tail;
 };
+// A controller event carries its number in `pitch` and its value in `velocity`. A pitch bend carries 0 to 16383
+// in `velocity`, with 8192 at rest. Pressure carries its value in `velocity`.
+enum class ProcessorEventKind : std::uint8_t { note, controller, pitch_bend, pressure };
 struct ProcessorEvent {
     unsigned offset, pitch, velocity;
     std::uint64_t occurrence;
     bool on;
+    ProcessorEventKind kind{};
 };
 // The project's tempo map in frames of the running configuration. Real-time safe.
 struct MusicalClock {
@@ -350,7 +395,17 @@ struct InstrumentProvider {
     // Converts one automation value written against an older schema. Required when a migration changes units.
     int (*migrate_automation)(unsigned schema, std::string_view parameter, int value){};
     bool key_input{}; // An effect whose detector can follow another channel through ProcessorContext.
+    // An instrument whose prepared notes follow NoteRequest::modulation. The host then turns pitch bend, volume,
+    // expression, the sustain pedal and automation of its pitch and level parameters into that signal (ADR-058).
+    bool modulation{};
 };
+
+// True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,
+// and running processors take continuous parameters only.
+constexpr bool automatable_instrument_parameter(const InstrumentProvider& provider, const ParameterDescriptor& parameter) noexcept {
+    return parameter.automatable && parameter.response != ParameterResponse::bend_range && parameter.minimum < parameter.maximum &&
+           (parameter.kind == ParameterKind::continuous || (parameter.kind == ParameterKind::integer && !provider.create_processor));
+}
 
 // API-010: the declared operation, or an `invalid` error naming no internals.
 const DeviceOperation& provider_operation(const InstrumentProvider&, std::string_view id);

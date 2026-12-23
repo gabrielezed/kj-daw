@@ -108,14 +108,14 @@ public:
         // exist before dependent steps or removals run. Patterns run before sources so patterns.resize
         // updates lane-owned sources before source diffs are evaluated.
         static constexpr std::array forward_kinds{
-            "asset", "tempo", "meter", "marker", "project", "group", "track", "insert", "pattern", "source", "note", "clip",
+            "asset", "tempo", "meter", "marker", "project", "group", "track", "insert", "pattern", "source", "note", "control", "clip",
             "audioItem", "patternLane", "patternPlacement", "automation"};
         for (const auto* kind : forward_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, false);
         // Phase 2: removals, contents before containers, so referencing clips/items/lanes and tracks are
         // removed before their sources, assets or groups.
         static constexpr std::array reverse_kinds{
-            "automation", "patternPlacement", "patternLane", "pattern", "audioItem", "clip", "note",
+            "automation", "patternPlacement", "patternLane", "pattern", "audioItem", "clip", "note", "control",
             "insert", "track", "group", "source", "marker", "meter", "tempo", "asset", "project"};
         for (const auto* kind : reverse_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, true);
@@ -133,6 +133,7 @@ public:
 private:
     static std::string kind_of(const std::string& key) {
         if (key.find("/automation:") != std::string::npos) return "automation";
+        if (key.find("/control:") != std::string::npos) return "control";
         if (key.find("/slot:") != std::string::npos) return "insert";
         return key.substr(0, key.find(':'));
     }
@@ -472,7 +473,7 @@ private:
             }
             if (t) {
                 result[name] = *t;
-            } else if (kind == "automation") {
+            } else if (kind == "automation" || kind == "control") {
                 result[name] = "";
             } else if (kind == "audioItem" && name.starts_with("takes.")) {
                 result[name] = "";
@@ -520,6 +521,7 @@ private:
             return;
         }
         if (kind == "automation") return automation(key);
+        if (kind == "control") return control(key);
         if (kind == "insert") {
             const auto channel = channel_of(key);
             const auto slot = mapped(key);
@@ -737,13 +739,16 @@ private:
                 r && !r->created.empty()) created(key, "patternPlacement", r->created.front());
         } else if (kind == "automation") {
             automation(key);
+        } else if (kind == "control") {
+            control(key);
         } else {
             issue(key, "", "Entity cannot be added by public operations");
         }
     }
 
     // Ticks sort as text in the entity, so order them numerically for the operation.
-    static std::string sorted_points(const Fields& fields) {
+    // One entry per operation, as each takes a bounded number of points.
+    static std::vector<std::string> sorted_points(const Fields& fields) {
         std::vector<std::pair<std::int64_t, std::string>> list;
         for (const auto& [name, value] : fields)
             if (name.starts_with("at.")) {
@@ -752,9 +757,13 @@ private:
                                   curve == fields.end() ? value : value + '~' + curve->second);
             }
         std::ranges::sort(list);
-        std::string text;
-        for (const auto& [tick, value] : list) text += (text.empty() ? "" : ",") + std::to_string(tick) + ':' + value;
-        return text.empty() ? "none" : text;
+        std::vector<std::string> result{"none"};
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            if (i && i % 128 == 0) result.emplace_back();
+            auto& text = result.back();
+            text = (i % 128 ? text + ',' : std::string{}) + std::to_string(list[i].first) + ':' + list[i].second;
+        }
+        return result;
     }
 
     void automation(const std::string& key) {
@@ -774,9 +783,32 @@ private:
             mapped_slot = *resolved;
         }
         const auto lane = theirs_.find(key);
-        const auto list = lane == theirs_.end() ? std::string("none") : sorted_points(lane->second);
-        step(key, "automation.set", {number("channel", *channel), number("slot", mapped_slot),
-                                     text("parameter", record_text(parameter)), {{"points", '"' + list + '"'}, list}});
+        const auto lists = lane == theirs_.end() ? std::vector<std::string>{"none"} : sorted_points(lane->second);
+        for (const auto& list : lists)
+            step(key, &list == &lists.front() ? "automation.set" : "automation.add-points",
+                 {number("channel", *channel), number("slot", mapped_slot), text("parameter", record_text(parameter)),
+                  {{"points", '"' + list + '"'}, list}});
+    }
+
+    void control(const std::string& key) {
+        // key: source:N/control:NAME
+        const auto owner = key.substr(0, key.find('/'));
+        if (owner_removed_by_ours(key, owner)) return;
+        const auto source = mapped(owner);
+        if (!source) return issue(key, "", "The lane's source is not in ours");
+        const auto name = key.substr(key.find("/control:") + 9);
+        const auto lane = theirs_.find(key);
+        const auto lists = lane == theirs_.end() ? std::vector<std::string>{"none"} : sorted_points(lane->second);
+        for (const auto& list : lists) {
+            const std::pair<CombineField, std::string> points{{"points", '"' + list + '"'}, list};
+            if (&list == &lists.front()) {
+                step(key, "sources.set-control", {number("source", *source), text("control", record_text(name)), points});
+                continue;
+            }
+            const auto first = std::stoll(list), last = std::stoll(list.substr(list.rfind(',') + 1));
+            step(key, "sources.replace-control-range", {number("source", *source), text("control", record_text(name)),
+                 number("start", static_cast<std::uint64_t>(first)), number("end", static_cast<std::uint64_t>(last + 1)), points});
+        }
     }
 
     // The channel of an insert or automation key in ours: 0 for master, else the track or group ID.
@@ -1130,6 +1162,9 @@ private:
         } else if (kind == "automation") {
             left.clear();
             automation(key);
+        } else if (kind == "control") {
+            left.clear();
+            control(key);
         }
         for (const auto& name : left) issue(key, name, "Field has no public mutation operation");
     }

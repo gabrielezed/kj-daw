@@ -130,6 +130,16 @@ struct ReplaceAutomationRange {
 // Writes the lane's shape between start and end `times` more times, right after end.
 struct RepeatAutomationRange { std::uint64_t channel; SlotId slot; std::string parameter; Tick start, end; std::uint32_t times; };
 struct RemoveAutomationRange { std::uint64_t channel; SlotId slot; std::string parameter; Tick start, end; };
+// ADR-058: replaces one MIDI control lane of a source, in ticks from its start. No points removes it.
+struct SetSourceControl { SourceId source; unsigned control; std::vector<AutomationPoint> points; std::vector<AutomationQuantity> quantities{}; };
+// Replaces the points in [start, end) of one control lane; removes the lane when no points remain.
+struct ReplaceSourceControlRange {
+    SourceId source;
+    unsigned control;
+    Tick start, end;
+    std::vector<AutomationPoint> points;
+    std::vector<AutomationQuantity> quantities{};
+};
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
 struct ReattachAudioAsset { AudioAssetId asset; std::shared_ptr<const AudioAssetContent> content; };
 struct RenameAudioAsset { AudioAssetId asset; std::string name; };
@@ -205,7 +215,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert, SetInsertKey,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
-                             ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetRegionFades, SetRegionProperties, SetRegionTimePitch, SetRegionSpeed,
+                             ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetSourceControl, ReplaceSourceControlRange, SetRegionFades, SetRegionProperties, SetRegionTimePitch, SetRegionSpeed,
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
                              InvokeDeviceOperation, InvokeInsertOperation,
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker>;
