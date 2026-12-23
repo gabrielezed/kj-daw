@@ -70,7 +70,7 @@ Documentation is context for the next agent. Stale text is worse than none.
 | File format or migration | [Persistence](docs/specifications/07-persistence-and-assets.md), [formats](docs/engineering/project-formats.md), [compatibility](docs/agents/compatibility-acceptance.md) |
 | Undo, checkpoints, variants, merge | [History](docs/specifications/08-version-control.md), [ADR-032](docs/decisions/0032-checkpoints-and-variants.md), [ADR-037](docs/decisions/0037-live-musical-history.md) |
 | Audio engine, routing, analysis | [Engine](docs/specifications/09-audio-engine.md), [graph](docs/specifications/10-processing-graph.md), [analysis](docs/specifications/14-audio-analysis.md), [render and analysis](docs/engineering/render-analysis.md) |
-| Instruments and effects | [Provider contract](docs/engineering/device-providers.md), [Sampler](docs/engineering/native-sampler.md), [Wave Synth](docs/specifications/18-wave-synth.md) (proposed) |
+| Instruments and effects | [Provider contract](docs/engineering/device-providers.md), [Sampler](docs/engineering/native-sampler.md), [Wave Synth](docs/engineering/native-wave-synth.md) |
 | Plugin hosting | [Host lifecycle](docs/specifications/11-plugin-hosting.md), [VST3](docs/engineering/vst3-instruments.md) |
 | Public API and coverage | [API](docs/specifications/05-universal-api.md), [coverage matrix](docs/engineering/api-coverage.md) |
 | Lua scripting | [Specification](docs/specifications/12-scripting-runtime.md) (approved, not implemented) |

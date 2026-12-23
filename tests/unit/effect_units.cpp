@@ -78,6 +78,12 @@ TEST_CASE("Scales place values by equal steps or equal ratios", "[unit]") {
     CHECK_THAT(scale_value(ParameterScale::logarithmic, 20, 20'000, 1. / 3), WithinRel(200., 1e-9));
     CHECK_THAT(scale_position(ParameterScale::logarithmic, 20, 20'000, 2'000), WithinAbs(2. / 3, 1e-9));
     CHECK(scale_value(ParameterScale::linear, -60, 0, .5) == -30);
+    CHECK_THAT(scale_value(ParameterScale::quadratic, 0, 10'000, .1), WithinRel(100., 1e-9));
+    CHECK_THAT(scale_position(ParameterScale::quadratic, 0, 10'000, 2'500), WithinAbs(.5, 1e-9));
+    CHECK(scale_position(ParameterScale::quadratic, 0, 10'000, 0) == 0);
+    for (const auto position : {-.5, 0., .3, 1., 1.5})
+        CHECK_THAT(scale_position(ParameterScale::quadratic, 0, 50, scale_value(ParameterScale::quadratic, 0, 50, position)),
+                   WithinAbs(position, 1e-9));
 }
 
 TEST_CASE("Clients set effects and automation in real units", "[contract][headless]") {
