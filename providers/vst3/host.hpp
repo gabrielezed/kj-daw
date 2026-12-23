@@ -5,6 +5,7 @@
 
 namespace kj::vst3 {
 
+namespace isolation::presentation { struct Bridge; }
 struct ScanEntry {
     juce::PluginDescription description;
     std::string type, fingerprint;
@@ -31,8 +32,12 @@ public:
     // Loads a discovered class into the catalog unless it is loaded already. Throws when it cannot load.
     void prepare(const std::string& type);
     bool has_editor(const InstrumentProvider*) const;
+    EditorSession open_editor(const DeviceState&, void* main_window,
+        std::function<void(DeviceState, std::optional<DeviceParameter>)>,
+        std::function<void()>, std::function<void(juce::String)>);
     std::pair<std::unique_ptr<juce::Component>, EditorSession> make_editor(const DeviceState&, std::function<void(DeviceState, std::optional<DeviceParameter>)>,
-                                                  std::function<void()>, std::function<void(juce::String)>);
+                                                  std::function<void()>, std::function<void(juce::String)>,
+                                                  isolation::presentation::Bridge* = nullptr);
     std::string admit(const ScanEntry&);
 
 private:
