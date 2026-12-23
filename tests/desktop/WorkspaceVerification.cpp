@@ -38,6 +38,10 @@ std::string text_of(const Project& project) {
     return out.str();
 }
 
+juce::File fixture_file(const char* name) {
+    return juce::File(juce::String::fromUTF8(KJ_TEST_FIXTURES)).getChildFile(name);
+}
+
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -67,8 +71,7 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
         rack.create.onClick();
         const auto pattern_id = state.selection.pattern;
         require(pattern_id.value != 0 && state.dirty(), "The rack New button did not create a dirty pattern");
-        const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                 .getSiblingFile("yard-signal.kj");
+        const auto fixture = fixture_file("yard-signal/yard-signal.kj");
         const auto sample_project = load_project(fixture.getFullPathName().toWideCharPointer());
         const auto& original_sample = sample_project.assets.front();
         state.commit({AdmitAudioAsset{original_sample.name, original_sample.content}});
@@ -263,7 +266,7 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
     }
 }
 
-bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
+bool Workspace::capture(const juce::File& folder) {
     try {
         require(folder.createDirectory().wasOk(), "Cannot create screenshot directory");
         setSize(1280, 800);
@@ -323,7 +326,7 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
         dark = false;
         change_theme();
         setSize(1280, 800);
-        require(load(fixture, true), "Cannot load representative session");
+        require(load(fixture_file("evening-desktop.kj"), true), "Cannot load representative session");
         const auto& track = state.view.project->tracks.front();
         state.selection.choose(track.id, track.clips.front().id, false);
         state.selection.piano = true;
@@ -381,8 +384,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
         const auto copied = folder.getChildFile("asset-copy.kj");
         if (step == 0) {
             require(folder.createDirectory().wasOk(), "Cannot create the verification folder");
-            const auto objects = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                .getSiblingFile("after-hours.kj.kj-assets").findChildFiles(juce::File::findFiles, false);
+            const auto objects = fixture_file("after-hours/after-hours.kj.kj-assets").findChildFiles(juce::File::findFiles, false);
             require(objects.size() == 4 && objects[0].copyFileTo(source), "Cannot stage original WAV input");
             setSize(1280, 800);
             dispatch(assets_view);
@@ -528,8 +530,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             require(transport.observed_signal(), "The device callback did not observe sample playback");
             profile = "Single track. " + transport.profile();
             transport.manager.closeAudioDevice();
-            const auto demo = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                .getSiblingFile("after-hours.kj");
+            const auto demo = fixture_file("after-hours/after-hours.kj");
             require(load(demo, true), "Cannot load the five-track callback fixture");
             const auto demo_score = state.view.project;
             Transport mixed(state.devices, true);
@@ -563,7 +564,7 @@ bool Workspace::verify_production(const juce::File& folder) {
     try {
         require(run.createDirectory().wasOk(), "Cannot create production verification directory");
         setSize(1280, 800);
-        const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("copper-coast.kj");
+        const auto fixture = fixture_file("copper-coast.kj");
         require(load(fixture, true), "Cannot load Copper Coast");
         const auto before = state.view.project;
         const auto track = before->tracks.front().id;
@@ -622,6 +623,11 @@ bool Workspace::verify_production(const juce::File& folder) {
         gain->setValue(-8, juce::sendNotificationSync);
         gain->setValue(-6, juce::sendNotificationSync);
         require(state.view.revision == base, "Fader drag published intermediate edits");
+        require(gain->getParentComponent()->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not cancel the fader drag");
+        gain->onDragEnd();
+        require(state.view.revision == base && std::abs(gain->getValue() + 1.8) < 0.001, "A cancelled fader drag changed the project");
+        gain->onDragStart();
+        gain->setValue(-6, juce::sendNotificationSync);
         gain->onDragEnd();
         require(state.view.revision == base + 1 && state.view.project->tracks.front().mix.gain == -600,
                 "Fader drag did not produce one transaction");
@@ -1016,6 +1022,22 @@ bool Workspace::verify_production(const juce::File& folder) {
                 const auto& lane = state.view.project->tracks.front().automation;
                 require(state.view.revision == revision + 1 && lane.size() == 1 && lane.front().points.size() == 3,
                         "A click in the automation lane did not add one breakpoint");
+                {
+                    // The master has no row: its volume lane sits below the last track and edits channel 0.
+                    const auto bus = arrangement.bus_lane_of(0);
+                    require(bus.has_value(), "The master automation lane is missing");
+                    const auto before_master = state.view.revision;
+                    arrangement.reveal_automation(0);
+                    const auto at = *arrangement.bus_lane_of(0) + Arrangement::band_height / 2;
+                    arrangement.mouseDown(mouse(arrangement, {header_width + 60, at}));
+                    arrangement.mouseUp(mouse(arrangement, {header_width + 60, at}));
+                    require(state.view.revision == before_master + 1 && state.view.project->master_automation.size() == 1,
+                            "A click in the master lane did not add a breakpoint");
+                    require(image(arrangement, run.getChildFile("automation-master.png"), 1), "Master lane capture failed");
+                    dispatch(undo);
+                    require(state.view.project->master_automation.empty(), "The master lane edit did not undo");
+                    arrangement.reveal(owner);
+                }
                 require(image(arrangement, run.getChildFile("automation-lanes.png"), 1), "Automation lane capture failed");
                 {
                     // #117: Shift+drag bends a segment, and a time selection repeats its shape.
@@ -1030,7 +1052,7 @@ bool Workspace::verify_production(const juce::File& folder) {
                     require(state.view.revision == revision + 2 && points.size() == 3 && std::abs(points.front().curve) == 45,
                             "Shift+drag did not bend the automation segment");
                     require(image(arrangement, run.getChildFile("automation-curve.png"), 2), "Automation curve capture failed");
-                    arrangement.repeat_automation(owner, {{}, "gain"}, {Tick{0}, Tick{4 * ticks_per_quarter}}, 3,
+                    arrangement.repeat_automation(owner.value, {{}, "gain"}, {Tick{0}, Tick{4 * ticks_per_quarter}}, 3,
                                                   state.view.revision, state.generation);
                     const auto& repeated = state.view.project->tracks.front().automation.front().points;
                     require(state.view.revision == revision + 3 && repeated.back().at.value >= 16 * ticks_per_quarter - 1 &&
@@ -1844,8 +1866,7 @@ int Workspace::verify_native(const juce::File& folder) {
         click(instruments_button.getBounds().getCentre());
         require(instruments.list.isVisible() && instruments.getNumRows() == 1, "Instrument browser failed");
         click(instruments_button.getBounds().getCentre());
-        const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-            .getSiblingFile("after-hours.kj");
+        const auto bundled = fixture_file("after-hours/after-hours.kj");
         require(load(bundled, true), "Cannot load native asset fixture");
         click(assets_button.getBounds().getCentre());
         require(assets.isVisible(), "Win32 click did not open the asset library");
@@ -1857,7 +1878,7 @@ int Workspace::verify_native(const juce::File& folder) {
         require(audition && audition->isEnabled(), "The native selection did not enable sample audition");
         click(assets_button.getBounds().getCentre());
         require(!assets.isVisible(), "Win32 click did not close the asset library");
-        require(load(bundled.getSiblingFile("yard-signal.kj"), true), "Cannot load native Channel Rack fixture");
+        require(load(fixture_file("yard-signal/yard-signal.kj"), true), "Cannot load native Channel Rack fixture");
         show_channel_rack();
         const auto* lane_model = rack.selected_lane();
         require(lane_model != nullptr, "The native rack did not select a lane");
@@ -2151,8 +2172,7 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
         if (step == 0) {
             const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
             require(run.createDirectory().wasOk(), "Cannot create timeline verification directory");
-            const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                     .getSiblingFile("live-session.kj");
+            const auto fixture = fixture_file("live-session.kj");
             setSize(1280, 800);
             require(load(fixture, true), "Cannot load timeline verification project");
             dispatch(add_track);
@@ -2252,9 +2272,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const auto rack_workflow = mode == "--verify-rack-live";
         const auto import_workflow = mode == "--verify-import-live";
         const auto files_workflow = mode == "--verify-files-live";
-        const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                 .getSiblingFile(asset_workflow || rack_workflow ? "after-hours.kj" :
-                                     production ? "copper-coast.kj" : "live-session.kj");
+        const auto bundled = fixture_file(asset_workflow || rack_workflow ? "after-hours/after-hours.kj" :
+                                          production ? "copper-coast.kj" : "live-session.kj");
         require(bundled.copyFileTo(fixture), "Cannot copy the bundled live fixture");
         if (asset_workflow || rack_workflow)
             require(bundled.getSiblingFile("after-hours.kj.kj-assets").copyDirectoryTo(folder.getChildFile("fixture.kj.kj-assets")),
@@ -2276,6 +2295,16 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const auto wait = [&](const auto& predicate, std::chrono::milliseconds timeout) {
             const auto deadline = std::chrono::steady_clock::now() + timeout;
             while (std::chrono::steady_clock::now() < deadline) {
+#ifdef _WIN32
+                // A WAV export reports its end through the message queue, which this loop has to serve itself.
+                if (files_workflow) {
+                    MSG event{};
+                    while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
+                        TranslateMessage(&event);
+                        DispatchMessageW(&event);
+                    }
+                }
+#endif
                 timerCallback();
                 if (predicate()) return true;
                 juce::Thread::sleep(10);

@@ -264,9 +264,9 @@ struct ChannelRoute {
     // Compensation applied after the channel gain on its main output and its post-fader send.
     std::uint64_t output_delay{}, send_delay{};
     std::size_t output_line{no_delay_line}, send_line{no_delay_line};
-    // Automated channel level: centi-dB gain and permille pan curves, or the static values.
-    AutomationCurve gain_curve{}, pan_curve{};
-    float static_gain{}, static_pan{};
+    // Automation is a gain stage in series before the fader. A pan curve takes the place of the pan control.
+    AutomationCurve gain_curve{}, pan_curve{}; // Centi-dB and permille.
+    int static_gain{}, static_pan{};
     bool stereo{}, silent{};
     bool muted{}; // By its own switch. `silent` also covers the solo of another track.
     bool tapped{}; // Feeds a key, so it is processed even when it is silent.
@@ -333,10 +333,27 @@ struct MixScratch {
     std::span<StereoBlock> outputs{};
 };
 
+// A level control being dragged. It replaces one committed mixer value until the gesture commits.
+struct LevelPreview {
+    enum class Target : std::uint8_t { none, track_gain, track_pan, send, group, master };
+    Target target{};
+    std::uint16_t index{}; // Track or group position in the mix.
+    int value{};           // Centi-dB, or permille for pan.
+};
+// Fader coefficients of the mix, without automation. Safe on the audio thread.
+StereoLevel track_level(const MixPlan&, std::size_t track, const LevelPreview& = {}) noexcept;
+float send_level(const MixPlan&, std::size_t track, const LevelPreview& = {}) noexcept;
+float group_level(const MixPlan&, std::size_t group, const LevelPreview& = {}) noexcept;
+float master_level(const MixPlan&, const LevelPreview& = {}) noexcept;
+
+// Moves the fader coefficients from earlier values to the mix, or to the preview over it.
+// Empty send and group spans start at their targets.
 struct MixRamp {
     std::span<const StereoLevel> from;
     float master_from{};
     unsigned elapsed{}, duration{};
+    std::span<const float> sends_from{}, groups_from{};
+    LevelPreview preview{};
 };
 
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,

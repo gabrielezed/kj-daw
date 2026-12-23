@@ -6,7 +6,7 @@ Linked placements share the pattern and every lane's source. Independent duplica
 
 ## Desktop walkthrough
 
-1. Open KJ and choose **File → New Project**. Choose **File → Import Audio Assets…** and select supported PCM WAV files, such as a kick, snare and hat. **Audio Assets** shows the imported files. Use the original synth and samples in **File → Open Yard Signal** to try a prepared editable project.
+1. Open KJ and choose **File → New Project**. Choose **File → Import Audio Assets…** and select supported PCM WAV files, such as a kick, snare and hat. **Audio Assets** shows the imported files.
 2. Press **Ctrl+R** or choose **View → Channel Rack**. Click **New**. The first pattern length is one bar in the project's initial meter. Use **Pattern… → Rename** and **Set Length** to enter ticks or a number followed by **bars**. One quarter note is 960 ticks.
 3. Use **+ Lane → New Instrument Track → Sampler**. KJ creates the track, assignment and lane in one edit and opens the instrument editor. Select an imported asset in **Sample** and close the editor. Repeat for the other WAVs. **+ Lane** can also use any existing instrument track. **Lane…** renames, reorders, rebinds and removes lanes. **Instrument** reopens the selected lane's track editor. **Audition** uses the shown trigger pitch and velocity.
 4. Choose a step subdivision. Click an empty cell or paint across cells to add hits. Click a single simple hit or drag from one to erase. Press **Esc** during a gesture to cancel. From the grid, arrow keys move the selection, **Space** toggles the focused step and **Enter** opens Piano Roll. Use the scrollbars or Shift+wheel to reach later steps.

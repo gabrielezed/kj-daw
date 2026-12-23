@@ -33,7 +33,7 @@ Windows x64, from an MSVC developer shell with CMake and Ninja on PATH:
 ```powershell
 cmake --preset desktop-release
 cmake --build --preset desktop-release
-& .local/build/desktop-msvc/kj-desktop_artefacts/Release/KJ.exe --demo
+& .local/build/desktop-msvc/kj-desktop_artefacts/Release/KJ.exe
 ```
 
 Linux, core and `kj-headless` only:

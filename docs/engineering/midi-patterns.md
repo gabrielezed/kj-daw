@@ -27,4 +27,4 @@ The live list methods are `sources.list`, `sources.notes.list`, `clips.list` and
 4. Open any repetition in the piano roll, check the shared placement count, and edit a note. Open a second repetition to see the same edit.
 5. Right-click the final repetition and choose **Make Unique**. Edit its notes, then use undo and redo to compare. Play the arrangement, save to a new file, close it and reopen it.
 
-**File → Open Harbor Signals** opens an editable copy of the bundled 16-bar reference arrangement. Bass and harmony repeat linked sources. The final melodic placement uses its own source. KJ plays the arrangement with the built-in reference sine instrument.
+The test fixture `tests/fixtures/harbor-signals.kj` is a 16-bar reference arrangement. Open a copy to edit it. Bass and harmony repeat linked sources. The final melodic placement uses its own source. KJ plays the arrangement with the built-in reference sine instrument.
