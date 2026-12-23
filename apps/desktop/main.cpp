@@ -62,7 +62,7 @@ public:
         auto args = juce::StringArray::fromTokens(command, true);
         for (auto& arg : args) arg = arg.unquoted();
 #ifdef KJ_VST3_HOST
-        if (!args.isEmpty() && args[0] == "--vst3-processor-child") {
+        if (!args.isEmpty() && (args[0] == "--vst3-processor-child" || args[0] == "--vst3-editor-child")) {
             setApplicationReturnValue(kj::vst3::processor_child(args));
             quit();
             return;
@@ -107,6 +107,10 @@ public:
                         throw std::runtime_error("Expected one controlled effect");
                     const auto effect_type = adapter.admit(effects.front());
                     auto workspace = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+                    workspace->set_device_editor([&](auto* provider) { return adapter.has_editor(provider); },
+                        [&](const auto& state, auto commit, auto audition, auto report) {
+                            return adapter.open_editor(state, nullptr, std::move(commit), std::move(audition), std::move(report));
+                        });
                     setApplicationReturnValue(workspace->verify_effect_live(directory, type, effect_type));
                     quit();
                     return;
@@ -114,7 +118,7 @@ public:
                 auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
                 isolated->set_device_editor([&](auto* provider) { return adapter.has_editor(provider); },
                     [&](const auto& state, auto commit, auto audition, auto report) {
-                        return adapter.make_editor(state, std::move(commit), std::move(audition), std::move(report));
+                        return adapter.open_editor(state, nullptr, std::move(commit), std::move(audition), std::move(report));
                     });
                 setApplicationReturnValue(args[0] == "--verify-vst3-live" ? isolated->verify_vst3_live(directory) :
                     isolated->verify_instrument_interaction(directory, type));
@@ -236,7 +240,7 @@ public:
         window->workspace().set_plugin_host(std::move(plugins));
         window->workspace().set_device_editor([this](auto* provider) { return external->has_editor(provider); },
             [this](const auto& state, auto commit, auto audition, auto report) {
-                return external->make_editor(state, std::move(commit), std::move(audition), std::move(report));
+                return external->open_editor(state, window->getWindowHandle(), std::move(commit), std::move(audition), std::move(report));
             });
 #endif
 #ifdef KJ_VST3_HOST
