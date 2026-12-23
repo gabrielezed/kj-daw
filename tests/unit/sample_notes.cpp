@@ -153,7 +153,7 @@ TEST_CASE("A notes job reads an asset of a revision and belongs to its owner", "
     REQUIRE(job.sample);
     CHECK(job.sample->base_revision == 4);
     CHECK(job.sample->asset.value == 1);
-    CHECK(job.listening_key == "notes");
+    CHECK((job.listening_key == "notes")); // Catch2 on MSVC cannot print a string_view.
     REQUIRE(job.listening);
     CHECK(job.listening->starts_with("{\"algorithm\":\"sample-notes\",\"version\":1,\"startFrame\":0,\"endFrame\":35280,"
                                      "\"sampleRateHz\":44100,\"texture\":\"single\","));
