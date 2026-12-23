@@ -8,6 +8,7 @@
 #include <cmath>
 #include <iomanip>
 #include <ostream>
+#include <queue>
 
 namespace kj {
 namespace {
@@ -81,6 +82,32 @@ std::vector<std::size_t> longest_path(std::size_t node_count, std::span<const Mi
     return path;
 }
 
+// Renumbers the nodes so that every edge points forward. A key can reach back to an earlier channel.
+void order_nodes(MixGraph& graph) {
+    std::vector<std::vector<std::size_t>> next(graph.nodes.size());
+    std::vector<std::size_t> waiting(graph.nodes.size()), position(graph.nodes.size());
+    for (const auto& edge : graph.edges) {
+        next[edge.from].push_back(edge.to);
+        ++waiting[edge.to];
+    }
+    std::priority_queue<std::size_t, std::vector<std::size_t>, std::greater<>> ready;
+    for (std::size_t i = 0; i < waiting.size(); ++i) if (!waiting[i]) ready.push(i);
+    std::vector<MixGraphNode> nodes;
+    nodes.reserve(graph.nodes.size());
+    while (!ready.empty()) {
+        const auto node = ready.top();
+        ready.pop();
+        position[node] = nodes.size();
+        nodes.push_back(std::move(graph.nodes[node]));
+        for (const auto to : next[node]) if (!--waiting[to]) ready.push(to);
+    }
+    graph.nodes = std::move(nodes);
+    for (auto& edge : graph.edges) {
+        edge.from = position[edge.from];
+        edge.to = position[edge.to];
+    }
+}
+
 MixProfile make_profile(const MixGraph& graph, const MixPlan& mix) {
     MixProfile profile;
     profile.nanos.assign(graph.nodes.size(), 0);
@@ -124,6 +151,16 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
     MixGraph graph;
     graph.compensation_frames = mix.latency;
 
+    // Stages that listen to another channel, connected once every channel has its nodes.
+    struct Keyed { std::size_t node, feed; };
+    std::vector<Keyed> keyed;
+    // Returns the delay that aligns the stage's own input with its key.
+    const auto listen = [&](std::size_t node, const EffectStage& stage) -> std::uint64_t {
+        if (stage.key >= mix.keys.size()) return 0;
+        keyed.push_back({node, stage.key});
+        return mix.keys[stage.key].wait;
+    };
+
     std::vector<std::size_t> track_tails(mix.routes.size(), no_graph_index);
     for (std::size_t channel = 0; channel < plan.tracks.size() && channel < mix.routes.size(); ++channel) {
         const auto track_id = plan.tracks[channel];
@@ -142,7 +179,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
                 graph.nodes.push_back({owner_key + "/insert:" + std::to_string(inserts[s].id.value), "insert",
                                        inserts[s].type, track_id.value, inserts[s].id.value, inserts[s].latency, 0,
                                        channel, no_graph_index, s});
-                graph.edges.push_back({tail, stage_idx, "insert", 0});
+                graph.edges.push_back({tail, stage_idx, "insert", listen(stage_idx, mix.routes[channel].chain[s])});
                 tail = stage_idx;
             }
         }
@@ -169,7 +206,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
                 graph.nodes.push_back({owner_key + "/insert:" + std::to_string(inserts[s].id.value), "insert",
                                        inserts[s].type, group_id.value, inserts[s].id.value, inserts[s].latency, 0,
                                        no_graph_index, g, s});
-                graph.edges.push_back({tail, stage_idx, "insert", 0});
+                graph.edges.push_back({tail, stage_idx, "insert", listen(stage_idx, mix.groups[g].chain[s])});
                 tail = stage_idx;
             }
         }
@@ -185,7 +222,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
         graph.nodes.push_back({"master/insert:" + std::to_string(master_inserts[s].id.value), "insert",
                                master_inserts[s].type, 0, master_inserts[s].id.value, master_inserts[s].latency, 0,
                                no_graph_index, no_graph_index, s});
-        graph.edges.push_back({master_tail, stage_idx, "insert", 0});
+        graph.edges.push_back({master_tail, stage_idx, "insert", listen(stage_idx, mix.master_chain[s])});
         master_tail = stage_idx;
     }
 
@@ -202,6 +239,15 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
     // Connect every group tail to master.
     for (std::size_t g = 0; g < mix.groups.size(); ++g)
         graph.edges.push_back({group_tails[g], master_idx, "main", mix.groups[g].output_delay});
+
+    for (const auto& [node, feed] : keyed) {
+        const auto& key = mix.keys[feed];
+        const auto group = key.source - mix.routes.size();
+        const auto from = key.source < track_tails.size() ? track_tails[key.source]
+                          : group < group_tails.size() ? group_tails[group] : no_graph_index;
+        if (from != no_graph_index) graph.edges.push_back({from, node, "key", key.delay});
+    }
+    if (!keyed.empty()) order_nodes(graph);
 
     // Sort edges deterministically by (from, to, kind) so topological DP sees edges in causal order.
     std::ranges::sort(graph.edges, [](const MixGraphEdge& a, const MixGraphEdge& b) {

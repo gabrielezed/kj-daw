@@ -2,25 +2,31 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 16
+RECORDS = """KJ-PROJECT 22
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40
 tempo 1 0 120000
 meter 2 0 4 4
+marker 14 "Drop A" 960 1920
 source 1 "Phrase" 1920
 note 3 0 480 60 100
+control cc11
+point 0 90
+control pitch-bend
+point 0 0 30
+point 960 -8192
 track 4 "Lead" -300 250 1 0 "kj.sampler" 2 1 0
 parameter root i:57
 parameter level f:-3.5
 audio-binding sample 1
 lane 9
-region 5 1 0 2 30 10 20 -300 1 0 3368601 7 1450 1 2 1 0 0 1 1 -125
+region 5 1 0 2 30 10 20 -300 1 0 3368601 7 1450 1 2 1 0 0 1 1 -125 1500000 -300
 route 8 8 -600
 insert 6 "kj.drive" 600 1 0
 clip 7 "Phrase" 0 1920 1
 automation 6 "drive"
-point 0 100
+point 0 100 -40
 point 960 200
 group 8 "Bus" -200
 master
@@ -39,7 +45,11 @@ def reads():
                     "sampleRateHz": 24000, "channels": 1, "frames": 40}],
         "tempos": [{"id": "1", "start": 0, "milliBpm": 120000, "ramp": False}],
         "meters": [{"id": "2", "start": 0, "numerator": 4, "denominator": 4}],
-        "sources": [{"id": "1", "name": "Phrase", "length": 1920}],
+        "markers": [{"id": "14", "name": "Drop A", "start": 960, "length": 1920}],
+        "sources": [{"id": "1", "name": "Phrase", "length": 1920, "controls": ["cc11", "pitch-bend"]}],
+        "source_controls": {"1": [{"control": "cc11", "tick": 0, "value": 90, "curve": 0},
+                                  {"control": "pitch-bend", "tick": 0, "value": 0, "curve": 30},
+                                  {"control": "pitch-bend", "tick": 960, "value": -8192, "curve": 0}]},
         "source_notes": {"1": [{"id": "3", "start": 0, "duration": 480, "pitch": 60, "velocity": 100}]},
         "resources": [{"id": "4", "name": "Lead", "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False},
                        "instrument": {"deviceType": "kj.sampler", "schema": 2, "opaqueBytes": 0,
@@ -49,7 +59,7 @@ def reads():
             {"kind": "track", "id": "4", "parent": "9", "output": "8", "send": "8", "sendGain": -600,
              "regions": [{"id": "5", "asset": "1", "start": 0, "offsetFrames": "2", "frames": "30", "fadeIn": 10,
                           "fadeOut": 20, "gain": -300, "muted": True, "reversed": False, "colour": 3368601,
-                          "group": 7, "takeGain": 1450, "take": 1,
+                          "group": 7, "takeGain": 1450, "take": 1, "stretch": 1500000, "pitch": -300,
                           "takes": [{"asset": "1", "offsetFrames": "0", "gain": 0},
                                     {"asset": "1", "offsetFrames": "1", "gain": -125}]}],
              "inserts": [{"id": "6", "type": "kj.drive", "value": 600, "bypass": True, "kind": "kernel"}]},
@@ -58,7 +68,8 @@ def reads():
              "inserts": [{"id": "10", "type": "kj.drive", "value": 300, "bypass": False, "kind": "kernel"}]}],
         "ordinary_clips": {"4": [{"id": "7", "name": "Phrase", "start": 0, "length": 1920, "sourceId": "1"}]},
         "automation": [{"channelId": "4", "slotId": "6", "parameter": "drive",
-                        "points": [{"tick": "0", "value": 100}, {"tick": "960", "value": 200}]}],
+                        "points": [{"tick": "0", "value": 100, "curve": -40},
+                                   {"tick": "960", "value": 200, "curve": 0}]}],
         "patterns": [{"id": "11", "name": "Beat", "length": 3840}],
         "pattern_lanes": {"11": [{"id": "12", "name": "Kick", "trackId": "4", "sourceId": "1"}]},
         "pattern_placements": [{"id": "13", "patternId": "11", "start": 0}],
@@ -93,7 +104,7 @@ class FieldCoverageTests(unittest.TestCase):
         self.assertEqual(compare(RECORDS, public), ["tempo 1 ramp: stored False, read True"])
 
     def test_unknown_records_and_new_fields_fail(self):
-        problems = compare(RECORDS.replace("end\n", "scene 1 \"Intro\"\nend\n"), reads())
+        problems = compare(RECORDS.replace("\nend\n", "\nscene 1 \"Intro\"\nend\n"), reads())
         self.assertEqual(problems, ["persistent record 'scene' has no public-read mapping"])
         problems = compare(RECORDS.replace("meter 2 0 4 4", "meter 2 0 4 4 1"), reads())
         self.assertEqual(problems, ["meter has 5 fields, the coverage table expects 4"])

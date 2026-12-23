@@ -15,7 +15,8 @@ EXEMPT = {
     "device-blob": "opaque provider checkpoint; its size is public as opaqueBytes, its content is provider-owned",
 }
 
-PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation")
+PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation",
+         "markers")
 
 
 async def collect(tool, base, status):
@@ -34,6 +35,7 @@ async def collect(tool, base, status):
     reads = {kind: await pages(kind) for kind in PAGED}
     reads["status"] = status
     reads["source_notes"] = {row["id"]: await pages("source_notes", row["id"]) for row in reads["sources"]}
+    reads["source_controls"] = {row["id"]: await pages("source_controls", row["id"]) for row in reads["sources"]}
     reads["ordinary_clips"] = {row["id"]: await pages("ordinary_clips", row["id"]) for row in reads["resources"]}
     reads["pattern_lanes"] = {row["id"]: await pages("pattern_lanes", row["id"]) for row in reads["patterns"]}
     return reads
@@ -57,7 +59,7 @@ def compare(text, reads):
     assets, tempos, meters = by_id(reads["assets"]), by_id(reads["tempos"]), by_id(reads["meters"])
     sources, resources, patterns = by_id(reads["sources"]), by_id(reads["resources"]), by_id(reads["patterns"])
     channels = {(row["kind"], str(row["id"])): row for row in reads["routing"]}
-    placements = by_id(reads["pattern_placements"])
+    placements, markers = by_id(reads["pattern_placements"]), by_id(reads["markers"])
     lanes = {(str(row["channelId"]), str(row["slotId"]), row["parameter"]): row for row in reads["automation"]}
     counts = {}
 
@@ -97,6 +99,11 @@ def compare(text, reads):
             row = meters.get(fields[0], {})
             for key, value in zip(("start", "numerator", "denominator"), map(int, fields[1:])):
                 check(f"{where} {key}", value, row.get(key))
+        elif record == "marker" and arity(fields, 4, record):
+            row = markers.get(fields[0], {})
+            check(where + " name", fields[1], row.get("name"))
+            check(where + " start", int(fields[2]), row.get("start"))
+            check(where + " length", int(fields[3]), row.get("length"))
         elif record == "source" and arity(fields, 3, record):
             source = fields[0]
             row = sources.get(source, {})
@@ -106,6 +113,9 @@ def compare(text, reads):
             row = by_id(reads["source_notes"].get(source, [])).get(fields[0], {})
             for key, value in zip(("start", "duration", "pitch", "velocity"), map(int, fields[1:])):
                 check(f"{where} {key}", value, row.get(key))
+        elif record == "control" and arity(fields, 1, record):
+            check(where + " listed", True, fields[0] in sources.get(source, {}).get("controls", []))
+            lane = {"points": iter([row for row in reads["source_controls"].get(source, []) if row["control"] == fields[0]])}
         elif record == "track" and arity(fields, 10, record):
             channel = ("track", fields[0])
             row = resources.get(fields[0], {})
@@ -132,7 +142,8 @@ def compare(text, reads):
             check(where + " asset", fields[1], (device or {}).get("audioBindings", {}).get(fields[0]))
         elif record == "lane" and arity(fields, 1, record):
             check(where + " parent", fields[0], channels.get(channel, {}).get("parent"))
-        elif record == "region" and len(fields) >= 15 and arity(fields, 15 + 3 * int(fields[14]), record):
+        elif record == "region" and len(fields) >= 15 and arity(
+                fields, 15 + 3 * int(fields[14]) + (2 if len(fields) == 17 + 3 * int(fields[14]) else 0), record):
             row = by_id(channels.get(channel, {}).get("regions", [])).get(fields[0], {})
             names = ("asset", "start", "offsetFrames", "frames", "fadeIn", "fadeOut", "gain", "muted", "reversed",
                      "colour", "group", "takeGain", "take")
@@ -141,6 +152,8 @@ def compare(text, reads):
                 stored = value == "1" if isinstance(read, bool) else value if key == "asset" else int(value)
                 check(f"{where} {key}", str(stored) if key in ("offsetFrames", "frames") else stored,
                       str(read) if key in ("offsetFrames", "frames") else read)
+            rest = fields[15 + 3 * int(fields[14]):] or ["1000000", "0"]
+            check(where + " stretch and pitch", [int(value) for value in rest], [row.get("stretch"), row.get("pitch")])
             takes = row.get("takes", [])
             check(where + " take count", int(fields[14]), len(takes))
             for index, take in enumerate(takes[:int(fields[14])]):
@@ -152,11 +165,13 @@ def compare(text, reads):
             check(where + " output", fields[0], row.get("output"))
             check(where + " send", fields[1], row.get("send"))
             check(where + " send gain", int(fields[2]), row.get("sendGain"))
-        elif record == "insert" and arity(fields, 5, record):
+        elif record == "insert" and arity(fields, 7 if len(fields) > 5 else 5, record):
             row = by_id(channels.get(channel, {}).get("inserts", [])).get(fields[0], {})
             check(where + " type", fields[1], row.get("type"))
             check(where + " value", int(fields[2]), row.get("value"))
             check(where + " bypass", fields[3] == "1", row.get("bypass"))
+            if len(fields) > 5:
+                check(where + " key", {"source": fields[5], "pre": fields[6] == "1"}, row.get("key"))
             check(where + " kind", "processor" if fields[4] == "1" else "kernel", row.get("kind"))
             device = row.get("device")
         elif record == "insert-device" and arity(fields, 4, record):
@@ -173,9 +188,10 @@ def compare(text, reads):
             lane = lanes.get((channel[1] if channel[0] != "master" else "0", fields[0], fields[1]), {})
             check(where + " lane", fields[1], lane.get("parameter"))
             lane = {"points": iter(lane.get("points", []))}
-        elif record == "point" and arity(fields, 2, record):
+        elif record == "point" and arity(fields, 3 if len(fields) == 3 else 2, record):
             read = next(lane["points"], {}) if lane else {}
-            check(where + " point", (fields[0], int(fields[1])), (str(read.get("tick")), read.get("value")))
+            check(where + " point", (fields[0], int(fields[1]), int(fields[2]) if len(fields) == 3 else 0),
+                  (str(read.get("tick")), read.get("value"), read.get("curve")))
         elif record == "group" and arity(fields, 3, record):
             channel = ("group", fields[0])
             row = channels.get(channel, {})
@@ -199,13 +215,13 @@ def compare(text, reads):
             check(where + " start", int(fields[2]), row.get("start"))
         elif record == "end":
             break
-        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "source", "note", "track",
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "source", "note", "control", "track",
                             "parameter", "audio-binding", "lane", "region", "route", "insert", "insert-device",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):
             problems.append(f"persistent record {record!r} has no public-read mapping")
     # Every stored entity is read, and the reads hold no entity the file lacks.
-    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("source", sources),
+    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("source", sources),
                          ("track", resources), ("pattern", patterns), ("pattern-placement", placements)):
         if counts.get(record, 0) != len(rows):
             problems.append(f"{counts.get(record, 0)} {record} records but {len(rows)} public rows")

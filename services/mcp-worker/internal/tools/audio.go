@@ -21,20 +21,8 @@ func (c *catalog) submission(method obj) *definition {
 		switch key {
 		case "source":
 			d.props["profile"] = enum(c.audio["renderProfiles"])
-		case "range":
-			continue
-		case "start_tick", "start_frame", "end_tick", "end_frame":
-			bound, unit, _ := strings.Cut(key, "_")
-			key = unit + "_range"
-			if d.props[key] == nil {
-				d.props[key] = object(obj{}, "start", "end")
-			}
-			dict(dict(d.props[key])["properties"])[bound] = schema(f)
 		default:
-			d.props[key] = schema(f)
-			if f["optional"] != true && f["default"] == nil {
-				d.required = append(d.required, key)
-			}
+			d.add(key, f)
 		}
 	}
 	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
@@ -104,37 +92,11 @@ func (c *catalog) submission(method obj) *definition {
 			}
 			parts = append(parts, renderID, bins)
 		}
-		rangeKey := unit + "_range"
-		if r := a[rangeKey]; r != nil {
-			bounds := dict(r)
-			if bounds == nil {
-				return nil, argError("arguments", nil, opName, rangeKey, formatReceived(r),
-					`object with integer "start" and "end"`, fmt.Sprintf("invalid value for field %q", rangeKey))
-			}
-			extra := []string{}
-			for key := range bounds {
-				if key != "start" && key != "end" {
-					extra = append(extra, key)
-				}
-			}
-			if len(extra) > 0 {
-				slices.Sort(extra)
-				return nil, argError("arguments", nil, opName, rangeKey+"."+extra[0], formatReceived(bounds[extra[0]]),
-					`only "start" and "end"`, fmt.Sprintf("unknown field %q", extra[0]))
-			}
-			start, end := numeric(bounds["start"]), numeric(bounds["end"])
-			if start == "" {
-				return nil, argError("arguments", nil, opName, rangeKey+".start", formatReceived(bounds["start"]),
-					"integer", `missing or invalid field "start"`)
-			}
-			if end == "" {
-				return nil, argError("arguments", nil, opName, rangeKey+".end", formatReceived(bounds["end"]),
-					"integer", `missing or invalid field "end"`)
-			}
-			parts = append(parts, unit+"s", start, end)
-		} else {
-			parts = append(parts, "full")
+		bounds, e := rangeParts(opName, unit, fields, a)
+		if e != nil {
+			return nil, e
 		}
+		parts = append(parts, bounds...)
 		if a["checkpoint"] != nil {
 			checkpoint, e := encodeField("checkpoint")
 			if e != nil {
@@ -185,4 +147,73 @@ func (c *catalog) submission(method obj) *definition {
 		return c.client.Call(ctx, c.client.Session(), opName, strings.Join(parts, " "), records, get(method, "sequence"))
 	}
 	return d
+}
+
+// rangeParts encodes the shared range record: full, a unit range or a named section (ADR-052).
+func rangeParts(opName, unit string, fields map[string]obj, a obj) ([]string, live.Error) {
+	rangeKey := unit + "_range"
+	if a["section"] != nil {
+		if a[rangeKey] != nil {
+			return nil, argError("arguments", nil, opName, "section", formatReceived(a["section"]),
+				fmt.Sprintf("either %q or \"section\"", rangeKey), "choose one range")
+		}
+		section := encode("string", a["section"])
+		if section == "" || fields["section"] == nil {
+			return nil, argError("arguments", nil, opName, "section", formatReceived(a["section"]),
+				"the name of a section from kj_query kind=markers", `invalid value for field "section"`)
+		}
+		return []string{"section", section}, nil
+	}
+	if r := a[rangeKey]; r != nil {
+		bounds := dict(r)
+		if bounds == nil {
+			return nil, argError("arguments", nil, opName, rangeKey, formatReceived(r),
+				`object with integer "start" and "end"`, fmt.Sprintf("invalid value for field %q", rangeKey))
+		}
+		extra := []string{}
+		for key := range bounds {
+			if key != "start" && key != "end" {
+				extra = append(extra, key)
+			}
+		}
+		if len(extra) > 0 {
+			slices.Sort(extra)
+			return nil, argError("arguments", nil, opName, rangeKey+"."+extra[0], formatReceived(bounds[extra[0]]),
+				`only "start" and "end"`, fmt.Sprintf("unknown field %q", extra[0]))
+		}
+		start, end := numeric(bounds["start"]), numeric(bounds["end"])
+		if start == "" {
+			return nil, argError("arguments", nil, opName, rangeKey+".start", formatReceived(bounds["start"]),
+				"integer", `missing or invalid field "start"`)
+		}
+		if end == "" {
+			return nil, argError("arguments", nil, opName, rangeKey+".end", formatReceived(bounds["end"]),
+				"integer", `missing or invalid field "end"`)
+		}
+		return []string{unit + "s", start, end}, nil
+	}
+	return []string{"full"}, nil
+}
+
+// add publishes one record field as an argument. The tagged range becomes one object and a section name.
+func (d *definition) add(key string, f obj) {
+	switch key {
+	case "range":
+	case "start_tick", "start_frame", "end_tick", "end_frame":
+		bound, unit, _ := strings.Cut(key, "_")
+		key = unit + "_range"
+		if d.props[key] == nil {
+			d.props[key] = object(obj{}, "start", "end")
+		}
+		dict(dict(d.props[key])["properties"])[bound] = schema(f)
+	case "section":
+		s := schema(f)
+		s["description"] = "Name of a section from kj_query kind=markers, instead of an explicit range"
+		d.props[key] = s
+	default:
+		d.props[key] = schema(f)
+		if f["optional"] != true && f["default"] == nil {
+			d.required = append(d.required, key)
+		}
+	}
 }

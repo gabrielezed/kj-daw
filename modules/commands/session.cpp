@@ -1,6 +1,7 @@
 #include <kj/session.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <set>
@@ -166,7 +167,10 @@ struct Apply {
                 for (const auto& lane : other.lanes)
                     if (sources.contains(lane.source))
                         throw Error(ErrorCode::invalid, "Pattern resize requires sources unused by other patterns");
-        for (const auto id : sources) source(id).length = cmd.length;
+        for (const auto id : sources) {
+            source(id).length = cmd.length;
+            fit_controls(source(id));
+        }
         pattern.length = cmd.length;
     }
     void operator()(const DuplicatePattern& cmd) { clone_pattern(cmd.pattern, &cmd.name); }
@@ -270,6 +274,13 @@ struct Apply {
         require_non_initial(get(project.meters, cmd.point).start);
         erase(project.meters, cmd.point);
     }
+    void operator()(const AddMarker& cmd) {
+        project.markers.push_back({{allocate()}, cmd.name, cmd.start, cmd.length});
+    }
+    void operator()(const RenameMarker& cmd) { get(project.markers, cmd.marker).name = cmd.name; }
+    void operator()(const MoveMarker& cmd) { get(project.markers, cmd.marker).start = cmd.start; }
+    void operator()(const ResizeMarker& cmd) { get(project.markers, cmd.marker).length = cmd.length; }
+    void operator()(const RemoveMarker& cmd) { erase(project.markers, cmd.marker); }
     void operator()(const AddTrack& cmd) {
         auto instrument = devices.default_type().empty() ? DeviceState{} : devices.defaults(devices.default_type());
         project.tracks.push_back({{allocate()}, cmd.name, {}, std::move(instrument)});
@@ -364,7 +375,14 @@ struct Apply {
             }
         }
         left.notes = std::move(kept);
+        for (const auto& lane : left.controls) {
+            auto& points = right.controls.emplace_back(ControlLane{lane.control, {cut_points(lane.points, {cut}).point}}).points;
+            points.front().at = {};
+            for (const auto& point : lane.points)
+                if (point.at.value > cut) points.push_back({{point.at.value - cut}, point.value, point.curve});
+        }
         left.length = {cut};
+        fit_controls(left);
         // Other placements of a linked source keep the original material unchanged.
         const auto shared = source_uses(project, original) > 1;
         SourceId left_id = original;
@@ -420,9 +438,12 @@ struct Apply {
         auto& item = region(cmd.region);
         // Fades stay attached to their timeline ends and shrink to fit a shorter region.
         auto removed_head = cmd.offset > item.offset ? cmd.offset - item.offset : 0;
+        if (cmd.frames > max_audio_asset_samples) throw Error(ErrorCode::invalid, "Audio region exceeds its asset");
         const auto old_end = item.offset + item.frames, new_end = cmd.offset + cmd.frames;
         auto removed_tail = old_end > new_end ? old_end - new_end : 0;
         if (item.reversed) std::swap(removed_head, removed_tail);
+        if (removed_head) removed_head = played_frames(removed_head, item.stretch);
+        if (removed_tail) removed_tail = played_frames(removed_tail, item.stretch);
         item.start = cmd.start;
         // Alternate takes follow the window shift of the active take.
         for (auto& take : item.takes) {
@@ -432,12 +453,13 @@ struct Apply {
         }
         item.offset = cmd.offset;
         item.frames = cmd.frames;
-        item.fade_in = std::min(item.fade_in > removed_head ? item.fade_in - removed_head : 0, item.frames);
-        item.fade_out = std::min(item.fade_out > removed_tail ? item.fade_out - removed_tail : 0, item.frames - item.fade_in);
+        item.fade_in = std::min(item.fade_in > removed_head ? item.fade_in - removed_head : 0, played_frames(item));
+        item.fade_out = std::min(item.fade_out > removed_tail ? item.fade_out - removed_tail : 0, played_frames(item) - item.fade_in);
     }
     void operator()(const SetRegionFades& cmd) {
         auto& item = region(cmd.region);
-        if (cmd.fade_in > item.frames || cmd.fade_out > item.frames - cmd.fade_in)
+        const auto played = played_frames(item);
+        if (cmd.fade_in > played || cmd.fade_out > played - cmd.fade_in)
             throw Error(ErrorCode::invalid, "Fades must fit inside the region without overlapping");
         item.fade_in = cmd.fade_in;
         item.fade_out = cmd.fade_out;
@@ -450,6 +472,21 @@ struct Apply {
         item.muted = cmd.muted;
         item.reversed = cmd.reversed;
         item.colour = cmd.colour;
+    }
+    void operator()(const SetRegionTimePitch& cmd) {
+        auto& item = region(cmd.region);
+        if (cmd.stretch < min_stretch || cmd.stretch > max_stretch || cmd.pitch < -max_region_pitch || cmd.pitch > max_region_pitch)
+            throw Error(ErrorCode::invalid, "Stretch must be 25% to 400% and pitch -2400 to 2400 cents");
+        item.stretch = cmd.stretch;
+        item.pitch = cmd.pitch;
+        // Fades keep their length in time and shrink only to fit.
+        item.fade_in = std::min(item.fade_in, played_frames(item));
+        item.fade_out = std::min(item.fade_out, played_frames(item) - item.fade_in);
+    }
+    void operator()(const SetRegionSpeed& cmd) {
+        if (cmd.pitch < -max_region_pitch || cmd.pitch > max_region_pitch)
+            throw Error(ErrorCode::invalid, "Pitch must be -2400 to 2400 cents");
+        (*this)(SetRegionTimePitch{cmd.region, tape_stretch(cmd.pitch), cmd.pitch});
     }
     void operator()(const SetRegionGroup& cmd) { region(cmd.region).group = cmd.group; }
     void operator()(const AddTake& cmd) {
@@ -505,7 +542,9 @@ struct Apply {
         const auto& asset = region_asset(item.asset);
         const TempoIndex clock(project.tempos, asset.metadata.rate);
         if (cmd.at.value <= item.start.value) throw Error(ErrorCode::invalid, "Split position must be inside the region");
-        const auto cut = clock.frame(cmd.at).value - clock.frame(item.start).value;
+        // The cut falls on a played frame; the source window is divided behind it.
+        const auto played_cut = clock.frame(cmd.at).value - clock.frame(item.start).value;
+        const auto cut = source_frames(played_cut, item.stretch);
         if (cut == 0 || cut >= item.frames) throw Error(ErrorCode::invalid, "Split position must be inside the region");
         // The head keeps the fade-in and the tail the fade-out, each clipped to its part.
         AudioRegion tail = item;
@@ -515,7 +554,7 @@ struct Apply {
         for (auto& take : tail.takes) if (!item.reversed) take.offset += cut;
         tail.frames = item.frames - cut;
         tail.fade_in = 0;
-        tail.fade_out = std::min(item.fade_out, item.frames - cut);
+        tail.fade_out = std::min(item.fade_out, played_frames(tail));
         auto& head = region(cmd.region);
         // A reversed head plays the end of the source window.
         if (head.reversed) {
@@ -523,7 +562,7 @@ struct Apply {
             head.offset += head.frames - cut;
         }
         head.frames = cut;
-        head.fade_in = std::min(head.fade_in, cut);
+        head.fade_in = std::min(head.fade_in, played_frames(head));
         head.fade_out = 0;
         owner->regions.push_back(tail);
     }
@@ -557,20 +596,32 @@ struct Apply {
     }
     void operator()(const RenameTrack& cmd) { get(project.tracks, cmd.track).name = cmd.name; }
     void operator()(const AssignInstrument& cmd) {
-        auto& instrument = get(project.tracks, cmd.track).instrument;
+        auto& track = get(project.tracks, cmd.track);
         const auto replacement = devices.defaults(cmd.type);
-        if (instrument.type != cmd.type || !devices.resolve(instrument)) instrument = replacement;
+        if (track.instrument.type != cmd.type) drop_instrument_automation(track);
+        if (track.instrument.type != cmd.type || !devices.resolve(track.instrument)) track.instrument = replacement;
     }
-    void operator()(const RemoveInstrument& cmd) { get(project.tracks, cmd.track).instrument = audio_only_device; }
+    void operator()(const RemoveInstrument& cmd) {
+        auto& track = get(project.tracks, cmd.track);
+        drop_instrument_automation(track);
+        track.instrument = audio_only_device;
+    }
+    static void drop_instrument_automation(Track& track) {
+        std::erase_if(track.automation, [](const Automation& lane) { return !instrument_parameter(lane).empty(); });
+    }
+    static void write_parameter(DeviceState& candidate, const ParameterDescriptor& descriptor, const auto& cmd) {
+        const auto value = cmd.quantity ? resolve_quantity(descriptor, *cmd.quantity) : cmd.value;
+        validate_parameter(descriptor, value);
+        const auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
+        if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = value;
+        else candidate.parameters.insert(position, {cmd.parameter, value});
+    }
     void operator()(const SetDeviceParameter& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
         auto candidate = devices.effective(instrument, deferred);
         if (!cmd.expected_type.empty() && candidate.type != cmd.expected_type)
             throw Error(ErrorCode::invalid, "Track has a different instrument type");
-        validate_parameter(devices.parameter(candidate, cmd.parameter), cmd.value);
-        auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
-        if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = cmd.value;
-        else candidate.parameters.insert(position, {cmd.parameter, cmd.value});
+        write_parameter(candidate, devices.parameter(candidate, cmd.parameter), cmd);
         instrument = devices.effective(candidate, deferred);
         defer(cmd.track);
     }
@@ -619,6 +670,15 @@ struct Apply {
     void operator()(const SetTrackPan& cmd) { get(project.tracks, cmd.track).mix.pan = cmd.pan; }
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
     void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }
+    // Effects that listened to a removed channel listen to themselves again.
+    void release_key(std::uint64_t channel) {
+        const auto release = [channel](std::vector<Insert>& inserts) {
+            for (auto& insert : inserts) if (insert.key.channel == channel) insert.key = {};
+        };
+        for (auto& track : project.tracks) release(track.inserts);
+        for (auto& group : project.groups) release(group.inserts);
+        release(project.master_inserts);
+    }
     std::vector<Insert>& chain(std::uint64_t channel) {
         if (channel == 0) return project.master_inserts; // Channel 0 addresses the master bus.
         for (auto& group : project.groups) if (group.id.value == channel) return group.inserts;
@@ -638,7 +698,10 @@ struct Apply {
         return slot;
     }
     void operator()(const AddGroup& cmd) { project.groups.push_back({{allocate()}, cmd.name}); }
-    void operator()(const RemoveGroup& cmd) { erase(project.groups, cmd.group); }
+    void operator()(const RemoveGroup& cmd) {
+        erase(project.groups, cmd.group);
+        release_key(cmd.group.value);
+    }
     void operator()(const SetGroupGain& cmd) { get(project.groups, cmd.group).gain = cmd.gain; }
     void operator()(const SetOutput& cmd) { get(project.tracks, cmd.track).output = cmd.destination; }
     void operator()(const SetSend& cmd) {
@@ -659,10 +722,7 @@ struct Apply {
     void operator()(const SetInsertParameter& cmd) {
         auto& slot = processor_slot(cmd.channel, cmd.slot);
         auto candidate = devices.effective_effect(slot.state, deferred);
-        validate_parameter(devices.effect_parameter(candidate, cmd.parameter), cmd.value);
-        auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
-        if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = cmd.value;
-        else candidate.parameters.insert(position, {cmd.parameter, cmd.value});
+        write_parameter(candidate, devices.effect_parameter(candidate, cmd.parameter), cmd);
         slot.state = devices.effective_effect(candidate, deferred);
         defer(cmd.channel, cmd.slot);
     }
@@ -686,6 +746,16 @@ struct Apply {
         const bool track = channel != 0 && std::ranges::none_of(project.groups, [&](const Group& g) { return g.id.value == channel; });
         const auto range = automation_range(slots, track, Automation{slot, parameter, {}});
         if (!range) throw Error(ErrorCode::invalid, "This channel has no such automatable parameter");
+        if (const auto id = instrument_parameter(slot, parameter); !id.empty()) {
+            const auto& instrument = get(project.tracks, TrackId{channel}).instrument;
+            if (audio_only(instrument)) throw Error(ErrorCode::invalid, "This track has no instrument");
+            const auto* provider = devices.resolve(instrument);
+            if (!provider) return *range;
+            const auto found = std::ranges::find(provider->parameters, id, &ParameterDescriptor::id);
+            if (found == provider->parameters.end() || !automatable_instrument_parameter(*provider, *found))
+                throw Error(ErrorCode::invalid, "This instrument parameter is not automatable");
+            return {automation_encode(*found, found->minimum), automation_encode(*found, found->maximum)};
+        }
         if (slot.value != 0) {
             // DEVICE-001: a registered effect accepts lanes only for parameters its discovery marks automatable.
             const auto& insert = *std::ranges::find(slots, slot, &Insert::id);
@@ -693,7 +763,9 @@ struct Apply {
                 const auto found = std::ranges::find(provider->parameters, std::string_view(parameter), &ParameterDescriptor::id);
                 if (found == provider->parameters.end() || found->kind != ParameterKind::continuous || !found->automatable)
                     throw Error(ErrorCode::invalid, "This effect parameter is not automatable");
+                return {automation_encode(*found, found->minimum), automation_encode(*found, found->maximum)};
             }
+            return {0, automation_normalized};
         }
         return *range;
     }
@@ -705,10 +777,41 @@ struct Apply {
                 throw Error(ErrorCode::invalid, "Automation points must be ordered ticks within the target range");
             if (point.value < range.first || point.value > range.second)
                 throw Error(ErrorCode::invalid, "Automation value out of range");
+            if (std::abs(point.curve) > automation_curve_limit)
+                throw Error(ErrorCode::invalid, "Automation curves go from -100 to 100");
             previous = point.at;
         }
     }
-    void operator()(const SetAutomation& cmd) {
+    // The provider's description of a lane target, or null for the channel mixer and for unavailable devices.
+    const ParameterDescriptor* target_descriptor(std::uint64_t channel, SlotId slot, std::string_view parameter) {
+        const InstrumentProvider* provider{};
+        if (const auto id = instrument_parameter(slot, parameter); !id.empty()) {
+            provider = devices.resolve(get(project.tracks, TrackId{channel}).instrument);
+            parameter = id;
+        } else if (slot.value != 0) provider = devices.processor_effect(get(chain(channel), slot).state.type);
+        if (!provider) return nullptr;
+        const auto found = std::ranges::find(provider->parameters, parameter, &ParameterDescriptor::id);
+        return found == provider->parameters.end() ? nullptr : &*found;
+    }
+    // The command with every quantity turned into the lane's integer value.
+    template<class Edit> Edit resolve_points(Edit cmd) {
+        if (cmd.quantities.empty()) return cmd;
+        automation_target_range(cmd.channel, cmd.slot, cmd.parameter);
+        constexpr ParameterDescriptor gain{"gain", "Gain", "dB", ParameterKind::continuous,
+                                           silent_gain / 100.0, max_gain / 100.0, 0.01, 0.0};
+        const bool level = cmd.slot.value == 0 && cmd.parameter == "gain";
+        const auto* descriptor = level ? &gain : target_descriptor(cmd.channel, cmd.slot, cmd.parameter);
+        if (!descriptor) throw Error(ErrorCode::invalid, "This automation target takes no unit");
+        for (const auto& item : cmd.quantities) {
+            const auto value = std::visit([](auto number) { return static_cast<double>(number); },
+                                          resolve_quantity(*descriptor, item.quantity));
+            cmd.points.at(item.index).value = level ? static_cast<int>(std::lround(value * 100)) : automation_encode(*descriptor, value);
+        }
+        cmd.quantities.clear();
+        return cmd;
+    }
+    void operator()(const SetAutomation& original) {
+        const auto cmd = resolve_points(original);
         auto& lanes = automation(cmd.channel);
         const auto existing = std::ranges::find_if(lanes, [&](const Automation& lane) {
             return lane.slot == cmd.slot && lane.parameter == cmd.parameter;
@@ -724,7 +827,8 @@ struct Apply {
         if (existing != lanes.end()) *existing = std::move(lane);
         else lanes.push_back(std::move(lane));
     }
-    void operator()(const AddAutomationPoints& cmd) {
+    void operator()(const AddAutomationPoints& original) {
+        const auto cmd = resolve_points(original);
         if (cmd.points.empty()) throw Error(ErrorCode::invalid, "Add automation points requires at least one point");
         const auto range = automation_target_range(cmd.channel, cmd.slot, cmd.parameter);
         check_automation_points(cmd.points, range, Tick{0}, Tick{max_tick});
@@ -774,11 +878,136 @@ struct Apply {
         if (updated.empty()) lanes.erase(existing);
         else existing->points = std::move(updated);
     }
-    void operator()(const ReplaceAutomationRange& cmd) {
+    void operator()(const ReplaceAutomationRange& original) {
+        const auto cmd = resolve_points(original);
         replace_automation_range(cmd.channel, cmd.slot, cmd.parameter, cmd.start, cmd.end, cmd.points);
     }
     void operator()(const RemoveAutomationRange& cmd) {
         replace_automation_range(cmd.channel, cmd.slot, cmd.parameter, cmd.start, cmd.end, {});
+    }
+    // The lane at `at` as a point: its value there and the curve of what remains of the segment. The part of
+    // the segment before `at` keeps `before`, its share of the curve.
+    struct AutomationCut { AutomationPoint point; int before{}; };
+    AutomationCut cut_automation(std::uint64_t channel, const Automation& lane, Tick at) {
+        auto scale = ParameterScale::linear;
+        double low = 0, high = 1;
+        if (const auto* descriptor = target_descriptor(channel, lane.slot, lane.parameter)) {
+            scale = descriptor->scale;
+            low = automation_encode(*descriptor, descriptor->minimum);
+            high = automation_encode(*descriptor, descriptor->maximum);
+        }
+        return cut_points(lane.points, at, scale, low, high);
+    }
+    static AutomationCut cut_points(const std::vector<AutomationPoint>& points, Tick at,
+                                    ParameterScale scale = ParameterScale::linear, double low = 0, double high = 1) {
+        const auto next = std::ranges::upper_bound(points, at.value, {}, [](const AutomationPoint& p) { return p.at.value; });
+        if (next == points.begin()) return {{at, points.front().value}};
+        const auto& from = *std::prev(next);
+        if (from.at == at) return {from};
+        if (next == points.end()) return {{at, from.value}};
+        const auto share = static_cast<double>(at.value - from.at.value) / static_cast<double>(next->at.value - from.at.value);
+        const auto progress = automation_progress(from.curve, share);
+        // Points interpolate along the scale, so a cut through a frequency sweep falls on it.
+        const auto a = scale_position(scale, low, high, from.value), b = scale_position(scale, low, high, next->value);
+        const auto value = static_cast<int>(std::lround(scale_value(scale, low, high, a + progress * (b - a))));
+        return {{at, value, static_cast<int>(std::lround(from.curve * (1 - share)))},
+                static_cast<int>(std::lround(from.curve * share))};
+    }
+    // Drops the control points past the end of a source and closes the cut segment on its last tick.
+    static void fit_controls(MidiSource& source) {
+        const Tick last{source.length.value - 1};
+        for (auto& lane : source.controls) {
+            if (last.value < 0 || lane.points.back().at <= last) continue;
+            const auto cut = cut_points(lane.points, last);
+            while (!lane.points.empty() && lane.points.back().at > last) lane.points.pop_back();
+            if (!lane.points.empty() && lane.points.back().at == last) {
+                lane.points.back().curve = 0;
+                continue;
+            }
+            if (!lane.points.empty()) lane.points.back().curve = cut.before;
+            lane.points.push_back({last, cut.point.value});
+        }
+    }
+    void write_control(SourceId id, unsigned control, Tick start, Tick end, std::span<const AutomationPoint> points, bool units) {
+        auto& target = source(id);
+        if (units) throw Error(ErrorCode::invalid, "MIDI controls take plain MIDI values without a unit");
+        if (start.value < 0 || start >= end || end > target.length)
+            throw Error(ErrorCode::invalid, "The range must fit in the MIDI source");
+        check_automation_points(points, control_range(control), start, end);
+        auto lane = std::ranges::lower_bound(target.controls, control, {}, &ControlLane::control);
+        if (lane == target.controls.end() || lane->control != control) {
+            if (points.empty()) return;
+            lane = target.controls.insert(lane, {control, {}});
+        }
+        std::erase_if(lane->points, [&](const AutomationPoint& point) { return point.at >= start && point.at < end; });
+        const auto position = std::ranges::lower_bound(lane->points, start, {}, &AutomationPoint::at);
+        lane->points.insert(position, points.begin(), points.end());
+        if (lane->points.empty()) target.controls.erase(lane);
+    }
+    void operator()(const SetSourceControl& cmd) {
+        const auto& target = source(cmd.source);
+        if (cmd.points.empty() && std::ranges::find(target.controls, cmd.control, &ControlLane::control) == target.controls.end())
+            throw Error(ErrorCode::missing, "No such MIDI control lane");
+        write_control(cmd.source, cmd.control, {}, target.length, cmd.points, !cmd.quantities.empty());
+    }
+    void operator()(const ReplaceSourceControlRange& cmd) {
+        write_control(cmd.source, cmd.control, cmd.start, cmd.end, cmd.points, !cmd.quantities.empty());
+    }
+    void operator()(const RepeatAutomationRange& cmd) {
+        automation_target_range(cmd.channel, cmd.slot, cmd.parameter);
+        const auto length = cmd.end.value - cmd.start.value;
+        if (cmd.start.value < 0 || length <= 0 || cmd.times < 1 || cmd.times > max_automation_points ||
+            cmd.end.value > max_tick - 1 - length * static_cast<std::int64_t>(cmd.times))
+            throw Error(ErrorCode::invalid, "A repeat needs start < end, at least one copy and room before the end of the timeline");
+        auto& lanes = automation(cmd.channel);
+        const auto lane = std::ranges::find_if(lanes, [&](const Automation& item) {
+            return item.slot == cmd.slot && item.parameter == cmd.parameter;
+        });
+        if (lane == lanes.end()) throw Error(ErrorCode::missing, "No such automation lane");
+        const auto& points = lane->points;
+        const auto at = [&](std::int64_t tick) {
+            return std::ranges::lower_bound(points, tick, {}, [](const AutomationPoint& p) { return p.at.value; });
+        };
+        // One pass: the points inside the range, from its start to a closing value just before its end.
+        const auto head = cut_automation(cmd.channel, *lane, cmd.start).point;
+        std::vector<AutomationPoint> pass(at(cmd.start.value), at(cmd.end.value));
+        if (pass.empty() || pass.front().at != cmd.start) pass.insert(pass.begin(), head);
+        const auto closing = at(cmd.end.value);
+        // A range that ends on the value it starts with joins its copies without a step.
+        const bool seamless = closing != points.end() && closing->at == cmd.end && closing->value == head.value;
+        if (!seamless) {
+            const auto last = cut_automation(cmd.channel, *lane, {cmd.end.value - 1}).point;
+            auto& from = pass.back();
+            const auto share = closing == points.end() ? 0 : static_cast<double>(last.at.value - from.at.value) /
+                                                                 static_cast<double>(closing->at.value - from.at.value);
+            const bool level = from.value == last.value && last.value == head.value;
+            const bool cut = !level && from.at != last.at;
+            from.curve = cut ? static_cast<int>(std::lround(from.curve * share)) : 0;
+            if (cut) pass.push_back({last.at, last.value});
+        }
+        const auto finish = cmd.end.value + length * static_cast<std::int64_t>(cmd.times);
+        const auto after = at(finish);
+        if (points.size() + pass.size() * (std::size_t{cmd.times} + 1) > 2 * max_automation_points)
+            throw Error(ErrorCode::limit, "Too much automation");
+        std::vector<AutomationPoint> updated(points.begin(), at(cmd.start.value));
+        // The range itself keeps its shape too, now that a copy follows it instead of the old points.
+        for (std::uint32_t copy = 0; copy <= cmd.times; ++copy)
+            for (auto point : pass) {
+                point.at.value += length * copy;
+                updated.push_back(point);
+            }
+        // The lane goes on after the copies as it did before.
+        if (seamless && (after == points.end() || after->at.value != finish))
+            updated.push_back({{finish}, head.value, after == points.end() ? 0 : cut_automation(cmd.channel, *lane, {finish}).point.curve});
+        else if (after != points.end() && after->at.value != finish)
+            updated.push_back(cut_automation(cmd.channel, *lane, {finish}).point);
+        updated.insert(updated.end(), after, points.end());
+        // A segment that reached into the range now ends on the inserted start point.
+        const auto before = at(cmd.start.value);
+        if (before != points.begin() && (before == points.end() || before->at != cmd.start))
+            updated[static_cast<std::size_t>(before - points.begin()) - 1].curve =
+                cut_automation(cmd.channel, *lane, cmd.start).before;
+        lane->points = std::move(updated);
     }
     void operator()(const MoveInsert& cmd) {
         auto& slots = chain(cmd.channel);
@@ -791,6 +1020,17 @@ struct Apply {
         auto& slot = get(chain(cmd.channel), cmd.slot);
         if (!cmd.bypass && devices.effect(slot.type)) check_effect(slot.type, slot.value);
         slot.bypass = cmd.bypass;
+    }
+    void operator()(const SetInsertKey& cmd) {
+        auto& slot = processor_slot(cmd.channel, cmd.slot);
+        if (!cmd.key.channel) {
+            slot.key = {};
+            return;
+        }
+        const auto* provider = devices.processor_effect(slot.type);
+        if (!provider) throw Error(ErrorCode::missing, "Effect provider is unavailable");
+        if (!provider->key_input) throw Error(ErrorCode::invalid, "This effect has no key input");
+        slot.key = cmd.key;
     }
     void operator()(const SetInsert& cmd) {
         auto& slot = get(chain(cmd.channel), cmd.slot);
@@ -836,7 +1076,10 @@ struct Apply {
         instrument = devices.effective(candidate, deferred);
         defer(cmd.track);
     }
-    void operator()(const RemoveTrack& cmd) { erase(project.tracks, cmd.track); }
+    void operator()(const RemoveTrack& cmd) {
+        erase(project.tracks, cmd.track);
+        release_key(cmd.track.value);
+    }
     void operator()(const AddClip& cmd) {
         auto& target = get(project.tracks, cmd.track).clips;
         const ClipId id{allocate()};
@@ -891,6 +1134,7 @@ struct Apply {
                 if (std::ranges::find(pattern.lanes, cmd.source, &PatternLane::source) != pattern.lanes.end())
                     throw Error(ErrorCode::invalid, "Resize the pattern to change its lane source length");
         source(cmd.source).length = cmd.length;
+        fit_controls(source(cmd.source));
         for (auto& track : project.tracks)
             for (auto& clip : track.clips)
                 if (clip.source == cmd.source) clip.length = cmd.length;
@@ -1022,8 +1266,12 @@ std::size_t estimated_bytes(const Project& project) {
         return total;
     };
     std::size_t bytes = sizeof(Project) + lanes(project.master_automation) + chain(project.master_inserts) +
-        project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement);
-    for (const auto& source : project.sources) bytes += sizeof(MidiSource) + source.notes.size() * sizeof(Note);
+        project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement) +
+        project.markers.size() * sizeof(Marker);
+    for (const auto& source : project.sources) {
+        bytes += sizeof(MidiSource) + source.notes.size() * sizeof(Note);
+        for (const auto& lane : source.controls) bytes += sizeof(ControlLane) + lane.points.size() * sizeof(AutomationPoint);
+    }
     for (const auto& pattern : project.patterns) bytes += sizeof(Pattern) + pattern.lanes.size() * sizeof(PatternLane);
     for (const auto& group : project.groups) bytes += sizeof(Group) + lanes(group.automation) + chain(group.inserts);
     for (const auto& track : project.tracks) {
@@ -1035,6 +1283,29 @@ std::size_t estimated_bytes(const Project& project) {
 }
 
 } // namespace
+
+bool upgrade_effects(Project& project, const DeviceCatalog& devices) {
+    bool changed = false;
+    const auto upgrade = [&](std::vector<Insert>& inserts, std::vector<Automation>& automation) {
+        for (auto& insert : inserts) {
+            const auto* provider = insert.state.type.empty() ? nullptr : devices.processor_effect(insert.state.type);
+            if (!provider || provider->schema == insert.state.schema || !provider->migrate) continue;
+            DeviceState next;
+            try { next = devices.effective_effect(insert.state); }
+            catch (const Error&) { continue; } // Stays as stored and reports its error where it is used.
+            for (auto& lane : automation)
+                if (lane.slot == insert.id)
+                    for (auto& point : lane.points)
+                        point.value = devices.effective_automation(insert.state, lane.parameter, point.value);
+            insert.state = std::move(next);
+            changed = true;
+        }
+    };
+    for (auto& track : project.tracks) upgrade(track.inserts, track.automation);
+    for (auto& group : project.groups) upgrade(group.inserts, group.automation);
+    upgrade(project.master_inserts, project.master_automation);
+    return changed;
+}
 
 Session::Session(Project project, const DeviceCatalog& devices, const MediaServices& media)
     : devices_(devices), media_(media) {
@@ -1048,6 +1319,7 @@ Session::Session(Project project, const DeviceCatalog& devices, const MediaServi
     for (const auto& track : project.tracks) check_chain(track.inserts);
     for (const auto& group : project.groups) check_chain(group.inserts);
     check_chain(project.master_inserts);
+    upgrade_effects(project, devices_);
     state_ = {0, std::make_shared<const Project>(std::move(project))};
 }
 
@@ -1078,6 +1350,7 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     std::vector<SourceId> created_sources;
     std::vector<std::uint64_t> created_timing;
     std::vector<AudioAssetId> created_assets;
+    upgrade_effects(*candidate, devices_);
     Apply apply{*candidate, devices_, media_, created, created_sources, created_timing, created_assets, creation_limit};
     for (std::size_t i = 0; i < commands.size(); ++i) {
         try {
@@ -1089,6 +1362,7 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     apply.finish();
     std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
     std::ranges::sort(candidate->meters, {}, &MeterPoint::start);
+    std::ranges::sort(candidate->markers, {}, [](const Marker& marker) { return std::pair{marker.start, marker.id}; });
     validate(*candidate);
     if (*candidate == *state_.project && std::ranges::equal(candidate->assets, state_.project->assets,
         {}, &AudioAsset::content, &AudioAsset::content)) return {state_, {}};
@@ -1167,6 +1441,7 @@ Snapshot Session::restore(Revision base, Steps& source, Steps& destination) {
     candidate->next_source_id = state_.project->next_source_id;
     candidate->next_timing_id = state_.project->next_timing_id;
     candidate->next_asset_id = state_.project->next_asset_id;
+    upgrade_effects(*candidate, devices_);
     remember(destination, state_.project, source.back().name);
     source.pop_back();
     state_ = {state_.revision + 1, std::move(candidate)};

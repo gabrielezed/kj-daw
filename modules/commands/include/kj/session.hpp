@@ -22,6 +22,11 @@ struct AddMeterPoint { Tick start; Meter meter; };
 struct EditMeterPoint { MeterPointId point; Meter meter; };
 struct MoveMeterPoint { MeterPointId point; Tick start; };
 struct RemoveMeterPoint { MeterPointId point; };
+struct AddMarker { std::string name; Tick start, length; };
+struct RenameMarker { MarkerId marker; std::string name; };
+struct MoveMarker { MarkerId marker; Tick start; };
+struct ResizeMarker { MarkerId marker; Tick length; };
+struct RemoveMarker { MarkerId marker; };
 struct AddTrack { std::string name; };
 struct AddChildTrack { TrackId parent; std::string name; };
 struct SetTrackParent { TrackId track, parent; };
@@ -36,6 +41,10 @@ struct SplitAudioRegion { AudioRegionId region; Tick at; };
 struct RemoveAudioRegion { AudioRegionId region; };
 struct SetRegionFades { AudioRegionId region; std::uint64_t fade_in, fade_out; };
 struct SetRegionProperties { AudioRegionId region; int gain; bool muted, reversed; std::uint32_t colour; };
+// Played length in millionths of the source length, and pitch in cents, independent of each other (ADR-057).
+struct SetRegionTimePitch { AudioRegionId region; std::uint32_t stretch; int pitch; };
+// Both at once, as on tape: a lower pitch lasts longer.
+struct SetRegionSpeed { AudioRegionId region; int pitch; };
 struct SetRegionGroup { AudioRegionId region; std::uint32_t group; };
 struct SetTakeGain { AudioRegionId region; int gain; };
 // Adds an alternate take after the existing ones; it becomes active when `select` is set.
@@ -57,7 +66,14 @@ struct AssignInstrument { TrackId track; std::string type; };
 // Leaves the track without an instrument (audio_only_type); assign-instrument restores one.
 struct RemoveInstrument { TrackId track; };
 struct CheckpointDeviceState { TrackId track; DeviceState state; };
-struct SetDeviceParameter { TrackId track; std::string parameter; ParameterValue value; std::string expected_type{}; };
+// A quantity replaces `value` and resolves through the parameter's descriptor when the command applies (ADR-053).
+struct SetDeviceParameter {
+    TrackId track;
+    std::string parameter;
+    ParameterValue value;
+    std::string expected_type{};
+    std::optional<ParameterQuantity> quantity{};
+};
 struct ResetDeviceParameters { TrackId track; };
 struct SetTrackGain { TrackId track; int gain; };
 struct SetTrackPan { TrackId track; int pan; };
@@ -73,17 +89,57 @@ struct RemoveInsert { std::uint64_t channel; SlotId slot; };
 struct MoveInsert { std::uint64_t channel; SlotId slot; unsigned position; };
 struct BypassInsert { std::uint64_t channel; SlotId slot; bool bypass; };
 struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
-struct SetInsertParameter { std::uint64_t channel; SlotId slot; std::string parameter; ParameterValue value; };
+struct SetInsertKey { std::uint64_t channel; SlotId slot; InsertKey key; }; // Key channel zero removes the key.
+struct SetInsertParameter {
+    std::uint64_t channel;
+    SlotId slot;
+    std::string parameter;
+    ParameterValue value;
+    std::optional<ParameterQuantity> quantity{};
+};
 struct CheckpointInsertState { std::uint64_t channel; SlotId slot; DeviceState state; };
 struct SetMasterGain { int gain; };
 // Replaces one automation lane of a channel (0 master, a group or a track). No points removes it.
-struct SetAutomation { std::uint64_t channel; SlotId slot; std::string parameter; std::vector<AutomationPoint> points; };
+// Replaces the value of the point at `index` when the command applies (ADR-053).
+struct AutomationQuantity { std::size_t index; ParameterQuantity quantity; };
+struct SetAutomation {
+    std::uint64_t channel;
+    SlotId slot;
+    std::string parameter;
+    std::vector<AutomationPoint> points;
+    std::vector<AutomationQuantity> quantities{};
+};
 // Adds or updates breakpoints in one lane without removing other ticks; creates the lane when absent.
-struct AddAutomationPoints { std::uint64_t channel; SlotId slot; std::string parameter; std::vector<AutomationPoint> points; };
+struct AddAutomationPoints {
+    std::uint64_t channel;
+    SlotId slot;
+    std::string parameter;
+    std::vector<AutomationPoint> points;
+    std::vector<AutomationQuantity> quantities{};
+};
 // Replaces breakpoints in the half-open tick range [start, end) of one lane; empty points clear the range and remove an empty lane.
-struct ReplaceAutomationRange { std::uint64_t channel; SlotId slot; std::string parameter; Tick start, end; std::vector<AutomationPoint> points; };
+struct ReplaceAutomationRange {
+    std::uint64_t channel;
+    SlotId slot;
+    std::string parameter;
+    Tick start, end;
+    std::vector<AutomationPoint> points;
+    std::vector<AutomationQuantity> quantities{};
+};
 // Removes breakpoints in the half-open tick range [start, end) of one lane; removes the lane when no points remain.
+// Writes the lane's shape between start and end `times` more times, right after end.
+struct RepeatAutomationRange { std::uint64_t channel; SlotId slot; std::string parameter; Tick start, end; std::uint32_t times; };
 struct RemoveAutomationRange { std::uint64_t channel; SlotId slot; std::string parameter; Tick start, end; };
+// ADR-058: replaces one MIDI control lane of a source, in ticks from its start. No points removes it.
+struct SetSourceControl { SourceId source; unsigned control; std::vector<AutomationPoint> points; std::vector<AutomationQuantity> quantities{}; };
+// Replaces the points in [start, end) of one control lane; removes the lane when no points remain.
+struct ReplaceSourceControlRange {
+    SourceId source;
+    unsigned control;
+    Tick start, end;
+    std::vector<AutomationPoint> points;
+    std::vector<AutomationQuantity> quantities{};
+};
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
 struct ReattachAudioAsset { AudioAssetId asset; std::shared_ptr<const AudioAssetContent> content; };
 struct RenameAudioAsset { AudioAssetId asset; std::string name; };
@@ -156,12 +212,13 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,
                              PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
                              RemovePatternPlacement,
-                             AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert,
+                             AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert, SetInsertKey,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
-                             ReplaceAutomationRange, RemoveAutomationRange, SetRegionFades, SetRegionProperties,
+                             ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetSourceControl, ReplaceSourceControlRange, SetRegionFades, SetRegionProperties, SetRegionTimePitch, SetRegionSpeed,
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
-                             InvokeDeviceOperation, InvokeInsertOperation>;
+                             InvokeDeviceOperation, InvokeInsertOperation,
+                             AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
@@ -208,6 +265,10 @@ struct MediaServices {
     std::function<DerivedAudio(const Project&, std::span<const AudioRegion>)> glue;
 };
 inline const MediaServices no_media_services{};
+
+// Moves processor inserts stored with an older provider schema, and their automation, to the registered
+// one. Sessions do this on open and on every edit; other readers of a file call it after loading (ADR-053).
+bool upgrade_effects(Project&, const DeviceCatalog&);
 
 class Session {
 public:

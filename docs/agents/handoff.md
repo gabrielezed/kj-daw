@@ -4,22 +4,25 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 ## In flight
 
-- **PLUGIN-002** in [#110](https://github.com/gabrielezed/kj-daw/pull/110) on `astra/editor-isolation` after #109 (`bff89f5`), separate worktree for concurrent MCP edits until integration. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. First use still starts audio hosts in series. Check overlapping graphs and samplers above 768 MiB.
+- **PLUGIN-002** in [#110](https://github.com/gabrielezed/kj-daw/pull/110), merged. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. First use still starts audio hosts in series. Check overlapping graphs and samplers above 768 MiB.
 
-- **DEVICE-002** integrated in #47 (VERIFY): device rules apply once to the final state of each batch ([ADR-039](../decisions/0039-device-parameter-semantics.md#device-002-amendment), accepted with DEVICE-001 in #45).
 - **#38 and #41** in #48 (`fix/automation-chunks-and-headless-ids`): chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
-- **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) implemented through stems and streamed headless renders. Live streaming needs a non-retained job kind. API-010 to API-012 done, API-008 VERIFY.
-- **#103, #105, #106, #107** integrated together. Open: MIDI-004 live/MCP, sidechain (#81), tracks by sections table (#79).
+- **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY. API-010 to API-012 done, API-008 VERIFY.
+- **AUTO-002 and MIDI-004** instrument automation and MIDI controls ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)) implemented. Next: owner listening, then MIDI files in live and MCP.
+- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented. Next: use in a real agent session.
+- **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: owner listening, then lengths that follow the tempo.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
+- **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Next: owner check: dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), then EXPORT-002 FLAC/MP3 and stems.
 - **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-006.
 
 ## Next candidates
 
-- SCRIPT-001 runtime evaluation, which needs an owner decision on the candidate runtimes.
-- **#131** `codex/system-notifications` isolates MCP edits until integration. Check [Windows alerts](../decisions/0056-windows-request-notifications.md) minimised and in background.
-- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): the Go worker `kj-mcp` replaced the Python adapter. ADR-045 is accepted. The CI Windows package ships it with its skill. A model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
-- Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)), per-chop pitch and stretch ([issue #40](https://github.com/gabrielezed/kj-daw/issues/40)).
+- SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
+- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): the Go worker `kj-mcp` replaced the Python adapter. A model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
+- **#131** [Windows request notifications](../decisions/0063-windows-request-notifications.md): check by hand minimised and in background.
+- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): round 1 done. Next: user waves (package G4), then pitch bend and sustain.
+- Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)).
 
 ## Owner checks still open
 

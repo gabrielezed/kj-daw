@@ -203,7 +203,21 @@ async def run_path(args):
                        error="invalid")
             await call(operator, "analyze_audio", session=session, render_id=baseline_id, analyzers=["unknown"],
                        error="invalid")
-            for checked in (heard, compared, attacks, split):
+            # #79: every track by section in one job, without a render first.
+            receipt = await call(operator, "analyze_tracks", session=session, base=base, bars_per_section=1)
+            held.append(("analysis", receipt["jobId"]))
+            measured = await ready("analysis", receipt["jobId"])
+            assert measured["state"] == "completed", measured
+            table = measured["table"]
+            names = [column["name"] for column in table["columns"]]
+            assert names[:3] == ["peak", "level", "contribution"] and "loudness.integratedLufs" in names, names
+            assert table["rows"][0]["kind"] == "mix"
+            assert tracks[0]["id"] in [row.get("id") for row in table["rows"]]
+            assert all(len(row["sections"]) == len(table["sections"]) >= 1 for row in table["rows"])
+            await call(operator, "analyze_tracks", session=session, base=base, tracks=[999999], error="missing")
+            await call(operator, "analyze_tracks", session=session, base=str(int(base) - 1), error="conflict")
+            await call(rendering, "analyze_tracks", session=session, base=base, error="permission")
+            for checked in (heard, compared, attacks, split, measured):
                 await job("analysis", "release", checked["jobId"])
                 held.remove(("analysis", checked["jobId"]))
             assert await status() == initial

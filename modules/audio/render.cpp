@@ -43,6 +43,15 @@ void require_render_extent(TickRange range, Tick extent) {
                     ", past the project extent at tick " + std::to_string(extent.value));
 }
 
+TickRange section_range(const Project& project, std::string_view name) {
+    const auto& section = find_section(project, name);
+    // A last section often reaches the end of its bar, past the last sounding tick.
+    const Tick end{std::min(section.start.value + section.length.value, playback_extent(project).value)};
+    if (end <= section.start)
+        throw Error(ErrorCode::invalid, "The section \"" + section.name + "\" starts after the end of the arrangement");
+    return {section.start, end};
+}
+
 std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& timing) {
     const auto limit = static_cast<std::uint64_t>(config.sample_rate) * render_max_seconds;
     if (!config.range) return limit;
@@ -156,8 +165,12 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
         throw Error(ErrorCode::invalid, "Invalid tick range");
     const std::optional<std::pair<Tick, Tick>> window =
         config.range ? std::optional<std::pair<Tick, Tick>>{{config.range->start, config.range->end}} : std::nullopt;
+    if (retain_pcm && config.tail)
+        throw Error(ErrorCode::invalid, "A retained render cannot choose its tail");
+    const bool tail = config.tail.value_or(!config.range);
+    const auto until = config.range && tail ? std::optional{config.range->end} : std::nullopt;
     auto plan = retain_pcm ? prepare_retained_render(project, config.sample_rate, devices, stop, config.domain, window) :
-                             prepare_playback(project, config.sample_rate, devices, stop, true, config.domain);
+                             prepare_playback(project, config.sample_rate, devices, stop, true, config.domain, {}, until);
     if (!plan.unavailable.empty())
         throw Error(ErrorCode::missing, "Production render requires unavailable instruments or audio assets on " +
                     std::to_string(plan.unavailable.size()) + " arranged track(s)");
@@ -165,10 +178,10 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     const auto budget = retain_pcm ? render_frame_budget(config, plan.timing) :
                                      std::uint64_t{config.sample_rate} * wave_export_max_seconds;
     const auto ticks = config.range.value_or(TickRange{{}, plan.length});
-    require_render_extent(ticks, plan.length);
+    require_render_extent(ticks, until ? playback_extent(project) : plan.length);
     const auto start = plan.timing.frame(ticks.start).value;
-    const auto end = config.range ? plan.timing.frame(ticks.end).value : plan.frames;
-    if (config.range && end == start)
+    const auto end = tail ? plan.frames : plan.timing.frame(ticks.end).value;
+    if (config.range && plan.timing.frame(ticks.end).value == start)
         throw Error(ErrorCode::invalid, "Render range must contain at least one frame");
     if (end - start > budget)
         throw limit_error(retain_pcm ? "renderSeconds" : "exportSeconds",
@@ -188,6 +201,7 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
             std::map<std::uint64_t, std::uint64_t> active_onsets;
             for (const auto& ev : track.events) {
                 if (ev.frame >= start) break;
+                if (ev.message.kind != ProcessorEventKind::note) continue;
                 if (ev.message.on) active_onsets[ev.message.occurrence] = ev.frame;
                 else active_onsets.erase(ev.message.occurrence);
             }
@@ -225,14 +239,13 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     return {std::move(plan), std::move(mix), ticks, start, end, work, warm_start};
 }
 
-ProductionLevels process_production_render(const ProductionRender& render, std::size_t block_frames,
-    std::stop_token stop, const std::function<void(std::span<const std::int16_t>)>& consume) {
+void process_production_mix(const ProductionRender& render, std::size_t block_frames, std::stop_token stop,
+    const std::function<void(std::span<const float>, std::span<const float>)>& consume, const ChannelObserver& observer) {
     if (block_frames == 0 || block_frames > playback_block)
         throw Error(ErrorCode::invalid, "Invalid production block length");
-    ProductionLevels levels;
     MixScratch scratch;
+    scratch.outputs = observer.outputs;
     std::array<float, playback_block> left{}, right{};
-    std::array<std::int16_t, playback_block * 2> pcm;
     const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
     // Mix output at frame F presents the arrangement at F - D. Consume [warm_start, end + D),
     // discard frames before start + D and emit exactly end - start.
@@ -251,19 +264,30 @@ ProductionLevels process_production_render(const ProductionRender& render, std::
         for (const auto& lane : render.plan.effect_lanes)
             if (lane->instance->processing_failed())
                 throw Error(ErrorCode::io, "An effect stopped responding during rendering. No output was published.");
+        if (observer.block) observer.block(block, frames);
         if (block < start) { block += frames; continue; }
-        const auto quantize = [](float sample, std::uint64_t& over) {
-            over += sample < -1.0f || sample > 1.0f;
-            return static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767));
-        };
-        for (std::size_t i = 0; i < frames; ++i) {
+        check_audio_stop(stop);
+        consume(std::span(left).first(frames), std::span(right).first(frames));
+        block += frames;
+    }
+}
+
+ProductionLevels process_production_render(const ProductionRender& render, std::size_t block_frames,
+    std::stop_token stop, const std::function<void(std::span<const std::int16_t>)>& consume,
+    const ChannelObserver& observer) {
+    ProductionLevels levels;
+    std::array<std::int16_t, playback_block * 2> pcm;
+    const auto quantize = [](float sample, std::uint64_t& over) {
+        over += sample < -1.0f || sample > 1.0f;
+        return quantize_pcm16(sample);
+    };
+    process_production_mix(render, block_frames, stop, [&](std::span<const float> left, std::span<const float> right) {
+        for (std::size_t i = 0; i < left.size(); ++i) {
             pcm[2 * i] = quantize(left[i], levels.left_over);
             pcm[2 * i + 1] = quantize(right[i], levels.right_over);
         }
-        check_audio_stop(stop);
-        consume(std::span(pcm).first(frames * 2));
-        block += frames;
-    }
+        consume(std::span(pcm).first(left.size() * 2));
+    }, observer);
     return levels;
 }
 

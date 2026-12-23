@@ -38,6 +38,10 @@ std::string text_of(const Project& project) {
     return out.str();
 }
 
+juce::File fixture_file(const char* name) {
+    return juce::File(juce::String::fromUTF8(KJ_TEST_FIXTURES)).getChildFile(name);
+}
+
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -67,8 +71,7 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
         rack.create.onClick();
         const auto pattern_id = state.selection.pattern;
         require(pattern_id.value != 0 && state.dirty(), "The rack New button did not create a dirty pattern");
-        const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                 .getSiblingFile("yard-signal.kj");
+        const auto fixture = fixture_file("yard-signal/yard-signal.kj");
         const auto sample_project = load_project(fixture.getFullPathName().toWideCharPointer());
         const auto& original_sample = sample_project.assets.front();
         state.commit({AdmitAudioAsset{original_sample.name, original_sample.content}});
@@ -263,7 +266,7 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
     }
 }
 
-bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
+bool Workspace::capture(const juce::File& folder) {
     try {
         require(folder.createDirectory().wasOk(), "Cannot create screenshot directory");
         setSize(1280, 800);
@@ -323,7 +326,7 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
         dark = false;
         change_theme();
         setSize(1280, 800);
-        require(load(fixture, true), "Cannot load representative session");
+        require(load(fixture_file("evening-desktop.kj"), true), "Cannot load representative session");
         const auto& track = state.view.project->tracks.front();
         state.selection.choose(track.id, track.clips.front().id, false);
         state.selection.piano = true;
@@ -381,8 +384,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
         const auto copied = folder.getChildFile("asset-copy.kj");
         if (step == 0) {
             require(folder.createDirectory().wasOk(), "Cannot create the verification folder");
-            const auto objects = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                .getSiblingFile("after-hours.kj.kj-assets").findChildFiles(juce::File::findFiles, false);
+            const auto objects = fixture_file("after-hours/after-hours.kj.kj-assets").findChildFiles(juce::File::findFiles, false);
             require(objects.size() == 4 && objects[0].copyFileTo(source), "Cannot stage original WAV input");
             setSize(1280, 800);
             dispatch(assets_view);
@@ -528,8 +530,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             require(transport.observed_signal(), "The device callback did not observe sample playback");
             profile = "Single track. " + transport.profile();
             transport.manager.closeAudioDevice();
-            const auto demo = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                .getSiblingFile("after-hours.kj");
+            const auto demo = fixture_file("after-hours/after-hours.kj");
             require(load(demo, true), "Cannot load the five-track callback fixture");
             const auto demo_score = state.view.project;
             Transport mixed(state.devices, true);
@@ -563,7 +564,7 @@ bool Workspace::verify_production(const juce::File& folder) {
     try {
         require(run.createDirectory().wasOk(), "Cannot create production verification directory");
         setSize(1280, 800);
-        const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("copper-coast.kj");
+        const auto fixture = fixture_file("copper-coast.kj");
         require(load(fixture, true), "Cannot load Copper Coast");
         const auto before = state.view.project;
         const auto track = before->tracks.front().id;
@@ -622,6 +623,11 @@ bool Workspace::verify_production(const juce::File& folder) {
         gain->setValue(-8, juce::sendNotificationSync);
         gain->setValue(-6, juce::sendNotificationSync);
         require(state.view.revision == base, "Fader drag published intermediate edits");
+        require(gain->getParentComponent()->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not cancel the fader drag");
+        gain->onDragEnd();
+        require(state.view.revision == base && std::abs(gain->getValue() + 1.8) < 0.001, "A cancelled fader drag changed the project");
+        gain->onDragStart();
+        gain->setValue(-6, juce::sendNotificationSync);
         gain->onDragEnd();
         require(state.view.revision == base + 1 && state.view.project->tracks.front().mix.gain == -600,
                 "Fader drag did not produce one transaction");
@@ -813,9 +819,26 @@ bool Workspace::verify_production(const juce::File& folder) {
                     toggle->setToggleState(true, juce::dontSendNotification);
                     toggle->onClick();
                 }
-                arrangement.item_panel->gain.setValue(-6.0, juce::sendNotificationSync);
+                arrangement.item_panel->gain().setValue(-6.0, juce::sendNotificationSync);
                 const auto edited = state.view.project->tracks[0].regions.front();
                 require(edited.muted && edited.reversed && edited.gain == -600, "Item properties did not apply");
+                {
+                    // CHOP-001: pitch and length are independent, Tape links them, and Fit to bars ends on a bar.
+                    auto& panel = *arrangement.item_panel;
+                    const auto now = [&] { return state.view.project->tracks[0].regions.front(); };
+                    panel.pitch().setValue(3, juce::sendNotificationSync);
+                    require(now().pitch == 300 && now().stretch == unit_stretch, "The pitch knob changed the length");
+                    panel.length().setValue(150, juce::sendNotificationSync);
+                    require(now().pitch == 300 && now().stretch == 1'500'000, "The length knob changed the pitch");
+                    panel.fit.onClick();
+                    const auto end = region_end(*state.view.project, now());
+                    require(MeterIndex(state.view.project->meters).position(end).beat_tick <= 1, "Fit to bars missed the bar");
+                    require(image(panel, folder.getChildFile("item-properties.png"), 2), "Could not capture the item properties");
+                    panel.tape.setToggleState(true, juce::dontSendNotification);
+                    panel.pitch().setValue(-12, juce::sendNotificationSync);
+                    require(now().pitch == -1200 && now().stretch == 2'000'000, "Tape did not link pitch and length");
+                    state.commit({SetRegionTimePitch{item.id, unit_stretch, 0}});
+                }
                 if (auto* box = arrangement.item_panel->findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
                 const auto* media = find_asset(*state.view.project, item.asset);
                 const TempoIndex clock(state.view.project->tempos, media->metadata.rate);
@@ -1017,6 +1040,60 @@ bool Workspace::verify_production(const juce::File& folder) {
                 require(state.view.revision == revision + 1 && lane.size() == 1 && lane.front().points.size() == 3,
                         "A click in the automation lane did not add one breakpoint");
                 require(image(arrangement, run.getChildFile("automation-lanes.png"), 1), "Automation lane capture failed");
+                {
+                    // #117: Shift+drag bends a segment, and a time selection repeats its shape.
+                    const auto bend = [&](juce::Point<int> at) {
+                        return mouse(arrangement, at, 1, {}, false, juce::ModifierKeys::shiftModifier);
+                    };
+                    const juce::Point<int> from{header_width + 60, lane_y};
+                    arrangement.mouseDown(bend(from));
+                    arrangement.mouseDrag(bend(from.translated(0, -45)));
+                    arrangement.mouseUp(bend(from.translated(0, -45)));
+                    const auto points = state.view.project->tracks.front().automation.front().points;
+                    require(state.view.revision == revision + 2 && points.size() == 3 && std::abs(points.front().curve) == 45,
+                            "Shift+drag did not bend the automation segment");
+                    require(image(arrangement, run.getChildFile("automation-curve.png"), 2), "Automation curve capture failed");
+                    arrangement.repeat_automation(owner.value, {{}, "gain"}, {Tick{0}, Tick{4 * ticks_per_quarter}}, 3,
+                                                  state.view.revision, state.generation);
+                    const auto& repeated = state.view.project->tracks.front().automation.front().points;
+                    require(state.view.revision == revision + 3 && repeated.back().at.value >= 16 * ticks_per_quarter - 1 &&
+                            repeated.front() == points.front(), "The time selection did not repeat");
+                    require(image(arrangement, run.getChildFile("automation-repeat.png"), 2), "Repeated automation capture failed");
+                    dispatch(undo);
+                    dispatch(undo);
+                }
+                {
+                    // The master has no row: its volume lane sits below the last track and edits channel 0.
+                    const auto bus = arrangement.bus_lane_of(0);
+                    require(bus.has_value(), "The master automation lane is missing");
+                    const auto before_master = state.view.revision;
+                    arrangement.reveal_automation(0);
+                    const auto at = *arrangement.bus_lane_of(0) + Arrangement::band_height / 2;
+                    arrangement.mouseDown(mouse(arrangement, {header_width + 60, at}));
+                    arrangement.mouseUp(mouse(arrangement, {header_width + 60, at}));
+                    require(state.view.revision == before_master + 1 && state.view.project->master_automation.size() == 1,
+                            "A click in the master lane did not add a breakpoint");
+                    require(image(arrangement, run.getChildFile("automation-master.png"), 1), "Master lane capture failed");
+                    dispatch(undo);
+                    require(state.view.project->master_automation.empty(), "The master lane edit did not undo");
+                    arrangement.reveal(owner);
+                }
+                {
+                    // #80: the lane menu offers the parameters of the track's instrument, in their own units.
+                    const auto base = state.view.revision;
+                    state.commit({AssignInstrument{owner, "kj.sampler"}});
+                    state.commit({SetAutomation{owner.value, {}, "instrument:tune", {{{0}, 0}, {{4 * ticks_per_quarter}, 12'000}}}});
+                    const Arrangement::AutomationTarget tune{{}, "instrument:tune"};
+                    const Arrangement::AutomationChannel channel(state.view.project->tracks.front());
+                    require(arrangement.automation_label(channel, tune) == "Sampler: Transpose" &&
+                            arrangement.automation_text(channel, tune, 12'000).startsWith("12"),
+                            "The instrument lane has no name or unit");
+                    require(image(arrangement, run.getChildFile("automation-instrument.png"), 2), "Instrument lane capture failed");
+                    dispatch(undo);
+                    dispatch(undo);
+                    require(state.view.revision > base && state.view.project->tracks.front().automation.size() == 1,
+                            "The instrument lane did not undo");
+                }
                 dispatch(automation_lanes_view);
                 require(!arrangement.automation_lanes, "Automation lanes did not close");
                 dispatch(undo);
@@ -1035,6 +1112,39 @@ bool Workspace::verify_production(const juce::File& folder) {
                         "The Piano Roll did not replace the docked mixer");
                 require(roll.getHeight() >= getHeight() * 2 / 5, "The Piano Roll did not open large");
                 require(image(*this, run.getChildFile("piano-focus.png"), 1), "Piano Roll focus capture failed");
+                {
+                    // #80: the strip below the notes draws pitch bend and controllers through the public operation.
+                    const auto revision = state.view.revision;
+                    const auto lanes = [&] { return state.selection.editing(*state.view.project).source->controls; };
+                    state.commit({AddNote{focus, {{0}, {2 * ticks_per_quarter}, 48, 100}}});
+                    roll.show_control(control_pitch_bend);
+                    const auto x = [&](std::int64_t tick) { return keyboard_width + juce::roundToInt(roll.timeline.x(tick)); };
+                    const auto top = roll.getHeight() - velocity_height, middle = top + velocity_height / 2;
+                    const juce::Point<int> from{x(ticks_per_quarter), middle}, to{x(ticks_per_quarter), top + 6};
+                    roll.mouseDown(mouse(roll, from));
+                    roll.mouseDrag(mouse(roll, to, 1, from, true));
+                    roll.mouseUp(mouse(roll, to, 1, from, true));
+                    require(state.view.revision == revision + 2 && lanes().size() == 1 && lanes().front().points ==
+                                std::vector<AutomationPoint>{{{0}, 0}, {{ticks_per_quarter}, pitch_bend_limit - 1}},
+                            "Dragging in the pitch bend strip did not draw a bend from rest");
+                    const juce::Point<int> low{x(2 * ticks_per_quarter), middle}, segment{x(ticks_per_quarter / 2), middle};
+                    roll.mouseDown(mouse(roll, low));
+                    roll.mouseUp(mouse(roll, low));
+                    require(lanes().front().points.size() == 3 && lanes().front().points.back().value == 0,
+                            "A click in the middle of the strip did not return the bend to rest");
+                    roll.mouseDown(mouse(roll, segment, 1, {}, false, juce::ModifierKeys::shiftModifier));
+                    roll.mouseDrag(mouse(roll, segment.translated(0, 30), 1, segment, true, juce::ModifierKeys::shiftModifier));
+                    roll.mouseUp(mouse(roll, segment.translated(0, 30), 1, segment, true, juce::ModifierKeys::shiftModifier));
+                    require(lanes().front().points.front().curve == 30, "Shift+drag did not bend the pitch bend segment");
+                    require(image(*this, run.getChildFile("piano-pitch-bend.png"), 2), "Pitch bend strip capture failed");
+                    roll.mouseDown(mouse(roll, low, 2));
+                    roll.mouseUp(mouse(roll, low, 2));
+                    require(lanes().front().points.size() == 2, "A double-click did not remove the bend point");
+                    roll.controls.clear(*state.selection.editing(*state.view.project).source);
+                    require(lanes().empty(), "The pitch bend lane was not cleared");
+                    roll.show_control({});
+                    while (state.view.revision > revision && !state.selection.editing(*state.view.project).source->notes.empty()) dispatch(undo);
+                }
                 dispatch(piano_view);
                 require(!roll.isVisible() && mixer.isVisible(), "Closing the Piano Roll did not restore the mixer");
                 state.selection.choose(drums, {}, false);
@@ -1052,6 +1162,97 @@ bool Workspace::verify_production(const juce::File& folder) {
                     "The FX chain window has its own taskbar entry");
             require(image(fx_chain, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
             fx_window.reset();
+            {
+                // #101: a native effect opens a panel of knobs in real units, and each edit is one public command.
+                const auto before = state.view.project;
+                state.commit({AddInsert{drums.value, "kj.filter", 0}});
+                const auto slot = state.view.project->tracks.front().inserts.back().id;
+                state.commit({SetAutomation{drums.value, slot, "frequency", {{{0}, 200'000}, {{3840}, 8'000'000}}}});
+                state.publish();
+                require(fx_chain.has_editor("kj.filter"), "A native effect has no editor");
+                show_fx_editor(drums.value, slot);
+                require(fx_editor_window != nullptr, "The native effect editor did not open");
+                auto* cutoff = control<juce::Slider>(*fx_editor_window, "Frequency");
+                auto* response = control<juce::ComboBox>(*fx_editor_window, "Response");
+                require(cutoff && response && cutoff->getTextFromValue(1500) == "1.50 kHz", "The effect controls are missing");
+                require(std::abs(cutoff->valueToProportionOfLength(std::sqrt(20.0 * 20000.0)) - 0.5) < 1e-6,
+                        "The frequency knob is not logarithmic");
+                const auto revision = state.view.revision;
+                cutoff->setValue(cutoff->getValueFromText("120hz"), juce::sendNotificationSync);
+                response->setSelectedId(3, juce::sendNotificationSync);
+                const auto& device = state.view.project->tracks.front().inserts.back().state;
+                require(state.view.revision == revision + 2 && std::get<double>(*device_value(device, "frequency")) == 120.0 &&
+                        std::get<std::int32_t>(*device_value(device, "mode")) == 2, "The effect panel did not commit its edits");
+                require(image(*fx_editor_window->getContentComponent(), run.getChildFile("effect-editor.png"), 2),
+                        "Effect editor capture failed");
+                dispatch(automation_lanes_view);
+                require(image(arrangement, run.getChildFile("effect-automation.png"), 2), "Effect automation capture failed");
+                dispatch(automation_lanes_view);
+                dispatch(undo);
+                require(cutoff->getValue() == 120.0 && response->getSelectedId() == 1, "Undo did not refresh the effect panel");
+                close_fx_editor();
+                for (int i = 0; i < 3; ++i) dispatch(undo);
+                {
+                    // #117: drawing across the steps of a bank commits once, and 32 steps widen the panel.
+                    state.commit({AddInsert{drums.value, "kj.step-gate", 0}});
+                    show_fx_editor(drums.value, state.view.project->tracks.front().inserts.back().id);
+                    auto* bank = control<StepBank>(*fx_editor_window, "Level steps");
+                    require(bank && bank->shown() == 16, "The step gate does not show 16 steps");
+                    const auto revision = state.view.revision;
+                    bank->mouseDown(mouse(*bank, {13, 30}));
+                    bank->mouseDrag(mouse(*bank, {13 + 7 * StepBank::step_width, 85}));
+                    bank->mouseUp(mouse(*bank, {13 + 7 * StepBank::step_width, 85}));
+                    const auto level = [&](const char* id) {
+                        return std::get<double>(*device_value(state.view.project->tracks.front().inserts.back().state, id));
+                    };
+                    require(state.view.revision == revision + 1 && level("level-1") > level("level-4") &&
+                            level("level-4") > level("level-8") && level("level-9") == 100, "The drawn steps were not committed together");
+                    require(image(*fx_editor_window->getContentComponent(), run.getChildFile("step-gate.png"), 2), "Step gate capture failed");
+                    auto* count = control<juce::ComboBox>(*fx_editor_window, "Steps");
+                    require(count, "The step count is missing");
+                    count->setSelectedId(2, juce::sendNotificationSync);
+                    require(bank->shown() == 32 && fx_editor_window->getContentComponent()->getWidth() >= 32 * StepBank::step_width,
+                            "32 steps did not fit the panel");
+                    close_fx_editor();
+                    for (int i = 0; i < 3; ++i) dispatch(undo);
+                }
+                {
+                    // #81: the sidechain panel offers the other channels, and Pre/Post commits the tap.
+                    const auto kick = state.view.project->tracks.at(1).id.value;
+                    state.commit({AddInsert{drums.value, "kj.compressor", 0}});
+                    show_fx_editor(drums.value, state.view.project->tracks.front().inserts.back().id);
+                    const auto key = [&] { return state.view.project->tracks.front().inserts.back().key; };
+                    auto* source = control<juce::ComboBox>(*fx_editor_window, "Sidechain source");
+                    auto* pre = control<juce::Button>(*fx_editor_window, "PRE");
+                    auto* post = control<juce::Button>(*fx_editor_window, "POST");
+                    require(source && pre && post && !pre->isEnabled() && source->getSelectedId() == 1 &&
+                            source->getItemText(1) == juce::String::fromUTF8(state.view.project->tracks.at(1).name.c_str()),
+                            "The sidechain panel is incomplete");
+                    source->setSelectedId(2, juce::sendNotificationSync);
+                    require(key() == InsertKey{kick, false} && post->getToggleState(), "The sidechain source was not committed");
+                    pre->onClick();
+                    require(key() == InsertKey{kick, true} && pre->getToggleState() && !post->getToggleState(),
+                            "The Pre tap was not committed");
+                    require(image(*fx_editor_window->getContentComponent(), run.getChildFile("sidechain.png"), 2), "Sidechain capture failed");
+                    dispatch(undo);
+                    require(post->getToggleState(), "Undo did not refresh the sidechain panel");
+                    close_fx_editor();
+                    for (int i = 0; i < 2; ++i) dispatch(undo);
+                }
+                // Every native effect with parameters opens a panel that fits its controls.
+                for (const auto* provider : state.devices.processor_effects()) {
+                    if (!fx_chain.has_editor(provider->id)) continue;
+                    state.commit({AddInsert{drums.value, std::string(provider->id), 0}});
+                    show_fx_editor(drums.value, state.view.project->tracks.front().inserts.back().id);
+                    require(fx_editor_window != nullptr, "An effect editor did not open");
+                    require(image(*fx_editor_window->getContentComponent(),
+                                  run.getChildFile("effect-" + juce::String(std::string(provider->id)) + ".png"), 1),
+                            "An effect editor capture failed");
+                    close_fx_editor();
+                    dispatch(undo);
+                }
+                require(state.view.project->tracks.front().inserts == before->tracks.front().inserts, "The effect edits did not undo");
+            }
             dispatch(layout_producer);
             require(!dock_mixer && show_rack && show_patterns && !mixer.isVisible(), "Producer layout did not apply");
             require(image(*this, run.getChildFile("layout-producer.png"), 1), "Producer capture failed");
@@ -1663,6 +1864,70 @@ bool Workspace::verify(const juce::File& folder) {
             versions_window.reset();
             versions_panel = nullptr;
         }
+        {
+            // #148: Ctrl+Alt+R opens the Render window, which writes the chosen format and reports the result.
+            const auto wait = [this] {
+                if (export_job.joinable()) export_job.join();
+                if (active_export) finish_wave_export(active_export); // No message loop runs here.
+                refresh_render();
+            };
+            wait();
+            const auto renders = run.getChildFile("renders");
+            require(renders.createDirectory().wasOk(), "Cannot create the render folder");
+            state.commit({AddMarker{"Drop A", {1920}, {1920}}});
+            const auto rendered = state.view.project;
+            require(keyPressed(juce::KeyPress('r', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
+                    render_view && render_panel, "Ctrl+Alt+R did not open Render");
+            const auto click = [this](const char* name) {
+                auto* button = control<juce::Button>(*render_panel, name);
+                require(button && button->isEnabled(), "A Render control is missing or disabled");
+                button->onClick();
+            };
+            require(image(*render_panel, run.getChildFile("render-ready.png"), 2.0f), "Cannot capture Render");
+            render_panel->set_folder(renders);
+            for (const auto* name : {"SECTION", "24-BIT", "44.1 kHz", "CUT AT THE END", "KEEP BOTH"}) click(name);
+            control<juce::TextEditor>(*render_panel, "File name")->setText("Drop", juce::sendNotificationSync);
+            for (int i = 0; i < 2; ++i) {
+                click("Render");
+                require(export_busy && render_panel->file_name() == "Drop",
+                        ("Render did not start: " + render_panel->summary()).toRawUTF8());
+                wait();
+            }
+            juce::MemoryBlock bytes;
+            require(renders.getNumberOfChildFiles(juce::File::findFiles) == 2 &&
+                    renders.getChildFile("Drop 2.wav").loadFileAsData(bytes), "Keep both did not number the second file");
+            const auto* header = static_cast<const char*>(bytes.getData());
+            const TempoIndex clock{rendered->tempos, 44'100};
+            require(juce::ByteOrder::littleEndianShort(header + 34) == 24 && juce::ByteOrder::littleEndianInt(header + 24) == 44'100 &&
+                    bytes.getSize() == 44 + 6 * (clock.frame({3840}).value - clock.frame({1920}).value),
+                    "The rendered file does not have the chosen format and length");
+            require(control<juce::TextButton>(*render_panel, "Show in Folder")->isVisible(), "The result offers no folder");
+            click("32-BIT FLOAT");
+            require(!control<juce::Button>(*render_panel, "Dither")->isEnabled(), "Dither stayed available for a float file");
+            require(render_settings.sample_rate == 44'100 && render_settings.options.samples == WaveSamples::float32 &&
+                    render_settings.folder == renders, "Render did not remember its settings");
+            require(state.view.project == rendered, "Rendering changed the project");
+            for (const auto* name : {"WHOLE PROJECT", "24-BIT", "48 kHz", "STOP WHEN SILENT"}) click(name);
+            click("Render");
+            wait();
+            const bool was_dark = dark;
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*render_panel, run.getChildFile(shade ? "render-dark.png" : "render-light.png"), 2.0f),
+                        "Cannot capture the Render result");
+            }
+            dark = was_dark;
+            change_theme();
+            const auto first = state.view.project->tracks.front();
+            state.commit({SetTrackMute{first.id, true}});
+            refresh_render();
+            click("WHOLE PROJECT");
+            require(render_panel->summary().contains(juce::String(first.name)), "Render did not name the muted track");
+            require(image(*render_panel, run.getChildFile("render-muted.png"), 2.0f), "Cannot capture the muted warning");
+            render_panel = nullptr;
+            render_view.reset();
+        }
         folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
@@ -1731,8 +1996,7 @@ int Workspace::verify_native(const juce::File& folder) {
         click(instruments_button.getBounds().getCentre());
         require(instruments.list.isVisible() && instruments.getNumRows() == 1, "Instrument browser failed");
         click(instruments_button.getBounds().getCentre());
-        const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-            .getSiblingFile("after-hours.kj");
+        const auto bundled = fixture_file("after-hours/after-hours.kj");
         require(load(bundled, true), "Cannot load native asset fixture");
         click(assets_button.getBounds().getCentre());
         require(assets.isVisible(), "Win32 click did not open the asset library");
@@ -1744,7 +2008,7 @@ int Workspace::verify_native(const juce::File& folder) {
         require(audition && audition->isEnabled(), "The native selection did not enable sample audition");
         click(assets_button.getBounds().getCentre());
         require(!assets.isVisible(), "Win32 click did not close the asset library");
-        require(load(bundled.getSiblingFile("yard-signal.kj"), true), "Cannot load native Channel Rack fixture");
+        require(load(fixture_file("yard-signal/yard-signal.kj"), true), "Cannot load native Channel Rack fixture");
         show_channel_rack();
         const auto* lane_model = rack.selected_lane();
         require(lane_model != nullptr, "The native rack did not select a lane");
@@ -2038,8 +2302,7 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
         if (step == 0) {
             const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
             require(run.createDirectory().wasOk(), "Cannot create timeline verification directory");
-            const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                     .getSiblingFile("live-session.kj");
+            const auto fixture = fixture_file("live-session.kj");
             setSize(1280, 800);
             require(load(fixture, true), "Cannot load timeline verification project");
             dispatch(add_track);
@@ -2138,9 +2401,9 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const auto asset_workflow = history_workflow || mode == "--verify-assets-live";
         const auto rack_workflow = mode == "--verify-rack-live";
         const auto import_workflow = mode == "--verify-import-live";
-        const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                 .getSiblingFile(asset_workflow || rack_workflow ? "after-hours.kj" :
-                                     production ? "copper-coast.kj" : "live-session.kj");
+        const auto files_workflow = mode == "--verify-files-live";
+        const auto bundled = fixture_file(asset_workflow || rack_workflow ? "after-hours/after-hours.kj" :
+                                          production ? "copper-coast.kj" : "live-session.kj");
         require(bundled.copyFileTo(fixture), "Cannot copy the bundled live fixture");
         if (asset_workflow || rack_workflow)
             require(bundled.getSiblingFile("after-hours.kj.kj-assets").copyDirectoryTo(folder.getChildFile("fixture.kj.kj-assets")),
@@ -2162,6 +2425,16 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const auto wait = [&](const auto& predicate, std::chrono::milliseconds timeout) {
             const auto deadline = std::chrono::steady_clock::now() + timeout;
             while (std::chrono::steady_clock::now() < deadline) {
+#ifdef _WIN32
+                // A WAV export reports its end through the message queue, which this loop has to serve itself.
+                if (files_workflow) {
+                    MSG event{};
+                    while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
+                        TranslateMessage(&event);
+                        DispatchMessageW(&event);
+                    }
+                }
+#endif
                 timerCallback();
                 if (predicate()) return true;
                 juce::Thread::sleep(10);
@@ -2252,6 +2525,68 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             });
             checkpoint("done", [&] { stop_live(); });
             report_file.replaceWithText("PASS: scoped audio import, confirmation deny/timeout/allow, Sampler render, undo/redo, save/reopen.");
+            return 0;
+        }
+        if (files_workflow) {
+            // API-004-EXPORT (ADR-051): the proposals land in an isolated folder instead of the user's documents.
+            const auto outputs = folder.getChildFile("outputs");
+            require(outputs.createDirectory().wasOk(), "Cannot create the isolated output folder");
+            const std::filesystem::path root(outputs.getFullPathName().toWideCharPointer());
+            live.file_actions.folder = [root] { return root; };
+            const auto request = [&](bool exporting, const wchar_t* name) {
+                require(wait([&] { return live.pending_file().has_value(); }, 10s), "Expected a pending save or export");
+                const auto pending = *live.pending_file();
+                require(pending.exporting == exporting && pending.path.filename() == name &&
+                            std::filesystem::equivalent(pending.path.parent_path(), root) && pending.content.empty() != exporting,
+                        "Unexpected destination or content in the confirmation");
+                return pending.id;
+            };
+            checkpoint("pair-reader", [&] { approve(false); });
+            checkpoint("pair-files", [&] { approve(false); });
+            checkpoint("deny-save", [&] { live.decide_file(request(false, L"Glass.kj"), false); });
+            checkpoint("timeout-save", [&] {
+                request(false, L"Glass.kj");
+                live.advance_grant_clock(LiveSession::approval_window + 1min);
+                live.tick();
+                require(!live.pending_file(), "The pending save did not expire");
+            });
+            checkpoint("conflict-save", [&] {
+                const auto id = request(false, L"Glass.kj");
+                state.commit({RenameTrack{state.view.project->tracks.front().id, "Renamed"}});
+                bool refused = false;
+                try { live.decide_file(id, true); } catch (const Error& error) { refused = error.code == ErrorCode::conflict; }
+                require(refused && state.path.empty(), "A save replaced the revision that the client observed");
+            });
+            checkpoint("allow-save", [&] {
+                live.decide_file(request(false, L"Glass.kj"), true);
+                require(state.path.filename() == "Glass.kj" && !state.dirty(), "Save As did not attach the new file");
+            });
+            checkpoint("choose-save", [&] {
+                // The musician picked another location in the native dialog.
+                live.decide_file(request(false, L"Glass 2.kj"), true, root / "Chosen.kj");
+                require(state.path.filename() == "Chosen.kj", "The chosen location was not used");
+            });
+            checkpoint("deny-export", [&] { live.decide_file(request(true, L"Drop A.wav"), false); });
+            checkpoint("allow-export", [&] { live.decide_file(request(true, L"Drop A.wav"), true); });
+            checkpoint("allow-second", [&] {
+                live.decide_file(request(true, L"Drop A 2.wav"), true);
+                require(wait([&] { return !export_busy; }, 20s), "The second export did not finish");
+            });
+            checkpoint("cancel-export", [&] {
+                live.decide_file(request(true, L"Cancelled.wav"), true);
+                cancel_wave_export();
+                require(wait([&] { return !export_busy; }, 20s), "The cancelled export did not stop");
+            });
+            checkpoint("reopen", [&] {
+                const auto markers = state.view.project->markers;
+                require(markers.size() == 1 && markers.front().name == "Drop A", "The named section is absent");
+                state.replace(Project{"Cleared", 120'000, 1, {}});
+                require(load(outputs.getChildFile("Chosen.kj")) && state.view.project->markers == markers,
+                        "The named section did not survive save and reopen");
+                require(image(*this, folder.getChildFile("sections-lane.png"), 1), "Could not capture the sections lane");
+            });
+            checkpoint("done", [&] { stop_live(); });
+            report_file.replaceWithText("PASS: confirmed Save As and WAV export, denial, timeout, conflict, cancellation, sections.");
             return 0;
         }
         if (history_workflow) {

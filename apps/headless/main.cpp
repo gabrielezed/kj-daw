@@ -6,18 +6,23 @@
 #include <kj/mix_graph.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
+#include <kj/project_plan.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
+#include <kj/output_name.hpp>
 #include <kj/wave_export.hpp>
 
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
+#include <sstream>
 #include <thread>
 
 #ifdef _WIN32
@@ -39,6 +44,7 @@ constexpr auto usage =
     "kj-headless migrate PROJECT NEW_OUTPUT\n"
     "kj-headless versions PROJECT | checkpoint PROJECT NAME\n"
     "kj-headless diff PROJECT_A PROJECT_B\n"
+    "kj-headless plan PROJECT DESCRIPTION.json [OUTPUT]\n"
     "kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]\n"
     "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
@@ -52,14 +58,20 @@ constexpr auto usage =
     "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
-    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
+    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--overwrite | --keep-both] [--report [--loudness]]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]\n"
     "kj-headless graph PROJECT\n"
     "kj-headless bench PROJECT\n";
 
 std::filesystem::path path(const std::string& value) {
     return std::filesystem::path(std::u8string(value.begin(), value.end()));
+}
+
+std::string utf8(const std::filesystem::path& value) {
+    const auto text = value.u8string();
+    return {text.begin(), text.end()};
 }
 
 bool same_file(const std::filesystem::path& first, const std::filesystem::path& second) {
@@ -93,15 +105,36 @@ void interrupt_export(int) { export_interrupt.store(true, std::memory_order_rela
 void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
     using namespace kj;
     RenderConfig config;
-    bool replace{}, report{}, set_rate{};
+    WaveExportOptions options;
+    bool replace{}, keep_both{}, report{}, set_rate{}, set_format{}, set_tail{}, set_silence{};
+    std::optional<std::string> section;
     for (std::size_t index = 3; index < args.size(); ++index) {
         const auto& option = args[index];
         if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
-        else if (option == "--overwrite" && !replace) replace = true;
+        else if (option == "--overwrite" && !replace && !keep_both) replace = true;
+        else if (option == "--keep-both" && !replace && !keep_both) keep_both = true;
         else if (option == "--report" && !report) report = true;
+        else if (option == "--loudness" && !options.measure) options.measure = true;
+        else if (option == "--dither" && !options.dither) options.dither = true;
+        else if (option == "--format" && !set_format && args.size() - index >= 2) {
+            options.samples = parse_wave_samples(args[++index]);
+            set_format = true;
+        } else if (option == "--tail" && !set_tail && args.size() - index >= 2) {
+            options.tail = parse_wave_tail(args[++index]);
+            set_tail = true;
+        } else if (option == "--silence-db" && !set_silence && args.size() - index >= 2) {
+            const auto& value = args[++index];
+            const auto* end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, options.silence_db);
+            if (parsed.ec != std::errc{} || parsed.ptr != end)
+                throw Error(ErrorCode::invalid, "The silence threshold must be a whole number of dBFS");
+            set_silence = true;
+        }
         else if (option == "--range" && !config.range && args.size() - index >= 3) {
             config.range = TickRange{tick(args[index + 1]), tick(args[index + 2])};
             index += 2;
+        } else if (option == "--section" && !section && args.size() - index >= 2) {
+            section = args[++index];
         } else if (option == "--rate" && !set_rate && args.size() - index >= 2) {
             const auto& value = args[++index];
             const auto* end = value.data() + value.size();
@@ -114,10 +147,22 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete render option: " + option);
         }
     }
+    if (section && config.range) throw Error(ErrorCode::invalid, "Choose --range or --section, not both");
+    if (set_silence && options.tail != WaveTail::trim)
+        throw Error(ErrorCode::invalid, "--silence-db requires --tail trim");
+    if (options.measure && !report) throw Error(ErrorCode::invalid, "--loudness requires --report");
+    validate_wave_options(options, config.production_stereo);
     const auto input = path(args[1]);
-    const auto destination = select_wave_destination(path(args[2]), input);
+    const auto project = load_project(input);
+    if (section) config.range = section_range(project, *section);
+    auto output = std::filesystem::absolute(path(args[2]));
+    if (keep_both) {
+        if (!output.has_extension()) throw Error(ErrorCode::invalid, "--keep-both requires a file name with an extension");
+        output = available_output(output.parent_path(), utf8(output.filename()));
+    }
+    const auto destination = select_wave_destination(output, input);
     if (destination.exists() && !replace)
-        throw Error(ErrorCode::conflict, "Output exists. Use --overwrite or choose a different name.");
+        throw Error(ErrorCode::conflict, "Output exists. Use --overwrite, --keep-both or choose a different name.");
     ExportControl control;
     // The console handler only sets a flag. The watcher requests cooperative stop.
 #ifdef _WIN32
@@ -132,8 +177,15 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (export_interrupt) control.cancel();
     });
-    const auto result = export_wave(load_project(input), config, devices, destination, replace, control);
+    const auto result = export_wave(project, config, devices, destination, replace, control, {}, {}, options);
     if (report) {
+        const auto decibels = [](const std::optional<double>& value) {
+            std::ostringstream text;
+            if (value) text << std::fixed << std::setprecision(2) << *value;
+            else text << "null";
+            return text.str();
+        };
+        const auto peak = std::max(result.left_peak, result.right_peak);
         std::cout << std::setprecision(15)
                   << "{\"renderer\":\"" << (config.production_stereo ? "native-stereo" : "reference-sine")
                   << "\",\"rendererVersion\":1,\"sampleRate\":" << result.sample_rate
@@ -148,7 +200,16 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
                   << ",\"encodedAssetBytes\":" << result.encoded_asset_bytes
                   << ",\"preClampOverRangeByChannel\":[" << result.left_over_range;
         if (result.channels == 2) std::cout << ',' << result.right_over_range;
-        std::cout << "]}\n";
+        std::cout << ']';
+        if (result.channels == 2)
+            std::cout << ",\"format\":\"" << wave_samples_name(options.samples) << "\",\"dither\":" << (options.dither ? "true" : "false")
+                      << ",\"tail\":\"" << wave_tail_name(options.tail) << "\",\"trimmedFrames\":" << result.trimmed_frames
+                      << ",\"peakDbfs\":" << decibels(peak > 0 ? std::optional{20 * std::log10(peak)} : std::nullopt)
+                      << ",\"clippedSamples\":" << result.clipped_samples();
+        if (options.measure)
+            std::cout << ",\"truePeakDbtp\":" << decibels(result.true_peak_dbtp)
+                      << ",\"integratedLufs\":" << decibels(result.loudness_lufs);
+        std::cout << ",\"fileName\":" << json_quote(utf8(destination.path().filename())) << "}\n";
     }
 }
 
@@ -203,6 +264,20 @@ void write_stereo_analysis(const kj::ReferenceSignal& signal) {
     std::cout << "]}\n";
 }
 
+std::vector<kj::TrackId> track_ids(std::string_view rest, std::size_t limit) {
+    using namespace kj;
+    std::vector<TrackId> chosen;
+    for (;;) {
+        const auto comma = rest.find(',');
+        const TrackId track{number(std::string(rest.substr(0, comma)))};
+        if (std::ranges::find(chosen, track) != chosen.end()) throw Error(ErrorCode::invalid, "Duplicate track");
+        if (chosen.size() == limit) throw Error(ErrorCode::limit, "Too many tracks");
+        chosen.push_back(track);
+        if (comma == std::string_view::npos) return chosen;
+        rest.remove_prefix(comma + 1);
+    }
+}
+
 // ANALYSIS-001: listening analyzers over one render, or the A/B comparison of two projects over the same range.
 void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
     using namespace kj;
@@ -212,18 +287,39 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         config.range = TickRange{tick(args[2]), tick(args[3])};
         index = 4;
     }
-    std::optional<std::string> list, compare, stems;
+    std::optional<std::string> list, compare, stems, section, table;
+    std::optional<unsigned> table_bars;
     bool bars{}, events{};
     for (; index < args.size(); ++index) {
         const auto& option = args[index];
         if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
+        else if (option == "--section" && !section && !config.range && index + 1 < args.size()) section = args[++index];
         else if (option == "--bars" && !bars) bars = true;
         else if (option == "--events" && !events) events = true;
         else if (option == "--analyzers" && !list && index + 1 < args.size()) list = args[++index];
         else if (option == "--compare" && !compare && !stems && index + 1 < args.size()) compare = args[++index];
         else if (option == "--stems" && !stems && !compare && index + 1 < args.size()) stems = args[++index];
+        else if (option == "--table" && !table && index + 1 < args.size()) table = args[++index];
+        else if (option == "--bars-per-section" && !table_bars && index + 1 < args.size())
+            table_bars = static_cast<unsigned>(std::clamp<std::uint64_t>(number(args[++index]), 1, 100'000));
         else throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete analyze option: " + option);
     }
+    if (table) {
+        if (bars || events || compare || stems)
+            throw Error(ErrorCode::invalid, "--table takes only --analyzers, --bars-per-section and a range");
+        const auto project = load_project(path(args[1]));
+        if (section) config.range = section_range(project, *section);
+        ListeningTableRequest request{parse_listening_analyzers(list.value_or("loudness,bands")), table_bars.value_or(0), {}};
+        if (*table != "all") request.tracks = track_ids(*table, listening_table_max_rows);
+        const auto measured = listen_to_tracks(project, config, devices, request);
+        std::cout << std::setprecision(10) << "{\"renderer\":\"native-stereo\",\"sampleRateHz\":" << measured.sample_rate
+                  << ",\"startTick\":" << measured.ticks.start.value << ",\"endTick\":" << measured.ticks.end.value
+                  << ",\"frameCount\":\"" << measured.frames << "\",\"table\":";
+        write_listening_table(std::cout, measured);
+        std::cout << "}\n";
+        return;
+    }
+    if (table_bars) throw Error(ErrorCode::invalid, "--bars-per-section needs --table");
     if (!list) throw Error(ErrorCode::invalid, "--bars, --events, --compare and --stems need --analyzers");
     const auto analyzers = parse_listening_analyzers(*list);
     // Production stereo streams block by block, so it is bounded by the local export limit rather than the
@@ -237,6 +333,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
                                  std::move(segments), std::move(result)};
     };
     const auto project = load_project(path(args[1]));
+    if (section) config.range = section_range(project, *section);
     const auto mix = measure(project, config);
     std::optional<TempoIndex> mix_tempo;
     std::optional<ListeningEventTiming> mix_events;
@@ -252,16 +349,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
               << "\",\"frameCount\":\"" << mix.frames << "\",";
     if (stems) {
         // Each stem is the same range rendered as a canonical candidate with only that track soloed.
-        std::vector<TrackId> chosen;
-        for (std::string_view rest = *stems;;) {
-            const auto comma = rest.find(',');
-            const TrackId track{number(std::string(rest.substr(0, comma)))};
-            if (std::ranges::find(chosen, track) != chosen.end()) throw Error(ErrorCode::invalid, "Duplicate stem track");
-            if (chosen.size() == listening_max_stems) throw Error(ErrorCode::limit, "Too many stems");
-            chosen.push_back(track);
-            if (comma == std::string_view::npos) break;
-            rest.remove_prefix(comma + 1);
-        }
+        const auto chosen = track_ids(*stems, listening_max_stems);
         auto stem_config = config;
         stem_config.range = mix.ticks;
         std::vector<ListeningStem> measured;
@@ -280,7 +368,10 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         write_listening_stems(std::cout, mix.result, measured, mix.segments, mix_events ? &*mix_events : nullptr);
     } else if (compare) {
         const auto other_project = load_project(path(*compare));
-        const auto other = measure(other_project, config);
+        // A named section is compared with the section of the same name, which may sit elsewhere.
+        auto other_config = config;
+        if (section) other_config.range = section_range(other_project, *section);
+        const auto other = measure(other_project, other_config);
         if (other.frames != mix.frames)
             throw Error(ErrorCode::invalid, "Compared renders must have the same length; pass the same tick range");
         std::optional<TempoIndex> other_tempo;
@@ -475,8 +566,18 @@ int run(const std::vector<std::string>& args) {
         Session session(load_project(path(args[1])), devices, application_media_services());
         std::ifstream batch(path(args[2]), std::ios::binary);
         if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
-        const auto commands = read_batch(batch);
         const auto revision = session.snapshot().revision;
+        const std::string text(std::istreambuf_iterator<char>(batch), {});
+        NamedBatch named;
+        const bool uses_names = batch_uses_names(text);
+        if (uses_names) {
+            named = read_named_batch(text, [&](std::span<const Command> part) { return session.preview(revision, part); });
+        } else {
+            std::istringstream records(text);
+            named.commands = read_batch(records);
+        }
+        const auto& commands = named.commands;
+        const auto* names = uses_names ? &named.names : nullptr;
         const auto located = [&](auto&& edit) {
             try { return edit(); }
             catch (const Error& error) { throw locate_error(error, commands); }
@@ -484,7 +585,7 @@ int run(const std::vector<std::string>& args) {
         if (op == "preview") {
             const auto result = located([&] { return session.preview(revision, commands); });
             if (size == 4) {
-                write_edit_receipt(std::cout, revision, result, true);
+                write_edit_receipt(std::cout, revision, result, true, names);
                 std::cout << '\n';
             } else {
                 write_project(std::cout, *result.state.project);
@@ -496,9 +597,29 @@ int run(const std::vector<std::string>& args) {
             }
             const auto result = located([&] { return session.commit(revision, commands); });
             save_project(output, *result.state.project);
-            write_edit_receipt(std::cout, revision, result, false);
+            write_edit_receipt(std::cout, revision, result, false, names);
             std::cout << '\n';
         }
+    } else if (op == "plan" && (size == 3 || size == 4)) {
+        // AGENT-002: the operations that reach the described project; with OUTPUT, one edit that applies them.
+        std::ifstream file(path(args[2]), std::ios::binary);
+        if (!file) throw Error(ErrorCode::io, "Cannot open the project description");
+        std::string document(max_plan_document_bytes + 1, '\0');
+        file.read(document.data(), static_cast<std::streamsize>(document.size()));
+        document.resize(static_cast<std::size_t>(file.gcount()));
+        const auto project = load_project(path(args[1]));
+        const auto plan = plan_project(project, document, devices);
+        if (size == 4) {
+            const auto output = path(args[3]);
+            if (same_file(path(args[1]), output) || same_file(path(args[2]), output))
+                throw Error(ErrorCode::invalid, "A plan requires a separate output file");
+            Session session(project, devices, application_media_services());
+            const auto commands = plan_commands(plan);
+            if (!commands.empty()) (void)session.commit(session.snapshot().revision, commands);
+            save_project(output, *session.snapshot().project);
+        }
+        write_project_plan(std::cout, plan);
+        std::cout << '\n';
     } else if (size == 3 && op == "diff") {
         write_project_diff(std::cout, diff_projects(load_project(path(args[1])), load_project(path(args[2]))));
         std::cout << '\n';
@@ -516,14 +637,17 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 1 && op == "discover-analyzers") {
         write_listening_analyzers(std::cout);
         std::cout << '\n';
-    } else if (op == "analyze" && size >= 3 && std::ranges::find(args, "--analyzers") != args.end()) {
+    } else if (op == "analyze" && size >= 3 &&
+               (std::ranges::find(args, "--analyzers") != args.end() || std::ranges::find(args, "--table") != args.end())) {
         listen_to(args, devices);
     } else if (op == "analyze" && size >= 2 &&
                (args.back() == "--stereo" ? size == 3 || size == 5 : size == 2 || size == 4)) {
         RenderConfig config;
         config.production_stereo = args.back() == "--stereo";
-        if (size >= 4) config.range = TickRange{tick(args[2]), tick(args[3])};
-        const auto signal = render_signal(load_project(path(args[1])), config, devices);
+        const auto project = load_project(path(args[1]));
+        if (size >= 4)
+            config.range = args[2] == "--section" ? section_range(project, args[3]) : TickRange{tick(args[2]), tick(args[3])};
+        const auto signal = render_signal(project, config, devices);
         if (config.production_stereo) write_stereo_analysis(signal);
         else write_analysis(signal);
     } else if (size == 2 && op == "graph") {

@@ -4,12 +4,15 @@
 
 #include <kj/api.hpp>
 #include <kj/asset_media.hpp>
+#include <kj/output_name.hpp>
 #include <kj/records.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
+#include <kj/project_plan.hpp>
 
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <future>
 #include <string>
 
@@ -19,6 +22,10 @@ using juce::var;
 using namespace std::chrono_literals;
 constexpr unsigned protocol = 1;
 constexpr int page_limit = 128;
+// ADR-060: what device types may take of a 2 MiB reply. Discovery also holds operations and methods, and a track
+// page holds its tracks.
+constexpr std::size_t discovery_device_budget = 1536 * 1024;
+constexpr std::size_t page_device_budget = 1024 * 1024;
 constexpr std::size_t batch_limit = 64;
 constexpr std::size_t creation_limit = 8192;
 
@@ -118,19 +125,20 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
-    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters,
+    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, device_query, selection, preview, commit, undo, redo, history_discover, history_invoke, history_snapshot,
+    timing_position, device_describe, device_query, selection, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
+    project_save, project_save_as, export_wav, files_status, files_cancel,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
-    analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
+    analysis_submit, analysis_tracks, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
 
 constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
     "audio.render", "audio.analyze", "history.read", "history.checkpoint", "history.manage", "history.restore",
-    "assets.import"};
+    "assets.import", "project.save", "audio.export"};
 constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u, audio_render_scope = 32u;
 
 unsigned scope_for(std::string_view name) {
@@ -159,6 +167,8 @@ unsigned parse_scopes(std::string_view fields) {
         throw Error(ErrorCode::invalid, "History requires project.read and history.read, restore also requires project.write");
     if ((scopes & scope_for("assets.import")) && !(scopes & project_write))
         throw Error(ErrorCode::invalid, "Asset import requires project.write and project.read");
+    if ((scopes & (scope_for("project.save") | scope_for("audio.export"))) && !(scopes & project_read))
+        throw Error(ErrorCode::invalid, "Save and audio export require project.read");
     return scopes;
 }
 
@@ -200,8 +210,10 @@ constexpr struct MethodInfo {
     {"midi.notes.list", "project.read", "revision clipId offset limit", "notes"},
     {"sources.list", "project.read", "revision offset limit", "sources"},
     {"sources.notes.list", "project.read", "revision sourceId offset limit", "source_notes"},
+    {"sources.controls.list", "project.read", "revision sourceId offset limit", "source_controls"},
     {"tempo.list", "project.read", "revision offset limit", "tempos"},
     {"meter.list", "project.read", "revision offset limit", "meters"},
+    {"markers.list", "project.read", "revision offset limit", "markers"},
     {"production.tracks", "project.read", "revision offset limit", "production"},
     {"devices.tracks", "project.read", "revision offset limit", "devices"},
     {"assets.list", "project.read", "revision offset limit", "assets"},
@@ -214,12 +226,17 @@ constexpr struct MethodInfo {
     {"plugins.list", "project.read", "revision offset limit", "plugins"},
     {"automation.list", "project.read", "revision offset limit [channelId]", "automation"},
     {"timing.position", "project.read", "revision tick sampleRateHz", "timing"},
+    // ADR-060: one loaded device type, with a page of its parameters.
+    {"devices.describe", "project.read", "revision \"type\" offset limit [\"filter\"]", "device_type"},
     // API-011: a provider-declared query (ADR-036); slot 0 addresses the track instrument. Operations that
     // read audio also require audio.analyze.
     {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
     {"ui.selection.get", "project.read", "", "selection"},
+    // ADR-059: the operations that reach a described project, and one edit that applies them.
+    {"project.plan", "project.write", "baseRevision + KJ-PLAN document"},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
     {"transaction.commit", "project.write", "baseRevision [\"step\"] + KJ-EDIT batch"},
+    {"project.apply", "project.write", "baseRevision [\"step\"] + KJ-PLAN document"},
     {"history.undo", "project.write", "baseRevision"},
     {"history.redo", "project.write", "baseRevision"},
     {"history.discover", "project.read", ""},
@@ -229,6 +246,13 @@ constexpr struct MethodInfo {
     {"assets.import-files", "assets.import", "baseRevision + KJ-IMPORT batch of \"path\" \"name\""},
     {"assets.import-status", "assets.import", "importId"},
     {"assets.import-cancel", "assets.import", "importId"},
+    // ADR-051: the client proposes a file name. KJ picks the folder and asks the musician.
+    {"project.save", "project.save", "baseRevision"},
+    {"project.save-as", "project.save", "baseRevision \"name\""},
+    // ADR-061: the choices of the Render window, in this order and each optional.
+    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim]"},
+    {"files.status", "authorized", "requestId"},
+    {"files.cancel", "authorized", "requestId"},
     {"runtime.discover", "authorized", ""},
     {"transport.status", "transport.read", ""},
     {"device.status", "device.read", ""},
@@ -242,13 +266,14 @@ constexpr struct MethodInfo {
     {"transport.meters", "transport.read", "revision offset limit", "meters_live"},
     {"transport.latency", "transport.read", ""},
     {"audio.discover", "authorized", ""},
-    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo] baseRevision sampleRateHz full|ticks [startTick endTick] [checkpointId] [+ KJ-EDIT batch for candidate]"},
+    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo] baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] [checkpointId] [+ KJ-EDIT batch for candidate]"},
     {"render.list", "audio.render", ""},
     {"render.status", "audio.render", "jobId"},
     {"render.describe", "audio.render", "jobId"},
     {"render.cancel", "audio.render", "jobId"},
     {"render.release", "audio.render", "jobId"},
-    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames [startFrame endFrame] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
+    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames|section [startFrame endFrame | \"section\"] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
+    {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [trackId,...]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
@@ -286,6 +311,10 @@ var field(const char* name, const char* type, bool optional = false) {
         out.setProperty("minItems", 1);
         out.setProperty("maxItems", int(batch_limit));
     }
+    if (kind == "document") {
+        out.setProperty("follows", "KJ-PLAN 1");
+        out.setProperty("maxUtf8Bytes", int(max_plan_document_bytes));
+    }
     if (key == "sampleRateHz") bounds(int(render_min_rate), int(render_max_rate));
     if (key == "waveformBins") bounds(0, int(max_waveform_bins));
     if (key == "startFrame" || key == "endFrame") bounds(0, int(render_max_seconds * render_max_rate));
@@ -296,10 +325,22 @@ var field(const char* name, const char* type, bool optional = false) {
         out.setProperty("choices", scope_list(~0u));
     }
     if (key == "stems") out.setProperty("maxItems", int(listening_max_stems));
+    if (key == "tracks") out.setProperty("maxItems", int(listening_table_max_rows));
+    if (key == "barsPerSection") {
+        bounds(0, 1000);
+        out.setProperty("default", 0);
+    }
     if (key == "offset" || key == "waveformBins") out.setProperty("default", 0);
     if (key == "limit") out.setProperty("default", page_limit);
     if (key == "sampleRateHz") out.setProperty("default", 48000);
     if (key == "slotId") out.setProperty("default", "0");
+    return result;
+}
+
+// ADR-059: an operation may name what it creates for the ID fields of later ones.
+var named_batch(bool optional = false) {
+    auto result = field("operations", "batch", optional);
+    result.getDynamicObject()->setProperty("namePattern", "^\\$[A-Za-z0-9_-]{1,32}$");
     return result;
 }
 
@@ -325,7 +366,7 @@ juce::Array<var> method_fields(Method method) {
     const auto offset = field("offset", "offset"), limit = field("limit", "limit");
     if ((method >= tracks && method <= automation_list) || method == transport_meters) {
         const char* parent = method == clips || method == ordinary_clips ? "trackId" : method == notes ? "clipId" :
-            method == source_notes ? "sourceId" : method == lanes_list ? "patternId" : nullptr;
+            method == source_notes || method == source_controls ? "sourceId" : method == lanes_list ? "patternId" : nullptr;
         if (parent) return {revision, field(parent, "id"), offset, limit};
         // #98: an optional trailing channel (track, group or 0 for the master) narrows the automation page.
         if (method == automation_list) return {revision, offset, limit, field("channelId", "id", true)};
@@ -335,11 +376,14 @@ juce::Array<var> method_fields(Method method) {
     case request_access: return {field("label", "string")};
     case request_scopes: return {field("label", "string"), field("scopes", "csv")};
     case timing_position: return {revision, field("tick", "tick"), field("sampleRateHz", "integer")};
+    case device_describe: return {revision, field("type", "string"), offset, limit, field("filter", "string", true)};
     case device_query: return {revision, field("channelId", "id"), field("slotId", "id"),
         field("operation", "string"), field("arguments", "string")};
-    case preview: return {base, field("operations", "batch")};
+    case plan_document: return {base, field("description", "document")};
+    case apply_document: return {base, field("step", "string", true), field("description", "document")};
+    case preview: return {base, named_batch()};
     // #77: consecutive commits that repeat one step name form one named undo step.
-    case commit: return {base, field("step", "string", true), field("operations", "batch")};
+    case commit: return {base, field("step", "string", true), named_batch()};
     case undo: case redo: return {base};
     case history_invoke: {
         juce::Array<var> actions, variants;
@@ -365,6 +409,21 @@ juce::Array<var> method_fields(Method method) {
         files.getDynamicObject()->setProperty("follows", "KJ-IMPORT 1");
         return {base, files};
     }
+    case project_save: return {base};
+    case project_save_as: case export_wav: {
+        auto name = field("name", "string");
+        name.getDynamicObject()->setProperty("maxUtf8Bytes", int(max_output_name_bytes));
+        if (method == project_save_as) return {base, name};
+        auto samples = choices("sampleFormat", {"pcm16", "pcm24", "float32"}), tail = choices("tail", {"auto", "full", "trim", "cut"});
+        auto silence = field("silenceDb", "integer", true);
+        for (auto* option : {&samples, &tail}) option->getDynamicObject()->setProperty("optional", true);
+        silence.getDynamicObject()->setProperty("minimum", wave_silence_min_db);
+        silence.getDynamicObject()->setProperty("maximum", wave_silence_max_db);
+        return {base, name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
+            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
+            samples, field("dither", "flag", true), tail, silence};
+    }
+    case files_status: case files_cancel: return {field("requestId", "digest")};
     case assets_import_status: case assets_import_cancel: return {field("importId", "digest")};
     case transport_restart_instrument: return {field("channelId", "id"), field("type", "string"), field("generation", "id")};
     case transport_restart_effect: return {field("channelId", "id"), field("slotId", "id"),
@@ -374,13 +433,21 @@ juce::Array<var> method_fields(Method method) {
     case render_submit: return {
         choices("source", {"revision", "candidate", "revision-stereo", "candidate-stereo",
             "checkpoint-revision", "checkpoint-candidate", "checkpoint-revision-stereo", "checkpoint-candidate-stereo"}),
-        base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks"}),
-        field("startTick", "tick", true), field("endTick", "tick", true), field("checkpointId", "digest", true),
-        field("operations", "batch", true)};
+        base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
+        field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true), field("checkpointId", "digest", true),
+        named_batch(true)};
     case analysis_submit: return {field("renderId", "digest"), field("waveformBins", "integer"),
-        choices("range", {"full", "frames"}), field("startFrame", "integer", true), field("endFrame", "integer", true),
+        choices("range", {"full", "frames", "section"}), field("startFrame", "integer", true), field("endFrame", "integer", true),
+        field("section", "string", true),
         field("analyzers", "csv", true), field("bars", "flag", true), field("events", "flag", true), field("compareRenderId", "digest", true),
         field("stems", "ids", true)};
+    case analysis_tracks: {
+        auto analyzers = field("analyzers", "csv");
+        analyzers.getDynamicObject()->setProperty("default", juce::Array<var>{"loudness", "bands"});
+        return {base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
+            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
+            field("barsPerSection", "integer"), analyzers, field("tracks", "ids", true)};
+    }
     default:
         if ((method >= render_status && method <= render_release) || (method >= analysis_status && method <= analysis_release))
             return {field("jobId", "digest")};
@@ -399,7 +466,7 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
         if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
         if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
-        if (index == render_submit || index == analysis_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
+        if (index == render_submit || index == analysis_submit || index == analysis_tracks) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
                 {"minimum", 0}, {"maximum", tick_value({max_tick})}}));
@@ -419,7 +486,7 @@ var with_versions(var data) {
 
 var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) {
     std::ostringstream stream;
-    write_discovery(stream, devices, profile);
+    write_discovery(stream, devices, profile, discovery_device_budget);
     auto schema = juce::JSON::parse(juce::String(stream.str()));
     schema["access"].getDynamicObject()->setProperty("liveSession", true);
     schema.getDynamicObject()->setProperty("live",
@@ -498,7 +565,14 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
     if (!job.compare_render_id.empty()) out->setProperty("compareRenderId", juce::String(job.compare_render_id));
     if (!include_result || job.state != AudioJobState::completed) return result;
     out->setProperty("render", describe_render(*job.render));
-    if (!job.analysis) return result;
+    const auto listening = [&] {
+        if (job.listening) out->setProperty(juce::String(std::string(job.listening_key)),
+                                            juce::JSON::parse(juce::String::fromUTF8(job.listening->c_str())));
+    };
+    if (!job.analysis) {
+        listening();
+        return result;
+    }
 
     const auto& a = *job.analysis;
     const auto absolute = job.render->start_frame;
@@ -519,7 +593,7 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
         describe_channel(*out, a, job.requested_bins);
     }
     out->setProperty("range", range);
-    if (job.listening) out->setProperty(juce::String(std::string(job.listening_key)), juce::JSON::parse(juce::String::fromUTF8(job.listening->c_str())));
+    listening();
     return result;
 }
 
@@ -532,11 +606,17 @@ var musical_location(const MusicalPosition& location) {
 
 // Loads discovered plug-in types that a batch adds or assigns, as choosing them in the desktop does.
 // A type nothing offers is left for the command's own validation to reject.
-void load_offered(WorkspaceState& state, const std::vector<Command>& commands) {
+void load_offered(WorkspaceState& state, std::span<const Command> commands) {
     for (const auto& command : commands) {
         if (const auto* insert = std::get_if<AddInsert>(&command)) state.offers.ensure(state.devices, insert->type);
         else if (const auto* assign = std::get_if<AssignInstrument>(&command)) state.offers.ensure(state.devices, assign->type);
     }
+}
+
+var name_map(const BatchNames& names) {
+    auto result = object({});
+    for (const auto& [name, id] : names) result.getDynamicObject()->setProperty(juce::Identifier(juce::String(name)), number(id));
+    return result;
 }
 
 var runtime_status(const Transport& transport, const WorkspaceState& state, const std::string& session) {
@@ -579,7 +659,7 @@ struct LiveSession::Request {
     std::uint64_t slot{}, instance_generation{};
     std::optional<std::uint64_t> channel_filter;
     std::optional<std::string> step;
-    std::string device_operation, device_arguments;
+    std::string device_operation, device_arguments, device_filter;
     std::vector<Command> commands;
     struct ImportFile { std::string path, name; };
     static ImportFile read_import_file(Record& record) {
@@ -594,15 +674,84 @@ struct LiveSession::Request {
     std::vector<ImportFile> import_files;
     bool candidate{};
     RenderConfig render_config;
+    WaveExportOptions wave_options;
     AnalysisConfig analysis_config;
     ListeningRequest listening;
+    ListeningTableRequest table;
     std::vector<TrackId> stem_tracks;
+    std::optional<std::string> section; // Named range, resolved against the project that is rendered.
     std::string audio_id, checkpoint, action, token, name_arg, destination;
     std::vector<std::string> take;
+    std::string document;    // A project description.
+    std::string named_batch; // An edit whose names need the project to resolve.
+    BatchNames names;
     const HistoryOperation* operation{};
 
-    bool writing() const { return method >= preview && method <= redo; }
+    bool writing() const { return method >= plan_document && method <= redo; }
+    bool describes() const { return method == plan_document || method == apply_document; }
     bool replayable() const { return (method >= commit && method <= redo) || (operation && operation->mutation); }
+
+    static std::vector<TrackId> read_tracks(Record& record, std::size_t limit) {
+        std::vector<TrackId> tracks;
+        std::istringstream list(record.word());
+        for (std::string item; std::getline(list, item, ',');) {
+            Record field(item);
+            const TrackId track{field.integer<std::uint64_t>()};
+            field.end();
+            if (std::ranges::find(tracks, track) != tracks.end()) throw Error(ErrorCode::invalid, "Duplicate track");
+            if (tracks.size() == limit) throw Error(ErrorCode::limit, "Too many tracks");
+            tracks.push_back(track);
+        }
+        if (tracks.empty()) throw Error(ErrorCode::format, "Expected track IDs");
+        return tracks;
+    }
+
+    [[noreturn]] static void refuse_batch_size() {
+        throw Error(ErrorCode::limit, "Live batches require between 1 and 64 commands");
+    }
+
+    // Turns names into the IDs that the commands before them will create.
+    void resolve_names(const PreviewBatch& preview_batch) {
+        if (named_batch.empty()) return;
+        auto resolved = read_named_batch(named_batch, preview_batch);
+        if (resolved.commands.size() > batch_limit) refuse_batch_size();
+        commands = std::move(resolved.commands);
+        names = std::move(resolved.names);
+        named_batch.clear();
+    }
+
+    void read_tick_range(Record& record) {
+        const auto range = record.word();
+        if (range == "ticks")
+            render_config.range = TickRange{{record.integer<std::int64_t>()}, {record.integer<std::int64_t>()}};
+        else if (range == "section") section = record.name();
+        else if (range != "full") throw Error(ErrorCode::invalid, "Invalid render range type");
+    }
+
+    // Optional words in a fixed order: sample format, dither, tail and, after trim, its threshold.
+    void read_wave_options(Record& record) {
+        wave_options.measure = true;
+        auto word = record.more() ? record.word() : std::string{};
+        const auto next = [&] { word = record.more() ? record.word() : std::string{}; };
+        if (word.starts_with("pcm") || word.starts_with("float")) {
+            wave_options.samples = parse_wave_samples(word);
+            next();
+        }
+        if (word == "dither") {
+            wave_options.dither = true;
+            next();
+        }
+        const auto threshold = [&word] { return word.starts_with('-') || (!word.empty() && word.front() >= '0' && word.front() <= '9'); };
+        if (!word.empty() && !threshold()) {
+            wave_options.tail = parse_wave_tail(word);
+            if (record.more()) {
+                if (wave_options.tail == WaveTail::trim) wave_options.silence_db = record.integer<int>();
+                else next();
+            }
+        }
+        if (threshold()) throw Error(ErrorCode::invalid, "silenceDb requires tail trim");
+        validate_wave_options(wave_options, true);
+    }
 
     void parse() {
         if (raw.find('\0') != std::string::npos) throw Error(ErrorCode::format, "Embedded NUL");
@@ -680,11 +829,20 @@ struct LiveSession::Request {
         }
         if ((method >= tracks && method <= automation_list) || method == transport_meters) {
             base = header.integer<Revision>();
-            if (method == clips || method == notes || method == source_notes || method == ordinary_clips ||
+            if (method == clips || method == notes || method == source_notes || method == source_controls || method == ordinary_clips ||
                 method == lanes_list) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
             if (method == automation_list && header.more()) channel_filter = header.integer<std::uint64_t>();
+        }
+        if (method == device_describe) {
+            base = header.integer<Revision>();
+            name_arg = header.name();
+            offset = header.integer<std::size_t>();
+            count = header.integer<std::size_t>();
+            if (header.more()) device_filter = header.name();
+            if (name_arg.size() > max_version_name_bytes || device_filter.size() > max_version_name_bytes)
+                throw Error(ErrorCode::limit, "Device description fields are too long");
         }
         if (method == device_query) {
             base = header.integer<Revision>();
@@ -701,7 +859,7 @@ struct LiveSession::Request {
             sample_rate = header.integer<unsigned>();
         }
         if (writing()) base = header.integer<Revision>();
-        if (method == commit && header.more()) {
+        if ((method == commit || method == apply_document) && header.more()) {
             step = header.name();
             if (!valid_name(*step) || step->size() > max_step_name_bytes) throw Error(ErrorCode::invalid, "Invalid step name");
         }
@@ -713,6 +871,18 @@ struct LiveSession::Request {
         if (method == assets_import_status || method == assets_import_cancel) {
             audio_id = header.word();
             if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio import ID");
+        }
+        if (method >= project_save && method <= export_wav) base = header.integer<Revision>();
+        if (method == project_save_as || method == export_wav) name_arg = header.name();
+        if (method == files_status || method == files_cancel) {
+            audio_id = header.word();
+            if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid save or export request ID");
+        }
+        if (method == export_wav) {
+            render_config.sample_rate = header.integer<unsigned>();
+            render_config.production_stereo = true;
+            read_tick_range(header);
+            read_wave_options(header);
         }
         if (method == transport_restart_effect || method == transport_restart_instrument) {
             parent = header.integer<std::uint64_t>();
@@ -733,14 +903,20 @@ struct LiveSession::Request {
             render_config.production_stereo = source.ends_with("-stereo");
             base = header.integer<Revision>();
             render_config.sample_rate = header.integer<unsigned>();
-            const auto range = header.word();
-            if (range == "ticks")
-                render_config.range = TickRange{{header.integer<std::int64_t>()}, {header.integer<std::int64_t>()}};
-            else if (range != "full") throw Error(ErrorCode::invalid, "Invalid render range type");
+            read_tick_range(header);
             if (source.starts_with("checkpoint")) {
                 checkpoint = header.word();
                 if (!opaque_id(checkpoint)) throw Error(ErrorCode::invalid, "Invalid checkpoint");
             }
+        } else if (method == analysis_tracks) {
+            base = header.integer<Revision>();
+            render_config.sample_rate = header.integer<unsigned>();
+            render_config.production_stereo = true;
+            read_tick_range(header);
+            table.bars = header.integer<unsigned>();
+            if (table.bars > 1000) throw Error(ErrorCode::invalid, "Sections hold at most 1000 bars");
+            table.analyzers = parse_listening_analyzers(header.word());
+            if (header.more()) table.tracks = read_tracks(header, listening_table_max_rows);
         } else if (method == analysis_submit || (method >= render_status && method <= render_release) ||
                    (method >= analysis_status && method <= analysis_release)) {
             audio_id = header.word();
@@ -750,6 +926,7 @@ struct LiveSession::Request {
                 const auto range = header.word();
                 if (range == "frames")
                     analysis_config.range = FrameRange{header.integer<std::uint64_t>(), header.integer<std::uint64_t>()};
+                else if (range == "section") section = header.name();
                 else if (range != "full") throw Error(ErrorCode::invalid, "Invalid analysis range type");
                 if (header.more()) {
                     if (header.word() != "analyzers") throw Error(ErrorCode::format, "Expected analyzers");
@@ -762,18 +939,7 @@ struct LiveSession::Request {
                         } else if (option == "events" && !listening.events && !chosen) {
                             listening.events = true;
                         } else if (option == "stems" && !chosen) {
-                            std::istringstream list(header.word());
-                            for (std::string item; std::getline(list, item, ',');) {
-                                Record field(item);
-                                const TrackId track{field.integer<std::uint64_t>()};
-                                field.end();
-                                if (std::ranges::find(stem_tracks, track) != stem_tracks.end())
-                                    throw Error(ErrorCode::invalid, "Duplicate stem track");
-                                if (stem_tracks.size() == listening_max_stems)
-                                    throw Error(ErrorCode::limit, "Too many stems");
-                                stem_tracks.push_back(track);
-                            }
-                            if (stem_tracks.empty()) throw Error(ErrorCode::format, "Expected stem tracks");
+                            stem_tracks = read_tracks(header, listening_max_stems);
                         } else if (option == "compare" && !chosen) {
                             listening.compare_render_id = header.word();
                             if (!opaque_id(listening.compare_render_id))
@@ -787,9 +953,18 @@ struct LiveSession::Request {
         }
         header.end();
         if (method == preview || method == commit || (method == render_submit && candidate)) {
-            commands = read_batch(input);
-            if (commands.empty() || commands.size() > batch_limit)
-                throw Error(ErrorCode::limit, "Live batches require between 1 and 64 commands");
+            const std::string batch(std::istreambuf_iterator<char>(input), {});
+            if (batch_uses_names(batch)) {
+                if (std::ranges::count(batch, '\n') > static_cast<std::ptrdiff_t>(batch_limit) + 1) refuse_batch_size();
+                named_batch = batch;
+            } else {
+                std::istringstream records(batch);
+                commands = read_batch(records);
+                if (commands.empty() || commands.size() > batch_limit) refuse_batch_size();
+            }
+        } else if (describes()) {
+            if (!read_record(input, line) || line != "KJ-PLAN 1") throw Error(ErrorCode::format, "Unknown description signature");
+            document.assign(std::istreambuf_iterator<char>(input), {});
         } else if (method == assets_import_files) {
             if (!read_record(input, line) || line != "KJ-IMPORT 1") throw Error(ErrorCode::format, "Unknown import signature");
             while (read_record(input, line)) {
@@ -817,7 +992,9 @@ juce::String LiveSession::Pairing::scope_description() const {
         "Render temporary audio in memory", "Read signal measurements of temporary audio",
         "Read historical music and variants", "Save durable checkpoints", "Create, rename and remove variant references",
         "Replace working music and reset undo, transport and connections",
-        "Request import of local audio files with per-file confirmation"};
+        "Request import of local audio files with per-file confirmation",
+        "Save the project to its own file, and request Save As with confirmation",
+        "Request WAV export with per-file confirmation"};
     static_assert(labels.size() == scope_names.size());
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
@@ -838,6 +1015,15 @@ struct LiveSession::PendingImport {
     bool batch{}; // Reports a list of assets and names the file that failed.
     bool approved{};
     std::vector<std::shared_ptr<const AudioAssetContent>> contents;
+};
+
+struct LiveSession::PendingFile {
+    FileRequest info;
+    std::string owner;
+    Revision base{};
+    std::shared_ptr<const Project> project; // An export writes the revision the client observed.
+    RenderConfig config;
+    WaveExportOptions options;
 };
 
 std::uint64_t LiveSession::ImportRequest::bytes() const {
@@ -866,8 +1052,7 @@ void LiveSession::stop() {
     audio.clear();
     grants.clear();
     pairing.reset();
-    import_request.reset();
-    import_outcomes.clear();
+    drop_requests();
     lost.clear();
 }
 
@@ -876,14 +1061,31 @@ void LiveSession::remember_loss(const std::string& ticket, const char* reason) {
     if (lost.size() > 16) lost.pop_front();
 }
 
-void LiveSession::record_import_outcome(ImportOutcome outcome) {
-    import_outcomes.push_back(std::move(outcome));
-    if (import_outcomes.size() > 16) import_outcomes.pop_front();
+void LiveSession::record_outcome(std::deque<RequestOutcome>& outcomes, RequestOutcome outcome) {
+    outcomes.push_back(std::move(outcome));
+    if (outcomes.size() > 16) outcomes.pop_front();
 }
 
-void LiveSession::drop_imports_for(const std::string& owner) {
+void LiveSession::cancel_export() {
+    // The workspace owns the export and cleans up. A publication that already started still completes.
+    if (running_export) running_export->task->control.cancel();
+    running_export.reset();
+}
+
+void LiveSession::drop_requests_for(const std::string& owner) {
     if (import_request && same_ticket(import_request->owner, owner)) import_request.reset();
-    std::erase_if(import_outcomes, [&](const ImportOutcome& item) { return same_ticket(item.owner, owner); });
+    if (file_request && same_ticket(file_request->owner, owner)) file_request.reset();
+    if (running_export && same_ticket(running_export->owner, owner)) cancel_export();
+    for (auto* outcomes : {&import_outcomes, &file_outcomes})
+        std::erase_if(*outcomes, [&](const RequestOutcome& item) { return same_ticket(item.owner, owner); });
+}
+
+void LiveSession::drop_requests() {
+    import_request.reset();
+    import_outcomes.clear();
+    file_request.reset();
+    cancel_export();
+    file_outcomes.clear();
 }
 
 void LiveSession::revoke() {
@@ -893,8 +1095,7 @@ void LiveSession::revoke() {
     if (pairing) remember_loss(pairing->ticket, "revoked");
     grants.clear();
     pairing.reset();
-    import_request.reset();
-    import_outcomes.clear();
+    drop_requests();
 }
 
 void LiveSession::synchronize() {
@@ -903,8 +1104,7 @@ void LiveSession::synchronize() {
         audio.clear();
         grants.clear();
         pairing.reset();
-        import_request.reset();
-        import_outcomes.clear();
+        drop_requests();
         lost.clear();
         session_id = platform::LocalPipe::random_id();
         generation = state.generation;
@@ -915,15 +1115,20 @@ void LiveSession::synchronize() {
         pairing.reset();
     }
     if (import_request && !import_request->approved && now >= import_deadline) {
-        record_import_outcome({import_request->info.id, import_request->owner, "timeout", "timeout",
+        record_outcome(import_outcomes, {import_request->info.id, import_request->owner, "timeout", "timeout",
             "Audio import confirmation timed out", {}});
         import_request.reset();
+    }
+    if (file_request && now >= file_deadline) {
+        record_outcome(file_outcomes, {file_request->info.id, file_request->owner, "timeout", "timeout",
+            file_request->info.exporting ? "Export confirmation timed out" : "Save confirmation timed out", {}});
+        file_request.reset();
     }
     std::erase_if(grants, [this, now](const Grant& grant) {
         if (grant.expires > now) return false;
         transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
-        drop_imports_for(grant.client.ticket);
+        drop_requests_for(grant.client.ticket);
         remember_loss(grant.client.ticket, "expired");
         return true;
     });
@@ -939,6 +1144,11 @@ std::optional<LiveSession::ImportRequest> LiveSession::pending_import() const {
     if (state.generation != generation || !import_request || import_request->approved ||
         grant_now() >= import_deadline) return {};
     return import_request->info;
+}
+
+std::optional<LiveSession::FileRequest> LiveSession::pending_file() const {
+    if (state.generation != generation || !file_request || grant_now() >= file_deadline) return {};
+    return file_request->info;
 }
 
 LiveSession::Clock::time_point LiveSession::grant_now() const {
@@ -965,7 +1175,7 @@ void LiveSession::decide_import(const std::string& id, bool allow) {
         throw Error(ErrorCode::missing, "The audio import request expired");
     if (!allow) {
         const auto request = std::move(import_request);
-        record_import_outcome({request->info.id, request->owner, "denied", "import_denied",
+        record_outcome(import_outcomes, {request->info.id, request->owner, "denied", "import_denied",
             "Audio import was denied by the musician", {}});
         return;
     }
@@ -973,11 +1183,98 @@ void LiveSession::decide_import(const std::string& id, bool allow) {
     advance_import();
 }
 
+namespace {
+std::string path_text(const std::filesystem::path& path) {
+    const auto text = path.u8string();
+    return {reinterpret_cast<const char*>(text.data()), text.size()};
+}
+
+var file_receipt(const char* state, const std::string& id, const std::filesystem::path& path, Revision revision) {
+    return object({{"state", state}, {"requestId", id.empty() ? var{} : var(juce::String(id))},
+        {"fileName", utf8(path_text(path.filename()))}, {"path", utf8(path_text(path))}, {"revision", number(revision)}});
+}
+} // namespace
+
+void LiveSession::decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen, bool replace) {
+    synchronize();
+    if (!file_request || file_request->info.id != id) throw Error(ErrorCode::missing, "The save or export request expired");
+    const auto request = std::move(file_request);
+    const auto exporting = request->info.exporting;
+    const auto fail = [&](const char* status, std::string code, std::string message) {
+        record_outcome(file_outcomes, {id, request->owner, status, std::move(code), std::move(message), {}});
+    };
+    if (!allow) {
+        fail("denied", exporting ? "export_denied" : "save_denied",
+             exporting ? "The export was denied by the musician" : "The save was denied by the musician");
+        return;
+    }
+    try {
+        const auto& path = chosen.empty() ? request->info.path : chosen;
+        const bool overwrite = !chosen.empty() && replace;
+        if (exporting) {
+            auto destination = select_wave_destination(path, state.path);
+            if (destination.exists() && !overwrite)
+                throw Error(ErrorCode::conflict, "A file with this name already exists");
+            auto task = file_actions.export_wave(std::move(destination), request->project, request->config, overwrite,
+                                                 request->options);
+            if (!task) throw LiveError{"busy", "Another export is running"};
+            running_export = RunningExport{id, request->owner, request->base, std::move(task)};
+            return;
+        }
+        if (state.view.revision != request->base)
+            throw Error(ErrorCode::conflict, "Working revision changed during save confirmation");
+        state.require_synchronized();
+        file_actions.save(path, !overwrite);
+        record_outcome(file_outcomes, {id, request->owner, "completed", {}, {}, file_receipt("completed", id, state.path, request->base)});
+    } catch (const LiveError& error) {
+        fail("failed", error.code, error.message);
+        throw std::runtime_error(error.message);
+    } catch (const Error& error) {
+        fail("failed", std::string(code_name(error.code)), error.what());
+        throw;
+    } catch (const std::exception& error) {
+        fail("failed", "internal", error.what());
+        throw;
+    }
+}
+
+void LiveSession::advance_export() {
+    if (!running_export || running_export->task->state == WaveExportTask::State::running) return;
+    const auto finished = std::move(*running_export);
+    running_export.reset();
+    const auto& task = *finished.task;
+    if (task.state == WaveExportTask::State::cancelled) {
+        record_outcome(file_outcomes, {finished.id, finished.owner, "cancelled", "cancelled", "The export was cancelled", {}});
+        return;
+    }
+    if (task.state == WaveExportTask::State::failed) {
+        record_outcome(file_outcomes, {finished.id, finished.owner, "failed", task.error_code, task.error, {}});
+        return;
+    }
+    auto result = file_receipt("completed", finished.id, task.path, finished.base);
+    auto& out = *result.getDynamicObject();
+    out.setProperty("format", object({{"sampleRateHz", int(task.result.sample_rate)}, {"channels", int(task.result.channels)},
+        {"samples", std::string(wave_samples_name(task.result.options.samples)).c_str()}, {"dither", task.result.options.dither}}));
+    out.setProperty("frameCount", number(task.result.frames));
+    out.setProperty("durationSeconds", static_cast<double>(task.result.frames) / task.result.sample_rate);
+    out.setProperty("wholeRenderPreClampOverRangeSamples", number(task.result.left_over_range + task.result.right_over_range));
+    out.setProperty("effectTailFrames", number(task.result.effect_tail_frames));
+    out.setProperty("effectTailTruncated", task.result.effect_tail_truncated);
+    const auto decibels = [](const std::optional<double>& value) { return value ? var(std::round(*value * 100) / 100) : var{}; };
+    const auto peak = std::max(task.result.left_peak, task.result.right_peak);
+    out.setProperty("trimmedFrames", number(task.result.trimmed_frames));
+    out.setProperty("peakDbfs", decibels(peak > 0 ? std::optional{20 * std::log10(peak)} : std::nullopt));
+    out.setProperty("truePeakDbtp", decibels(task.result.true_peak_dbtp));
+    out.setProperty("integratedLufs", decibels(task.result.loudness_lufs));
+    out.setProperty("clippedSamples", number(task.result.clipped_samples()));
+    record_outcome(file_outcomes, {finished.id, finished.owner, "completed", {}, {}, std::move(result)});
+}
+
 void LiveSession::advance_import() {
     if (!import_request || !import_request->approved) return;
     const auto fail = [this](const std::string& code, const std::string& message, var details = {}) {
         const auto request = std::move(import_request);
-        record_import_outcome({request->info.id, request->owner, "failed", code, message, {}, std::move(details)});
+        record_outcome(import_outcomes, {request->info.id, request->owner, "failed", code, message, {}, std::move(details)});
     };
     if (state.view.revision != import_request->base) {
         fail("conflict", "Working revision changed during import confirmation");
@@ -1026,12 +1323,12 @@ void LiveSession::advance_import() {
         out.setProperty("revision", number(edited.state.revision));
         out.setProperty("changed", true);
         out.setProperty("createdAssets", serialize_ids(edited.created_assets));
-        record_import_outcome({request->info.id, request->owner, "completed", {}, {}, std::move(result)});
+        record_outcome(import_outcomes, {request->info.id, request->owner, "completed", {}, {}, std::move(result)});
     } catch (const Error& error) {
-        record_import_outcome({request->info.id, request->owner, "failed", std::string(code_name(error.code)),
+        record_outcome(import_outcomes, {request->info.id, request->owner, "failed", std::string(code_name(error.code)),
             error.what(), {}});
     } catch (const std::exception& error) {
-        record_import_outcome({request->info.id, request->owner, "failed", "internal", error.what(), {}});
+        record_outcome(import_outcomes, {request->info.id, request->owner, "failed", "internal", error.what(), {}});
     }
 }
 
@@ -1039,6 +1336,8 @@ juce::String LiveSession::status() const {
     if (!pipe) return {};
     if (pending()) return "Local access: connection request awaiting review";
     if (pending_import()) return "Local access: audio import awaiting confirmation";
+    if (const auto request = pending_file())
+        return juce::String("Local access: ") + (request->exporting ? "export" : "save") + " awaiting confirmation";
     if (import_request && import_request->approved)
         return "Local access: importing audio " + juce::String(import_request->contents.size()) + " of " +
             juce::String(import_request->info.files.size());
@@ -1110,6 +1409,7 @@ void LiveSession::tick() {
         if (job) job->result.set_value(failure(job->request.id, "internal", "Could not execute the live request"));
     }
     advance_import();
+    advance_export();
 }
 
 namespace {
@@ -1262,7 +1562,7 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
         {"checkpoint", juce::String(id)}, {"sessionEnded", replacing}});
 }
 
-juce::var LiveSession::dispatch(const Request& r) {
+juce::var LiveSession::dispatch(Request& r) {
     constexpr auto approval_seconds = static_cast<int>(std::chrono::seconds(approval_window).count());
     const auto reply = [&r](var result) {
         if (!r.checkpoint.empty() && r.method != history_invoke)
@@ -1302,7 +1602,7 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == disconnect) {
         transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
-        drop_imports_for(grant.client.ticket);
+        drop_requests_for(grant.client.ticket);
         grants.erase(found);
         return reply(object({{"disconnected", true}}));
     }
@@ -1314,7 +1614,7 @@ juce::var LiveSession::dispatch(const Request& r) {
     const auto& snapshot = state.view;
     if (r.method == assets_import || r.method == assets_import_files) {
         if (r.base != snapshot.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
-        if (import_request) throw LiveError{"busy", "Another audio import confirmation is pending"};
+        if (import_request || file_request) throw LiveError{"busy", "Another confirmation is pending"};
         const bool batch = r.method == assets_import_files;
         auto request = std::make_unique<PendingImport>();
         request->info = {platform::LocalPipe::random_id(), grant.client.label, grant.client.pid, {}};
@@ -1362,7 +1662,7 @@ juce::var LiveSession::dispatch(const Request& r) {
     if (r.method == assets_import_status) {
         if (import_request && import_request->info.id == r.audio_id && same_ticket(import_request->owner, grant.client.ticket))
             return reply(object({{"state", "pending"}, {"importId", juce::String(r.audio_id)}}));
-        const auto outcome = std::ranges::find_if(import_outcomes, [&](const ImportOutcome& item) {
+        const auto outcome = std::ranges::find_if(import_outcomes, [&](const RequestOutcome& item) {
             return item.id == r.audio_id && same_ticket(item.owner, grant.client.ticket);
         });
         if (outcome == import_outcomes.end()) throw Error(ErrorCode::missing, "Unknown audio import request");
@@ -1374,11 +1674,12 @@ juce::var LiveSession::dispatch(const Request& r) {
             const auto id = import_request->info.id;
             const auto owner = import_request->owner;
             import_request.reset();
-            record_import_outcome({id, owner, "cancelled", "cancelled", "Audio import was cancelled", {}});
+            record_outcome(import_outcomes, {id, owner, "cancelled", "cancelled", "Audio import was cancelled", {}});
             return reply(object({{"cancelled", true}}));
         }
         return reply(object({{"cancelled", false}}));
     }
+    if (r.method >= project_save && r.method <= files_cancel) return dispatch_files(r, grant);
     std::optional<Project> stored;
     if (!r.checkpoint.empty() && r.method != history_invoke) {
         if (r.base != snapshot.revision) throw Error(ErrorCode::conflict, "Working revision changed");
@@ -1468,6 +1769,9 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"milliBpm", int(project.initial_tempo())}, {"initialMilliBpm", int(project.initial_tempo())},
             {"variableTempo", project.tempos.size() > 1}, {"trackCount", int(project.tracks.size())},
             {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},
+            {"fileName", state.path.empty() ? var{} : utf8(path_text(state.path.filename()))},
+            {"saveAsRequired", state.path.empty() || state.save_as_required()},
+            {"markerCount", int(project.markers.size())},
             {"patternCount", int(project.patterns.size())}, {"patternPlacementCount", int(project.pattern_placements.size())},
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"undoStep", juce::String::fromUTF8(state.step_name(false).c_str())},
@@ -1519,7 +1823,7 @@ juce::var LiveSession::dispatch(const Request& r) {
         });
         result.getDynamicObject()->setProperty("master", object({{"gain", project.master_gain}}));
         std::ostringstream descriptors;
-        write_instrument_types(descriptors, state.devices, historical, include_audio);
+        write_instrument_types(descriptors, state.devices, historical, include_audio, page_device_budget);
         result.getDynamicObject()->setProperty("instrumentTypes", juce::JSON::parse(juce::String(descriptors.str())));
         return reply(include_audio ? with_hosting(result) : result);
     }
@@ -1574,6 +1878,12 @@ juce::var LiveSession::dispatch(const Request& r) {
                 {"numerator", int(point.meter.numerator)}, {"denominator", int(point.meter.denominator)}});
         }));
     }
+    if (r.method == markers_list) {
+        return reply(page(snapshot.revision, project.markers, r.offset, r.count, [](const Marker& marker) {
+            return object({{"id", number(marker.id.value)}, {"name", utf8(marker.name)},
+                {"start", tick_value(marker.start)}, {"length", tick_value(marker.length)}});
+        }));
+    }
     if (r.method == timing_position) {
         if (r.position.value < 0 || r.position.value > max_tick)
             throw Error(ErrorCode::invalid, "Position tick out of range");
@@ -1582,6 +1892,13 @@ juce::var LiveSession::dispatch(const Request& r) {
             {"milliBpm", int(index.tempo_at(r.position))}, {"elapsedMillis", number(state.elapsed().frame(r.position).value)},
             {"sampleRateHz", int(r.sample_rate)}, {"sampleFrame", number(index.frame(r.position).value)},
             {"musicalPosition", musical_location(state.meter().position(r.position))}}));
+    }
+    if (r.method == device_describe) {
+        std::ostringstream data;
+        write_device_description(data, state.devices, r.name_arg, r.offset, r.count, r.device_filter);
+        auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
     }
     if (r.method == device_query) {
         std::ostringstream data;
@@ -1624,13 +1941,35 @@ juce::var LiveSession::dispatch(const Request& r) {
                 throw Error(ErrorCode::missing, "Automation channel does not exist");
             std::erase_if(lanes, [&](const Lane& lane) { return lane.channel != *channel; });
         }
+        const auto automation_unit = [&](const Lane& item) -> juce::String {
+            std::span<const ParameterDescriptor> parameters;
+            auto parameter = std::string_view(item.lane->parameter);
+            if (const auto driven = instrument_parameter(*item.lane); !driven.empty()) {
+                parameter = driven;
+                const auto track = std::ranges::find(project.tracks, TrackId{item.channel}, &Track::id);
+                const auto* provider = track == project.tracks.end() ? nullptr : state.devices.resolve(track->instrument);
+                if (provider) parameters = provider->parameters;
+            } else {
+                if (!item.lane->slot.value) return parameter == "pan" ? "permille" : "centi-dB";
+                const auto* inserts = &project.master_inserts;
+                for (const auto& track : project.tracks) if (track.id.value == item.channel) inserts = &track.inserts;
+                for (const auto& group : project.groups) if (group.id.value == item.channel) inserts = &group.inserts;
+                const auto slot = std::ranges::find(*inserts, item.lane->slot, &Insert::id);
+                const auto* provider = slot == inserts->end() ? nullptr : state.devices.processor_effect(slot->type);
+                if (provider) parameters = provider->parameters;
+            }
+            const auto found = std::ranges::find(parameters, parameter, &ParameterDescriptor::id);
+            if (found == parameters.end() || found->scale == ParameterScale::normalized) return "millionths";
+            return "thousandths" + (found->unit.empty() ? juce::String() : " of " + juce::String(std::string(found->unit)));
+        };
         return reply(page(snapshot.revision, lanes, r.offset, r.count, [&](const Lane& item) {
             juce::Array<var> points;
             for (const auto& point : item.lane->points)
-                points.add(object({{"tick", number(static_cast<std::uint64_t>(point.at.value))}, {"value", point.value}}));
+                points.add(object({{"tick", number(static_cast<std::uint64_t>(point.at.value))}, {"value", point.value},
+                                   {"curve", point.curve}}));
             return object({{"channelId", number(item.channel)}, {"channelKind", item.kind},
                 {"slotId", number(item.lane->slot.value)}, {"parameter", juce::String(item.lane->parameter)},
-                {"unit", item.lane->slot.value ? "millionths" : item.lane->parameter == "pan" ? "permille" : "centi-dB"},
+                {"unit", automation_unit(item)},
                 {"points", points}});
         }));
     }
@@ -1645,6 +1984,9 @@ juce::var LiveSession::dispatch(const Request& r) {
                     {"kind", processor ? "processor" : "kernel"}, {"value", slot.value}, {"bypass", slot.bypass},
                     {"available", available}});
                 if (processor) {
+                    const auto* provider = state.devices.processor_effect(slot.type);
+                    if (slot.key.channel || (provider && provider->key_input))
+                        item.getDynamicObject()->setProperty("key", object({{"source", number(slot.key.channel)}, {"pre", slot.key.pre}}));
                     std::ostringstream data;
                     write_effect_state(data, slot.state);
                     item.getDynamicObject()->setProperty("device", juce::JSON::parse(juce::String(data.str())));
@@ -1674,7 +2016,8 @@ juce::var LiveSession::dispatch(const Request& r) {
                         {"fadeIn", static_cast<juce::int64>(region.fade_in)}, {"fadeOut", static_cast<juce::int64>(region.fade_out)},
                         {"gain", region.gain}, {"muted", region.muted}, {"reversed", region.reversed},
                         {"colour", static_cast<juce::int64>(region.colour)}, {"group", static_cast<juce::int64>(region.group)},
-                        {"takeGain", region.take_gain}, {"take", static_cast<juce::int64>(region.take)}, {"takes", takes},
+                        {"takeGain", region.take_gain}, {"stretch", static_cast<juce::int64>(region.stretch)}, {"pitch", region.pitch},
+                        {"playedFrames", number(played_frames(region))}, {"take", static_cast<juce::int64>(region.take)}, {"takes", takes},
                         {"levels", item_levels(project, region)}}));
                 }
                 const auto* lead = t.regions.empty() ? nullptr : &t.regions.front();
@@ -1733,9 +2076,23 @@ juce::var LiveSession::dispatch(const Request& r) {
                 for (const auto& lane : pattern.lanes) ++uses[lane.source];
         }
         return reply(page(snapshot.revision, project.sources, r.offset, r.count, [&](const MidiSource& source) {
+            juce::Array<var> controls;
+            for (const auto& lane : source.controls) controls.add(juce::String(control_name(lane.control)));
             return object({{"id", number(source.id.value)}, {"name", juce::String(source.name)},
                            {"length", tick_value(source.length)}, {"uses", int(stored ? uses[source.id] : state.uses(source.id))},
-                           {"noteCount", int(source.notes.size())}});
+                           {"noteCount", int(source.notes.size())}, {"controls", controls}});
+        }));
+    }
+    if (r.method == source_controls) {
+        // One row per point, so a page stays small however long a lane is.
+        const auto* source = find_source(project, SourceId{r.parent});
+        if (!source) throw Error(ErrorCode::missing, "MIDI source does not exist");
+        std::vector<std::pair<unsigned, AutomationPoint>> points;
+        for (const auto& lane : source->controls)
+            for (const auto& point : lane.points) points.emplace_back(lane.control, point);
+        return reply(page(snapshot.revision, points, r.offset, r.count, [](const auto& row) {
+            return object({{"control", juce::String(control_name(row.first))}, {"tick", tick_value(row.second.at)},
+                           {"value", row.second.value}, {"curve", row.second.curve}});
         }));
     }
     if (r.method == notes || r.method == source_notes) {
@@ -1747,13 +2104,34 @@ juce::var LiveSession::dispatch(const Request& r) {
                 {"duration", tick_value(note.data.duration)}, {"pitch", int(note.data.pitch)}, {"velocity", int(note.data.velocity)}});
         }));
     }
+    const auto try_batch = [&](std::span<const Command> commands) {
+        load_offered(state, commands);
+        return state.preview(commands, r.base, creation_limit);
+    };
     if (r.method == preview || r.method == commit) load_offered(state, r.commands);
+    // Plug-ins the description names load first, as for a batch.
+    const auto plan_description = [&] {
+        if (r.base != snapshot.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+        const auto types = plan_types(r.document);
+        for (const auto* list : {&types.instruments, &types.effects})
+            for (const auto& type : *list) state.offers.ensure(state.devices, type);
+        return plan_project(project, r.document, state.devices);
+    };
+    if (r.method == plan_document) {
+        const auto plan = plan_description();
+        std::ostringstream out;
+        write_project_plan(out, plan);
+        auto result = juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
     if (r.method == preview) {
+        r.resolve_names(try_batch);
         const auto candidate = state.preview(r.commands, r.base, creation_limit);
         return reply(object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
             {"changed", candidate.state.revision != snapshot.revision}, {"created", serialize_ids(candidate.created)},
             {"createdSources", serialize_ids(candidate.created_sources)}, {"createdTiming", serialize_ids(candidate.created_timing)},
-            {"createdAssets", serialize_ids(candidate.created_assets)}}));
+            {"createdAssets", serialize_ids(candidate.created_assets)}, {"names", name_map(r.names)}}));
     }
     if (r.replayable()) {
         if (r.id == grant.last_write && r.raw == grant.last_request && !grant.last_response.isVoid())
@@ -1769,7 +2147,14 @@ juce::var LiveSession::dispatch(const Request& r) {
                 return grant.last_response;
             }
             EditResult edited{};
-            if (r.method == commit) {
+            if (r.method == commit || r.method == apply_document) {
+                if (r.method == apply_document) {
+                    const auto plan = plan_description();
+                    r.commands = plan_commands(plan);
+                    r.names = plan.names;
+                } else {
+                    r.resolve_names(try_batch);
+                }
                 const HistoryStep step{grant.serial, r.step.value_or("")};
                 edited = state.commit_result(r.commands, r.base, creation_limit, r.step ? &step : nullptr);
             }
@@ -1777,7 +2162,9 @@ juce::var LiveSession::dispatch(const Request& r) {
             grant.last_response = reply(object({{"revision", number(snapshot.revision)},
                 {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},
                 {"createdSources", serialize_ids(edited.created_sources)}, {"createdTiming", serialize_ids(edited.created_timing)},
-                {"createdAssets", serialize_ids(edited.created_assets)}}));
+                {"createdAssets", serialize_ids(edited.created_assets)}, {"names", name_map(r.names)}}));
+            if (r.method == apply_document)
+                grant.last_response["result"].getDynamicObject()->setProperty("operationCount", int(r.commands.size()));
         } catch (const Error& error) {
             grant.last_response = failure(r.id, error, r.commands);
         }
@@ -1786,7 +2173,86 @@ juce::var LiveSession::dispatch(const Request& r) {
     throw LiveError{"method", "Unknown live method"};
 }
 
-juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
+juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
+    const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
+    const auto& owner = grant.client.ticket;
+    const bool waiting = file_request && file_request->info.id == r.audio_id && same_ticket(file_request->owner, owner);
+    const bool running = running_export && running_export->id == r.audio_id && same_ticket(running_export->owner, owner);
+    if (r.method == files_status) {
+        if (waiting) return reply(file_receipt("pending", r.audio_id, file_request->info.path, file_request->base));
+        if (running) {
+            constexpr std::array stages{"preparing", "rendering", "finalizing"};
+            const auto& task = *running_export->task;
+            auto result = file_receipt("running", r.audio_id, task.path, running_export->base);
+            auto& out = *result.getDynamicObject();
+            out.setProperty("stage", stages[static_cast<std::size_t>(task.stage.load(std::memory_order_acquire))]);
+            out.setProperty("completedFrames", number(task.completed.load(std::memory_order_relaxed)));
+            out.setProperty("totalFrames", number(task.total.load(std::memory_order_relaxed)));
+            return reply(result);
+        }
+        const auto outcome = std::ranges::find_if(file_outcomes, [&](const RequestOutcome& item) {
+            return item.id == r.audio_id && same_ticket(item.owner, owner);
+        });
+        if (outcome == file_outcomes.end()) throw Error(ErrorCode::missing, "Unknown save or export request");
+        if (outcome->state == "completed") return reply(outcome->result);
+        return failure(r.id, outcome->error_code, outcome->error_message.c_str());
+    }
+    if (r.method == files_cancel) {
+        if (running) return reply(object({{"cancelled", running_export->task->control.cancel()}}));
+        if (waiting) {
+            const bool exporting = file_request->info.exporting;
+            file_request.reset();
+            record_outcome(file_outcomes, {r.audio_id, owner, "cancelled", "cancelled",
+                exporting ? "The export was cancelled" : "The save was cancelled", {}});
+        }
+        return reply(object({{"cancelled", waiting}}));
+    }
+
+    if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+    state.require_synchronized();
+    if (r.method == project_save) {
+        if (state.path.empty() || state.save_as_required())
+            throw LiveError{"destination_required", "This project has no writable file of its own. Use project.save-as"};
+        file_actions.save(state.path, false);
+        return reply(file_receipt("completed", {}, state.path, r.base));
+    }
+    if (import_request || file_request) throw LiveError{"busy", "Another confirmation is pending"};
+    auto request = std::make_unique<PendingFile>();
+    request->info = {platform::LocalPipe::random_id(), grant.client.label, grant.client.pid, r.method == export_wav, {}, {}};
+    request->owner = owner;
+    request->base = r.base;
+    if (r.method == export_wav) {
+        if (file_actions.exporting()) throw LiveError{"busy", "Another export is running"};
+        request->project = state.view.project;
+        request->config = r.render_config;
+        request->options = r.wave_options;
+        request->config.domain = &transport.domain();
+        const auto extent = playback_extent(*request->project);
+        if (extent.value == 0) throw LiveError{"empty", "The project has nothing to export"};
+        const auto rate = request->config.sample_rate;
+        if (rate < render_min_rate || rate > render_max_rate) throw Error(ErrorCode::invalid, "Unsupported sample rate");
+        auto& range = request->config.range;
+        if (r.section) range = section_range(*request->project, *r.section);
+        if (range) {
+            if (range->start.value < 0 || range->end <= range->start) throw Error(ErrorCode::invalid, "Invalid export range");
+            require_render_extent(*range, extent);
+        }
+        const auto bar_at = [&](Tick tick) { return "bar " + std::to_string(state.meter().position(tick).bar); };
+        request->info.content = (r.section ? "Section \"" + *r.section + "\"" : range ? std::string("Part of the arrangement")
+                                                                                     : std::string("Whole arrangement")) +
+            (range ? ", from " + bar_at(range->start) + " to " + bar_at({range->end.value - 1}) : "") +
+            ", stereo WAV at " + std::to_string(rate) + " Hz, " + describe_wave_options(request->options);
+    }
+    const auto folder = state.path.empty() ? file_actions.folder() : state.path.parent_path();
+    request->info.path = available_output(folder, output_file_name(r.name_arg, request->info.exporting ? ".wav" : ".kj"));
+    auto result = file_receipt("pending", request->info.id, request->info.path, r.base);
+    result.getDynamicObject()->setProperty("approvalSeconds", static_cast<int>(std::chrono::seconds(approval_window).count()));
+    file_request = std::move(request);
+    file_deadline = grant_now() + approval_window;
+    return reply(result);
+}
+
+juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
     const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
     if (r.method == audio_discover)
         return reply(object({{"audioVersion", 1}, {"methods", methods_for(grant.scopes, audio_discover)},
@@ -1796,18 +2262,20 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                 {"pcmBytes", number(AudioJobs::pcm_limit)}, {"maxSeconds", int(render_max_seconds)},
                 {"minSampleRateHz", int(render_min_rate)}, {"maxSampleRateHz", int(render_max_rate)},
                 {"maxNoteFrames", number(render_max_note_frames)}, {"maxWaveformBins", int(max_waveform_bins)},
-                {"maxListeningSegments", int(listening_max_segments)}})},
+                {"maxListeningSegments", int(listening_max_segments)},
+                {"maxTableRows", int(listening_table_max_rows)}, {"maxTableSections", int(listening_table_max_sections)},
+                {"maxTableCells", int(listening_table_max_cells)}, {"maxTableSeconds", int(wave_export_max_seconds)}})},
             {"listening", listening_discovery()},
             {"checkpointRequires", scope_list(project_read | scope_for("history.read") | audio_render_scope)},
             {"candidateRequires", scope_list(project_read | project_write | audio_render_scope)}}));
 
     const auto& owner = grant.client.ticket;
     const auto kind = r.method < analysis_submit ? AudioJobKind::render : AudioJobKind::analysis;
-    if (r.method == render_submit || r.method == analysis_submit) {
+    if (r.method == render_submit || r.method == analysis_submit || r.method == analysis_tracks) {
         if (r.candidate && !(grant.scopes & project_write))
             throw missing_scope("project.write", grant.scopes, "Candidate validation requires project.write");
-        if (!r.stem_tracks.empty() && !(grant.scopes & audio_render_scope))
-            throw missing_scope("audio.render", grant.scopes, "Stem analysis also requires audio.render");
+        if ((!r.stem_tracks.empty() || r.method == analysis_tracks) && !(grant.scopes & audio_render_scope))
+            throw missing_scope("audio.render", grant.scopes, "Measuring tracks also requires audio.render");
         if (r.id == grant.last_audio && r.raw == grant.audio_request && !grant.audio_response.isVoid())
             return grant.audio_response;
         if (r.id <= grant.last_audio) throw LiveError{"duplicate_request", "Audio submission ID was already used"};
@@ -1828,19 +2296,45 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                     source.checkpoint = r.checkpoint;
                     if (r.candidate) {
                         Session isolated(std::move(project), state.devices);
+                        r.resolve_names([&](std::span<const Command> commands) { return isolated.preview(0, commands, creation_limit); });
                         source.project = isolated.preview(0, r.commands, creation_limit).state.project;
                         source.candidate = platform::LocalPipe::random_id();
                     } else source.project = std::make_shared<const Project>(std::move(project));
                 } else if (r.candidate) {
+                    r.resolve_names([&](std::span<const Command> commands) {
+                        load_offered(state, commands);
+                        return state.preview(commands, r.base, creation_limit);
+                    });
                     load_offered(state, r.commands);
                     source.project = state.preview(r.commands, r.base, creation_limit).state.project;
                     source.candidate = platform::LocalPipe::random_id();
                 }
                 auto config = r.render_config;
                 config.domain = &transport.domain();
+                if (r.section) config.range = section_range(*source.project, *r.section);
                 admitted = audio.submit_render(owner, platform::LocalPipe::random_id(), std::move(source), config);
+            } else if (r.method == analysis_tracks) {
+                state.require_synchronized();
+                if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+                auto config = r.render_config;
+                config.domain = &transport.domain();
+                if (r.section) config.range = section_range(*state.view.project, *r.section);
+                admitted = audio.submit_table(owner, platform::LocalPipe::random_id(),
+                                              {state.view.project, session_id, r.base, {}}, config, r.table);
             } else {
                 auto listening = r.listening;
+                auto config = r.analysis_config;
+                if (r.section) {
+                    // The section of the rendered project, in frames of that render.
+                    const auto source = audio.render_project(owner, r.audio_id);
+                    const auto& render = *audio.status(owner, r.audio_id, AudioJobKind::render).render;
+                    const auto ticks = section_range(*source, *r.section);
+                    if (ticks.start < render.ticks.start || ticks.end > render.ticks.end)
+                        throw Error(ErrorCode::invalid, "The section \"" + *r.section + "\" is outside this render");
+                    const TempoIndex tempo(source->tempos, render.sample_rate);
+                    config.range = FrameRange{tempo.frame(ticks.start).value - render.start_frame,
+                                              std::min(tempo.frame(ticks.end).value - render.start_frame, render.frames)};
+                }
                 if (!r.stem_tracks.empty()) {
                     // Stems are new renders: each one is the source project as a validated candidate with only
                     // that track soloed, so it plays through its own inserts, groups and master.
@@ -1859,7 +2353,7 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                         listening.stems.push_back({track.value, found->name, std::move(project)});
                     }
                 }
-                admitted = audio.submit_analysis(owner, platform::LocalPipe::random_id(), r.audio_id, r.analysis_config,
+                admitted = audio.submit_analysis(owner, platform::LocalPipe::random_id(), r.audio_id, config,
                                                  std::move(listening));
             }
             grant.audio_response = reply(describe_job(admitted));

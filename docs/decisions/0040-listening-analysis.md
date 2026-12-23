@@ -1,6 +1,6 @@
 # ADR-040 | Listening analysis for agents
 
-Status: accepted by the owner on December 20, 2026 for ANALYSIS-001 ([issue #43](https://github.com/gabrielezed/kj-daw/issues/43)). Increment 1 integrated: analyzers, bar segments and A/B comparison in headless, live `analysis.submit` and MCP `kj_analyze_audio`. Increment 2 integrated: stems in headless, live and MCP, and streamed analysis of long production renders in headless.
+Status: accepted by the owner on December 20, 2026 for ANALYSIS-001 ([issue #43](https://github.com/gabrielezed/kj-daw/issues/43)). Increment 1 integrated: analyzers, bar segments and A/B comparison in headless, live `analysis.submit` and MCP `kj_analyze_audio`. Increment 2 integrated: stems in headless, live and MCP, and streamed analysis of long production renders in headless. [ADR-056](0056-track-table.md) adds the table of tracks by sections, streamed in live sessions too.
 
 **Context.** An agent can render a revision or a candidate and read peak, RMS, rail counts and 256 waveform bins per channel ([render and analysis](../engineering/render-analysis.md)). It cannot read loudness, frequency balance, stereo image, dynamics or how tracks overlap, so mix decisions are guesses. The [Black Voltage failure](../verification/black-voltage-listening-failure.md) showed that clean levels say nothing about whether music works; measurements will not replace listening either, but they let an agent check that a mix move did what it intended. Spec 14 already asks for algorithm IDs, versions, units, bounded results and documented tolerances.
 

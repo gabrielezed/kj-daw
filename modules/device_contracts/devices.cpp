@@ -5,12 +5,13 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <sstream>
 #include <unordered_set>
 
 namespace kj {
 namespace {
 constexpr const char* invalid_parameter_encoding =
-    "Invalid device parameter encoding; expected b:0, b:1, i:<integer> or f:<decimal>";
+    "Invalid device parameter encoding; expected b:0, b:1, i:<integer>, f:<decimal> or a number with its unit";
 
 template<class T>
 T number(std::string_view text) {
@@ -74,6 +75,70 @@ ParameterValue decode_parameter(std::string_view text) {
     throw Error(ErrorCode::format, invalid_parameter_encoding);
 }
 
+std::optional<ParameterQuantity> decode_quantity(std::string_view text) {
+    const auto digits = text.starts_with('-') ? text.substr(1) : text;
+    if (digits.empty() || ((digits.front() < '0' || digits.front() > '9') && digits.front() != '.')) return {};
+    double number{};
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), number);
+    if (parsed.ec != std::errc{} || !std::isfinite(number)) return {};
+    const auto unit = text.substr(static_cast<std::size_t>(parsed.ptr - text.data()));
+    if (unit.empty() || unit.size() > 16) return {};
+    return ParameterQuantity{number, std::string(unit)};
+}
+
+ParameterValue resolve_quantity(const ParameterDescriptor& descriptor, const ParameterQuantity& quantity) {
+    const auto lower = [](std::string_view text) {
+        std::string result(text);
+        for (auto& c : result) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return result;
+    };
+    if (descriptor.unit.empty() || (descriptor.kind != ParameterKind::continuous && descriptor.kind != ParameterKind::integer))
+        throw Error(ErrorCode::invalid, "This parameter takes no unit");
+    const auto expected = lower(descriptor.unit), given = lower(quantity.unit);
+    auto number = quantity.number;
+    if ((expected == "hz" && given == "khz") || (expected == "ms" && given == "s")) number *= 1000;
+    else if (given != expected && !(given == "db" && expected.starts_with("db")))
+        throw Error(ErrorCode::invalid, "This parameter is in " + std::string(descriptor.unit));
+    if (!(number >= descriptor.minimum && number <= descriptor.maximum)) {
+        std::ostringstream message;
+        message << "This parameter ranges from " << descriptor.minimum << " to " << descriptor.maximum << ' ' << descriptor.unit;
+        throw Error(ErrorCode::invalid, message.str());
+    }
+    if (descriptor.kind == ParameterKind::continuous) return number;
+    if (number != std::round(number)) throw Error(ErrorCode::invalid, "This parameter takes whole numbers");
+    return static_cast<std::int32_t>(number);
+}
+
+double scale_position(ParameterScale scale, double minimum, double maximum, double value) noexcept {
+    if (!(minimum < maximum)) return 0;
+    if (scale == ParameterScale::logarithmic) return std::log(std::max(value, minimum * 1e-3) / minimum) / std::log(maximum / minimum);
+    const auto share = (value - minimum) / (maximum - minimum);
+    return scale == ParameterScale::quadratic ? std::copysign(std::sqrt(std::abs(share)), share) : share;
+}
+
+double scale_value(ParameterScale scale, double minimum, double maximum, double position) noexcept {
+    if (scale == ParameterScale::logarithmic) return minimum * std::pow(maximum / minimum, position);
+    return minimum + (scale == ParameterScale::quadratic ? position * std::abs(position) : position) * (maximum - minimum);
+}
+
+double automation_progress(int curve, double position) noexcept {
+    if (curve == 0) return position;
+    const auto bend = curve * .08;
+    return std::expm1(bend * position) / std::expm1(bend);
+}
+
+int automation_encode(const ParameterDescriptor& descriptor, double value) {
+    return static_cast<int>(std::lround(descriptor.scale == ParameterScale::normalized
+        ? scale_position(descriptor.scale, descriptor.minimum, descriptor.maximum, value) * automation_normalized
+        : value * automation_units));
+}
+
+double automation_decode(const ParameterDescriptor& descriptor, int stored) noexcept {
+    return descriptor.scale == ParameterScale::normalized
+        ? scale_value(descriptor.scale, descriptor.minimum, descriptor.maximum, static_cast<double>(stored) / automation_normalized)
+        : static_cast<double>(stored) / automation_units;
+}
+
 void validate_parameter(const ParameterDescriptor& descriptor, const ParameterValue& value) {
     const bool type_matches = descriptor.kind == ParameterKind::boolean ? std::holds_alternative<bool>(value)
         : descriptor.kind == ParameterKind::continuous ? std::holds_alternative<double>(value)
@@ -109,6 +174,18 @@ void check_semantics(const InstrumentProvider& provider, const ParameterDescript
     };
     if (!parameter.description.empty() && !valid_name(parameter.description))
         throw Error(ErrorCode::invalid, "Invalid parameter description");
+    if (parameter.response > ParameterResponse::bend_range ||
+        (parameter.response != ParameterResponse::note &&
+         (!provider.modulation || (parameter.kind != ParameterKind::integer && parameter.kind != ParameterKind::continuous))))
+        throw Error(ErrorCode::invalid, "Invalid parameter response");
+    // A choice may carry a linear scale so that lanes saved before it became a choice keep their positions.
+    if (parameter.scale > ParameterScale::quadratic ||
+        (parameter.scale != ParameterScale::normalized &&
+         (parameter.kind == ParameterKind::boolean || !(parameter.minimum < parameter.maximum) ||
+          std::max(std::abs(parameter.minimum), std::abs(parameter.maximum)) > 1'000'000)) ||
+        (parameter.scale == ParameterScale::quadratic && parameter.kind == ParameterKind::choice) ||
+        (parameter.scale == ParameterScale::logarithmic && (parameter.kind == ParameterKind::choice || !(parameter.minimum > 0))))
+        throw Error(ErrorCode::invalid, "Invalid parameter scale");
     if (parameter.constraints.size() > 8 || parameter.active_when.size() > 8)
         throw Error(ErrorCode::invalid, "Too many parameter rules");
     for (const auto& constraint : parameter.constraints) {
@@ -160,34 +237,56 @@ void check_operations(const InstrumentProvider& provider) {
     }
 }
 
-// Bound complete discovery, including JSON escaping, independently of project overrides.
-// Leave room in the 2 MiB response for operations and the live protocol envelope.
-void check_inventory(std::span<const InstrumentProvider* const> providers) {
-    std::size_t budget = 1536 * 1024;
-    const auto charge = [&](std::size_t bytes) {
-        if (bytes > budget) throw Error(ErrorCode::limit, "Instrument discovery exceeds the session metadata budget");
-        budget -= bytes;
-    };
-    for (const auto* provider : providers) {
-        charge(8192);
-        for (const auto& field : provider->parameters) {
-            // The base charge also covers the per-parameter `automatable` flag.
-            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() +
-                              field.group.size() + field.description.size()));
-            for (const auto& condition : field.active_when) charge(48 + 2 * condition.parameter.size() + 12 * condition.values.size());
-            for (const auto& constraint : field.constraints) charge(64 + 2 * constraint.parameter.size());
-            for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
-        }
-        for (const auto& operation : provider->operations) {
-            charge(256 + 2 * (operation.id.size() + operation.label.size() + operation.description.size() +
-                              operation.preconditions.size() + provider->id.size()));
-            for (const auto fields : {operation.arguments, operation.results})
-                for (const auto& field : fields) {
-                    charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.description.size()));
-                    for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
-                }
-        }
+// An estimate of the memory and JSON text that one descriptor takes, counting escaping.
+std::size_t descriptor_bytes(const ParameterDescriptor& field) {
+    auto bytes = 320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() +
+                            field.group.size() + field.description.size());
+    for (const auto& condition : field.active_when) bytes += 48 + 2 * condition.parameter.size() + 12 * condition.values.size();
+    for (const auto& constraint : field.constraints) bytes += 64 + 2 * constraint.parameter.size();
+    for (const auto& choice : field.choices) bytes += 48 + 2 * choice.label.size();
+    return bytes;
+}
+
+std::string kibibytes(std::size_t bytes) { return std::to_string((bytes + 1023) / 1024) + " KiB"; }
+
+// Bounds what one provider may describe. The size of a discovery reply is bounded where the reply is built (ADR-060).
+std::size_t provider_bytes(const InstrumentProvider& provider) {
+    const auto name = "The plug-in \"" + std::string(provider.name) + "\" ";
+    std::size_t bytes = 8192, operations = 0;
+    for (const auto& field : provider.parameters) {
+        const auto size = descriptor_bytes(field);
+        if (size > device_max_descriptor_bytes)
+            throw Error(ErrorCode::limit, name + "describes parameter " + std::string(field.id) + " with " + kibibytes(size) +
+                                              ". One parameter can use " + kibibytes(device_max_descriptor_bytes));
+        bytes += size;
     }
+    for (const auto& operation : provider.operations) {
+        operations += 256 + 2 * (operation.id.size() + operation.label.size() + operation.description.size() +
+                                 operation.preconditions.size() + provider.id.size());
+        for (const auto fields : {operation.arguments, operation.results})
+            for (const auto& field : fields) operations += descriptor_bytes(field);
+    }
+    if (operations > device_max_descriptor_bytes)
+        throw Error(ErrorCode::limit, name + "describes its operations with " + kibibytes(operations) + ". They can use " +
+                                          kibibytes(device_max_descriptor_bytes));
+    bytes += operations;
+    if (bytes > device_max_description_bytes)
+        throw Error(ErrorCode::limit, name + "needs " + kibibytes(bytes) + " of parameter descriptions. One plug-in can use " +
+                                          kibibytes(device_max_description_bytes));
+    return bytes;
+}
+
+// `candidate` joins the providers already registered in this session.
+void check_admission(std::span<const InstrumentProvider* const> registered, const InstrumentProvider& candidate) {
+    const auto needed = provider_bytes(candidate);
+    std::size_t used = 0;
+    for (const auto* provider : registered) used += provider_bytes(*provider);
+    const auto available = device_session_description_bytes - std::min(used, device_session_description_bytes);
+    if (needed > available)
+        throw Error(ErrorCode::limit, "The plug-in \"" + std::string(candidate.name) + "\" needs " + kibibytes(needed) +
+                                          " of parameter descriptions. This session uses " + kibibytes(used) + " of " +
+                                          kibibytes(device_session_description_bytes) + ", so " + kibibytes(available) +
+                                          " are available");
 }
 }
 
@@ -208,7 +307,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
             instrument->post_note_seconds > device_max_tail_seconds ||
             !instrument->schema || instrument->parameters.size() > (instrument->sparse_parameters ? device_max_descriptors : device_max_parameters) ||
             std::ranges::count(instruments_, instrument->id, &InstrumentProvider::id) != 1 ||
-            instrument->id == audio_only_type)
+            instrument->id == audio_only_type || (instrument->modulation && instrument->create_processor))
             throw Error(ErrorCode::invalid, "Invalid instrument registration");
         std::unordered_set<std::string_view> ids;
         for (const auto& parameter : instrument->parameters) {
@@ -236,7 +335,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
         }
         validate_device_state(defaults(instrument->id));
     }
-    check_inventory(instruments_);
+    for (std::size_t i = 0; i < instruments_.size(); ++i) check_admission(std::span(instruments_).first(i), *instruments_[i]);
     if (!default_.empty() && !find(default_)) throw Error(ErrorCode::invalid, "Default instrument is unavailable");
     if (!historical_.type.empty()) {
         const auto* provider = find(historical_.type);
@@ -316,8 +415,7 @@ void DeviceCatalog::admit_effect(std::shared_ptr<const InstrumentProvider> provi
         throw Error(ErrorCode::limit, "This session supports up to 64 additional effect registrations");
     auto inventory = instruments_;
     inventory.insert(inventory.end(), processor_effects_.begin(), processor_effects_.end());
-    inventory.push_back(provider.get());
-    check_inventory(inventory);
+    check_admission(inventory, *provider);
     processor_effects_.reserve(processor_effects_.size() + 1);
     owned_effects_.push_back(std::move(provider));
     processor_effects_.push_back(owned_effects_.back().get());
@@ -364,6 +462,12 @@ const ParameterDescriptor& DeviceCatalog::effect_parameter(const DeviceState& st
     return provider_parameter(*provider, id);
 }
 
+int DeviceCatalog::effective_automation(const DeviceState& state, std::string_view parameter, int value) const {
+    const auto* provider = processor_effect(state.type);
+    return provider && provider->schema != state.schema && provider->migrate_automation
+        ? provider->migrate_automation(state.schema, parameter, value) : value;
+}
+
 std::vector<const InstrumentProvider*> DeviceCatalog::instruments() const {
     std::shared_lock lock(mutex_);
     return instruments_;
@@ -378,10 +482,9 @@ void DeviceCatalog::admit(std::shared_ptr<const InstrumentProvider> provider) {
         throw Error(ErrorCode::conflict, "This instrument identity is already registered for this session");
     if (owned_.size() == 32)
         throw Error(ErrorCode::limit, "This session supports up to 32 additional instrument registrations");
-    auto next = instruments_;
-    next.insert(next.end(), processor_effects_.begin(), processor_effects_.end());
-    next.push_back(provider.get());
-    check_inventory(next);
+    auto registered = instruments_;
+    registered.insert(registered.end(), processor_effects_.begin(), processor_effects_.end());
+    check_admission(registered, *provider);
     instruments_.reserve(instruments_.size() + 1);
     owned_.push_back(std::move(provider));
     instruments_.push_back(owned_.back().get());

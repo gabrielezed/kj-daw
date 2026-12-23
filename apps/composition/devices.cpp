@@ -6,14 +6,17 @@
 #include <kj/native/poly_synth.hpp>
 #include <kj/native/reference_sine.hpp>
 #include <kj/native/sampler.hpp>
+#include <kj/native/step_gate.hpp>
+#include <kj/native/wave_synth.hpp>
 
 namespace kj {
 DeviceCatalog make_application_devices() {
     const auto& reference = native::reference_sine();
-    DeviceCatalog devices{{&reference, &native::poly_synth(), &native::sampler()}, reference.id, native::historical_sine()};
+    DeviceCatalog devices{{&reference, &native::poly_synth(), &native::sampler(), &native::wave_synth()},
+                          reference.id, native::historical_sine()};
     devices.register_effect(native::drive());
     for (auto make : {native::gate, native::compressor, native::filter, native::equalizer, native::delay, native::reverb,
-                      native::limiter, native::distortion})
+                      native::limiter, native::distortion, native::step_gate})
         devices.admit_effect(std::make_shared<InstrumentProvider>(make()));
     return devices;
 }

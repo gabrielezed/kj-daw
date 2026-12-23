@@ -3,7 +3,11 @@
 
 #include "production_render.hpp"
 
+#include <kj/listening.hpp>
+
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <limits>
 #include <set>
 
@@ -11,84 +15,154 @@ namespace kj {
 namespace {
 
 namespace fs = std::filesystem;
-constexpr std::size_t wave_header_bytes = 44;
 constexpr std::size_t wave_buffer_bytes = 64 * 1024;
 constexpr std::uint64_t export_asset_bytes = 256 * 1024 * 1024;
 
-using WaveHeader = std::array<char, wave_header_bytes>;
+unsigned sample_bytes(WaveSamples samples) {
+    return samples == WaveSamples::pcm16 ? 2 : samples == WaveSamples::pcm24 ? 3 : 4;
+}
 
-std::uint64_t wave_data_bytes(unsigned channels, std::uint64_t frames) {
-    const auto stride = channels * 2;
-    if (frames > (std::numeric_limits<std::uint32_t>::max() - 36) / stride)
-        throw Error(ErrorCode::limit, "PCM16 export exceeds the RIFF size limit. Choose a lower rate or a shorter range.");
+std::size_t header_bytes(WaveSamples samples) { return samples == WaveSamples::float32 ? 58 : 44; }
+
+std::uint64_t wave_data_bytes(WaveSamples samples, unsigned channels, std::uint64_t frames) {
+    const auto stride = channels * sample_bytes(samples);
+    // The RIFF size also counts a pad byte after an odd data length, which only mono 24-bit could have.
+    if (frames > (std::numeric_limits<std::uint32_t>::max() - header_bytes(samples)) / stride)
+        throw Error(ErrorCode::limit, "WAV export exceeds the RIFF size limit. Choose a lower rate, fewer bits or a shorter range.");
     return frames * stride;
 }
 
-WaveHeader wave_header(unsigned rate, unsigned channels, std::uint64_t data_bytes) {
-    WaveHeader header{};
-    auto next = header.begin();
-    const auto tag = [&](std::string_view value) { next = std::ranges::copy(value, next).out; };
-    const auto little = [&](std::uint32_t value, unsigned count) {
+std::vector<char> wave_header(WaveSamples samples, unsigned rate, unsigned channels, std::uint64_t data_bytes) {
+    std::vector<char> header;
+    header.reserve(header_bytes(samples));
+    const auto tag = [&](std::string_view value) { header.insert(header.end(), value.begin(), value.end()); };
+    const auto little = [&](std::uint64_t value, unsigned count) {
         for (unsigned index = 0; index < count; ++index)
-            *next++ = static_cast<char>((value >> (index * 8)) & 0xff);
+            header.push_back(static_cast<char>((value >> (index * 8)) & 0xff));
     };
+    const auto width = sample_bytes(samples);
+    const bool floating = samples == WaveSamples::float32;
     tag("RIFF");
-    little(static_cast<std::uint32_t>(36 + data_bytes), 4);
+    little(header_bytes(samples) - 8 + data_bytes, 4);
     tag("WAVEfmt ");
-    little(16, 4);
-    little(1, 2);
+    little(floating ? 18 : 16, 4);
+    little(floating ? 3 : 1, 2);
     little(channels, 2);
     little(rate, 4);
-    little(rate * channels * 2, 4);
-    little(channels * 2, 2);
-    little(16, 2);
+    little(std::uint64_t{rate} * channels * width, 4);
+    little(channels * width, 2);
+    little(width * 8, 2);
+    if (floating) {
+        // Formats other than PCM carry an extension size and a frame count.
+        little(0, 2);
+        tag("fact");
+        little(4, 4);
+        little(data_bytes / (channels * width), 4);
+    }
     tag("data");
-    little(static_cast<std::uint32_t>(data_bytes), 4);
+    little(data_bytes, 4);
     return header;
 }
 
+// Triangular dither from a fixed seed, so the same settings always give the same file.
+class Dither {
+public:
+    double next() noexcept { return uniform() - uniform(); }
+
+private:
+    std::uint64_t state_{0x9e3779b97f4a7c15ULL};
+    double uniform() noexcept {
+        state_ ^= state_ << 13;
+        state_ ^= state_ >> 7;
+        state_ ^= state_ << 17;
+        return static_cast<double>(state_ >> 11) * 0x1.0p-53;
+    }
+};
+
 class WaveWriter {
 public:
-    WaveWriter(const OutputDestination& destination, bool replace, unsigned rate, unsigned channels,
+    WaveWriter(const OutputDestination& destination, bool replace, WaveSamples samples, unsigned rate, unsigned channels,
                std::uint64_t frames, std::size_t flush_bytes = wave_buffer_bytes)
-        : expected_(wave_data_bytes(channels, frames)), header_(wave_header(rate, channels, expected_)),
+        : samples_(samples), rate_(rate), channels_(channels), expected_(wave_data_bytes(samples, channels, frames)),
+          header_(wave_header(samples, rate, channels, expected_)),
           file_(destination, replace, expected_ + header_.size()), flush_bytes_(flush_bytes) {
         write(header_);
     }
 
     void append(std::span<const std::int16_t> pcm, std::stop_token stop) {
-        if (pcm.size() > (expected_ - received_) / 2)
-            throw Error(ErrorCode::io, "Received more PCM than the WAV header allows");
-        received_ += pcm.size() * 2;
-        for (const auto sample : pcm) {
-            const auto bits = static_cast<std::uint16_t>(sample);
-            buffer_[used_++] = static_cast<char>(bits & 0xff);
-            buffer_[used_++] = static_cast<char>(bits >> 8);
-            if (used_ == flush_bytes_) flush(stop);
+        reserve(pcm.size(), 2);
+        for (const auto sample : pcm) put(static_cast<std::uint16_t>(sample), 2, stop);
+    }
+
+    // Integer formats use the symmetric full scale of PCM16 playback and clamp after dither.
+    void append(std::span<const float> left, std::span<const float> right, Dither* dither, std::stop_token stop) {
+        const auto width = sample_bytes(samples_);
+        reserve(left.size() * 2, width);
+        const auto scale = samples_ == WaveSamples::pcm16 ? 32767.0 : 8388607.0;
+        const auto encode = [&](float sample) {
+            if (samples_ == WaveSamples::float32) return put(std::bit_cast<std::uint32_t>(sample), 4, stop);
+            if (samples_ == WaveSamples::pcm16 && !dither)
+                return put(static_cast<std::uint16_t>(quantize_pcm16(sample)), 2, stop);
+            const auto value = static_cast<double>(sample) * scale + (dither ? dither->next() : 0.0);
+            put(static_cast<std::uint32_t>(std::lround(std::clamp(value, -scale, scale))), width, stop);
+        };
+        for (std::size_t i = 0; i < left.size(); ++i) {
+            encode(left[i]);
+            encode(right[i]);
         }
     }
 
+    // Keeps only the first frames of a complete file.
+    void shorten(std::uint64_t frames, std::stop_token stop) {
+        check_received();
+        flush(stop);
+        expected_ = received_ = wave_data_bytes(samples_, channels_, frames);
+        header_ = wave_header(samples_, rate_, channels_, expected_);
+        file_.stream().seekp(0);
+        write(header_);
+        file_.shorten(expected_ + header_.size());
+    }
+
     void publish(std::stop_token stop = {}, const std::function<void()>& boundary = {}) {
-        if (received_ != expected_) throw Error(ErrorCode::io, "Received less PCM than the WAV header requires");
+        check_received();
         flush(stop);
         const auto& staged = file_.seal();
         {
             std::ifstream input(staged, std::ios::binary);
-            WaveHeader actual{};
-            if (!input.read(actual.data(), actual.size()) || actual != header_)
-                throw Error(ErrorCode::io, "Cannot validate the staged PCM16 WAV header");
+            std::vector<char> actual(header_.size());
+            if (!input.read(actual.data(), static_cast<std::streamsize>(actual.size())) || actual != header_)
+                throw Error(ErrorCode::io, "Cannot validate the staged WAV header");
         }
         check_audio_stop(stop);
         file_.publish(boundary);
     }
 
 private:
+    WaveSamples samples_;
+    unsigned rate_, channels_;
     std::uint64_t expected_, received_{};
-    WaveHeader header_;
+    std::vector<char> header_;
     AtomicFile file_;
     std::array<char, wave_buffer_bytes> buffer_;
     std::size_t flush_bytes_;
     std::size_t used_{};
+
+    void check_received() const {
+        if (received_ != expected_) throw Error(ErrorCode::io, "Received less audio than the WAV header requires");
+    }
+
+    void reserve(std::size_t samples, unsigned width) {
+        if (samples > (expected_ - received_) / width)
+            throw Error(ErrorCode::io, "Received more audio than the WAV header allows");
+        received_ += samples * width;
+    }
+
+    void put(std::uint32_t bits, unsigned width, const std::stop_token& stop) {
+        for (unsigned index = 0; index < width; ++index) {
+            buffer_[used_++] = static_cast<char>((bits >> (index * 8)) & 0xff);
+            if (used_ == flush_bytes_) flush(stop);
+        }
+    }
 
     void write(std::span<const char> bytes) {
         if (!file_.stream().write(bytes.data(), static_cast<std::streamsize>(bytes.size())))
@@ -154,6 +228,57 @@ std::size_t schedule_bytes(const ProductionRender& render) {
 
 } // namespace
 
+std::string_view wave_samples_name(WaveSamples samples) noexcept {
+    return samples == WaveSamples::pcm16 ? "pcm16" : samples == WaveSamples::pcm24 ? "pcm24" : "float32";
+}
+
+std::string_view wave_tail_name(WaveTail tail) noexcept {
+    return tail == WaveTail::full ? "full" : tail == WaveTail::trim ? "trim" : tail == WaveTail::cut ? "cut" : "auto";
+}
+
+WaveSamples parse_wave_samples(std::string_view name) {
+    for (const auto samples : {WaveSamples::pcm16, WaveSamples::pcm24, WaveSamples::float32})
+        if (name == wave_samples_name(samples)) return samples;
+    throw Error(ErrorCode::invalid, "Sample format must be pcm16, pcm24 or float32");
+}
+
+WaveTail parse_wave_tail(std::string_view name) {
+    for (const auto tail : {WaveTail::automatic, WaveTail::full, WaveTail::trim, WaveTail::cut})
+        if (name == wave_tail_name(tail)) return tail;
+    throw Error(ErrorCode::invalid, "Tail must be auto, full, trim or cut");
+}
+
+void validate_wave_options(const WaveExportOptions& options, bool production_stereo) {
+    if (options.dither && options.samples == WaveSamples::float32)
+        throw Error(ErrorCode::invalid, "Dither applies to 16-bit and 24-bit files only");
+    if (options.silence_db < wave_silence_min_db || options.silence_db > wave_silence_max_db)
+        throw Error(ErrorCode::invalid, "The silence threshold must lie between " + std::to_string(wave_silence_min_db) +
+                    " and " + std::to_string(wave_silence_max_db) + " dBFS");
+    if (!production_stereo && (options.samples != WaveSamples::pcm16 || options.dither || options.tail != WaveTail::automatic))
+        throw Error(ErrorCode::invalid, "Sample format, dither and tail options require a stereo render");
+}
+
+std::string describe_wave_options(const WaveExportOptions& options) {
+    std::string text = options.samples == WaveSamples::pcm16 ? "16-bit PCM" :
+                       options.samples == WaveSamples::pcm24 ? "24-bit PCM" : "32-bit float";
+    if (options.dither) text += ", dithered";
+    if (options.tail == WaveTail::full) text += ", with its full tail";
+    if (options.tail == WaveTail::trim) text += ", stops when silent (" + std::to_string(options.silence_db) + " dBFS)";
+    if (options.tail == WaveTail::cut) text += ", cut at the end";
+    return text;
+}
+
+WaveEstimate estimate_wave(const Project& project, const RenderConfig& config, const WaveExportOptions& options) {
+    const TempoIndex timing{project.tempos, config.sample_rate};
+    const auto extent = playback_extent(project);
+    const auto ticks = config.range.value_or(TickRange{{}, extent});
+    require_render_extent(ticks, extent);
+    const auto frames = timing.frame(ticks.end).value - timing.frame(ticks.start).value;
+    return {frames, wave_data_bytes(options.samples, 2, frames) + header_bytes(options.samples),
+            options.tail == WaveTail::full || options.tail == WaveTail::trim ||
+                (options.tail == WaveTail::automatic && !config.range)};
+}
+
 bool ExportControl::cancel() noexcept {
     auto expected = State::active;
     if (!state_.compare_exchange_strong(expected, State::cancelled)) return false;
@@ -181,7 +306,9 @@ WaveDestination select_wave_destination(const fs::path& path, const fs::path& so
 
 WaveExportResult export_wave(const Project& project, const RenderConfig& config, const DeviceCatalog& devices,
                              const WaveDestination& target, bool replace, ExportControl& control,
-                             const std::function<void(ExportProgress)>& progress, ExportBuffering buffering) {
+                             const std::function<void(ExportProgress)>& progress, ExportBuffering buffering,
+                             const WaveExportOptions& options) {
+    validate_wave_options(options, config.production_stereo);
     if (buffering.block_frames == 0 || buffering.block_frames > playback_block ||
         buffering.wave_buffer_bytes < 2 || buffering.wave_buffer_bytes > wave_buffer_bytes ||
         buffering.wave_buffer_bytes % 2 != 0)
@@ -207,7 +334,7 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
         notify(ExportStage::rendering);
         const auto signal = render_signal(project, config, devices, stop);
         const auto frames = signal.audio.frame_count();
-        WaveWriter writer(destination, replace, config.sample_rate, 1, frames, buffering.wave_buffer_bytes);
+        WaveWriter writer(destination, replace, WaveSamples::pcm16, config.sample_rate, 1, frames, buffering.wave_buffer_bytes);
         writer.append(signal.audio.mono, stop);
         notify(ExportStage::finalizing, frames, frames);
         writer.publish(stop, publish);
@@ -215,25 +342,68 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
                 signal.over_range_samples, 0, 0, 0, wave_buffer_bytes};
     }
     const auto assets = check_asset_budget(project, stop);
-    const auto render = prepare_production_render(project, config, devices, false, stop);
+    auto settings = config;
+    if (options.tail != WaveTail::automatic) settings.tail = options.tail != WaveTail::cut;
+    const auto render = prepare_production_render(project, settings, devices, false, stop);
     const auto frames = render.end - render.start;
-    WaveWriter writer(destination, replace, config.sample_rate, 2, frames, buffering.wave_buffer_bytes);
+    WaveWriter writer(destination, replace, options.samples, config.sample_rate, 2, frames, buffering.wave_buffer_bytes);
     notify(ExportStage::rendering, 0, frames);
-    std::uint64_t completed{}, last_report{};
-    const auto levels = process_production_render(render, buffering.block_frames, stop, [&](auto pcm) {
-        writer.append(pcm, stop);
-        completed += pcm.size() / 2;
+    WaveExportResult result{config.sample_rate, 2, frames, render.start, render.work, 0, 0,
+            render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
+            sizeof(MixScratch) + playback_block * 2 * (sizeof(float) + sizeof(std::int16_t)),
+            assets.decoded, assets.encoded, render.mix.latency, render.plan.effect_tail, render.plan.effect_tail_truncated};
+    result.options = options;
+    std::optional<ListeningStream> listening;
+    if (options.measure) {
+        const std::array analyzers{&listening_analyzer("loudness")};
+        listening.emplace(analyzers, config.sample_rate, 2);
+    }
+    Dither dither;
+    const auto threshold = std::pow(10.0, options.silence_db / 20.0);
+    std::uint64_t completed{}, last_report{}, sounding_end{};
+    std::array<std::int16_t, playback_block * 2> pcm;
+    process_production_mix(render, buffering.block_frames, stop, [&](std::span<const float> left, std::span<const float> right) {
+        writer.append(left, right, options.dither ? &dither : nullptr, stop);
+        for (std::size_t i = 0; i < left.size(); ++i) {
+            const double l = std::abs(left[i]), r = std::abs(right[i]);
+            result.left_over_range += l > 1.0;
+            result.right_over_range += r > 1.0;
+            result.left_peak = std::max(result.left_peak, l);
+            result.right_peak = std::max(result.right_peak, r);
+            if (std::max(l, r) >= threshold) sounding_end = completed + i + 1;
+        }
+        if (listening) {
+            for (std::size_t i = 0; i < left.size(); ++i) {
+                pcm[2 * i] = quantize_pcm16(left[i]);
+                pcm[2 * i + 1] = quantize_pcm16(right[i]);
+            }
+            listening->feed(std::span(pcm).first(left.size() * 2));
+        }
+        completed += left.size();
         if (completed - last_report >= 4096 || completed == frames) {
             notify(ExportStage::rendering, completed, frames);
             last_report = completed;
         }
     });
     notify(ExportStage::finalizing, frames, frames);
+    if (options.tail == WaveTail::trim) {
+        // A silent render has no end to find, so it keeps the length of its range.
+        const auto kept = std::min(frames, sounding_end ? sounding_end + std::uint64_t{config.sample_rate} * wave_trim_hold_ms / 1000 :
+                                                          render.plan.timing.frame(render.ticks.end).value - render.start);
+        if (kept < frames) writer.shorten(kept, stop);
+        result.trimmed_frames = frames - kept;
+        result.frames = kept;
+    }
+    if (listening) {
+        for (const auto& measure : listening->finish({}).whole) {
+            if (measure.name == "loudness.integratedLufs") result.loudness_lufs = measure.value;
+            // The analyzer hears clamped audio. A float file can peak above full scale.
+            if (measure.name == "loudness.truePeakDbtp" && measure.value)
+                result.true_peak_dbtp = std::max(*measure.value, 20 * std::log10(std::max(result.left_peak, result.right_peak)));
+        }
+    }
     writer.publish(stop, publish);
-    return {config.sample_rate, 2, frames, render.start, render.work, levels.left_over, levels.right_over,
-            render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
-            sizeof(MixScratch) + playback_block * 2 * (sizeof(float) + sizeof(std::int16_t)),
-            assets.decoded, assets.encoded, render.mix.latency, render.plan.effect_tail, render.plan.effect_tail_truncated};
+    return result;
 }
 
 void save_wave(const fs::path& path, const OfflineAudio& audio) {
@@ -245,7 +415,7 @@ void save_wave(const fs::path& path, const OfflineAudio& audio) {
         throw Error(ErrorCode::limit, "Invalid retained wave size or sample rate");
     const OutputDestination destination(path);
     protect_project(destination);
-    WaveWriter writer(destination, true, audio.sample_rate, audio.channels(), audio.frame_count());
+    WaveWriter writer(destination, true, WaveSamples::pcm16, audio.sample_rate, audio.channels(), audio.frame_count());
     writer.append(samples, {});
     writer.publish();
 }

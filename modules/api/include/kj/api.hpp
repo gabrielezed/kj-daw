@@ -4,10 +4,14 @@
 
 #include <functional>
 #include <iosfwd>
+#include <map>
+#include <string>
+#include <string_view>
 
 namespace kj {
 
 inline constexpr unsigned api_version = 1;
+inline constexpr std::size_t max_record_automation_points = 128;
 
 // Durable history operations live outside the musical command batch. Each wire
 // request also carries a working revision, and all except context pin the history token.
@@ -35,15 +39,38 @@ inline constexpr HistoryOperation history_operations[]{
 };
 
 std::vector<Command> read_batch(std::istream& stream);
+// ADR-059: a record such as `$lead = tracks.add "Lead"` names what it creates, and later ID fields take `$lead`.
+// The field's type picks the ID, so one name serves for a clip and for its source.
+using BatchNames = std::map<std::string, std::uint64_t>;
+using PreviewBatch = std::function<EditResult(std::span<const Command>)>;
+struct NamedBatch {
+    std::vector<Command> commands;
+    BatchNames names; // The first ID each named command created.
+};
+bool valid_batch_name(std::string_view) noexcept;
+bool batch_uses_names(std::string_view batch);
+// `preview` tries commands on the project that the batch will change, without changing it.
+NamedBatch read_named_batch(const std::string& batch, const PreviewBatch& preview);
+void write_batch_names(std::ostream&, const BatchNames&);
 // Names the command that failed while a decoded batch was applied. Other errors are returned unchanged.
 Error locate_error(const Error&, std::span<const Command>);
 enum class Discovery { legacy, timing, production, devices, assets, patterns, routing };
-void write_discovery(std::ostream&, const DeviceCatalog& = empty_device_catalog, Discovery = Discovery::timing);
-void write_instrument_types(std::ostream&, const DeviceCatalog&, bool legacy = false, bool include_audio = false);
+// Without a budget every device is described in full. A bounded transport passes the bytes it can spend on device
+// types: devices that do not fit keep their identity, with `parameterCount` and `parametersOmitted` instead of
+// their parameters and operations (ADR-060). write_device_description reads those one device at a time.
+inline constexpr std::size_t unlimited_device_budget = static_cast<std::size_t>(-1);
+void write_discovery(std::ostream&, const DeviceCatalog& = empty_device_catalog, Discovery = Discovery::timing,
+                     std::size_t device_budget = unlimited_device_budget);
+void write_instrument_types(std::ostream&, const DeviceCatalog&, bool legacy = false, bool include_audio = false,
+                            std::size_t device_budget = unlimited_device_budget);
+// One loaded instrument or effect with its operations and a page of the parameters whose ID or label contains
+// `filter`, ignoring ASCII case. A page also ends at device_page_bytes: follow nextOffset.
+inline constexpr std::size_t device_page_limit = 128;
+inline constexpr std::size_t device_page_bytes = 1024 * 1024;
+void write_device_description(std::ostream&, const DeviceCatalog&, std::string_view type, std::size_t offset = 0,
+                              std::size_t limit = device_page_limit, std::string_view filter = {});
 void write_instrument_state(std::ostream&, const DeviceCatalog&, const DeviceState&, bool legacy = false,
                             bool include_audio = false);
-// `effect` selects processor-effect automation capability; instrument parameters are not automatable.
-void write_parameters(std::ostream&, const InstrumentProvider&, bool effect = false);
 // The stored configuration of a retained processor insert, for queries.
 void write_effect_state(std::ostream&, const DeviceState&);
 void write_audio_asset(std::ostream&, const AudioAsset&);
@@ -60,6 +87,6 @@ void write_item_levels(std::ostream&, const Project&, const AudioRegion&);
 void write_project_item_levels(std::ostream&, const Project&);
 void write_asset_page(std::ostream&, const Snapshot&, AudioAssetId after, std::size_t limit);
 // Writes the live-transaction receipt shape (revision, changed and created IDs) for CLI apply and preview --report.
-void write_edit_receipt(std::ostream&, Revision base, const EditResult&, bool preview = false);
+void write_edit_receipt(std::ostream&, Revision base, const EditResult&, bool preview = false, const BatchNames* = nullptr);
 
 } // namespace kj

@@ -70,6 +70,10 @@ public:
             set(e, "type", json_text(insert.type));
             set(e, "value", number(insert.value));
             set(e, "bypass", boolean(insert.bypass));
+            if (!insert.state.type.empty()) {
+                set(e, "key", number(insert.key.channel));
+                set(e, "keyPre", boolean(insert.key.pre));
+            }
             if (insert.state != DeviceState{}) device(e, "state.", insert.state);
         }
     }
@@ -77,7 +81,14 @@ public:
     void automation(const std::string& owner, const std::vector<Automation>& lanes) {
         for (const auto& lane : lanes) {
             auto& e = add("automation", owner + "/automation:" + number(lane.slot.value) + ':' + lane.parameter);
-            for (const auto& point : lane.points) set(e, "at." + number(point.at.value), number(point.value));
+            points(e, lane.points);
+        }
+    }
+
+    static void points(ProjectEntity& entity, const std::vector<AutomationPoint>& list) {
+        for (const auto& point : list) {
+            set(entity, "at." + number(point.at.value), number(point.value));
+            if (point.curve) set(entity, "curve." + number(point.at.value), number(point.curve));
         }
     }
 
@@ -117,6 +128,12 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "numerator", number(meter.meter.numerator));
         Builder::set(e, "denominator", number(meter.meter.denominator));
     }
+    for (const auto& marker : project.markers) {
+        auto& e = b.add("marker", "marker:" + number(marker.id.value));
+        Builder::set(e, "name", json_text(marker.name));
+        Builder::set(e, "start", number(marker.start.value));
+        Builder::set(e, "length", number(marker.length.value));
+    }
     for (const auto& asset : project.assets) {
         auto& e = b.add("asset", "asset:" + number(asset.id.value));
         Builder::set(e, "name", json_text(asset.name));
@@ -138,6 +155,10 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
             Builder::set(n, "duration", number(note.data.duration.value));
             Builder::set(n, "pitch", number(note.data.pitch));
             Builder::set(n, "velocity", number(note.data.velocity));
+        }
+        for (const auto& lane : source.controls) {
+            auto& c = b.add("control", "source:" + number(source.id.value) + "/control:" + control_name(lane.control));
+            b.points(c, lane.points);
         }
     }
     for (std::size_t i = 0; i < project.tracks.size(); ++i) {
@@ -178,6 +199,8 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
             Builder::set(r, "colour", number(std::uint64_t{region.colour}));
             Builder::set(r, "group", number(std::uint64_t{region.group}));
             Builder::set(r, "takeGain", number(region.take_gain));
+            Builder::set(r, "stretch", number(std::uint64_t{region.stretch}));
+            Builder::set(r, "pitch", number(region.pitch));
             Builder::set(r, "take", number(std::uint64_t{region.take}));
             for (std::size_t t = 0; t < region.takes.size(); ++t) {
                 const auto& take = region.takes[t];

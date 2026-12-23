@@ -1,9 +1,13 @@
 #include <kj/project.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <map>
+#include <queue>
 #include <set>
+#include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace kj {
@@ -83,6 +87,28 @@ bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
     });
 }
 
+std::string control_name(unsigned control) {
+    return control == control_pitch_bend ? "pitch-bend" : control == control_pressure ? "pressure" : "cc" + std::to_string(control);
+}
+
+std::optional<int> control_rest(unsigned control) noexcept {
+    if (control == 11) return 127;
+    if (control == control_pitch_bend || control == control_pressure || control == 1 || (control >= 64 && control <= 69)) return 0;
+    return {};
+}
+
+std::optional<unsigned> decode_control(std::string_view name) noexcept {
+    if (name == "pitch-bend") return control_pitch_bend;
+    if (name == "pressure") return control_pressure;
+    if (!name.starts_with("cc")) return {};
+    name.remove_prefix(2);
+    unsigned number{};
+    const auto parsed = std::from_chars(name.data(), name.data() + name.size(), number);
+    if (parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size() || number > max_controller ||
+        (name.size() > 1 && name.front() == '0')) return {};
+    return number;
+}
+
 const MidiSource& source_of(const Project& project, const MidiClip& clip) {
     if (const auto* source = find_source(project, clip.source)) return *source;
     throw Error(ErrorCode::missing, "MIDI placement references a missing source");
@@ -101,15 +127,101 @@ Tick region_end(const Project& project, const AudioRegion& region) {
     const auto* asset = find_asset(project, region.asset);
     if (!asset || asset->metadata.rate == 0) return region.start;
     const TempoIndex clock(project.tempos, asset->metadata.rate);
-    const auto end = clock.frame(region.start).value + region.frames;
+    const auto end = clock.frame(region.start).value + played_frames(region);
     auto tick = clock.tick({end});
     if (clock.frame(tick).value < end && tick.value < max_tick) ++tick.value;
     return tick;
 }
 
+std::uint32_t tape_stretch(int cents) {
+    return static_cast<std::uint32_t>(std::lround(unit_stretch * std::pow(2.0, -cents / 1200.0)));
+}
+
 const Pattern* find_pattern(const Project& project, PatternId id) {
     const auto found = std::ranges::lower_bound(project.patterns, id, {}, &Pattern::id);
     return found == project.patterns.end() || found->id != id ? nullptr : &*found;
+}
+
+const Marker& find_section(const Project& project, std::string_view name) {
+    const auto quoted = '"' + std::string(name) + '"';
+    const auto found = std::ranges::find(project.markers, name, &Marker::name);
+    if (found == project.markers.end()) throw Error(ErrorCode::missing, "No section is named " + quoted);
+    if (std::ranges::find(std::next(found), project.markers.end(), name, &Marker::name) != project.markers.end())
+        throw Error(ErrorCode::invalid, "Several markers are named " + quoted + ". Rename them or use ticks");
+    if (found->length.value == 0)
+        throw Error(ErrorCode::invalid, "The marker " + quoted + " is a point. Give it a length to use it as a range");
+    return *found;
+}
+
+namespace {
+// Tracks and then groups, and who hears whom through outputs, sends and keys. The master hears everything last.
+struct ChannelGraph {
+    explicit ChannelGraph(const Project& project) {
+        for (const auto& track : project.tracks) channels.push_back(track.id.value);
+        for (const auto& group : project.groups) channels.push_back(group.id.value);
+        for (std::size_t i = 0; i < channels.size(); ++i) position.emplace(channels[i], i);
+        listeners.resize(channels.size());
+        for (const auto& track : project.tracks) {
+            connect(track.id.value, track.output.value);
+            connect(track.id.value, track.send.value);
+            keys(track.id.value, track.inserts);
+        }
+        for (const auto& group : project.groups) keys(group.id.value, group.inserts);
+        keys(0, project.master_inserts);
+    }
+    void connect(std::uint64_t from, std::uint64_t to) {
+        const auto source = position.find(from);
+        if (source == position.end()) throw Error(ErrorCode::invalid, "The key channel does not exist");
+        if (to) listeners[source->second].push_back(position.at(to));
+    }
+    void keys(std::uint64_t owner, const std::vector<Insert>& inserts) {
+        for (const auto& insert : inserts) if (insert.key.channel) connect(insert.key.channel, owner);
+    }
+    std::vector<std::uint64_t> channels;
+    std::unordered_map<std::uint64_t, std::size_t> position;
+    std::vector<std::vector<std::size_t>> listeners;
+};
+}
+
+std::vector<std::uint64_t> keyed_channel_order(const Project& project) {
+    const auto keyed = [](const std::vector<Insert>& inserts) {
+        return std::ranges::any_of(inserts, [](const Insert& insert) { return insert.key.channel != 0; });
+    };
+    if (!keyed(project.master_inserts) &&
+        std::ranges::none_of(project.tracks, [&](const Track& track) { return keyed(track.inserts); }) &&
+        std::ranges::none_of(project.groups, [&](const Group& group) { return keyed(group.inserts); })) return {};
+    const ChannelGraph graph(project);
+    std::vector<std::size_t> waiting(graph.channels.size());
+    for (const auto& targets : graph.listeners) for (const auto target : targets) ++waiting[target];
+    std::priority_queue<std::size_t, std::vector<std::size_t>, std::greater<>> ready;
+    for (std::size_t i = 0; i < waiting.size(); ++i) if (!waiting[i]) ready.push(i);
+    std::vector<std::uint64_t> order;
+    while (!ready.empty()) {
+        const auto next = ready.top();
+        ready.pop();
+        order.push_back(graph.channels[next]);
+        for (const auto listener : graph.listeners[next]) if (!--waiting[listener]) ready.push(listener);
+    }
+    if (order.size() != graph.channels.size())
+        throw Error(ErrorCode::invalid, "The key channel already hears this effect's channel, which would close a loop");
+    return order;
+}
+
+std::vector<std::uint64_t> key_sources(const Project& project, std::uint64_t channel) {
+    const ChannelGraph graph(project);
+    std::vector<bool> hears(graph.channels.size());
+    std::vector<std::size_t> pending;
+    if (const auto own = graph.position.find(channel); own != graph.position.end()) pending.push_back(own->second);
+    while (!pending.empty()) {
+        const auto next = pending.back();
+        pending.pop_back();
+        if (hears[next]) continue;
+        hears[next] = true;
+        pending.insert(pending.end(), graph.listeners[next].begin(), graph.listeners[next].end());
+    }
+    std::vector<std::uint64_t> sources;
+    for (std::size_t i = 0; i < hears.size(); ++i) if (!hears[i]) sources.push_back(graph.channels[i]);
+    return sources;
 }
 
 void validate(const Project& project) {
@@ -154,6 +266,7 @@ void validate(const Project& project) {
         require(ids.insert(id.value).second, "Duplicate entity ID");
     };
     SourceId prior{};
+    std::size_t control_points{};
     for (const auto& source : project.sources) {
         require(source.id > prior && source.id.value < project.next_source_id,
                 "Source IDs must be unique, ordered and below the source allocator");
@@ -166,6 +279,22 @@ void validate(const Project& project) {
                     "Note must fit in its MIDI source");
             require(note.data.pitch <= 127 && note.data.velocity > 0 &&
                     note.data.velocity <= 127, "Invalid MIDI pitch or velocity");
+        }
+        const ControlLane* before{};
+        for (const auto& lane : source.controls) {
+            require((lane.control <= max_controller || lane.control == control_pitch_bend || lane.control == control_pressure) &&
+                    (!before || before->control < lane.control) && !lane.points.empty(), "Invalid MIDI control lane");
+            before = &lane;
+            control_points += lane.points.size();
+            if (control_points > max_control_points) throw Error(ErrorCode::limit, "Too many MIDI control points");
+            const auto range = control_range(lane.control);
+            Tick last{-1};
+            for (const auto& point : lane.points) {
+                require(point.at > last && point.at < source.length, "MIDI control points must be ordered and fit in their source");
+                require(point.value >= range.first && point.value <= range.second, "MIDI control value out of range");
+                require(std::abs(point.curve) <= automation_curve_limit, "Automation curve out of range");
+                last = point.at;
+            }
         }
     }
     if (project.groups.size() > max_groups) throw Error(ErrorCode::limit, "Group limit exceeded");
@@ -181,6 +310,7 @@ void validate(const Project& project) {
                 require(insert.state.type == insert.type && insert.value == 0 && insert.state.audio_bindings.empty(),
                         "Invalid processor effect state");
             }
+            require(insert.key == InsertKey{} || (insert.key.channel != 0 && !insert.state.type.empty()), "Invalid insert key");
         }
     };
     GroupId previous{};
@@ -215,7 +345,12 @@ void validate(const Project& project) {
             require(region.start.value >= 0 && region.start.value < max_tick, "Invalid audio start");
             require(region.frames > 0 && region.offset < asset->metadata.frames &&
                     region.frames <= asset->metadata.frames - region.offset, "Audio region exceeds its asset");
-            require(region.fade_in <= region.frames && region.fade_out <= region.frames - region.fade_in,
+            require(region.stretch >= min_stretch && region.stretch <= max_stretch && region.pitch >= -max_region_pitch &&
+                    region.pitch <= max_region_pitch, "Invalid audio region stretch or pitch");
+            const auto played = played_frames(region);
+            if (played > max_audio_asset_samples / asset->metadata.channels)
+                throw Error(ErrorCode::limit, "Stretched audio exceeds the asset size limit");
+            require(region.fade_in <= played && region.fade_out <= played - region.fade_in,
                     "Audio region fades exceed the region");
             require(region.gain >= silent_gain && region.gain <= max_gain && region.colour <= 0xffffff,
                     "Invalid audio region gain or colour");
@@ -269,6 +404,7 @@ void validate(const Project& project) {
             require(source && source->length == pattern.length, "Pattern lane requires a source of the pattern length");
         }
     }
+    (void)keyed_channel_order(project);
     std::size_t lanes{}, points{};
     const auto automated = [&](const std::vector<Automation>& automation, const std::vector<Insert>& inserts, bool track) {
         std::set<std::pair<std::uint64_t, std::string_view>> targets;
@@ -284,6 +420,7 @@ void validate(const Project& project) {
             for (const auto& point : lane.points) {
                 require(point.at.value > previous.value && point.at.value < max_tick, "Automation points must be ordered ticks");
                 require(point.value >= range->first && point.value <= range->second, "Automation value out of range");
+                require(std::abs(point.curve) <= automation_curve_limit, "Automation curve out of range");
                 previous = point.at;
             }
         }
@@ -297,22 +434,35 @@ void validate(const Project& project) {
         require(pattern != nullptr, "Pattern placement references a missing pattern");
         require(valid_range(placement.start, pattern->length, max_tick), "Invalid pattern placement range");
     }
+    if (project.markers.size() > max_markers) throw Error(ErrorCode::limit, "Too many markers");
+    const Marker* prior_marker{};
+    for (const auto& marker : project.markers) {
+        check_id(marker.id);
+        require(valid_name(marker.name), "Invalid marker name");
+        require(marker.start.value >= 0 && marker.start.value < max_tick && marker.length.value >= 0 &&
+                marker.length.value <= max_tick - marker.start.value, "Invalid marker range");
+        require(!prior_marker || std::tie(prior_marker->start, prior_marker->id) < std::tie(marker.start, marker.id),
+                "Markers must be ordered by start");
+        prior_marker = &marker;
+    }
 }
 
 std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation& lane) {
     if (lane.slot.value == 0) {
         if (lane.parameter == "gain") return std::pair{silent_gain, max_gain};
         if (track && lane.parameter == "pan") return std::pair{-pan_limit, pan_limit};
+        const auto parameter = instrument_parameter(lane);
+        if (track && valid_device_id(parameter)) return std::pair{-max_automation_value, max_automation_value};
         return {};
     }
     const auto insert = std::ranges::find(chain, lane.slot, &Insert::id);
     if (insert == chain.end() || insert->state.type.empty() || lane.parameter.empty() || lane.parameter.size() > 96 ||
         std::ranges::any_of(lane.parameter, [](unsigned char c) { return c <= ' ' || c == '"'; }))
         return {};
-    return std::pair{0, automation_normalized};
+    return std::pair{-max_automation_value, max_automation_value};
 }
 
-double automation_value(const Automation& lane, Tick at) noexcept {
+double automation_value(const Automation& lane, Tick at, ParameterScale scale, double low, double high) noexcept {
     const auto& points = lane.points;
     if (points.empty()) return 0;
     const auto next = std::ranges::upper_bound(points, at.value, {}, [](const AutomationPoint& p) { return p.at.value; });
@@ -320,7 +470,8 @@ double automation_value(const Automation& lane, Tick at) noexcept {
     if (next == points.end()) return points.back().value;
     const auto& before = *std::prev(next);
     const auto t = static_cast<double>(at.value - before.at.value) / static_cast<double>(next->at.value - before.at.value);
-    return before.value + t * (next->value - before.value);
+    const auto a = scale_position(scale, low, high, before.value), b = scale_position(scale, low, high, next->value);
+    return scale_value(scale, low, high, a + automation_progress(before.curve, t) * (b - a));
 }
 
 } // namespace kj

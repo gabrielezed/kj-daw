@@ -29,6 +29,8 @@ Positions are percentages of the source frames; a value within a millionth of a 
 
 The playback rate is `sourceRate / deviceRate × 2^(semitones / 12)` with `semitones = transpose + fine / 100`, plus `pitch − root` when Follow Keyboard is on. Linear interpolation blends adjacent frames; cubic uses a Catmull-Rom spline over four frames, which passes through every source frame. Both hold the last selected frame to the exclusive end. There is no anti-aliasing low-pass stage, so upward transposition of wideband sounds can alias. With Stereo on, a two-channel sample plays each channel on its own side at unity gain, and track pan works as a balance control, as for audio items and plug-ins. With Stereo off, both channels are summed as `(L + R) / 2` and track pan places that mono result with constant power (-3 dB at centre), so switching changes the level. Mono samples always use the constant-power path. The reference mono export always hears the sum.
 
+A pitch bend adds `bend / 8192 × Bend Range` semitones, and an automation lane on transpose, fine tune or gain moves the sound while the note plays. MIDI volume (CC 7) and expression (CC 11) scale the level and the sustain pedal (CC 64) holds released notes. Every other parameter is read when a note starts ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)).
+
 One-shot playback continues to the selected end, even after note-off, and ignores the release. Note-gated stops at the earlier of the selected end or note-off plus release. Sustain loop plays to the loop end, then repeats the loop while the key is held and through the release. Loop Crossfade blends the end of the loop with the material just before the loop start, so it is limited by the distance from the region start to the loop start. The amplitude envelope is linear attack, decay to sustain, and a linear release from the level at note-off. A note whose sustain is 0 ends after attack and decay. Velocity scales the linear amplitude by `1 − s + s × velocity / 127`, where `s` is the sensitivity.
 
 With Slices above 1 and both custom markers and Slice by Velocity off, the selected region is divided into equal slices in source order. The root key plays slice 1, the next key slice 2 and so on; other keys are silent. Slices play at the root pitch plus transpose and fine tune, loop the whole slice in Sustain loop, and take the fades at their own edges.
@@ -47,10 +49,10 @@ Not available yet, because prepared notes carry no state between notes or blocks
 4. Draw a clip in the arrangement and open its piano roll to enter notes. Use **Patterns** and the existing linked duplication and **Make Unique** operations to repeat and vary phrases. Add a Poly Synth track for harmonic or melodic material.
 5. Press Play. Open **View → Mixer** to adjust gain, pan, mute and solo and observe track and master meters.
 6. Save the project. In a disposable test, move the original WAV files away, reopen the saved project, and audition or play again. Use **File → Save As…** to make a portable copy. Move or copy the resulting project with its matching `.kj-assets` companion directory.
-7. Use **File → Export Stereo WAV…** for the production mix. **Export Reference Mono WAV…** is the historical synthesis comparison profile.
+7. Use **File → Render…** for the production mix. **Export Reference Mono WAV…** is the historical synthesis comparison profile.
 8. For unavailable audio, select the affected asset in **Assets** and use **Restore…** with an exact copy of the original WAV. Assigned unavailable tracks play silently, and production rendering reports unavailable dependencies.
 
-Use **File → Open After Hours** to explore the editable [eight-bar fixture](../../tests/fixtures/after-hours/README.md).
+To explore a finished project, open a copy of the [eight-bar test fixture](../../tests/fixtures/after-hours/README.md) together with its asset directory.
 
 ## Programmatic workflow
 

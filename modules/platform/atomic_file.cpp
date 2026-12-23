@@ -64,8 +64,17 @@ void AtomicFile::check_destination() const {
         throw Error(ErrorCode::conflict, "Output changed since selection. Select the destination again.");
 }
 
-const fs::path& AtomicFile::seal() {
+void AtomicFile::shorten(std::uint64_t bytes) {
+    if (sealed_ || bytes > expected_bytes_) throw Error(ErrorCode::io, "Cannot shorten the staged file");
     stream_.close();
+    if (!stream_ || fs::file_size(payload_) != expected_bytes_)
+        throw Error(ErrorCode::io, "Staged WAV write is incomplete");
+    fs::resize_file(payload_, bytes);
+    expected_bytes_ = bytes;
+}
+
+const fs::path& AtomicFile::seal() {
+    if (stream_.is_open()) stream_.close();
     if (!stream_ || fs::file_size(payload_) != expected_bytes_)
         throw Error(ErrorCode::io, "Staged WAV write is incomplete");
     flush_project_file(payload_);

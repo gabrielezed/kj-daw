@@ -5,6 +5,7 @@
 #include <kj/render_limits.hpp>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <memory>
 #include <optional>
 #include <span>
@@ -66,6 +67,11 @@ struct ProcessorBinding {
 // Successive live schedules may own the same lane. One callback renders one schedule
 // at a time, so a lane never has two consumers, and the last schedule retires it.
 struct ProcessorLane : ProcessorLease {
+    // How this device reads automation (ADR-053). Fixed when the lane is created.
+    struct AutomationRange { std::string parameter; ParameterScale scale; double minimum, maximum; };
+    std::vector<AutomationRange> automation_ranges{}; // Only parameters with a scale.
+    unsigned schema{};
+    int (*migrate_automation)(unsigned, std::string_view, int){};
     std::uint64_t owner{};
     SlotId slot{}; // Zero is the track instrument.
     std::shared_ptr<LiveHealth> monitor;
@@ -107,13 +113,19 @@ struct ProcessorLane : ProcessorLease {
     unsigned latency{};
     std::uint64_t next{~std::uint64_t{}};
     std::uint64_t primed_version{};
+    std::uint64_t primed_events{};       // The schedule whose control values the device last received.
+    std::bitset<130> sent_controls{};    // Controls the device has received since it started.
 };
 // The schedule of one retained instrument. Events change with every note edit, the lane does not.
 struct ProcessorTrack {
     struct Event { std::uint64_t frame; ProcessorEvent message; };
     std::shared_ptr<ProcessorLane> lane;
     std::vector<Event> events;
+    std::uint64_t serial{}; // Distinguishes this schedule from the ones the device played before.
     std::uint16_t channel{};
+    // Positions in `events` of the values of each MIDI control, so that playback can start anywhere with the right ones.
+    struct Control { unsigned id; std::vector<std::uint32_t> events; };
+    std::vector<Control> controls{};
 };
 struct MusicalBoundary {
     std::uint64_t frame;
@@ -126,9 +138,11 @@ struct PreparedRegion {
     std::uint64_t begin, end;
     std::uint16_t channel;
     std::uint64_t offset{}, frames{};
-    std::uint64_t fade_in{}, fade_out{}; // Asset frames from each end, equal-power.
+    std::uint64_t fade_in{}, fade_out{}; // Played frames from each end, equal-power.
     float gain{1.0f};                    // Item gain; zero when the item is muted.
     bool reversed{};
+    // Audio prepared for a stretched or repitched region. The window then covers these samples instead of the asset's.
+    std::shared_ptr<const std::vector<float>> prepared{};
 };
 
 struct PlaybackPlan {
@@ -145,7 +159,7 @@ struct PlaybackPlan {
     std::vector<ProcessorTrack> processors{};
     std::vector<MusicalBoundary> boundaries{};
     bool looping{};
-    std::size_t processor_notes{};
+    std::size_t processor_notes{}, control_events{};
     std::vector<const EffectProvider*> effects{};
     std::vector<PreparedRegion> regions{};
     std::vector<std::shared_ptr<ProcessorLane>> effect_lanes{};
@@ -176,6 +190,7 @@ struct EffectStage {
     // ADR-031: frames of compensated delay ahead of this stage. Its musical context trails the
     // mix frame by this amount.
     std::uint64_t upstream{};
+    std::size_t key{~std::size_t{}}; // Index in MixPlan::keys, or none.
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -228,10 +243,11 @@ struct Compensation {
 
 inline constexpr std::size_t no_delay_line = ~std::size_t{};
 
-// AUTO-001: one automation lane resolved to mix frames. Linear between points, held outside.
+// AUTO-001: one automation lane resolved to mix frames. Straight or curved between points, held outside.
 struct AutomationCurve {
     std::vector<std::uint64_t> frames;
     std::vector<float> values;
+    std::vector<std::int8_t> bends{}; // Curve of the segment after each point; empty when all are straight.
     bool empty() const noexcept { return frames.empty(); }
     float at(std::uint64_t frame) const noexcept;
 };
@@ -241,9 +257,11 @@ struct AutomationCurve {
 struct ParameterAutomation {
     ProcessorLane* lane{};
     std::string parameter;
-    AutomationCurve curve; // Millionths of the normalized range.
-    std::uint64_t upstream{};
-    mutable float delivered{-1};
+    AutomationCurve curve; // Positions 0 to 1 along the parameter's scale.
+    std::uint64_t upstream{}, ahead{};
+    ParameterScale scale{};
+    double minimum{}, maximum{1};
+    mutable float delivered{-1}; // Position
     mutable std::uint64_t version{};
 };
 
@@ -255,10 +273,12 @@ struct ChannelRoute {
     // Compensation applied after the channel gain on its main output and its post-fader send.
     std::uint64_t output_delay{}, send_delay{};
     std::size_t output_line{no_delay_line}, send_line{no_delay_line};
-    // Automated channel level: centi-dB gain and permille pan curves, or the static values.
-    AutomationCurve gain_curve{}, pan_curve{};
-    float static_gain{}, static_pan{};
+    // Automation is a gain stage in series before the fader. A pan curve takes the place of the pan control.
+    AutomationCurve gain_curve{}, pan_curve{}; // Centi-dB and permille.
+    int static_gain{}, static_pan{};
     bool stereo{}, silent{};
+    bool muted{}; // By its own switch. `silent` also covers the solo of another track.
+    bool tapped{}; // Feeds a key, so it is processed even when it is silent.
     bool automated() const noexcept { return !gain_curve.empty() || !pan_curve.empty(); }
 };
 
@@ -269,6 +289,19 @@ struct GroupMix {
     std::uint64_t input_latency{}, chain_latency{}, output_delay{};
     std::size_t output_line{no_delay_line};
     AutomationCurve gain_curve{}; // Centi-dB.
+    bool tapped{};
+};
+
+struct StereoBlock { std::array<float, playback_block> left, right; };
+
+// ROUTE-002 (ADR-055): one stage's key signal. The mix copies it from the key channel, which is processed
+// first, and aligns it with the stage's input: the earlier of the two waits for the other.
+struct KeyFeed {
+    std::size_t source{~std::size_t{}}; // Track channel, or the number of channels plus the group index. None is silent.
+    bool pre{};
+    std::uint64_t delay{}, wait{}; // Frames the key waits for the input, and the input for the key.
+    std::size_t delay_line{no_delay_line}, wait_line{no_delay_line};
+    StereoBlock audio{}; // Scratch within one block.
 };
 
 struct MixPlan {
@@ -283,6 +316,10 @@ struct MixPlan {
     std::vector<std::uint16_t> compensated_channels{}; // Processed every block to advance their lines.
     AutomationCurve master_curve{}; // Centi-dB.
     std::vector<ParameterAutomation> parameters{};
+    mutable std::vector<KeyFeed> keys{};
+    // Channels and then groups, numbered as in KeyFeed::source, each after the ones it hears.
+    // Empty without keys: channels then run in order, followed by the groups.
+    std::vector<std::size_t> order{};
 };
 
 // True when both mixes delay the same edges by the same amounts, so delay state can carry over.
@@ -297,20 +334,42 @@ struct MixScratch {
     std::array<std::uint32_t, block_occurrences> voice;
     std::array<float, playback_block> mono, right;
     std::array<float, playback_block> edge_left, edge_right;
-    std::array<ProcessorEvent, 512> events;
-    struct Bus { std::array<float, playback_block> left, right; };
+    static constexpr std::size_t event_capacity = 512, control_capacity = 128;
+    std::array<ProcessorEvent, event_capacity> events;
+    using Bus = StereoBlock;
     std::array<Bus, max_groups> buses;
+    // Offline measurement: when set, receives every channel and then every group after its fader, numbered
+    // as in KeyFeed::source and before delay compensation. Live playback leaves it empty.
+    std::span<StereoBlock> outputs{};
 };
 
+// A level control being dragged. It replaces one committed mixer value until the gesture commits.
+struct LevelPreview {
+    enum class Target : std::uint8_t { none, track_gain, track_pan, send, group, master };
+    Target target{};
+    std::uint16_t index{}; // Track or group position in the mix.
+    int value{};           // Centi-dB, or permille for pan.
+};
+// Fader coefficients of the mix, without automation. Safe on the audio thread.
+StereoLevel track_level(const MixPlan&, std::size_t track, const LevelPreview& = {}) noexcept;
+float send_level(const MixPlan&, std::size_t track, const LevelPreview& = {}) noexcept;
+float group_level(const MixPlan&, std::size_t group, const LevelPreview& = {}) noexcept;
+float master_level(const MixPlan&, const LevelPreview& = {}) noexcept;
+
+// Moves the fader coefficients from earlier values to the mix, or to the preview over it.
+// Empty send and group spans start at their targets.
 struct MixRamp {
     std::span<const StereoLevel> from;
     float master_from{};
     unsigned elapsed{}, duration{};
+    std::span<const float> sends_from{}, groups_from{};
+    LevelPreview preview{};
 };
 
+// With `until`, notes and audio items end there at the latest and later ones are left out.
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
                               std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr,
-                              std::span<const ProcessorBinding> = {});
+                              std::span<const ProcessorBinding> = {}, std::optional<Tick> until = std::nullopt);
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
                                      std::stop_token, ProcessorDomain* = nullptr,
                                      std::optional<std::pair<Tick, Tick>> window = std::nullopt);
@@ -322,6 +381,8 @@ PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);
 bool same_audio_bindings(const Project&, const Project&) noexcept;
 // True when both projects request the same retained effect processors, so prepared lanes can be reused.
 bool same_effect_lanes(const Project&, const Project&);
+// False when an instrument automation change needs new prepared notes. Running processors read theirs from the mix.
+bool same_instrument_automation(const Track& earlier, const Track& current, const DeviceCatalog&);
 // True when the project still automates every parameter the mix drives, on one lane or on all of them.
 // A device keeps the last automated value, so dropping an automation needs a fresh instance.
 bool keeps_automation(const MixPlan&, const Project&, const ProcessorLane* only = nullptr);

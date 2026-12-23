@@ -50,8 +50,19 @@
 | [ADR-047](0047-windowed-render-budgets.md) | Windowed render budgets, bounded processor pre-roll and descriptive limit errors | Proposed, AUDIO-004 (#74) |
 | [ADR-048](0048-audio-only-tracks.md) | Audio-only tracks through a reserved device type | Proposed, implemented, UX-003 |
 | [ADR-049](0049-vst3-process-isolation.md) | Per-instance VST3 child, measured audio transport and fault policy | Proposed, instruments and effects implemented, PLUGIN-002 |
-| [ADR-050](0050-standard-midi-files.md) | Standard MIDI File import and export | Proposed, headless notes, tempo and meter implemented, MIDI-004 |
-| [ADR-056](0056-windows-request-notifications.md) | Windows request notifications | Proposed, #131 |
+| [ADR-050](0050-standard-midi-files.md) | Standard MIDI File import and export | Proposed, headless notes, tempo, meter and controls (ADR-058) implemented, MIDI-004 |
+| [ADR-051](0051-agent-save-and-export.md) | Save, Save As and WAV export requested by an agent and confirmed in KJ | Proposed, implemented, #78 |
+| [ADR-052](0052-named-sections.md) | Named sections, ranges by name and format 18 | Proposed, implemented, #82 |
+| [ADR-053](0053-device-parameters-in-real-units.md) | Device parameters and automation in real units, with conversion of saved projects | Proposed, implemented, #101 |
+| [ADR-054](0054-grid-effects-and-automation-shapes.md) | Musical clock for processors, step gate, synchronized delay, automation curves, repeated ranges and format 19 | Proposed, implemented, #117 |
+| [ADR-055](0055-sidechain-keys.md) | Sidechain keys for native effects, Pre/Post tap, channel order, key alignment and format 20 | Proposed, implemented, #81 |
+| [ADR-056](0056-track-table.md) | One streamed render measures every track, group and the mix per section | Accepted, ANALYSIS-001 |
+| [ADR-057](0057-region-pitch-and-stretch.md) | Independent pitch and length of audio regions, Signalsmith Stretch, format 21 | Accepted, #40 |
+| [ADR-058](0058-instrument-automation-and-midi-controls.md) | Instrument parameter lanes, pitch bend and controllers in sources, format 22 | Accepted, #80 |
+| [ADR-059](0059-project-descriptions.md) | Project descriptions as minimal edits, names inside a batch | Accepted, #83 |
+| [ADR-060](0060-device-description-budgets.md) | Separate budgets for loading plug-ins and describing them | Accepted, #150 |
+| [ADR-061](0061-render-options.md) | Render window, WAV sample formats, dither, tail and export measurements | Proposed, implemented, #148 |
+| [ADR-063](0063-windows-request-notifications.md) | Windows notifications for pending connection and import requests | Proposed, #131 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

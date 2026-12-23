@@ -15,6 +15,8 @@ inline constexpr std::size_t midi_max_file_bytes = 16u * 1024u * 1024u;
 inline constexpr std::size_t midi_max_tracks = 256u;
 inline constexpr std::size_t midi_max_events = 500'000u;
 
+// Events that KJ has no place for: program changes, key pressure, channel mode messages (controllers 120 to 127), and
+// controls that come after the last note of their track.
 struct MidiDroppedCounts {
     std::size_t controllers{};
     std::size_t pitch_bend{};
@@ -41,6 +43,7 @@ struct MidiTrackData {
     std::string name;
     Tick length;
     std::vector<NoteData> notes;
+    std::vector<ControlLane> controls{};
     bool operator==(const MidiTrackData&) const = default;
 };
 
@@ -50,6 +53,7 @@ struct ParsedMidiFile {
     std::vector<MidiTempoEvent> tempos;
     std::vector<MidiMeterEvent> meters;
     std::vector<MidiTrackData> tracks;
+    std::size_t controls{}; // Controller, pitch bend and channel pressure events kept in the tracks.
     std::size_t zero_length_notes_clamped{};
     std::size_t unterminated_notes_closed{};
     MidiDroppedCounts dropped{};
@@ -60,6 +64,7 @@ struct MidiImportReport {
     std::uint16_t ppq{};
     std::size_t imported_tracks{};
     std::size_t imported_notes{};
+    std::size_t imported_controls{};
     std::size_t imported_tempos{};
     std::size_t imported_meters{};
     std::size_t commits{};

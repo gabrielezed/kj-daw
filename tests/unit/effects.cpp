@@ -374,10 +374,11 @@ TEST_CASE("Native mix effects accept automation and clear their histories", "[au
         auto fx = provider->create_processor(state, {8000, 4096, 2, true});
         CHECK(fx->activate().latency == 0);
         for (const auto& p : provider->parameters) {
-            REQUIRE(p.automatable);
+            REQUIRE(p.automatable == (p.kind == ParameterKind::continuous));
+            REQUIRE((p.kind == ParameterKind::choice || p.scale != ParameterScale::normalized));
             REQUIRE(fx->deliver(p.id, p.initial));
         }
-        if (id == "kj.eq") REQUIRE(fx->deliver("gain", 1.0));
+        if (id == "kj.eq") REQUIRE(fx->deliver("gain", 18.0));
         std::vector<float> l(4096), r(4096);
         l[0] = id == "kj.gate" ? .001f : 1.f;
         fx->process({}, {}, l, r);

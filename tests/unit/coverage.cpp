@@ -108,7 +108,8 @@ TEST_CASE("Every registered device parameter publishes a complete programmable c
             // DEVICE-001: semantics, conditions, constraints and automation capability are published.
             CHECK_FALSE(parameter.description.empty());
             CHECK(text.find("\"description\":" + quote_text(parameter.description)) != std::string::npos);
-            CHECK(text.find("\"automatable\":false") != std::string::npos);
+            const bool follows = automatable_instrument_parameter(*provider, parameter);
+            CHECK(text.find(follows ? "\"automatable\":true" : "\"automatable\":false") != std::string::npos);
             for (const auto& condition : parameter.active_when) {
                 INFO("condition on " << condition.parameter);
                 CHECK(text.find("{\"parameter\":" + quote_text(condition.parameter) + ",\"values\":[") != std::string::npos);
@@ -132,7 +133,7 @@ TEST_CASE("Every registered device parameter publishes a complete programmable c
                     CHECK_THROWS_AS(provider->validate(broken), Error);
                 }
             }
-        CHECK(published.find("\"automation\":{\"limits\":\"Instrument parameters are not automatable yet (AUTO-001)\"}") !=
+        CHECK(published.find("\"automation\":{\"operation\":\"automation.set\",\"slot\":\"0\",\"parameter\":\"instrument:PARAMETER\"") !=
               std::string::npos);
         for (const auto& binding : provider->audio_bindings) {
             CHECK(valid_device_id(binding.id));
@@ -251,7 +252,7 @@ TEST_CASE("A complete sampler configuration round trips through public operation
         {"crossfade", std::int32_t{5}}, {"slices", std::int32_t{4}}, {"velocity-slices", true},
         {"attack", std::int32_t{10}}, {"decay", std::int32_t{20}}, {"sustain", 50.0}, {"release", std::int32_t{40}},
         {"level", -3.0}, {"velocity", std::int32_t{50}}, {"interpolation", std::int32_t{0}},
-        {"stereo", false},
+        {"stereo", false}, {"bend-range", std::int32_t{7}},
     };
     // The reference case covers every control the provider declares.
     REQUIRE(configuration.size() == native::sampler().parameters.size());
@@ -578,3 +579,23 @@ TEST_CASE("Insert operations run through inserts.invoke and the insert query", "
 }
 
 } // namespace
+
+TEST_CASE("Every registered instrument and effect can be described on its own", "[contract][coverage]") {
+    const auto catalog = make_application_devices();
+    const auto describe = [&](std::string_view type, std::string_view role, const InstrumentProvider* provider) {
+        INFO(type);
+        std::ostringstream out;
+        write_device_description(out, catalog, type);
+        const auto text = out.str();
+        CHECK(text.starts_with("{\"device\":{\"id\":\"" + std::string(type) + '"'));
+        CHECK(text.find("\"role\":\"" + std::string(role) + '"') != std::string::npos);
+        const auto count = provider ? provider->parameters.size() : 0;
+        CHECK(text.find("\"total\":" + std::to_string(count) + ",\"offset\":0,\"nextOffset\":") != std::string::npos);
+        if (!provider) return;
+        for (const auto& parameter : provider->parameters.first(std::min(count, device_page_limit)))
+            CHECK(text.find("{\"id\":\"" + std::string(parameter.id) + '"') != std::string::npos);
+    };
+    for (const auto* provider : catalog.instruments()) describe(provider->id, "instrument", provider);
+    for (const auto* provider : catalog.processor_effects()) describe(provider->id, "effect", provider);
+    for (const auto* effect : catalog.effects()) describe(effect->id, "effect", nullptr);
+}

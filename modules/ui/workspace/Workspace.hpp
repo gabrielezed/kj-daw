@@ -2,6 +2,7 @@
 
 #include "../arrangement/Arrangement.hpp"
 #include "../inspector/Inspector.hpp"
+#include "../inspector/EffectEditor.hpp"
 #include "../inspector/InstrumentEditor.hpp"
 #include "../piano_roll/PianoRoll.hpp"
 #include "../patterns/PatternLibrary.hpp"
@@ -10,8 +11,9 @@
 #include "Mixer.hpp"
 #include "FxChain.hpp"
 #include "AssetLibrary.hpp"
+#include "RenderPanel.hpp"
 #include "Versions.hpp"
-#include <kj/wave_export.hpp>
+#include "../core/WaveExportTask.hpp"
 #ifdef _WIN32
 #include "../core/LiveSession.hpp"
 #include "../core/RequestNotifications.hpp"
@@ -21,10 +23,10 @@
 namespace kj::ui {
 
 enum Action {
-    new_project = 1, open_project, save, save_as, export_wave,
+    new_project = 1, open_project, save, save_as, render_window,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
-    live_enable, live_review, live_review_import, live_revoke, live_disable, recover_project,
+    live_enable, live_review, live_review_import, live_review_file, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
@@ -32,16 +34,12 @@ enum Action {
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
-    typing_keys, record_keys, automation_lanes_view, system_notifications,
-    example_action = 1000
+    typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications
 };
-
-struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
 
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::MenuBarModel, private juce::Timer {
 public:
-    explicit Workspace(const DeviceCatalog&, juce::PropertiesFile* preferences = nullptr, bool silent_audio = false,
-                       std::span<const ExampleProject> examples = {});
+    explicit Workspace(const DeviceCatalog&, juce::PropertiesFile* preferences = nullptr, bool silent_audio = false);
     ~Workspace() override;
     void resized() override;
     void paint(juce::Graphics&) override;
@@ -57,7 +55,7 @@ public:
     bool load(const juce::File& file, bool as_copy = false);
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     void verify_export_close(Project, WaveDestination);
-    bool capture(const juce::File& folder, const juce::File& fixture);
+    bool capture(const juce::File& folder);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);
     bool verify_channel_rack(const juce::File& folder);
@@ -161,7 +159,6 @@ private:
         juce::ListBox list{"Track instruments", this};
     };
     juce::PropertiesFile* preferences;
-    std::span<const ExampleProject> examples;
     Theme theme;
     WorkspaceState state;
     Transport transport;
@@ -171,12 +168,15 @@ private:
     std::unique_ptr<SystemNotifier> notifier = make_system_notifier();
     RequestNotifications notifications{*notifier};
     juce::Component::SafePointer<juce::AlertWindow> connection_dialog, import_dialog;
-    std::string prompted_ticket, prompted_import_id;
+    std::string prompted_ticket, prompted_import_id, prompted_file_id;
     void update_notifications();
     juce::TextButton live_request{"Review Connection"};
     void show_live_request();
     void review_connection();
     void review_import();
+    void review_file();
+    void choose_file(const LiveSession::FileRequest&);
+    void decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen = {}, bool replace = false);
 #endif
     Arrangement arrangement;
     PianoRoll roll;
@@ -207,7 +207,12 @@ private:
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window;
+    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window, render_view;
+    RenderPanel* render_panel{}; // Lives in render_view while it is open.
+    RenderSettings render_settings;
+    void show_render();
+    void refresh_render();
+    void start_render();
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
     VersionsPanel* versions_panel{};
     bool keep_track_layout{};
@@ -216,12 +221,17 @@ private:
     bool version_action(const std::function<void(ProjectStorage&)>& action);
     void open_version(ProjectStorage&, const std::string& id);
     EditorSession fx_session;
+    std::unique_ptr<juce::DocumentWindow> fx_editor_window; // Panels KJ draws. Original editors own their window.
     std::uint64_t fx_owner{}, fx_editor_id{}, fx_generation{};
     SlotId fx_slot{};
     DeviceState fx_base;
     bool applying_fx{};
     void show_fx(std::uint64_t channel);
     void show_fx_editor(std::uint64_t channel, SlotId);
+    EditorSession descriptor_editor(
+        const InstrumentProvider&, const DeviceState&, std::uint64_t channel, SlotId, std::uint64_t window_id);
+    void show_fx_key();
+    juce::Component::SafePointer<EffectEditor> fx_controls; // The open editor when KJ draws it.
     void close_fx_editor();
     void refresh_fx();
     PluginHost plugin_host;
@@ -275,13 +285,7 @@ private:
     double export_fraction{-1.0};
     juce::ProgressBar export_progress{export_fraction};
     std::unique_ptr<juce::FileChooser> chooser;
-    struct ActiveExport {
-        ExportControl control;
-        std::atomic<ExportStage> stage{ExportStage::preparing};
-        std::atomic_uint64_t completed{}, total{};
-        juce::String format, estimate;
-    };
-    std::shared_ptr<ActiveExport> active_export;
+    std::shared_ptr<WaveExportTask> active_export;
     std::function<void()> close_after_export;
     std::jthread export_job;
     std::jthread asset_job;
@@ -356,6 +360,10 @@ private:
                      std::function<void(const juce::File&)> continuation);
     void export_to(const juce::File&, bool stereo = true);
     void start_wave_export(WaveDestination, bool stereo, bool replace);
+    std::shared_ptr<WaveExportTask> run_wave_export(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace,
+                                                    const WaveExportOptions& = {});
+    void confirm_replace(const WaveDestination&, std::function<void()> proceed);
+    void finish_wave_export(std::shared_ptr<WaveExportTask>);
     void cancel_wave_export();
     void update_export_progress();
     void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});

@@ -28,6 +28,16 @@ func TestRecordLimits(t *testing.T) {
 	}
 }
 
+func TestDocumentLimits(t *testing.T) {
+	long := `{"tracks":[{"name":"` + strings.Repeat("a", 2000) + `"}]}`
+	for _, records := range [][]string{{"KJ-EDIT 1", long}, {"KJ-PLAN 1", "{}", long}, {"KJ-PLAN 1", long + "\n"}, {"KJ-PLAN 1", strings.Repeat("a", 71*1024)}} {
+		c := Client{}
+		if _, e := c.call(t.Context(), "project.plan", "-", "-", "7", records, ""); e.Code() != "limit" {
+			t.Fatal("invalid document reached pipe")
+		}
+	}
+}
+
 func TestExactRevision(t *testing.T) {
 	if !validRevision("18446744073709551614") || validRevision("18446744073709551616") || validRevision("01") {
 		t.Fatal("revision must be an exact unsigned decimal string")

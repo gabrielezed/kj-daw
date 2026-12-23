@@ -52,7 +52,7 @@ async def sampler_configuration(tool, measure, base, provider, binding, assets):
     loop_first, loop_last = frames // 4, frames // 2
     wanted = {
         "start": position(first), "end": position(last), "fade-in": 2, "fade-out": 3, "reverse": True,
-        "root": 57, "tune": 3, "fine": -25, "keytrack": False, "mode": 2,
+        "root": 57, "tune": 3, "fine": -25, "bend-range": 12, "keytrack": False, "mode": 2,
         "loop-start": position(loop_first), "loop-end": position(loop_last), "crossfade": 5, "slices": 4,
         "attack": 10, "decay": 20, "sustain": 50.0, "release": 40, "level": -3.0, "velocity": 50, "interpolation": 0,
         "velocity-slices": False, "stereo": False,
@@ -153,6 +153,8 @@ async def item_state(tool, base, track, asset):
         op("audio-regions.add-take", region=region, asset=asset["id"], offset=1, select=0),
         op("audio-regions.select-take", region=region, index=1),
         op("audio-regions.set-take-gain", region=region, gain=-125),
+        op("audio-regions.set-speed", region=region, pitch=-1200),
+        op("audio-regions.set-time-pitch", region=region, stretch=1500000, pitch=-300),
     ])
     channel = next(row for row in await pages(tool, "routing", edited["revision"]) if row["id"] == track)
     item = next(row for row in channel["regions"] if row["id"] == region)
@@ -160,6 +162,7 @@ async def item_state(tool, base, track, asset):
     assert (item["asset"], item["start"], item["offsetFrames"], item["frames"]) == (asset["id"], 0, "1", str(frames)), item
     assert (item["colour"], item["group"], item["takeGain"], item["take"]) == (0x336699, 7, -125, 1), item
     assert item["takes"] == [{"asset": asset["id"], "offsetFrames": "0", "gain": 1450}], item
+    assert (item["stretch"], item["pitch"], item["playedFrames"]) == (1500000, -300, str(frames * 3 // 2)), item
     # API-009: an agent reads what Normalize Items reads and can apply the same take gain.
     levels = item["levels"]
     assert 0 < levels["peak"] <= 1 and len(levels["channels"]) == asset["channels"], levels
@@ -234,9 +237,10 @@ async def routing_entities(tool, base, track):
     """API-012: give the project one of every persistent entity before the field coverage check."""
     made = await tool("commit_transaction", base=base, operations=[
         op("groups.add", name="MCP Bus"), op("patterns.add", name="MCP Beat", length=1920),
+        op("markers.add", name="MCP Section", start=960, length=1920),
         op("sources.add", name="MCP Beat lane", length=1920), op("tracks.add", name="MCP Child"),
         op("tempo.add-point", start=7680, milliBpm=98000), op("meter.add-point", start=7680, numerator=3, denominator=4)])
-    group, pattern, child = made["created"][0], made["created"][1], made["created"][2]
+    group, pattern, child = made["created"][0], made["created"][1], made["created"][3]
     source = made["createdSources"][0]
     edited = await tool("commit_transaction", base=made["revision"], operations=[
         op("routing.output", track=track, destination=group),
@@ -247,10 +251,55 @@ async def routing_entities(tool, base, track):
         op("inserts.add", channel="0", type="kj.drive", value=150),
         op("automation.set", channel=track, slot="0", parameter="gain",
            points=[{"tick": 0, "value": -300}, {"tick": 960, "value": 0}]),
+        op("devices.assign-instrument", track=child, type="kj.poly-synth"),
+        op("automation.set", channel=child, slot="0", parameter="instrument:attack",
+           points=[{"tick": 0, "value": "5ms"}, {"tick": 960, "value": 40000, "curve": 30}]),
+        op("sources.set-control", source=source, control="pitch-bend",
+           points=[{"tick": 0, "value": 0}, {"tick": 480, "value": 8191}]),
+        op("sources.replace-control-range", source=source, control="cc64", start=0, end=960, points=[{"tick": 0, "value": 127}]),
         op("pattern-lanes.add", pattern=pattern, track=child, name="MCP Lane", source=source),
         op("pattern-placements.add", pattern=pattern, start=0),
         op("master.set-gain", gain=-150)])
     return edited["revision"]
+
+
+async def described_project(tool, base):
+    """AGENT-002: a description becomes one edit, repeats without effect and leaves the rest alone."""
+    before = await pages(tool, "routing", base)
+    description = {
+        "groups": [{"as": "$bus", "name": "Described bus", "gain": -200}],
+        "tracks": [{"as": "$lead", "name": "Described lead", "output": "$bus", "gain": -300,
+                    "instrument": {"type": "kj.poly-synth", "parameters": {"level": 250}},
+                    "inserts": [{"type": "kj.compressor", "parameters": {"threshold": "-18db"}}],
+                    "automation": [{"parameter": "gain", "points": [{"tick": 960 * i, "value": -10 * i} for i in range(200)]}]}],
+    }
+    plan = await tool("project_plan", base=base, description=description)
+    assert plan["stepCount"] == len(plan["operations"]) > 5 and plan["revision"] == base, plan
+    tracks = await pages(tool, "tracks", base)
+    assert [row["id"] for row in plan["untouched"] if row["kind"] == "track"] == [row["id"] for row in tracks], plan["untouched"]
+    # The plan is a transaction like any other.
+    preview = await tool("preview_transaction", base=base,
+                         operations=[{"name": row["name"], "fields": row["fields"]} for row in plan["operations"]])
+    assert preview["changed"], preview
+    applied = await tool("project_apply", base=base, step="Described", description=description)
+    assert applied["names"] == plan["names"] and applied["operationCount"] == plan["stepCount"], applied
+    assert (await tool("project_plan", base=applied["revision"], description=description))["operations"] == []
+    description["tracks"][0]["inserts"][0]["parameters"]["threshold"] = "-12db"
+    change = await tool("project_plan", base=applied["revision"], description=description)
+    assert [row["name"] for row in change["operations"]] == ["inserts.set-parameter"], change
+    await tool("project_plan", base=base, description=description, error="conflict")
+    await tool("project_plan", base=applied["revision"], description={"tracks": [{"name": "A", "volume": 1}]}, error="format")
+    undone = await tool("undo", base=applied["revision"])
+    assert await pages(tool, "routing", undone["revision"]) == before
+
+    # One transaction can name what it creates.
+    named = [{"name": "tracks.add", "as": "$lead", "fields": {"name": "Named"}},
+             {"name": "clips.add", "as": "$riff", "fields": {"track": "$lead", "name": "Riff", "start": 0, "length": 3840}},
+             {"name": "sources.add-notes", "fields": {"source": "$riff", "notes": [[0, 480, 60, 100]]}}]
+    preview = await tool("preview_transaction", base=undone["revision"], operations=named)
+    committed = await tool("commit_transaction", base=undone["revision"], operations=named)
+    assert committed["names"] == preview["names"] and committed["names"]["$lead"] == committed["created"][0], committed
+    return (await tool("undo", base=committed["revision"]))["revision"]
 
 
 async def run(args):
@@ -289,17 +338,21 @@ async def run(args):
 
             schema = await tool("discover_operations", assets=True)
             assert len(schema["operations"]) == 49
-            assert len((await tool("discover_operations", routing=True))["operations"]) == 105
+            # The headless routing test checks the exact registry size; here the profile must reach MCP whole.
+            names = set((await tool("discover_operations", routing=True))["operations"])
+            assert {"tracks.add", "audio-regions.glue", "automation.set", "inserts.add", "markers.remove"} <= names, names
             assert len((await tool("discover_operations", devices=True))["operations"]) == 46
             provider = next(row for row in schema["instrumentTypes"] if row["audioBindings"])
             binding = provider["audioBindings"][0]
             assert binding["category"] == "audio-asset" and binding["required"]
             assert provider["parameters"]
             # DEVICE-001: semantics, conditions, constraints and automation capability reach the agent.
-            assert all(row["description"] and row["automatable"] is False for row in provider["parameters"]), provider
-            assert "AUTO-001" in provider["automation"]["limits"]
+            assert all(row["description"] for row in provider["parameters"]), provider
+            assert provider["automation"]["parameter"] == "instrument:PARAMETER", provider["automation"]
             rows = {row["id"]: row for row in provider["parameters"]}
             if provider["id"] == "kj.sampler":
+                assert rows["tune"]["automatable"] and rows["tune"]["follows"] == "sounding-notes", rows["tune"]
+                assert rows["reverse"]["automatable"] is False, rows["reverse"]
                 assert rows["start"]["constraints"] == [{"relation": "less", "parameter": "end"}], rows["start"]
                 assert {"parameter": "mode", "values": [2]} in rows["loop-start"]["activeWhen"], rows["loop-start"]
             base = status["revision"]
@@ -360,6 +413,7 @@ async def run(args):
             current = await sampler_history(tool, measure, sampler)
             current = await item_state(tool, current, sampler["track"], assets[1])
             current = await routing_entities(tool, current, sampler["track"])
+            current = await described_project(tool, current)
             current = await glue_items(client, tool, current, assets[1])
             await step(directory, "assets-glued", app)
             # API-012: every field the desktop saved at this revision is readable through MCP.

@@ -32,11 +32,41 @@ struct MidiClip {
     bool operator==(const MidiClip&) const = default;
 };
 
+inline constexpr int max_automation_value = 1'000'000'000;
+inline constexpr std::size_t max_automation_lanes = 256, max_automation_points = 65'536;
+struct AutomationPoint {
+    Tick at;
+    int value{};
+    int curve{}; // Shape of the segment that starts here, see automation_progress().
+    bool operator==(const AutomationPoint&) const = default;
+};
+
+inline constexpr std::size_t max_control_points = 262'144; // In all sources of a project.
+// ADR-058: MIDI controls of a source. Numbers 0 to 119 are controllers.
+inline constexpr unsigned control_pitch_bend = 128, control_pressure = 129, max_controller = 119;
+inline constexpr int pitch_bend_limit = 8192;
+// "pitch-bend", "pressure" or "cc0" to "cc119".
+std::string control_name(unsigned control);
+std::optional<unsigned> decode_control(std::string_view) noexcept;
+constexpr std::pair<int, int> control_range(unsigned control) {
+    return control == control_pitch_bend ? std::pair{-pitch_bend_limit, pitch_bend_limit - 1} : std::pair{0, 127};
+}
+// The value a control has at rest, as "reset all controllers" sets it. Volume and pan have none.
+std::optional<int> control_rest(unsigned control) noexcept;
+// Points in ticks from the start of the source, with the shape of automation lanes. The first and last values hold
+// outside, for every note of this source and of no other. Values are those of MIDI, with a pitch bend from -8192 to 8191.
+struct ControlLane {
+    unsigned control{};
+    std::vector<AutomationPoint> points;
+    bool operator==(const ControlLane&) const = default;
+};
+
 struct MidiSource {
     SourceId id;
     std::string name;
     Tick length;
     std::vector<Note> notes;
+    std::vector<ControlLane> controls{}; // Ordered by control number, one lane each, none empty.
     bool operator==(const MidiSource&) const = default;
 };
 
@@ -63,6 +93,17 @@ struct PatternPlacement {
     bool operator==(const PatternPlacement&) const = default;
 };
 
+inline constexpr std::size_t max_markers = 1024;
+
+// TIME-003 (ADR-052) named arrangement section on the project timeline. Length zero is a point marker.
+struct Marker {
+    MarkerId id;
+    std::string name;
+    Tick start;
+    Tick length;
+    bool operator==(const Marker&) const = default;
+};
+
 inline constexpr int silent_gain = -6001;
 inline constexpr int min_gain = -6000;
 inline constexpr int max_gain = 1200;
@@ -78,6 +119,13 @@ struct TrackMix {
 
 inline constexpr std::size_t max_groups = 16, max_chain = 8, max_inserts = 128;
 
+// ROUTE-002: the signal that drives an effect's detector in place of its own input (ADR-055).
+struct InsertKey {
+    std::uint64_t channel{}; // Track or group ID; zero means the effect listens to itself.
+    bool pre{};              // Before the channel's fader and mute instead of after them.
+    bool operator==(const InsertKey&) const = default;
+};
+
 // A static kernel insert uses value. A retained processor effect keeps its complete
 // configuration in state, whose type equals the insert type, and ignores value.
 struct Insert {
@@ -86,27 +134,31 @@ struct Insert {
     int value{};
     bool bypass{};
     DeviceState state{};
+    InsertKey key{};
     bool operator==(const Insert&) const = default;
 };
 
 // AUTO-001 parameter automation. A lane holds breakpoints in project ticks with linear
 // interpolation between them and the first and last values held outside. Slot zero addresses
-// the channel mixer: "gain" in centi-dB and, on tracks, "pan" in permille. A nonzero slot is a
-// processor insert of the same channel and the parameter is its stable ID, with values in
-// millionths of the normalized range.
-inline constexpr int automation_normalized = 1'000'000;
-inline constexpr std::size_t max_automation_lanes = 256, max_automation_points = 65'536;
-struct AutomationPoint {
-    Tick at;
-    int value{};
-    bool operator==(const AutomationPoint&) const = default;
-};
+// the channel mixer: "gain" in centi-dB and, on tracks, "pan" in permille. With the prefix
+// "instrument:" it addresses a parameter of the track instrument (ADR-058). A nonzero slot is a
+// processor insert of the same channel and the parameter is its stable ID. Its values follow the
+// parameter's scale at the schema of the insert state: thousandths of the unit, or millionths of a
+// normalized range (ADR-053).
 struct Automation {
     SlotId slot{};
     std::string parameter;
     std::vector<AutomationPoint> points;
     bool operator==(const Automation&) const = default;
 };
+
+inline constexpr std::string_view instrument_lane_prefix = "instrument:";
+// The parameter ID when the lane drives the track instrument, or an empty view.
+constexpr std::string_view instrument_parameter(SlotId slot, std::string_view parameter) {
+    return slot.value == 0 && parameter.starts_with(instrument_lane_prefix) ? parameter.substr(instrument_lane_prefix.size())
+                                                                           : std::string_view{};
+}
+constexpr std::string_view instrument_parameter(const Automation& lane) { return instrument_parameter(lane.slot, lane.parameter); }
 
 struct Group {
     GroupId id;
@@ -132,6 +184,9 @@ struct AudioTake {
     bool operator==(const AudioTake&) const = default;
 };
 
+inline constexpr std::uint32_t unit_stretch = 1'000'000, min_stretch = unit_stretch / 4, max_stretch = unit_stretch * 4;
+inline constexpr int max_region_pitch = 2400;
+
 struct AudioRegion {
     AudioRegionId id;
     AudioAssetId asset;
@@ -151,8 +206,23 @@ struct AudioRegion {
     // Format 16 inactive takes, in order. The active take is position `take` among all takes.
     std::vector<AudioTake> takes{};
     std::uint32_t take{};
+    // Format 21 played length over source length in millionths, and pitch in cents (ADR-057). `offset` and `frames` stay
+    // a source window; fades and everything on the timeline count played frames, still at the asset's rate.
+    std::uint32_t stretch{unit_stretch};
+    int pitch{};
     bool operator==(const AudioRegion&) const = default;
 };
+
+// Frames the timeline spends on `frames` of source, and the source frames behind `played` timeline frames.
+constexpr std::uint64_t played_frames(std::uint64_t frames, std::uint32_t stretch) {
+    return stretch == unit_stretch ? frames : std::max<std::uint64_t>(1, (frames * stretch + unit_stretch / 2) / unit_stretch);
+}
+constexpr std::uint64_t played_frames(const AudioRegion& region) { return played_frames(region.frames, region.stretch); }
+constexpr std::uint64_t source_frames(std::uint64_t played, std::uint32_t stretch) {
+    return stretch == unit_stretch ? played : (played * unit_stretch + stretch / 2) / stretch;
+}
+// The stretch at which plain resampling moves the pitch by `cents`, as on tape or in a sampler.
+std::uint32_t tape_stretch(int cents);
 
 struct Track {
     TrackId id;
@@ -188,6 +258,8 @@ struct Project {
     // Inserts on the master bus, applied after group summing and before the master gain. Channel ID 0.
     std::vector<Insert> master_inserts{};
     std::vector<Automation> master_automation{};
+    // Ordered by start, then ID.
+    std::vector<Marker> markers{};
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -216,15 +288,25 @@ std::vector<ResolvedAudioAsset> resolve_device_audio(const Project&, const Instr
 // Silence needs no gain and returns 0.
 int normalization_take_gain(float peak, int target = 0) noexcept;
 bool uses_audio_asset(const Project&, AudioAssetId) noexcept;
+// Track and group IDs in an order where every channel follows the channels it hears through its input or
+// through a key. Empty when no insert has a key. Throws when a key closes a loop.
+std::vector<std::uint64_t> keyed_channel_order(const Project&);
+// Tracks and then groups that effects on a channel may use as a key without closing a loop. Zero is the master.
+std::vector<std::uint64_t> key_sources(const Project&, std::uint64_t channel);
 const MidiSource* find_source(const Project&, SourceId);
 MidiSource* find_source(Project&, SourceId);
 const MidiSource& source_of(const Project&, const MidiClip&);
 std::size_t source_uses(const Project&, SourceId);
 const Pattern* find_pattern(const Project&, PatternId);
+// The section with exactly this name. Throws missing when there is none, and invalid when the name is
+// ambiguous or belongs to a point marker, which spans no time.
+const Marker& find_section(const Project&, std::string_view name);
 // Range of an automation target, or nothing when the channel has no such parameter.
+// The structural range of a lane. Inserts and instruments accept any bounded value here; the provider's descriptor narrows it.
 std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation&);
-// Value of a lane at a tick: linear between breakpoints, held before the first and after the last.
-double automation_value(const Automation&, Tick) noexcept;
+// Value of a lane at a tick: straight or bent between breakpoints, held before the first and after the last.
+// `scale`, `low` and `high` describe a device parameter, whose values divide along its scale.
+double automation_value(const Automation&, Tick, ParameterScale scale = ParameterScale::linear, double low = 0, double high = 1) noexcept;
 // Project tick just past the last frame of the region under the project's tempo map.
 Tick region_end(const Project&, const AudioRegion&);
 

@@ -41,12 +41,14 @@ class SignalPath final : public juce::Component {
         if (position >= 0 && position < count)
             submit(MoveInsert{owner, slot, static_cast<unsigned>(position)});
     }
-    void set_send() {
-        submit(SetSend{track, destination(send), static_cast<int>(std::lround(100 * level.getValue()))});
+    SetSend send_command() {
+        return SetSend{track, destination(send), static_cast<int>(std::lround(100 * level.getValue()))};
     }
+    void set_send() { submit(send_command()); }
 public:
     std::function<void(Command, Revision)> apply;
     std::function<void()> changed;
+    std::function<void(const Command*)> preview;
     explicit SignalPath(WorkspaceState& workspace) : state(workspace) {
         for (auto* child : std::array<juce::Component*, 17>{&channel, &output, &send, &heading, &chain_title, &effects,
              &add, &remove, &up, &down, &bypass, &drop, &level, &parameter, &out_label, &send_label, &control})
@@ -74,8 +76,9 @@ public:
                 const auto prior = drag;
                 drag.reset();
                 if (cancelled || !prior || prior->generation != generation || prior->revision != base ||
-                    prior->owner != owner || prior->slot != slot) { refresh(); return; }
-                slider->onValueChange();
+                    prior->owner != owner || prior->slot != slot) refresh();
+                else slider->onValueChange();
+                if (preview) preview(nullptr);
             };
         }
         out_label.setText("Output", quiet);
@@ -88,7 +91,11 @@ public:
         remove.onClick = [this] { submit(RemoveGroup{selected}); };
         output.onChange = [this] { submit(SetOutput{track, destination(output)}); };
         send.onChange = [this] { set_send(); };
-        level.onValueChange = [this] { if (!drag) set_send(); };
+        level.onValueChange = [this] {
+            if (!drag) { set_send(); return; }
+            const Command edit = send_command();
+            if (!cancelled && preview) preview(&edit);
+        };
         effects.onChange = [this] {
             const auto index = effects.getSelectedItemIndex();
             if (index < 0) return;
@@ -106,6 +113,7 @@ public:
     bool keyPressed(const juce::KeyPress& key) override {
         if (key != juce::KeyPress::escapeKey || !drag) return false;
         cancelled = true;
+        if (preview) preview(nullptr);
         refresh();
         return true;
     }

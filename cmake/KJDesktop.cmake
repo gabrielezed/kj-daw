@@ -46,6 +46,7 @@ set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementSections.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementAutomation.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/core/FloatingWindow.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
@@ -55,7 +56,7 @@ target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
 if(MSVC)
     set_source_files_properties(${KJ_DESKTOP_SOURCES} PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
 endif()
-target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio kj_application_devices kj_media_services
+target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio kj_platform kj_application_devices kj_media_services
     juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats
 )
 if(WIN32)
@@ -142,27 +143,18 @@ if(WIN32)
     set_source_files_properties("${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
         PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
 endif()
+# The notices of code compiled into KJ travel with it.
 add_custom_command(TARGET kj-desktop POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/evening-desktop.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/harbor-signals.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/lantern-crossing.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/copper-coast.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/after-hours/after-hours.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/yard-signal/yard-signal.kj"
-            "$<TARGET_FILE_DIR:kj-desktop>"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/after-hours/after-hours.kj.kj-assets"
-            "$<TARGET_FILE_DIR:kj-desktop>/after-hours.kj.kj-assets"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/yard-signal/yard-signal.kj.kj-assets"
-            "$<TARGET_FILE_DIR:kj-desktop>/yard-signal.kj.kj-assets"
-)
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/third_party/signalsmith-stretch/licenses"
+            "$<TARGET_FILE_DIR:kj-desktop>/licenses/signalsmith" VERBATIM)
 if(BUILD_TESTING)
     target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
     set(verification_source "${PROJECT_SOURCE_DIR}/tests/desktop/WorkspaceVerification.cpp")
     set(compensation_source "${PROJECT_SOURCE_DIR}/tests/desktop/CompensationVerification.cpp")
     target_sources(kj-desktop PRIVATE "${verification_source}" "${compensation_source}")
+    # Verification reads the fixtures from the source tree. No project ships beside the executable.
+    set_source_files_properties("${verification_source}" PROPERTIES
+        COMPILE_DEFINITIONS "KJ_TEST_FIXTURES=\"${PROJECT_SOURCE_DIR}/tests/fixtures\"")
     if(MSVC)
         set_source_files_properties("${verification_source}" "${compensation_source}" PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
     endif()
@@ -193,6 +185,7 @@ if(BUILD_TESTING)
         target_sources(kj-provider-test-desktop PRIVATE
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementSections.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementAutomation.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/FloatingWindow.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
@@ -217,11 +210,6 @@ if(BUILD_TESTING)
         add_test(NAME timeline-desktop-workflow
             COMMAND kj-desktop --verify-timeline-ui "${CMAKE_BINARY_DIR}/timeline-verification")
         set_tests_properties(timeline-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
-        configure_file("${PROJECT_SOURCE_DIR}/tests/fixtures/live-session.kj"
-                       "${CMAKE_BINARY_DIR}/live-session.kj" COPYONLY)
-        add_custom_command(TARGET kj-desktop POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/live-session.kj"
-                "$<TARGET_FILE_DIR:kj-desktop>/live-session.kj")
         find_program(KJ_PWSH pwsh)
         if(KJ_PWSH)
             add_test(NAME live-desktop-workflow
