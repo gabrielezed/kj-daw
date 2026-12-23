@@ -553,7 +553,8 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 1 && op == "discover-analyzers") {
         write_listening_analyzers(std::cout);
         std::cout << '\n';
-    } else if (op == "analyze" && size >= 3 && std::ranges::find(args, "--analyzers") != args.end()) {
+    } else if (op == "analyze" && size >= 3 &&
+               (std::ranges::find(args, "--analyzers") != args.end() || std::ranges::find(args, "--table") != args.end())) {
         listen_to(args, devices);
     } else if (op == "analyze" && size >= 2 &&
                (args.back() == "--stereo" ? size == 3 || size == 5 : size == 2 || size == 4)) {

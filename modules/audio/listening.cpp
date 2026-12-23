@@ -706,6 +706,7 @@ ListeningStream::ListeningStream(std::span<const ListeningAnalyzer* const> analy
     }
 }
 
+ListeningStream::ListeningStream(ListeningStream&&) noexcept = default;
 ListeningStream::~ListeningStream() = default;
 
 void ListeningStream::feed(std::span<const std::int16_t> interleaved) {

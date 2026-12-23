@@ -147,6 +147,16 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "endTick", "type": "tick", "optional": true},
 					obj{"name": "section", "type": "string", "optional": true},
 				}},
+				obj{"name": "analysis.tracks", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
+					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
+					obj{"name": "range", "type": "enum", "enum": []any{"full", "ticks", "section"}, "optional": false},
+					obj{"name": "startTick", "type": "tick", "optional": true},
+					obj{"name": "endTick", "type": "tick", "optional": true},
+					obj{"name": "section", "type": "string", "optional": true},
+					obj{"name": "barsPerSection", "type": "integer", "optional": false, "default": 0},
+					obj{"name": "analyzers", "type": "csv", "optional": false, "default": []any{"loudness", "bands"}},
+					obj{"name": "tracks", "type": "ids", "optional": true},
+				}},
 				obj{"name": "files.status", "permission": "authorized", "fields": id},
 				obj{"name": "files.cancel", "permission": "authorized", "fields": id},
 			)
@@ -218,6 +228,8 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"cancelled": true}
 	case "project.save":
 		out = obj{"state": "completed", "revision": "7", "fileName": "Song.kj"}
+	case "analysis.tracks":
+		out = obj{"id": session, "state": "queued", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
 	case "project.save-as", "export.wav":
 		d.last, d.importPolls = strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1]), 0
 		out = obj{"state": "pending", "requestId": session, "approvalSeconds": 300}
@@ -742,6 +754,25 @@ func TestSaveAndExportWorkflow(t *testing.T) {
 	p.call("export_wav", args(obj{"name": "Mix", "tick_range": obj{"start": 0}}), "arguments")
 	if got := p.call("files_cancel", obj{"session": session, "request_id": session}, ""); got["cancelled"] != true {
 		t.Fatalf("unexpected cancel receipt: %#v", got)
+	}
+}
+
+func TestTrackTable(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	for _, tc := range []struct {
+		more   obj
+		record string
+	}{
+		{nil, `7 48000 full 0 loudness,bands`},
+		{obj{"tick_range": obj{"start": 960, "end": 1920}, "bars_per_section": 4}, `7 48000 ticks 960 1920 4 loudness,bands`},
+		{obj{"section": "Drop A", "analyzers": []any{"loudness"}, "tracks": []any{3, 5}}, `7 48000 section "Drop A" 0 loudness 3,5`},
+	} {
+		args := obj{"session": session, "base": "7"}
+		maps.Copy(args, tc.more)
+		if got := p.call("analyze_tracks", args, ""); got["record"] != tc.record {
+			t.Fatalf("unexpected table request: %#v", got)
+		}
 	}
 }
 

@@ -81,12 +81,13 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--overwrite] [--report]`
 - `kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]`
 - `kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]`
+- `kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]`
 - `kj-headless graph PROJECT`
 - `kj-headless bench PROJECT`
 
 ## MCP tools
 
-28 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_audio`, `kj_assets_import`, `kj_assets_import_files`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_export_wav`, `kj_files_cancel`, `kj_files_status`, `kj_history`, `kj_list_sessions`, `kj_preview_transaction`, `kj_project_save`, `kj_project_save_as`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_resolve_write`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
+29 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_audio`, `kj_analyze_tracks`, `kj_assets_import`, `kj_assets_import_files`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_export_wav`, `kj_files_cancel`, `kj_files_status`, `kj_history`, `kj_list_sessions`, `kj_preview_transaction`, `kj_project_save`, `kj_project_save_as`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_resolve_write`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
 
 ## Desktop actions
 

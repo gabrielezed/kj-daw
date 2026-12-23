@@ -48,7 +48,7 @@ std::vector<ListeningTable::Section> table_sections(const Project& project, unsi
 }
 
 // Level and peak of one signal over the whole range and each section, from samples that are not clamped.
-struct Meter {
+struct LevelMeter {
     struct Sum { double power{}, peak{}; std::uint64_t frames{}; };
     Sum whole;
     std::vector<Sum> sections;
@@ -94,7 +94,7 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
         std::size_t node;      // As MixScratch::outputs numbers them; the mix has none.
         std::uint64_t latency; // How far the signal trails the arrangement where it is measured.
         ListeningStream stream;
-        Meter meter;
+        LevelMeter meter;
         bool sounding{true};
     };
     std::vector<Signal> signals;
@@ -104,7 +104,7 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
             throw Error(ErrorCode::limit, "Too many tracks to measure. Choose up to " + std::to_string(listening_table_max_rows));
         table.rows.push_back({kind, id, std::move(name), {}, {}});
         signals.push_back({node, latency, ListeningStream(request.analyzers, config.sample_rate, 2),
-                           Meter{{}, std::vector<Meter::Sum>(segments.size())}, sounding});
+                           LevelMeter{{}, std::vector<LevelMeter::Sum>(segments.size())}, sounding});
     };
     add("mix", 0, "Mix", ~std::size_t{}, render.mix.latency);
     for (const auto& track : project.tracks) {
@@ -167,10 +167,10 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
     for (const auto* analyzer : request.analyzers)
         for (const auto& measure : analyzer->measures)
             table.columns.push_back({std::string(analyzer->id) + '.' + std::string(measure.name), std::string(measure.unit)});
-    const auto cells = [&](const Meter::Sum& own, const Meter::Sum& mix, const std::vector<Measure>& measures) {
+    const auto cells = [&](const LevelMeter::Sum& own, const LevelMeter::Sum& mix, const std::vector<Measure>& measures) {
         std::vector<std::optional<double>> values(table.columns.size());
-        const auto level = Meter::level(own), total = Meter::level(mix);
-        values[0] = Meter::peak(own);
+        const auto level = LevelMeter::level(own), total = LevelMeter::level(mix);
+        values[0] = LevelMeter::peak(own);
         values[1] = level;
         if (level && total) values[2] = *level - *total;
         for (const auto& measure : measures) {

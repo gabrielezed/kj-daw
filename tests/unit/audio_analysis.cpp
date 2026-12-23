@@ -591,3 +591,135 @@ TEST_CASE("Render limit errors name the limit, actual value and threshold", "[au
         }
     }
 }
+
+namespace {
+
+struct TableBand {
+    Project project;
+    TrackId loud, quiet;
+};
+
+// Two instruments over 32 bars. The loud one plays bars 1 to 8 and the quiet one bars 1 to 32.
+TableBand table_band() {
+    constexpr std::int64_t bar = 960 * 4;
+    TableBand band;
+    band.project = {"Band", 120'000, 60,
+        {{{1}, "Loud", {{{11}, "Loud", {0}, {bar * 8}, {21}}}}, {{2}, "Quiet", {{{12}, "Quiet", {0}, {bar * 32}, {22}}}}},
+        {{{21}, "Loud", {bar * 8}, {{{31}, {{0}, {bar * 8}, 69, 100}}}}, {{22}, "Quiet", {bar * 32}, {{{32}, {{0}, {bar * 32}, 57, 100}}}}}, 40};
+    band.loud = {1};
+    band.quiet = {2};
+    band.project.tracks[1].mix.gain = -1200;
+    return band;
+}
+
+std::optional<double> cell(const ListeningTable& table, const std::vector<std::optional<double>>& values, std::string_view name) {
+    const auto column = std::ranges::find(table.columns, name, &ListeningTable::Column::name);
+    REQUIRE(column != table.columns.end());
+    return values.at(static_cast<std::size_t>(column - table.columns.begin()));
+}
+
+} // namespace
+
+TEST_CASE("ANALYSIS-001 one table measures every track in every section") {
+    auto [project, loud, quiet] = table_band();
+    RenderConfig config{8'000, {}};
+    const ListeningTableRequest request{parse_listening_analyzers("loudness,bands")};
+    const auto table = listen_to_tracks(project, config, kj::test::devices(), request);
+
+    REQUIRE(table.rows.size() == 3);
+    CHECK(table.rows[0].kind == "mix");
+    CHECK(table.rows[1].id == loud.value);
+    CHECK(table.rows[2].id == quiet.value);
+    REQUIRE(table.sections.size() >= 4); // Runs of eight bars without named sections.
+    CHECK(table.sections[1].segment.bar == 9);
+    for (const auto& row : table.rows) {
+        CHECK(row.sections.size() == table.sections.size());
+        CHECK(row.whole.size() == table.columns.size());
+    }
+    // The first track is silent after its eight bars, and then the second is all there is to hear.
+    CHECK(cell(table, table.rows[1].sections[0], "level"));
+    CHECK_FALSE(cell(table, table.rows[1].sections[2], "level"));
+    CHECK_THAT(*cell(table, table.rows[2].sections[2], "contribution"), Catch::Matchers::WithinAbs(0, 0.05));
+    CHECK(*cell(table, table.rows[1].sections[0], "contribution") > *cell(table, table.rows[2].sections[0], "contribution") + 6);
+
+    SECTION("a row says what the same track measures alone") {
+        auto alone = project;
+        std::erase_if(alone.tracks, [&](const Track& track) { return track.id != loud; });
+        std::erase_if(alone.sources, [](const MidiSource& source) { return source.id.value == 22; });
+        auto range = config;
+        range.range = TickRange{{0}, {960 * 4 * 8}};
+        range.production_stereo = true;
+        const auto heard = listen_production(alone, range, kj::test::devices(), request.analyzers, false);
+        for (const auto* name : {"integratedLufs", "samplePeakDbfs"}) {
+            const auto full = std::string("loudness.") + name;
+            const auto expected = std::ranges::find(heard.result.whole, full, &Measure::name);
+            REQUIRE(expected != heard.result.whole.end());
+            REQUIRE(expected->value);
+            CHECK_THAT(*cell(table, table.rows[1].sections[0], full), Catch::Matchers::WithinAbs(*expected->value, 0.15));
+        }
+    }
+    SECTION("named sections replace the runs of bars") {
+        project.markers = {{{41}, "Verse", {0}, {960 * 4 * 8}}, {{42}, "Outro", {960 * 4 * 8}, {960 * 4 * 4}}};
+        project.next_id = 60;
+        const auto named = listen_to_tracks(project, config, kj::test::devices(), request);
+        REQUIRE(named.sections.size() == 2);
+        CHECK(named.sections[1].name == "Outro");
+        CHECK(named.sections[1].segment.end_tick == 960 * 4 * 12);
+        auto bars = request;
+        bars.bars = 16;
+        CHECK(listen_to_tracks(project, config, kj::test::devices(), bars).sections.front().segment.end_tick == 960 * 4 * 16);
+    }
+    SECTION("chosen tracks only, and unknown ones are refused") {
+        auto chosen = request;
+        chosen.tracks = {quiet};
+        const auto one = listen_to_tracks(project, config, kj::test::devices(), chosen);
+        REQUIRE(one.rows.size() == 2);
+        CHECK(one.rows[1].whole == table.rows[2].whole);
+        chosen.tracks = {{99}};
+        CHECK_THROWS_AS(listen_to_tracks(project, config, kj::test::devices(), chosen), Error);
+    }
+    SECTION("a muted track keeps its row without values") {
+        project.tracks[0].mix.mute = true;
+        const auto muted = listen_to_tracks(project, config, kj::test::devices(), request);
+        REQUIRE(muted.rows.size() == 3);
+        CHECK_FALSE(cell(muted, muted.rows[1].whole, "level"));
+        CHECK(cell(muted, muted.rows[2].whole, "level"));
+    }
+    SECTION("the limits hold before a long render") {
+        auto fine = request;
+        project.markers = {};
+        project.sources[1].length = project.tracks[1].clips[0].length = {960 * 4 * 200};
+        fine.bars = 1;
+        CHECK_THROWS_AS(listen_to_tracks(project, config, kj::test::devices(), fine), Error);
+    }
+}
+
+TEST_CASE("ANALYSIS-001 the table covers songs longer than a retained render and more tracks than stems") {
+    auto [project, loud, quiet] = table_band();
+    constexpr std::int64_t length = 960 * 4 * 70; // 140 seconds.
+    for (auto& source : project.sources) source.length = {length};
+    for (auto& track : project.tracks) track.clips[0].length = {length};
+    for (std::uint64_t i = 0; i < 10; ++i) {
+        auto copy = project.tracks[1];
+        copy.id = {100 + i};
+        copy.clips[0].id = {200 + i};
+        project.tracks.push_back(std::move(copy));
+    }
+    project.next_id = 300;
+    const auto table = listen_to_tracks(project, {8'000, {}}, kj::test::devices(), {parse_listening_analyzers("loudness")});
+    CHECK(table.frames >= 140 * 8'000);
+    CHECK(table.rows.size() == 13);
+    CHECK(table.sections.size() >= 9);
+}
+
+TEST_CASE("ANALYSIS-001 the written table is JSON in the order of its columns") {
+    auto [project, loud, quiet] = table_band();
+    project.tracks[0].name = "Lead \"A\"";
+    std::ostringstream out;
+    write_listening_table(out, listen_to_tracks(project, {8'000, {}}, kj::test::devices(), {parse_listening_analyzers("loudness"), 16}));
+    const auto text = out.str();
+    CHECK(text.starts_with("{\"analyzers\":[{\"id\":\"loudness\""));
+    CHECK(text.find("\"name\":\"Lead \\\"A\\\"\"") != std::string::npos);
+    CHECK(text.find("{\"kind\":\"mix\",\"name\":\"Mix\",\"whole\":[") != std::string::npos);
+    CHECK_FALSE(text.find("nan") != std::string::npos);
+}

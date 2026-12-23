@@ -7,8 +7,8 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 - **PLUGIN-002** in [#110](https://github.com/gabrielezed/kj-daw/pull/110) on `astra/editor-isolation` after #109 (`bff89f5`), separate worktree for concurrent MCP edits until integration. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. First use still starts audio hosts in series. Check overlapping graphs and samplers above 768 MiB.
 
 - **#38 and #41** in #48 (`fix/automation-chunks-and-headless-ids`): chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
-- **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) implemented through stems and streamed headless renders. Live streaming needs a non-retained job kind. API-010 to API-012 done, API-008 VERIFY.
-- **#103, #105, #106, #107** integrated together. Open: MIDI-004 live/MCP, tracks by sections table (#79).
+- **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY. API-010 to API-012 done, API-008 VERIFY.
+- **#103, #105, #106, #107** integrated together. Open: MIDI-004 live/MCP.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
 - **API-004-EXPORT and TIME-003** (#78, #82): save, export and sections for agents. Next: owner check of the dialogs and the SECTIONS lane, then EXPORT-002 stems.

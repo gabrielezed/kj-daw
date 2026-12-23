@@ -127,7 +127,7 @@ enum Method {
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
-    analysis_submit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
+    analysis_submit, analysis_tracks, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
 
 constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
@@ -260,6 +260,7 @@ constexpr struct MethodInfo {
     {"render.cancel", "audio.render", "jobId"},
     {"render.release", "audio.render", "jobId"},
     {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames|section [startFrame endFrame | \"section\"] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
+    {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [trackId,...]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
@@ -307,6 +308,11 @@ var field(const char* name, const char* type, bool optional = false) {
         out.setProperty("choices", scope_list(~0u));
     }
     if (key == "stems") out.setProperty("maxItems", int(listening_max_stems));
+    if (key == "tracks") out.setProperty("maxItems", int(listening_table_max_rows));
+    if (key == "barsPerSection") {
+        bounds(0, 1000);
+        out.setProperty("default", 0);
+    }
     if (key == "offset" || key == "waveformBins") out.setProperty("default", 0);
     if (key == "limit") out.setProperty("default", page_limit);
     if (key == "sampleRateHz") out.setProperty("default", 48000);
@@ -402,6 +408,13 @@ juce::Array<var> method_fields(Method method) {
         field("section", "string", true),
         field("analyzers", "csv", true), field("bars", "flag", true), field("events", "flag", true), field("compareRenderId", "digest", true),
         field("stems", "ids", true)};
+    case analysis_tracks: {
+        auto analyzers = field("analyzers", "csv");
+        analyzers.getDynamicObject()->setProperty("default", juce::Array<var>{"loudness", "bands"});
+        return {base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
+            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
+            field("barsPerSection", "integer"), analyzers, field("tracks", "ids", true)};
+    }
     default:
         if ((method >= render_status && method <= render_release) || (method >= analysis_status && method <= analysis_release))
             return {field("jobId", "digest")};
@@ -420,7 +433,7 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
         if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
         if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
-        if (index == render_submit || index == analysis_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
+        if (index == render_submit || index == analysis_submit || index == analysis_tracks) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
                 {"minimum", 0}, {"maximum", tick_value({max_tick})}}));
@@ -519,7 +532,14 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
     if (!job.compare_render_id.empty()) out->setProperty("compareRenderId", juce::String(job.compare_render_id));
     if (!include_result || job.state != AudioJobState::completed) return result;
     out->setProperty("render", describe_render(*job.render));
-    if (!job.analysis) return result;
+    const auto listening = [&] {
+        if (job.listening) out->setProperty(juce::String(std::string(job.listening_key)),
+                                            juce::JSON::parse(juce::String::fromUTF8(job.listening->c_str())));
+    };
+    if (!job.analysis) {
+        listening();
+        return result;
+    }
 
     const auto& a = *job.analysis;
     const auto absolute = job.render->start_frame;
@@ -540,7 +560,7 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
         describe_channel(*out, a, job.requested_bins);
     }
     out->setProperty("range", range);
-    if (job.listening) out->setProperty(juce::String(std::string(job.listening_key)), juce::JSON::parse(juce::String::fromUTF8(job.listening->c_str())));
+    listening();
     return result;
 }
 
@@ -617,6 +637,7 @@ struct LiveSession::Request {
     RenderConfig render_config;
     AnalysisConfig analysis_config;
     ListeningRequest listening;
+    ListeningTableRequest table;
     std::vector<TrackId> stem_tracks;
     std::optional<std::string> section; // Named range, resolved against the project that is rendered.
     std::string audio_id, checkpoint, action, token, name_arg, destination;
@@ -625,6 +646,21 @@ struct LiveSession::Request {
 
     bool writing() const { return method >= preview && method <= redo; }
     bool replayable() const { return (method >= commit && method <= redo) || (operation && operation->mutation); }
+
+    static std::vector<TrackId> read_tracks(Record& record, std::size_t limit) {
+        std::vector<TrackId> tracks;
+        std::istringstream list(record.word());
+        for (std::string item; std::getline(list, item, ',');) {
+            Record field(item);
+            const TrackId track{field.integer<std::uint64_t>()};
+            field.end();
+            if (std::ranges::find(tracks, track) != tracks.end()) throw Error(ErrorCode::invalid, "Duplicate track");
+            if (tracks.size() == limit) throw Error(ErrorCode::limit, "Too many tracks");
+            tracks.push_back(track);
+        }
+        if (tracks.empty()) throw Error(ErrorCode::format, "Expected track IDs");
+        return tracks;
+    }
 
     void read_tick_range(Record& record) {
         const auto range = record.word();
@@ -779,6 +815,15 @@ struct LiveSession::Request {
                 checkpoint = header.word();
                 if (!opaque_id(checkpoint)) throw Error(ErrorCode::invalid, "Invalid checkpoint");
             }
+        } else if (method == analysis_tracks) {
+            base = header.integer<Revision>();
+            render_config.sample_rate = header.integer<unsigned>();
+            render_config.production_stereo = true;
+            read_tick_range(header);
+            table.bars = header.integer<unsigned>();
+            if (table.bars > 1000) throw Error(ErrorCode::invalid, "Sections hold at most 1000 bars");
+            table.analyzers = parse_listening_analyzers(header.word());
+            if (header.more()) table.tracks = read_tracks(header, listening_table_max_rows);
         } else if (method == analysis_submit || (method >= render_status && method <= render_release) ||
                    (method >= analysis_status && method <= analysis_release)) {
             audio_id = header.word();
@@ -801,18 +846,7 @@ struct LiveSession::Request {
                         } else if (option == "events" && !listening.events && !chosen) {
                             listening.events = true;
                         } else if (option == "stems" && !chosen) {
-                            std::istringstream list(header.word());
-                            for (std::string item; std::getline(list, item, ',');) {
-                                Record field(item);
-                                const TrackId track{field.integer<std::uint64_t>()};
-                                field.end();
-                                if (std::ranges::find(stem_tracks, track) != stem_tracks.end())
-                                    throw Error(ErrorCode::invalid, "Duplicate stem track");
-                                if (stem_tracks.size() == listening_max_stems)
-                                    throw Error(ErrorCode::limit, "Too many stems");
-                                stem_tracks.push_back(track);
-                            }
-                            if (stem_tracks.empty()) throw Error(ErrorCode::format, "Expected stem tracks");
+                            stem_tracks = read_tracks(header, listening_max_stems);
                         } else if (option == "compare" && !chosen) {
                             listening.compare_render_id = header.word();
                             if (!opaque_id(listening.compare_render_id))
@@ -2054,18 +2088,20 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                 {"pcmBytes", number(AudioJobs::pcm_limit)}, {"maxSeconds", int(render_max_seconds)},
                 {"minSampleRateHz", int(render_min_rate)}, {"maxSampleRateHz", int(render_max_rate)},
                 {"maxNoteFrames", number(render_max_note_frames)}, {"maxWaveformBins", int(max_waveform_bins)},
-                {"maxListeningSegments", int(listening_max_segments)}})},
+                {"maxListeningSegments", int(listening_max_segments)},
+                {"maxTableRows", int(listening_table_max_rows)}, {"maxTableSections", int(listening_table_max_sections)},
+                {"maxTableCells", int(listening_table_max_cells)}, {"maxTableSeconds", int(wave_export_max_seconds)}})},
             {"listening", listening_discovery()},
             {"checkpointRequires", scope_list(project_read | scope_for("history.read") | audio_render_scope)},
             {"candidateRequires", scope_list(project_read | project_write | audio_render_scope)}}));
 
     const auto& owner = grant.client.ticket;
     const auto kind = r.method < analysis_submit ? AudioJobKind::render : AudioJobKind::analysis;
-    if (r.method == render_submit || r.method == analysis_submit) {
+    if (r.method == render_submit || r.method == analysis_submit || r.method == analysis_tracks) {
         if (r.candidate && !(grant.scopes & project_write))
             throw missing_scope("project.write", grant.scopes, "Candidate validation requires project.write");
-        if (!r.stem_tracks.empty() && !(grant.scopes & audio_render_scope))
-            throw missing_scope("audio.render", grant.scopes, "Stem analysis also requires audio.render");
+        if ((!r.stem_tracks.empty() || r.method == analysis_tracks) && !(grant.scopes & audio_render_scope))
+            throw missing_scope("audio.render", grant.scopes, "Measuring tracks also requires audio.render");
         if (r.id == grant.last_audio && r.raw == grant.audio_request && !grant.audio_response.isVoid())
             return grant.audio_response;
         if (r.id <= grant.last_audio) throw LiveError{"duplicate_request", "Audio submission ID was already used"};
@@ -2098,6 +2134,14 @@ juce::var LiveSession::dispatch_audio(const Request& r, Grant& grant) {
                 config.domain = &transport.domain();
                 if (r.section) config.range = section_range(*source.project, *r.section);
                 admitted = audio.submit_render(owner, platform::LocalPipe::random_id(), std::move(source), config);
+            } else if (r.method == analysis_tracks) {
+                state.require_synchronized();
+                if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+                auto config = r.render_config;
+                config.domain = &transport.domain();
+                if (r.section) config.range = section_range(*state.view.project, *r.section);
+                admitted = audio.submit_table(owner, platform::LocalPipe::random_id(),
+                                              {state.view.project, session_id, r.base, {}}, config, r.table);
             } else {
                 auto listening = r.listening;
                 auto config = r.analysis_config;

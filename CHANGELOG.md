@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #79, #43: one request measures the whole song. `analysis.tracks` (`kj_analyze_tracks`, `kj-headless analyze --table`) returns the mix, every track and every group for each named section or run of bars: peak, level, contribution to the mix, loudness and band energy. It streams a single render, so songs longer than two minutes and more than eight tracks fit.
+
 - #81: sidechain. The native compressor and gate can listen to another track or group. The effect panel has a source list and a PRE/POST switch: PRE hears the source before its fader and mute, so a muted ghost kick still ducks the bass, POST follows them. `inserts.set-key` does the same for agents, `routing.list` reports `key` and discovery marks `keyInput`. The key stays aligned with the signal when either side has latency. Project format 20 ([ADR-055](docs/decisions/0055-sidechain-keys.md)).
 
 - #117: rhythm without point lists. The new `kj.step-gate` effect opens and closes on the grid with 16 or 32 steps, each with its level and length, and follows tempo changes and ramps. `kj.delay` has `sync` for note values. Automation segments bend (`curve` on a point, Shift+drag in the desktop), and `automation.repeat-range` or Repeat Time Selection copies a stretch of a lane up to N times. Project format 19; older projects load with straight segments. Update `kj-mcp` with KJ to send curves ([ADR-054](docs/decisions/0054-grid-effects-and-automation-shapes.md)).

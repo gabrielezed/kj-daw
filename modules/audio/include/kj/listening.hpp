@@ -97,6 +97,7 @@ struct ListeningResult {
 class ListeningStream {
 public:
     ListeningStream(std::span<const ListeningAnalyzer* const>, unsigned rate, unsigned channels);
+    ListeningStream(ListeningStream&&) noexcept;
     ~ListeningStream();
     void feed(std::span<const std::int16_t> interleaved);
     std::uint64_t frames() const noexcept { return frames_; }
