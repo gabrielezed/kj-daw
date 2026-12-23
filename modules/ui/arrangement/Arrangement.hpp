@@ -166,6 +166,7 @@ public:
         std::string name;
         const std::vector<Insert>& inserts;
         const std::vector<Automation>& automation;
+        const DeviceState* instrument{}; // Of a track.
         int gain{}, pan{};
         bool track{};
     };

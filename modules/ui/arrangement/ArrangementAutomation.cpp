@@ -35,7 +35,7 @@ juce::Colour channel_colour(const Arrangement::AutomationChannel& channel, const
 } // namespace
 
 Arrangement::AutomationChannel::AutomationChannel(const Track& owner)
-    : id(owner.id.value), name(owner.name), inserts(owner.inserts), automation(owner.automation),
+    : id(owner.id.value), name(owner.name), inserts(owner.inserts), automation(owner.automation), instrument(&owner.instrument),
       gain(owner.mix.gain), pan(owner.mix.pan), track(true) {}
 Arrangement::AutomationChannel::AutomationChannel(const Group& owner)
     : id(owner.id.value), name(owner.name), inserts(owner.inserts), automation(owner.automation), gain(owner.gain) {}
@@ -86,34 +86,49 @@ Arrangement::AutomationTarget Arrangement::automation_target(const AutomationCha
 }
 
 const ParameterDescriptor* Arrangement::automation_descriptor(const AutomationChannel& channel, const AutomationTarget& target) const {
-    const auto slot = std::ranges::find(channel.inserts, target.slot, &Insert::id);
-    const auto* provider = target.slot.value == 0 || slot == channel.inserts.end() ? nullptr : state.devices.processor_effect(slot->type);
-    if (!provider) return nullptr;
-    const auto found = std::ranges::find(provider->parameters, std::string_view(target.parameter), &ParameterDescriptor::id);
-    return found == provider->parameters.end() ? nullptr : &*found;
+    std::span<const ParameterDescriptor> parameters;
+    auto id = std::string_view(target.parameter);
+    if (const auto driven = instrument_parameter(target.slot, target.parameter); !driven.empty()) {
+        const auto* provider = channel.instrument ? state.devices.resolve(*channel.instrument) : nullptr;
+        if (provider) parameters = provider->parameters;
+        id = driven;
+    } else {
+        const auto slot = std::ranges::find(channel.inserts, target.slot, &Insert::id);
+        const auto* provider = target.slot.value == 0 || slot == channel.inserts.end() ? nullptr : state.devices.processor_effect(slot->type);
+        if (provider) parameters = provider->parameters;
+    }
+    const auto found = std::ranges::find(parameters, id, &ParameterDescriptor::id);
+    return found == parameters.end() ? nullptr : &*found;
 }
 
 Arrangement::AutomationBounds Arrangement::automation_bounds(const AutomationChannel& channel, const AutomationTarget& target) const {
     if (const auto* descriptor = automation_descriptor(channel, target))
         return {automation_encode(*descriptor, descriptor->minimum), automation_encode(*descriptor, descriptor->maximum),
                 descriptor->scale};
-    if (target.slot.value != 0) return {0, automation_normalized};
+    if (target.slot.value != 0 || !instrument_parameter(target.slot, target.parameter).empty()) return {0, automation_normalized};
     if (target.parameter == "pan") return {-pan_limit, pan_limit};
     // Show gain from -60 dB; dragging to the bottom edge writes silence.
     return {min_gain, max_gain};
 }
 
 int Arrangement::automation_default(const AutomationChannel& channel, const AutomationTarget& target) const {
-    if (target.slot.value == 0) return target.parameter == "pan" ? channel.pan : channel.gain;
+    const auto driven = instrument_parameter(target.slot, target.parameter);
+    if (target.slot.value == 0 && driven.empty()) return target.parameter == "pan" ? channel.pan : channel.gain;
     const auto* descriptor = automation_descriptor(channel, target);
     if (!descriptor) return automation_normalized / 2;
-    const auto slot = std::ranges::find(channel.inserts, target.slot, &Insert::id);
-    const auto* stored = device_value(slot->state, target.parameter);
+    const auto& device = driven.empty() ? std::ranges::find(channel.inserts, target.slot, &Insert::id)->state : *channel.instrument;
+    const auto* stored = device_value(device, descriptor->id);
     return automation_encode(*descriptor, std::visit([](auto item) { return static_cast<double>(item); },
                                                      stored ? *stored : descriptor->initial));
 }
 
 juce::String Arrangement::automation_label(const AutomationChannel& channel, const AutomationTarget& target) const {
+    if (const auto driven = instrument_parameter(target.slot, target.parameter); !driven.empty()) {
+        const auto* provider = channel.instrument ? state.devices.resolve(*channel.instrument) : nullptr;
+        const auto* descriptor = automation_descriptor(channel, target);
+        return juce::String(std::string(provider ? provider->name : "Instrument")) + ": " +
+               juce::String(std::string(descriptor ? descriptor->label : driven));
+    }
     if (target.slot.value == 0) return target.parameter == "pan" ? "Pan" : "Volume";
     const auto slot = std::ranges::find(channel.inserts, target.slot, &Insert::id);
     juce::String name = target.parameter;
@@ -383,6 +398,18 @@ void Arrangement::automation_menu(const AutomationChannel& channel, juce::Point<
     m.addSectionHeader("Show automation for");
     m.addItem(1, label(targets[0]), true, current.slot.value == 0 && current.parameter == "gain");
     if (channel.track) m.addItem(2, label(targets[1]), true, current.slot.value == 0 && current.parameter == "pan");
+    if (const auto* provider = channel.instrument ? state.devices.resolve(*channel.instrument) : nullptr) {
+        juce::PopupMenu sub;
+        for (const auto& descriptor : provider->parameters) {
+            if (!automatable_instrument_parameter(*provider, descriptor)) continue;
+            AutomationTarget target{{}, std::string(instrument_lane_prefix) + std::string(descriptor.id)};
+            targets.push_back(target);
+            sub.addItem(static_cast<int>(targets.size()),
+                        juce::String(std::string(descriptor.label)) + (descriptor.response == ParameterResponse::note ? " (each note)" : "") +
+                            (has(target) ? "  *" : ""), true, current == target);
+        }
+        if (sub.getNumItems() > 0) m.addSubMenu(juce::String(std::string(provider->name)), sub);
+    }
     for (const auto& slot : channel.inserts) {
         if (slot.state.type.empty()) continue;
         const auto* provider = state.devices.processor_effect(slot.type);

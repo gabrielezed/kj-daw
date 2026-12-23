@@ -91,6 +91,12 @@ std::string control_name(unsigned control) {
     return control == control_pitch_bend ? "pitch-bend" : control == control_pressure ? "pressure" : "cc" + std::to_string(control);
 }
 
+std::optional<int> control_rest(unsigned control) noexcept {
+    if (control == 11) return 127;
+    if (control == control_pitch_bend || control == control_pressure || control == 1 || (control >= 64 && control <= 69)) return 0;
+    return {};
+}
+
 std::optional<unsigned> decode_control(std::string_view name) noexcept {
     if (name == "pitch-bend") return control_pitch_bend;
     if (name == "pressure") return control_pressure;

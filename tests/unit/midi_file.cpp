@@ -379,6 +379,9 @@ TEST_CASE("SMF edge cases: running status, velocity 0, overlap, unterminated, ze
             push_vlq(tr, 0);
             tr.insert(tr.end(), {0xB0u, 0x07u, 0x64u});
         }
+        // Channel mode messages (controllers 120 to 127) have no lane.
+        push_vlq(tr, 0);
+        tr.insert(tr.end(), {0xB0u, 0x7Bu, 0x00u});
         // 2 Pitch Bends (0xE0)
         for (int i = 0; i < 2; ++i) {
             push_vlq(tr, 0);
@@ -405,27 +408,81 @@ TEST_CASE("SMF edge cases: running status, velocity 0, overlap, unterminated, ze
         push_vlq(tr, 0);
         tr.insert(tr.end(), {0xFFu, 0x59u, 0x02u, 0x00u, 0x00u});
         push_note_off(tr, 480, 0, 60);
+        // Reset after the last note.
+        push_vlq(tr, 10);
+        tr.insert(tr.end(), {0xE0u, 0x00u, 0x40u});
         push_eot(tr);
 
         kj::Session session(kj::Project{"Drops", 120'000, 1, {}});
         const auto report = kj::import_midi_file(session, make_smf(1, 960, {tr}));
-        CHECK(report.dropped.controllers == 3);
-        CHECK(report.dropped.pitch_bend == 2);
+        CHECK(report.imported_controls == 7); // Every volume, bend and channel pressure under the note.
+        CHECK(report.dropped.controllers == 1);
+        CHECK(report.dropped.pitch_bend == 1);
         CHECK(report.dropped.program_changes == 1);
-        CHECK(report.dropped.aftertouch == 3);
+        CHECK(report.dropped.aftertouch == 1);
         CHECK(report.dropped.sysex == 2);
         CHECK(report.dropped.other_meta == 2);
 
         std::ostringstream json;
         kj::write_midi_import_report(json, report);
         const auto text = json.str();
-        CHECK(text.find("\"controllers\":3") != std::string::npos);
-        CHECK(text.find("\"pitchBend\":2") != std::string::npos);
+        CHECK(text.find("\"controllers\":1") != std::string::npos);
+        CHECK(text.find("\"pitchBend\":1") != std::string::npos);
+        CHECK(text.find("\"importedControls\":7") != std::string::npos);
         CHECK(text.find("\"programChanges\":1") != std::string::npos);
-        CHECK(text.find("\"aftertouch\":3") != std::string::npos);
+        CHECK(text.find("\"aftertouch\":1") != std::string::npos);
         CHECK(text.find("\"sysex\":2") != std::string::npos);
         CHECK(text.find("\"otherMeta\":2") != std::string::npos);
     }
+}
+
+TEST_CASE("SMF keeps controllers, pitch bend and pressure in the source", "[unit][contract]") {
+    const auto event = [](std::vector<std::uint8_t>& tr, std::uint32_t delta, std::initializer_list<std::uint8_t> bytes) {
+        push_vlq(tr, delta);
+        tr.insert(tr.end(), bytes);
+    };
+    std::vector<std::uint8_t> tr;
+    push_note_on(tr, 0, 0, 60, 100);
+    event(tr, 0, {0xB0u, 7u, 100u});
+    event(tr, 480, {0xE0u, 0x00u, 0x50u}); // 2048, after a rest: a step.
+    event(tr, 30, {0xE0u, 0x00u, 0x60u});  // 4096, close behind: a glide.
+    event(tr, 10, {0xB0u, 64u, 127u});
+    event(tr, 20, {0xB0u, 64u, 0u}); // A switch never glides.
+    event(tr, 100, {0xD0u, 50u});
+    push_note_off(tr, 1280, 0, 60);
+    push_eot(tr);
+    const auto bytes = make_smf(1, 960, {tr});
+    kj::Session session(kj::Project{"Controls", 120'000, 1, {}});
+    const auto report = kj::import_midi_file(session, bytes);
+    CHECK(report.imported_controls == 6);
+    CHECK(report.dropped == kj::MidiDroppedCounts{});
+    using Points = std::vector<kj::AutomationPoint>;
+    const auto project = session.snapshot().project;
+    const auto& controls = project->sources.front().controls;
+    REQUIRE(controls.size() == 4);
+    CHECK((controls[0].control == 7 && controls[0].points == Points{{{0}, 100}}));
+    CHECK((controls[1].control == 64 && controls[1].points == Points{{{0}, 0}, {{519}, 0}, {{520}, 127}, {{539}, 127}, {{540}, 0}}));
+    CHECK((controls[2].control == kj::control_pitch_bend && controls[2].points == Points{{{0}, 0}, {{479}, 0}, {{480}, 2048}, {{510}, 4096}}));
+    CHECK((controls[3].control == kj::control_pressure && controls[3].points == Points{{{0}, 0}, {{639}, 0}, {{640}, 50}}));
+
+    // What KJ writes, it reads back: the same values at the same ticks, within one export step on glides.
+    kj::Session copy(kj::Project{"Copy", 120'000, 1, {}});
+    const auto written = kj::write_midi_file(*project);
+    (void)kj::import_midi_file(copy, written);
+    const auto returned = copy.snapshot().project;
+    const auto& again = returned->sources.front().controls;
+    REQUIRE(again.size() == 4);
+    for (std::size_t i = 0; i < 4; ++i) {
+        INFO(kj::control_name(controls[i].control));
+        for (const std::int64_t tick : {0, 300, 479, 480, 495, 510, 520, 539, 540, 640, 1900}) {
+            const auto a = kj::automation_value({{}, {}, controls[i].points}, {tick}), b = kj::automation_value({{}, {}, again[i].points}, {tick});
+            CHECK(std::abs(a - b) <= (controls[i].control == kj::control_pitch_bend ? 700 : 0));
+        }
+    }
+
+    // A second clip of another source starts without the bend of the first one.
+    const auto parsed = kj::parse_midi_file(written);
+    CHECK(parsed.dropped.pitch_bend == 1); // The return to rest after the last note.
 }
 
 TEST_CASE("SMF rejects SMPTE, format 2, out-of-range tempo/meter and continuous tempo ramps on export", "[unit]") {

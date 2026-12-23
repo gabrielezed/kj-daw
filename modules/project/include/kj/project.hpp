@@ -51,6 +51,8 @@ std::optional<unsigned> decode_control(std::string_view) noexcept;
 constexpr std::pair<int, int> control_range(unsigned control) {
     return control == control_pitch_bend ? std::pair{-pitch_bend_limit, pitch_bend_limit - 1} : std::pair{0, 127};
 }
+// The value a control has at rest, as "reset all controllers" sets it. Volume and pan have none.
+std::optional<int> control_rest(unsigned control) noexcept;
 // Points in ticks from the start of the source, with the shape of automation lanes. The first and last values hold
 // outside, for every note of this source and of no other. Values are those of MIDI, with a pitch bend from -8192 to 8191.
 struct ControlLane {

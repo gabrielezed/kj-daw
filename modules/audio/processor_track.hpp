@@ -151,13 +151,6 @@ unsigned control_of(const ProcessorEvent& event) noexcept {
     return event.kind == ProcessorEventKind::pitch_bend ? control_pitch_bend
          : event.kind == ProcessorEventKind::pressure ? control_pressure : event.pitch;
 }
-// The value at rest of a control that must not leak from one source into another, as "reset all controllers" sets it.
-std::optional<int> resting_control(unsigned id) noexcept {
-    if (id == control_expression) return 127;
-    if (id == control_pitch_bend || id == control_pressure || id == 1 || (id >= 64 && id <= 69)) return 0;
-    return {};
-}
-
 // Adds the MIDI controls of a track's sources to its events. Moving values are sent every control_event_frames.
 void prepare_controls(ProcessorTrack& track, const TempoIndex& timing, std::span<const SourceOccurrence> placements,
                       std::uint64_t end, std::size_t& total, std::stop_token stop) {
@@ -184,7 +177,7 @@ void prepare_controls(ProcessorTrack& track, const TempoIndex& timing, std::span
             while (!values.empty() && values.back().frame >= begin) values.pop_back();
             const auto* lane = find_control(*item->source, id);
             if (!lane) {
-                if (const auto rest = resting_control(id)) send(begin, *rest);
+                if (const auto rest = control_rest(id)) send(begin, *rest);
                 continue;
             }
             const auto curve = resolve_points(timing, lane->points, item->start);
@@ -336,7 +329,7 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
     const auto chase = [&](std::uint64_t frame) {
         chased = 0;
         const auto rest = [&](unsigned id) {
-            if (const auto value = resting_control(id); value && lane.sent_controls.test(id)) work.events[chased++] = control_event(id, *value);
+            if (const auto value = control_rest(id); value && lane.sent_controls.test(id)) work.events[chased++] = control_event(id, *value);
         };
         for (const auto& control : track.controls) {
             const auto next = std::ranges::lower_bound(control.events, frame, {}, [&](std::uint32_t i) { return track.events[i].frame; });

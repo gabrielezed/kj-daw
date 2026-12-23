@@ -208,13 +208,6 @@ constexpr bool stepped_control(unsigned control) {
            (control >= 96 && control <= 101);
 }
 
-// The value a MIDI device starts from, when the standard gives one.
-constexpr std::optional<int> resting_value(unsigned control) {
-    if (control == control_pitch_bend || control == control_pressure || control == 1 || (control >= 64 && control <= 69)) return 0;
-    if (control == 11) return 127;
-    return {};
-}
-
 // A MIDI control holds its value until the next event. Events closer than this are samples of one movement, so a line
 // joins them; a longer wait holds the value and then steps.
 constexpr std::int64_t control_glide = ticks_per_quarter / 16;
@@ -223,7 +216,7 @@ constexpr std::int64_t control_glide = ticks_per_quarter / 16;
 std::optional<ControlLane> control_lane(unsigned control, const std::vector<RawControl>& events, std::int64_t length) {
     ControlLane lane{control, {}};
     auto& points = lane.points;
-    const auto rest = resting_value(control);
+    const auto rest = control_rest(control);
     if (rest && !events.empty() && events.front().tick > 0) points.push_back({{0}, *rest});
     for (const auto& event : events) {
         if (event.tick >= length) break;
@@ -941,7 +934,7 @@ std::vector<std::uint8_t> write_midi_file(const Project& project) {
                         if (value != sent) send(points[i].at.value + at, TrackEvent::control, sent = value);
                     }
                 }
-                if (const auto rest = resting_value(lane.control); rest && sent != *rest)
+                if (const auto rest = control_rest(lane.control); rest && sent != *rest)
                     send(src.length.value, TrackEvent::release, *rest);
             }
         };

@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "ControlLaneEditor.hpp"
 #include <map>
 #include <optional>
 
@@ -9,10 +10,11 @@ namespace kj::ui {
 
 class PianoRoll final : public juce::Component {
 public:
-    PianoRoll(WorkspaceState& model, Theme& appearance) : state(model), theme(appearance) {
-        setTitle("Piano roll and velocity editor");
+    PianoRoll(WorkspaceState& model, Theme& appearance) : controls(model), state(model), theme(appearance) {
+        setTitle("Piano roll, velocity and MIDI control editor");
         setDescription("Click the grid to create a note, or the keys to audition a pitch. Drag notes or their right edges. "
-                       "Shift-drag to select in a rectangle. The computer keyboard plays notes: Z to / is the lower octave, "
+                       "Shift-drag to select in a rectangle. Click the name of the strip below the notes to edit velocity, "
+                       "pitch bend or a controller there. The computer keyboard plays notes: Z to / is the lower octave, "
                        "Q to P the upper one, Page Up and Page Down change octave and Ctrl+E records the keys you play.");
         setWantsKeyboardFocus(true);
         setMouseClickGrabsKeyboardFocus(true);
@@ -43,6 +45,14 @@ public:
         repaint();
     }
     std::int64_t snap{ticks_per_quarter / 4};
+    ControlLaneEditor controls;
+
+    // Shows velocities, or one MIDI control, below the notes.
+    void show_control(std::optional<unsigned> control) {
+        cancel();
+        controls.control = control;
+        repaint();
+    }
 
     void changed_clip() {
         const auto v = state.selection.editing(*state.view.project);
@@ -67,8 +77,9 @@ public:
     }
 
     bool cancel() {
-        const auto result = gesture.has_value() || audition_key >= 0;
+        const auto result = gesture.has_value() || controls.dragging() || audition_key >= 0;
         audition_key = -1;
+        controls.cancel();
         gesture.reset();
         repaint();
         return result;
@@ -111,9 +122,7 @@ public:
         }
         g.setColour(p.panel);
         g.fillRect(0, notes_bottom(), getWidth(), velocity_height);
-        text(g, "VELOCITY", {9, notes_bottom() + 3, keyboard_width - 12, 16}, p.muted, 11, true);
-        text(g, "127", {9, notes_bottom() + 21, keyboard_width - 12, 14}, p.muted, 10);
-        text(g, "1", {9, getHeight() - 17, keyboard_width - 12, 13}, p.muted, 10);
+        draw_strip_header(g, p, *v.source);
 
         const auto end = timeline.x(v.source->length.value);
         {
@@ -130,7 +139,11 @@ public:
             g.setColour(p.line);
             g.drawHorizontalLine(notes_bottom(), 0, static_cast<float>(length));
             g.drawVerticalLine(static_cast<int>(end), 0, static_cast<float>(getHeight()));
-            for (std::size_t index = 0; index < v.source->notes.size(); ++index) {
+            if (controls.control) {
+                juce::Graphics::ScopedSaveState strip_guard(g);
+                g.reduceClipRegion(strip());
+                controls.paint(g, p, *v.source, timeline, strip());
+            } else for (std::size_t index = 0; index < v.source->notes.size(); ++index) {
                 const auto& note = v.source->notes[index];
                 draw_velocity(g, p, note, state.selection.notes.contains(note.id),
                               handle_offset(index));
@@ -194,7 +207,8 @@ public:
         const auto v = state.selection.editing(*state.view.project);
         if (!v.source) return;
         if (e.x < keyboard_width) {
-            if (!e.mods.isPopupMenu() && e.y >= ruler_height && e.y < notes_bottom()) play_key_at(e.y);
+            if (e.y >= notes_bottom()) strip_menu();
+            else if (!e.mods.isPopupMenu() && e.y >= ruler_height) play_key_at(e.y);
             return;
         }
         const auto& clip = *v.source;
@@ -206,6 +220,12 @@ public:
             return;
         }
         state.selection.piano = true;
+        if (controls.control && e.y >= notes_bottom()) {
+            if (e.mods.isPopupMenu()) strip_menu();
+            else guarded([&] { controls.press(e, in_grid(e), clip, timeline, snap, strip()); });
+            repaint();
+            return;
+        }
         const auto* hit = e.y >= notes_bottom() ? velocity_hit(e.getPosition(), clip) : note_hit(e.getPosition(), clip);
         if (e.mods.isPopupMenu()) {
             if (hit && !state.selection.notes.contains(hit->id)) {
@@ -261,6 +281,13 @@ public:
             if (e.x < keyboard_width && e.y >= ruler_height && e.y < notes_bottom()) play_key_at(e.y);
             return;
         }
+        if (controls.dragging()) {
+            const auto v = state.selection.editing(*state.view.project);
+            if (v.source) controls.move(e, in_grid(e), *v.source, timeline, snap, strip());
+            else controls.cancel();
+            repaint();
+            return;
+        }
         if (!gesture || gesture->generation != state.generation || gesture->base != state.view.revision) return;
         auto& d = *gesture;
         const auto* source = find_source(*state.view.project, d.source);
@@ -300,6 +327,11 @@ public:
     }
 
     void mouseUp(const juce::MouseEvent&) override {
+        if (controls.dragging()) {
+            guarded([&] { controls.release(); });
+            repaint();
+            return;
+        }
         if (!gesture) {
             cancel();
             return;
@@ -609,6 +641,51 @@ private:
         audition_key = pitch;
         if (audition) audition(static_cast<unsigned>(pitch), velocity);
         repaint();
+    }
+
+    juce::Rectangle<int> strip() const {
+        return {0, notes_bottom(), std::max(0, getWidth() - keyboard_width), getHeight() - notes_bottom()};
+    }
+    static juce::Point<int> in_grid(const juce::MouseEvent& e) { return e.getPosition().translated(-keyboard_width, 0); }
+
+    template<class Action> void guarded(Action&& action) {
+        try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
+    }
+
+    // The strip's name opens its menu. The LED is lit while the source holds controls.
+    void draw_strip_header(juce::Graphics& g, const Palette& p, const MidiSource& source) const {
+        const auto top = notes_bottom();
+        const auto name = controls.control ? ControlLaneEditor::label(*controls.control).toUpperCase() : juce::String("VELOCITY");
+        g.setColour(p.well);
+        g.fillRoundedRectangle(4.0f, static_cast<float>(top + 4), static_cast<float>(keyboard_width - 9), 18.0f, 3.0f);
+        text(g, name, {8, top + 4, keyboard_width - 26, 18}, controls.control ? p.accent : p.muted, 10, true);
+        juce::Path arrow;
+        const auto right = static_cast<float>(keyboard_width - 10), middle = static_cast<float>(top + 13);
+        arrow.addTriangle(right - 7, middle - 2, right, middle - 2, right - 3.5f, middle + 3);
+        g.setColour(p.muted);
+        g.fillPath(arrow);
+        const auto lit = !source.controls.empty();
+        g.setColour(lit ? p.meter : p.line);
+        g.fillEllipse(static_cast<float>(keyboard_width - 14), static_cast<float>(getHeight() - 14), 6.0f, 6.0f);
+        const auto range = controls.control ? control_range(*controls.control) : std::pair{1, 127};
+        const auto value = [&](int raw) { return controls.control ? ControlLaneEditor::value_text(*controls.control, raw) : juce::String(raw); };
+        text(g, value(range.second), {9, top + 24, keyboard_width - 12, 13}, p.muted, 10);
+        text(g, value(range.first), {9, getHeight() - 17, keyboard_width - 24, 13}, p.muted, 10);
+    }
+
+    void strip_menu() {
+        const auto v = state.selection.editing(*state.view.project);
+        if (!v.source) return;
+        const auto guard = juce::Component::SafePointer<PianoRoll>(this);
+        controls.menu(*v.source, [guard, source = v.source->id, revision = state.view.revision,
+                                  generation = state.generation](std::optional<unsigned> chosen, bool clear) {
+            if (!guard) return;
+            if (!clear) { guard->show_control(chosen); return; }
+            if (guard->state.generation != generation || guard->state.view.revision != revision) return;
+            if (const auto* current = find_source(*guard->state.view.project, source))
+                guard->guarded([&] { guard->controls.clear(*current); });
+            guard->repaint();
+        });
     }
 
     int notes_bottom() const { return std::max(ruler_height, getHeight() - velocity_height); }
