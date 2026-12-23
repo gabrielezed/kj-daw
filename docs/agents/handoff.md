@@ -16,7 +16,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 ## Next candidates
 
-- SCRIPT-001 runtime evaluation, which needs an owner decision on the candidate runtimes.
+- SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): package S1 can start.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): the Go worker `kj-mcp` replaced the Python adapter. ADR-045 is accepted. The CI Windows package ships it with its skill. A model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
 - Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)), per-chop pitch and stretch ([issue #40](https://github.com/gabrielezed/kj-daw/issues/40)).
 
