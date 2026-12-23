@@ -723,3 +723,80 @@ TEST_CASE("ANALYSIS-001 the written table is JSON in the order of its columns") 
     CHECK(text.find("{\"kind\":\"mix\",\"name\":\"Mix\",\"whole\":[") != std::string::npos);
     CHECK_FALSE(text.find("nan") != std::string::npos);
 }
+
+namespace {
+
+// Passes its input on unchanged but 3,000 frames later, and declares that latency.
+class Late final : public RetainedProcessor {
+public:
+    ProcessorTiming activate() override { return {frames, 0}; }
+    void reset() noexcept override {}
+    void clear() override {
+        std::ranges::fill(left_, 0.0f);
+        std::ranges::fill(right_, 0.0f);
+    }
+    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float> l, std::span<float> r) noexcept override {
+        for (std::size_t i = 0; i < l.size(); ++i) {
+            std::swap(l[i], left_[at_]);
+            std::swap(r[i], right_[at_]);
+            at_ = (at_ + 1) % frames;
+        }
+    }
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {}; }
+
+private:
+    static constexpr unsigned frames = 3'000;
+    std::vector<float> left_ = std::vector<float>(frames), right_ = left_;
+    std::size_t at_{};
+};
+
+} // namespace
+
+TEST_CASE("ANALYSIS-001 the table measures groups and aligns rows behind effects with latency") {
+    auto [project, loud, quiet] = table_band();
+    auto devices = make_application_devices();
+    auto late = std::make_shared<InstrumentProvider>();
+    late->id = "test.late";
+    late->name = "Late";
+    late->schema = 1;
+    late->create_processor = [](const DeviceState&, ProcessorSetup) { return std::make_unique<Late>(); };
+    devices.admit_effect(late);
+    // The group holds only the loud track, so both rows describe the same signal.
+    project.groups.push_back({{50}, "Bus"});
+    project.tracks[0].output = {50};
+    const ListeningTableRequest request{parse_listening_analyzers("loudness")};
+    const auto plain = listen_to_tracks(project, {8'000, {}}, devices, request);
+    REQUIRE(plain.rows.size() == 4);
+    CHECK(plain.rows[3].kind == "group");
+    CHECK(plain.rows[3].id == 50);
+    CHECK(plain.rows[3].whole == plain.rows[1].whole);
+    REQUIRE(cell(plain, plain.rows[3].sections[0], "level"));
+
+    const Insert delay{{51}, "test.late", 0, false, devices.effect_defaults("test.late")};
+    const auto same = [&](const Project& delayed) {
+        const auto table = listen_to_tracks(delayed, {8'000, {}}, devices, request);
+        REQUIRE(table.rows.size() == plain.rows.size());
+        for (std::size_t row = 0; row < plain.rows.size(); ++row)
+            for (std::size_t section = 0; section < plain.sections.size(); ++section) {
+                INFO("row " << row << ", section " << section);
+                const auto expected = cell(plain, plain.rows[row].sections[section], "level");
+                const auto level = cell(table, table.rows[row].sections[section], "level");
+                // The loud track ends with the first section: a shift would spill it into the second.
+                REQUIRE(level.has_value() == expected.has_value());
+                if (level) CHECK_THAT(*level, Catch::Matchers::WithinAbs(*expected, 0.001));
+            }
+    };
+    SECTION("on the track") {
+        project.tracks[0].inserts.push_back(delay);
+        same(project);
+    }
+    SECTION("on the group") {
+        project.groups[0].inserts.push_back(delay);
+        same(project);
+    }
+    SECTION("on another track") {
+        project.tracks[1].inserts.push_back(delay);
+        same(project);
+    }
+}
