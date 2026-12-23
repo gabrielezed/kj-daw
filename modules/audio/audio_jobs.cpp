@@ -190,6 +190,13 @@ struct AudioJobs::Impl {
     }
 };
 
+std::shared_ptr<const AudioAssetContent> available_asset(const Project& project, AudioAssetId id) {
+    const auto* asset = find_asset(project, id);
+    if (!asset) throw Error(ErrorCode::missing, "Unknown audio asset");
+    if (!asset->content) throw Error(ErrorCode::missing, "The audio of this asset is unavailable; restore it first");
+    return asset->content;
+}
+
 AudioJobs::AudioJobs(const DeviceCatalog& devices) : devices_(devices), impl_(std::make_unique<Impl>()) {}
 AudioJobs::~AudioJobs() = default;
 
@@ -367,6 +374,28 @@ AudioJobInfo AudioJobs::submit_table(std::string owner, std::string id, RenderSo
         out.imbue(std::locale::classic());
         out << std::setprecision(10);
         write_listening_table(out, table);
+        work.listening = std::make_shared<const std::string>(out.str());
+    };
+    return impl_->enqueue(std::move(job));
+}
+
+AudioJobInfo AudioJobs::submit_sample(std::string owner, std::string id, const Project& project, SampleSource source,
+                                      std::optional<FrameRange> range) {
+    const auto content = available_asset(project, source.asset);
+    const auto& media = content->metadata();
+    const auto frames = range.value_or(FrameRange{0, media.frames});
+    check_sample_range(frames, media.frames, media.rate);
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check();
+    auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
+    job.info.listening_key = "sample";
+    job.info.sample = std::move(source);
+    job.work.process = [content, frames](JobWork& work, std::stop_token stop) {
+        const auto& audio = content->metadata();
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::setprecision(10);
+        write_sample_analysis(out, analyze_sample({content->samples(), audio.rate, audio.channels, frames}, stop));
         work.listening = std::make_shared<const std::string>(out.str());
     };
     return impl_->enqueue(std::move(job));

@@ -198,6 +198,20 @@ if(NOT root_operation STREQUAL "detect-root" OR root_note LESS 0 OR root_note GR
    OR NOT samples_before STREQUAL samples_after)
     message(FATAL_ERROR "The Sampler root query failed or changed the project: ${root}")
 endif()
+# ADR-062: musical analysis of an asset over a frame range, in the asset's own frames.
+string(JSON kick_id GET "${library}" items 0 id)
+run(asset_analysis analyze-asset "${samples}" ${kick_id} 100 4100)
+string(JSON sample_start GET "${asset_analysis}" startFrame)
+string(JSON sample_end GET "${asset_analysis}" endFrame)
+string(JSON sample_algorithm GET "${asset_analysis}" algorithm)
+if(NOT sample_start EQUAL 100 OR NOT sample_end EQUAL 4100 OR NOT sample_algorithm STREQUAL "sample-analysis")
+    message(FATAL_ERROR "Unexpected asset analysis: ${asset_analysis}")
+endif()
+execute_process(COMMAND "${KJ}" analyze-asset "${samples}" 999999
+    RESULT_VARIABLE bad_asset_status OUTPUT_VARIABLE unused ERROR_VARIABLE bad_asset_error)
+if(bad_asset_status EQUAL 0 OR NOT bad_asset_error MATCHES "^missing:")
+    message(FATAL_ERROR "An unknown asset must be refused: ${bad_asset_error}")
+endif()
 execute_process(COMMAND "${KJ}" device-query "${samples}" 1 match-root none
     RESULT_VARIABLE mutation_query ERROR_VARIABLE mutation_error)
 if(mutation_query EQUAL 0 OR NOT mutation_error MATCHES "^invalid:")

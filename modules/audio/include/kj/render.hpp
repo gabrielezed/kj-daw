@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kj/frame_range.hpp>
 #include <kj/project.hpp>
 #include <kj/render_limits.hpp>
 
@@ -55,8 +56,6 @@ struct ReferenceSignal {
 // The tick range of a named section (ADR-052).
 TickRange section_range(const Project&, std::string_view name);
 
-struct AudioCancelled {};
-
 // Throws invalid, naming both ticks, when the range ends after the project content.
 void require_render_extent(TickRange range, Tick extent);
 std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& timing);
@@ -67,9 +66,5 @@ ReferenceSignal render_production_signal(const Project& project, const RenderCon
                                          const DeviceCatalog&, std::stop_token stop = {});
 OfflineAudio render_reference(const Project& project, const DeviceCatalog&, unsigned sample_rate = 48'000);
 void save_wave(const std::filesystem::path& path, const OfflineAudio& audio);
-
-inline void check_audio_stop(const std::stop_token& stop) {
-    if (stop.stop_requested()) throw AudioCancelled{};
-}
 
 } // namespace kj

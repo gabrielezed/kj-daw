@@ -15,7 +15,7 @@ Then read only the contracts your task needs, from the table at the end. Owner d
 
 | Path | Contents |
 | --- | --- |
-| `modules/` | Core libraries: `foundation`, `device_contracts`, `project` (model), `commands` (edits, history), `api` (discovery, batches), `persistence`, `media`, `audio`, `platform` (OS adapters), `ui` (JUCE desktop) |
+| `modules/` | Core libraries: `foundation`, `signal` (sample analysis), `device_contracts`, `project` (model), `commands` (edits, history), `api` (discovery, batches), `persistence`, `media`, `audio`, `platform` (OS adapters), `ui` (JUCE desktop) |
 | `providers/` | Instruments and effects (`native/`), Windows VST3 hosting (`vst3/`) |
 | `apps/` | `headless` CLI, `desktop` JUCE app, `composition` roots that register providers |
 | `services/mcp-worker/` | Go MCP worker `kj-mcp`, its tests and the `kj-daw` agent skill |
@@ -69,7 +69,7 @@ Documentation is context for the next agent. Stale text is worse than none.
 | Project model, MIDI, musical time | [Object model](docs/specifications/03-project-object-model.md), [time](docs/specifications/04-musical-time-and-events.md), [transactions](docs/specifications/06-command-and-transaction-model.md) |
 | File format or migration | [Persistence](docs/specifications/07-persistence-and-assets.md), [formats](docs/engineering/project-formats.md), [compatibility](docs/agents/compatibility-acceptance.md) |
 | Undo, checkpoints, variants, merge | [History](docs/specifications/08-version-control.md), [ADR-032](docs/decisions/0032-checkpoints-and-variants.md), [ADR-037](docs/decisions/0037-live-musical-history.md) |
-| Audio engine, routing, analysis | [Engine](docs/specifications/09-audio-engine.md), [graph](docs/specifications/10-processing-graph.md), [analysis](docs/specifications/14-audio-analysis.md), [render and analysis](docs/engineering/render-analysis.md) |
+| Audio engine, routing, analysis | [Engine](docs/specifications/09-audio-engine.md), [graph](docs/specifications/10-processing-graph.md), [analysis](docs/specifications/14-audio-analysis.md), [render and analysis](docs/engineering/render-analysis.md), [samples](docs/engineering/sample-analysis.md) |
 | Instruments and effects | [Provider contract](docs/engineering/device-providers.md), [Sampler](docs/engineering/native-sampler.md), [Wave Synth](docs/engineering/native-wave-synth.md) |
 | Plugin hosting | [Host lifecycle](docs/specifications/11-plugin-hosting.md), [VST3](docs/engineering/vst3-instruments.md) |
 | Public API and coverage | [API](docs/specifications/05-universal-api.md), [coverage matrix](docs/engineering/api-coverage.md) |

@@ -176,6 +176,9 @@ if(BUILD_TESTING)
     add_test(NAME asset-desktop-workflow
         COMMAND kj-desktop --verify-assets-ui "${CMAKE_BINARY_DIR}/asset-desktop-verification")
     set_tests_properties(asset-desktop-workflow PROPERTIES LABELS "desktop;integration;assets" TIMEOUT 45)
+    add_test(NAME sample-analysis-desktop-workflow
+        COMMAND kj-desktop --verify-sample-ui "${CMAKE_BINARY_DIR}/sample-analysis-verification")
+    set_tests_properties(sample-analysis-desktop-workflow PROPERTIES LABELS "desktop;integration;assets" TIMEOUT 45)
     add_test(NAME channel-rack-desktop-workflow
         COMMAND kj-desktop --verify-rack-ui "${CMAKE_BINARY_DIR}/channel-rack-verification")
     set_tests_properties(channel-rack-desktop-workflow PROPERTIES LABELS "desktop;integration;patterns" TIMEOUT 45)

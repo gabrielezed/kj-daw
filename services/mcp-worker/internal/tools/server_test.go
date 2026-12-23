@@ -161,6 +161,12 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "analyzers", "type": "csv", "optional": false, "default": []any{"loudness", "bands"}},
 					obj{"name": "tracks", "type": "ids", "optional": true},
 				}},
+				obj{"name": "analysis.asset", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
+					obj{"name": "assetId", "type": "id", "optional": false},
+					obj{"name": "range", "type": "enum", "enum": []any{"full", "frames"}, "optional": false},
+					obj{"name": "startFrame", "type": "integer", "optional": true},
+					obj{"name": "endFrame", "type": "integer", "optional": true},
+				}},
 				obj{"name": "files.status", "permission": "authorized", "fields": id},
 				obj{"name": "files.cancel", "permission": "authorized", "fields": id},
 			)
@@ -241,7 +247,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"cancelled": true}
 	case "project.save":
 		out = obj{"state": "completed", "revision": "7", "fileName": "Song.kj"}
-	case "analysis.tracks":
+	case "analysis.tracks", "analysis.asset":
 		out = obj{"id": session, "state": "queued", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
 	case "project.save-as", "export.wav":
 		d.last, d.importPolls = strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1]), 0
@@ -798,6 +804,25 @@ func TestTrackTable(t *testing.T) {
 			t.Fatalf("unexpected table request: %#v", got)
 		}
 	}
+}
+
+func TestAssetAnalysis(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	args := obj{"session": session, "base": "7", "asset_id": "3"}
+	if got := p.call("analyze_asset", args, ""); got["record"] != "7 3 full" {
+		t.Fatalf("unexpected asset request: %#v", got)
+	}
+	args["frame_range"] = obj{"start": 4800, "end": 96000}
+	if got := p.call("analyze_asset", args, ""); got["record"] != "7 3 frames 4800 96000" {
+		t.Fatalf("unexpected asset range: %#v", got)
+	}
+	args["frame_range"] = obj{"start": 4800}
+	p.call("analyze_asset", args, "arguments")
+	delete(args, "frame_range")
+	args["tick_range"] = obj{"start": 0, "end": 960}
+	p.call("analyze_asset", args, "arguments")
+	p.call("analyze_asset", obj{"session": session, "base": "7"}, "arguments")
 }
 
 func TestSectionRange(t *testing.T) {
