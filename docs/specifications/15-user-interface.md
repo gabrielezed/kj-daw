@@ -14,6 +14,12 @@ Accept isolated screenshots at 1,280 × 800 and 1,920 × 1,080, testing 100%, 15
 
 The File menu exposes full-arrangement stereo WAV export with destination confirmation. Its non-modal progress row reads from the active export worker and provides a keyboard-reachable Cancel button. Workspace edits and transport remain available during rendering. [Desktop export contract](../engineering/production-export.md)
 
+## Live request notifications
+
+On Windows, Session > System Notifications is checked by default and remembered per user. When KJ is minimised or another application is in front, a new connection or audio import request triggers one notification. A request first seen in the foreground stays in KJ. Changing focus never repeats it. Turning the switch off withdraws current notifications.
+
+Clicking restores KJ and opens or focuses the matching review dialog. A late click only restores KJ. Only the dialog can grant access or approve files. The footer, Session menu and automatic import prompt remain available when notifications are disabled, suppressed or unavailable. See the [live protocol](../engineering/live-protocol.md).
+
 ## Serial mixer
 
 Ctrl+M docks the mixer below the browser, arrangement and editors at full window width, as in a console dock. Drag its splitter to resize it. The Mixing tab and View > Mixer (full view) dedicate the body to the mixer, and Ctrl+M closes it from there. Choose a track strip or select a group in the signal path selector. The selected group stays pinned alongside Master while tracks scroll. The ordered list shows ordinal and bypass state for each slot. Up and Down move the selected slot in one transaction. Escape cancels an active insert or send slider drag. Keyboard focus, device scaling and owner acceptance remain separate [verification gates](../verification/windows-routing.md).

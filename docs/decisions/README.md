@@ -51,6 +51,7 @@
 | [ADR-048](0048-audio-only-tracks.md) | Audio-only tracks through a reserved device type | Proposed, implemented, UX-003 |
 | [ADR-049](0049-vst3-process-isolation.md) | Per-instance VST3 child, measured audio transport and fault policy | Proposed, instruments and effects implemented, PLUGIN-002 |
 | [ADR-050](0050-standard-midi-files.md) | Standard MIDI File import and export | Proposed, headless notes, tempo and meter implemented, MIDI-004 |
+| [ADR-056](0056-windows-request-notifications.md) | Windows request notifications | Proposed, #131 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

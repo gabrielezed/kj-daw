@@ -31,6 +31,15 @@ void set_main_window(juce::Component* main) {
     following = main != nullptr;
 }
 
+void activate_main_window() {
+    if (!main_window) return;
+    main_window->toFront(true);
+#if JUCE_WINDOWS
+    if (auto* peer = main_window->getPeer())
+        SetForegroundWindow(static_cast<HWND>(peer->getNativeHandle()));
+#endif
+}
+
 void float_over_main(juce::Component& window) {
 #if JUCE_WINDOWS
     auto* owner_peer = main_window ? main_window->getPeer() : nullptr;

@@ -13,7 +13,7 @@ target_sources(kj-tests PRIVATE unit/sampler_stereo.cpp)
 target_sources(kj-tests PRIVATE unit/argument_errors.cpp)
 target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
-target_sources(kj-tests PRIVATE unit/midi_file.cpp)
+target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/request_notifications.cpp)
 kj_configure(kj-tests)
 target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")

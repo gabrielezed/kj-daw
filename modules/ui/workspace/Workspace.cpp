@@ -272,6 +272,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     addChildComponent(export_progress);
     addChildComponent(export_cancel);
 #ifdef _WIN32
+    notifications.enable(!preferences || preferences->getBoolValue("systemNotifications", true));
     addChildComponent(live_request);
     live_request.setComponentID("live-request");
     live_request.setTitle("Pending local access request");
@@ -910,12 +911,7 @@ void Workspace::timerCallback() {
     if (mixer.isVisible()) mixer.tick(transport);
 #ifdef _WIN32
     live.tick();
-    if (isShowing()) {
-        if (const auto import_req = live.pending_import(); import_req && import_req->id != prompted_import_id) {
-            prompted_import_id = import_req->id;
-            review_import();
-        }
-    }
+    update_notifications();
     const auto connection_status = live.status();
     if (connection_status != live_status) {
         live_status = connection_status;
@@ -1106,6 +1102,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(live_review_import, "Review Audio Import Request...", live.pending_import().has_value());
         m.addItem(live_revoke, "Revoke All Access", live.enabled());
         m.addItem(live_disable, "Disable Local Access", live.enabled());
+        m.addItem(system_notifications, "System Notifications", true, notifications.is_enabled());
         const auto connections = live.connections();
         if (!connections.isEmpty()) {
             m.addSeparator();
@@ -1226,6 +1223,11 @@ juce::String Workspace::build_details() {
 void Workspace::dispatch(int action) {
     try {
 #ifdef _WIN32
+        if (action == system_notifications) {
+            notifications.enable(!notifications.is_enabled());
+            if (preferences) preferences->setValue("systemNotifications", notifications.is_enabled());
+            return;
+        }
         if (action == live_enable) { live.start(); return; }
         if (action == live_disable) { stop_live(); return; }
         if (action == live_revoke) { live.revoke(); return; }
@@ -1558,6 +1560,34 @@ void Workspace::stop_live() {
 
 #ifdef _WIN32
 // A footer button while a request waits for the musician. It only opens the review dialog.
+void Workspace::update_notifications() {
+    const auto access = live.pending();
+    const auto audio = live.pending_import();
+    const bool background = !isShowing() || !juce::Process::isForegroundProcess();
+    if (access) notifications.connection(access->ticket, background, juce::String(access->label).toWideCharPointer(),
+                                          juce::String(state.view.project->name).toWideCharPointer());
+    else notifications.connection({}, background);
+    if (audio) notifications.audio_import(audio->id, background, juce::String(audio->label).toWideCharPointer(),
+                                          audio->files.size());
+    else notifications.audio_import({}, background);
+
+    if (connection_dialog && (!access || access->ticket != prompted_ticket)) {
+        connection_dialog->exitModalState(0);
+        connection_dialog = nullptr;
+    }
+    if (import_dialog && (!audio || audio->id != prompted_import_id)) {
+        import_dialog->exitModalState(0);
+        import_dialog = nullptr;
+    }
+    if (const auto click = notifications.clicked()) {
+        activate_main_window();
+        if (*click == RequestNotifications::Review::connection) review_connection();
+        if (*click == RequestNotifications::Review::audio_import) review_import();
+    } else if (isShowing() && audio && audio->id != prompted_import_id && !connection_dialog) {
+        review_import();
+    }
+}
+
 void Workspace::show_live_request() {
     const bool connection = live.pending().has_value();
     const bool waiting = connection || live.pending_import().has_value();
@@ -1570,6 +1600,7 @@ void Workspace::show_live_request() {
 void Workspace::review_connection() {
     const auto request = live.pending();
     if (!request) return;
+    if (connection_dialog) { connection_dialog->toFront(true); return; }
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     auto dialog = std::make_unique<juce::AlertWindow>("Allow local session access?",
         juce::String(request->label) + " (local process " + juce::String(request->pid) +
@@ -1583,8 +1614,12 @@ void Workspace::review_connection() {
         dialog->addButton("Read and Edit", 2);
     }
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    prompted_ticket = request->ticket;
+    connection_dialog = dialog.get();
     dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, ticket = request->ticket](int button) {
             if (!guard) return;
+            const auto current = guard->live.pending();
+            if (!current || current->ticket != ticket) return;
             try { guard->live.decide(ticket, button == 1 || button == 2, button == 2); }
             catch (const std::exception& error) { guard->report(error.what()); }
         }), true);
@@ -1593,6 +1628,7 @@ void Workspace::review_connection() {
 void Workspace::review_import() {
     const auto request = live.pending_import();
     if (!request) return;
+    if (import_dialog) { import_dialog->toFront(true); return; }
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto text = [](const std::string& value) { return juce::String::fromUTF8(value.data(), static_cast<int>(value.size())); };
     const auto size_text = [](std::uint64_t bytes) {
@@ -1623,8 +1659,12 @@ void Workspace::review_import() {
     if (list.isNotEmpty()) dialog->addTextBlock(list); // Scrolls when the list is long.
     dialog->addButton("Allow", 1);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    prompted_import_id = request->id;
+    import_dialog = dialog.get();
     dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, id = request->id](int button) {
             if (!guard) return;
+            const auto current = guard->live.pending_import();
+            if (!current || current->id != id) return;
             try { guard->live.decide_import(id, button == 1); }
             catch (const std::exception& error) { guard->report(error.what()); }
         }), true);
