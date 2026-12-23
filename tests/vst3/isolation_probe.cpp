@@ -421,11 +421,13 @@ void project_probe(const std::array<ScanEntry, 2>& entries, const juce::File& di
 
 } // namespace
 
+void verify_editor_windows(std::ostream&, const std::array<kj::vst3::ScanEntry, 2>&);
+
 int verify_isolation(const juce::StringArray& args) {
     std::ofstream out;
     try {
         if (args[0] == "--isolation-probe-child") return vst3::processor_child(args);
-        if (args.size() != 4 && (args.size() != 5 || args[4] != "--faults")) return 1;
+        if (args.size() != 4 && (args.size() != 5 || (args[4] != "--faults" && args[4] != "--editors"))) return 1;
         out.open(std::filesystem::path(args[3].toWideCharPointer()));
         if (args.size() == 4) out << std::fixed << std::setprecision(2)
             << "fixture\tframes\tmode\tblocks\tstartup_us\tprivate_bytes\tservice_p50_us\tservice_p99_us\tservice_max_us"
@@ -446,7 +448,9 @@ int verify_isolation(const juce::StringArray& args) {
                 for (const auto mode : {Mode::local, Mode::synchronous, Mode::pipeline, Mode::offline})
                     measure(out, entry, *provider, state, frames, mode);
         }
-        if (args.size() == 5) {
+        if (args.size() == 5 && args[4] == "--editors") {
+            verify_editor_windows(out, entries);
+        } else if (args.size() == 5) {
             project_probe(entries, juce::File(args[3]).getParentDirectory());
             out << "PASS probe faults and restart, production gain, capture, limit, crash, hang, export abort and PCM16 parity" << std::endl;
         }

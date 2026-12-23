@@ -86,7 +86,7 @@ public:
     // The host's offers changed: load the plug-ins the open project needs.
     void plugins_changed();
     void plugin_status(juce::String text, bool error) { report(std::move(text), error); }
-    using EditorFactory = std::function<std::pair<std::unique_ptr<juce::Component>, EditorSession>(
+    using EditorFactory = std::function<EditorSession(
         const DeviceState&, std::function<void(DeviceState, std::optional<DeviceParameter>)>, std::function<void()>, std::function<void(juce::String)>)>;
     void set_device_editor(std::function<bool(const InstrumentProvider*)>, EditorFactory);
     void refresh_devices(std::string_view new_type);
@@ -184,7 +184,9 @@ private:
     ChannelRack rack{state, theme};
     AssetLibrary assets{state, theme};
     std::unique_ptr<juce::CallOutBox> properties_popup;
-    std::unique_ptr<juce::DocumentWindow> device_window;
+    void request_editor_close(bool effect, bool discard, std::function<void()> resume = {});
+    void service_editor(EditorSession&, bool effect);
+    bool synchronize_editor(EditorSession&, bool effect);
     EditorFactory editor_factory;
     EditorSession editor_session;
     const Project* checkpoint_source{};
@@ -195,11 +197,12 @@ private:
     bool applying_device{};
     void show_device_editor(TrackId);
     bool synchronize_device(bool close);
+    void withdraw_editor_preview();
     void close_device_editor();
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, fx_editor_window, settings_window, versions_window;
+    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window;
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
     VersionsPanel* versions_panel{};
     bool keep_track_layout{};
