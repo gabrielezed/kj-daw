@@ -37,6 +37,6 @@ The legacy mono export continues to use the historical Reference Sine renderer a
 2. Select the track and choose **Track → Track Instrument…**. Select **Poly Synth**, set its waveform and envelope, and use **Audition**. Double-click the clip and enter notes in the piano roll. Use **Duplicate Linked** for repetitions and **Make Unique** for an independent variation.
 3. Use **View → Mixer** or **Ctrl+M**. Each strip selects its track, opens that track's instrument editor, and provides gain, pan, mute, solo and stereo meters. The master stays alongside the horizontally scrollable track strips.
 4. Press **Space** to play. Drag a fader or pan slider and release to commit one undoable change. Enter a value in the text box for an exact edit. Instrument sliders use the same gesture boundary. Undo with **Ctrl+Z**, redo with **Ctrl+Shift+Z**.
-5. Save, reopen and use **File → Export Stereo WAV…**. The **Export Reference Mono WAV…** action selects the compatibility renderer.
+5. Save, reopen and use **File → Render…**. The **Export Reference Mono WAV…** action selects the compatibility renderer.
 
 The test fixture `tests/fixtures/copper-coast.kj` is a two-tempo eight-bar composition. Open a copy to edit it. Bass, harmony and lead use different oscillator settings, gains and positions. The arrangement repeats linked patterns and resolves the lead with an independent variation.

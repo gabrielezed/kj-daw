@@ -711,8 +711,9 @@ void Engine::render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp
     for (std::size_t i = 0; i < n; ++i) { buf_l[i] = 0.0f; buf_r[i] = 0.0f; }
 
     const ControlFrame& cf = v.ctrl;
-    alignas(32) std::array<float, control_tick_frames> osc3_mono;
-    alignas(32) std::array<float, control_tick_frames> osc2_mono;
+    // Zeroed because oscillator 1 sums both, also when only one modulates it: 0 times stale NaN bits is NaN.
+    alignas(32) std::array<float, control_tick_frames> osc3_mono{};
+    alignas(32) std::array<float, control_tick_frames> osc2_mono{};
     alignas(32) std::array<std::uint32_t, control_tick_frames> pm_offsets;
     constexpr double cycles_to_u32 = 4294967296.0;
 

@@ -27,6 +27,8 @@ public:
     AtomicFile& operator=(const AtomicFile&) = delete;
 
     std::ostream& stream() noexcept { return stream_; }
+    // Ends the payload after this many bytes, at most the expected size, when it is sealed.
+    void shorten(std::uint64_t bytes);
     const std::filesystem::path& seal();
     void publish(const std::function<void()>& before_replace = {});
 

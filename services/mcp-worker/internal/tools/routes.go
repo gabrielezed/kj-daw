@@ -43,7 +43,7 @@ func (c *catalog) definitions() map[string]*definition {
 		case name == "project.save-as":
 			defs["kj_project_save_as"] = c.confirmedTool(m, "Request musician confirmation in KJ to save the project to a new file. Propose a file name without a folder. KJ shows the destination and never replaces an existing file without the musician", fileConfirmation)
 		case name == "export.wav":
-			defs["kj_export_wav"] = c.confirmedTool(m, "Request musician confirmation in KJ to export this revision as a WAV file. Propose a file name without a folder. Returns state running with a requestId once approved: follow it with kj_files_status until completed", fileConfirmation)
+			defs["kj_export_wav"] = c.confirmedTool(m, "Request musician confirmation in KJ to export this revision as a WAV file. Propose a file name without a folder. sample_format is pcm16, pcm24 or float32. tail trim ends the file when the sound falls below silence_db, full keeps the whole effect tail and cut ends at the range. Returns state running with a requestId once approved: follow it with kj_files_status until completed", fileConfirmation)
 		case name == "analysis.tracks":
 			d := &definition{description: "Measure every track, group and the mix per section in one job, for a song of any length: peak, level, contribution to the mix, loudness and band energy. Sections are the named ones, or runs of bars_per_section bars (" + get(m, "permission") + " and audio.render). Poll kj_audio_job with kind analysis; the result holds table", props: obj{}}
 			d.run = d.ranged(c, m)
@@ -194,6 +194,13 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 		if value == nil {
 			return nil, argError("arguments", nil, name, key, "", describeField(f),
 				fmt.Sprintf("missing required field %q", key))
+		}
+		if on, ok := value.(bool); ok && f["type"] == "flag" {
+			// A flag is its own name in the record, or nothing.
+			if on {
+				parts = append(parts, get(f, "name"))
+			}
+			continue
 		}
 		part := encode(get(f, "type"), value)
 		if part == "" {
