@@ -197,7 +197,7 @@ Source must be text. Precompiled Lua is always refused, because the interpreter 
 | Created entities | — | 50,000, and never above the project limit of 100,000 |
 | Notes per operation | — | 8,192 |
 | Caught operation errors | — | 1,000 |
-| Runs | — | 1 active per project, 4 finished runs kept for 10 minutes |
+| Runs | — | 1 active per open project (section 8.1), 4 finished runs kept for 10 minutes |
 
 Three layers enforce them:
 
@@ -208,6 +208,21 @@ Three layers enforce them:
 On Linux, `kj-headless` uses resource limits and a system call filter that allows only reading, writing, memory and exit. macOS gets its own profile with the macOS port. Until then scripts are unavailable there.
 
 A crash, kill or protocol error ends one run with `script_failed`. The project, history and playback are unaffected.
+
+### 8.1 One script at a time
+
+Only one run is active in an open project, whichever client started it and in every mode, including `read` and `check`.
+
+- **A second `script.run` is refused at once** with `busy`. The error gives the step name and elapsed time of the active run, but not its source, result or `runId` when it belongs to another client. Nothing is started or queued.
+- **There is no queue.** Two runs from the same base could not both commit: the first commit changes the revision and the second gets `conflict`. A queued script would also start on music its author has not read.
+- **Ordinary edits stay possible** during a run, from the musician and from other clients. If one lands first, the commit of the run gets `conflict` and changes nothing.
+- **Finished previews do not block.** Several can wait for a decision, but after one is committed the others on the old base get `conflict` and must run again.
+- **Only its own client or the musician can stop a run.** The time limits guarantee that a forgotten one ends within two minutes.
+- Inside a script, coroutines take turns on one thread. There is no parallel execution.
+
+Separate KJ windows with different projects are independent. `kj-headless script` writes a new file and never touches an open session.
+
+Parallel runs would only help read-only or long listening scripts. Reconsider for S6 if measured waits justify it.
 
 ## 9. Reproducibility
 
@@ -319,6 +334,7 @@ At that rate, process calls would add about 2 ms to the song and about 25 ms to 
 - Every row of the hostile table ends within the deadline plus 500 ms, and memory stays under the limit.
 - From inside the sandbox, with native test code instead of Lua: no file, network, registry, child process or other KJ handle is reachable.
 - Frame codec fuzzing under ASan. Killing `kj-script` at random points during playback causes no underrun and no project change.
+- Two clients that start scripts at the same moment: exactly one runs, the other gets `busy`. An edit during a run makes its commit fail with `conflict`. Neither case changes the project.
 - Denied without `project.write`, after revocation, on a stale base and in the wrong session.
 
 **Use**
