@@ -409,7 +409,7 @@ void write_project(std::ostream& stream, const Project& project) {
         for (const auto& item : lanes) {
             emit([&](auto& line) { line << "automation " << item.slot.value << ' ' << std::quoted(item.parameter) << '\n'; });
             for (const auto& point : item.points)
-                emit([&](auto& line) { 
+                emit([&](auto& line) {
                     line << "point " << point.at.value << ' ' << point.value;
                     if (point.curve) line << ' ' << point.curve;
                     line << '\n';
