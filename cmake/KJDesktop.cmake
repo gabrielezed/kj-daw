@@ -141,27 +141,14 @@ if(WIN32)
     set_source_files_properties("${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
         PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
 endif()
-add_custom_command(TARGET kj-desktop POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/evening-desktop.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/harbor-signals.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/lantern-crossing.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/copper-coast.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/after-hours/after-hours.kj"
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/yard-signal/yard-signal.kj"
-            "$<TARGET_FILE_DIR:kj-desktop>"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/after-hours/after-hours.kj.kj-assets"
-            "$<TARGET_FILE_DIR:kj-desktop>/after-hours.kj.kj-assets"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-            "${PROJECT_SOURCE_DIR}/tests/fixtures/yard-signal/yard-signal.kj.kj-assets"
-            "$<TARGET_FILE_DIR:kj-desktop>/yard-signal.kj.kj-assets"
-)
 if(BUILD_TESTING)
     target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
     set(verification_source "${PROJECT_SOURCE_DIR}/tests/desktop/WorkspaceVerification.cpp")
     set(compensation_source "${PROJECT_SOURCE_DIR}/tests/desktop/CompensationVerification.cpp")
     target_sources(kj-desktop PRIVATE "${verification_source}" "${compensation_source}")
+    # Verification reads the fixtures from the source tree. No project ships beside the executable.
+    set_source_files_properties("${verification_source}" PROPERTIES
+        COMPILE_DEFINITIONS "KJ_TEST_FIXTURES=\"${PROJECT_SOURCE_DIR}/tests/fixtures\"")
     if(MSVC)
         set_source_files_properties("${verification_source}" "${compensation_source}" PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
     endif()
@@ -216,11 +203,6 @@ if(BUILD_TESTING)
         add_test(NAME timeline-desktop-workflow
             COMMAND kj-desktop --verify-timeline-ui "${CMAKE_BINARY_DIR}/timeline-verification")
         set_tests_properties(timeline-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
-        configure_file("${PROJECT_SOURCE_DIR}/tests/fixtures/live-session.kj"
-                       "${CMAKE_BINARY_DIR}/live-session.kj" COPYONLY)
-        add_custom_command(TARGET kj-desktop POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/live-session.kj"
-                "$<TARGET_FILE_DIR:kj-desktop>/live-session.kj")
         find_program(KJ_PWSH pwsh)
         if(KJ_PWSH)
             add_test(NAME live-desktop-workflow
