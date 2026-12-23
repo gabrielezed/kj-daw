@@ -13,6 +13,7 @@
 #include "AssetLibrary.hpp"
 #include "RenderPanel.hpp"
 #include "Versions.hpp"
+#include "../core/Splash.hpp"
 #include "../core/WaveExportTask.hpp"
 #ifdef _WIN32
 #include "../core/LiveSession.hpp"
@@ -53,6 +54,14 @@ public:
     void request_app_close(std::function<void()> continuation);
     void stop_live();
     bool load(const juce::File& file, bool as_copy = false);
+    // Shows the progress of a project given at launch until the main window can be used or has a question to ask.
+    struct Startup {
+        std::function<void(const LoadStep&)> step;
+        std::function<void()> ready;
+    };
+    // Opens a project and its plug-ins without blocking the message thread. Editing, playback and live requests
+    // wait until it has finished.
+    void open(const juce::File& file, Startup startup = {});
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     void verify_export_close(Project, WaveDestination);
     bool capture(const juce::File& folder);
@@ -60,6 +69,7 @@ public:
     bool verify_production(const juce::File& folder);
     bool verify_channel_rack(const juce::File& folder);
     void verify_assets_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
+    void verify_opening(DeviceCatalog&, const juce::File&, std::function<void(bool)> done);
     int verify_native(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     int verify_live(const juce::File& folder, const juce::String& mode);
@@ -235,7 +245,26 @@ private:
     void close_fx_editor();
     void refresh_fx();
     PluginHost plugin_host;
-    void load_project_plugins();
+    struct Document;
+    struct PluginBatch;
+    static Document read_document(const std::filesystem::path&, std::shared_ptr<ProjectStorage> owner);
+    bool present(Document);
+    void opened(Document);
+    void begin_opening(const LoadStep&);
+    void show_step(const LoadStep&);
+    void end_opening();
+    void rescan_project_plugins();
+    // Device types of the project that are not loaded, with where the project uses them.
+    std::vector<std::pair<std::string, juce::String>> unloaded_devices() const;
+    void load_project_plugins(bool opening);
+    void plugins_loaded(PluginBatch&);
+    void report_plugins();
+    Startup startup;
+    std::unique_ptr<OpeningPanel> opening_panel;
+    std::map<std::string, std::pair<std::string, juce::String>> plugin_failures; // Type to fingerprint and error.
+    std::uint64_t plugins_generation{};
+    bool reading_document{}, plugins_scanned{}, plugins_loading{}, plugins_again{};
+    std::jthread open_job, plugin_job;
     const Insert* find_insert(std::uint64_t channel, SlotId) const;
     juce::MenuBarComponent menu;
     class BrowserDivider final : public juce::Component {
@@ -379,6 +408,9 @@ private:
     void edit_selection(int action);
     void split_at_playhead();
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
+    struct OpeningCase;
+    static bool guarded(const std::function<void()>&, const juce::File&);
+    std::shared_ptr<OpeningCase> opening_case;
     std::optional<int> scripted_replace;
     std::optional<unsigned> cancelled_save_prompts;
 #endif

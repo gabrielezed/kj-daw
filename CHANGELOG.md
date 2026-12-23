@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- #146: KJ has an icon and a splash screen. The splash shows the current step, such as "Loading plug-ins 3 of 8", and gives way to the main window when the project is ready or KJ has a question. Projects are read and their plug-ins loaded outside the interface thread, so the window no longer freezes; File > Open shows the same progress in the window. Plug-ins that fail or are missing are named. Live requests get `busy` while a project opens.
+
+- #157: shorter MCP replies. `kj_discover_operations` accepts one `device` and returns only its parameters and operations, with a `parameter` filter and pages. Replies are summaries that name what they leave out, and `detail: "full"` adds everything KJ publishes. Profile flags such as `routing: true` now list devices by name, and need `detail: "full"` for the complete catalogs. `kj-mcp` splits a long note list into several commands of the same batch, says how many items fit when another command is too long, and names the JSON type of an ID sent as a number.
+
 - Wave Synth: phase modulation from oscillator 2 alone no longer reads unset memory, which could make two renders of the same project differ.
 
 - #148: the Render window (File > Render, Ctrl+Alt+R) chooses what to export and how: whole project, time selection or a named section; 16-bit, 24-bit or 32-bit float WAV with optional dither; 44.1 to 96 kHz; a tail that rings out, stops when silent or is cut; name, folder and what to do when the file exists. It shows length and size first, warns about muted and soloed tracks, and reports peak, true peak, loudness and clipping. `kj-headless render`, `export.wav` and `kj_export_wav` have the same options. Defaults sound and measure as before ([ADR-061](docs/decisions/0061-render-options.md)).

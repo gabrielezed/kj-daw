@@ -43,8 +43,8 @@ async def run(args):
                 analyzed = await tool("analyze_audio", render_id=rendered["jobId"], waveform_bins=8)
                 return (await finished("analysis", analyzed["jobId"]))["channelMeasurements"]
 
-            legacy = await tool("discover_operations", production=True)
-            schema = await tool("discover_operations", devices=True)
+            legacy = await tool("discover_operations", production=True, detail="full")
+            schema = await tool("discover_operations", devices=True, detail="full")
             assert len(legacy["operations"]) == 44
             assert len(schema["operations"]) == 46
             assert len(schema["instrumentTypes"]) == 7 and len(legacy["instrumentTypes"]) == 2
@@ -65,8 +65,32 @@ async def run(args):
             assert single["sections"] == ["operations", "limits"]
             assert len(json.dumps(single, separators=(",", ":"), ensure_ascii=False).encode()) < 16 * 1024
 
+            # #157: one device is read alone, in pages, next to three with 460 parameters each.
+            pulse = await tool("discover_operations", device=descriptor["id"])
+            assert {p["id"] for p in pulse["device"]["parameters"]} == set(fields) and pulse["nextOffset"] is None
+            assert len(json.dumps(pulse, separators=(",", ":"), ensure_ascii=False).encode()) < 4 * 1024
+            seen, offset = [], 0
+            while offset is not None:
+                page = await tool("discover_operations", device="test.first", offset=offset, detail="full")
+                seen += page["device"]["parameters"]
+                offset = page["nextOffset"]
+            assert seen == next(i["parameters"] for i in schema["instrumentTypes"] if i["id"] == "test.first")
+            await tool("discover_operations", device="test.none", error="missing")
+
             before = await tool("query", kind="devices", base="0")
             track = before["items"][0]["id"]
+            # #157: 128 notes with large ticks are one operation for the client, and later errors keep its index.
+            notes = [[900000000 + 240 * i, 100000, 60, 100] for i in range(128)]
+            riff = [dict(op("tracks.add", name="Riff"), **{"as": "$lead"}),
+                    dict(op("clips.add", track="$lead", name="Riff", start=0, length=1000000000), **{"as": "$riff"}),
+                    op("midi.add-notes", clip="$riff", notes=notes)]
+            written = await tool("preview_transaction", base="0", operations=riff)
+            assert len(written["created"]) == 130, written
+            late = await tool("preview_transaction", base="0", error="missing",
+                              operations=riff + [op("tracks.rename", track="999999", name="Nobody")])
+            assert late["error"]["details"]["command"] == 3 and "command 3 " in late["error"]["message"], late
+            typed = await tool("preview_transaction", base="0", operations=[op("tracks.remove", track=1)], error="arguments")
+            assert typed["error"]["details"]["hint"] == 'send the string "1"', typed
             edits = [
                 op("devices.assign-instrument", track=track, type=descriptor["id"]),
                 op("devices.set-parameter", track=track, parameter="amplitude", value="f:0.375"),

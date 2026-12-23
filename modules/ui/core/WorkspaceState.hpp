@@ -157,12 +157,21 @@ struct Selection {
 struct DeviceOffer {
     std::string type, name, publisher;
     bool instrument{};
+    std::string fingerprint{};
+};
+
+// Loading one offered type in two parts: `work` is slow and may run on any thread, then `finish` publishes the
+// result on the message thread and throws when the plug-in could not load. Both are empty when nothing is left to do.
+struct DeviceLoad {
+    std::function<void()> work, finish;
 };
 
 struct DeviceOffers {
     std::function<std::vector<DeviceOffer>()> list;
     // Loads an offered type into the catalog. Throws when the plug-in cannot be loaded.
     std::function<void(const std::string&)> prepare;
+    // Starts the same load without blocking the message thread. Throws when nothing offers the type.
+    std::function<DeviceLoad(const std::string&)> begin;
 
     static bool loaded(const DeviceCatalog& devices, std::string_view type) {
         return devices.find(type) || devices.processor_effect(type);
@@ -362,6 +371,7 @@ public:
     std::string version_base;
     std::uint64_t history_epoch{};
     bool live_restore{};
+    bool opening{}; // A project is being read or its plug-ins are loading.
     std::function<bool()> history_busy = [] { return false; };
     std::function<void()> history_changed = [] {};
     std::function<void()> changed;

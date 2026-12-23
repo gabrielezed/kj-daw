@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- Used at 16 and 32 px: heavier letters on whole pixels, without the border of kj-icon.svg. -->
+  <rect width="32" height="32" rx="6" fill="#202428"/>
+  <path fill="#eff4f5" d="M4 6H8V26H4Z"/>
+  <path fill="#50e1c4" d="M14 6H19L14 16L19 26H14L9 16Z"/>
+  <path fill="#eff4f5" d="M24 6H28V20A6 6 0 0 1 22 26H20V22H22A2 2 0 0 0 24 20Z"/>
+</svg>

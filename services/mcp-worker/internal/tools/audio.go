@@ -28,6 +28,7 @@ func (c *catalog) submission(method obj) *definition {
 	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
 		opName := get(method, "name")
 		var records []string
+		var sources []source
 		var parts []string
 		encodeField := func(key string) (string, live.Error) {
 			f := fields[key]
@@ -41,35 +42,34 @@ func (c *catalog) submission(method obj) *definition {
 			}
 			encoded := encode(get(f, "type"), v)
 			if encoded == "" {
-				return "", argError("arguments", nil, opName, key, formatReceived(v), describeField(f),
-					fmt.Sprintf("invalid value for field %q", key))
+				return "", valueError(nil, opName, key, f, v)
 			}
 			return encoded, nil
 		}
 		unit := "frame"
 		if fields["source"] != nil {
 			unit = "tick"
-			source := "revision"
+			kind := "revision"
 			if a["operations"] != nil {
 				var e live.Error
-				records, e = c.batch(opName, "operations", fields["operations"], a["operations"])
+				records, sources, e = c.batch(opName, "operations", fields["operations"], a["operations"])
 				if e != nil {
 					return nil, e
 				}
-				source = "candidate"
+				kind = "candidate"
 			}
 			if a["profile"] != nil && !slices.Contains(list(c.audio["renderProfiles"]), a["profile"]) {
 				return nil, argError("arguments", nil, opName, "profile", formatReceived(a["profile"]),
 					describeSchema(d.props["profile"]), `invalid value for field "profile"`)
 			}
 			if a["profile"] == "production-stereo" {
-				source += "-stereo"
+				kind += "-stereo"
 			}
 			if a["checkpoint"] != nil {
-				source = "checkpoint-" + source
+				kind = "checkpoint-" + kind
 			}
-			if !slices.Contains(list(fields["source"]["enum"]), any(source)) {
-				return nil, argError("arguments", nil, opName, "profile", formatReceived(source),
+			if !slices.Contains(list(fields["source"]["enum"]), any(kind)) {
+				return nil, argError("arguments", nil, opName, "profile", formatReceived(kind),
 					describeField(fields["source"]), "unsupported render source combination")
 			}
 			base, e := encodeField("base")
@@ -80,7 +80,7 @@ func (c *catalog) submission(method obj) *definition {
 			if e != nil {
 				return nil, e
 			}
-			parts = append(parts, source, base, rate)
+			parts = append(parts, kind, base, rate)
 		} else {
 			renderID, e := encodeField("render_id")
 			if e != nil {
@@ -144,7 +144,8 @@ func (c *catalog) submission(method obj) *definition {
 				}
 			}
 		}
-		return c.client.Call(ctx, c.client.Session(), opName, strings.Join(parts, " "), records, get(method, "sequence"))
+		out, e := c.client.Call(ctx, c.client.Session(), opName, strings.Join(parts, " "), records, get(method, "sequence"))
+		return out, atSource(e, sources)
 	}
 	return d
 }
