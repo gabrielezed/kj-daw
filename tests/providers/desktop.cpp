@@ -234,9 +234,11 @@ public:
             const std::string escaped(160, '"');
             std::vector<std::string> ids;
             std::vector<ParameterDescriptor> fields;
+            // Close to the discovery budget, with room for the instruments KJ registers itself.
+            constexpr int stress_fields = 460;
             if (args[0] == "--serve") {
-                ids.reserve(500);
-                for (int i = 0; i < 500; ++i) {
+                ids.reserve(stress_fields);
+                for (int i = 0; i < stress_fields; ++i) {
                     ids.push_back("parameter" + std::to_string(i));
                     fields.push_back({ids.back(), escaped, escaped, ParameterKind::continuous, 0, 1, 0, 0.0});
                 }

@@ -14,8 +14,8 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | media | project, platform, Threads | Checked local byte input, optional desktop conversion, PCM and float WAV decoding, digest verification and shared immutable audio backing |
 | persistence | project, media, platform, compatibility | Versioned project state, managed asset publication, historical project decoders and recoverable publication |
 | audio | project, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
-| reference_sine, poly_synth, sampler, drive | device_contracts | Independent production instrument and effect descriptions, validation and processing |
-| application_devices | device_contracts, reference_sine, poly_synth, sampler, drive | Explicit static product catalog |
+| reference_sine, poly_synth, sampler, wave_synth, drive, mix, limiter, distortion | device_contracts | Independent production instrument and effect descriptions, validation and processing |
+| application_devices | device_contracts, reference_sine, poly_synth, sampler, wave_synth, drive, mix, limiter, distortion | Explicit static product catalog |
 | headless | api, persistence, media, audio, application_devices | Process composition, arguments and exit status |
 | vst3_adapter (Windows x64 desktop only) | device_contracts, Windows API and pinned JUCE hosting and cryptography linked at composition | Scanner, local binary admission, stable ABI identities, opaque presets, original editor and retained VST3 processing |
 | desktop (optional) | api, persistence, media, audio, application_devices, JUCE GUI basics and audio devices, platform on Windows, vst3_adapter on Windows x64 | Native lifecycle, examples menu, workspace session host, authorization gateway and transport/device adapters |

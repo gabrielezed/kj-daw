@@ -111,13 +111,14 @@ ParameterValue resolve_quantity(const ParameterDescriptor& descriptor, const Par
 
 double scale_position(ParameterScale scale, double minimum, double maximum, double value) noexcept {
     if (!(minimum < maximum)) return 0;
-    return scale == ParameterScale::logarithmic ? std::log(std::max(value, minimum * 1e-3) / minimum) / std::log(maximum / minimum)
-                                                : (value - minimum) / (maximum - minimum);
+    if (scale == ParameterScale::logarithmic) return std::log(std::max(value, minimum * 1e-3) / minimum) / std::log(maximum / minimum);
+    const auto share = (value - minimum) / (maximum - minimum);
+    return scale == ParameterScale::quadratic ? std::copysign(std::sqrt(std::abs(share)), share) : share;
 }
 
 double scale_value(ParameterScale scale, double minimum, double maximum, double position) noexcept {
-    return scale == ParameterScale::logarithmic ? minimum * std::pow(maximum / minimum, position)
-                                                : minimum + position * (maximum - minimum);
+    if (scale == ParameterScale::logarithmic) return minimum * std::pow(maximum / minimum, position);
+    return minimum + (scale == ParameterScale::quadratic ? position * std::abs(position) : position) * (maximum - minimum);
 }
 
 double automation_progress(int curve, double position) noexcept {
@@ -178,10 +179,11 @@ void check_semantics(const InstrumentProvider& provider, const ParameterDescript
          (!provider.modulation || (parameter.kind != ParameterKind::integer && parameter.kind != ParameterKind::continuous))))
         throw Error(ErrorCode::invalid, "Invalid parameter response");
     // A choice may carry a linear scale so that lanes saved before it became a choice keep their positions.
-    if (parameter.scale > ParameterScale::logarithmic ||
+    if (parameter.scale > ParameterScale::quadratic ||
         (parameter.scale != ParameterScale::normalized &&
          (parameter.kind == ParameterKind::boolean || !(parameter.minimum < parameter.maximum) ||
           std::max(std::abs(parameter.minimum), std::abs(parameter.maximum)) > 1'000'000)) ||
+        (parameter.scale == ParameterScale::quadratic && parameter.kind == ParameterKind::choice) ||
         (parameter.scale == ParameterScale::logarithmic && (parameter.kind == ParameterKind::choice || !(parameter.minimum > 0))))
         throw Error(ErrorCode::invalid, "Invalid parameter scale");
     if (parameter.constraints.size() > 8 || parameter.active_when.size() > 8)
