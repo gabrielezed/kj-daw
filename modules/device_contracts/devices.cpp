@@ -237,36 +237,56 @@ void check_operations(const InstrumentProvider& provider) {
     }
 }
 
-// Bound complete discovery, including JSON escaping, independently of project overrides.
-// Leave room in the 2 MiB response for operations and the live protocol envelope.
-void check_inventory(std::span<const InstrumentProvider* const> providers) {
-    std::size_t budget = 1536 * 1024;
-    const auto charge = [&](std::size_t bytes) {
-        if (bytes > budget) throw Error(ErrorCode::limit, "Instrument discovery exceeds the session metadata budget");
-        budget -= bytes;
-    };
-    for (const auto* provider : providers) {
-        charge(8192);
-        for (const auto& field : provider->parameters) {
-            // The base charge also covers the per-parameter `automatable` flag.
-            charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() +
-                              field.group.size() + field.description.size()));
-            if (field.scale != ParameterScale::normalized) charge(24);
-            if (field.response != ParameterResponse::note) charge(24);
-            for (const auto& condition : field.active_when) charge(48 + 2 * condition.parameter.size() + 12 * condition.values.size());
-            for (const auto& constraint : field.constraints) charge(64 + 2 * constraint.parameter.size());
-            for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
-        }
-        for (const auto& operation : provider->operations) {
-            charge(256 + 2 * (operation.id.size() + operation.label.size() + operation.description.size() +
-                              operation.preconditions.size() + provider->id.size()));
-            for (const auto fields : {operation.arguments, operation.results})
-                for (const auto& field : fields) {
-                    charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.description.size()));
-                    for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
-                }
-        }
+// An estimate of the memory and JSON text that one descriptor takes, counting escaping.
+std::size_t descriptor_bytes(const ParameterDescriptor& field) {
+    auto bytes = 320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() +
+                            field.group.size() + field.description.size());
+    for (const auto& condition : field.active_when) bytes += 48 + 2 * condition.parameter.size() + 12 * condition.values.size();
+    for (const auto& constraint : field.constraints) bytes += 64 + 2 * constraint.parameter.size();
+    for (const auto& choice : field.choices) bytes += 48 + 2 * choice.label.size();
+    return bytes;
+}
+
+std::string kibibytes(std::size_t bytes) { return std::to_string((bytes + 1023) / 1024) + " KiB"; }
+
+// Bounds what one provider may describe. The size of a discovery reply is bounded where the reply is built (ADR-060).
+std::size_t provider_bytes(const InstrumentProvider& provider) {
+    const auto name = "The plug-in \"" + std::string(provider.name) + "\" ";
+    std::size_t bytes = 8192, operations = 0;
+    for (const auto& field : provider.parameters) {
+        const auto size = descriptor_bytes(field);
+        if (size > device_max_descriptor_bytes)
+            throw Error(ErrorCode::limit, name + "describes parameter " + std::string(field.id) + " with " + kibibytes(size) +
+                                              ". One parameter can use " + kibibytes(device_max_descriptor_bytes));
+        bytes += size;
     }
+    for (const auto& operation : provider.operations) {
+        operations += 256 + 2 * (operation.id.size() + operation.label.size() + operation.description.size() +
+                                 operation.preconditions.size() + provider.id.size());
+        for (const auto fields : {operation.arguments, operation.results})
+            for (const auto& field : fields) operations += descriptor_bytes(field);
+    }
+    if (operations > device_max_descriptor_bytes)
+        throw Error(ErrorCode::limit, name + "describes its operations with " + kibibytes(operations) + ". They can use " +
+                                          kibibytes(device_max_descriptor_bytes));
+    bytes += operations;
+    if (bytes > device_max_description_bytes)
+        throw Error(ErrorCode::limit, name + "needs " + kibibytes(bytes) + " of parameter descriptions. One plug-in can use " +
+                                          kibibytes(device_max_description_bytes));
+    return bytes;
+}
+
+// `candidate` joins the providers already registered in this session.
+void check_admission(std::span<const InstrumentProvider* const> registered, const InstrumentProvider& candidate) {
+    const auto needed = provider_bytes(candidate);
+    std::size_t used = 0;
+    for (const auto* provider : registered) used += provider_bytes(*provider);
+    const auto available = device_session_description_bytes - std::min(used, device_session_description_bytes);
+    if (needed > available)
+        throw Error(ErrorCode::limit, "The plug-in \"" + std::string(candidate.name) + "\" needs " + kibibytes(needed) +
+                                          " of parameter descriptions. This session uses " + kibibytes(used) + " of " +
+                                          kibibytes(device_session_description_bytes) + ", so " + kibibytes(available) +
+                                          " are available");
 }
 }
 
@@ -315,7 +335,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
         }
         validate_device_state(defaults(instrument->id));
     }
-    check_inventory(instruments_);
+    for (std::size_t i = 0; i < instruments_.size(); ++i) check_admission(std::span(instruments_).first(i), *instruments_[i]);
     if (!default_.empty() && !find(default_)) throw Error(ErrorCode::invalid, "Default instrument is unavailable");
     if (!historical_.type.empty()) {
         const auto* provider = find(historical_.type);
@@ -395,8 +415,7 @@ void DeviceCatalog::admit_effect(std::shared_ptr<const InstrumentProvider> provi
         throw Error(ErrorCode::limit, "This session supports up to 64 additional effect registrations");
     auto inventory = instruments_;
     inventory.insert(inventory.end(), processor_effects_.begin(), processor_effects_.end());
-    inventory.push_back(provider.get());
-    check_inventory(inventory);
+    check_admission(inventory, *provider);
     processor_effects_.reserve(processor_effects_.size() + 1);
     owned_effects_.push_back(std::move(provider));
     processor_effects_.push_back(owned_effects_.back().get());
@@ -463,10 +482,9 @@ void DeviceCatalog::admit(std::shared_ptr<const InstrumentProvider> provider) {
         throw Error(ErrorCode::conflict, "This instrument identity is already registered for this session");
     if (owned_.size() == 32)
         throw Error(ErrorCode::limit, "This session supports up to 32 additional instrument registrations");
-    auto next = instruments_;
-    next.insert(next.end(), processor_effects_.begin(), processor_effects_.end());
-    next.push_back(provider.get());
-    check_inventory(next);
+    auto registered = instruments_;
+    registered.insert(registered.end(), processor_effects_.begin(), processor_effects_.end());
+    check_admission(registered, *provider);
     instruments_.reserve(instruments_.size() + 1);
     owned_.push_back(std::move(provider));
     instruments_.push_back(owned_.back().get());

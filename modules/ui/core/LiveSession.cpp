@@ -22,6 +22,10 @@ using juce::var;
 using namespace std::chrono_literals;
 constexpr unsigned protocol = 1;
 constexpr int page_limit = 128;
+// ADR-060: what device types may take of a 2 MiB reply. Discovery also holds operations and methods, and a track
+// page holds its tracks.
+constexpr std::size_t discovery_device_budget = 1536 * 1024;
+constexpr std::size_t page_device_budget = 1024 * 1024;
 constexpr std::size_t batch_limit = 64;
 constexpr std::size_t creation_limit = 8192;
 
@@ -123,7 +127,7 @@ enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, device_query, selection, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
+    timing_position, device_describe, device_query, selection, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, files_status, files_cancel,
     runtime_discover, transport_status, device_status,
@@ -222,6 +226,8 @@ constexpr struct MethodInfo {
     {"plugins.list", "project.read", "revision offset limit", "plugins"},
     {"automation.list", "project.read", "revision offset limit [channelId]", "automation"},
     {"timing.position", "project.read", "revision tick sampleRateHz", "timing"},
+    // ADR-060: one loaded device type, with a page of its parameters.
+    {"devices.describe", "project.read", "revision \"type\" offset limit [\"filter\"]", "device_type"},
     // API-011: a provider-declared query (ADR-036); slot 0 addresses the track instrument. Operations that
     // read audio also require audio.analyze.
     {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
@@ -370,6 +376,7 @@ juce::Array<var> method_fields(Method method) {
     case request_access: return {field("label", "string")};
     case request_scopes: return {field("label", "string"), field("scopes", "csv")};
     case timing_position: return {revision, field("tick", "tick"), field("sampleRateHz", "integer")};
+    case device_describe: return {revision, field("type", "string"), offset, limit, field("filter", "string", true)};
     case device_query: return {revision, field("channelId", "id"), field("slotId", "id"),
         field("operation", "string"), field("arguments", "string")};
     case plan_document: return {base, field("description", "document")};
@@ -479,7 +486,7 @@ var with_versions(var data) {
 
 var discovery(unsigned scopes, const DeviceCatalog& devices, Discovery profile) {
     std::ostringstream stream;
-    write_discovery(stream, devices, profile);
+    write_discovery(stream, devices, profile, discovery_device_budget);
     auto schema = juce::JSON::parse(juce::String(stream.str()));
     schema["access"].getDynamicObject()->setProperty("liveSession", true);
     schema.getDynamicObject()->setProperty("live",
@@ -652,7 +659,7 @@ struct LiveSession::Request {
     std::uint64_t slot{}, instance_generation{};
     std::optional<std::uint64_t> channel_filter;
     std::optional<std::string> step;
-    std::string device_operation, device_arguments;
+    std::string device_operation, device_arguments, device_filter;
     std::vector<Command> commands;
     struct ImportFile { std::string path, name; };
     static ImportFile read_import_file(Record& record) {
@@ -827,6 +834,15 @@ struct LiveSession::Request {
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
             if (method == automation_list && header.more()) channel_filter = header.integer<std::uint64_t>();
+        }
+        if (method == device_describe) {
+            base = header.integer<Revision>();
+            name_arg = header.name();
+            offset = header.integer<std::size_t>();
+            count = header.integer<std::size_t>();
+            if (header.more()) device_filter = header.name();
+            if (name_arg.size() > max_version_name_bytes || device_filter.size() > max_version_name_bytes)
+                throw Error(ErrorCode::limit, "Device description fields are too long");
         }
         if (method == device_query) {
             base = header.integer<Revision>();
@@ -1807,7 +1823,7 @@ juce::var LiveSession::dispatch(Request& r) {
         });
         result.getDynamicObject()->setProperty("master", object({{"gain", project.master_gain}}));
         std::ostringstream descriptors;
-        write_instrument_types(descriptors, state.devices, historical, include_audio);
+        write_instrument_types(descriptors, state.devices, historical, include_audio, page_device_budget);
         result.getDynamicObject()->setProperty("instrumentTypes", juce::JSON::parse(juce::String(descriptors.str())));
         return reply(include_audio ? with_hosting(result) : result);
     }
@@ -1876,6 +1892,13 @@ juce::var LiveSession::dispatch(Request& r) {
             {"milliBpm", int(index.tempo_at(r.position))}, {"elapsedMillis", number(state.elapsed().frame(r.position).value)},
             {"sampleRateHz", int(r.sample_rate)}, {"sampleFrame", number(index.frame(r.position).value)},
             {"musicalPosition", musical_location(state.meter().position(r.position))}}));
+    }
+    if (r.method == device_describe) {
+        std::ostringstream data;
+        write_device_description(data, state.devices, r.name_arg, r.offset, r.count, r.device_filter);
+        auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
     }
     if (r.method == device_query) {
         std::ostringstream data;

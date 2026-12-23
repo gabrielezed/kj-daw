@@ -753,7 +753,14 @@ Error locate_error(const Error& error, std::span<const Command> commands) {
     return Error(error.code, message, std::move(where));
 }
 
-void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discovery profile) {
+namespace {
+struct ListedDevice { const InstrumentProvider* provider; bool effect; };
+std::vector<ListedDevice> listed_instruments(const DeviceCatalog&, bool include_audio);
+std::vector<std::string> device_rows(std::span<const ListedDevice>, bool include_audio, std::size_t budget);
+void write_kernel_effect(std::ostream&, const EffectProvider&, bool describe);
+}
+
+void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discovery profile, std::size_t device_budget) {
     const bool routing = profile == Discovery::routing;
     const bool patterns = profile == Discovery::patterns || routing;
     const auto assets = profile == Discovery::assets || patterns;
@@ -792,40 +799,26 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         emit(op.name, op.input, [&] { write_fields(stream, op.input, op.name); });
     }
     stream << "\n]";
-    if (profile == Discovery::production || profile == Discovery::devices || assets) {
+    if (profile == Discovery::production) {
         stream << ",\"instrumentTypes\":";
-        write_instrument_types(stream, devices, profile == Discovery::production, assets);
-    }
-    if (routing) {
-        stream << ",\"effectTypes\":[";
-        first = true;
-        for (const auto* p : devices.effects()) {
-            if (!first) stream << ',';
-            first = false;
-            stream << "{\"id\":" << std::quoted(p->id) << ",\"name\":" << std::quoted(p->name) << ",\"kind\":\"kernel\""
-                   << ",\"control\":" << std::quoted(p->control) << ",\"minimum\":" << p->minimum
-                   << ",\"maximum\":" << p->maximum << ",\"default\":" << p->initial << '}';
-        }
-        for (const auto* p : devices.processor_effects()) {
-            if (!first) stream << ',';
-            first = false;
-            stream << "{\"id\":" << std::quoted(p->id) << ",\"name\":" << std::quoted(p->name)
-                   << ",\"kind\":\"processor\",\"schema\":" << p->schema;
-            if (!p->publisher.empty()) stream << ",\"publisher\":" << std::quoted(p->publisher);
-            if (!p->version.empty()) stream << ",\"version\":" << std::quoted(p->version);
-            if (!p->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(p->fingerprint);
-            write_parameters(stream, *p, true);
-            if (p->key_input) stream << ",\"keyInput\":{\"operation\":\"inserts.set-key\",\"source\":\"track or group, 0 for none\","
-                                        "\"pre\":\"1 before the source's fader and mute, 0 after them\"}";
-            stream << ",\"automation\":{\"operation\":\"automation.set\","
-                      "\"operations\":[\"automation.set\",\"automation.add-points\",\"automation.replace-range\",\"automation.remove-range\"],"
-                      "\"rate\":\"block\",\"encoding\":"
-                      "\"thousandths of the unit from minimum to maximum where the parameter has a scale, "
-                      "otherwise millionths 0..1000000 of the range; points move along the scale\",\"limits\":"
-                      "\"continuous parameters the provider marks automatable\"}";
-            stream << '}';
-        }
+        write_instrument_types(stream, devices, true);
+    } else if (profile == Discovery::devices || assets) {
+        // Instruments and effects share one budget, because they share one reply.
+        auto listed = listed_instruments(devices, assets);
+        const auto instruments = listed.size();
+        if (routing) for (const auto* provider : devices.processor_effects()) listed.push_back({provider, true});
+        const auto rows = device_rows(listed, assets, device_budget);
+        stream << ",\"instrumentTypes\":[";
+        for (std::size_t i = 0; i < instruments; ++i) stream << (i ? "," : "") << rows[i];
         stream << ']';
+        if (routing) {
+            stream << ",\"effectTypes\":[";
+            first = true;
+            const auto separate = [&] { if (!first) stream << ','; first = false; };
+            for (const auto* effect : devices.effects()) { separate(); write_kernel_effect(stream, *effect, false); }
+            for (auto i = instruments; i < rows.size(); ++i) { separate(); stream << rows[i]; }
+            stream << ']';
+        }
     }
     stream << ",\"queries\":[\"project.snapshot\"";
     if (assets) stream << ",\"assets.list\",\"resources.tracks\"";
@@ -982,62 +975,59 @@ void write_device_query(std::ostream& out, const Project& project, const DeviceC
     out << "}}";
 }
 
-void write_parameters(std::ostream& stream, const InstrumentProvider& provider, bool effect) {
-    stream << ",\"parameters\":[";
-    bool first = true;
-    for (const auto& parameter : provider.parameters) {
-        if (!first) stream << ',';
-        first = false;
-        constexpr std::string_view kinds[]{"boolean", "integer", "continuous", "choice"};
-        stream << "{\"id\":" << std::quoted(parameter.id) << ",\"label\":" << std::quoted(parameter.label)
-            << ",\"type\":" << std::quoted(kinds[static_cast<std::size_t>(parameter.kind)])
-            << ",\"unit\":" << std::quoted(parameter.unit) << ",\"minimum\":" << parameter.minimum
-            << ",\"maximum\":" << parameter.maximum << ",\"step\":" << parameter.step << ",\"default\":";
-        write_value(stream, parameter.initial);
-        if (!parameter.binding.empty()) stream << ",\"binding\":" << std::quoted(parameter.binding);
-        if (!parameter.group.empty()) stream << ",\"group\":" << std::quoted(parameter.group);
-        // DEVICE-001 (ADR-039): semantics, published rules and automation capability.
-        if (!parameter.description.empty()) stream << ",\"description\":" << std::quoted(parameter.description);
-        if (parameter.scale != ParameterScale::normalized)
-            stream << ",\"scale\":\"" << (parameter.scale == ParameterScale::logarithmic ? "logarithmic"
-                                            : parameter.scale == ParameterScale::quadratic ? "quadratic" : "linear") << '"';
-        if (!parameter.active_when.empty()) {
-            stream << ",\"activeWhen\":[";
-            for (std::size_t i = 0; i < parameter.active_when.size(); ++i) {
-                const auto& condition = parameter.active_when[i];
-                stream << (i ? "," : "") << "{\"parameter\":" << std::quoted(condition.parameter) << ",\"values\":[";
-                for (std::size_t j = 0; j < condition.values.size(); ++j) stream << (j ? "," : "") << condition.values[j];
-                stream << "]}";
-            }
-            stream << ']';
+namespace {
+void write_parameter(std::ostream& stream, const InstrumentProvider& provider, const ParameterDescriptor& parameter, bool effect) {
+    constexpr std::string_view kinds[]{"boolean", "integer", "continuous", "choice"};
+    stream << "{\"id\":" << std::quoted(parameter.id) << ",\"label\":" << std::quoted(parameter.label)
+        << ",\"type\":" << std::quoted(kinds[static_cast<std::size_t>(parameter.kind)])
+        << ",\"unit\":" << std::quoted(parameter.unit) << ",\"minimum\":" << parameter.minimum
+        << ",\"maximum\":" << parameter.maximum << ",\"step\":" << parameter.step << ",\"default\":";
+    write_value(stream, parameter.initial);
+    if (!parameter.binding.empty()) stream << ",\"binding\":" << std::quoted(parameter.binding);
+    if (!parameter.group.empty()) stream << ",\"group\":" << std::quoted(parameter.group);
+    // DEVICE-001 (ADR-039): semantics, published rules and automation capability.
+    if (!parameter.description.empty()) stream << ",\"description\":" << std::quoted(parameter.description);
+    if (parameter.scale != ParameterScale::normalized)
+        stream << ",\"scale\":\"" << (parameter.scale == ParameterScale::logarithmic ? "logarithmic"
+                                        : parameter.scale == ParameterScale::quadratic ? "quadratic" : "linear") << '"';
+    if (!parameter.active_when.empty()) {
+        stream << ",\"activeWhen\":[";
+        for (std::size_t i = 0; i < parameter.active_when.size(); ++i) {
+            const auto& condition = parameter.active_when[i];
+            stream << (i ? "," : "") << "{\"parameter\":" << std::quoted(condition.parameter) << ",\"values\":[";
+            for (std::size_t j = 0; j < condition.values.size(); ++j) stream << (j ? "," : "") << condition.values[j];
+            stream << "]}";
         }
-        if (!parameter.constraints.empty()) {
-            constexpr std::string_view relations[]{"less", "lessOrEqual", "greater", "greaterOrEqual"};
-            stream << ",\"constraints\":[";
-            for (std::size_t i = 0; i < parameter.constraints.size(); ++i) {
-                const auto& constraint = parameter.constraints[i];
-                stream << (i ? "," : "") << "{\"relation\":\"" << relations[static_cast<std::size_t>(constraint.relation)]
-                       << "\",\"parameter\":" << std::quoted(constraint.parameter) << '}';
-            }
-            stream << ']';
-        }
-        // The device type's `automation` entry states the encoding and limits once.
-        stream << ",\"automatable\":"
-               << ((effect ? parameter.kind == ParameterKind::continuous && parameter.automatable
-                           : automatable_instrument_parameter(provider, parameter)) ? "true" : "false");
-        if (!effect && automatable_instrument_parameter(provider, parameter))
-            stream << ",\"follows\":\""
-                   << (provider.create_processor || parameter.response != ParameterResponse::note ? "sounding-notes" : "note-start") << '"';
-        stream << ",\"choices\":[";
-        bool first_choice = true;
-        for (const auto& choice : parameter.choices) {
-            if (!first_choice) stream << ',';
-            first_choice = false;
-            stream << "{\"value\":" << choice.value << ",\"label\":" << std::quoted(choice.label) << '}';
-        }
-        stream << "]}";
+        stream << ']';
     }
-    stream << ']';
+    if (!parameter.constraints.empty()) {
+        constexpr std::string_view relations[]{"less", "lessOrEqual", "greater", "greaterOrEqual"};
+        stream << ",\"constraints\":[";
+        for (std::size_t i = 0; i < parameter.constraints.size(); ++i) {
+            const auto& constraint = parameter.constraints[i];
+            stream << (i ? "," : "") << "{\"relation\":\"" << relations[static_cast<std::size_t>(constraint.relation)]
+                   << "\",\"parameter\":" << std::quoted(constraint.parameter) << '}';
+        }
+        stream << ']';
+    }
+    // The device type's `automation` entry states the encoding and limits once.
+    stream << ",\"automatable\":"
+           << ((effect ? parameter.kind == ParameterKind::continuous && parameter.automatable
+                       : automatable_instrument_parameter(provider, parameter)) ? "true" : "false");
+    if (!effect && automatable_instrument_parameter(provider, parameter))
+        stream << ",\"follows\":\""
+               << (provider.create_processor || parameter.response != ParameterResponse::note ? "sounding-notes" : "note-start") << '"';
+    stream << ",\"choices\":[";
+    bool first_choice = true;
+    for (const auto& choice : parameter.choices) {
+        if (!first_choice) stream << ',';
+        first_choice = false;
+        stream << "{\"value\":" << choice.value << ",\"label\":" << std::quoted(choice.label) << '}';
+    }
+    stream << "]}";
+}
+
+void write_operations(std::ostream& stream, const InstrumentProvider& provider, bool effect) {
     if (provider.operations.empty()) return;
     // API-010 (ADR-036): provider-declared operations, invoked through devices.invoke, inserts.invoke or the
     // generic device query. Fields use the parameter vocabulary.
@@ -1080,6 +1070,7 @@ void write_parameters(std::ostream& stream, const InstrumentProvider& provider, 
     }
     stream << ']';
 }
+}
 
 void write_effect_state(std::ostream& stream, const DeviceState& state) {
     stream << "{\"deviceType\":" << std::quoted(state.type) << ",\"schema\":" << state.schema
@@ -1094,50 +1085,178 @@ void write_effect_state(std::ostream& stream, const DeviceState& state) {
     stream << "}}";
 }
 
-void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, bool historical, bool include_audio) {
+namespace {
+void write_kernel_effect(std::ostream& stream, const EffectProvider& effect, bool describe) {
+    stream << "{\"id\":" << std::quoted(effect.id) << ",\"name\":" << std::quoted(effect.name);
+    if (describe) stream << ",\"role\":\"effect\"";
+    stream << ",\"kind\":\"kernel\",\"control\":" << std::quoted(effect.control) << ",\"minimum\":" << effect.minimum
+           << ",\"maximum\":" << effect.maximum << ",\"default\":" << effect.initial;
+    if (describe) stream << ",\"parameters\":[]";
+    stream << '}';
+}
+
+// One instrument or processor effect. `contents` writes its parameters and operations, or what stands in for them.
+template<class Contents>
+void write_device_type(std::ostream& stream, const ListedDevice& device, bool include_audio, Contents contents) {
+    const auto& provider = *device.provider;
+    stream << "{\"id\":" << std::quoted(provider.id) << ",\"name\":" << std::quoted(provider.name);
+    if (device.effect) stream << ",\"kind\":\"processor\"";
+    stream << ",\"schema\":" << provider.schema;
+    if (!device.effect)
+        stream << ",\"category\":\"instrument\",\"events\":\"midi-notes\",\"outputs\":"
+               << (provider.create_processor ? 2u : provider.outputs) << ",\"available\":true";
+    if (!provider.publisher.empty()) stream << ",\"publisher\":" << std::quoted(provider.publisher);
+    if (!provider.version.empty()) stream << ",\"version\":" << std::quoted(provider.version);
+    if (!provider.fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(provider.fingerprint);
+    contents();
+    if (device.effect) {
+        if (provider.key_input)
+            stream << ",\"keyInput\":{\"operation\":\"inserts.set-key\",\"source\":\"track or group, 0 for none\","
+                      "\"pre\":\"1 before the source's fader and mute, 0 after them\"}";
+        stream << ",\"automation\":{\"operation\":\"automation.set\","
+                  "\"operations\":[\"automation.set\",\"automation.add-points\",\"automation.replace-range\",\"automation.remove-range\"],"
+                  "\"rate\":\"block\",\"encoding\":"
+                  "\"thousandths of the unit from minimum to maximum where the parameter has a scale, "
+                  "otherwise millionths 0..1000000 of the range; points move along the scale\",\"limits\":"
+                  "\"continuous parameters the provider marks automatable\"}}";
+        return;
+    }
+    // ADR-058: lanes on the track, and the MIDI controls of sources this instrument follows.
+    stream << ",\"automation\":{\"operation\":\"automation.set\",\"slot\":\"0\",\"parameter\":\"instrument:PARAMETER\","
+              "\"encoding\":\"thousandths of the unit from minimum to maximum where the parameter has a scale, "
+              "otherwise millionths 0..1000000 of the range\"},\"midiControls\":";
+    if (provider.create_processor)
+        stream << "{\"operation\":\"sources.set-control\",\"controls\":[\"pitch-bend\",\"pressure\",\"cc0..cc119\"],"
+                  "\"note\":\"sent to the plug-in, which decides what they do\"}";
+    else if (provider.modulation)
+        stream << "{\"operation\":\"sources.set-control\",\"controls\":[\"pitch-bend\",\"cc7\",\"cc11\",\"cc64\"],"
+                  "\"note\":\"pitch bend over the bend range parameter, volume, expression and sustain pedal\"}";
+    else stream << "{\"controls\":[]}";
+    if (include_audio) {
+        stream << ",\"postNoteSeconds\":" << provider.post_note_seconds << ",\"audioBindings\":[";
+        bool first_binding = true;
+        for (const auto& binding : provider.audio_bindings) {
+            if (!first_binding) stream << ',';
+            first_binding = false;
+            stream << "{\"id\":" << std::quoted(binding.id) << ",\"label\":" << std::quoted(binding.label)
+                << ",\"category\":\"audio-asset\",\"required\":" << (binding.required ? "true" : "false")
+                << ",\"maxChannels\":" << binding.max_channels << ",\"maxItems\":1}";
+        }
+        stream << ']';
+    }
+    stream << '}';
+}
+
+// Bytes this JSON can take once a gateway writes it again with spaces after separators and \\u escapes.
+std::size_t wire_cost(std::string_view json) {
+    std::size_t bytes = 0;
+    for (const char c : json) bytes += static_cast<unsigned char>(c) >= 0x80 ? 3 : c == ',' || c == ':' ? 2 : 1;
+    return bytes;
+}
+
+std::vector<ListedDevice> listed_instruments(const DeviceCatalog& devices, bool include_audio) {
+    std::vector<ListedDevice> listed;
+    for (const auto* provider : devices.instruments())
+        if (include_audio || provider->audio_bindings.empty()) listed.push_back({provider, false});
+    return listed;
+}
+
+// Every device is always listed. When the full descriptions exceed the budget, the largest devices keep only their
+// parameter count, so the result does not depend on loading order. write_device_description returns the rest.
+std::vector<std::string> device_rows(std::span<const ListedDevice> devices, bool include_audio, std::size_t budget) {
+    std::vector<std::string> rows, brief;
+    std::size_t total = 0;
+    for (const auto& device : devices) {
+        std::ostringstream row;
+        write_device_type(row, device, include_audio, [&] {
+            row << ",\"parameters\":[";
+            for (std::size_t i = 0; i < device.provider->parameters.size(); ++i) {
+                if (i) row << ',';
+                write_parameter(row, *device.provider, device.provider->parameters[i], device.effect);
+            }
+            row << ']';
+            write_operations(row, *device.provider, device.effect);
+        });
+        rows.push_back(std::move(row).str());
+        total += wire_cost(rows.back()) + 2;
+    }
+    if (total <= budget) return rows;
+    struct Extra { std::size_t bytes, index; };
+    std::vector<Extra> extras;
+    total = 0;
+    for (std::size_t i = 0; i < devices.size(); ++i) {
+        const auto& provider = *devices[i].provider;
+        std::ostringstream row;
+        write_device_type(row, devices[i], include_audio, [&] {
+            row << ",\"parameterCount\":" << provider.parameters.size() << ",\"operationCount\":" << provider.operations.size()
+                << ",\"parametersOmitted\":true";
+        });
+        brief.push_back(std::move(row).str());
+        const auto full = wire_cost(rows[i]), least = wire_cost(brief.back());
+        total += least + 2;
+        extras.push_back({full > least ? full - least : 0, i});
+    }
+    std::ranges::stable_sort(extras, {}, &Extra::bytes);
+    for (const auto& extra : extras) {
+        if (total + extra.bytes <= budget) total += extra.bytes;
+        else rows[extra.index] = std::move(brief[extra.index]);
+    }
+    return rows;
+}
+
+bool contains_text(std::string_view text, std::string_view part) {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return !std::ranges::search(text, part, {}, lower, lower).empty() || part.empty();
+}
+}
+
+void write_instrument_types(std::ostream& stream, const DeviceCatalog& devices, bool historical, bool include_audio,
+                            std::size_t device_budget) {
     if (historical) {
         legacy::write_instruments(stream, devices);
         return;
     }
+    const auto rows = device_rows(listed_instruments(devices, include_audio), include_audio, device_budget);
     stream << '[';
-    bool first_type = true;
-    for (const auto* provider : devices.instruments()) {
-        if (!include_audio && !provider->audio_bindings.empty()) continue;
-        if (!first_type) stream << ',';
-        first_type = false;
-        stream << "{\"id\":" << std::quoted(provider->id) << ",\"name\":" << std::quoted(provider->name)
-            << ",\"schema\":" << provider->schema << ",\"category\":\"instrument\",\"events\":\"midi-notes\","
-               "\"outputs\":" << (provider->create_processor ? 2u : provider->outputs) << ",\"available\":true";
-        if (!provider->publisher.empty()) stream << ",\"publisher\":" << std::quoted(provider->publisher);
-        if (!provider->version.empty()) stream << ",\"version\":" << std::quoted(provider->version);
-        if (!provider->fingerprint.empty()) stream << ",\"fingerprint\":" << std::quoted(provider->fingerprint);
-        write_parameters(stream, *provider);
-        // ADR-058: lanes on the track, and the MIDI controls of sources this instrument follows.
-        stream << ",\"automation\":{\"operation\":\"automation.set\",\"slot\":\"0\",\"parameter\":\"instrument:PARAMETER\","
-                  "\"encoding\":\"thousandths of the unit from minimum to maximum where the parameter has a scale, "
-                  "otherwise millionths 0..1000000 of the range\"},\"midiControls\":";
-        if (provider->create_processor)
-            stream << "{\"operation\":\"sources.set-control\",\"controls\":[\"pitch-bend\",\"pressure\",\"cc0..cc119\"],"
-                      "\"note\":\"sent to the plug-in, which decides what they do\"}";
-        else if (provider->modulation)
-            stream << "{\"operation\":\"sources.set-control\",\"controls\":[\"pitch-bend\",\"cc7\",\"cc11\",\"cc64\"],"
-                      "\"note\":\"pitch bend over the bend range parameter, volume, expression and sustain pedal\"}";
-        else stream << "{\"controls\":[]}";
-        if (include_audio) {
-            stream << ",\"postNoteSeconds\":" << provider->post_note_seconds << ",\"audioBindings\":[";
-            bool first_binding = true;
-            for (const auto& binding : provider->audio_bindings) {
-                if (!first_binding) stream << ',';
-                first_binding = false;
-                stream << "{\"id\":" << std::quoted(binding.id) << ",\"label\":" << std::quoted(binding.label)
-                    << ",\"category\":\"audio-asset\",\"required\":" << (binding.required ? "true" : "false")
-                    << ",\"maxChannels\":" << binding.max_channels << ",\"maxItems\":1}";
-            }
-            stream << ']';
-        }
-        stream << '}';
-    }
+    for (std::size_t i = 0; i < rows.size(); ++i) stream << (i ? "," : "") << rows[i];
     stream << ']';
+}
+
+void write_device_description(std::ostream& stream, const DeviceCatalog& devices, std::string_view type,
+                              std::size_t offset, std::size_t limit, std::string_view filter) {
+    if (limit == 0 || limit > device_page_limit) throw Error(ErrorCode::invalid, "Invalid page range");
+    const auto* instrument = devices.find(type);
+    const ListedDevice device{instrument ? instrument : devices.processor_effect(type), !instrument};
+    std::vector<const ParameterDescriptor*> matching;
+    if (device.provider) {
+        for (const auto& parameter : device.provider->parameters)
+            if (contains_text(parameter.id, filter) || contains_text(parameter.label, filter)) matching.push_back(&parameter);
+    } else if (!devices.effect(type)) {
+        throw Error(ErrorCode::missing, "No loaded device has this type");
+    }
+    if (offset > matching.size()) throw Error(ErrorCode::invalid, "Invalid page range");
+    auto next = offset;
+    stream << "{\"device\":";
+    if (!device.provider) write_kernel_effect(stream, *devices.effect(type), true);
+    else write_device_type(stream, device, true, [&] {
+        stream << ",\"role\":\"" << (device.effect ? "effect" : "instrument") << "\",\"parameters\":[";
+        // Long labels and choices end a page early. Admission keeps any single parameter below this size.
+        std::size_t bytes = 0;
+        for (; next < matching.size() && next - offset < limit; ++next) {
+            std::ostringstream parameter;
+            write_parameter(parameter, *device.provider, *matching[next], device.effect);
+            const auto text = std::move(parameter).str();
+            bytes += wire_cost(text) + 2;
+            if (next != offset && bytes > device_page_bytes) break;
+            stream << (next == offset ? "" : ",") << text;
+        }
+        stream << ']';
+        write_operations(stream, *device.provider, device.effect);
+    });
+    stream << ",\"total\":" << matching.size() << ",\"offset\":" << offset << ",\"nextOffset\":";
+    if (next < matching.size()) stream << next;
+    else stream << "null";
+    stream << '}';
 }
 
 void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, const DeviceState& original,

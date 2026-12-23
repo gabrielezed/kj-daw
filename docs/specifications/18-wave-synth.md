@@ -112,7 +112,7 @@ IDs are stable and lowercase. `oscN` stands for `osc1` to `osc3`, `lfoN` for `lf
 | | `tune` | −100 to 100 ct, 0 | |
 | | `level` | −60 to 12 dB, −12 | −60 is silence |
 
-That is 110 parameters, inside the limit of 512. Discovery text costs an estimated 60 KiB of the 1,536 KiB catalog budget; G1 records the measured cost.
+That is 110 parameters, inside the limit of 512. Discovery text costs an estimated 60 KiB of the 1,536 KiB that a live discovery reply spends on devices; G1 records the measured cost.
 
 Matrix targets and their depth at 100 %: all pitch, pitch of oscillator 1, 2 or 3 (±24 st); level of oscillator 1, 2 or 3 (±100 %); shape of oscillator 1, 2 or 3, meaning width or position (±100 % of range); detune of all (±100 %); each phase modulation amount (±100 %); cutoff (±60 st); resonance (±100 %); pan (±100 %); amplitude (±100 %); rate of LFO 1 or 2 (±4 octaves). Several slots may share a target and add up. The sum is clamped to the target's range.
 

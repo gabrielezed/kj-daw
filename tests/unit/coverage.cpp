@@ -579,3 +579,23 @@ TEST_CASE("Insert operations run through inserts.invoke and the insert query", "
 }
 
 } // namespace
+
+TEST_CASE("Every registered instrument and effect can be described on its own", "[contract][coverage]") {
+    const auto catalog = make_application_devices();
+    const auto describe = [&](std::string_view type, std::string_view role, const InstrumentProvider* provider) {
+        INFO(type);
+        std::ostringstream out;
+        write_device_description(out, catalog, type);
+        const auto text = out.str();
+        CHECK(text.starts_with("{\"device\":{\"id\":\"" + std::string(type) + '"'));
+        CHECK(text.find("\"role\":\"" + std::string(role) + '"') != std::string::npos);
+        const auto count = provider ? provider->parameters.size() : 0;
+        CHECK(text.find("\"total\":" + std::to_string(count) + ",\"offset\":0,\"nextOffset\":") != std::string::npos);
+        if (!provider) return;
+        for (const auto& parameter : provider->parameters.first(std::min(count, device_page_limit)))
+            CHECK(text.find("{\"id\":\"" + std::string(parameter.id) + '"') != std::string::npos);
+    };
+    for (const auto* provider : catalog.instruments()) describe(provider->id, "instrument", provider);
+    for (const auto* provider : catalog.processor_effects()) describe(provider->id, "effect", provider);
+    for (const auto* effect : catalog.effects()) describe(effect->id, "effect", nullptr);
+}
