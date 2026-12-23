@@ -78,7 +78,7 @@ foreach(provider reference_sine poly_synth sampler drive mix limiter distortion 
     target_link_libraries(kj_${provider} PUBLIC kj_device_contracts)
     kj_configure(kj_${provider})
 endforeach()
-target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp)
+target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp providers/native/wave_synth/control.cpp)
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
 target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_limiter kj_distortion)
