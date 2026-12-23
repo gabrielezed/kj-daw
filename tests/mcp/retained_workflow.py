@@ -38,7 +38,7 @@ async def run(args):
                             return result
                         await anyio.sleep(0.01)
 
-            schema = await tool("discover_operations", devices=True)
+            schema = await tool("discover_operations", devices=True, detail="full")
             instrument = next(i for i in schema["instrumentTypes"] if i["id"] == "test.affine")
             assert instrument["parameters"][0]["id"] == "level"
             before = await tool("query", kind="devices", base="0")

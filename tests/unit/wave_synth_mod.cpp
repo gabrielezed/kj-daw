@@ -18,9 +18,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -488,6 +490,37 @@ TEST_CASE("Wave Synth modulation matrix targets, additive clamping, Mono/Legato/
             CHECK(got.second == ref.second);
         }
     }
+}
+
+// Leaves NaN where the next call keeps its locals, so that reading an unset one changes the output.
+void fill_stack_with_nan() {
+    volatile float leftovers[16384];
+    for (auto& value : leftovers) value = std::numeric_limits<float>::quiet_NaN();
+}
+
+TEST_CASE("Wave Synth phase modulation does not depend on what the stack held", "[unit][audio][wave-synth]") {
+    const auto catalog = make_application_devices();
+    auto state = catalog.defaults(native::wave_synth().id);
+    set_param(state, "osc2-on", true);
+    set_param(state, "pm-2-1", 30.0);
+    void (*volatile dirty)() = fill_stack_with_nan; // Volatile, so the call is not inlined.
+    const auto render = [&](bool dirty_stack) {
+        auto processor = native::wave_synth().create_processor(catalog.effective(state), {48000, 256, 2, true});
+        processor->prepare({});
+        processor->activate();
+        std::vector<float> left(2048), right(2048);
+        for (std::size_t at = 0; at < left.size(); at += 64) {
+            std::vector<ProcessorEvent> events;
+            if (at == 0) events.push_back({0, 55, 110, 1, true});
+            if (dirty_stack) dirty();
+            processor->process({at, Tick{0}, 120000, 4, 4, false, {}}, events, std::span(left).subspan(at, 64),
+                               std::span(right).subspan(at, 64));
+        }
+        return left;
+    };
+    const auto clean = render(false);
+    CHECK(std::ranges::any_of(clean, [](float x) { return x != 0.0f; }));
+    CHECK((clean == render(true)));
 }
 
 TEST_CASE("Wave Synth deliver() accepts all 109 parameters, rejects amp-release, smooths clicks and handles 2 writers",

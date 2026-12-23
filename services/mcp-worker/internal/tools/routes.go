@@ -25,13 +25,7 @@ func (c *catalog) definitions() map[string]*definition {
 	defs := map[string]*definition{}
 	queries, controls, jobs := map[string]obj{}, map[string]obj{}, map[string]obj{}
 	if c.profiles[""] != nil {
-		props := obj{"operation": str()}
-		for name := range c.profiles {
-			if name != "" {
-				props[name] = typ("boolean")
-			}
-		}
-		defs["kj_discover_operations"] = &definition{"Without options, list every current operation and device type by name. Give one operation for its ordered fields, units, bounds and JSON examples. A profile flag returns that profile with full device parameters. omittedOperations and omittedSections name what a listing leaves out and the flags that return each section.", props, nil, c.discover}
+		defs["kj_discover_operations"] = &definition{"Without options, list every current operation and device type by name. Give one operation for its ordered fields, units, bounds and JSON examples, or one device for a page of its parameters. Replies are short: detail full adds everything KJ publishes. A profile flag lists that profile. omittedOperations and omittedSections name what a listing leaves out and the flags that, with detail full, return each section.", c.discoveryOptions(), nil, c.discover}
 	}
 	for name, m := range c.methods {
 		prefix, suffix, _ := strings.Cut(name, ".")
@@ -164,6 +158,7 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 	name := get(m, "name")
 	parts := []string{}
 	var records []string
+	var sources []source
 	allowed := map[string]bool{"session": true, "kind": true, "action": true}
 	if query && a["checkpoint"] != nil {
 		snap := c.methods["history.snapshot"]
@@ -190,7 +185,7 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 		}
 		if f["type"] == "batch" {
 			var e live.Error
-			records, e = c.batch(name, key, f, value)
+			records, sources, e = c.batch(name, key, f, value)
 			if e != nil {
 				return nil, e
 			}
@@ -209,8 +204,7 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 		}
 		part := encode(get(f, "type"), value)
 		if part == "" {
-			return nil, argError("arguments", nil, name, key, formatReceived(value), describeField(f),
-				fmt.Sprintf("invalid value for field %q", key))
+			return nil, valueError(nil, name, key, f, value)
 		}
 		if f["type"] == "document" {
 			records = []string{get(f, "follows"), part}
@@ -236,6 +230,7 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 			"only fields: "+strings.Join(allowedNames, ", "), fmt.Sprintf("unknown field %q", key))
 	}
 	out, e := c.client.Call(ctx, get(a, "session"), name, strings.Join(parts, " "), records, get(m, "sequence"))
+	e = atSource(e, sources)
 	if e == nil && query && a["base"] != nil && (out["revision"] != a["base"] || out["checkpoint"] != a["checkpoint"]) {
 		return nil, live.Fail("response")
 	}
@@ -286,12 +281,11 @@ func (c *catalog) historyTool() *definition {
 		}
 		base := encode("revision", a["base"])
 		if base == "" {
-			received := ""
-			if a["base"] != nil {
-				received = formatReceived(a["base"])
+			f := obj{"type": "revision"}
+			if a["base"] == nil {
+				return nil, argError("arguments", nil, action, "base", "", describeField(f), `missing required field "base"`)
 			}
-			return nil, argError("arguments", nil, action, "base", received,
-				`decimal revision string (e.g. "0")`, `missing or invalid field "base"`)
+			return nil, valueError(nil, action, "base", f, a["base"])
 		}
 		if op["requiresToken"] == true && a["token"] == nil {
 			return nil, argError("arguments", nil, action, "token", "", "digest string", `missing required field "token"`)
