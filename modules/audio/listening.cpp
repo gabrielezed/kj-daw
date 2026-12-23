@@ -68,7 +68,8 @@ std::pair<std::size_t, std::size_t> blocks_in(FrameRange range, std::uint64_t si
 struct Biquad {
     double b0, b1, b2, a1, a2, x1{}, x2{}, y1{}, y2{};
     double operator()(double x) {
-        const auto y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        auto y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        if (std::abs(y) < 1e-100) y = 0; // After a sound stops the state would decay into slow subnormal numbers.
         x2 = x1, x1 = x, y2 = y1, y1 = y;
         return y;
     }
@@ -127,6 +128,7 @@ public:
         data_->block = block_frames(rate);
         for (unsigned c = 0; c < channels; ++c) filters_.push_back(k_weighting(rate));
         history_.assign(channels, {});
+        newest_.assign(channels, 0);
     }
 
     void feed(std::span<const std::int16_t> interleaved) override {
@@ -173,23 +175,30 @@ private:
     }
 
     void push(unsigned channel, double x) {
+        // Every sample is written twice, so the last `span` samples are always contiguous.
         auto& h = history_[channel];
-        std::move(h.begin() + 1, h.end(), h.begin());
-        h.back() = x;
+        h[newest_[channel]] = h[newest_[channel] + span] = x;
+        newest_[channel] = (newest_[channel] + 1) % span;
     }
 
     // The history ends at frame + half_taps; earlier positions before frame 0 hold silence.
     void peak(std::uint64_t frame) {
-        static const auto phases = oversampling_phases();
+        // Taps side by side per sample, so a compiler can evaluate the phases together. The fourth lane is padding.
+        static const auto taps = [] {
+            const auto phases = oversampling_phases();
+            std::array<std::array<double, 4>, span> result{};
+            for (std::size_t k = 0; k < span; ++k)
+                for (std::size_t p = 0; p < phases.size(); ++p) result[k][p] = phases[p][k];
+            return result;
+        }();
         auto& slot = data_->true_peak[static_cast<std::size_t>(frame / data_->block)];
         for (unsigned c = 0; c < channels_; ++c) {
-            const auto& h = history_[c];
+            const auto* const h = history_[c].data() + newest_[c];
             double peak = std::abs(h[half_taps - 1]);
-            for (const auto& phase : phases) {
-                double value = 0;
-                for (std::size_t k = 0; k < span; ++k) value += phase[k] * h[k];
-                peak = std::max(peak, std::abs(value));
-            }
+            std::array<double, 4> values{};
+            for (std::size_t k = 0; k < span; ++k)
+                for (std::size_t p = 0; p < values.size(); ++p) values[p] += taps[k][p] * h[k];
+            for (const auto value : values) peak = std::max(peak, std::abs(value));
             slot = std::max(slot, peak);
         }
     }
@@ -197,7 +206,8 @@ private:
     unsigned channels_;
     std::shared_ptr<LoudnessData> data_ = std::make_shared<LoudnessData>();
     std::vector<std::array<Biquad, 2>> filters_;
-    std::vector<std::array<double, span>> history_;
+    std::vector<std::array<double, 2 * span>> history_;
+    std::vector<std::size_t> newest_; // Where the next sample goes, which is also where the oldest one is.
     std::uint64_t fed_{};
 };
 
@@ -321,8 +331,7 @@ public:
         // Band power is the mean square of the band's content: Parseval with the window's mean square.
         scale_ = 2.0 / (static_cast<double>(size) * static_cast<double>(size) * mean_square);
         for (auto& channel : ring_) channel.assign(size, 0);
-        left_.resize(size);
-        right_.resize(size);
+        values_.resize(size);
     }
 
     void feed(std::span<const std::int16_t> interleaved) {
@@ -345,21 +354,27 @@ public:
 private:
     void frame(std::uint64_t start, std::uint64_t available) {
         const auto size = data_->size;
-        for (unsigned c = 0; c < data_->channels; ++c) {
-            auto& values = c == 0 ? left_ : right_;
-            for (std::size_t i = 0; i < size; ++i)
-                values[i] = i < available ? ring_[c][(start + i) % size] * window_[i] : 0.0;
-            listening_fft(values);
+        const bool stereo = data_->channels == 2;
+        // Both channels are real, so one transform carries left as its real part and right as its imaginary part.
+        for (std::size_t i = 0; i < size; ++i) {
+            const auto at = (start + i) % size;
+            values_[i] = i < available ? std::complex(ring_[0][at] * window_[i], stereo ? ring_[1][at] * window_[i] : 0.0) : 0.0;
         }
+        // Rounding must not leak one channel into the other when that one is silent.
+        const auto silent = [&](const std::vector<double>& ring) { return std::ranges::all_of(ring, [](double x) { return x == 0; }); };
+        const bool no_left = silent(ring_[0]), no_right = stereo && silent(ring_[1]);
+        listening_fft(values_);
         const auto rate = data_->rate;
         const auto nyquist = rate / 2.0;
         SpectralFrame result{start + std::min<std::uint64_t>(size, available) / 2};
         for (std::size_t k = 1; k < size / 2; ++k) {
             const auto frequency = static_cast<double>(k) * rate / static_cast<double>(size);
-            const auto pl = std::norm(left_[k]) * scale_;
-            const auto stereo = data_->channels == 2;
-            const auto pr = stereo ? std::norm(right_[k]) * scale_ : pl;
-            const auto cross = stereo ? (left_[k] * std::conj(right_[k])).real() * scale_ : pl;
+            const auto a = values_[k], mirror = std::conj(values_[size - k]);
+            const auto left = no_left ? 0.0 : (a + mirror) * 0.5;
+            const auto right = no_right ? 0.0 : (a - mirror) * std::complex(0.0, -0.5);
+            const auto pl = std::norm(left) * scale_;
+            const auto pr = stereo ? std::norm(right) * scale_ : pl;
+            const auto cross = stereo ? (left * std::conj(right)).real() * scale_ : pl;
             if (frequency >= 20 && frequency < std::min(20000.0, nyquist)) {
                 result.weighted += frequency * (pl + pr);
                 result.total += pl + pr;
@@ -377,7 +392,7 @@ private:
     std::shared_ptr<SpectralData> data_ = std::make_shared<SpectralData>();
     std::vector<double> window_;
     std::vector<std::vector<double>> ring_;
-    std::vector<std::complex<double>> left_, right_;
+    std::vector<std::complex<double>> values_;
     double scale_{};
     std::uint64_t fed_{};
 };

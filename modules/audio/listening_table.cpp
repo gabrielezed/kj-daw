@@ -4,9 +4,12 @@
 #include "production_render.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <future>
 #include <iomanip>
 #include <ostream>
+#include <thread>
 
 namespace kj {
 namespace {
@@ -95,6 +98,7 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
         std::uint64_t latency; // How far the signal trails the arrangement where it is measured.
         ListeningStream stream;
         LevelMeter meter;
+        std::vector<std::int16_t> pcm{}; // Interleaved samples the analyzers have not heard yet.
         bool sounding{true};
     };
     std::vector<Signal> signals;
@@ -104,7 +108,7 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
             throw Error(ErrorCode::limit, "Too many tracks to measure. Choose up to " + std::to_string(listening_table_max_rows));
         table.rows.push_back({kind, id, std::move(name), {}, {}});
         signals.push_back({node, latency, ListeningStream(request.analyzers, config.sample_rate, 2),
-                           LevelMeter{{}, std::vector<LevelMeter::Sum>(segments.size())}, sounding});
+                           LevelMeter{{}, std::vector<LevelMeter::Sum>(segments.size())}, {}, sounding});
     };
     add("mix", 0, "Mix", ~std::size_t{}, render.mix.latency);
     for (const auto& track : project.tracks) {
@@ -122,7 +126,23 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
     if (table.rows.size() * std::max<std::size_t>(1, segments.size()) > listening_table_max_cells)
         throw Error(ErrorCode::limit, "The table is too large. Choose fewer tracks or longer sections");
 
-    std::vector<std::int16_t> pcm;
+    // The render feeds every signal and collects PCM. About once a second the analyzers catch up, several signals at a
+    // time: they cost far more than the render. Half the processor stays free for playback.
+    const std::size_t batch = std::size_t{config.sample_rate} * 2;
+    const std::size_t workers = std::min<std::size_t>(signals.size(), std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u));
+    const auto analyze = [&] {
+        std::atomic<std::size_t> next{};
+        const auto work = [&] {
+            for (std::size_t i = next++; i < signals.size(); i = next++) {
+                signals[i].stream.feed(signals[i].pcm);
+                signals[i].pcm.clear();
+            }
+        };
+        std::vector<std::future<void>> others;
+        for (std::size_t i = 1; i < workers; ++i) others.push_back(std::async(std::launch::async, work));
+        work();
+        for (auto& other : others) other.get();
+    };
     // Measures the part of a signal's block that carries arrangement frames of the range.
     const auto measure = [&](Signal& signal, std::uint64_t first, std::span<const float> left, std::span<const float> right) {
         const auto begin = render.start + signal.latency, end = render.end + signal.latency;
@@ -130,12 +150,10 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
         if (from >= to) return;
         left = left.subspan(static_cast<std::size_t>(from - first), static_cast<std::size_t>(to - from));
         right = right.subspan(static_cast<std::size_t>(from - first), left.size());
-        pcm.resize(left.size() * 2);
         for (std::size_t i = 0; i < left.size(); ++i) {
-            pcm[2 * i] = quantize_pcm16(left[i]);
-            pcm[2 * i + 1] = quantize_pcm16(right[i]);
+            signal.pcm.push_back(quantize_pcm16(left[i]));
+            signal.pcm.push_back(quantize_pcm16(right[i]));
         }
-        signal.stream.feed(pcm);
         signal.meter.add(left, right);
         const auto at = from - begin;
         for (std::size_t i = 0; i < segments.size(); ++i) {
@@ -161,7 +179,9 @@ ListeningTable listen_to_tracks(const Project& project, RenderConfig config, con
         }
         measure(signals.front(), emitted, std::span(left).first(count), std::span(right).first(count));
         emitted += count;
+        if (signals.front().pcm.size() >= batch) analyze();
     }, observer);
+    analyze();
 
     table.columns = {{"peak", "dBFS"}, {"level", "dBFS RMS"}, {"contribution", "dB relative to the mix"}};
     for (const auto* analyzer : request.analyzers)
