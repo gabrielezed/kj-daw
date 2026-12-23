@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- KJ no longer ships the old example projects (Evening Study, Harbor Signals, Lantern Crossing, Copper Coast, After Hours and Yard Signal). Their **File** menu entries, their copies beside `KJ.exe` and the `--demo` option are gone; an old shortcut with `--demo` opens an empty project. The files remain in `tests/fixtures` for the tests.
+
 - #79 (partial): `analysis.submit` and `kj_analyze_audio` accept `events`, which adds the frame and tick of each attack found by `onsets` and `transients` (`--events` in `kj-headless`), so an agent can compare what sounds with the written notes. Analyzer discovery reports `reportsEvents` and `maxEvents`.
 
 - #96: a pending connection or audio import request shows a button in the footer that opens its approval dialog, and waits five minutes instead of one. `session.disconnect` (`kj_disconnect`) withdraws a pending request and frees the pairing slot at once. `kj-mcp` accepts the window the desktop reports; update the worker together with KJ, because earlier workers accept only 60 seconds.

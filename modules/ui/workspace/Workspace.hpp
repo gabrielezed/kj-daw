@@ -31,16 +31,12 @@ enum Action {
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
-    typing_keys, record_keys, automation_lanes_view,
-    example_action = 1000
+    typing_keys, record_keys, automation_lanes_view
 };
-
-struct ExampleProject { const char* name; const char* file; bool conductor{}, mixer{}; };
 
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::MenuBarModel, private juce::Timer {
 public:
-    explicit Workspace(const DeviceCatalog&, juce::PropertiesFile* preferences = nullptr, bool silent_audio = false,
-                       std::span<const ExampleProject> examples = {});
+    explicit Workspace(const DeviceCatalog&, juce::PropertiesFile* preferences = nullptr, bool silent_audio = false);
     ~Workspace() override;
     void resized() override;
     void paint(juce::Graphics&) override;
@@ -56,7 +52,7 @@ public:
     bool load(const juce::File& file, bool as_copy = false);
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     void verify_export_close(Project, WaveDestination);
-    bool capture(const juce::File& folder, const juce::File& fixture);
+    bool capture(const juce::File& folder);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);
     bool verify_channel_rack(const juce::File& folder);
@@ -160,7 +156,6 @@ private:
         juce::ListBox list{"Track instruments", this};
     };
     juce::PropertiesFile* preferences;
-    std::span<const ExampleProject> examples;
     Theme theme;
     WorkspaceState state;
     Transport transport;

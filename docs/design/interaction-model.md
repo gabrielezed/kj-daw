@@ -1,6 +1,6 @@
 # MIDI workspace interactions
 
-KJ opens an empty project. Use **File → Open Evening Study** for a six-track editable copy. Save As creates your own project file. The arrangement uses project time and meter-aware bars. The piano roll uses source-relative time and a local 4/4 grid. Both use 960 ticks per quarter. The Snap menu offers binary and triplet subdivisions, bar snap and Off. The transport shows musical position, elapsed time, active BPM and signature. Double-click BPM to edit the tempo point active when editing begins. Enter confirms and Escape cancels.
+KJ opens an empty project and ships no example projects. Save As creates your project file. The arrangement uses project time and meter-aware bars. The piano roll uses source-relative time and a local 4/4 grid. Both use 960 ticks per quarter. The Snap menu offers binary and triplet subdivisions, bar snap and Off. The transport shows musical position, elapsed time, active BPM and signature. Double-click BPM to edit the tempo point active when editing begins. Enter confirms and Escape cancels.
 
 The docked **Patterns** library is optional and usable from the keyboard. It shows each pattern's name, length and use count. The arrangement marks shared patterns and the piano roll names the source and displays the linked use count. **Make Unique** is available from the clip context and Edit menus. [Pattern workflow](../engineering/midi-patterns.md#desktop-walkthrough)
 

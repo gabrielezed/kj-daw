@@ -1,6 +1,5 @@
 #include "workspace/Workspace.hpp"
 #include "core/FloatingWindow.hpp"
-#include "examples.hpp"
 #include <kj/composition.hpp>
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
 int verify_compensation();
@@ -25,7 +24,7 @@ public:
         setUsingNativeTitleBar(true);
         setResizable(true, true);
         setResizeLimits(850, 600, 8192, 8192);
-        auto workspace = std::make_unique<kj::ui::Workspace>(devices, preferences, false, kj::desktop::examples);
+        auto workspace = std::make_unique<kj::ui::Workspace>(devices, preferences);
         body = workspace.get();
         setContentOwned(workspace.release(), true);
         body->title_changed = [this](juce::String title) { setName(title); };
@@ -183,8 +182,6 @@ public:
                                  args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui")) {
             auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui");
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
-            const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                    .getSiblingFile(kj::desktop::examples[0].file);
             if (args[0] == "--verify-native") {
                 setApplicationReturnValue(isolated->verify_native(directory));
                 quit();
@@ -201,7 +198,7 @@ public:
                 return;
             }
             const auto ok = args[0] == "--verify-rack-ui" ? isolated->verify_channel_rack(directory) :
-                args[0] == "--capture" ? isolated->capture(directory, fixture) :
+                args[0] == "--capture" ? isolated->capture(directory) :
                 args[0] == "--verify-production-ui" ? isolated->verify_production(directory) : isolated->verify(directory);
             setApplicationReturnValue(ok ? 0 : 1);
             quit();
@@ -245,12 +242,9 @@ public:
         external->start_library([this](juce::String text, bool error) { window->workspace().plugin_status(std::move(text), error); },
                                 [this] { window->workspace().plugins_changed(); });
 #endif
-        if (args.size() == 1) {
-            const auto file = args[0] == "--demo" ? juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                                .getSiblingFile(kj::desktop::examples[0].file)
-                                                : juce::File::getCurrentWorkingDirectory().getChildFile(args[0]);
-            window->workspace().load(file, args[0] == "--demo");
-        }
+        // An unknown or retired option, such as --demo in an old shortcut, opens an empty project.
+        if (args.size() == 1 && !args[0].startsWith("--"))
+            window->workspace().load(juce::File::getCurrentWorkingDirectory().getChildFile(args[0]));
     }
 
     void shutdown() override {
