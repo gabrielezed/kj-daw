@@ -11,6 +11,9 @@
 #include <numbers>
 #include <queue>
 #include <ranges>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 namespace kj {
 namespace {
@@ -656,10 +659,26 @@ std::size_t EffectTap::read(std::span<float> l, std::span<float> r) noexcept {
 
 namespace {
 
+// H1: disable x64 subnormal floats (FTZ + DAZ) across the audio mix call and restore MXCSR on exit.
+struct ScopedSubnormalGuard {
+#if defined(__x86_64__) || defined(_M_X64)
+    static constexpr unsigned ftz_daz_mask = 0x8040u; // FTZ (bit 15) | DAZ (bit 6)
+    unsigned previous_;
+    ScopedSubnormalGuard() noexcept : previous_(_mm_getcsr()) { _mm_setcsr(previous_ | ftz_daz_mask); }
+    ~ScopedSubnormalGuard() noexcept { _mm_setcsr(previous_); }
+#else
+    ScopedSubnormalGuard() noexcept = default;
+    ~ScopedSubnormalGuard() noexcept = default;
+#endif
+    ScopedSubnormalGuard(const ScopedSubnormalGuard&) = delete;
+    ScopedSubnormalGuard& operator=(const ScopedSubnormalGuard&) = delete;
+};
+
 template<bool Profiled>
 bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t first, std::span<float> left,
                      std::span<float> right, MixScratch& work, std::span<StereoLevel> peaks, const MixRamp& ramp,
                      EffectTap* tap, MixProfile* profile) noexcept {
+    const ScopedSubnormalGuard subnormal_guard;
     using Clock = std::chrono::steady_clock;
     const auto now = [] {
         if constexpr (Profiled) return Clock::now();
