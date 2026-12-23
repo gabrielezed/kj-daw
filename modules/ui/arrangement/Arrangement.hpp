@@ -155,13 +155,15 @@ public:
         return snap_bars ? state.meter().snap_bar({tick}).value : clamp_tick(snap_to(tick, snap));
     }
     void timing_at_playhead(bool tempo);
+    // Adds a named section over the time selection, or over the bar at the play cursor.
+    void section_at_playhead();
     // Ctrl+wheel, the zoom buttons and View > Zoom keep the play cursor in place, or centre it when off screen.
     void zoom_at_cursor(double factor) {
         timeline.zoom_at_tick(factor, playhead.value, std::max(1, getWidth() - header_width));
         viewport_changed();
     }
     bool cancel() {
-        const bool in_progress = drag.has_value() || height_drag.has_value() || pattern_drag.has_value() || track_drag.has_value() || region_drag.has_value() ||
+        const bool in_progress = drag.has_value() || height_drag.has_value() || pattern_drag.has_value() || marker_drag.has_value() || track_drag.has_value() || region_drag.has_value() ||
                                  automation_drag.has_value() || marquee.has_value();
         automation_drag.reset();
         marquee.reset();
@@ -171,6 +173,7 @@ public:
         region_drag.reset();
         drag.reset();
         pattern_drag.reset();
+        marker_drag.reset();
         repaint();
         return in_progress;
     }
@@ -278,6 +281,7 @@ public:
             g.setOrigin(header_width, 0);
             draw_grid(g, p, timeline, getWidth() - header_width, getHeight(), state.meter(), snap_bars ? 0 : snap);
             if (conductor) paint_timing(g, p);
+            if (marker_lane()) paint_sections(g, p);
             paint_ruler_markers(g, p);
             if (time_selection) {
                 const auto a = timeline.x(time_selection->first.value), b = timeline.x(time_selection->second.value);
@@ -351,8 +355,10 @@ public:
             text(g, "TEMPO", {12, ruler_height, header_width - 20, timing_height}, p.muted, 11, true);
             text(g, "METER", {12, ruler_height + timing_height, header_width - 20, timing_height}, p.muted, 11, true);
         }
+        if (marker_lane())
+            text(g, "SECTIONS", {12, conductor_bottom(), header_width - 20, timing_height}, p.muted, 11, true);
         if (pattern_lane())
-            text(g, "PATTERNS", {12, conductor_bottom(), header_width - 20, pattern_height}, p.ink, 11, true);
+            text(g, "PATTERNS", {12, marker_bottom(), header_width - 20, pattern_height}, p.ink, 11, true);
         {
             juce::Graphics::ScopedSaveState guard(g);
             g.reduceClipRegion(header_width, 0, getWidth() - header_width, getHeight());
@@ -447,7 +453,11 @@ public:
             }
             return;
         }
-        if (pattern_lane() && e.y >= conductor_bottom() && e.y < lane_top()) {
+        if (marker_lane() && e.y >= conductor_bottom() && e.y < marker_bottom() && e.x >= header_width) {
+            section_mouse(e);
+            return;
+        }
+        if (pattern_lane() && e.y >= marker_bottom() && e.y < lane_top()) {
             pattern_mouse(e);
             return;
         }
@@ -641,6 +651,10 @@ public:
             repaint();
             return;
         }
+        if (marker_drag) {
+            section_drag(e);
+            return;
+        }
         if (pattern_drag) {
             auto& current = *pattern_drag;
             if (current.generation != state.generation || current.base != state.view.revision) { cancel(); return; }
@@ -730,6 +744,10 @@ public:
                 }
                 state.commit(commands, d.base);
             });
+            return;
+        }
+        if (marker_drag) {
+            section_release();
             return;
         }
         if (pattern_drag) {
@@ -1165,11 +1183,24 @@ private:
     };
     std::optional<PatternDrag> pattern_drag;
 
+    struct MarkerDrag {
+        Revision base;
+        std::uint64_t generation;
+        MarkerId id;
+        Tick from, span, start, length; // Original and current range.
+        int x;
+        bool resize;
+    };
+    std::optional<MarkerDrag> marker_drag;
+
     static constexpr int timing_height = 22;
     static constexpr int pattern_height = 34;
     bool pattern_lane() const { return show_pattern_lane || !state.view.project->pattern_placements.empty(); }
     int conductor_bottom() const { return ruler_height + (conductor ? 2 * timing_height : 0); }
-    int lane_top() const { return conductor_bottom() + (pattern_lane() ? pattern_height : 0); }
+    // The lane appears with the first marker.
+    bool marker_lane() const { return !state.view.project->markers.empty(); }
+    int marker_bottom() const { return conductor_bottom() + (marker_lane() ? timing_height : 0); }
+    int lane_top() const { return marker_bottom() + (pattern_lane() ? pattern_height : 0); }
     // Row offsets from the per-track heights, rebuilt when the project or the layout changes.
     const std::vector<int>& offsets() const {
         const auto& project = state.view.project;
@@ -1299,6 +1330,15 @@ private:
     void ruler_edit(const juce::MouseEvent&);
     void timing_menu(bool tempo, Tick, std::uint64_t id, juce::Point<int> screen);
     void timing_dialog(bool tempo, Tick, std::uint64_t id, Revision, std::uint64_t generation);
+
+    void paint_sections(juce::Graphics&, const Palette&) const;
+    const Marker* hit_marker(int x) const;
+    std::pair<Tick, Tick> new_section_range(Tick at) const;
+    void section_mouse(const juce::MouseEvent&);
+    void section_drag(const juce::MouseEvent&);
+    void section_release();
+    void section_menu(std::optional<Marker>, Tick at, juce::Point<int> screen);
+    void section_dialog(std::optional<Marker>, Tick start, Tick length);
 
     void paint_region(juce::Graphics& g, const Palette& p, const Track& track, const AudioRegion& region, int lane,
                       Tick start, std::uint64_t offset, std::uint64_t frames, bool active, float opacity) const {

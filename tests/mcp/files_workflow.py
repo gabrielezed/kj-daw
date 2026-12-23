@@ -1,0 +1,172 @@
+"""Verify Save, Save As, WAV export and named sections through MCP with musician confirmation (ADR-051, ADR-052)."""
+
+import argparse
+import asyncio
+import tempfile
+import wave
+from contextlib import AsyncExitStack
+from pathlib import Path
+
+import anyio
+from mcp.client import Client
+
+from conformance import parameters
+from live_workflow import desktop, invoke, marker, op, step
+
+
+async def run(args):
+    args.reports.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="mcp-files-", dir=args.reports))
+    outputs = directory / "outputs"
+    with desktop(args.desktop, directory, "--verify-files-live") as (app, endpoint):
+        await marker(directory, "ready", app)
+        async with AsyncExitStack() as stack:
+            reader, client = [
+                await stack.enter_async_context(Client(parameters(), mode="legacy", read_timeout_seconds=30))
+                for _ in range(2)
+            ]
+            await invoke(client, "connect", error="invalid", endpoint=endpoint, scopes=["audio.export"])
+            session = (await invoke(reader, "connect", endpoint=endpoint, scopes=["project.read", "project.write"]))["session"]
+            await step(directory, "pair-reader", app)
+            await invoke(client, "connect", endpoint=endpoint, scopes=[
+                "project.read", "project.write", "project.save", "audio.export", "audio.render", "audio.analyze"])
+            await step(directory, "pair-files", app)
+
+            async def tool(name, **kwargs):
+                return await invoke(client, name, session=session, **kwargs)
+
+            async def confirmed(checkpoint, name, **kwargs):
+                """Send a request that waits for the musician, then let the desktop answer it."""
+                request = asyncio.create_task(tool(name, **kwargs))
+                await step(directory, checkpoint, app)
+                return await request
+
+            async def finished(kind, job_id):
+                with anyio.fail_after(15):
+                    while True:
+                        result = await tool("audio_job", kind=kind, action="result", job_id=job_id)
+                        if result["state"] not in ("queued", "running"):
+                            assert result["state"] == "completed", result
+                            return result
+                        await anyio.sleep(0.02)
+
+            async def exported(receipt, *, error=None):
+                """Follow a running export to its end. A failure is reported as the error of the status call."""
+                assert receipt["state"] in ("running", "completed"), receipt
+                with anyio.fail_after(20):
+                    while True:
+                        reply = await client.call_tool("kj_files_status", {
+                            "session": session, "request_id": receipt["requestId"]})
+                        body = reply.structured_content
+                        if error and reply.is_error:
+                            assert body["error"]["code"] == error, body
+                            return body
+                        assert not reply.is_error, body
+                        if body["state"] == "completed":
+                            assert not error, body
+                            return body
+                        await anyio.sleep(0.02)
+
+            status = await tool_status(client)
+            base = status["revision"]
+            assert status["fileName"] is None and status["saveAsRequired"] and status["dirty"], status
+
+            # Each permission is separate from editing.
+            for name, more, scope in (("project_save", {}, "project.save"), ("project_save_as", {"name": "Glass"}, "project.save"),
+                                      ("export_wav", {"name": "Mix"}, "audio.export")):
+                refused = await invoke(reader, name, error="permission", session=session, base=base, **more)
+                assert refused["error"]["details"]["required"] == scope, refused
+
+            # Requests that KJ refuses never reach the musician.
+            await tool("project_save", base=base, error="destination_required")
+            for name in ("../Glass", "C:\\Glass", "a/b", "CON", "trailing.", "what?"):
+                await tool("project_save_as", base=base, name=name, error="invalid")
+            await tool("project_save_as", base="999", name="Glass", error="conflict")
+
+            # TIME-003: a named section is one undoable entity.
+            named = await tool("commit_transaction", base=base, operations=[
+                op("markers.add", name="Drop A", start=1920, length=1920)])
+            section = {"id": named["created"][0], "name": "Drop A", "start": 1920, "length": 1920}
+            assert (await tool("query", kind="markers", base=named["revision"]))["items"] == [section]
+            undone = await tool("undo", base=named["revision"])
+            assert (await tool("query", kind="markers", base=undone["revision"]))["total"] == 0
+            base = (await tool("redo", base=undone["revision"]))["revision"]
+            assert (await tool("query", kind="markers", base=base))["items"] == [section]
+
+            # Render and analysis by name match the explicit ticks.
+            whole = await tool("render_audio", base=base, profile="production-stereo")
+            by_name = await tool("render_audio", base=base, profile="production-stereo", section="Drop A")
+            by_ticks = await tool("render_audio", base=base, profile="production-stereo", tick_range={"start": 1920, "end": 3840})
+            await finished("render", whole["jobId"])
+            rendered = [(await finished("render", job["jobId"]))["render"]["range"] for job in (by_name, by_ticks)]
+            assert rendered[0] == rendered[1] and rendered[0]["startTick"] == 1920 and rendered[0]["endTick"] == 3840, rendered
+            measured = [await finished("analysis", (await tool("analyze_audio", render_id=job["jobId"], **more))["jobId"])
+                        for job, more in ((by_name, {}), (by_ticks, {}), (whole, {"section": "Drop A"}))]
+            assert measured[0]["channelMeasurements"] == measured[1]["channelMeasurements"]
+            assert measured[2]["range"]["startFrame"] == str(int(rendered[0]["absoluteStartFrame"])), measured[2]["range"]
+            assert measured[2]["range"]["frameCount"] == rendered[0]["frameCount"], measured[2]["range"]
+            await tool("render_audio", base=base, section="Drop B", error="missing")
+            await tool("analyze_audio", render_id=by_name["jobId"], section="Drop B", error="missing")
+
+            # Denial, timeout and a changed revision write nothing.
+            await confirmed("deny-save", "project_save_as", base=base, name="Glass", error="save_denied")
+            await confirmed("timeout-save", "project_save_as", base=base, name="Glass", error="timeout")
+            await confirmed("conflict-save", "project_save_as", base=base, name="Glass", error="conflict")
+            assert not list(outputs.iterdir())
+            status = await tool_status(client)
+            assert status["fileName"] is None and status["dirty"], status
+            base = status["revision"]
+
+            saved = await confirmed("allow-save", "project_save_as", base=base, name="Glass")
+            assert saved["state"] == "completed" and saved["fileName"] == "Glass.kj" and saved["revision"] == base, saved
+            assert Path(saved["path"]).samefile(outputs / "Glass.kj")
+            status = await tool_status(client)
+            assert status["fileName"] == "Glass.kj" and not status["dirty"] and not status["saveAsRequired"], status
+
+            # The project now has its own file, so Save needs no new confirmation.
+            before = (outputs / "Glass.kj").read_bytes()
+            base = (await tool("commit_transaction", base=base, operations=[op("master.set-gain", gain=-100)]))["revision"]
+            assert (await tool("project_save", base=base))["fileName"] == "Glass.kj"
+            assert (outputs / "Glass.kj").read_bytes() != before and not (await tool_status(client))["dirty"]
+
+            # A taken name gets the next free one, and the musician may choose another place.
+            kept = (outputs / "Glass.kj").read_bytes()
+            chosen = await confirmed("choose-save", "project_save_as", base=base, name="Glass.kj")
+            assert chosen["fileName"] == "Chosen.kj" and (outputs / "Glass.kj").read_bytes() == kept, chosen
+
+            await confirmed("deny-export", "export_wav", base=base, name="Drop A", section="Drop A", error="export_denied")
+            assert not list(outputs.glob("*.wav"))
+            receipt = await confirmed("allow-export", "export_wav", base=base, name="Drop A", section="Drop A")
+            result = await exported(receipt)
+            assert result["fileName"] == "Drop A.wav" and result["frameCount"] == rendered[0]["frameCount"], result
+            with wave.open(str(outputs / "Drop A.wav"), "rb") as audio:
+                assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (2, 2, 48000)
+                assert audio.getnframes() == int(result["frameCount"]) and any(audio.readframes(4800))
+            second = await exported(await confirmed("allow-second", "export_wav", base=base, name="Drop A"))
+            assert second["fileName"] == "Drop A 2.wav", second
+            # A cancellation in KJ reaches the agent through the request itself or through its status.
+            cancelled = asyncio.create_task(client.call_tool("kj_export_wav", {
+                "session": session, "base": base, "name": "Cancelled", "sample_rate_hz": 96000}))
+            await step(directory, "cancel-export", app)
+            reply = await cancelled
+            if reply.is_error:
+                assert reply.structured_content["error"]["code"] == "cancelled", reply
+            else:
+                await exported(reply.structured_content, error="cancelled")
+            assert sorted(path.name for path in outputs.glob("*.wav")) == ["Drop A 2.wav", "Drop A.wav"]
+
+            await step(directory, "reopen", app)
+            await step(directory, "done", app)
+        assert app.wait(timeout=5) == 0
+    print(f"PASS: confirmed save, export and named sections through MCP ({directory})")
+
+
+async def tool_status(client):
+    return await invoke(client, "session_status")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    for option in ("desktop", "reports"):
+        parser.add_argument(f"--{option}", type=lambda path: Path(path).resolve(), required=True)
+    asyncio.run(run(parser.parse_args()))

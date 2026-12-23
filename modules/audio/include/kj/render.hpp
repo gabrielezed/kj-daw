@@ -49,6 +49,9 @@ struct ReferenceSignal {
     bool effect_tail_truncated{};
 };
 
+// The tick range of a named section (ADR-052).
+TickRange section_range(const Project&, std::string_view name);
+
 struct AudioCancelled {};
 
 // Throws invalid, naming both ticks, when the range ends after the project content.

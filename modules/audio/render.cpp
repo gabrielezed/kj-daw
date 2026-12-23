@@ -43,6 +43,15 @@ void require_render_extent(TickRange range, Tick extent) {
                     ", past the project extent at tick " + std::to_string(extent.value));
 }
 
+TickRange section_range(const Project& project, std::string_view name) {
+    const auto& section = find_section(project, name);
+    // A last section often reaches the end of its bar, past the last sounding tick.
+    const Tick end{std::min(section.start.value + section.length.value, playback_extent(project).value)};
+    if (end <= section.start)
+        throw Error(ErrorCode::invalid, "The section \"" + section.name + "\" starts after the end of the arrangement");
+    return {section.start, end};
+}
+
 std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& timing) {
     const auto limit = static_cast<std::uint64_t>(config.sample_rate) * render_max_seconds;
     if (!config.range) return limit;

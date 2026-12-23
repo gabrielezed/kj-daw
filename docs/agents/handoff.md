@@ -6,12 +6,12 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 - **PLUGIN-002** integrated in [#104](https://github.com/gabrielezed/kj-daw/pull/104), which includes #92. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [CI](../verification/windows-vst3-isolation.md) `a23c18b` sync p99 at 64/128/256 frames was 70.7/145.7/183.2 µs for FX and 180.6/174.9/216.2 for instruments. Neither mode missed a full period. Instruments and inserts share 128 child slots and one deadline. A stall latches hung after 500 ms. Both support explicit restart via desktop and MCP. First use waits, CI instrument startup reached 3.62 s. Edits keep unchanged children; first use still starts them in series. Next isolate editors and monitors, which can still end sessions. Test commercial chains and samplers above 768 MiB.
 
-- **DEVICE-002** integrated in #47 (VERIFY): device rules apply once to the final state of each batch ([ADR-039](../decisions/0039-device-parameter-semantics.md#device-002-amendment), accepted with DEVICE-001 in #45).
 - **#38 and #41** in #48 (`fix/automation-chunks-and-headless-ids`): chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) implemented through stems and streamed headless renders. Live streaming needs a non-retained job kind. API-010 to API-012 done, API-008 VERIFY.
 - **#103, #105, #106, #107** integrated together. Open: MIDI-004 live/MCP, sidechain (#81), tracks by sections table (#79).
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
+- **API-004-EXPORT and TIME-003** (#78, #82): save, export and sections for agents. Next: owner check of the dialogs and the SECTIONS lane, then EXPORT-002 stems.
 - **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-006.
 
 ## Next candidates

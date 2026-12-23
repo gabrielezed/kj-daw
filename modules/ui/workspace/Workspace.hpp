@@ -12,7 +12,7 @@
 #include "FxChain.hpp"
 #include "AssetLibrary.hpp"
 #include "Versions.hpp"
-#include <kj/wave_export.hpp>
+#include "../core/WaveExportTask.hpp"
 #ifdef _WIN32
 #include "../core/LiveSession.hpp"
 #endif
@@ -24,7 +24,7 @@ enum Action {
     new_project = 1, open_project, save, save_as, export_wave,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
-    live_enable, live_review, live_review_import, live_revoke, live_disable, recover_project,
+    live_enable, live_review, live_review_import, live_review_file, live_revoke, live_disable, recover_project,
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
@@ -32,7 +32,7 @@ enum Action {
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
-    typing_keys, record_keys, automation_lanes_view,
+    typing_keys, record_keys, automation_lanes_view, section_at_playhead,
     example_action = 1000
 };
 
@@ -168,11 +168,14 @@ private:
 #ifdef _WIN32
     LiveSession live{state, transport};
     juce::String live_status;
-    std::string prompted_import_id;
+    std::string prompted_import_id, prompted_file_id;
     juce::TextButton live_request{"Review Connection"};
     void show_live_request();
     void review_connection();
     void review_import();
+    void review_file();
+    void choose_file(const LiveSession::FileRequest&);
+    void decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen = {}, bool replace = false);
 #endif
     Arrangement arrangement;
     PianoRoll roll;
@@ -270,13 +273,7 @@ private:
     double export_fraction{-1.0};
     juce::ProgressBar export_progress{export_fraction};
     std::unique_ptr<juce::FileChooser> chooser;
-    struct ActiveExport {
-        ExportControl control;
-        std::atomic<ExportStage> stage{ExportStage::preparing};
-        std::atomic_uint64_t completed{}, total{};
-        juce::String format, estimate;
-    };
-    std::shared_ptr<ActiveExport> active_export;
+    std::shared_ptr<WaveExportTask> active_export;
     std::function<void()> close_after_export;
     std::jthread export_job;
     std::jthread asset_job;
@@ -351,6 +348,7 @@ private:
                      std::function<void(const juce::File&)> continuation);
     void export_to(const juce::File&, bool stereo = true);
     void start_wave_export(WaveDestination, bool stereo, bool replace);
+    std::shared_ptr<WaveExportTask> run_wave_export(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace);
     void cancel_wave_export();
     void update_export_progress();
     void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});

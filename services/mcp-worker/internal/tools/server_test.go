@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -132,6 +133,24 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 				}},
 			)
 		}
+		if d.mode == "files" {
+			base := obj{"name": "baseRevision", "type": "revision", "optional": false}
+			name := obj{"name": "name", "type": "string", "optional": false, "maxUtf8Bytes": 120}
+			id := []any{obj{"name": "requestId", "type": "digest", "optional": false}}
+			meta["methods"] = append(list(meta["methods"]),
+				obj{"name": "project.save", "permission": "project.save", "fields": []any{base}},
+				obj{"name": "project.save-as", "permission": "project.save", "fields": []any{base, name}},
+				obj{"name": "export.wav", "permission": "audio.export", "fields": []any{base, name,
+					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
+					obj{"name": "range", "type": "enum", "enum": []any{"full", "ticks", "section"}, "optional": false},
+					obj{"name": "startTick", "type": "tick", "optional": true},
+					obj{"name": "endTick", "type": "tick", "optional": true},
+					obj{"name": "section", "type": "string", "optional": true},
+				}},
+				obj{"name": "files.status", "permission": "authorized", "fields": id},
+				obj{"name": "files.cancel", "permission": "authorized", "fields": id},
+			)
+		}
 		if d.mode == "incompatible" {
 			meta["routingVersion"] = 2
 		}
@@ -197,6 +216,27 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 	case "assets.import-cancel":
 		d.cancelled = true
 		out = obj{"cancelled": true}
+	case "project.save":
+		out = obj{"state": "completed", "revision": "7", "fileName": "Song.kj"}
+	case "project.save-as", "export.wav":
+		d.last, d.importPolls = strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1]), 0
+		out = obj{"state": "pending", "requestId": session, "approvalSeconds": 300}
+	case "files.status":
+		d.importPolls++
+		switch {
+		case len(words) != 7 || words[6] != session:
+			fail("format")
+		case d.importPolls == 1:
+			out = obj{"state": "pending", "requestId": session}
+		case strings.Contains(d.last, `"deny"`):
+			fail("save_denied")
+		case strings.Contains(d.last, " 48000 ") && d.importPolls == 2:
+			out = obj{"state": "running", "requestId": session, "record": d.last}
+		default:
+			out = obj{"state": "completed", "requestId": session, "record": d.last}
+		}
+	case "files.cancel":
+		out = obj{"cancelled": len(words) == 7 && words[6] == session}
 	case "devices.query":
 		if strings.Join(words[6:], " ") != `7 3 0 "inspect" "none"` {
 			fail("format")
@@ -211,6 +251,10 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		}
 		out = obj{"revision": "7", "checkpoint": session}
 	case "render.submit":
+		if strings.Contains(string(body), " section ") {
+			out = obj{"record": strings.Join(words[6:], " ")}
+			break
+		}
 		if d.last != "" || !strings.HasSuffix(string(body), " checkpoint-candidate-stereo 7 48000 ticks 2 4 "+session+"\nKJ-EDIT 1\nfuture.change -3 \"hi\"\n") {
 			fail("format")
 			break
@@ -218,6 +262,10 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		d.last = string(body)
 		return nil, true, errors.New("lost")
 	case "analysis.submit":
+		if strings.Contains(string(body), " section ") {
+			out = obj{"record": strings.Join(words[6:], " ")}
+			break
+		}
 		if strings.Join(words[6:], " ") != session+" 0 frames 5 15 analyzers a,b bars events compare "+session {
 			fail("format")
 		}
@@ -655,4 +703,60 @@ func TestActionableArgumentErrors(t *testing.T) {
 	if details["field"] != "ticket" || details["received"] != "[redacted]" {
 		t.Fatalf("unexpected redacted details: %#v", errObj)
 	}
+}
+
+// ADR-051: a save completes after one confirmation. An export returns once it runs and is then polled.
+func TestSaveAndExportWorkflow(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	args := func(more obj) obj {
+		out := obj{"session": session, "base": "7"}
+		maps.Copy(out, more)
+		return out
+	}
+	if got := p.call("project_save", args(nil), ""); got["fileName"] != "Song.kj" {
+		t.Fatalf("unexpected save receipt: %#v", got)
+	}
+	if got := p.call("project_save_as", args(obj{"name": `Glass "Amen"`}), ""); got["state"] != "completed" || got["record"] != `7 "Glass \"Amen\""` {
+		t.Fatalf("unexpected save-as receipt: %#v", got)
+	}
+	p.call("project_save_as", args(obj{"name": "deny"}), "save_denied")
+	p.call("project_save_as", args(nil), "arguments")
+
+	for _, tc := range []struct {
+		more   obj
+		record string
+	}{
+		{obj{"name": "Mix"}, `7 "Mix" 48000 full`},
+		{obj{"name": "Mix", "tick_range": obj{"start": 960, "end": 1920}}, `7 "Mix" 48000 ticks 960 1920`},
+		{obj{"name": "Mix", "section": "Drop A"}, `7 "Mix" 48000 section "Drop A"`},
+	} {
+		if got := p.call("export_wav", args(tc.more), ""); got["state"] != "running" || got["record"] != tc.record {
+			t.Fatalf("unexpected export state: %#v", got)
+		}
+		if got := p.call("files_status", obj{"session": session, "request_id": session}, ""); got["state"] != "completed" {
+			t.Fatalf("unexpected export result: %#v", got)
+		}
+	}
+	p.call("export_wav", args(obj{"name": "Mix", "section": "Drop A", "tick_range": obj{"start": 0, "end": 1}}), "arguments")
+	p.call("export_wav", args(obj{"name": "Mix", "tick_range": obj{"start": 0}}), "arguments")
+	if got := p.call("files_cancel", obj{"session": session, "request_id": session}, ""); got["cancelled"] != true {
+		t.Fatalf("unexpected cancel receipt: %#v", got)
+	}
+}
+
+func TestSectionRange(t *testing.T) {
+	p := start(t, "compat")
+	p.authorize()
+	got := p.call("render_audio", obj{"session": session, "base": "7", "profile": "production-stereo", "checkpoint": session,
+		"section": "Drop A", "operations": []any{obj{"name": "future.change", "fields": obj{"z": -3, "a": "hi"}}}}, "")
+	if got["record"] == nil || !strings.HasPrefix(get(got, "record"), `checkpoint-candidate-stereo 7 48000 section "Drop A" `+session) {
+		t.Fatalf("unexpected section render: %#v", got)
+	}
+	got = p.call("analyze_audio", obj{"session": session, "render_id": session, "section": "Drop A"}, "")
+	if get(got, "record") != session+` 0 section "Drop A"` {
+		t.Fatalf("unexpected section analysis: %#v", got)
+	}
+	p.call("analyze_audio", obj{"session": session, "render_id": session, "section": "Drop A",
+		"frame_range": obj{"start": 0, "end": 1}}, "arguments")
 }

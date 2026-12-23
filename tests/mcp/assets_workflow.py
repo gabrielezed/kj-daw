@@ -234,9 +234,10 @@ async def routing_entities(tool, base, track):
     """API-012: give the project one of every persistent entity before the field coverage check."""
     made = await tool("commit_transaction", base=base, operations=[
         op("groups.add", name="MCP Bus"), op("patterns.add", name="MCP Beat", length=1920),
+        op("markers.add", name="MCP Section", start=960, length=1920),
         op("sources.add", name="MCP Beat lane", length=1920), op("tracks.add", name="MCP Child"),
         op("tempo.add-point", start=7680, milliBpm=98000), op("meter.add-point", start=7680, numerator=3, denominator=4)])
-    group, pattern, child = made["created"][0], made["created"][1], made["created"][2]
+    group, pattern, child = made["created"][0], made["created"][1], made["created"][3]
     source = made["createdSources"][0]
     edited = await tool("commit_transaction", base=made["revision"], operations=[
         op("routing.output", track=track, destination=group),
@@ -289,7 +290,7 @@ async def run(args):
 
             schema = await tool("discover_operations", assets=True)
             assert len(schema["operations"]) == 49
-            assert len((await tool("discover_operations", routing=True))["operations"]) == 105
+            assert len((await tool("discover_operations", routing=True))["operations"]) == 110
             assert len((await tool("discover_operations", devices=True))["operations"]) == 46
             provider = next(row for row in schema["instrumentTypes"] if row["audioBindings"])
             binding = provider["audioBindings"][0]

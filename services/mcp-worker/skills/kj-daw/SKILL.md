@@ -16,6 +16,7 @@ If no `kj_*` tool is available, the server is not registered. In Claude Code the
    - reading: `project.read`
    - editing: add `project.write`
    - importing local audio files: add `assets.import` (requires `project.write` and `project.read`; every import request still requires musician confirmation in KJ)
+   - saving: add `project.save`; exporting a WAV file: add `audio.export` (the musician confirms each Save As and export in KJ)
    - playback: `transport.read`, and `transport.control` to play, pause, stop or seek
    - audio: `audio.render` and `audio.analyze` for temporary renders and measurements
 3. Tell the musician to click **Review Connection** in the KJ footer (or **Session → Review Connection Request**) and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending. It expires after `approvalSeconds` (five minutes); `kj_disconnect` withdraws it.
@@ -101,6 +102,9 @@ Each block is one call. Replace every `$name` with the value from an earlier rep
 | Tracks | `tracks.add`, `tracks.add-child`, `tracks.rename`, `tracks.move`, `tracks.remove` (keeps the MIDI sources its clips used; add `sources.remove-unused` to the same batch to drop the ones nothing else references, in one undo step) |
 | MIDI | `clips.add`, `clips.move`, `clips.resize`, `clips.split`, `clips.duplicate` (independent copy), `clips.duplicate-linked`, `midi.add-note`, `midi.move-notes`, `midi.quantize-notes` |
 | Audio import | `kj_assets_import` (`session`, `base`, absolute local `path`, `name`). Requires `assets.import` scope and musician confirmation in KJ (showing path, size and format). Returns `assetId`, `sampleRateHz`, `channels`, `frames`, `digest` and the new `revision`; bind it to a Sampler with `devices.bind-audio` in the next transaction. For a kit or several sounds use `kj_assets_import_files` (`files`: up to 64 `{path, name}`) with one file per sound: the musician answers once and the reply lists `assets` in the same order. |
+| Sections | `markers.add` (name, start, length; length 0 is a point marker), `markers.rename`, `markers.move`, `markers.resize`, `markers.remove`. Read them with `kj_query` kind `markers`. Pass `section` with the exact name to `kj_render_audio`, `kj_analyze_audio` or `kj_export_wav` instead of ticks. For listening analyzers render the section, then analyze that render. |
+| Save | `kj_project_save` when `kj_session_status` reports `saveAsRequired: false`. Otherwise `kj_project_save_as` with a file `name` and no folder; tell the musician to answer in KJ. |
+| WAV export | `kj_export_wav` (`base`, `name`, optional `section` or `tick_range`, `sample_rate_hz`). After approval it returns `state: running`; poll `kj_files_status` with `request_id` until `completed`, then tell the musician the `path`. |
 | Audio | `audio-regions.add` (also copies a region: same asset, offset and frames), `audio-regions.move`, `audio-regions.trim`, `audio-regions.split`, `audio-regions.remove` |
 | Mix and routing | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `groups.add`, `routing.output`, `routing.send` |
 | Fades | `audio-regions.set-fades` (region, fadeIn, fadeOut in the region's asset frames; they must fit without overlapping). For a crossfade, overlap two regions on one track and give the earlier a fade-out and the later a fade-in equal to the overlap. |

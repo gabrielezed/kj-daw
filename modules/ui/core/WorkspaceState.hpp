@@ -211,9 +211,9 @@ public:
         const auto content = [](const Project& project) {
             const auto& [name, next_id, tracks, sources, next_source_id, tempos, meters, next_timing_id,
                          master_gain, assets, next_asset_id, patterns, placements, groups, master_inserts,
-                         master_automation] = project;
+                         master_automation, markers] = project;
             return std::tie(name, tracks, sources, tempos, meters, master_gain, assets, patterns, placements,
-                            groups, master_inserts, master_automation);
+                            groups, master_inserts, master_automation, markers);
         };
         return saved != view.project && content(*saved) != content(*view.project);
     }
@@ -224,13 +224,19 @@ public:
     }
     bool read_only() const { return !path.empty() && !storage; }
     bool save_as_required() const { return read_only() || needs_migration; }
-    void save(const std::filesystem::path& destination) {
+    // With create_only the save fails with conflict when a project already exists at a new destination.
+    void save(const std::filesystem::path& destination, bool create_only = false) {
         const auto snapshot = view.project;
         auto owner = storage;
         if (refers_to(destination)) {
             if (!owner) throw Error(ErrorCode::conflict, "Choose a different file for this read-only project.");
         } else {
             owner = std::make_shared<ProjectStorage>(destination);
+            if (create_only) {
+                const auto existing = owner->open();
+                if (existing.saved || existing.candidate)
+                    throw Error(ErrorCode::conflict, "A project with this name already exists.");
+            }
         }
         // Allocate the new path before publishing so workspace bookkeeping can finish without I/O.
         auto published_path = owner->path();
