@@ -371,7 +371,7 @@ TEST_CASE("Wave Synth Patch converts defaults, minimums and maximums accurately"
     }
 }
 
-TEST_CASE("Wave Synth rejects non-empty opaque state and runs silent processor", "[unit][contract][wave-synth]") {
+TEST_CASE("Wave Synth rejects non-empty opaque state and runs processor lifecycle", "[unit][contract][wave-synth]") {
     const auto& provider = native::wave_synth();
     DeviceCatalog catalog{{&provider}, provider.id};
 
@@ -383,16 +383,24 @@ TEST_CASE("Wave Synth rejects non-empty opaque state and runs silent processor",
 
     auto proc = provider.create_processor(catalog.defaults(provider.id), {48000, 256, 2, true});
     REQUIRE(proc != nullptr);
+    proc->prepare({});
     const auto timing = proc->activate();
     CHECK(timing.latency == 0u);
+    CHECK(timing.tail > 0);
     std::array<float, 64> left{};
     std::array<float, 64> right{};
     left.fill(1.0f);
     right.fill(-1.0f);
-    const std::array<ProcessorEvent, 1> events{{{0, 60, 100, 1, true}}};
-    proc->process({0, {0}, 120000, 4, 4, false, {}}, events, left, right);
+    // Idle block with no notes outputs silence.
+    proc->process({0, {0}, 120000, 4, 4, false, {}}, {}, left, right);
     CHECK(std::ranges::all_of(left, [](float x) { return x == 0.0f; }));
     CHECK(std::ranges::all_of(right, [](float x) { return x == 0.0f; }));
+    // Note-on produces finite, non-silent stereo audio.
+    const std::array<ProcessorEvent, 1> events{{{0, 60, 100, 1, true}}};
+    proc->process({64, {2}, 120000, 4, 4, false, {}}, events, left, right);
+    CHECK(std::ranges::all_of(left, [](float x) { return std::isfinite(x); }));
+    CHECK(std::ranges::any_of(left, [](float x) { return std::abs(x) > 1e-4f; }));
+    CHECK(std::ranges::any_of(right, [](float x) { return std::abs(x) > 1e-4f; }));
     proc->reset();
     proc->clear();
     CHECK(proc->capture() == catalog.defaults(provider.id));

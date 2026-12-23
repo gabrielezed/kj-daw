@@ -78,7 +78,8 @@ foreach(provider reference_sine poly_synth sampler drive mix limiter distortion 
     target_link_libraries(kj_${provider} PUBLIC kj_device_contracts)
     kj_configure(kj_${provider})
 endforeach()
-target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp providers/native/wave_synth/control.cpp)
+target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp
+    providers/native/wave_synth/control.cpp providers/native/wave_synth/engine.cpp)
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
 target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_limiter kj_distortion)
@@ -95,6 +96,11 @@ target_link_libraries(kj-headless PRIVATE kj_api kj_persistence kj_media kj_audi
 if(MINGW)
     target_link_options(kj-headless PRIVATE -municode)
 endif()
+
+add_executable(kj-wave-synth-bench benchmarks/wave_synth_bench.cpp)
+kj_configure(kj-wave-synth-bench)
+target_include_directories(kj-wave-synth-bench PRIVATE "${PROJECT_SOURCE_DIR}/providers/native")
+target_link_libraries(kj-wave-synth-bench PRIVATE kj_wave_synth kj_poly_synth kj_device_contracts)
 
 include(CTest)
 if(BUILD_TESTING)

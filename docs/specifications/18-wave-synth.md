@@ -127,15 +127,17 @@ Matrix targets and their depth at 100 %: all pitch, pitch of oscillator 1, 2 or 
 - **Table length** follows the harmonic count: 4,096 above 160 harmonics, 2,048 above 40, otherwise 1,024. Add one guard sample. A factory wave is 196 KiB, so only the touched level reaches the cache.
 - **Level choice** uses the highest instantaneous frequency in the oscillator: detuned copies, pitch modulation and, for phase modulation, `f_carrier + 2π × index × f_modulator`. When the level changes, render one control tick with both levels and crossfade.
 - **Pulse** is the difference of two saw reads offset by the width, which removes DC and allows smooth width modulation. **User morph** blends two adjacent waves. Both are the same two-tap kernel.
-- **Unison** copies are SIMD lanes sharing one table level. Total gain is `1 / sqrt(count)`. Round the lane count up to 4 or 8 and give unused lanes zero gain.
+- **Unison** copies are SIMD lanes sharing one table level. Total gain is `1 / sqrt(count)`. Round the lane count up to 4 or 8 and give unused lanes zero gain. Copies are spaced evenly in pitch from `−detune / 2` to `+detune / 2` and evenly in stereo within the spread. Pan 0 gives each side `1 / sqrt(2)`.
 - **Phase modulation** is added to the phase before the read. It can still alias at a high index. Measure and document it. Oversampling is not part of version 1.
+- **Noise and sub** are mono and centred (`1 / sqrt(2)` per side).
+- **Velocity** (`amp-velocity` = `s`) scales voice amplitude by `1 − s + s × velocity / 127`.
 
 ### 6.2 Filter
 
 Use the trapezoidal state-variable form that computes `a1, a2, a3` from `g = tan(π fc / rate)` and `k = 1 / Q` ([known implementation](https://gist.github.com/hollance/2891d89c57adc71d9560bcf0e1e55c4b)). It stays stable under fast cutoff changes and gives every response from the same two states.
 
 - Compute coefficients once per control tick and interpolate `a1`, `a2`, `a3` and the output mix linearly between ticks.
-- Low 24 is two stages in series. Stage one uses a fixed Q of 0.54, stage two carries the resonance.
+- Low 24 is two stages in series. Stage one uses a fixed Q of 0.54, stage two carries the resonance. Band-pass has unity gain at its peak (`k × v1`). Key tracking around C4 and the filter envelope add in semitones.
 - Drive is `x (27 + x²) / (27 + 9x²)` with `x` limited to ±3, before the filter. Skip the stage at 0 dB.
 - Single precision is enough: against double precision the error was −81 dB at 20 Hz cutoff and −98 dB at 100 Hz, both at Q 10 and 48 kHz.
 - When all of a voice's lanes have equal left and right gain, filter one channel instead of two.
