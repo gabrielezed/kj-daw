@@ -1,6 +1,7 @@
 #include <kj/native/wave_synth.hpp>
 
 #include "patch.hpp"
+#include "tables.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -12,10 +13,17 @@ using namespace wave_synth_detail;
 
 class SilentWaveSynthProcessor final : public RetainedProcessor {
 public:
-    SilentWaveSynthProcessor(const DeviceState& initial, ProcessorSetup)
-        : state_(initial), patch_(patch_from_state(initial)) {}
+    SilentWaveSynthProcessor(const DeviceState& initial, ProcessorSetup setup)
+        : state_(initial), patch_(patch_from_state(initial)), rate_(setup.rate) {}
 
-    ProcessorTiming activate() override { return {0, 0}; }
+    void prepare(std::stop_token) override {
+        if (!factory_waves_) factory_waves_ = factory_waves_for_rate(rate_);
+    }
+
+    ProcessorTiming activate() override {
+        if (!factory_waves_) factory_waves_ = factory_waves_for_rate(rate_);
+        return {0, 0};
+    }
 
     void reset() noexcept override {}
 
@@ -34,6 +42,8 @@ public:
 private:
     DeviceState state_;
     Patch patch_;
+    unsigned rate_{};
+    std::shared_ptr<const FactoryWaveBank> factory_waves_;
 };
 
 } // namespace
