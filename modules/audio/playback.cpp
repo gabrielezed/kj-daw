@@ -802,7 +802,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         const auto lane_from = sweep ? automation_level(route, behind(first, route.chain_latency)) : StereoLevel{1, 1};
         const auto lane_to = sweep ? automation_level(route, behind(first + left.size(), route.chain_latency)) : StereoLevel{1, 1};
         // The automation stage in series with the fader.
-        const auto level = [&](std::size_t j) {
+        const auto fader_at = [&](std::size_t j) {
             const auto fraction = smoothing ? position(j) : 1.0f;
             StereoLevel value{std::lerp(initial.left, gain.left, fraction), std::lerp(initial.right, gain.right, fraction)};
             if (sweep) {
@@ -895,7 +895,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             auto el = std::span(work.edge_left).first(mono.size());
             auto er = std::span(work.edge_right).first(mono.size());
             for (std::size_t j = 0; j < mono.size(); ++j) {
-                const auto fader = level(j);
+                const auto fader = fader_at(j);
                 el[j] = mono[j] * fader.left;
                 er[j] = other[j] * fader.right;
                 peak.left = std::max(peak.left, std::abs(el[j]));
@@ -920,7 +920,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 out_r[j] += er[j];
             }
         } else for (std::size_t j = 0; j < mono.size(); ++j) {
-            const auto fader = level(j);
+            const auto fader = fader_at(j);
             const auto l = mono[j] * fader.left;
             const auto r = other[j] * fader.right;
             out_l[j] += l;
