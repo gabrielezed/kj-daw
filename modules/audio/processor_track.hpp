@@ -203,7 +203,7 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
                        const Project& project, TrackId id, std::span<const SourceOccurrence> placements,
                        std::size_t limit, bool looping, bool offline, std::stop_token stop, ProcessorDomain* domain,
                        std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames,
-                       std::span<const ProcessorBinding> bindings) {
+                       std::span<const ProcessorBinding> bindings, std::uint64_t last_frame) {
     if (plan.processors.size() >= 16)
         throw RenderLimitError("processorTracks", std::to_string(plan.processors.size() + 1), "16");
     if (plan.tracks.size() == playback_max_tracks)
@@ -216,8 +216,8 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
             check_audio_stop(stop);
             const auto& data = note.data;
             const auto begin = frame({start.value + data.start.value});
-            const auto end = frame({start.value + data.start.value + data.duration.value});
-            if (begin == end) continue;
+            const auto end = std::min(frame({start.value + data.start.value + data.duration.value}), last_frame);
+            if (begin >= end) continue;
             if (active_frames && (begin < active_frames->first || begin >= active_frames->second)) continue;
             if (plan.voices.size() + plan.processor_notes >= limit)
                 throw RenderLimitError("soundingOccurrences", std::to_string(plan.voices.size() + plan.processor_notes + 1),

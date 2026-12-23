@@ -131,7 +131,8 @@ Tick playback_extent(const Project& project) {
 static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, const DeviceCatalog& devices,
                                      std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline,
                                      ProcessorDomain* domain, std::optional<std::pair<Tick, Tick>> window = std::nullopt,
-                                     std::span<const ProcessorBinding> bindings = {}) {
+                                     std::span<const ProcessorBinding> bindings = {},
+                                     std::optional<Tick> until = std::nullopt) {
     check_audio_stop(stop);
     PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
@@ -140,7 +141,9 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     plan.default_type = devices.default_type();
     plan.historical_scale = devices.historical().live_scale;
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
+    if (until) plan.length = std::min(plan.length, *until);
     plan.frames = frame(plan.length);
+    const auto last_frame = until ? plan.frames : std::numeric_limits<std::uint64_t>::max();
     std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames;
     if (window && !preview) {
         const auto win_start = frame(window->first);
@@ -165,7 +168,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             }
             if (provider->create_processor) {
                 prepare_processor(plan, *provider, devices.effective(track.instrument), project, track.id,
-                                  placements->second, sounding_limit, preview != nullptr, offline, stop, domain, active_frames, bindings);
+                                  placements->second, sounding_limit, preview != nullptr, offline, stop, domain, active_frames, bindings,
+                                  last_frame);
                 return;
             }
             std::optional<NoteExpression> expression;
@@ -188,8 +192,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                     const auto& data = note.data;
                     const auto begin = frame({start.value + data.start.value});
                     auto end = frame({start.value + data.start.value + data.duration.value});
-                    if (begin == end) continue;
-                    end = expression->release(data, end);
+                    if (begin == end || begin >= last_frame) continue;
+                    end = std::min(expression->release(data, end), last_frame);
                     if (active_frames && (begin >= active_frames->second || end + max_post <= active_frames->first)) continue;
                     auto prepared = expression->instrument(begin).note({rate, data.pitch, data.velocity, end - begin,
                                                                               expression->modulation(begin)});
@@ -234,7 +238,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             if (!media->content) { missing = true; continue; }
             const auto begin = frame(region.start);
             const auto& meta = media->metadata;
-            const auto end = begin + (played_frames(region) * rate + meta.rate - 1) / meta.rate;
+            const auto end = std::min(begin + (played_frames(region) * rate + meta.rate - 1) / meta.rate, last_frame);
+            if (begin >= last_frame) continue;
             if (active_frames && (begin >= active_frames->second || end <= active_frames->first)) continue;
             if (channel >= playback_max_tracks)
                 throw RenderLimitError("tracks", std::to_string(channel + 1), std::to_string(playback_max_tracks));
@@ -292,9 +297,10 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
 
 PlaybackPlan prepare_playback(const Project& project, unsigned rate, const DeviceCatalog& devices,
                               std::stop_token stop, bool offline, ProcessorDomain* domain,
-                              std::span<const ProcessorBinding> bindings) {
+                              std::span<const ProcessorBinding> bindings, std::optional<Tick> until) {
     validate(project);
-    return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline, domain, {}, bindings);
+    return prepare_schedule(project, rate, devices, stop, nullptr, playback_max_occurrences, offline, domain, {}, bindings,
+                            until);
 }
 
 PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, const DeviceCatalog& devices,

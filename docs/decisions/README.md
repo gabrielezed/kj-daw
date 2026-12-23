@@ -61,6 +61,7 @@
 | [ADR-058](0058-instrument-automation-and-midi-controls.md) | Instrument parameter lanes, pitch bend and controllers in sources, format 22 | Accepted, #80 |
 | [ADR-059](0059-project-descriptions.md) | Project descriptions as minimal edits, names inside a batch | Accepted, #83 |
 | [ADR-060](0060-device-description-budgets.md) | Separate budgets for loading plug-ins and describing them | Accepted, #150 |
+| [ADR-061](0061-render-options.md) | Render window, WAV sample formats, dither, tail and export measurements | Proposed, implemented, #148 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

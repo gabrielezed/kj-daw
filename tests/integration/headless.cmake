@@ -405,6 +405,32 @@ if(status EQUAL 0 OR NOT error MATCHES "^io:" OR NOT preserved STREQUAL "preserv
     message(FATAL_ERROR "Publish failure must preserve the destination and clean staging")
 endif()
 
+# Issue #148 (ADR-061): the export options of the Render window.
+set(render_target "${WORK}/render-options.wav")
+run(render_report render "${samples}" "${render_target}" --stereo --range 0 3840 --rate 44100 --format pcm24 --dither
+    --tail trim --silence-db -72 --report --loudness)
+string(JSON render_format GET "${render_report}" format)
+string(JSON render_tail GET "${render_report}" tail)
+string(JSON render_frames GET "${render_report}" frames)
+string(JSON render_loudness ERROR_VARIABLE render_error GET "${render_report}" integratedLufs)
+file(SIZE "${render_target}" render_bytes)
+math(EXPR render_expected "44 + ${render_frames} * 6")
+if(NOT render_format STREQUAL "pcm24" OR NOT render_tail STREQUAL "trim" OR render_error OR NOT render_bytes EQUAL render_expected)
+    message(FATAL_ERROR "Unexpected render report: ${render_report}")
+endif()
+file(SHA256 "${render_target}" render_digest)
+run(render_again render "${samples}" "${render_target}" --stereo --range 0 3840 --rate 44100 --format pcm24 --dither
+    --tail trim --silence-db -72 --keep-both)
+file(SHA256 "${WORK}/render-options 2.wav" render_again_digest)
+if(NOT render_digest STREQUAL render_again_digest)
+    message(FATAL_ERROR "Equal render settings gave different files")
+endif()
+execute_process(COMMAND "${KJ}" render "${samples}" "${WORK}/refused.wav" --stereo --format float32 --dither
+    RESULT_VARIABLE refused OUTPUT_QUIET ERROR_QUIET)
+if(refused EQUAL 0 OR EXISTS "${WORK}/refused.wav")
+    message(FATAL_ERROR "Dither on a float file was accepted")
+endif()
+
 # Issue #71 (ADR-046): headless import-audio --report shares StagedAudioImport with live/MCP.
 set(import_project "${WORK}/import-report.kj")
 run(unused new "${import_project}" "Import Test")

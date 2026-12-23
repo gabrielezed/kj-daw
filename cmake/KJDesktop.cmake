@@ -56,7 +56,7 @@ target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
 if(MSVC)
     set_source_files_properties(${KJ_DESKTOP_SOURCES} PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
 endif()
-target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio kj_application_devices kj_media_services
+target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio kj_platform kj_application_devices kj_media_services
     juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats
 )
 if(WIN32)

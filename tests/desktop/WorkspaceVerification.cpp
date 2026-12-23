@@ -1864,6 +1864,70 @@ bool Workspace::verify(const juce::File& folder) {
             versions_window.reset();
             versions_panel = nullptr;
         }
+        {
+            // #148: Ctrl+Alt+R opens the Render window, which writes the chosen format and reports the result.
+            const auto wait = [this] {
+                if (export_job.joinable()) export_job.join();
+                if (active_export) finish_wave_export(active_export); // No message loop runs here.
+                refresh_render();
+            };
+            wait();
+            const auto renders = run.getChildFile("renders");
+            require(renders.createDirectory().wasOk(), "Cannot create the render folder");
+            state.commit({AddMarker{"Drop A", {1920}, {1920}}});
+            const auto rendered = state.view.project;
+            require(keyPressed(juce::KeyPress('r', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
+                    render_view && render_panel, "Ctrl+Alt+R did not open Render");
+            const auto click = [this](const char* name) {
+                auto* button = control<juce::Button>(*render_panel, name);
+                require(button && button->isEnabled(), "A Render control is missing or disabled");
+                button->onClick();
+            };
+            require(image(*render_panel, run.getChildFile("render-ready.png"), 2.0f), "Cannot capture Render");
+            render_panel->set_folder(renders);
+            for (const auto* name : {"SECTION", "24-BIT", "44.1 kHz", "CUT AT THE END", "KEEP BOTH"}) click(name);
+            control<juce::TextEditor>(*render_panel, "File name")->setText("Drop", juce::sendNotificationSync);
+            for (int i = 0; i < 2; ++i) {
+                click("Render");
+                require(export_busy && render_panel->file_name() == "Drop",
+                        ("Render did not start: " + render_panel->summary()).toRawUTF8());
+                wait();
+            }
+            juce::MemoryBlock bytes;
+            require(renders.getNumberOfChildFiles(juce::File::findFiles) == 2 &&
+                    renders.getChildFile("Drop 2.wav").loadFileAsData(bytes), "Keep both did not number the second file");
+            const auto* header = static_cast<const char*>(bytes.getData());
+            const TempoIndex clock{rendered->tempos, 44'100};
+            require(juce::ByteOrder::littleEndianShort(header + 34) == 24 && juce::ByteOrder::littleEndianInt(header + 24) == 44'100 &&
+                    bytes.getSize() == 44 + 6 * (clock.frame({3840}).value - clock.frame({1920}).value),
+                    "The rendered file does not have the chosen format and length");
+            require(control<juce::TextButton>(*render_panel, "Show in Folder")->isVisible(), "The result offers no folder");
+            click("32-BIT FLOAT");
+            require(!control<juce::Button>(*render_panel, "Dither")->isEnabled(), "Dither stayed available for a float file");
+            require(render_settings.sample_rate == 44'100 && render_settings.options.samples == WaveSamples::float32 &&
+                    render_settings.folder == renders, "Render did not remember its settings");
+            require(state.view.project == rendered, "Rendering changed the project");
+            for (const auto* name : {"WHOLE PROJECT", "24-BIT", "48 kHz", "STOP WHEN SILENT"}) click(name);
+            click("Render");
+            wait();
+            const bool was_dark = dark;
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*render_panel, run.getChildFile(shade ? "render-dark.png" : "render-light.png"), 2.0f),
+                        "Cannot capture the Render result");
+            }
+            dark = was_dark;
+            change_theme();
+            const auto first = state.view.project->tracks.front();
+            state.commit({SetTrackMute{first.id, true}});
+            refresh_render();
+            click("WHOLE PROJECT");
+            require(render_panel->summary().contains(juce::String(first.name)), "Render did not name the muted track");
+            require(image(*render_panel, run.getChildFile("render-muted.png"), 2.0f), "Cannot capture the muted warning");
+            render_panel = nullptr;
+            render_view.reset();
+        }
         folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {

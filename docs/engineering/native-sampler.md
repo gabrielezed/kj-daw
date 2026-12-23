@@ -49,7 +49,7 @@ Not available yet, because prepared notes carry no state between notes or blocks
 4. Draw a clip in the arrangement and open its piano roll to enter notes. Use **Patterns** and the existing linked duplication and **Make Unique** operations to repeat and vary phrases. Add a Poly Synth track for harmonic or melodic material.
 5. Press Play. Open **View → Mixer** to adjust gain, pan, mute and solo and observe track and master meters.
 6. Save the project. In a disposable test, move the original WAV files away, reopen the saved project, and audition or play again. Use **File → Save As…** to make a portable copy. Move or copy the resulting project with its matching `.kj-assets` companion directory.
-7. Use **File → Export Stereo WAV…** for the production mix. **Export Reference Mono WAV…** is the historical synthesis comparison profile.
+7. Use **File → Render…** for the production mix. **Export Reference Mono WAV…** is the historical synthesis comparison profile.
 8. For unavailable audio, select the affected asset in **Assets** and use **Restore…** with an exact copy of the original WAV. Assigned unavailable tracks play silently, and production rendering reports unavailable dependencies.
 
 To explore a finished project, open a copy of the [eight-bar test fixture](../../tests/fixtures/after-hours/README.md) together with its asset directory.

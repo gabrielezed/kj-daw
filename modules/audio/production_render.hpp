@@ -34,7 +34,11 @@ inline std::int16_t quantize_pcm16(float sample) noexcept {
     return static_cast<std::int16_t>(std::lround(std::clamp(sample, -1.0f, 1.0f) * 32767));
 }
 
-// Sequential consumer of the production mix. Each block contains interleaved PCM16.
+// Sequential consumer of the production mix: left and right samples before clamping or quantization.
+void process_production_mix(const ProductionRender&, std::size_t block_frames, std::stop_token,
+    const std::function<void(std::span<const float>, std::span<const float>)>&, const ChannelObserver& = {});
+
+// The same mix as PCM16. Each block contains interleaved PCM16.
 ProductionLevels process_production_render(const ProductionRender&, std::size_t block_frames,
     std::stop_token, const std::function<void(std::span<const std::int16_t>)>&, const ChannelObserver& = {});
 
