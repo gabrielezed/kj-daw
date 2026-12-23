@@ -74,6 +74,10 @@ struct ParameterConstraint { ParameterRelation relation; std::string_view parame
 // The parameter affects the sound only while `parameter` (boolean, integer or choice) holds one of
 // `values`; booleans compare as 0 and 1. Every condition of a descriptor must hold.
 struct ParameterCondition { std::string_view parameter; std::span<const std::int32_t> values; };
+// ADR-053: how a numeric parameter divides its range, for knobs and for automation between two points.
+// `normalized` parameters keep automation values in millionths of the range (hosted plug-ins). The other
+// scales store thousandths of the parameter's own unit and move evenly or by equal ratios.
+enum class ParameterScale { normalized, linear, logarithmic };
 struct ParameterDescriptor {
     std::string_view id, label, unit;
     ParameterKind kind;
@@ -94,7 +98,21 @@ struct ParameterDescriptor {
     // False when the provider cannot follow automation of this parameter. The host decides which device
     // roles and kinds it automates at all (AUTO-001); this flag only narrows that.
     bool automatable{true};
+    ParameterScale scale{};
 };
+// A number with a unit, as a client writes it: "120hz", "-6db", "250ms", "4:1".
+struct ParameterQuantity { double number{}; std::string unit; };
+std::optional<ParameterQuantity> decode_quantity(std::string_view); // Empty when the text is not a quantity.
+// The value of a quantity in the descriptor's unit. Accepts any letter case, kHz for Hz, s for ms and dB
+// for dBFS or dBTP; rejects other units and values out of range.
+ParameterValue resolve_quantity(const ParameterDescriptor&, const ParameterQuantity&);
+// Position 0 to 1 of a value within a range, and back. Values outside the range extrapolate.
+double scale_position(ParameterScale, double minimum, double maximum, double value) noexcept;
+double scale_value(ParameterScale, double minimum, double maximum, double position) noexcept;
+inline constexpr int automation_normalized = 1'000'000, automation_units = 1'000;
+// Conversions between a parameter value and the integer an automation lane stores for it.
+int automation_encode(const ParameterDescriptor&, double value);
+double automation_decode(const ParameterDescriptor&, int stored) noexcept;
 void validate_parameter(const ParameterDescriptor&, const ParameterValue&);
 // True when `value` and `other` satisfy the relation, for numeric parameter values.
 bool satisfies(ParameterRelation, const ParameterValue& value, const ParameterValue& other);
@@ -303,6 +321,8 @@ struct InstrumentProvider {
     std::span<const DeviceOperation> operations{};
     bool isolated_processing{};
     unsigned outputs{1}; // Most channels a prepared note can play. Retained processors are stereo.
+    // Converts one automation value written against an older schema. Required when a migration changes units.
+    int (*migrate_automation)(unsigned schema, std::string_view parameter, int value){};
 };
 
 // API-010: the declared operation, or an `invalid` error naming no internals.
@@ -353,6 +373,8 @@ public:
     enum class Check { complete, deferred };
     DeviceState effective_effect(const DeviceState&, Check = Check::complete) const;
     const ParameterDescriptor& effect_parameter(const DeviceState&, std::string_view id) const;
+    // An automation value written against `state`, in the units of the registered provider's schema.
+    int effective_automation(const DeviceState& state, std::string_view parameter, int value) const;
     DeviceCatalog(std::initializer_list<const InstrumentProvider*> instruments, std::string_view default_type,
                   HistoricalInstrument historical = {})
         : DeviceCatalog(std::span(instruments.begin(), instruments.size()), default_type, historical) {}

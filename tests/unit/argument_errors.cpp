@@ -63,7 +63,7 @@ TEST_CASE("read_batch prefixes errors with command index and operation name whil
             CHECK(err.fault->operation == "devices.set-parameter");
             CHECK(err.fault->field == "value");
             CHECK(err.fault->received == "b:true");
-            CHECK(err.fault->expected == "b:0|b:1|i:<integer>|f:<decimal>");
+            CHECK(err.fault->expected == "b:0|b:1|i:<integer>|f:<decimal>|<number><unit>");
         }
     }
 

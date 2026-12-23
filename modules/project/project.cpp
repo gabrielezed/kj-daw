@@ -309,7 +309,7 @@ std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& c
     if (insert == chain.end() || insert->state.type.empty() || lane.parameter.empty() || lane.parameter.size() > 96 ||
         std::ranges::any_of(lane.parameter, [](unsigned char c) { return c <= ' ' || c == '"'; }))
         return {};
-    return std::pair{0, automation_normalized};
+    return std::pair{-max_automation_value, max_automation_value};
 }
 
 double automation_value(const Automation& lane, Tick at) noexcept {

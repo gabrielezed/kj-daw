@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #101: native effects store, show and automate real units. Gate, compressor, filter, EQ, delay, reverb, limiter and distortion use Hz, ms, dB and ratios instead of 0 to 1 positions. Projects and automation convert on opening and sound the same; an earlier KJ shows the converted effects as unavailable. `inserts.set-parameter`, `devices.set-parameter` and automation points accept a number with its unit (`120hz`, `-6db`), and discovery publishes `scale`. Clients that sent positions must send real values, and `kj-mcp` must be updated with KJ to send units in automation points. The filter response and the new EQ shape (Bell, Low Shelf, High Shelf) are choices. Native effects open a panel of knobs in the desktop ([ADR-053](docs/decisions/0053-device-parameters-in-real-units.md)).
+
 - #79 (partial): `analysis.submit` and `kj_analyze_audio` accept `events`, which adds the frame and tick of each attack found by `onsets` and `transients` (`--events` in `kj-headless`), so an agent can compare what sounds with the written notes. Analyzer discovery reports `reportsEvents` and `maxEvents`.
 
 - #96: a pending connection or audio import request shows a button in the footer that opens its approval dialog, and waits five minutes instead of one. `session.disconnect` (`kj_disconnect`) withdraws a pending request and frees the pairing slot at once. `kj-mcp` accepts the window the desktop reports; update the worker together with KJ, because earlier workers accept only 60 seconds.

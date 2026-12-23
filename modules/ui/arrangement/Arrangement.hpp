@@ -1272,11 +1272,14 @@ private:
     };
     std::optional<AutomationDrag> automation_drag;
     AutomationTarget automation_target(const Track&) const;
-    std::pair<int, int> automation_bounds(const Track&, const AutomationTarget&) const;
+    // The values at the bottom and top of a lane, and how the space between them divides.
+    struct AutomationBounds { int first, second; ParameterScale scale{}; };
+    const ParameterDescriptor* automation_descriptor(const Track&, const AutomationTarget&) const;
+    AutomationBounds automation_bounds(const Track&, const AutomationTarget&) const;
     int automation_default(const Track&, const AutomationTarget&) const;
     juce::String automation_label(const Track&, const AutomationTarget&) const;
-    float automation_y(int value, std::pair<int, int> bounds, EnvelopeBox) const;
-    int automation_value_at(int y, std::pair<int, int> bounds, EnvelopeBox) const;
+    float automation_y(int value, AutomationBounds bounds, EnvelopeBox) const;
+    int automation_value_at(int y, AutomationBounds bounds, EnvelopeBox) const;
     void paint_automation(juce::Graphics&, const Palette&, const Track&, int lane) const;
     void paint_envelope(juce::Graphics&, const Palette&, const Track&, const AutomationTarget&, EnvelopeBox, bool label) const;
     void paint_bands(juce::Graphics&, const Palette&, const Track&, int lane) const;

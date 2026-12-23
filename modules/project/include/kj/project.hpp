@@ -92,9 +92,10 @@ struct Insert {
 // AUTO-001 parameter automation. A lane holds breakpoints in project ticks with linear
 // interpolation between them and the first and last values held outside. Slot zero addresses
 // the channel mixer: "gain" in centi-dB and, on tracks, "pan" in permille. A nonzero slot is a
-// processor insert of the same channel and the parameter is its stable ID, with values in
-// millionths of the normalized range.
-inline constexpr int automation_normalized = 1'000'000;
+// processor insert of the same channel and the parameter is its stable ID. Its values follow the
+// parameter's scale at the schema of the insert state: thousandths of the unit, or millionths of a
+// normalized range (ADR-053).
+inline constexpr int max_automation_value = 1'000'000'000;
 inline constexpr std::size_t max_automation_lanes = 256, max_automation_points = 65'536;
 struct AutomationPoint {
     Tick at;
@@ -222,6 +223,7 @@ const MidiSource& source_of(const Project&, const MidiClip&);
 std::size_t source_uses(const Project&, SourceId);
 const Pattern* find_pattern(const Project&, PatternId);
 // Range of an automation target, or nothing when the channel has no such parameter.
+// The structural range of a lane. Inserts accept any bounded value here; the provider's descriptor narrows it.
 std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation&);
 // Value of a lane at a tick: linear between breakpoints, held before the first and after the last.
 double automation_value(const Automation&, Tick) noexcept;

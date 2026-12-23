@@ -35,7 +35,7 @@ These limits are in the host, not in the synth. Without H2, H3 and H4 the instru
 | ID | Finding | Evidence | Required change |
 | --- | --- | --- | --- |
 | H1 | Nothing disables subnormal floats. A decaying filter gets about 25 to 55 times slower on them (section 11). | No flush-to-zero code in the repository | Scoped guard around `mix_stereo_impl`, which serves live, audition, render and benchmark. Set FTZ and DAZ, restore the previous state on exit. |
-| H2 | Knobs are linear and descriptors carry no curve, so a 20 Hz to 20 kHz knob spends half its travel above 10 kHz. Automation is normalized, with no declared mapping to physical units. | `add_field` in `modules/ui/inspector/InstrumentEditor.hpp`, `ParameterDescriptor` | Descriptor field `scale` (linear, logarithmic, quadratic), used by the knob, by automation and by discovery. The host converts normalized values to physical ones. Related: [#101](https://github.com/gabrielezed/kj-daw/issues/101). |
+| H2 | Knobs are linear and descriptors carry no curve, so a 20 Hz to 20 kHz knob spends half its travel above 10 kHz. Automation is normalized, with no declared mapping to physical units. | `add_field` in `modules/ui/inspector/InstrumentEditor.hpp`, `ParameterDescriptor` | Descriptor field `scale` (linear, logarithmic, quadratic), used by the knob, by automation and by discovery. The host converts normalized values to physical ones. Implemented for effects by [ADR-053](../decisions/0053-device-parameters-in-real-units.md). |
 | H3 | Any note edit during playback replaces the schedule and resets every retained processor, so all sounding notes stop. Native processors are also rebuilt, because reuse requires `isolated_processing`. Any parameter edit rebuilds the instrument. | `DeviceHosting::observe` and `prepare`, `render_block` in `modules/ui/transport/Transport.hpp` | Reuse native processors, deliver parameter-only commits, undo and redo to the running instance, and keep voices across a schedule replacement (section 9). |
 | H4 | Instrument parameters cannot be automated. Insert automation is applied once per host block, looks the parameter up by name in the callback, and depends on how the block is split. | `automation_range` in `modules/project/project.cpp`, `mix_stereo_impl` | [#80](https://github.com/gabrielezed/kj-daw/issues/80), instrument part (section 9). |
 | H5 | At most 16 tracks can use a retained instrument, VST3 included. The owner's December 21 composition had 21 tracks. | `prepare_processor` in `modules/audio/processor_track.hpp` | Raise the limit to 64 after checking the 128-slot processor domain during schedule replacement. |
@@ -219,7 +219,7 @@ At the same frame, note-offs arrive before note-ons.
 **H4, instrument automation (#80).**
 
 1. The target of an automation lane becomes explicit: channel, instrument or insert slot. An instrument parameter must never be confused with the channel's `gain` or `pan`. This changes the project format and needs a migration and an old-file fixture.
-2. Values stay normalized in the project. The host maps them through the descriptor `scale`.
+2. Values are stored in thousandths of the parameter's unit and interpolate along the descriptor `scale` ([ADR-053](../decisions/0053-device-parameters-in-real-units.md), an owner decision that replaces the earlier normalized storage).
 3. Parameter names are resolved to indices when the plan is prepared. The callback sees only indices.
 4. The host passes a sorted list of `{offset, index, value}` with the note events, one point per lane every 32 frames, aligned to absolute frames. Processors that do not support it keep block-rate delivery.
 5. Assigning another instrument keeps no lane that the new one lacks, and reports what was dropped.
@@ -366,7 +366,7 @@ public:
 | **G3** Control logic | Gemini | Envelopes, LFOs, seeded random, voice allocator as pure, separately tested units with a scalar reference | G1 | Every row of sections 6.3 and 8 tested |
 | **A2** Engine | Astra | Tick scheduler, active list, compiled patch and routes, unison, level crossfades, glide, stealing fades, idle path | A1, G1–G3 | Splitting, click, repeatability and allocation tests pass |
 | **G4** User waves | Gemini | Opaque state, operations of section 10, table rebuild, fuzz tests | G2 | An agent can draw, read back, undo and render a wave |
-| **H2** Scales | Gemini | Descriptor `scale`, knob taper, normalized conversion, discovery | PR #110 merged | Cutoff knob and API agree at every point |
+| **H2** Scales | Claude | Descriptor `scale`, knob taper, discovery and quantities: done by [ADR-053](../decisions/0053-device-parameters-in-real-units.md) for effects. Left: scales on the existing instruments | PR #110 merged | Cutoff knob and API agree at every point |
 | **H3 + H5** Continuity | Astra | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes |
 | **H4a** Automation model | Gemini | Target type, format migration, commands, reads, diff, combination, arrangement lanes | H2 | Old projects open unchanged; lanes survive every workflow |
 | **H4b** Automation delivery | Astra | Resolved indices, 32-frame points, fallback for other processors | H4a, A2 | A cutoff sweep is identical for every block size |

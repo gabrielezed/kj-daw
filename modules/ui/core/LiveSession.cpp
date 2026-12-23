@@ -1617,13 +1617,24 @@ juce::var LiveSession::dispatch(const Request& r) {
                 throw Error(ErrorCode::missing, "Automation channel does not exist");
             std::erase_if(lanes, [&](const Lane& lane) { return lane.channel != *channel; });
         }
+        const auto automation_unit = [&](const Lane& item) -> juce::String {
+            const auto* inserts = &project.master_inserts;
+            for (const auto& track : project.tracks) if (track.id.value == item.channel) inserts = &track.inserts;
+            for (const auto& group : project.groups) if (group.id.value == item.channel) inserts = &group.inserts;
+            const auto slot = std::ranges::find(*inserts, item.lane->slot, &Insert::id);
+            const auto* provider = slot == inserts->end() ? nullptr : state.devices.processor_effect(slot->type);
+            if (!provider) return "millionths";
+            const auto found = std::ranges::find(provider->parameters, std::string_view(item.lane->parameter), &ParameterDescriptor::id);
+            if (found == provider->parameters.end() || found->scale == ParameterScale::normalized) return "millionths";
+            return "thousandths" + (found->unit.empty() ? juce::String() : " of " + juce::String(std::string(found->unit)));
+        };
         return reply(page(snapshot.revision, lanes, r.offset, r.count, [&](const Lane& item) {
             juce::Array<var> points;
             for (const auto& point : item.lane->points)
                 points.add(object({{"tick", number(static_cast<std::uint64_t>(point.at.value))}, {"value", point.value}}));
             return object({{"channelId", number(item.channel)}, {"channelKind", item.kind},
                 {"slotId", number(item.lane->slot.value)}, {"parameter", juce::String(item.lane->parameter)},
-                {"unit", item.lane->slot.value ? "millionths" : item.lane->parameter == "pan" ? "permille" : "centi-dB"},
+                {"unit", item.lane->slot.value ? automation_unit(item) : juce::String(item.lane->parameter == "pan" ? "permille" : "centi-dB")},
                 {"points", points}});
         }));
     }

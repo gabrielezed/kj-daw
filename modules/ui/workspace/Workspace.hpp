@@ -2,6 +2,7 @@
 
 #include "../arrangement/Arrangement.hpp"
 #include "../inspector/Inspector.hpp"
+#include "../inspector/EffectEditor.hpp"
 #include "../inspector/InstrumentEditor.hpp"
 #include "../piano_roll/PianoRoll.hpp"
 #include "../patterns/PatternLibrary.hpp"
@@ -214,6 +215,8 @@ private:
     bool applying_fx{};
     void show_fx(std::uint64_t channel);
     void show_fx_editor(std::uint64_t channel, SlotId);
+    std::pair<std::unique_ptr<juce::Component>, EditorSession> descriptor_editor(
+        const InstrumentProvider&, const DeviceState&, std::uint64_t channel, SlotId, std::uint64_t window_id);
     void close_fx_editor();
     void refresh_fx();
     PluginHost plugin_host;

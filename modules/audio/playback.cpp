@@ -613,23 +613,43 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     if (const auto* lane = find_lane(project.master_automation, "gain")) mix.master_curve = resolve_curve(plan, *lane);
     compensate(mix, pool);
     // Processor parameters follow the arrangement position their stage hears.
-    const auto parameters = [&](std::uint64_t owner, const std::vector<Automation>& lanes, const std::vector<EffectStage>& stages) {
+    const auto parameters = [&](std::uint64_t owner, const std::vector<Automation>& lanes, const std::vector<Insert>& inserts,
+                                const std::vector<EffectStage>& stages) {
         for (const auto& lane : lanes) {
             if (lane.slot.value == 0) continue;
             const auto stage = std::ranges::find_if(stages, [&](const EffectStage& item) {
                 return item.lane && item.lane->owner == owner && item.lane->slot == lane.slot;
             });
             if (stage == stages.end()) continue; // Bypassed or unavailable.
-            mix.parameters.push_back({stage->lane, lane.parameter, resolve_curve(plan, lane), stage->upstream});
+            const auto& device = *stage->lane;
+            ParameterAutomation driven{stage->lane, lane.parameter, resolve_curve(plan, lane), stage->upstream};
+            const auto range = std::ranges::find(device.automation_ranges, lane.parameter, &ProcessorLane::AutomationRange::parameter);
+            if (range == device.automation_ranges.end()) {
+                for (auto& value : driven.curve.values) value /= static_cast<float>(automation_normalized);
+            } else {
+                driven.scale = range->scale;
+                driven.minimum = range->minimum;
+                driven.maximum = range->maximum;
+                // A project that was never opened in a session may still hold an older schema.
+                const auto insert = std::ranges::find(inserts, lane.slot, &Insert::id);
+                const auto older = insert != inserts.end() && insert->state.schema != device.schema && device.migrate_automation;
+                for (std::size_t i = 0; i < lane.points.size(); ++i) {
+                    const auto value = older ? device.migrate_automation(insert->state.schema, lane.parameter, lane.points[i].value)
+                                             : lane.points[i].value;
+                    driven.curve.values[i] = static_cast<float>(scale_position(range->scale, range->minimum, range->maximum,
+                                                                               static_cast<double>(value) / automation_units));
+                }
+            }
+            mix.parameters.push_back(std::move(driven));
         }
     };
     for (std::size_t i = 0; i < mix.routes.size(); ++i) {
         const auto track = std::ranges::find(project.tracks, plan.tracks[i], &Track::id);
-        if (track != project.tracks.end()) parameters(track->id.value, track->automation, mix.routes[i].chain);
+        if (track != project.tracks.end()) parameters(track->id.value, track->automation, track->inserts, mix.routes[i].chain);
     }
     for (std::size_t i = 0; i < project.groups.size() && i < mix.groups.size(); ++i)
-        parameters(project.groups[i].id.value, project.groups[i].automation, mix.groups[i].chain);
-    parameters(0, project.master_automation, mix.master_chain);
+        parameters(project.groups[i].id.value, project.groups[i].automation, project.groups[i].inserts, mix.groups[i].chain);
+    parameters(0, project.master_automation, project.master_inserts, mix.master_chain);
     return mix;
 }
 
@@ -737,12 +757,13 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
     auto* lines = mix.compensation ? mix.compensation->lines.data() : nullptr;
     for (const auto& automation : mix.parameters) {
         // Block-rate parameter automation at the position the stage hears.
-        const auto value = std::clamp(automation.curve.at(behind(first, automation.upstream)) /
-                                      static_cast<float>(automation_normalized), 0.0f, 1.0f);
+        const auto value = std::clamp(automation.curve.at(behind(first, automation.upstream)), 0.0f, 1.0f);
         if (automation.lane->block_muted) continue;
         const auto version = automation.lane->version.load();
         if ((value != automation.delivered || version != automation.version) && automation.lane->instance &&
-            automation.lane->instance->deliver(automation.parameter, static_cast<double>(value))) {
+            automation.lane->instance->deliver(automation.parameter,
+                std::clamp(scale_value(automation.scale, automation.minimum, automation.maximum, value),
+                           automation.minimum, automation.maximum))) {
             automation.delivered = value;
             automation.version = version;
         }

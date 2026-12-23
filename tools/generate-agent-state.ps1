@@ -73,7 +73,7 @@ $justified = [ordered]@{
 $apiSource = Get-Content -Raw -LiteralPath (Join-Path $root 'modules/api/api.cpp')
 $operationOf = @{}
 foreach ($match in [regex]::Matches($apiSource, '(?s)operation<\[\]\(Record& r\)\s*\{(.*?)\}>\(\s*"([a-z.-]+)"')) {
-    $type = [regex]::Match($match.Groups[1].Value, 'return\s+(\w+)\s*\{')
+    $type = [regex]::Match($match.Groups[1].Value, 'return\s+(?:\w+\(r, )?(\w+)\s*\{')
     if (!$type.Success) { throw "Cannot find the command type of operation $($match.Groups[2].Value)" }
     if (!$operationOf.ContainsKey($type.Groups[1].Value)) { $operationOf[$type.Groups[1].Value] = [Collections.Generic.List[string]]::new() }
     $operationOf[$type.Groups[1].Value].Add($match.Groups[2].Value)

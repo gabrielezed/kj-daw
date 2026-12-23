@@ -1,4 +1,5 @@
 #include <kj/native/limiter.hpp>
+#include "../mix/scales.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,13 +13,9 @@
 namespace kj::native {
 namespace {
 
-constexpr ParameterDescriptor control(std::string_view id, std::string_view label, double initial, std::string_view help) {
-    return {id, label, "", ParameterKind::continuous, 0, 1, 0.001, initial, {}, {}, {}, help};
-}
-
 constexpr std::array<ParameterDescriptor, 2> limiter_params{
-    control("ceiling", "Ceiling", 0.95, "True-peak output ceiling, linear from -20 to 0 dBTP (default 0.95 = -1 dBTP)."),
-    control("release", "Release", 0.2, "Gain recovery time from 5 to 505 ms."),
+    quantity("ceiling", "Ceiling", "dBTP", -20, 0, .01, -1., "True-peak output ceiling."),
+    quantity("release", "Release", "ms", 5, 505, .1, 105., "Gain recovery time."),
 };
 
 // 4x oversampling true-peak estimator: 24-tap Hann-windowed sinc per fractional phase (matches BS.1770-4 / listening.cpp).
@@ -81,9 +78,10 @@ public:
 
     bool deliver(std::string_view id, ParameterValue v) override {
         const auto* x = std::get_if<double>(&v);
-        if (!x || !(*x >= 0.0 && *x <= 1.0)) return false;
+        if (!x) return false;
         for (std::size_t i = 0; i < limiter_params.size(); ++i) {
             if (limiter_params[i].id != id) continue;
+            if (!(*x >= limiter_params[i].minimum && *x <= limiter_params[i].maximum)) return false;
             values_[i].store(*x, std::memory_order_relaxed);
             return true;
         }
@@ -93,10 +91,10 @@ public:
     void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float> left,
                  std::span<float> right) noexcept override {
         if (delay_len_ == 0) return;
-        const double ceil_p = values_[0].load(std::memory_order_relaxed);
-        const double rel_p = values_[1].load(std::memory_order_relaxed);
-        const double ceiling = std::pow(10.0, ceil_p - 1.0); // -20 to 0 dBTP
-        const double rel_coeff = std::exp(-1.0 / (static_cast<double>(rate_) * (0.005 + 0.5 * rel_p)));
+        const double ceiling_db = values_[0].load(std::memory_order_relaxed);
+        const double release_ms = values_[1].load(std::memory_order_relaxed);
+        const double ceiling = std::pow(10.0, ceiling_db / 20.0);
+        const double rel_coeff = std::exp(-1.0 / (static_cast<double>(rate_) * release_ms / 1000.0));
 
         for (std::size_t i = 0; i < left.size(); ++i) {
             const float in_l = left[i];
@@ -222,10 +220,10 @@ private:
 } // namespace
 
 InstrumentProvider limiter() {
-    return {"kj.limiter", "True-Peak Limiter", 1, limiter_params, nullptr, {}, {}, {}, {}, 1,
+    return {"kj.limiter", "True-Peak Limiter", 2, limiter_params, nullptr, {}, migrate_positions<limiter_params>, {}, {}, 1,
             [](const DeviceState& state, ProcessorSetup setup) {
                 return std::make_unique<LimiterProcessor>(state, setup);
-            }};
+            }, {}, {}, {}, {}, {}, {}, {}, {}, 1, migrate_position<limiter_params>};
 }
 
 } // namespace kj::native

@@ -1,6 +1,7 @@
 // AUTO-001 automation envelopes drawn over the arrangement rows. In automation mode a click adds
 // a breakpoint and drags it, a double-click removes one, and a right-click chooses the parameter.
 #include "Arrangement.hpp"
+#include "../inspector/DeviceControl.hpp"
 
 namespace kj::ui {
 namespace {
@@ -34,30 +35,32 @@ Arrangement::AutomationTarget Arrangement::automation_target(const Track& track)
     return found->second;
 }
 
-std::pair<int, int> Arrangement::automation_bounds(const Track& track, const AutomationTarget& target) const {
-    Automation probe{target.slot, target.parameter, {}};
-    const auto range = automation_range(track.inserts, true, probe);
-    if (!range) return {0, 1};
+const ParameterDescriptor* Arrangement::automation_descriptor(const Track& track, const AutomationTarget& target) const {
+    const auto slot = std::ranges::find(track.inserts, target.slot, &Insert::id);
+    const auto* provider = target.slot.value == 0 || slot == track.inserts.end() ? nullptr : state.devices.processor_effect(slot->type);
+    if (!provider) return nullptr;
+    const auto found = std::ranges::find(provider->parameters, std::string_view(target.parameter), &ParameterDescriptor::id);
+    return found == provider->parameters.end() ? nullptr : &*found;
+}
+
+Arrangement::AutomationBounds Arrangement::automation_bounds(const Track& track, const AutomationTarget& target) const {
+    if (const auto* descriptor = automation_descriptor(track, target))
+        return {automation_encode(*descriptor, descriptor->minimum), automation_encode(*descriptor, descriptor->maximum),
+                descriptor->scale};
+    if (target.slot.value != 0) return {0, automation_normalized};
+    if (target.parameter == "pan") return {-pan_limit, pan_limit};
     // Show gain from -60 dB; dragging to the bottom edge writes silence.
-    return {range->first == silent_gain ? min_gain : range->first, range->second};
+    return {min_gain, max_gain};
 }
 
 int Arrangement::automation_default(const Track& track, const AutomationTarget& target) const {
     if (target.slot.value == 0) return target.parameter == "pan" ? track.mix.pan : track.mix.gain;
+    const auto* descriptor = automation_descriptor(track, target);
+    if (!descriptor) return automation_normalized / 2;
     const auto slot = std::ranges::find(track.inserts, target.slot, &Insert::id);
-    if (slot == track.inserts.end()) return automation_normalized / 2;
-    try {
-        const auto& descriptor = state.devices.effect_parameter(slot->state, target.parameter);
-        auto value = descriptor.initial;
-        const auto stored = std::ranges::find(slot->state.parameters, target.parameter, &DeviceParameter::id);
-        if (stored != slot->state.parameters.end()) value = stored->value;
-        const auto scalar = std::visit([](auto item) { return static_cast<double>(item); }, value);
-        const auto span = descriptor.maximum - descriptor.minimum;
-        const auto normalized = span > 0 ? (scalar - descriptor.minimum) / span : 0.5;
-        return static_cast<int>(std::lround(std::clamp(normalized, 0.0, 1.0) * automation_normalized));
-    } catch (const std::exception&) {
-        return automation_normalized / 2;
-    }
+    const auto* stored = device_value(slot->state, target.parameter);
+    return automation_encode(*descriptor, std::visit([](auto item) { return static_cast<double>(item); },
+                                                     stored ? *stored : descriptor->initial));
 }
 
 juce::String Arrangement::automation_label(const Track& track, const AutomationTarget& target) const {
@@ -74,17 +77,17 @@ juce::String Arrangement::automation_label(const Track& track, const AutomationT
     return name;
 }
 
-float Arrangement::automation_y(int value, std::pair<int, int> bounds, EnvelopeBox box) const {
+float Arrangement::automation_y(int value, AutomationBounds bounds, EnvelopeBox box) const {
     const auto height = static_cast<float>(std::max(1, box.height - 2 * envelope_margin));
     const auto clamped = std::clamp(value, bounds.first, bounds.second);
-    const auto fraction = static_cast<float>(clamped - bounds.first) / static_cast<float>(bounds.second - bounds.first);
+    const auto fraction = static_cast<float>(scale_position(bounds.scale, bounds.first, bounds.second, clamped));
     return static_cast<float>(box.top + envelope_margin) + (1.0f - fraction) * height;
 }
 
-int Arrangement::automation_value_at(int y, std::pair<int, int> bounds, EnvelopeBox box) const {
+int Arrangement::automation_value_at(int y, AutomationBounds bounds, EnvelopeBox box) const {
     const auto height = static_cast<double>(std::max(1, box.height - 2 * envelope_margin));
     const auto fraction = std::clamp(1.0 - (y - box.top - envelope_margin) / height, 0.0, 1.0);
-    return bounds.first + static_cast<int>(std::lround(fraction * (bounds.second - bounds.first)));
+    return static_cast<int>(std::lround(scale_value(bounds.scale, bounds.first, bounds.second, fraction)));
 }
 
 void Arrangement::paint_automation(juce::Graphics& g, const Palette& p, const Track& track, int lane) const {
@@ -115,7 +118,10 @@ void Arrangement::paint_band_headers(juce::Graphics& g, const Palette& p, const 
         g.setColour(track_colour(track.id.value).withAlpha(0.6f));
         g.fillRect(0, box.top, 5, box.height - 1);
         text(g, automation_label(track, bands[i]), {14, box.top + 4, header_width - 24, 16}, p.ink, 12, true);
+        const auto* descriptor = automation_descriptor(track, bands[i]);
         const auto scale = [&](int value) {
+            if (descriptor && descriptor->scale != ParameterScale::normalized)
+                return quantity_text(*descriptor, automation_decode(*descriptor, value));
             if (bands[i].slot.value == 0 && bands[i].parameter == "gain")
                 return value <= min_gain ? juce::String("-inf dB") : juce::String(value / 100.0, 1) + " dB";
             if (bands[i].slot.value == 0 && bands[i].parameter == "pan")
@@ -275,7 +281,7 @@ void Arrangement::automation_menu(const Track& track, juce::Point<int>) {
         if (!provider) continue;
         juce::PopupMenu sub;
         for (const auto& descriptor : provider->parameters) {
-            if (descriptor.kind != ParameterKind::continuous) continue;
+            if (descriptor.kind != ParameterKind::continuous || !descriptor.automatable) continue;
             AutomationTarget target{slot.id, std::string(descriptor.id)};
             targets.push_back(target);
             const auto id = static_cast<int>(targets.size());

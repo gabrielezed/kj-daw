@@ -57,10 +57,11 @@ std::vector<NoteId> note_ids(Record& record) { return id_list<NoteId>(record); }
 inline constexpr std::size_t max_record_automation_points = 128;
 
 // "none" (when allow_none is set) or comma-separated tick:value pairs in ascending tick order.
-std::vector<AutomationPoint> automation_points(Record& record, bool allow_none = true) {
+// A value may instead be a number with its unit, resolved against the target when the command applies.
+template<class Edit> Edit automation_points(Record& record, Edit edit, bool allow_none = true) {
     const auto token = record.word();
-    std::vector<AutomationPoint> points;
-    if (allow_none && token == "none") return points;
+    auto& points = edit.points;
+    if (allow_none && token == "none") return edit;
     std::string_view remaining(token);
     for (;;) {
         const auto delimiter = remaining.find(',');
@@ -71,7 +72,14 @@ std::vector<AutomationPoint> automation_points(Record& record, bool allow_none =
         const auto tick_text = pair.substr(0, colon);
         const auto value_text = colon == std::string_view::npos ? std::string_view{} : pair.substr(colon + 1);
         const auto a = std::from_chars(tick_text.data(), tick_text.data() + tick_text.size(), at);
-        const auto b = std::from_chars(value_text.data(), value_text.data() + value_text.size(), value);
+        auto b = std::from_chars(value_text.data(), value_text.data() + value_text.size(), value);
+        if (b.ec != std::errc{} || b.ptr != value_text.data() + value_text.size()) {
+            if (auto quantity = decode_quantity(value_text)) {
+                edit.quantities.push_back({points.size(), std::move(*quantity)});
+                value = 0;
+                b = {value_text.data() + value_text.size(), std::errc{}};
+            }
+        }
         if (colon == std::string_view::npos || a.ec != std::errc{} || a.ptr != tick_text.data() + tick_text.size() ||
             b.ec != std::errc{} || b.ptr != value_text.data() + value_text.size())
             throw Error(ErrorCode::format, allow_none
@@ -83,7 +91,15 @@ std::vector<AutomationPoint> automation_points(Record& record, bool allow_none =
         if (delimiter == std::string_view::npos) break;
         remaining.remove_prefix(delimiter + 1);
     }
-    return points;
+    return edit;
+}
+
+// A typed value, or a number with its unit that the command resolves against the parameter.
+template<class Edit> Edit parameter_value(Record& record, Edit edit) {
+    const auto text = record.name();
+    if (auto quantity = decode_quantity(text)) edit.quantity = std::move(quantity);
+    else edit.value = decode_parameter(text);
+    return edit;
 }
 
 inline constexpr std::size_t max_record_notes = 128;
@@ -222,7 +238,7 @@ constexpr std::array operations{
         "devices.assign-instrument", "track:trackId type:string"),
     operation<[](Record& r) { return RemoveInstrument{entity<TrackId>(r)}; }>(
         "devices.remove-instrument", "track:trackId"),
-    operation<[](Record& r) { return SetDeviceParameter{entity<TrackId>(r), r.name(), decode_parameter(r.name())}; }>(
+    operation<[](Record& r) { return parameter_value(r, SetDeviceParameter{entity<TrackId>(r), r.name(), {}}); }>(
         "devices.set-parameter", "track:trackId parameter:string value:string"),
     operation<[](Record& r) { return InvokeDeviceOperation{entity<TrackId>(r), r.name(), r.name()}; }>(
         "devices.invoke", "track:trackId operation:string arguments:string"),
@@ -304,20 +320,20 @@ constexpr std::array operations{
     operation<[](Record& r) { return SetInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<int>()}; }>(
         "inserts.set", "channel:channelId slot:slotId value:i32"),
     operation<[](Record& r) {
-        return SetInsertParameter{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), decode_parameter(r.name())};
+        return parameter_value(r, SetInsertParameter{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), {}});
     }>("inserts.set-parameter", "channel:channelId slot:slotId parameter:string value:string"),
     // API-010 (ADR-036): provider-declared mutations, named by the operation IDs discovery lists per device type.
     operation<[](Record& r) {
         return InvokeInsertOperation{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), r.name()};
     }>("inserts.invoke", "channel:channelId slot:slotId operation:string arguments:string"),
     operation<[](Record& r) {
-        return SetAutomation{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), automation_points(r)};
+        return automation_points(r, SetAutomation{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), {}});
     }>("automation.set", "channel:channelId slot:slotId parameter:string points:automationPoints"),
     operation<[](Record& r) {
-        return AddAutomationPoints{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), automation_points(r, false)};
+        return automation_points(r, AddAutomationPoints{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), {}}, false);
     }>("automation.add-points", "channel:channelId slot:slotId parameter:string points:automationPoints"),
     operation<[](Record& r) {
-        return ReplaceAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r), automation_points(r)};
+        return automation_points(r, ReplaceAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r), {}});
     }>("automation.replace-range", "channel:channelId slot:slotId parameter:string start:tick end:tick points:automationPoints"),
     operation<[](Record& r) {
         return RemoveAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r)};
@@ -397,7 +413,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << "tick:value,tick:value,... (ascending project ticks; record must fit within maxRecordBytes)\""
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_automation_points
                 << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
-                << -pan_limit << ".." << pan_limit << "; plug-in parameter: millionths 0.." << automation_normalized << "\"";
+                << -pan_limit << ".." << pan_limit << "; effect parameter with a scale: thousandths of its unit; other effect "
+                   "parameters: millionths 0.." << automation_normalized << "; a value may instead carry its unit, such as 200hz or -6db\"";
         } else if (type == "noteList") {
             const bool allow_none = operation_name == "sources.replace-notes" || operation_name == "midi.replace-notes";
             const char* unit = operation_name.starts_with("sources.") ? "source-tick" : "clip-tick";
@@ -416,7 +433,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             if (key == "arguments")
                 out << ",\"encoding\":\"none | name=b:0|b:1|i:<integer>|f:<decimal>, comma-separated, as the operation declares\"";
             if ((operation_name == "devices.set-parameter" || operation_name == "inserts.set-parameter") && key == "value")
-                out << ",\"encoding\":\"b:0|b:1|i:<integer>|f:<decimal>\"";
+                out << ",\"encoding\":\"b:0|b:1|i:<integer>|f:<decimal>|<number><unit>, in the parameter's unit, such as 120hz, -6db or 250ms\"";
         } else if (key == "value" && type == "i32") {
             out << ",\"minimum\":-2147483648,\"maximum\":2147483647";
         } else if (operation_name == "inserts.move" && key == "position") {
@@ -470,7 +487,7 @@ CommandFault unread_field(const Record& record, std::string_view input, const st
     if (type == "automationPoints") where.expected = "tick:value,tick:value,...";
     else if (type == "noteList") where.expected = "start,duration,pitch,velocity;...";
     else if (operation.ends_with(".set-parameter") && where.field == "value")
-        where.expected = "b:0|b:1|i:<integer>|f:<decimal>";
+        where.expected = "b:0|b:1|i:<integer>|f:<decimal>|<number><unit>";
     else where.expected = type;
     // Cut long values on a UTF-8 boundary.
     where.received = record.last();
@@ -607,7 +624,8 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
             stream << ",\"automation\":{\"operation\":\"automation.set\","
                       "\"operations\":[\"automation.set\",\"automation.add-points\",\"automation.replace-range\",\"automation.remove-range\"],"
                       "\"rate\":\"block\",\"encoding\":"
-                      "\"millionths 0..1000000 of the range from minimum to maximum\",\"limits\":"
+                      "\"thousandths of the unit from minimum to maximum where the parameter has a scale, "
+                      "otherwise millionths 0..1000000 of the range; points move along the scale\",\"limits\":"
                       "\"continuous parameters the provider marks automatable\"}";
             stream << '}';
         }
@@ -780,6 +798,8 @@ void write_parameters(std::ostream& stream, const InstrumentProvider& provider, 
         if (!parameter.group.empty()) stream << ",\"group\":" << std::quoted(parameter.group);
         // DEVICE-001 (ADR-039): semantics, published rules and automation capability.
         if (!parameter.description.empty()) stream << ",\"description\":" << std::quoted(parameter.description);
+        if (parameter.scale != ParameterScale::normalized)
+            stream << ",\"scale\":\"" << (parameter.scale == ParameterScale::logarithmic ? "logarithmic" : "linear") << '"';
         if (!parameter.active_when.empty()) {
             stream << ",\"activeWhen\":[";
             for (std::size_t i = 0; i < parameter.active_when.size(); ++i) {
