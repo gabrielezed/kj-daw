@@ -1074,6 +1074,50 @@ bool Workspace::verify_production(const juce::File& folder) {
                     "The FX chain window has its own taskbar entry");
             require(image(fx_chain, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
             fx_window.reset();
+            {
+                // #101: a native effect opens a panel of knobs in real units, and each edit is one public command.
+                const auto before = state.view.project;
+                state.commit({AddInsert{drums.value, "kj.filter", 0}});
+                const auto slot = state.view.project->tracks.front().inserts.back().id;
+                state.commit({SetAutomation{drums.value, slot, "frequency", {{{0}, 200'000}, {{3840}, 8'000'000}}}});
+                state.publish();
+                require(fx_chain.has_editor("kj.filter"), "A native effect has no editor");
+                show_fx_editor(drums.value, slot);
+                require(fx_editor_window != nullptr, "The native effect editor did not open");
+                auto* cutoff = control<juce::Slider>(*fx_editor_window, "Frequency");
+                auto* response = control<juce::ComboBox>(*fx_editor_window, "Response");
+                require(cutoff && response && cutoff->getTextFromValue(1500) == "1.50 kHz", "The effect controls are missing");
+                require(std::abs(cutoff->valueToProportionOfLength(std::sqrt(20.0 * 20000.0)) - 0.5) < 1e-6,
+                        "The frequency knob is not logarithmic");
+                const auto revision = state.view.revision;
+                cutoff->setValue(cutoff->getValueFromText("120hz"), juce::sendNotificationSync);
+                response->setSelectedId(3, juce::sendNotificationSync);
+                const auto& device = state.view.project->tracks.front().inserts.back().state;
+                require(state.view.revision == revision + 2 && std::get<double>(*device_value(device, "frequency")) == 120.0 &&
+                        std::get<std::int32_t>(*device_value(device, "mode")) == 2, "The effect panel did not commit its edits");
+                require(image(*fx_editor_window->getContentComponent(), run.getChildFile("effect-editor.png"), 2),
+                        "Effect editor capture failed");
+                dispatch(automation_lanes_view);
+                require(image(arrangement, run.getChildFile("effect-automation.png"), 2), "Effect automation capture failed");
+                dispatch(automation_lanes_view);
+                dispatch(undo);
+                require(cutoff->getValue() == 120.0 && response->getSelectedId() == 1, "Undo did not refresh the effect panel");
+                close_fx_editor();
+                for (int i = 0; i < 3; ++i) dispatch(undo);
+                // Every native effect with parameters opens a panel that fits its controls.
+                for (const auto* provider : state.devices.processor_effects()) {
+                    if (!fx_chain.has_editor(provider->id)) continue;
+                    state.commit({AddInsert{drums.value, std::string(provider->id), 0}});
+                    show_fx_editor(drums.value, state.view.project->tracks.front().inserts.back().id);
+                    require(fx_editor_window != nullptr, "An effect editor did not open");
+                    require(image(*fx_editor_window->getContentComponent(),
+                                  run.getChildFile("effect-" + juce::String(std::string(provider->id)) + ".png"), 1),
+                            "An effect editor capture failed");
+                    close_fx_editor();
+                    dispatch(undo);
+                }
+                require(state.view.project->tracks.front().inserts == before->tracks.front().inserts, "The effect edits did not undo");
+            }
             dispatch(layout_producer);
             require(!dock_mixer && show_rack && show_patterns && !mixer.isVisible(), "Producer layout did not apply");
             require(image(*this, run.getChildFile("layout-producer.png"), 1), "Producer capture failed");

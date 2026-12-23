@@ -70,7 +70,7 @@ func schema(f obj) obj {
 			"type": "array",
 			"items": object(obj{
 				"tick":  obj{"type": "integer", "minimum": 0, "maximum": 1000000000, "description": "project tick"},
-				"value": obj{"type": "integer", "description": "automation value"},
+				"value": obj{"type": []any{"integer", "string"}, "description": "automation value, or a number with the parameter's unit such as \"200hz\" or \"-6db\""},
 			}, "tick", "value"),
 			"description": "Ordered {tick, value} automation points.",
 		}
@@ -173,6 +173,10 @@ func argument(f obj, query bool) string {
 var integer = regexp.MustCompile("^-?(0|[1-9][0-9]*)$")
 var unsigned = regexp.MustCompile("^(0|[1-9][0-9]*)$")
 var word = regexp.MustCompile("^[a-zA-Z0-9_.-]+$")
+
+// A number with its unit, as the desktop reads it in an automation value.
+var quantity = regexp.MustCompile(`^-?([0-9]+\.?[0-9]*|\.[0-9]+)[A-Za-z%:][A-Za-z0-9%]{0,15}$`)
+
 var keyToken = regexp.MustCompile("^[A-Za-z0-9:/._-]+$")
 
 func numeric(value any) string {
@@ -239,6 +243,9 @@ func encode(kind string, value any) string {
 			case "automationPoints":
 				point := dict(item)
 				tick, v := numeric(point["tick"]), numeric(point["value"])
+				if text, ok := point["value"].(string); ok && quantity.MatchString(text) {
+					v = text
+				}
 				if len(point) != 2 || tick == "" || v == "" {
 					return ""
 				}
@@ -383,7 +390,7 @@ func describeField(f obj) string {
 	case kind == "noteList":
 		return "array of [start, duration, pitch, velocity] integer 4-tuples"
 	case kind == "automationPoints":
-		return `array of {"tick": <integer>, "value": <integer>} objects`
+		return `array of {"tick": <integer>, "value": <integer or a number with its unit, such as "200hz">} objects`
 	case kind == "csv":
 		return "array of strings"
 	case kind == "ids":

@@ -66,6 +66,11 @@ struct ProcessorBinding {
 // Successive live schedules may own the same lane. One callback renders one schedule
 // at a time, so a lane never has two consumers, and the last schedule retires it.
 struct ProcessorLane : ProcessorLease {
+    // How this device reads automation (ADR-053). Fixed when the lane is created.
+    struct AutomationRange { std::string parameter; ParameterScale scale; double minimum, maximum; };
+    std::vector<AutomationRange> automation_ranges{}; // Only parameters with a scale.
+    unsigned schema{};
+    int (*migrate_automation)(unsigned, std::string_view, int){};
     std::uint64_t owner{};
     SlotId slot{}; // Zero is the track instrument.
     std::shared_ptr<LiveHealth> monitor;
@@ -241,9 +246,11 @@ struct AutomationCurve {
 struct ParameterAutomation {
     ProcessorLane* lane{};
     std::string parameter;
-    AutomationCurve curve; // Millionths of the normalized range.
+    AutomationCurve curve; // Positions 0 to 1 along the parameter's scale.
     std::uint64_t upstream{};
-    mutable float delivered{-1};
+    ParameterScale scale{};
+    double minimum{}, maximum{1};
+    mutable float delivered{-1}; // Position
     mutable std::uint64_t version{};
 };
 

@@ -4,85 +4,12 @@
 #include "../components/RestartSwitch.hpp"
 #include "../transport/DeviceHosting.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "DeviceControl.hpp"
 #include "SourceMarkers.hpp"
 
 #include <numeric>
 
 namespace kj::ui {
-
-// Backdrop for grouped device controls: one titled panel per parameter group.
-class ControlPanels final : public juce::Component {
-public:
-    struct Panel { juce::Rectangle<int> bounds; juce::String name; };
-    static constexpr int header = 26;
-
-    explicit ControlPanels(Theme& appearance) : theme(appearance) {}
-
-    void paint(juce::Graphics& g) override {
-        for (const auto& panel : panels) {
-            const auto area = panel.bounds.toFloat();
-            g.setColour(theme.colors.alternate);
-            g.fillRoundedRectangle(area, 4.0f);
-            g.setColour(theme.colors.line);
-            g.drawRoundedRectangle(area.reduced(0.5f), 4.0f, 1.0f);
-            // A title tab with a slanted edge, as on hardware-style plug-in panels.
-            const auto width = static_cast<float>(juce::GlyphArrangement::getStringWidthInt(font(13, true), panel.name)) + 28.0f;
-            juce::Path tab;
-            tab.startNewSubPath(area.getX(), area.getY() + header);
-            tab.lineTo(area.getX(), area.getY() + 4.0f);
-            tab.quadraticTo(area.getX(), area.getY(), area.getX() + 4.0f, area.getY());
-            tab.lineTo(area.getX() + width, area.getY());
-            tab.lineTo(area.getX() + width + 12.0f, area.getY() + header);
-            tab.closeSubPath();
-            g.setColour(theme.colors.panel.interpolatedWith(theme.colors.ink, 0.08f));
-            g.fillPath(tab);
-            g.setColour(theme.colors.accent);
-            g.fillRect(area.getX() + 1.0f, area.getY() + header - 2.0f, width + 10.0f, 2.0f);
-            text(g, panel.name, panel.bounds.withHeight(header).withTrimmedLeft(10), theme.colors.ink, 13, true);
-        }
-    }
-
-    std::vector<Panel> panels;
-
-private:
-    Theme& theme;
-};
-
-// MIDI note name with middle C (60) as C4.
-inline juce::String note_name(int note) {
-    static constexpr std::array names{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-    return juce::String(names[static_cast<std::size_t>(note % 12)]) + juce::String(note / 12 - 1);
-}
-
-// A round LED switch for on/off parameters.
-class LedToggle final : public juce::ToggleButton {
-public:
-    explicit LedToggle(Theme& appearance) : theme(appearance) { setWantsKeyboardFocus(true); }
-
-    void paintButton(juce::Graphics& g, bool hover, bool) override {
-        const auto led = juce::Rectangle<float>(22.0f, 22.0f).withCentre({getWidth() / 2.0f, 26.0f});
-        g.setColour(theme.colors.backdrop);
-        g.fillEllipse(led.expanded(2.5f));
-        if (getToggleState()) {
-            g.setColour(theme.colors.accent.withAlpha(0.22f));
-            g.fillEllipse(led.expanded(6.0f));
-            g.setGradientFill(juce::ColourGradient(theme.colors.accent.brighter(0.6f), led.getCentreX() - 3, led.getCentreY() - 4,
-                                                   theme.colors.accent.darker(0.3f), led.getRight(), led.getBottom(), true));
-        } else {
-            const auto face = theme.colors.panel.interpolatedWith(theme.colors.ink, hover ? 0.2f : 0.1f);
-            g.setGradientFill(juce::ColourGradient(face.brighter(0.15f), led.getCentreX(), led.getY(),
-                                                   face.darker(0.25f), led.getCentreX(), led.getBottom(), false));
-        }
-        g.fillEllipse(led);
-        g.setColour(hasKeyboardFocus(false) ? theme.colors.focus : theme.colors.line);
-        g.drawEllipse(led, 1.0f);
-        ui::text(g, getToggleState() ? "On" : "Off", {0, 44, getWidth(), 18}, theme.colors.muted, 11, false,
-             juce::Justification::centred);
-    }
-
-private:
-    Theme& theme;
-};
 
 class InstrumentEditor final : public juce::Component {
 public:
@@ -476,78 +403,16 @@ private:
                 parameter, value, expected}};
             commit(commands, gesture ? gesture->base : state.view.revision);
         };
-        if (descriptor.kind == ParameterKind::choice) {
-            auto box = std::make_unique<juce::ComboBox>();
-            auto* control = box.get();
-            const auto choices = descriptor.choices;
-            for (std::size_t i = 0; i < choices.size(); ++i)
-                control->addItem(juce::String(std::string(choices[i].label)), static_cast<int>(i + 1));
-            control->onChange = [control, choices, write] {
-                if (const auto id = control->getSelectedId()) write(choices[static_cast<std::size_t>(id - 1)].value);
-            };
-            field.update = [control, choices](const ParameterValue& value) {
-                const auto chosen = std::ranges::find(choices, std::get<std::int32_t>(value), &ParameterChoice::value);
-                control->setSelectedId(chosen == choices.end() ? 0 : static_cast<int>(chosen - choices.begin()) + 1,
-                                       juce::dontSendNotification);
-            };
-            field.control = std::move(box);
-        } else if (descriptor.kind == ParameterKind::boolean) {
-            auto button = std::make_unique<LedToggle>(theme);
-            auto* control = button.get();
-            control->onClick = [control, write] { write(control->getToggleState()); };
-            field.update = [control](const ParameterValue& value) {
-                control->setToggleState(std::get<bool>(value), juce::dontSendNotification);
-            };
-            field.control = std::move(button);
-        } else {
-            auto slider = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
-            auto* control = slider.get();
-            const bool integral = descriptor.kind == ParameterKind::integer;
-            control->setWantsKeyboardFocus(true);
-            control->setRange(descriptor.minimum, descriptor.maximum, descriptor.step);
-            control->setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
-            // A full turn of the mouse covers the range; Ctrl+drag (or Cmd on macOS) moves finely.
-            control->setMouseDragSensitivity(240);
-            control->setVelocityBasedMode(false);
-            control->setVelocityModeParameters(0.4, 1, 0.02, true, juce::ModifierKeys::ctrlModifier);
-            control->setNumDecimalPlacesToDisplay(integral ? 0 : descriptor.step < 0.01 ? 2 : 1);
-            if (descriptor.unit == "note") {
-                // MIDI note values read as names, with middle C (60) as C4.
-                control->textFromValueFunction = [](double value) {
-                    const auto note = juce::roundToInt(value);
-                    return note_name(note) + " (" + juce::String(note) + ")";
-                };
-                control->valueFromTextFunction = [](const juce::String& entry) {
-                    const auto trimmed = entry.trim();
-                    if (trimmed.containsOnly("0123456789")) return trimmed.getDoubleValue();
-                    for (int note = 0; note < 128; ++note)
-                        if (trimmed.upToFirstOccurrenceOf(" ", false, false)
-                                .equalsIgnoreCase(note_name(note)))
-                            return double(note);
-                    return 60.0;
-                };
-            } else if (!descriptor.unit.empty()) {
-                control->setTextValueSuffix(" " + juce::String(std::string(descriptor.unit)));
-            }
-            control->setTextBoxStyle(juce::Slider::TextBoxBelow, false, cell_width - 8, 18);
-            control->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-            control->setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
-            control->setDoubleClickReturnValue(true, std::visit([](auto value) { return double(value); }, descriptor.initial));
-            control->onDragStart = [this, &field] { field.gesture = Gesture{track, state.view.revision, state.generation}; };
-            const auto value = [control, integral]() -> ParameterValue {
-                if (integral) return static_cast<std::int32_t>(control->getValue());
-                return control->getValue();
-            };
-            control->onValueChange = [&field, write, value] { if (!field.gesture) write(value()); };
-            control->onDragEnd = [&field, write, value] {
-                if (const auto gesture = std::exchange(field.gesture, std::nullopt)) write(value(), gesture);
-            };
-            field.update = [control, &field](const ParameterValue& current) {
-                if (!field.gesture)
-                    control->setValue(std::visit([](auto item) { return double(item); }, current), juce::dontSendNotification);
-            };
-            field.control = std::move(slider);
-        }
+        auto made = make_device_control(descriptor, theme, cell_width - 8,
+            [this, &field] { field.gesture = Gesture{track, state.view.revision, state.generation}; },
+            [&field, write](ParameterValue value, bool dragged) {
+                if (!dragged) { if (!field.gesture) write(value); return; }
+                if (const auto gesture = std::exchange(field.gesture, std::nullopt)) write(value, gesture);
+            });
+        field.control = std::move(made.component);
+        field.update = [&field, update = std::move(made.update)](const ParameterValue& value) {
+            if (!field.gesture) update(value);
+        };
         field.control->setTitle(label);
         rows.addAndMakeVisible(field.label);
         rows.addAndMakeVisible(*field.control);

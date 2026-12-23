@@ -5,12 +5,13 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <sstream>
 #include <unordered_set>
 
 namespace kj {
 namespace {
 constexpr const char* invalid_parameter_encoding =
-    "Invalid device parameter encoding; expected b:0, b:1, i:<integer> or f:<decimal>";
+    "Invalid device parameter encoding; expected b:0, b:1, i:<integer>, f:<decimal> or a number with its unit";
 
 template<class T>
 T number(std::string_view text) {
@@ -74,6 +75,63 @@ ParameterValue decode_parameter(std::string_view text) {
     throw Error(ErrorCode::format, invalid_parameter_encoding);
 }
 
+std::optional<ParameterQuantity> decode_quantity(std::string_view text) {
+    const auto digits = text.starts_with('-') ? text.substr(1) : text;
+    if (digits.empty() || ((digits.front() < '0' || digits.front() > '9') && digits.front() != '.')) return {};
+    double number{};
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), number);
+    if (parsed.ec != std::errc{} || !std::isfinite(number)) return {};
+    const auto unit = text.substr(static_cast<std::size_t>(parsed.ptr - text.data()));
+    if (unit.empty() || unit.size() > 16) return {};
+    return ParameterQuantity{number, std::string(unit)};
+}
+
+ParameterValue resolve_quantity(const ParameterDescriptor& descriptor, const ParameterQuantity& quantity) {
+    const auto lower = [](std::string_view text) {
+        std::string result(text);
+        for (auto& c : result) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return result;
+    };
+    if (descriptor.unit.empty() || (descriptor.kind != ParameterKind::continuous && descriptor.kind != ParameterKind::integer))
+        throw Error(ErrorCode::invalid, "This parameter takes no unit");
+    const auto expected = lower(descriptor.unit), given = lower(quantity.unit);
+    auto number = quantity.number;
+    if ((expected == "hz" && given == "khz") || (expected == "ms" && given == "s")) number *= 1000;
+    else if (given != expected && !(given == "db" && expected.starts_with("db")))
+        throw Error(ErrorCode::invalid, "This parameter is in " + std::string(descriptor.unit));
+    if (!(number >= descriptor.minimum && number <= descriptor.maximum)) {
+        std::ostringstream message;
+        message << "This parameter ranges from " << descriptor.minimum << " to " << descriptor.maximum << ' ' << descriptor.unit;
+        throw Error(ErrorCode::invalid, message.str());
+    }
+    if (descriptor.kind == ParameterKind::continuous) return number;
+    if (number != std::round(number)) throw Error(ErrorCode::invalid, "This parameter takes whole numbers");
+    return static_cast<std::int32_t>(number);
+}
+
+double scale_position(ParameterScale scale, double minimum, double maximum, double value) noexcept {
+    if (!(minimum < maximum)) return 0;
+    return scale == ParameterScale::logarithmic ? std::log(std::max(value, minimum * 1e-3) / minimum) / std::log(maximum / minimum)
+                                                : (value - minimum) / (maximum - minimum);
+}
+
+double scale_value(ParameterScale scale, double minimum, double maximum, double position) noexcept {
+    return scale == ParameterScale::logarithmic ? minimum * std::pow(maximum / minimum, position)
+                                                : minimum + position * (maximum - minimum);
+}
+
+int automation_encode(const ParameterDescriptor& descriptor, double value) {
+    return static_cast<int>(std::lround(descriptor.scale == ParameterScale::normalized
+        ? scale_position(descriptor.scale, descriptor.minimum, descriptor.maximum, value) * automation_normalized
+        : value * automation_units));
+}
+
+double automation_decode(const ParameterDescriptor& descriptor, int stored) noexcept {
+    return descriptor.scale == ParameterScale::normalized
+        ? scale_value(descriptor.scale, descriptor.minimum, descriptor.maximum, static_cast<double>(stored) / automation_normalized)
+        : static_cast<double>(stored) / automation_units;
+}
+
 void validate_parameter(const ParameterDescriptor& descriptor, const ParameterValue& value) {
     const bool type_matches = descriptor.kind == ParameterKind::boolean ? std::holds_alternative<bool>(value)
         : descriptor.kind == ParameterKind::continuous ? std::holds_alternative<double>(value)
@@ -109,6 +167,13 @@ void check_semantics(const InstrumentProvider& provider, const ParameterDescript
     };
     if (!parameter.description.empty() && !valid_name(parameter.description))
         throw Error(ErrorCode::invalid, "Invalid parameter description");
+    // A choice may carry a linear scale so that lanes saved before it became a choice keep their positions.
+    if (parameter.scale > ParameterScale::logarithmic ||
+        (parameter.scale != ParameterScale::normalized &&
+         (parameter.kind == ParameterKind::boolean || !(parameter.minimum < parameter.maximum) ||
+          std::max(std::abs(parameter.minimum), std::abs(parameter.maximum)) > 1'000'000)) ||
+        (parameter.scale == ParameterScale::logarithmic && (parameter.kind == ParameterKind::choice || !(parameter.minimum > 0))))
+        throw Error(ErrorCode::invalid, "Invalid parameter scale");
     if (parameter.constraints.size() > 8 || parameter.active_when.size() > 8)
         throw Error(ErrorCode::invalid, "Too many parameter rules");
     for (const auto& constraint : parameter.constraints) {
@@ -174,6 +239,7 @@ void check_inventory(std::span<const InstrumentProvider* const> providers) {
             // The base charge also covers the per-parameter `automatable` flag.
             charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() +
                               field.group.size() + field.description.size()));
+            if (field.scale != ParameterScale::normalized) charge(24);
             for (const auto& condition : field.active_when) charge(48 + 2 * condition.parameter.size() + 12 * condition.values.size());
             for (const auto& constraint : field.constraints) charge(64 + 2 * constraint.parameter.size());
             for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
@@ -362,6 +428,12 @@ const ParameterDescriptor& DeviceCatalog::effect_parameter(const DeviceState& st
     const auto* provider = processor_effect(state.type);
     if (!provider) throw Error(ErrorCode::missing, "Effect provider is unavailable");
     return provider_parameter(*provider, id);
+}
+
+int DeviceCatalog::effective_automation(const DeviceState& state, std::string_view parameter, int value) const {
+    const auto* provider = processor_effect(state.type);
+    return provider && provider->schema != state.schema && provider->migrate_automation
+        ? provider->migrate_automation(state.schema, parameter, value) : value;
 }
 
 std::vector<const InstrumentProvider*> DeviceCatalog::instruments() const {

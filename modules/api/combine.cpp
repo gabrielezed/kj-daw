@@ -1131,6 +1131,7 @@ void write_optional(std::ostream& out, const std::optional<std::string>& value) 
 // Device states as their providers read them: a sparse or older stored state and its expanded defaults are
 // the same music, so they must not differ in the three-way comparison.
 Project effective(Project project, const DeviceCatalog& devices) {
+    upgrade_effects(project, devices);
     const auto normalize = [&](DeviceState& state, bool effect) {
         try {
             if (effect ? devices.processor_effect(state.type) != nullptr : devices.resolve(state) != nullptr)

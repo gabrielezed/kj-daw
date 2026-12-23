@@ -1380,12 +1380,15 @@ private:
     // Where the dragged lane is now, after any relayout.
     std::optional<EnvelopeBox> automation_box(const AutomationDrag&) const;
     AutomationTarget automation_target(const AutomationChannel&) const;
-    std::pair<int, int> automation_bounds(const AutomationChannel&, const AutomationTarget&) const;
+    // The values at the bottom and top of a lane, and how the space between them divides.
+    struct AutomationBounds { int first, second; ParameterScale scale{}; };
+    const ParameterDescriptor* automation_descriptor(const AutomationChannel&, const AutomationTarget&) const;
+    AutomationBounds automation_bounds(const AutomationChannel&, const AutomationTarget&) const;
     int automation_default(const AutomationChannel&, const AutomationTarget&) const;
     juce::String automation_label(const AutomationChannel&, const AutomationTarget&) const;
     juce::String automation_text(const AutomationChannel&, const AutomationTarget&, int value) const;
-    float automation_y(int value, std::pair<int, int> bounds, EnvelopeBox) const;
-    int automation_value_at(int y, std::pair<int, int> bounds, EnvelopeBox) const;
+    float automation_y(int value, AutomationBounds bounds, EnvelopeBox) const;
+    int automation_value_at(int y, AutomationBounds bounds, EnvelopeBox) const;
     void paint_automation(juce::Graphics&, const Palette&, const Track&, int lane) const;
     void paint_envelope(juce::Graphics&, const Palette&, const AutomationChannel&, const AutomationTarget&, EnvelopeBox, bool label) const;
     void paint_band(juce::Graphics&, const Palette&, const AutomationChannel&, const AutomationTarget&, EnvelopeBox) const;

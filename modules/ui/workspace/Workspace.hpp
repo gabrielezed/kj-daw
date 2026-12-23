@@ -2,6 +2,7 @@
 
 #include "../arrangement/Arrangement.hpp"
 #include "../inspector/Inspector.hpp"
+#include "../inspector/EffectEditor.hpp"
 #include "../inspector/InstrumentEditor.hpp"
 #include "../piano_roll/PianoRoll.hpp"
 #include "../patterns/PatternLibrary.hpp"
@@ -209,12 +210,15 @@ private:
     bool version_action(const std::function<void(ProjectStorage&)>& action);
     void open_version(ProjectStorage&, const std::string& id);
     EditorSession fx_session;
+    std::unique_ptr<juce::DocumentWindow> fx_editor_window; // Panels KJ draws. Original editors own their window.
     std::uint64_t fx_owner{}, fx_editor_id{}, fx_generation{};
     SlotId fx_slot{};
     DeviceState fx_base;
     bool applying_fx{};
     void show_fx(std::uint64_t channel);
     void show_fx_editor(std::uint64_t channel, SlotId);
+    EditorSession descriptor_editor(
+        const InstrumentProvider&, const DeviceState&, std::uint64_t channel, SlotId, std::uint64_t window_id);
     void close_fx_editor();
     void refresh_fx();
     PluginHost plugin_host;

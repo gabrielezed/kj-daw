@@ -31,6 +31,11 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     auto lane = std::make_shared<ProcessorLane>();
     lane->owner = owner;
     lane->slot = slot;
+    lane->schema = provider.schema;
+    lane->migrate_automation = provider.migrate_automation;
+    for (const auto& parameter : provider.parameters)
+        if (parameter.scale != ParameterScale::normalized)
+            lane->automation_ranges.push_back({std::string(parameter.id), parameter.scale, parameter.minimum, parameter.maximum});
     ProcessorTiming timing{};
     if (!setup.offline && binding != bindings.end()) {
         lane->monitor = binding->health;

@@ -1,4 +1,5 @@
 #include <kj/native/distortion.hpp>
+#include "../mix/scales.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,19 +18,15 @@ constexpr ParameterChoice curve_choices[]{
     {2, "Fold"},
 };
 
-constexpr ParameterDescriptor continuous_control(std::string_view id, std::string_view label, double initial,
-                                                 std::string_view help) {
-    return {id, label, "", ParameterKind::continuous, 0, 1, 0.001, initial, {}, {}, {}, help, {}, {}, true};
-}
-
 constexpr std::array<ParameterDescriptor, 4> distortion_params{
-    continuous_control("drive", "Drive", 0.25, "Input drive gain before waveshaping, linear from 0 to +36 dB."),
+    quantity("drive", "Drive", "dB", 0, 36, .01, 9., "Input gain before the curve."),
     ParameterDescriptor{
         "curve", "Curve", "", ParameterKind::choice, 0, 2, 1, std::int32_t{0}, curve_choices, {}, {},
         "Waveshaping curve: 0 Soft Clip (tanh), 1 Hard Clip (clamp to -1..1), 2 Fold (triangle wavefolder reflecting at +/-1).",
         {}, {}, false},
-    continuous_control("tone", "Tone", 1.0, "Post-shaper low-pass tone cutoff, logarithmic from 400 Hz to 20 kHz (open at 1)."),
-    continuous_control("output", "Output Level", 1.0, "Output level trim, linear from -24 to 0 dB (unity at 1)."),
+    quantity("tone", "Tone", "Hz", 400, 20'000, .01, 20'000., "Low-pass cutoff after the curve, fully open at 20 kHz.",
+             ParameterScale::logarithmic),
+    quantity("output", "Output Level", "dB", -24, 0, .01, 0., "Level after the curve."),
 };
 
 // 4x linear-phase Blackman-windowed sinc oversampling (49 taps at 4x rate -> 6 base samples up + 6 down = 12 latency).
@@ -95,9 +92,9 @@ public:
             const auto* v = device_value(state_, id);
             return v ? std::get<double>(*v) : fallback;
         };
-        drive_.store(get_double("drive", 0.25), std::memory_order_relaxed);
-        tone_.store(get_double("tone", 1.0), std::memory_order_relaxed);
-        output_.store(get_double("output", 1.0), std::memory_order_relaxed);
+        drive_.store(get_double("drive", 9.0), std::memory_order_relaxed);
+        tone_.store(get_double("tone", 20'000.0), std::memory_order_relaxed);
+        output_.store(get_double("output", 0.0), std::memory_order_relaxed);
         const auto* c = device_value(state_, "curve");
         curve_.store(c ? std::get<std::int32_t>(*c) : std::int32_t{0}, std::memory_order_relaxed);
     }
@@ -123,7 +120,8 @@ public:
             return true;
         }
         const auto* x = std::get_if<double>(&v);
-        if (!x || !(*x >= 0.0 && *x <= 1.0)) return false;
+        const auto* parameter = find_quantity<distortion_params>(id);
+        if (!x || !parameter || !(*x >= parameter->minimum && *x <= parameter->maximum)) return false;
         if (id == "drive") {
             drive_.store(*x, std::memory_order_relaxed);
             return true;
@@ -146,10 +144,10 @@ public:
         const double tone_p = tone_.load(std::memory_order_relaxed);
         const double out_p = output_.load(std::memory_order_relaxed);
 
-        const double drive_gain = std::pow(10.0, 1.8 * drive_p);   // 0 to +36 dB
-        const double out_gain = std::pow(10.0, 1.2 * (out_p - 1.0)); // -24 to 0 dB
-        const bool apply_tone = tone_p < 1.0;
-        const double cutoff = std::min(0.45 * static_cast<double>(rate_), 400.0 * std::pow(50.0, tone_p));
+        const double drive_gain = std::pow(10.0, drive_p / 20.0);
+        const double out_gain = std::pow(10.0, out_p / 20.0);
+        const bool apply_tone = tone_p < 20'000.0;
+        const double cutoff = std::min(0.45 * static_cast<double>(rate_), tone_p);
         const double alpha = 1.0 - std::exp(-2.0 * std::numbers::pi * cutoff / static_cast<double>(rate_));
 
         for (std::size_t i = 0; i < left.size(); ++i) {
@@ -209,7 +207,7 @@ private:
     unsigned rate_;
     OversamplingKernel kernel_;
     std::array<Channel, 2> channels_{};
-    std::atomic<double> drive_{0.25}, tone_{1.0}, output_{1.0};
+    std::atomic<double> drive_{9.0}, tone_{20'000.0}, output_{0.0};
     std::atomic<std::int32_t> curve_{0};
     static_assert(std::atomic<double>::is_always_lock_free);
     static_assert(std::atomic<std::int32_t>::is_always_lock_free);
@@ -218,10 +216,10 @@ private:
 } // namespace
 
 InstrumentProvider distortion() {
-    return {"kj.distortion", "Distortion", 1, distortion_params, nullptr, {}, {}, {}, {}, 1,
+    return {"kj.distortion", "Distortion", 2, distortion_params, nullptr, {}, migrate_positions<distortion_params>, {}, {}, 1,
             [](const DeviceState& state, ProcessorSetup setup) {
                 return std::make_unique<DistortionProcessor>(state, setup);
-            }};
+            }, {}, {}, {}, {}, {}, {}, {}, {}, 1, migrate_position<distortion_params>};
 }
 
 } // namespace kj::native

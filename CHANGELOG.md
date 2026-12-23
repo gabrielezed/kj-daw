@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #101: native effects store, show and automate real units. Gate, compressor, filter, EQ, delay, reverb, limiter and distortion use Hz, ms, dB and ratios instead of 0 to 1 positions. Projects and automation convert on opening and sound the same; an earlier KJ shows the converted effects as unavailable. `inserts.set-parameter`, `devices.set-parameter` and automation points accept a number with its unit (`120hz`, `-6db`), and discovery publishes `scale`. Clients that sent positions must send real values, and `kj-mcp` must be updated with KJ to send units in automation points. The filter response and the new EQ shape (Bell, Low Shelf, High Shelf) are choices. Native effects open a panel of knobs in the desktop ([ADR-053](docs/decisions/0053-device-parameters-in-real-units.md)).
+
 - KJ no longer ships the old example projects (Evening Study, Harbor Signals, Lantern Crossing, Copper Coast, After Hours and Yard Signal). Their **File** menu entries, their copies beside `KJ.exe` and the `--demo` option are gone; an old shortcut with `--demo` opens an empty project. The files remain in `tests/fixtures` for the tests.
 
 - #78: agents can save and export. With the new `project.save` scope, `project.save` (`kj_project_save`) writes the project's own file and `project.save-as` (`kj_project_save_as`) asks the musician to save under a proposed file name. With `audio.export`, `export.wav` (`kj_export_wav`) exports a WAV after one confirmation and reports progress through `files.status`. Clients never choose a folder and never replace a file ([ADR-051](docs/decisions/0051-agent-save-and-export.md)). `session.describe` adds `fileName` and `saveAsRequired`.

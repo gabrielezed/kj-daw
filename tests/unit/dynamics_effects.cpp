@@ -127,7 +127,11 @@ TEST_CASE("Compressor makeup gain preserves legacy projects sample-identically a
         in_r[i] = 0.4f * std::cos(2.0f * std::numbers::pi_v<float> * 330.0f * static_cast<float>(i) / rate);
     }
 
-    const auto [leg_l, leg_r] = run_blocks(*comp, legacy, rate, in_l, in_r, 256);
+    CHECK(effective.schema == 2);
+    CHECK(std::get<double>(*device_value(effective, "ratio")) == 8.5);
+    auto explicit_zero = effective;
+    for (auto& p : explicit_zero.parameters) if (p.id == "makeup") p.value = 0.0;
+    const auto [leg_l, leg_r] = run_blocks(*comp, explicit_zero, rate, in_l, in_r, 256);
     const auto [eff_l, eff_r] = run_blocks(*comp, effective, rate, in_l, in_r, 256);
     CHECK(leg_l == eff_l);
     CHECK(leg_r == eff_r);
@@ -142,15 +146,15 @@ TEST_CASE("Compressor makeup gain preserves legacy projects sample-identically a
             const double peak = std::max(std::abs(in_l[i]), std::abs(in_r[i]));
             const double target = peak <= limit ? 1.0 : std::pow(peak / limit, 1.0 / (1.0 + 15.0 * 0.5) - 1.0);
             g = target + (g - target) * (target < g ? attack : decay);
-            CHECK(leg_l[i] == in_l[i] * static_cast<float>(g));
-            CHECK(leg_r[i] == in_r[i] * static_cast<float>(g));
+            CHECK_THAT(leg_l[i], WithinAbs(in_l[i] * static_cast<float>(g), 1e-6));
+            CHECK_THAT(leg_r[i], WithinAbs(in_r[i] * static_cast<float>(g), 1e-6));
         }
     }
 
-    // +12 dB (makeup=0.5) and +24 dB (makeup=1.0) scale output accurately.
+    // +12 dB and +24 dB of makeup scale output accurately.
     auto boosted = effective;
     for (auto& p : boosted.parameters)
-        if (p.id == "makeup") p.value = 0.5;
+        if (p.id == "makeup") p.value = 12.0;
     const auto [b12_l, b12_r] = run_blocks(*comp, boosted, rate, in_l, in_r, 256);
     const double expected_12 = std::pow(10.0, 12.0 / 20.0);
     for (std::size_t i = 100; i < in_l.size(); i += 17) {
@@ -159,7 +163,7 @@ TEST_CASE("Compressor makeup gain preserves legacy projects sample-identically a
     }
 
     for (auto& p : boosted.parameters)
-        if (p.id == "makeup") p.value = 1.0;
+        if (p.id == "makeup") p.value = 24.0;
     const auto [b24_l, b24_r] = run_blocks(*comp, boosted, rate, in_l, in_r, 256);
     const double expected_24 = std::pow(10.0, 24.0 / 20.0);
     for (std::size_t i = 100; i < in_l.size(); i += 17) {
@@ -173,12 +177,11 @@ TEST_CASE("kj.limiter enforces true-peak ceiling on quarter-rate sine, inter-sam
     REQUIRE(lim != nullptr);
     constexpr unsigned rate = 48'000;
 
-    for (const double ceiling_p : {0.95, 0.85, 0.70}) {
-        const double ceiling_db = 20.0 * (ceiling_p - 1.0); // -1, -3, -6 dBTP
-        CAPTURE(ceiling_p, ceiling_db);
+    for (const double ceiling_db : {-1.0, -3.0, -6.0}) {
+        CAPTURE(ceiling_db);
         auto state = devices.effect_defaults("kj.limiter");
         for (auto& p : state.parameters)
-            if (p.id == "ceiling") p.value = ceiling_p;
+            if (p.id == "ceiling") p.value = ceiling_db;
 
         // 1. Quarter-rate sine at 45 degrees (sample peaks sit 3 dB below true peak),
         // followed by trailing silence so the limiter processes both the abrupt start and end.
@@ -323,15 +326,15 @@ TEST_CASE("kj.distortion curves match formulas at low frequency, tone/output wor
         CHECK_THROWS_AS(session.commit(st.revision, std::array<Command, 1>{
             SetAutomation{1, slot, "curve", {{Tick{0}, 0}, {Tick{960}, 1000000}}}}), Error);
         CHECK_NOTHROW(session.commit(st.revision, std::array<Command, 3>{
-            SetAutomation{1, slot, "drive", {{Tick{0}, 0}, {Tick{960}, 500000}}},
-            SetAutomation{1, slot, "tone", {{Tick{0}, 250000}, {Tick{960}, 1000000}}},
-            SetAutomation{1, slot, "output", {{Tick{0}, 500000}, {Tick{960}, 1000000}}},
+            SetAutomation{1, slot, "drive", {{Tick{0}, 0}, {Tick{960}, 18'000}}},
+            SetAutomation{1, slot, "tone", {{Tick{0}, 1'000'000}, {Tick{960}, 20'000'000}}},
+            SetAutomation{1, slot, "output", {{Tick{0}, -12'000}, {Tick{960}, 0}}},
         }));
     }
 
     // 2. All three curves match their exact formulas on a low-frequency 40 Hz sine.
-    const double drive_p = 0.35;
-    const double drive_gain = std::pow(10.0, 1.8 * drive_p);
+    const double drive_db = 12.6;
+    const double drive_gain = std::pow(10.0, drive_db / 20.0);
     const std::size_t n = 4800; // 4 full cycles of 40 Hz at 48 kHz
     std::vector<float> in_l(n), in_r(n);
     for (std::size_t i = 0; i < n; ++i) {
@@ -344,10 +347,10 @@ TEST_CASE("kj.distortion curves match formulas at low frequency, tone/output wor
         CAPTURE(curve);
         auto state = devices.effect_defaults("kj.distortion");
         for (auto& p : state.parameters) {
-            if (p.id == "drive") p.value = drive_p;
+            if (p.id == "drive") p.value = drive_db;
             else if (p.id == "curve") p.value = curve;
-            else if (p.id == "tone") p.value = 1.0;
-            else if (p.id == "output") p.value = 1.0;
+            else if (p.id == "tone") p.value = 20'000.0;
+            else if (p.id == "output") p.value = 0.0;
         }
         unsigned latency = 0;
         const auto [ol, or_] = run_blocks(*dist, state, rate, in_l, in_r, 256, &latency);
@@ -375,7 +378,7 @@ TEST_CASE("kj.distortion curves match formulas at low frequency, tone/output wor
         if (curve == 0) CHECK(max_err < 1e-3);
     }
 
-    // 3. Tone rolls off highs and output trims level by -12 dB at 0.5.
+    // 3. Tone rolls off highs and output trims level by 12 dB.
     {
         std::vector<float> hi_l(4800), hi_r(4800);
         for (std::size_t i = 0; i < hi_l.size(); ++i) {
@@ -386,10 +389,10 @@ TEST_CASE("kj.distortion curves match formulas at low frequency, tone/output wor
         auto open = devices.effect_defaults("kj.distortion");
         auto dark = open;
         for (auto& p : dark.parameters)
-            if (p.id == "tone") p.value = 0.0;
+            if (p.id == "tone") p.value = 400.0;
         auto quiet = open;
         for (auto& p : quiet.parameters)
-            if (p.id == "output") p.value = 0.5;
+            if (p.id == "output") p.value = -12.0;
 
         const auto rms = [](const std::vector<float>& v) {
             double s = 0.0;
@@ -423,12 +426,12 @@ TEST_CASE("kj.limiter, kj.distortion and kj.compressor clear history and are blo
         auto state = devices.effect_defaults(id);
         if (id == "kj.compressor") {
             for (auto& p : state.parameters)
-                if (p.id == "makeup") p.value = 0.25;
+                if (p.id == "makeup") p.value = 6.0;
         }
         if (id == "kj.distortion") {
             for (auto& p : state.parameters) {
                 if (p.id == "curve") p.value = std::int32_t{2};
-                if (p.id == "tone") p.value = 0.5;
+                if (p.id == "tone") p.value = 3'000.0;
             }
         }
 

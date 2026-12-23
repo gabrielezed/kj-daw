@@ -1,6 +1,7 @@
 #include <kj/session.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <set>
@@ -569,15 +570,19 @@ struct Apply {
         if (instrument.type != cmd.type || !devices.resolve(instrument)) instrument = replacement;
     }
     void operator()(const RemoveInstrument& cmd) { get(project.tracks, cmd.track).instrument = audio_only_device; }
+    static void write_parameter(DeviceState& candidate, const ParameterDescriptor& descriptor, const auto& cmd) {
+        const auto value = cmd.quantity ? resolve_quantity(descriptor, *cmd.quantity) : cmd.value;
+        validate_parameter(descriptor, value);
+        const auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
+        if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = value;
+        else candidate.parameters.insert(position, {cmd.parameter, value});
+    }
     void operator()(const SetDeviceParameter& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
         auto candidate = devices.effective(instrument, deferred);
         if (!cmd.expected_type.empty() && candidate.type != cmd.expected_type)
             throw Error(ErrorCode::invalid, "Track has a different instrument type");
-        validate_parameter(devices.parameter(candidate, cmd.parameter), cmd.value);
-        auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
-        if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = cmd.value;
-        else candidate.parameters.insert(position, {cmd.parameter, cmd.value});
+        write_parameter(candidate, devices.parameter(candidate, cmd.parameter), cmd);
         instrument = devices.effective(candidate, deferred);
         defer(cmd.track);
     }
@@ -666,10 +671,7 @@ struct Apply {
     void operator()(const SetInsertParameter& cmd) {
         auto& slot = processor_slot(cmd.channel, cmd.slot);
         auto candidate = devices.effective_effect(slot.state, deferred);
-        validate_parameter(devices.effect_parameter(candidate, cmd.parameter), cmd.value);
-        auto position = std::ranges::lower_bound(candidate.parameters, cmd.parameter, {}, &DeviceParameter::id);
-        if (position != candidate.parameters.end() && position->id == cmd.parameter) position->value = cmd.value;
-        else candidate.parameters.insert(position, {cmd.parameter, cmd.value});
+        write_parameter(candidate, devices.effect_parameter(candidate, cmd.parameter), cmd);
         slot.state = devices.effective_effect(candidate, deferred);
         defer(cmd.channel, cmd.slot);
     }
@@ -700,7 +702,9 @@ struct Apply {
                 const auto found = std::ranges::find(provider->parameters, std::string_view(parameter), &ParameterDescriptor::id);
                 if (found == provider->parameters.end() || found->kind != ParameterKind::continuous || !found->automatable)
                     throw Error(ErrorCode::invalid, "This effect parameter is not automatable");
+                return {automation_encode(*found, found->minimum), automation_encode(*found, found->maximum)};
             }
+            return {0, automation_normalized};
         }
         return *range;
     }
@@ -715,7 +719,26 @@ struct Apply {
             previous = point.at;
         }
     }
-    void operator()(const SetAutomation& cmd) {
+    // The command with every quantity turned into the lane's integer value.
+    template<class Edit> Edit resolve_points(Edit cmd) {
+        if (cmd.quantities.empty()) return cmd;
+        automation_target_range(cmd.channel, cmd.slot, cmd.parameter);
+        constexpr ParameterDescriptor gain{"gain", "Gain", "dB", ParameterKind::continuous,
+                                           silent_gain / 100.0, max_gain / 100.0, 0.01, 0.0};
+        if (cmd.slot.value == 0 && cmd.parameter != "gain")
+            throw Error(ErrorCode::invalid, "This automation target takes no unit");
+        const auto& descriptor = cmd.slot.value == 0 ? gain :
+            devices.effect_parameter(get(chain(cmd.channel), cmd.slot).state, cmd.parameter);
+        for (const auto& item : cmd.quantities) {
+            const auto value = std::get<double>(resolve_quantity(descriptor, item.quantity));
+            cmd.points.at(item.index).value = cmd.slot.value == 0 ? static_cast<int>(std::lround(value * 100))
+                                                                  : automation_encode(descriptor, value);
+        }
+        cmd.quantities.clear();
+        return cmd;
+    }
+    void operator()(const SetAutomation& original) {
+        const auto cmd = resolve_points(original);
         auto& lanes = automation(cmd.channel);
         const auto existing = std::ranges::find_if(lanes, [&](const Automation& lane) {
             return lane.slot == cmd.slot && lane.parameter == cmd.parameter;
@@ -731,7 +754,8 @@ struct Apply {
         if (existing != lanes.end()) *existing = std::move(lane);
         else lanes.push_back(std::move(lane));
     }
-    void operator()(const AddAutomationPoints& cmd) {
+    void operator()(const AddAutomationPoints& original) {
+        const auto cmd = resolve_points(original);
         if (cmd.points.empty()) throw Error(ErrorCode::invalid, "Add automation points requires at least one point");
         const auto range = automation_target_range(cmd.channel, cmd.slot, cmd.parameter);
         check_automation_points(cmd.points, range, Tick{0}, Tick{max_tick});
@@ -781,7 +805,8 @@ struct Apply {
         if (updated.empty()) lanes.erase(existing);
         else existing->points = std::move(updated);
     }
-    void operator()(const ReplaceAutomationRange& cmd) {
+    void operator()(const ReplaceAutomationRange& original) {
+        const auto cmd = resolve_points(original);
         replace_automation_range(cmd.channel, cmd.slot, cmd.parameter, cmd.start, cmd.end, cmd.points);
     }
     void operator()(const RemoveAutomationRange& cmd) {
@@ -1044,6 +1069,29 @@ std::size_t estimated_bytes(const Project& project) {
 
 } // namespace
 
+bool upgrade_effects(Project& project, const DeviceCatalog& devices) {
+    bool changed = false;
+    const auto upgrade = [&](std::vector<Insert>& inserts, std::vector<Automation>& automation) {
+        for (auto& insert : inserts) {
+            const auto* provider = insert.state.type.empty() ? nullptr : devices.processor_effect(insert.state.type);
+            if (!provider || provider->schema == insert.state.schema || !provider->migrate) continue;
+            DeviceState next;
+            try { next = devices.effective_effect(insert.state); }
+            catch (const Error&) { continue; } // Stays as stored and reports its error where it is used.
+            for (auto& lane : automation)
+                if (lane.slot == insert.id)
+                    for (auto& point : lane.points)
+                        point.value = devices.effective_automation(insert.state, lane.parameter, point.value);
+            insert.state = std::move(next);
+            changed = true;
+        }
+    };
+    for (auto& track : project.tracks) upgrade(track.inserts, track.automation);
+    for (auto& group : project.groups) upgrade(group.inserts, group.automation);
+    upgrade(project.master_inserts, project.master_automation);
+    return changed;
+}
+
 Session::Session(Project project, const DeviceCatalog& devices, const MediaServices& media)
     : devices_(devices), media_(media) {
     validate(project);
@@ -1056,6 +1104,7 @@ Session::Session(Project project, const DeviceCatalog& devices, const MediaServi
     for (const auto& track : project.tracks) check_chain(track.inserts);
     for (const auto& group : project.groups) check_chain(group.inserts);
     check_chain(project.master_inserts);
+    upgrade_effects(project, devices_);
     state_ = {0, std::make_shared<const Project>(std::move(project))};
 }
 
@@ -1086,6 +1135,7 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     std::vector<SourceId> created_sources;
     std::vector<std::uint64_t> created_timing;
     std::vector<AudioAssetId> created_assets;
+    upgrade_effects(*candidate, devices_);
     Apply apply{*candidate, devices_, media_, created, created_sources, created_timing, created_assets, creation_limit};
     for (std::size_t i = 0; i < commands.size(); ++i) {
         try {
@@ -1176,6 +1226,7 @@ Snapshot Session::restore(Revision base, Steps& source, Steps& destination) {
     candidate->next_source_id = state_.project->next_source_id;
     candidate->next_timing_id = state_.project->next_timing_id;
     candidate->next_asset_id = state_.project->next_asset_id;
+    upgrade_effects(*candidate, devices_);
     remember(destination, state_.project, source.back().name);
     source.pop_back();
     state_ = {state_.revision + 1, std::move(candidate)};

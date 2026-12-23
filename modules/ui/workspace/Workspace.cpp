@@ -461,7 +461,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     fx_chain.open_editor = [this](std::uint64_t channel, SlotId slot) { show_fx_editor(channel, slot); };
     fx_chain.has_editor = [this](std::string_view type) {
         const auto* provider = state.devices.processor_effect(type);
-        return provider && editor_available && editor_factory && editor_available(provider);
+        return provider && ((editor_available && editor_factory && editor_available(provider)) || !provider->sparse_parameters);
     };
     fx_chain.scan = [this] { if (plugin_host.rescan) plugin_host.rescan(); else report("Plug-in scanning is not available in this build"); };
     fx_chain.report = [this](const juce::String& error) { report(error); };
@@ -2293,6 +2293,43 @@ void Workspace::refresh_fx() {
     }
 }
 
+EditorSession Workspace::descriptor_editor(
+    const InstrumentProvider& provider, const DeviceState& device, std::uint64_t channel, SlotId slot, std::uint64_t window_id) {
+    auto guard = juce::Component::SafePointer<Workspace>(this);
+    auto editor = std::make_unique<EffectEditor>(theme, provider,
+        [guard, window_id, channel, slot](const std::string& parameter, ParameterValue value) {
+            if (!guard || guard->fx_editor_id != window_id) return;
+            try {
+                const juce::ScopedValueSetter flag(guard->applying_fx, true);
+                const Command command{SetInsertParameter{channel, slot, parameter, value}};
+                guard->state.commit(std::span(&command, 1), guard->state.view.revision);
+            } catch (const std::exception& e) { guard->report(e.what()); }
+            // Shows the committed value again when the edit was refused.
+            const auto* updated = guard->find_insert(channel, slot);
+            if (!updated || !guard->fx_session.restore) return;
+            guard->fx_base = updated->state;
+            guard->fx_session.restore(guard->state.devices.effective_effect(updated->state));
+        });
+    editor->show(device);
+    EditorSession session;
+    session.restore = [view = juce::Component::SafePointer<EffectEditor>(editor.get())](const DeviceState& next) {
+        if (view) view->show(next);
+    };
+    session.dirty = [] { return false; }; // Every control commits at once.
+    session.phase = [] { return EditorPhase::open; };
+    session.front = [this] { if (fx_editor_window) fx_editor_window->toFront(true); };
+    session.end = [this] { fx_editor_window.reset(); };
+    auto window = std::make_unique<DeviceWindow>(juce::String(std::string(provider.name)), [guard, window_id] {
+        if (guard && guard->fx_editor_id == window_id) guard->close_fx_editor();
+    }, false);
+    window->setContentOwned(editor.release(), true);
+    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+    fx_editor_window = std::move(window);
+    fx_editor_window->setVisible(true);
+    fx_editor_window->toFront(true);
+    return session;
+}
+
 void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
     if (fx_session.phase && fx_owner == channel && fx_slot == slot_id && fx_session.phase() != EditorPhase::failed) {
         if (fx_session.phase() == EditorPhase::unresponsive) request_editor_close(true, true);
@@ -2305,12 +2342,15 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
     }
     close_fx_editor();
     const auto* slot = find_insert(channel, slot_id);
-    if (!slot || slot->state.type.empty() || !editor_factory) return;
+    if (!slot || slot->state.type.empty()) return;
     try {
         const auto device = state.devices.effective_effect(slot->state);
+        const auto* provider = state.devices.processor_effect(slot->type);
+        const bool original = editor_factory && editor_available && editor_available(provider);
+        if (!original && provider->sparse_parameters) return;
         auto guard = juce::Component::SafePointer<Workspace>(this);
         const auto window_id = ++fx_editor_id;
-        auto content = editor_factory(device, [guard, window_id, channel, slot_id](DeviceState next, std::optional<DeviceParameter>) {
+        auto content = !original ? descriptor_editor(*provider, device, channel, slot_id, window_id) : editor_factory(device, [guard, window_id, channel, slot_id](DeviceState next, std::optional<DeviceParameter>) {
             if (!guard || guard->fx_editor_id != window_id)
                 throw Error(ErrorCode::conflict, "This effect editor has expired");
             const auto* current = guard->find_insert(channel, slot_id);

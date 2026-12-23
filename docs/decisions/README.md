@@ -53,6 +53,7 @@
 | [ADR-050](0050-standard-midi-files.md) | Standard MIDI File import and export | Proposed, headless notes, tempo and meter implemented, MIDI-004 |
 | [ADR-051](0051-agent-save-and-export.md) | Save, Save As and WAV export requested by an agent and confirmed in KJ | Proposed, implemented, #78 |
 | [ADR-052](0052-named-sections.md) | Named sections, ranges by name and format 18 | Proposed, implemented, #82 |
+| [ADR-053](0053-device-parameters-in-real-units.md) | Device parameters and automation in real units, with conversion of saved projects | Proposed, implemented, #101 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

@@ -24,6 +24,10 @@ func TestV1Records(t *testing.T) {
 		{"automationPoints", []any{}, "none"},
 		{"automationPoints", []any{obj{"value": json.Number("-4"), "tick": json.Number("8")}}, "8:-4"},
 		{"automationPoints", []any{obj{"tick": json.Number("8")}}, ""},
+		{"automationPoints", []any{obj{"tick": json.Number("0"), "value": "200hz"}, obj{"tick": json.Number("8"), "value": "-6.5dB"}}, "0:200hz,8:-6.5dB"},
+		{"automationPoints", []any{obj{"tick": json.Number("0"), "value": "4:1"}}, "0:4:1"},
+		{"automationPoints", []any{obj{"tick": json.Number("0"), "value": "1hz,8:2"}}, ""},
+		{"automationPoints", []any{obj{"tick": json.Number("0"), "value": "loud"}}, ""},
 		{"keys", []any{}, "-"},
 		{"keys", []any{"track:7", "clip:4"}, "track:7,clip:4"},
 		{"keys", []any{"track:7,clip:4"}, ""},
@@ -69,7 +73,7 @@ func TestAutomationPointsSchema(t *testing.T) {
 	items := dict(s["items"])
 	props := dict(items["properties"])
 	if items["type"] != "object" || items["additionalProperties"] != false ||
-		dict(props["tick"])["type"] != "integer" || dict(props["value"])["type"] != "integer" {
+		dict(props["tick"])["type"] != "integer" || len(list(dict(props["value"])["type"])) != 2 {
 		t.Fatalf("unexpected automationPoints item schema: %#v", items)
 	}
 	req, _ := items["required"].([]string)

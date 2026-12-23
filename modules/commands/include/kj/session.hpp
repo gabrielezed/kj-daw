@@ -62,7 +62,14 @@ struct AssignInstrument { TrackId track; std::string type; };
 // Leaves the track without an instrument (audio_only_type); assign-instrument restores one.
 struct RemoveInstrument { TrackId track; };
 struct CheckpointDeviceState { TrackId track; DeviceState state; };
-struct SetDeviceParameter { TrackId track; std::string parameter; ParameterValue value; std::string expected_type{}; };
+// A quantity replaces `value` and resolves through the parameter's descriptor when the command applies (ADR-053).
+struct SetDeviceParameter {
+    TrackId track;
+    std::string parameter;
+    ParameterValue value;
+    std::string expected_type{};
+    std::optional<ParameterQuantity> quantity{};
+};
 struct ResetDeviceParameters { TrackId track; };
 struct SetTrackGain { TrackId track; int gain; };
 struct SetTrackPan { TrackId track; int pan; };
@@ -78,15 +85,42 @@ struct RemoveInsert { std::uint64_t channel; SlotId slot; };
 struct MoveInsert { std::uint64_t channel; SlotId slot; unsigned position; };
 struct BypassInsert { std::uint64_t channel; SlotId slot; bool bypass; };
 struct SetInsert { std::uint64_t channel; SlotId slot; int value; };
-struct SetInsertParameter { std::uint64_t channel; SlotId slot; std::string parameter; ParameterValue value; };
+struct SetInsertParameter {
+    std::uint64_t channel;
+    SlotId slot;
+    std::string parameter;
+    ParameterValue value;
+    std::optional<ParameterQuantity> quantity{};
+};
 struct CheckpointInsertState { std::uint64_t channel; SlotId slot; DeviceState state; };
 struct SetMasterGain { int gain; };
 // Replaces one automation lane of a channel (0 master, a group or a track). No points removes it.
-struct SetAutomation { std::uint64_t channel; SlotId slot; std::string parameter; std::vector<AutomationPoint> points; };
+// Replaces the value of the point at `index` when the command applies (ADR-053).
+struct AutomationQuantity { std::size_t index; ParameterQuantity quantity; };
+struct SetAutomation {
+    std::uint64_t channel;
+    SlotId slot;
+    std::string parameter;
+    std::vector<AutomationPoint> points;
+    std::vector<AutomationQuantity> quantities{};
+};
 // Adds or updates breakpoints in one lane without removing other ticks; creates the lane when absent.
-struct AddAutomationPoints { std::uint64_t channel; SlotId slot; std::string parameter; std::vector<AutomationPoint> points; };
+struct AddAutomationPoints {
+    std::uint64_t channel;
+    SlotId slot;
+    std::string parameter;
+    std::vector<AutomationPoint> points;
+    std::vector<AutomationQuantity> quantities{};
+};
 // Replaces breakpoints in the half-open tick range [start, end) of one lane; empty points clear the range and remove an empty lane.
-struct ReplaceAutomationRange { std::uint64_t channel; SlotId slot; std::string parameter; Tick start, end; std::vector<AutomationPoint> points; };
+struct ReplaceAutomationRange {
+    std::uint64_t channel;
+    SlotId slot;
+    std::string parameter;
+    Tick start, end;
+    std::vector<AutomationPoint> points;
+    std::vector<AutomationQuantity> quantities{};
+};
 // Removes breakpoints in the half-open tick range [start, end) of one lane; removes the lane when no points remain.
 struct RemoveAutomationRange { std::uint64_t channel; SlotId slot; std::string parameter; Tick start, end; };
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
@@ -214,6 +248,10 @@ struct MediaServices {
     std::function<DerivedAudio(const Project&, std::span<const AudioRegion>)> glue;
 };
 inline const MediaServices no_media_services{};
+
+// Moves processor inserts stored with an older provider schema, and their automation, to the registered
+// one. Sessions do this on open and on every edit; other readers of a file call it after loading (ADR-053).
+bool upgrade_effects(Project&, const DeviceCatalog&);
 
 class Session {
 public:
