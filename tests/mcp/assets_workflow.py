@@ -52,7 +52,7 @@ async def sampler_configuration(tool, measure, base, provider, binding, assets):
     loop_first, loop_last = frames // 4, frames // 2
     wanted = {
         "start": position(first), "end": position(last), "fade-in": 2, "fade-out": 3, "reverse": True,
-        "root": 57, "tune": 3, "fine": -25, "keytrack": False, "mode": 2,
+        "root": 57, "tune": 3, "fine": -25, "bend-range": 12, "keytrack": False, "mode": 2,
         "loop-start": position(loop_first), "loop-end": position(loop_last), "crossfade": 5, "slices": 4,
         "attack": 10, "decay": 20, "sustain": 50.0, "release": 40, "level": -3.0, "velocity": 50, "interpolation": 0,
         "velocity-slices": False, "stereo": False,
@@ -251,6 +251,7 @@ async def routing_entities(tool, base, track):
         op("inserts.add", channel="0", type="kj.drive", value=150),
         op("automation.set", channel=track, slot="0", parameter="gain",
            points=[{"tick": 0, "value": -300}, {"tick": 960, "value": 0}]),
+        op("devices.assign-instrument", track=child, type="kj.poly-synth"),
         op("automation.set", channel=child, slot="0", parameter="instrument:attack",
            points=[{"tick": 0, "value": "5ms"}, {"tick": 960, "value": 40000, "curve": 30}]),
         op("sources.set-control", source=source, control="pitch-bend",
