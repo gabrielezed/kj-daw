@@ -456,4 +456,16 @@ std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& c
     return std::pair{-max_automation_value, max_automation_value};
 }
 
+double automation_value(const Automation& lane, Tick at, ParameterScale scale, double low, double high) noexcept {
+    const auto& points = lane.points;
+    if (points.empty()) return 0;
+    const auto next = std::ranges::upper_bound(points, at.value, {}, [](const AutomationPoint& p) { return p.at.value; });
+    if (next == points.begin()) return points.front().value;
+    if (next == points.end()) return points.back().value;
+    const auto& before = *std::prev(next);
+    const auto t = static_cast<double>(at.value - before.at.value) / static_cast<double>(next->at.value - before.at.value);
+    const auto a = scale_position(scale, low, high, before.value), b = scale_position(scale, low, high, next->value);
+    return scale_value(scale, low, high, a + automation_progress(before.curve, t) * (b - a));
+}
+
 } // namespace kj
