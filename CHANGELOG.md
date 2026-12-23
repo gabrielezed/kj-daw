@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- INST-003 (#112, round 1): added `kj.wave-synth` (Wave Synth), a retained polyphonic wavetable synthesizer (`providers/native/wave_synth/`) with 110 parameters, 24-level band-limited tables, 3 oscillators (Sine, Triangle, Saw, Pulse, User morph Sine→Saw) with up to 8-voice unison, phase modulation (3→2, 3→1, 2→1), sub, colored noise, Padé drive, trapezoidal SVF (Low 12/24, Band 12, High 12, Notch), 3 exponential envelopes, 2 free/tempo-synced LFOs, an 8-slot modulation matrix, Poly/Mono/Legato modes with glide, lock-free live parameter delivery (`deliver()`), standalone benchmark `kj-wave-synth-bench`, and the H1 x64 MXCSR FTZ/DAZ subnormal guard in `mix_stereo_impl`. See [Wave Synth](docs/engineering/native-wave-synth.md) and `tests/fixtures/wave-synth-showcase.kj`. Custom user-wave operations (Task 6 / G4) and host continuity/scales/automation (H2–H6) remain open.
+
 - #79 (partial): `analysis.submit` and `kj_analyze_audio` accept `events`, which adds the frame and tick of each attack found by `onsets` and `transients` (`--events` in `kj-headless`), so an agent can compare what sounds with the written notes. Analyzer discovery reports `reportsEvents` and `maxEvents`.
 
 - #96: a pending connection or audio import request shows a button in the footer that opens its approval dialog, and waits five minutes instead of one. `session.disconnect` (`kj_disconnect`) withdraws a pending request and frees the pairing slot at once. `kj-mcp` accepts the window the desktop reports; update the worker together with KJ, because earlier workers accept only 60 seconds.

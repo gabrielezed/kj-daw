@@ -82,7 +82,7 @@ target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp 
     providers/native/wave_synth/control.cpp providers/native/wave_synth/engine.cpp)
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
-target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_limiter kj_distortion)
+target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_wave_synth kj_drive kj_mix kj_limiter kj_distortion)
 kj_configure(kj_application_devices)
 add_library(kj_media_services STATIC apps/composition/media_services.cpp)
 target_include_directories(kj_media_services PUBLIC apps/composition/include)

@@ -50,13 +50,12 @@ inline void osc_one_tap_add(const TableLevel& level, std::uint32_t* phases, cons
 
 inline void osc_one_tap_pm_add(const TableLevel& level, std::uint32_t* phases, const std::uint32_t* incs,
                                const float* gain_l, const float* gain_r, int copies, float mono_norm,
-                               const float* pm_cycles, float* out_l, float* out_r, float* out_mono,
+                               const std::uint32_t* pm_offsets, float* out_l, float* out_r, float* out_mono,
                                std::size_t n) noexcept {
     const float* samples = level.samples;
     const std::uint32_t shift = 32u - level.log2_size;
     const std::uint32_t mask = (1u << shift) - 1u;
     const float inv_scale = 1.0f / static_cast<float>(1u << shift);
-    constexpr double cycles_to_u32 = 4294967296.0;
 
     for (int c = 0; c < copies; ++c) {
         std::uint32_t ph = phases[c];
@@ -65,9 +64,7 @@ inline void osc_one_tap_pm_add(const TableLevel& level, std::uint32_t* phases, c
         const float gr = gain_r[c];
         if (out_mono) {
             for (std::size_t i = 0; i < n; ++i) {
-                const auto pm_off = static_cast<std::uint32_t>(static_cast<std::int64_t>(
-                    static_cast<double>(pm_cycles[i]) * cycles_to_u32));
-                const std::uint32_t p = ph + pm_off;
+                const std::uint32_t p = ph + pm_offsets[i];
                 const std::uint32_t idx = p >> shift;
                 const float frac = static_cast<float>(p & mask) * inv_scale;
                 const float s = samples[idx] + (samples[idx + 1u] - samples[idx]) * frac;
@@ -78,9 +75,7 @@ inline void osc_one_tap_pm_add(const TableLevel& level, std::uint32_t* phases, c
             }
         } else {
             for (std::size_t i = 0; i < n; ++i) {
-                const auto pm_off = static_cast<std::uint32_t>(static_cast<std::int64_t>(
-                    static_cast<double>(pm_cycles[i]) * cycles_to_u32));
-                const std::uint32_t p = ph + pm_off;
+                const std::uint32_t p = ph + pm_offsets[i];
                 const std::uint32_t idx = p >> shift;
                 const float frac = static_cast<float>(p & mask) * inv_scale;
                 const float s = samples[idx] + (samples[idx + 1u] - samples[idx]) * frac;
@@ -147,13 +142,12 @@ inline void osc_pulse_add(const TableLevel& saw_level, std::uint32_t* phases, co
 
 inline void osc_pulse_pm_add(const TableLevel& saw_level, std::uint32_t* phases, const std::uint32_t* incs,
                              const float* gain_l, const float* gain_r, int copies, float mono_norm,
-                             std::uint32_t width_offset, const float* pm_cycles,
+                             std::uint32_t width_offset, const std::uint32_t* pm_offsets,
                              float* out_l, float* out_r, float* out_mono, std::size_t n) noexcept {
     const float* samples = saw_level.samples;
     const std::uint32_t shift = 32u - saw_level.log2_size;
     const std::uint32_t mask = (1u << shift) - 1u;
     const float inv_scale = 1.0f / static_cast<float>(1u << shift);
-    constexpr double cycles_to_u32 = 4294967296.0;
 
     for (int c = 0; c < copies; ++c) {
         std::uint32_t ph = phases[c];
@@ -161,9 +155,7 @@ inline void osc_pulse_pm_add(const TableLevel& saw_level, std::uint32_t* phases,
         const float gl = gain_l[c];
         const float gr = gain_r[c];
         for (std::size_t i = 0; i < n; ++i) {
-            const auto pm_off = static_cast<std::uint32_t>(static_cast<std::int64_t>(
-                static_cast<double>(pm_cycles[i]) * cycles_to_u32));
-            const std::uint32_t p0 = ph + pm_off;
+            const std::uint32_t p0 = ph + pm_offsets[i];
             const std::uint32_t idx0 = p0 >> shift;
             const float frac0 = static_cast<float>(p0 & mask) * inv_scale;
             const float s0 = samples[idx0] + (samples[idx0 + 1u] - samples[idx0]) * frac0;
@@ -225,7 +217,7 @@ inline void osc_morph_add(const TableLevel& level_a, const TableLevel& level_b, 
 inline void osc_morph_pm_add(const TableLevel& level_a, const TableLevel& level_b, float blend,
                              std::uint32_t* phases, const std::uint32_t* incs,
                              const float* gain_l, const float* gain_r, int copies, float mono_norm,
-                             const float* pm_cycles, float* out_l, float* out_r, float* out_mono,
+                             const std::uint32_t* pm_offsets, float* out_l, float* out_r, float* out_mono,
                              std::size_t n) noexcept {
     const float* sa = level_a.samples;
     const float* sb = level_b.samples;
@@ -237,7 +229,6 @@ inline void osc_morph_pm_add(const TableLevel& level_a, const TableLevel& level_
     const float inv_b = 1.0f / static_cast<float>(1u << shift_b);
     const float wa = 1.0f - blend;
     const float wb = blend;
-    constexpr double cycles_to_u32 = 4294967296.0;
 
     for (int c = 0; c < copies; ++c) {
         std::uint32_t ph = phases[c];
@@ -245,9 +236,7 @@ inline void osc_morph_pm_add(const TableLevel& level_a, const TableLevel& level_
         const float gl = gain_l[c];
         const float gr = gain_r[c];
         for (std::size_t i = 0; i < n; ++i) {
-            const auto pm_off = static_cast<std::uint32_t>(static_cast<std::int64_t>(
-                static_cast<double>(pm_cycles[i]) * cycles_to_u32));
-            const std::uint32_t p = ph + pm_off;
+            const std::uint32_t p = ph + pm_offsets[i];
             const std::uint32_t ia = p >> shift_a;
             const float fa = static_cast<float>(p & mask_a) * inv_a;
             const float va = sa[ia] + (sa[ia + 1u] - sa[ia]) * fa;

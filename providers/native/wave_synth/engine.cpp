@@ -8,6 +8,7 @@ namespace kj::native::wave_synth_detail {
 namespace {
 
 inline constexpr float inv_sqrt2 = 0.7071067811865475244f;
+inline constexpr float sqrt2 = 1.4142135623730950488f;
 
 inline float midi_note_to_hz(float note_st) noexcept {
     return 440.0f * std::exp2((note_st - 69.0f) * (1.0f / 12.0f));
@@ -22,7 +23,6 @@ inline void constant_power_pan(float pan, float& gain_l, float& gain_r) noexcept
 
 inline float noise_color_coeff(float color, unsigned rate) noexcept {
     if (color <= 0.0f || rate == 0u) return 1.0f;
-    // Log sweep from 20 kHz (white) down to 200 Hz (dark)
     const double fc = 20000.0 * std::pow(200.0 / 20000.0, static_cast<double>(std::clamp(color, 0.0f, 1.0f)));
     const double a = 1.0 - std::exp(-2.0 * std::numbers::pi * fc / static_cast<double>(rate));
     return static_cast<float>(std::clamp(a, 0.0001, 1.0));
@@ -58,7 +58,6 @@ kernels::SvfCoeffs Engine::compute_svf_coeffs(FilterType type, float cutoff_hz, 
         c.m0 = 0.0f; c.m1 = 0.0f; c.m2 = 1.0f;
         break;
     case FilterType::band_12:
-        // Unity gain at peak: k * v1 has |H(j*wc)| = 1.0 for every Q.
         c.m0 = 0.0f; c.m1 = k; c.m2 = 0.0f;
         break;
     case FilterType::high_12:
@@ -76,7 +75,10 @@ void Engine::prepare(unsigned rate, std::span<const WaveTables> waves) {
     wave_count_ = std::min(waves.size(), max_wave_slots);
     for (std::size_t i = 0; i < wave_count_; ++i) waves_[i] = waves[i];
     user_wave_count_ = wave_count_ > 3u ? (wave_count_ - 3u) : 0u;
-    compile_patch();
+    compile_patch(patch_, compiled_);
+    smooth_output_gain_.snap(patch_.output_gain);
+    smooth_cutoff_hz_.snap(patch_.filter.cutoff_hz);
+    for (std::size_t i = 0; i < osc_count; ++i) smooth_osc_pan_[i].snap(patch_.osc[i].pan);
     reset();
 }
 
@@ -84,10 +86,67 @@ void Engine::set_patch(const Patch& patch) noexcept {
     const bool mode_or_voices_changed =
         (patch.play_mode != patch_.play_mode) || (patch.voices != patch_.voices);
     patch_ = patch;
-    compile_patch();
+    compile_patch(patch_, compiled_);
+    smooth_output_gain_.snap(patch_.output_gain);
+    smooth_cutoff_hz_.snap(patch_.filter.cutoff_hz);
+    for (std::size_t i = 0; i < osc_count; ++i) smooth_osc_pan_[i].snap(patch_.osc[i].pan);
+    patch_xfade_remaining_ = 0;
     if (mode_or_voices_changed) {
         const auto actions = allocator_.configure(patch_.play_mode, patch_.voices);
         apply_actions(actions, 0, 120000, control_tick_frames);
+    }
+}
+
+void Engine::set_patch_live(const Patch& next) noexcept {
+    if (active_count_ == 0u) {
+        set_patch(next);
+        return;
+    }
+
+    const Patch prev = patch_;
+    const bool mode_or_voices_changed =
+        (next.play_mode != prev.play_mode) || (next.voices != prev.voices);
+
+    bool discrete_changed = (next.filter.type != prev.filter.type);
+    for (std::size_t i = 0; i < osc_count; ++i) {
+        if (next.osc[i].on != prev.osc[i].on || next.osc[i].wave != prev.osc[i].wave)
+            discrete_changed = true;
+    }
+
+    if (discrete_changed) {
+        xfade_old_patch_ = prev;
+        xfade_old_compiled_ = compiled_;
+        patch_xfade_remaining_ = patch_xfade_frames;
+        for (std::size_t k = 0; k < active_count_; ++k) {
+            Voice& v = voices_[active_list_[k]];
+            v.xfade_svf1_l = v.svf1_l;
+            v.xfade_svf1_r = v.svf1_r;
+            v.xfade_svf2_l = v.svf2_l;
+            v.xfade_svf2_r = v.svf2_r;
+            if (next.filter.type != prev.filter.type) {
+                v.svf1_l = {};
+                v.svf1_r = {};
+                v.svf2_l = {};
+                v.svf2_r = {};
+                v.filter_initialized = false;
+            }
+        }
+    }
+
+    const std::uint32_t smooth_5ms = std::max<std::uint32_t>(
+        16u, static_cast<std::uint32_t>(std::llround(0.005 * static_cast<double>(rate_))));
+    if (next.output_gain != prev.output_gain) smooth_output_gain_.ramp_to(next.output_gain, smooth_5ms);
+    if (next.filter.cutoff_hz != prev.filter.cutoff_hz) smooth_cutoff_hz_.ramp_to(next.filter.cutoff_hz, smooth_5ms);
+    for (std::size_t i = 0; i < osc_count; ++i) {
+        if (next.osc[i].pan != prev.osc[i].pan) smooth_osc_pan_[i].ramp_to(next.osc[i].pan, smooth_5ms);
+    }
+
+    patch_ = next;
+    compile_patch(patch_, compiled_);
+
+    if (mode_or_voices_changed) {
+        const auto actions = allocator_.configure(patch_.play_mode, patch_.voices);
+        apply_actions(actions, expected_next_frame_, 120000, control_tick_frames);
     }
 }
 
@@ -98,17 +157,25 @@ void Engine::reset() noexcept {
     active_count_ = 0;
     last_mono_pitch_st_ = 60.0f;
     has_last_mono_pitch_ = false;
+    shared_lfo_[0].reset_shared(0u);
+    shared_lfo_[1].reset_shared(1u);
+    shared_lfo_rate_mod_.fill(0.0f);
+    shared_lfo_anchored_ = false;
+    expected_next_frame_ = 0;
+    patch_xfade_remaining_ = 0;
+    smooth_output_gain_.snap(patch_.output_gain);
+    smooth_cutoff_hz_.snap(patch_.filter.cutoff_hz);
+    for (std::size_t i = 0; i < osc_count; ++i) smooth_osc_pan_[i].snap(patch_.osc[i].pan);
 }
 
-void Engine::compile_patch() noexcept {
-    CompiledPatch cp{};
+void Engine::compile_patch(const Patch& src, CompiledPatch& cp) const noexcept {
+    cp = CompiledPatch{};
     cp.all_sources_mono = true;
 
-    // Render order is 3, 2, 1 (indices 2, 1, 0) so modulators precede carriers.
     int order_n = 0;
     for (int idx = static_cast<int>(osc_count) - 1; idx >= 0; --idx) {
         const auto u_idx = static_cast<std::size_t>(idx);
-        const OscPatch& op = patch_.osc[u_idx];
+        const OscPatch& op = src.osc[u_idx];
         CompiledOsc& co = cp.osc[u_idx];
         co.enabled = op.on;
         if (!op.on) continue;
@@ -130,6 +197,8 @@ void Engine::compile_patch() noexcept {
             const float copy_pan = std::clamp(op.pan + pos * op.spread, -1.0f, 1.0f);
             float gl = 0.0f, gr = 0.0f;
             constant_power_pan(copy_pan, gl, gr);
+            co.base_pan_l[static_cast<std::size_t>(c)] = gl;
+            co.base_pan_r[static_cast<std::size_t>(c)] = gr;
             co.base_gain_l[static_cast<std::size_t>(c)] = op.level * co.unison_norm * gl;
             co.base_gain_r[static_cast<std::size_t>(c)] = op.level * co.unison_norm * gr;
             if (std::abs(gl - gr) > 1e-6f) co.is_mono = false;
@@ -138,24 +207,40 @@ void Engine::compile_patch() noexcept {
     }
     cp.active_osc_count = order_n;
 
-    cp.has_sub = patch_.sub.level > 0.0f;
-    cp.sub_direct = patch_.sub.direct;
-    cp.has_noise = patch_.noise.level > 0.0f;
-    cp.noise_lp_coeff = noise_color_coeff(patch_.noise.color, rate_);
-    cp.has_drive = patch_.filter.drive_db > 0.0f;
-    cp.drive_gain = cp.has_drive ? std::pow(10.0f, patch_.filter.drive_db / 20.0f) : 1.0f;
-    cp.filter_type = patch_.filter.type;
-    cp.filter_q = resonance_to_q(patch_.filter.resonance);
+    cp.has_sub = src.sub.level > 0.0f;
+    cp.sub_direct = src.sub.direct;
+    cp.has_noise = src.noise.level > 0.0f;
+    cp.noise_lp_coeff = noise_color_coeff(src.noise.color, rate_);
+    cp.has_drive = src.filter.drive_db > 0.0f;
+    cp.drive_gain = cp.has_drive ? std::pow(10.0f, src.filter.drive_db / 20.0f) : 1.0f;
+    cp.filter_type = src.filter.type;
+    cp.filter_q = resonance_to_q(src.filter.resonance);
     cp.hz_to_phase_inc = 4294967296.0 / static_cast<double>(rate_ > 0u ? rate_ : 48000u);
+    cp.has_pm = (src.pm_3_2 > 0.0f || src.pm_3_1 > 0.0f || src.pm_2_1 > 0.0f);
 
     cp.route_count = 0;
-    for (const auto& slot : patch_.mod) {
-        if (slot.source != ModSource::off && slot.amount != 0.0f) {
-            cp.routes[cp.route_count++] = CompiledRoute{slot.source, slot.target, slot.amount};
+    for (const auto& slot : src.mod) {
+        if (slot.source == ModSource::off || slot.amount == 0.0f) continue;
+        cp.routes[cp.route_count++] = CompiledRoute{slot.source, slot.target, slot.amount};
+        switch (slot.target) {
+        case ModTarget::osc1_level: cp.has_osc_level_mod[0] = true; break;
+        case ModTarget::osc2_level: cp.has_osc_level_mod[1] = true; break;
+        case ModTarget::osc3_level: cp.has_osc_level_mod[2] = true; break;
+        case ModTarget::osc1_shape: cp.has_osc_shape_mod[0] = true; break;
+        case ModTarget::osc2_shape: cp.has_osc_shape_mod[1] = true; break;
+        case ModTarget::osc3_shape: cp.has_osc_shape_mod[2] = true; break;
+        case ModTarget::all_detune: cp.has_detune_mod = true; break;
+        case ModTarget::pm_3_2:
+        case ModTarget::pm_3_1:
+        case ModTarget::pm_2_1: cp.has_pm = true; break;
+        case ModTarget::filter_resonance: cp.has_res_mod = true; break;
+        case ModTarget::pan: cp.has_pan_mod = true; break;
+        case ModTarget::amplitude: cp.has_amp_mod = true; break;
+        case ModTarget::lfo1_rate: cp.has_lfo_rate_mod[0] = true; break;
+        case ModTarget::lfo2_rate: cp.has_lfo_rate_mod[1] = true; break;
+        default: break;
         }
     }
-
-    compiled_ = cp;
 }
 
 void Engine::rebuild_active_list() noexcept {
@@ -165,8 +250,38 @@ void Engine::rebuild_active_list() noexcept {
     }
 }
 
-void Engine::retire_finished_voices() noexcept {
-    // Kept for helper parity; process() calls retire_finished_voices_at(bool tick_boundary).
+void Engine::begin_glide(Voice& v, unsigned next_pitch, bool glide) noexcept {
+    v.target_pitch_st = static_cast<float>(next_pitch);
+    const std::uint64_t glide_frames =
+        (glide && patch_.glide_ms > 0.0f)
+            ? static_cast<std::uint64_t>(std::llround(static_cast<double>(patch_.glide_ms) *
+                                                      static_cast<double>(rate_) / 1000.0))
+            : 0ull;
+    if (glide_frames > 0u) {
+        v.glide_start_st = v.current_pitch_st;
+        v.glide_total_frames = glide_frames;
+        v.glide_elapsed_frames = 0;
+    } else {
+        v.glide_start_st = v.target_pitch_st;
+        v.current_pitch_st = v.target_pitch_st;
+        v.glide_total_frames = 0;
+        v.glide_elapsed_frames = 0;
+    }
+    last_mono_pitch_st_ = v.target_pitch_st;
+    has_last_mono_pitch_ = true;
+}
+
+void Engine::advance_voice_glide(Voice& v, std::uint64_t frames) noexcept {
+    if (v.glide_total_frames == 0u) return;
+    v.glide_elapsed_frames += frames;
+    if (v.glide_elapsed_frames >= v.glide_total_frames) {
+        v.current_pitch_st = v.target_pitch_st;
+        v.glide_total_frames = 0;
+        v.glide_elapsed_frames = 0;
+    } else {
+        const float u = static_cast<float>(v.glide_elapsed_frames) / static_cast<float>(v.glide_total_frames);
+        v.current_pitch_st = v.glide_start_st + (v.target_pitch_st - v.glide_start_st) * u;
+    }
 }
 
 void Engine::start_voice(std::uint32_t slot, unsigned pitch, unsigned velocity,
@@ -180,10 +295,9 @@ void Engine::start_voice(std::uint32_t slot, unsigned pitch, unsigned velocity,
     const float s = patch_.amp_velocity;
     v.velocity_gain = 1.0f - s + s * (static_cast<float>(velocity) / 127.0f);
     v.note_random = SeededRandom::for_note(abs_frame, pitch, 1u).next_bipolar();
-    v.target_pitch_st = static_cast<float>(pitch);
-    v.current_pitch_st = (glide && has_last_mono_pitch_) ? last_mono_pitch_st_ : v.target_pitch_st;
-    last_mono_pitch_st_ = v.target_pitch_st;
-    has_last_mono_pitch_ = true;
+
+    v.current_pitch_st = (glide && has_last_mono_pitch_) ? last_mono_pitch_st_ : static_cast<float>(pitch);
+    begin_glide(v, pitch, glide && has_last_mono_pitch_);
 
     for (std::size_t oi = 0; oi < osc_count; ++oi) {
         const OscPatch& op = patch_.osc[oi];
@@ -207,8 +321,10 @@ void Engine::start_voice(std::uint32_t slot, unsigned pitch, unsigned velocity,
     v.env3.trigger(false, false);
     v.lfo[0].reset_per_note(abs_frame, pitch, 0u);
     v.lfo[1].reset_per_note(abs_frame, pitch, 1u);
-
+    v.lfo_rate_mod.fill(0.0f);
+    v.lfo_last_adv_age.fill(0u);
     v.filter_initialized = false;
+    v.level_idx_initialized = false;
 }
 
 void Engine::apply_actions(const VoiceActionList& actions, std::uint64_t abs_frame,
@@ -232,7 +348,7 @@ void Engine::apply_actions(const VoiceActionList& actions, std::uint64_t abs_fra
             break;
         case VoiceActionKind::start:
             start_voice(act.slot, act.pitch, act.velocity, abs_frame, act.glide);
-            compute_voice_control(v, frames_to_next_tick, milli_bpm, true);
+            compute_voice_control(v, abs_frame, frames_to_next_tick, milli_bpm, true);
             list_dirty = true;
             break;
         case VoiceActionKind::retrigger_mono:
@@ -242,30 +358,24 @@ void Engine::apply_actions(const VoiceActionList& actions, std::uint64_t abs_fra
                 const float s = patch_.amp_velocity;
                 v.velocity_gain = 1.0f - s + s * (static_cast<float>(act.velocity) / 127.0f);
             }
-            v.target_pitch_st = static_cast<float>(act.pitch);
-            if (!act.glide) v.current_pitch_st = v.target_pitch_st;
-            last_mono_pitch_st_ = v.target_pitch_st;
-            has_last_mono_pitch_ = true;
+            begin_glide(v, act.pitch, act.glide);
             v.amp_env.trigger(true, true);
             v.env2.trigger(true, false);
             v.env3.trigger(true, false);
-            compute_voice_control(v, frames_to_next_tick, milli_bpm, false);
+            compute_voice_control(v, abs_frame, frames_to_next_tick, milli_bpm, false);
             break;
         case VoiceActionKind::change_pitch:
             v.pitch = act.pitch;
             v.velocity = act.velocity;
-            v.target_pitch_st = static_cast<float>(act.pitch);
-            if (!act.glide) v.current_pitch_st = v.target_pitch_st;
-            last_mono_pitch_st_ = v.target_pitch_st;
-            has_last_mono_pitch_ = true;
-            compute_voice_control(v, frames_to_next_tick, milli_bpm, false);
+            begin_glide(v, act.pitch, act.glide);
+            compute_voice_control(v, abs_frame, frames_to_next_tick, milli_bpm, false);
             break;
         case VoiceActionKind::release:
             if (v.active && !v.fading) {
                 v.amp_env.release(patch_.amp, rate_);
                 v.env2.release(patch_.env2, rate_);
                 v.env3.release(patch_.env3, rate_);
-                compute_voice_control(v, frames_to_next_tick, milli_bpm, false);
+                compute_voice_control(v, abs_frame, frames_to_next_tick, milli_bpm, false);
             }
             break;
         }
@@ -273,11 +383,12 @@ void Engine::apply_actions(const VoiceActionList& actions, std::uint64_t abs_fra
     if (list_dirty) rebuild_active_list();
 }
 
-void Engine::compute_voice_control(Voice& v, std::size_t span_frames, unsigned /*milli_bpm*/, bool snap_filter) noexcept {
+void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_t span_frames,
+                                   unsigned milli_bpm, bool snap_filter) noexcept {
     const std::size_t span = span_frames > 0u ? span_frames : control_tick_frames;
     const float inv_span = 1.0f / static_cast<float>(span);
 
-    // Peek envelope values at the end of this tick window without mutating the voice's live envelopes.
+    // Peek envelope values at the end of this tick window without mutating live envelopes.
     const float amp_start = v.amp_env.evaluate(patch_.amp, rate_);
     Envelope amp_peek = v.amp_env;
     const float amp_end = amp_peek.advance(span, patch_.amp, rate_);
@@ -285,34 +396,154 @@ void Engine::compute_voice_control(Voice& v, std::size_t span_frames, unsigned /
     Envelope env2_peek = v.env2;
     const float env2_end = env2_peek.advance(span, patch_.env2, rate_);
 
-    const float base_pitch_st = v.current_pitch_st + patch_.tune_ct * 0.01f;
+    // Evaluate modulation matrix only when active routes exist.
+    std::array<float, 20> mod{};
+    if (compiled_.route_count > 0u) {
+        Envelope env3_peek = v.env3;
+        const float env3_end = env3_peek.advance(span, patch_.env3, rate_);
+
+        // Update per-note LFOs deterministically using exact integer age_frames delta since last control update.
+        std::array<float, lfo_count> lfo_val{};
+        for (std::size_t li = 0; li < lfo_count; ++li) {
+            const LfoPatch& lp = patch_.lfo[li];
+            if (lp.scope == LfoScope::shared) {
+                if (!compiled_.has_lfo_rate_mod[li] && !lp.sync) {
+                    lfo_val[li] = Lfo::evaluate_shared_stateless(abs_frame, 0, lp, rate_, li);
+                } else {
+                    lfo_val[li] = shared_lfo_[li].value(lp, rate_);
+                }
+            } else {
+                const std::uint64_t delta = v.lfo[li].age_frames - v.lfo_last_adv_age[li];
+                if (compiled_.has_lfo_rate_mod[li]) {
+                    if (delta > 0u) {
+                        const double hz = lfo_frequency_hz(lp, milli_bpm, v.lfo_rate_mod[li]);
+                        v.lfo[li].cycles += (static_cast<double>(delta) / static_cast<double>(rate_)) * hz;
+                        v.lfo_last_adv_age[li] = v.lfo[li].age_frames;
+                    }
+                } else {
+                    const double hz = lfo_frequency_hz(lp, milli_bpm, 0.0f);
+                    v.lfo[li].cycles = (static_cast<double>(v.lfo[li].age_frames) / static_cast<double>(rate_)) * hz;
+                    v.lfo_last_adv_age[li] = v.lfo[li].age_frames;
+                }
+                lfo_val[li] = v.lfo[li].value(lp, rate_);
+            }
+        }
+
+        const std::array<float, 8> src{
+            0.0f,                                        // Off
+            env2_end,                                    // Env 2 [0, 1]
+            env3_end,                                    // Env 3 [0, 1]
+            lfo_val[0],                                  // LFO 1 [-1, 1]
+            lfo_val[1],                                  // LFO 2 [-1, 1]
+            static_cast<float>(v.velocity) / 127.0f,     // Velocity [0, 1]
+            (v.current_pitch_st - 60.0f) / 60.0f,        // Key = (pitch - 60) / 60
+            v.note_random,                               // Random [-1, 1]
+        };
+
+        for (std::size_t r = 0; r < compiled_.route_count; ++r) {
+            const auto& route = compiled_.routes[r];
+            mod[static_cast<std::size_t>(route.target)] += src[static_cast<std::size_t>(route.source)] * route.amount;
+        }
+
+        v.lfo_rate_mod[0] = std::clamp(mod[static_cast<std::size_t>(ModTarget::lfo1_rate)] * 4.0f, -4.0f, 4.0f);
+        v.lfo_rate_mod[1] = std::clamp(mod[static_cast<std::size_t>(ModTarget::lfo2_rate)] * 4.0f, -4.0f, 4.0f);
+        shared_lfo_rate_mod_[0] = v.lfo_rate_mod[0];
+        shared_lfo_rate_mod_[1] = v.lfo_rate_mod[1];
+    }
+
+    const float all_pitch_mod = std::clamp(mod[static_cast<std::size_t>(ModTarget::all_pitch)] * 24.0f, -24.0f, 24.0f);
+    const float base_pitch_st = v.current_pitch_st + patch_.tune_ct * 0.01f + all_pitch_mod;
 
     ControlFrame& cf = v.ctrl;
-    cf.mono_voice = compiled_.all_sources_mono;
+    const bool any_pan_smoothing =
+        smooth_osc_pan_[0].remaining > 0u || smooth_osc_pan_[1].remaining > 0u || smooth_osc_pan_[2].remaining > 0u;
+    cf.mono_voice = compiled_.all_sources_mono && !any_pan_smoothing;
 
-    // Oscillators (rendered in compiled_.osc_order)
+    // Phase modulation depths (cycles peak in [0, 2])
+    cf.pm_3_2 = std::clamp(patch_.pm_3_2 + mod[static_cast<std::size_t>(ModTarget::pm_3_2)] * 2.0f, 0.0f, 2.0f);
+    cf.pm_3_1 = std::clamp(patch_.pm_3_1 + mod[static_cast<std::size_t>(ModTarget::pm_3_1)] * 2.0f, 0.0f, 2.0f);
+    cf.pm_2_1 = std::clamp(patch_.pm_2_1 + mod[static_cast<std::size_t>(ModTarget::pm_2_1)] * 2.0f, 0.0f, 2.0f);
+
+    // Oscillators in order 3, 2, 1 so modulator max_hz is known for carrier PM table level selection.
     const double hz_to_inc = compiled_.hz_to_phase_inc;
+    std::array<float, osc_count> osc_max_hz{};
+    const float detune_mod_ct = mod[static_cast<std::size_t>(ModTarget::all_detune)] * 100.0f;
+
     for (int k = 0; k < compiled_.active_osc_count; ++k) {
         const auto oi = static_cast<std::size_t>(compiled_.osc_order[static_cast<std::size_t>(k)]);
         const OscPatch& op = patch_.osc[oi];
         const CompiledOsc& co = compiled_.osc[oi];
 
-        const float osc_center_hz = midi_note_to_hz(base_pitch_st + static_cast<float>(op.coarse) + op.fine * 0.01f);
+        const float osc_pitch_mod = std::clamp(
+            mod[static_cast<std::size_t>(ModTarget::osc1_pitch) + oi] * 24.0f, -24.0f, 24.0f);
+        const float osc_center_hz = midi_note_to_hz(
+            base_pitch_st + static_cast<float>(op.coarse) + op.fine * 0.01f + osc_pitch_mod);
+
+        const bool use_mod_detune = compiled_.has_detune_mod && co.unison > 1 && detune_mod_ct != 0.0f;
+        const float eff_detune_ct = use_mod_detune ? std::clamp(op.detune + detune_mod_ct, 0.0f, 100.0f) : op.detune;
+
+        const float level_mod = mod[static_cast<std::size_t>(ModTarget::osc1_level) + oi];
+        const bool use_mod_level = compiled_.has_osc_level_mod[oi] && level_mod != 0.0f;
+        const float eff_level = use_mod_level ? std::clamp(op.level + level_mod, 0.0f, 1.0f) : op.level;
+        const bool use_smooth_pan = smooth_osc_pan_[oi].remaining > 0u;
+
         float max_hz = 20.0f;
         for (int c = 0; c < co.unison; ++c) {
             const auto uc = static_cast<std::size_t>(c);
-            const float hz = osc_center_hz * co.base_detune_ratio[uc];
+            const float ratio = use_mod_detune
+                ? std::exp2(co.copy_pos[uc] * eff_detune_ct * (0.5f / 1200.0f))
+                : co.base_detune_ratio[uc];
+            const float hz = osc_center_hz * ratio;
             cf.osc_inc[oi][uc] = static_cast<std::uint32_t>(static_cast<std::int64_t>(
                 static_cast<double>(hz) * hz_to_inc + 0.5));
-            cf.osc_gain_l[oi][uc] = co.base_gain_l[uc];
-            cf.osc_gain_r[oi][uc] = co.base_gain_r[uc];
+            if (use_smooth_pan) {
+                const float copy_pan = std::clamp(smooth_osc_pan_[oi].current + co.copy_pos[uc] * op.spread, -1.0f, 1.0f);
+                float pl = 0.0f, pr = 0.0f;
+                constant_power_pan(copy_pan, pl, pr);
+                cf.osc_gain_l[oi][uc] = eff_level * co.unison_norm * pl;
+                cf.osc_gain_r[oi][uc] = eff_level * co.unison_norm * pr;
+            } else if (use_mod_level) {
+                cf.osc_gain_l[oi][uc] = eff_level * co.unison_norm * co.base_pan_l[uc];
+                cf.osc_gain_r[oi][uc] = eff_level * co.unison_norm * co.base_pan_r[uc];
+            } else {
+                cf.osc_gain_l[oi][uc] = co.base_gain_l[uc];
+                cf.osc_gain_r[oi][uc] = co.base_gain_r[uc];
+            }
             if (hz > max_hz) max_hz = hz;
         }
-        cf.osc_level_idx[oi] = choose_table_level(static_cast<double>(max_hz));
+        osc_max_hz[oi] = max_hz;
+
+        // Include phase modulation bandwidth in table level selection (section 6.1).
+        double effective_hz = static_cast<double>(max_hz);
+        if (oi == 1u && cf.pm_3_2 > 0.0f && compiled_.osc[2].enabled) {
+            effective_hz = pm_effective_hz(effective_hz, static_cast<double>(cf.pm_3_2),
+                                           static_cast<double>(osc_max_hz[2]));
+        } else if (oi == 0u) {
+            if (cf.pm_2_1 > 0.0f && compiled_.osc[1].enabled)
+                effective_hz += 2.0 * std::numbers::pi * static_cast<double>(cf.pm_2_1) * static_cast<double>(osc_max_hz[1]);
+            if (cf.pm_3_1 > 0.0f && compiled_.osc[2].enabled)
+                effective_hz += 2.0 * std::numbers::pi * static_cast<double>(cf.pm_3_1) * static_cast<double>(osc_max_hz[2]);
+        }
+
+        const std::uint32_t new_lvl = choose_table_level(effective_hz);
+        cf.osc_level_idx[oi] = new_lvl;
+        if (!v.level_idx_initialized) {
+            v.prev_osc_level_idx[oi] = new_lvl;
+            v.osc_level_xfade[oi] = false;
+        } else if (new_lvl != v.prev_osc_level_idx[oi]) {
+            v.osc_level_xfade[oi] = true;
+            v.osc_level_xfade_pos[oi] = 0;
+            v.osc_level_xfade_len[oi] = static_cast<std::uint32_t>(span);
+        }
+
+        const float shape_mod = mod[static_cast<std::size_t>(ModTarget::osc1_shape) + oi];
+        const float eff_width = std::clamp(op.width + shape_mod * 0.98f, 0.01f, 0.99f);
+        const float eff_pos = std::clamp(op.position + shape_mod, 0.0f, 1.0f);
         cf.osc_width_off[oi] = static_cast<std::uint32_t>(static_cast<std::int64_t>(
-            static_cast<double>(std::clamp(op.width, 0.01f, 0.99f)) * 4294967296.0 + 0.5));
-        cf.osc_position[oi] = std::clamp(op.position, 0.0f, 1.0f);
+            static_cast<double>(eff_width) * 4294967296.0 + 0.5));
+        cf.osc_position[oi] = eff_pos;
     }
+    v.level_idx_initialized = true;
 
     // Sub oscillator
     if (compiled_.has_sub) {
@@ -329,12 +560,18 @@ void Engine::compute_voice_control(Voice& v, std::size_t span_frames, unsigned /
     cf.noise_gain = compiled_.has_noise ? (patch_.noise.level * inv_sqrt2) : 0.0f;
     cf.noise_lp_coeff = compiled_.noise_lp_coeff;
 
-    // Filter: key tracking around C4 (MIDI 60) + filter envelope in semitones
+    // Filter: key tracking around C4 (MIDI 60) + filter envelope + matrix cutoff mod in semitones
     if (compiled_.filter_type != FilterType::off) {
         const float key_st = patch_.filter.key_track * (v.current_pitch_st - 60.0f);
         const float env_st = patch_.filter.env_st * env2_end;
-        const float fc = patch_.filter.cutoff_hz * std::exp2((key_st + env_st) * (1.0f / 12.0f));
-        const float q = compiled_.filter_q;
+        const float mod_st = std::clamp(mod[static_cast<std::size_t>(ModTarget::filter_cutoff)] * 60.0f, -60.0f, 60.0f);
+        const float base_fc = smooth_cutoff_hz_.current;
+        const float fc = base_fc * std::exp2((key_st + env_st + mod_st) * (1.0f / 12.0f));
+        const float res_mod = mod[static_cast<std::size_t>(ModTarget::filter_resonance)];
+        const float q = (compiled_.has_res_mod && res_mod != 0.0f)
+            ? resonance_to_q(std::clamp(patch_.filter.resonance + res_mod, 0.0f, 1.0f))
+            : compiled_.filter_q;
+
         if (compiled_.filter_type == FilterType::low_24) {
             cf.svf1_target = compute_svf_coeffs(FilterType::low_12, fc, 0.54f, rate_);
             cf.svf2_target = compute_svf_coeffs(FilterType::low_12, fc, q, rate_);
@@ -343,10 +580,8 @@ void Engine::compute_voice_control(Voice& v, std::size_t span_frames, unsigned /
         }
 
         if (snap_filter || !v.filter_initialized) {
-            // Snap initial cutoff at voice start (using env2 start value) to avoid startup chirp.
             const float env2_start = v.env2.evaluate(patch_.env2, rate_);
-            const float fc_start = patch_.filter.cutoff_hz *
-                                   std::exp2((key_st + patch_.filter.env_st * env2_start) * (1.0f / 12.0f));
+            const float fc_start = base_fc * std::exp2((key_st + patch_.filter.env_st * env2_start + mod_st) * (1.0f / 12.0f));
             if (compiled_.filter_type == FilterType::low_24) {
                 v.svf1_cur = compute_svf_coeffs(FilterType::low_12, fc_start, 0.54f, rate_);
                 v.svf2_cur = compute_svf_coeffs(FilterType::low_12, fc_start, q, rate_);
@@ -369,175 +604,331 @@ void Engine::compute_voice_control(Voice& v, std::size_t span_frames, unsigned /
         }
     }
 
-    // Amplitude ramp (envelope * velocity * master output_gain)
-    const float scale = v.velocity_gain * patch_.output_gain;
-    const float a0 = amp_start * scale;
-    const float a1 = amp_end * scale;
+    // Amplitude ramp (envelope * velocity * master output_gain * amp matrix mod)
+    const float amp_mod = compiled_.has_amp_mod
+        ? std::clamp(1.0f + mod[static_cast<std::size_t>(ModTarget::amplitude)], 0.0f, 2.0f)
+        : 1.0f;
+    const float gain_start = smooth_output_gain_.current;
+    const float gain_end = smooth_output_gain_.remaining > 0u
+        ? (smooth_output_gain_.remaining <= span
+               ? smooth_output_gain_.target
+               : smooth_output_gain_.current + smooth_output_gain_.step * static_cast<float>(span))
+        : smooth_output_gain_.current;
+
+    const float a0 = (snap_filter ? (amp_start * v.velocity_gain * gain_start * amp_mod) : v.amp_cur);
+    const float a1 = amp_end * v.velocity_gain * gain_end * amp_mod;
     v.amp_cur = a0;
     v.amp_step = (a1 - a0) * inv_span;
-    v.pan_l_cur = 1.0f;
-    v.pan_l_step = 0.0f;
-    v.pan_r_cur = 1.0f;
-    v.pan_r_step = 0.0f;
+
+    // Voice-level pan modulation
+    if (compiled_.has_pan_mod) {
+        const float p_mod = std::clamp(mod[static_cast<std::size_t>(ModTarget::pan)], -1.0f, 1.0f);
+        float pl = 0.0f, pr = 0.0f;
+        constant_power_pan(p_mod, pl, pr);
+        cf.pan_l_target = pl * sqrt2;
+        cf.pan_r_target = pr * sqrt2;
+        if (snap_filter) {
+            v.pan_l_cur = cf.pan_l_target;
+            v.pan_r_cur = cf.pan_r_target;
+        }
+        v.pan_l_step = (cf.pan_l_target - v.pan_l_cur) * inv_span;
+        v.pan_r_step = (cf.pan_r_target - v.pan_r_cur) * inv_span;
+    } else {
+        v.pan_l_cur = 1.0f;
+        v.pan_l_step = 0.0f;
+        v.pan_r_cur = 1.0f;
+        v.pan_r_step = 0.0f;
+    }
 }
 
-void Engine::render_voice_segment(Voice& v, float* out_l, float* out_r, std::size_t n) noexcept {
-    alignas(32) std::array<float, control_tick_frames> buf_l{};
-    alignas(32) std::array<float, control_tick_frames> buf_r{};
-    const ControlFrame& cf = v.ctrl;
-
-    // 1. Oscillators (in compiled order 3, 2, 1)
-    for (int k = 0; k < compiled_.active_osc_count; ++k) {
-        const auto oi = static_cast<std::size_t>(compiled_.osc_order[static_cast<std::size_t>(k)]);
-        const CompiledOsc& co = compiled_.osc[oi];
-        const std::uint32_t lvl = cf.osc_level_idx[oi];
-
-        switch (co.wave) {
-        case WaveShape::sine:
-            kernels::osc_one_tap_add(waves_[0].levels[lvl], v.osc_phase[oi].data(), cf.osc_inc[oi].data(),
-                                     cf.osc_gain_l[oi].data(), cf.osc_gain_r[oi].data(), co.unison, co.unison_norm,
-                                     buf_l.data(), buf_r.data(), nullptr, n);
-            break;
-        case WaveShape::triangle:
-            kernels::osc_one_tap_add(waves_[1].levels[lvl], v.osc_phase[oi].data(), cf.osc_inc[oi].data(),
-                                     cf.osc_gain_l[oi].data(), cf.osc_gain_r[oi].data(), co.unison, co.unison_norm,
-                                     buf_l.data(), buf_r.data(), nullptr, n);
-            break;
-        case WaveShape::saw:
-            kernels::osc_one_tap_add(waves_[2].levels[lvl], v.osc_phase[oi].data(), cf.osc_inc[oi].data(),
-                                     cf.osc_gain_l[oi].data(), cf.osc_gain_r[oi].data(), co.unison, co.unison_norm,
-                                     buf_l.data(), buf_r.data(), nullptr, n);
-            break;
-        case WaveShape::pulse:
-            kernels::osc_pulse_add(waves_[2].levels[lvl], v.osc_phase[oi].data(), cf.osc_inc[oi].data(),
-                                   cf.osc_gain_l[oi].data(), cf.osc_gain_r[oi].data(), co.unison, co.unison_norm,
-                                   cf.osc_width_off[oi], buf_l.data(), buf_r.data(), nullptr, n);
-            break;
-        case WaveShape::user:
-            if (user_wave_count_ >= 2u) {
-                const float scaled = cf.osc_position[oi] * static_cast<float>(user_wave_count_ - 1u);
-                const auto idx_a = std::min<std::size_t>(static_cast<std::size_t>(scaled), user_wave_count_ - 2u);
-                const float blend = scaled - static_cast<float>(idx_a);
+void Engine::render_oscillator(const CompiledOsc& co, WaveShape wave, std::uint32_t lvl,
+                               std::uint32_t* phases, const std::uint32_t* incs,
+                               const float* gl, const float* gr, std::uint32_t width_off, float position,
+                               const std::uint32_t* pm_offsets, float* out_l, float* out_r, float* out_mono,
+                               std::size_t n) const noexcept {
+    switch (wave) {
+    case WaveShape::sine:
+        if (pm_offsets)
+            kernels::osc_one_tap_pm_add(waves_[0].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                        pm_offsets, out_l, out_r, out_mono, n);
+        else
+            kernels::osc_one_tap_add(waves_[0].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                     out_l, out_r, out_mono, n);
+        break;
+    case WaveShape::triangle:
+        if (pm_offsets)
+            kernels::osc_one_tap_pm_add(waves_[1].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                        pm_offsets, out_l, out_r, out_mono, n);
+        else
+            kernels::osc_one_tap_add(waves_[1].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                     out_l, out_r, out_mono, n);
+        break;
+    case WaveShape::saw:
+        if (pm_offsets)
+            kernels::osc_one_tap_pm_add(waves_[2].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                        pm_offsets, out_l, out_r, out_mono, n);
+        else
+            kernels::osc_one_tap_add(waves_[2].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                     out_l, out_r, out_mono, n);
+        break;
+    case WaveShape::pulse:
+        if (pm_offsets)
+            kernels::osc_pulse_pm_add(waves_[2].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                      width_off, pm_offsets, out_l, out_r, out_mono, n);
+        else
+            kernels::osc_pulse_add(waves_[2].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                   width_off, out_l, out_r, out_mono, n);
+        break;
+    case WaveShape::user:
+        if (user_wave_count_ >= 2u) {
+            const float scaled = position * static_cast<float>(user_wave_count_ - 1u);
+            const auto idx_a = std::min<std::size_t>(static_cast<std::size_t>(scaled), user_wave_count_ - 2u);
+            const float blend = scaled - static_cast<float>(idx_a);
+            if (pm_offsets)
+                kernels::osc_morph_pm_add(waves_[3u + idx_a].levels[lvl], waves_[4u + idx_a].levels[lvl], blend,
+                                          phases, incs, gl, gr, co.unison, co.unison_norm,
+                                          pm_offsets, out_l, out_r, out_mono, n);
+            else
                 kernels::osc_morph_add(waves_[3u + idx_a].levels[lvl], waves_[4u + idx_a].levels[lvl], blend,
-                                       v.osc_phase[oi].data(), cf.osc_inc[oi].data(),
-                                       cf.osc_gain_l[oi].data(), cf.osc_gain_r[oi].data(), co.unison, co.unison_norm,
-                                       buf_l.data(), buf_r.data(), nullptr, n);
-            } else if (user_wave_count_ == 1u) {
-                kernels::osc_one_tap_add(waves_[3].levels[lvl], v.osc_phase[oi].data(), cf.osc_inc[oi].data(),
-                                         cf.osc_gain_l[oi].data(), cf.osc_gain_r[oi].data(), co.unison, co.unison_norm,
-                                         buf_l.data(), buf_r.data(), nullptr, n);
+                                       phases, incs, gl, gr, co.unison, co.unison_norm,
+                                       out_l, out_r, out_mono, n);
+        } else if (user_wave_count_ == 1u) {
+            if (pm_offsets)
+                kernels::osc_one_tap_pm_add(waves_[3].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                            pm_offsets, out_l, out_r, out_mono, n);
+            else
+                kernels::osc_one_tap_add(waves_[3].levels[lvl], phases, incs, gl, gr, co.unison, co.unison_norm,
+                                         out_l, out_r, out_mono, n);
+        }
+        break;
+    }
+}
+
+void Engine::render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp,
+                               kernels::SvfState& svf1_l, kernels::SvfState& svf1_r,
+                               kernels::SvfState& svf2_l, kernels::SvfState& svf2_r,
+                               bool advance_voice_state, float* buf_l, float* buf_r, std::size_t n) noexcept {
+    for (std::size_t i = 0; i < n; ++i) { buf_l[i] = 0.0f; buf_r[i] = 0.0f; }
+
+    const ControlFrame& cf = v.ctrl;
+    alignas(32) std::array<float, control_tick_frames> osc3_mono;
+    alignas(32) std::array<float, control_tick_frames> osc2_mono;
+    alignas(32) std::array<std::uint32_t, control_tick_frames> pm_offsets;
+    constexpr double cycles_to_u32 = 4294967296.0;
+
+    const bool need_osc3_mono = cp.has_pm && (cf.pm_3_2 > 0.0f || cf.pm_3_1 > 0.0f) && cp.osc[2].enabled;
+    const bool need_osc2_mono = cp.has_pm && (cf.pm_2_1 > 0.0f) && cp.osc[1].enabled;
+
+    for (int k = 0; k < cp.active_osc_count; ++k) {
+        const auto oi = static_cast<std::size_t>(cp.osc_order[static_cast<std::size_t>(k)]);
+        const CompiledOsc& co = cp.osc[oi];
+
+        float* mono_dst = nullptr;
+        if (oi == 2u && need_osc3_mono) {
+            for (std::size_t i = 0; i < n; ++i) osc3_mono[i] = 0.0f;
+            mono_dst = osc3_mono.data();
+        } else if (oi == 1u && need_osc2_mono) {
+            for (std::size_t i = 0; i < n; ++i) osc2_mono[i] = 0.0f;
+            mono_dst = osc2_mono.data();
+        }
+
+        const std::uint32_t* pm_src = nullptr;
+        if (oi == 1u && cf.pm_3_2 > 0.0f && cp.osc[2].enabled) {
+            const double scale = static_cast<double>(cf.pm_3_2) * cycles_to_u32;
+            for (std::size_t i = 0; i < n; ++i)
+                pm_offsets[i] = static_cast<std::uint32_t>(static_cast<std::int64_t>(
+                    static_cast<double>(osc3_mono[i]) * scale));
+            pm_src = pm_offsets.data();
+        } else if (oi == 0u && ((cf.pm_3_1 > 0.0f && cp.osc[2].enabled) || (cf.pm_2_1 > 0.0f && cp.osc[1].enabled))) {
+            const double s31 = cp.osc[2].enabled ? (static_cast<double>(cf.pm_3_1) * cycles_to_u32) : 0.0;
+            const double s21 = cp.osc[1].enabled ? (static_cast<double>(cf.pm_2_1) * cycles_to_u32) : 0.0;
+            for (std::size_t i = 0; i < n; ++i)
+                pm_offsets[i] = static_cast<std::uint32_t>(static_cast<std::int64_t>(
+                    static_cast<double>(osc3_mono[i]) * s31 + static_cast<double>(osc2_mono[i]) * s21));
+            pm_src = pm_offsets.data();
+        }
+
+        std::array<std::uint32_t, max_unison_copies> phases_copy;
+        std::uint32_t* phase_ptr = v.osc_phase[oi].data();
+        if (!advance_voice_state) {
+            phases_copy = v.osc_phase[oi];
+            phase_ptr = phases_copy.data();
+        }
+
+        // Crossfade over one control tick when the band-limited table level changes (section 6.1).
+        if (advance_voice_state && v.osc_level_xfade[oi]) {
+            alignas(32) std::array<float, control_tick_frames> old_l{}, old_r{}, old_m{};
+            alignas(32) std::array<float, control_tick_frames> new_l{}, new_r{}, new_m{};
+            auto old_phases = v.osc_phase[oi];
+            render_oscillator(co, co.wave, v.prev_osc_level_idx[oi], old_phases.data(), cf.osc_inc[oi].data(),
+                              cf.osc_gain_l[oi].data(), cf.osc_gain_r[oi].data(), cf.osc_width_off[oi], cf.osc_position[oi],
+                              pm_src, old_l.data(), old_r.data(), mono_dst ? old_m.data() : nullptr, n);
+            render_oscillator(co, co.wave, cf.osc_level_idx[oi], phase_ptr, cf.osc_inc[oi].data(),
+                              cf.osc_gain_l[oi].data(), cf.osc_gain_r[oi].data(), cf.osc_width_off[oi], cf.osc_position[oi],
+                              pm_src, new_l.data(), new_r.data(), mono_dst ? new_m.data() : nullptr, n);
+            const float inv_len = 1.0f / static_cast<float>(std::max<std::uint32_t>(1u, v.osc_level_xfade_len[oi]));
+            for (std::size_t i = 0; i < n; ++i) {
+                const float alpha = std::min(1.0f, static_cast<float>(v.osc_level_xfade_pos[oi] + i) * inv_len);
+                const float inv_a = 1.0f - alpha;
+                buf_l[i] += old_l[i] * inv_a + new_l[i] * alpha;
+                buf_r[i] += old_r[i] * inv_a + new_r[i] * alpha;
+                if (mono_dst) mono_dst[i] += old_m[i] * inv_a + new_m[i] * alpha;
             }
-            break;
+            v.osc_level_xfade_pos[oi] += static_cast<std::uint32_t>(n);
+            if (v.osc_level_xfade_pos[oi] >= v.osc_level_xfade_len[oi]) {
+                v.prev_osc_level_idx[oi] = cf.osc_level_idx[oi];
+                v.osc_level_xfade[oi] = false;
+            }
+        } else {
+            render_oscillator(co, co.wave, cf.osc_level_idx[oi], phase_ptr, cf.osc_inc[oi].data(),
+                              cf.osc_gain_l[oi].data(), cf.osc_gain_r[oi].data(), cf.osc_width_off[oi], cf.osc_position[oi],
+                              pm_src, buf_l, buf_r, mono_dst, n);
         }
     }
 
-    // 2. Sub oscillator (if routed through filter)
+    // Sub oscillator
     alignas(32) std::array<float, control_tick_frames> sub_direct_buf{};
-    if (compiled_.has_sub) {
+    if (cp.has_sub) {
         std::uint32_t ph = v.sub_phase;
         const std::uint32_t inc = cf.sub_inc;
         const float g = cf.sub_gain;
         const TableLevel& tbl =
-            patch_.sub.wave == SubWave::sine ? waves_[0].levels[cf.sub_level_idx] : waves_[2].levels[cf.sub_level_idx];
-        const bool is_square = patch_.sub.wave == SubWave::square;
-        if (compiled_.sub_direct) {
+            p.sub.wave == SubWave::sine ? waves_[0].levels[cf.sub_level_idx] : waves_[2].levels[cf.sub_level_idx];
+        const bool is_square = p.sub.wave == SubWave::square;
+        if (cp.sub_direct) {
             if (is_square) {
-                for (std::size_t i = 0; i < n; ++i) {
-                    sub_direct_buf[i] = read_pulse(tbl, ph, 0x80000000u) * g;
-                    ph += inc;
-                }
+                for (std::size_t i = 0; i < n; ++i) { sub_direct_buf[i] = read_pulse(tbl, ph, 0x80000000u) * g; ph += inc; }
             } else {
-                for (std::size_t i = 0; i < n; ++i) {
-                    sub_direct_buf[i] = read_table(tbl, ph) * g;
-                    ph += inc;
-                }
+                for (std::size_t i = 0; i < n; ++i) { sub_direct_buf[i] = read_table(tbl, ph) * g; ph += inc; }
             }
         } else {
             if (is_square) {
                 for (std::size_t i = 0; i < n; ++i) {
                     const float s = read_pulse(tbl, ph, 0x80000000u) * g;
-                    buf_l[i] += s;
-                    buf_r[i] += s;
-                    ph += inc;
+                    buf_l[i] += s; buf_r[i] += s; ph += inc;
                 }
             } else {
                 for (std::size_t i = 0; i < n; ++i) {
                     const float s = read_table(tbl, ph) * g;
-                    buf_l[i] += s;
-                    buf_r[i] += s;
-                    ph += inc;
+                    buf_l[i] += s; buf_r[i] += s; ph += inc;
                 }
             }
         }
-        v.sub_phase = ph;
+        if (advance_voice_state) v.sub_phase = ph;
     }
 
-    // 3. Mono centered noise with one-pole color filter
-    if (compiled_.has_noise) {
+    // Mono centered noise
+    if (cp.has_noise) {
         const float g = cf.noise_gain;
         const float a = cf.noise_lp_coeff;
+        SeededRandom rng = v.noise_rng;
         float lp = v.noise_lp_state;
         if (a >= 1.0f) {
             for (std::size_t i = 0; i < n; ++i) {
-                const float s = v.noise_rng.next_bipolar() * g;
-                buf_l[i] += s;
-                buf_r[i] += s;
+                const float s = rng.next_bipolar() * g;
+                buf_l[i] += s; buf_r[i] += s;
             }
         } else {
             for (std::size_t i = 0; i < n; ++i) {
-                const float w = v.noise_rng.next_bipolar();
+                const float w = rng.next_bipolar();
                 lp += a * (w - lp);
                 const float s = lp * g;
-                buf_l[i] += s;
-                buf_r[i] += s;
+                buf_l[i] += s; buf_r[i] += s;
             }
         }
-        v.noise_lp_state = lp;
+        if (advance_voice_state) {
+            v.noise_rng = rng;
+            v.noise_lp_state = lp;
+        }
     }
 
-    // 4. Drive + Filter (using mono fast-path when voice is centered mono)
-    if (cf.mono_voice) {
-        if (compiled_.has_drive) kernels::apply_drive_channel(buf_l.data(), n, compiled_.drive_gain);
-        if (compiled_.filter_type == FilterType::low_24) {
-            kernels::svf_low24_channel(buf_l.data(), n, v.svf1_l, v.svf2_l,
-                                       v.svf1_cur, v.svf1_step, v.svf2_cur, v.svf2_step);
-        } else if (compiled_.filter_type != FilterType::off) {
-            kernels::svf_12_channel(buf_l.data(), n, v.svf1_l, v.svf1_cur, v.svf1_step);
+    // Drive + Filter
+    const bool use_mono = cf.mono_voice && cp.all_sources_mono;
+    if (advance_voice_state) {
+        if (use_mono) {
+            if (cp.has_drive) kernels::apply_drive_channel(buf_l, n, cp.drive_gain);
+            if (cp.filter_type == FilterType::low_24) {
+                kernels::svf_low24_channel(buf_l, n, svf1_l, svf2_l,
+                                           v.svf1_cur, v.svf1_step, v.svf2_cur, v.svf2_step);
+            } else if (cp.filter_type != FilterType::off) {
+                kernels::svf_12_channel(buf_l, n, svf1_l, v.svf1_cur, v.svf1_step);
+            }
+            for (std::size_t i = 0; i < n; ++i) buf_r[i] = buf_l[i];
+        } else {
+            if (cp.has_drive) {
+                kernels::apply_drive_channel(buf_l, n, cp.drive_gain);
+                kernels::apply_drive_channel(buf_r, n, cp.drive_gain);
+            }
+            if (cp.filter_type == FilterType::low_24) {
+                kernels::svf_low24_stereo(buf_l, buf_r, n, svf1_l, svf2_l, svf1_r, svf2_r,
+                                          v.svf1_cur, v.svf1_step, v.svf2_cur, v.svf2_step);
+            } else if (cp.filter_type != FilterType::off) {
+                kernels::svf_12_stereo(buf_l, buf_r, n, svf1_l, svf1_r, v.svf1_cur, v.svf1_step);
+            }
         }
-        for (std::size_t i = 0; i < n; ++i) buf_r[i] = buf_l[i];
     } else {
-        if (compiled_.has_drive) {
-            kernels::apply_drive_channel(buf_l.data(), n, compiled_.drive_gain);
-            kernels::apply_drive_channel(buf_r.data(), n, compiled_.drive_gain);
+        // Shadow path during 64-frame discrete crossfade: use old patch filter coefficients cleanly.
+        const kernels::SvfCoeffs zero_step{};
+        if (cp.has_drive) {
+            kernels::apply_drive_channel(buf_l, n, cp.drive_gain);
+            kernels::apply_drive_channel(buf_r, n, cp.drive_gain);
         }
-        if (compiled_.filter_type == FilterType::low_24) {
-            kernels::svf_low24_stereo(buf_l.data(), buf_r.data(), n,
-                                      v.svf1_l, v.svf2_l, v.svf1_r, v.svf2_r,
-                                      v.svf1_cur, v.svf1_step, v.svf2_cur, v.svf2_step);
-        } else if (compiled_.filter_type != FilterType::off) {
-            kernels::svf_12_stereo(buf_l.data(), buf_r.data(), n,
-                                   v.svf1_l, v.svf1_r, v.svf1_cur, v.svf1_step);
+        if (cp.filter_type == FilterType::low_24) {
+            auto c1 = compute_svf_coeffs(FilterType::low_12, p.filter.cutoff_hz, 0.54f, rate_);
+            auto c2 = compute_svf_coeffs(FilterType::low_12, p.filter.cutoff_hz, cp.filter_q, rate_);
+            kernels::svf_low24_stereo(buf_l, buf_r, n, svf1_l, svf2_l, svf1_r, svf2_r, c1, zero_step, c2, zero_step);
+        } else if (cp.filter_type != FilterType::off) {
+            auto c1 = compute_svf_coeffs(cp.filter_type, p.filter.cutoff_hz, cp.filter_q, rate_);
+            kernels::svf_12_stereo(buf_l, buf_r, n, svf1_l, svf1_r, c1, zero_step);
         }
     }
 
-    // 5. Direct sub (post-filter, pre-amp envelope)
-    if (compiled_.has_sub && compiled_.sub_direct) {
+    if (cp.has_sub && cp.sub_direct) {
         for (std::size_t i = 0; i < n; ++i) {
             buf_l[i] += sub_direct_buf[i];
             buf_r[i] += sub_direct_buf[i];
         }
     }
+}
 
-    // 6. Amplitude envelope ramp + steal fade + accumulate to output
+void Engine::render_voice_segment(Voice& v, float* out_l, float* out_r, std::size_t n) noexcept {
+    alignas(32) std::array<float, control_tick_frames> buf_l{};
+    alignas(32) std::array<float, control_tick_frames> buf_r{};
+
+    if (patch_xfade_remaining_ > 0u) {
+        alignas(32) std::array<float, control_tick_frames> old_l{};
+        alignas(32) std::array<float, control_tick_frames> old_r{};
+        render_voice_core(v, xfade_old_patch_, xfade_old_compiled_,
+                          v.xfade_svf1_l, v.xfade_svf1_r, v.xfade_svf2_l, v.xfade_svf2_r,
+                          false, old_l.data(), old_r.data(), n);
+        render_voice_core(v, patch_, compiled_,
+                          v.svf1_l, v.svf1_r, v.svf2_l, v.svf2_r,
+                          true, buf_l.data(), buf_r.data(), n);
+        const float inv = 1.0f / static_cast<float>(patch_xfade_frames);
+        const std::uint32_t done_before = patch_xfade_frames - patch_xfade_remaining_;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float alpha = std::min(1.0f, static_cast<float>(done_before + i) * inv);
+            const float inv_a = 1.0f - alpha;
+            buf_l[i] = old_l[i] * inv_a + buf_l[i] * alpha;
+            buf_r[i] = old_r[i] * inv_a + buf_r[i] * alpha;
+        }
+    } else {
+        render_voice_core(v, patch_, compiled_,
+                          v.svf1_l, v.svf1_r, v.svf2_l, v.svf2_r,
+                          true, buf_l.data(), buf_r.data(), n);
+    }
+
     kernels::amp_ramp_mix_add(buf_l.data(), buf_r.data(), out_l, out_r, n,
                               v.amp_cur, v.amp_step,
                               v.pan_l_cur, v.pan_l_step, v.pan_r_cur, v.pan_r_step,
                               v.fading, v.fade_gain, v.fade_step);
 
-    // 7. Advance exact closed-form envelopes and fade countdown
     v.amp_env.advance(n, patch_.amp, rate_);
     v.env2.advance(n, patch_.env2, rate_);
     v.env3.advance(n, patch_.env3, rate_);
+    v.lfo[0].age_frames += n;
+    v.lfo[1].age_frames += n;
+    advance_voice_glide(v, n);
     if (v.fading) {
         const auto nu = static_cast<std::uint32_t>(n);
         v.fade_remaining = nu >= v.fade_remaining ? 0u : (v.fade_remaining - nu);
@@ -550,8 +941,30 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
     std::ranges::fill(left, 0.0f);
     std::ranges::fill(right, 0.0f);
 
-    // Early return when idle and no incoming events.
-    if (active_count_ == 0u && events.empty()) return;
+    const bool discontinuous = !shared_lfo_anchored_ || ctx.frame != expected_next_frame_;
+    if (discontinuous) {
+        shared_lfo_[0].anchor_shared(ctx.frame, ctx.tick.value, patch_.lfo[0], rate_);
+        shared_lfo_[1].anchor_shared(ctx.frame, ctx.tick.value, patch_.lfo[1], rate_);
+        shared_lfo_anchored_ = true;
+    }
+    expected_next_frame_ = ctx.frame + total_frames;
+
+    if (active_count_ == 0u && events.empty()) {
+        // Advance shared synced/modulated LFOs only on exact 16-frame tick crossings so splitting stays bit-identical.
+        const std::uint64_t ticks_crossed =
+            ((ctx.frame + total_frames) / control_tick_frames) - (ctx.frame / control_tick_frames);
+        if (ticks_crossed > 0u) {
+            for (std::size_t li = 0; li < lfo_count; ++li) {
+                if (patch_.lfo[li].scope == LfoScope::shared &&
+                    (patch_.lfo[li].sync || compiled_.has_lfo_rate_mod[li])) {
+                    for (std::uint64_t t = 0; t < ticks_crossed; ++t) {
+                        shared_lfo_[li].advance(control_tick_frames, patch_.lfo[li], rate_, ctx.milli_bpm, 0.0f);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if (wave_count_ < 3u) return;
 
     std::size_t pos = 0;
@@ -562,10 +975,9 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
         const std::size_t rem_in_tick =
             control_tick_frames - static_cast<std::size_t>(abs_frame % control_tick_frames);
 
-        // Apply all events scheduled at `pos` (host orders note-offs before note-ons at the same frame).
+        // Apply all events scheduled at `pos`.
         while (ev_idx < events.size() && events[ev_idx].offset <= pos) {
             const ProcessorEvent& ev = events[ev_idx++];
-            // Update allocator amplitudes right before note-on stealing decisions.
             if (ev.on) {
                 for (std::size_t k = 0; k < active_count_; ++k) {
                     const std::uint32_t s = active_list_[k];
@@ -577,18 +989,22 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
             apply_actions(actions, abs_frame, ctx.milli_bpm, rem_in_tick);
         }
 
-        // Control tick on exact 16-frame absolute alignment.
+        // Aligned 16-frame control tick.
         if ((abs_frame % control_tick_frames) == 0u) {
             for (std::size_t k = 0; k < active_count_; ++k) {
                 const std::uint32_t s = active_list_[k];
-                compute_voice_control(voices_[s], control_tick_frames, ctx.milli_bpm, false);
+                compute_voice_control(voices_[s], abs_frame, control_tick_frames, ctx.milli_bpm, false);
             }
         }
 
-        // Next boundary: end of block, next 16-frame control tick, next event, or exact end of any 64-frame fade.
+        // Next boundary: end of block, next 16-frame tick, next event, or exact end of steal/patch crossfades.
         std::size_t seg_end = std::min(total_frames, pos + rem_in_tick);
         if (ev_idx < events.size() && events[ev_idx].offset < seg_end)
             seg_end = events[ev_idx].offset;
+        if (patch_xfade_remaining_ > 0u) {
+            const std::size_t xfade_end = pos + static_cast<std::size_t>(patch_xfade_remaining_);
+            if (xfade_end < seg_end) seg_end = xfade_end;
+        }
         for (std::size_t k = 0; k < active_count_; ++k) {
             const Voice& v = voices_[active_list_[k]];
             if (v.fading && v.fade_remaining > 0u) {
@@ -604,8 +1020,26 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
             for (std::size_t k = 0; k < active_count_; ++k) {
                 render_voice_segment(voices_[active_list_[k]], out_l, out_r, seg_len);
             }
-            allocator_.advance_fades(static_cast<std::uint32_t>(seg_len));
+            const auto seg_u32 = static_cast<std::uint32_t>(seg_len);
+            allocator_.advance_fades(seg_u32);
+            smooth_output_gain_.advance(seg_u32);
+            smooth_cutoff_hz_.advance(seg_u32);
+            for (std::size_t i = 0; i < osc_count; ++i) smooth_osc_pan_[i].advance(seg_u32);
+            if (patch_xfade_remaining_ > 0u) {
+                patch_xfade_remaining_ = seg_u32 >= patch_xfade_remaining_ ? 0u : (patch_xfade_remaining_ - seg_u32);
+            }
+
             const bool at_tick_end = ((abs_frame + seg_len) % control_tick_frames) == 0u;
+            if (at_tick_end) {
+                for (std::size_t li = 0; li < lfo_count; ++li) {
+                    if (patch_.lfo[li].scope == LfoScope::shared &&
+                        (patch_.lfo[li].sync || compiled_.has_lfo_rate_mod[li])) {
+                        shared_lfo_[li].advance(control_tick_frames, patch_.lfo[li], rate_, ctx.milli_bpm,
+                                                shared_lfo_rate_mod_[li]);
+                    }
+                }
+            }
+
             bool retired = false;
             for (std::size_t k = 0; k < active_count_; ++k) {
                 const std::uint32_t slot = active_list_[k];
@@ -620,6 +1054,16 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
                 }
             }
             if (retired) rebuild_active_list();
+        } else if (seg_len > 0u) {
+            const bool at_tick_end = ((abs_frame + seg_len) % control_tick_frames) == 0u;
+            if (at_tick_end) {
+                for (std::size_t li = 0; li < lfo_count; ++li) {
+                    if (patch_.lfo[li].scope == LfoScope::shared &&
+                        (patch_.lfo[li].sync || compiled_.has_lfo_rate_mod[li])) {
+                        shared_lfo_[li].advance(control_tick_frames, patch_.lfo[li], rate_, ctx.milli_bpm, 0.0f);
+                    }
+                }
+            }
         }
 
         pos = seg_end;

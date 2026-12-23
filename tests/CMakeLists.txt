@@ -19,6 +19,7 @@ target_sources(kj-tests PRIVATE unit/wave_synth_tables.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_control.cpp)
 target_sources(kj-tests PRIVATE unit/subnormal_guard.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_engine.cpp)
+target_sources(kj-tests PRIVATE unit/wave_synth_mod.cpp)
 kj_configure(kj-tests)
 target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")

@@ -15,6 +15,7 @@ namespace kj::native::wave_synth_detail {
 inline constexpr std::size_t control_tick_frames = 16;
 inline constexpr std::size_t max_unison_copies = 8;
 inline constexpr std::size_t max_wave_slots = 11; // 3 factory (sine, tri, saw) + up to 8 user waves
+inline constexpr std::uint32_t patch_xfade_frames = 64;
 
 struct ControlFrame {
     std::array<std::array<std::uint32_t, max_unison_copies>, osc_count> osc_inc{};
@@ -44,23 +45,63 @@ class Engine {
 public:
     void prepare(unsigned rate, std::span<const WaveTables> waves);
     void set_patch(const Patch& patch) noexcept;
+    void set_patch_live(const Patch& patch) noexcept;
     void reset() noexcept;
     void process(const ProcessorContext& ctx, std::span<const ProcessorEvent> events,
                  std::span<float> left, std::span<float> right) noexcept;
 
-    // Helpers for Task 4/5 verification and inspection.
     std::size_t active_voices() const noexcept { return active_count_; }
     static kernels::SvfCoeffs compute_svf_coeffs(FilterType type, float cutoff_hz, float q, unsigned rate) noexcept;
 
 private:
+    struct SmoothParam {
+        float current{0.0f};
+        float target{0.0f};
+        float step{0.0f};
+        std::uint32_t remaining{0};
+
+        void snap(float v) noexcept {
+            current = v;
+            target = v;
+            step = 0.0f;
+            remaining = 0;
+        }
+
+        void ramp_to(float next, std::uint32_t frames) noexcept {
+            target = next;
+            if (frames == 0u || current == next) {
+                current = next;
+                step = 0.0f;
+                remaining = 0;
+            } else {
+                step = (next - current) / static_cast<float>(frames);
+                remaining = frames;
+            }
+        }
+
+        void advance(std::uint32_t frames) noexcept {
+            if (remaining == 0u) return;
+            if (frames >= remaining) {
+                current = target;
+                step = 0.0f;
+                remaining = 0;
+            } else {
+                current += step * static_cast<float>(frames);
+                remaining -= frames;
+            }
+        }
+    };
+
     struct CompiledOsc {
         bool enabled{false};
         WaveShape wave{WaveShape::saw};
         int unison{1};
         float unison_norm{1.0f};
-        std::array<float, max_unison_copies> copy_pos{}; // -1..+1 evenly spaced
+        std::array<float, max_unison_copies> copy_pos{};
         std::array<float, max_unison_copies> base_detune_ct{};
         std::array<float, max_unison_copies> base_detune_ratio{};
+        std::array<float, max_unison_copies> base_pan_l{};
+        std::array<float, max_unison_copies> base_pan_r{};
         std::array<float, max_unison_copies> base_gain_l{};
         std::array<float, max_unison_copies> base_gain_r{};
         bool is_mono{true};
@@ -75,7 +116,7 @@ private:
     struct CompiledPatch {
         std::array<CompiledOsc, osc_count> osc{};
         int active_osc_count{0};
-        std::array<int, osc_count> osc_order{}; // rendered in order 2, 1, 0 (osc 3, 2, 1)
+        std::array<int, osc_count> osc_order{};
         bool has_sub{false};
         bool sub_direct{false};
         bool has_noise{false};
@@ -86,6 +127,14 @@ private:
         float filter_q{0.723f};
         double hz_to_phase_inc{4294967296.0 / 48000.0};
         bool all_sources_mono{true};
+        bool has_pm{false};
+        bool has_detune_mod{false};
+        bool has_res_mod{false};
+        bool has_pan_mod{false};
+        bool has_amp_mod{false};
+        std::array<bool, osc_count> has_osc_level_mod{};
+        std::array<bool, osc_count> has_osc_shape_mod{};
+        std::array<bool, lfo_count> has_lfo_rate_mod{};
         std::array<CompiledRoute, mod_slot_count> routes{};
         std::size_t route_count{0};
     };
@@ -101,11 +150,20 @@ private:
         unsigned velocity{100};
         float velocity_gain{1.0f};
         float note_random{0.0f};
+
+        float glide_start_st{60.0f};
         float current_pitch_st{60.0f};
         float target_pitch_st{60.0f};
-        float glide_step_per_tick{0.0f};
+        std::uint64_t glide_total_frames{0};
+        std::uint64_t glide_elapsed_frames{0};
 
         std::array<std::array<std::uint32_t, max_unison_copies>, osc_count> osc_phase{};
+        std::array<std::uint32_t, osc_count> prev_osc_level_idx{};
+        std::array<bool, osc_count> osc_level_xfade{};
+        std::array<std::uint32_t, osc_count> osc_level_xfade_pos{};
+        std::array<std::uint32_t, osc_count> osc_level_xfade_len{};
+        bool level_idx_initialized{false};
+
         std::uint32_t sub_phase{0};
         SeededRandom noise_rng{};
         float noise_lp_state{0.0f};
@@ -114,12 +172,18 @@ private:
         Envelope env2{};
         Envelope env3{};
         std::array<Lfo, lfo_count> lfo{};
+        std::array<float, lfo_count> lfo_rate_mod{};
+        std::array<std::uint64_t, lfo_count> lfo_last_adv_age{};
 
         kernels::SvfState svf1_l{}, svf1_r{};
         kernels::SvfState svf2_l{}, svf2_r{};
         kernels::SvfCoeffs svf1_cur{}, svf1_step{};
         kernels::SvfCoeffs svf2_cur{}, svf2_step{};
         bool filter_initialized{false};
+
+        // Shadow filter state for 64-frame discrete filter-type / wave crossfades
+        kernels::SvfState xfade_svf1_l{}, xfade_svf1_r{};
+        kernels::SvfState xfade_svf2_l{}, xfade_svf2_r{};
 
         float amp_cur{0.0f};
         float amp_step{0.0f};
@@ -131,15 +195,26 @@ private:
         ControlFrame ctrl{};
     };
 
-    void compile_patch() noexcept;
+    void compile_patch(const Patch& src, CompiledPatch& dst) const noexcept;
     void apply_actions(const VoiceActionList& actions, std::uint64_t abs_frame,
                        unsigned milli_bpm, std::size_t frames_to_next_tick) noexcept;
     void start_voice(std::uint32_t slot, unsigned pitch, unsigned velocity,
                      std::uint64_t abs_frame, bool glide) noexcept;
-    void compute_voice_control(Voice& v, std::size_t span_frames, unsigned milli_bpm, bool snap_filter) noexcept;
+    void begin_glide(Voice& v, unsigned next_pitch, bool glide) noexcept;
+    void advance_voice_glide(Voice& v, std::uint64_t frames) noexcept;
+    void compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_t span_frames,
+                               unsigned milli_bpm, bool snap_filter) noexcept;
+    void render_oscillator(const CompiledOsc& co, WaveShape wave, std::uint32_t lvl,
+                           std::uint32_t* phases, const std::uint32_t* incs,
+                           const float* gl, const float* gr, std::uint32_t width_off, float position,
+                           const std::uint32_t* pm_offsets, float* out_l, float* out_r, float* out_mono,
+                           std::size_t n) const noexcept;
+    void render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp,
+                           kernels::SvfState& svf1_l, kernels::SvfState& svf1_r,
+                           kernels::SvfState& svf2_l, kernels::SvfState& svf2_r,
+                           bool advance_voice_state, float* buf_l, float* buf_r, std::size_t n) noexcept;
     void render_voice_segment(Voice& v, float* out_l, float* out_r, std::size_t n) noexcept;
     void rebuild_active_list() noexcept;
-    void retire_finished_voices() noexcept;
 
     unsigned rate_{48000};
     std::array<WaveTables, max_wave_slots> waves_{};
@@ -149,6 +224,21 @@ private:
     Patch patch_{};
     CompiledPatch compiled_{};
     VoiceAllocator allocator_{};
+
+    std::array<Lfo, lfo_count> shared_lfo_{};
+    std::array<float, lfo_count> shared_lfo_rate_mod_{};
+    bool shared_lfo_anchored_{false};
+    std::uint64_t expected_next_frame_{0};
+
+    // 5 ms knob smoothing (section 9)
+    SmoothParam smooth_output_gain_{};
+    SmoothParam smooth_cutoff_hz_{};
+    std::array<SmoothParam, osc_count> smooth_osc_pan_{};
+
+    // 64-frame discrete wave / filter-type / osc-switch crossfade (section 9)
+    Patch xfade_old_patch_{};
+    CompiledPatch xfade_old_compiled_{};
+    std::uint32_t patch_xfade_remaining_{0};
 
     std::array<Voice, total_voice_slots> voices_{};
     std::array<std::uint32_t, total_voice_slots> active_list_{};

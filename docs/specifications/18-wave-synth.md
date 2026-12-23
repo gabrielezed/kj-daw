@@ -360,21 +360,21 @@ public:
 };
 ```
 
-| Package | Agent | Content | Needs | Done when |
-| --- | --- | --- | --- | --- |
-| **A1** Kernels | Astra | Four-lane wrapper, table kernels (1 or 2 taps, phase modulation), filter group kernel, H1 guard, benchmark with B1 to B3 shapes and the Poly Synth reference | Nothing: **can start now** | Kernels match a scalar reference; costs recorded on Linux and MSVC |
-| **G1** Skeleton | Gemini | Provider, every descriptor of section 5, `Patch` conversion, registration, silent processor, coverage tests, generated state | Nothing | All parameters pass `[coverage]`, through save, undo and MCP |
-| **G2** Tables | Gemini | FFT, level builder, factory waves, aliasing and pitch tests | Boundary above | Section 12.2 aliasing limits pass with a scalar reader |
-| **G3** Control logic | Gemini | Envelopes, LFOs, seeded random, voice allocator as pure, separately tested units with a scalar reference | G1 | Every row of sections 6.3 and 8 tested |
-| **A2** Engine | Astra | Tick scheduler, active list, compiled patch and routes, unison, level crossfades, glide, stealing fades, idle path | A1, G1–G3 | Splitting, click, repeatability and allocation tests pass |
-| **G4** User waves | Gemini | Opaque state, operations of section 10, table rebuild, fuzz tests | G2 | An agent can draw, read back, undo and render a wave |
-| **H2** Scales | Gemini | Descriptor `scale`, knob taper, normalized conversion, discovery | PR #110 merged | Cutoff knob and API agree at every point |
-| **H3 + H5** Continuity | Astra | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes |
-| **H4a** Automation model | Gemini | Target type, format migration, commands, reads, diff, combination, arrangement lanes | H2 | Old projects open unchanged; lanes survive every workflow |
-| **H4b** Automation delivery | Astra | Resolved indices, 32-frame points, fallback for other processors | H4a, A2 | A cutoff sweep is identical for every block size |
-| **G5** Patches, H6 | Gemini | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening |
-| **A3** Optimization | Astra | Profile B0 to B6, mono filter path, optional AVX2 decision, worst block | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile |
-| **G6** Panel | Gemini | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % |
+| Package | Agent | Content | Needs | Done when | Status (Dec 23, 2026) |
+| --- | --- | --- | --- | --- | --- |
+| **A1** Kernels | Astra / Gemini (scalar) | Scalar per-sample kernels over plain arrays (`kernels.hpp`), H1 FTZ/DAZ guard, benchmark B0–B6 + Poly Synth reference | Nothing | Kernels tested; costs recorded on Linux (`B3 = 9.85%` raw / `4.13%` normalized scalar) | Done (scalar + H1) |
+| **G1** Skeleton | Gemini | Provider, 110 descriptors of section 5, `Patch` conversion, silent processor, discovery delta (40,903 bytes) | Nothing | Exact section-5 IDs, defaults, conditions, min/def/max Patch conversion | Done (Task 1) |
+| **G2** Tables | Gemini | Double-precision IFFT, 24-level builder, factory waves (196.1 KiB/wave), aliasing (< −85 dB) & pitch (< 0.1 ct) tests | Boundary above | Section 12.2 aliasing and pitch limits pass | Done (Task 2) |
+| **G3** Control logic | Gemini | Envelopes, LFOs, seeded random, 32+8 voice allocator as pure separately tested units | G1 | Every row of sections 6.3 and 8 + 10,000 random events tested | Done (Task 3) |
+| **A2** Engine | Gemini (scalar) | Tick scheduler, dense active list, compiled patch/routes, unison, PM (440 Hz 1:1 sine PM aliasing −91.4 to −91.6 dB), Mono/Legato/glide, level/wave crossfades, `deliver()`, registration | A1, G1–G3 | `[coverage]`, all 110 audible parameters, splitting, click, repeatability, allocation & save/undo tests pass | Done (Tasks 4–5, awaiting owner listening) |
+| **G4** User waves | Gemini | Opaque state, operations of section 10, table rebuild, fuzz tests | G2, owner listening | An agent can draw, read back, undo and render a wave | Next (Task 6) |
+| **H2** Scales | Gemini | Descriptor `scale`, knob taper, normalized conversion, discovery | PR #110 merged | Cutoff knob and API agree at every point | Pending |
+| **H3 + H5** Continuity | Astra | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes | Pending |
+| **H4a** Automation model | Gemini | Target type, format migration, commands, reads, diff, combination, arrangement lanes | H2 | Old projects open unchanged; lanes survive every workflow | Pending |
+| **H4b** Automation delivery | Astra | Resolved indices, 32-frame points, fallback for other processors | H4a, A2 | A cutoff sweep is identical for every block size | Pending |
+| **G5** Patches, H6 | Gemini | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening | Pending |
+| **A3** Optimization | Astra | SSE2/optional AVX2 replacement of `kernels.hpp`, profile B0 to B6 on MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Pending |
+| **G6** Panel | Gemini | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % | Pending |
 
 First day: A1 for Astra; G1, then G2, for Gemini. A1 touches only new files, the test list and `modules/audio/playback.cpp`, which PR #110 does not change. H2 and H3 wait because #110 changes the device contract, the instrument editor and the workspace.
 
