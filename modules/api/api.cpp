@@ -453,6 +453,35 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
     out << ']';
 }
 
+// The field a record stopped at, from the operation's own input declaration.
+CommandFault unread_field(const Record& record, std::string_view input, const std::string& operation) {
+    CommandFault where;
+    where.operation = operation;
+    if (input.empty() || record.position() < 2) return where;
+    for (auto skip = record.position() - 2; skip != 0; --skip) {
+        const auto space = input.find(' ');
+        if (space == std::string_view::npos) return where;
+        input.remove_prefix(space + 1);
+    }
+    const auto field = input.substr(0, input.find(' '));
+    const auto colon = field.find(':');
+    const auto type = field.substr(colon + 1);
+    where.field = field.substr(0, colon);
+    if (type == "automationPoints") where.expected = "tick:value,tick:value,...";
+    else if (type == "noteList") where.expected = "start,duration,pitch,velocity;...";
+    else if (operation.ends_with(".set-parameter") && where.field == "value")
+        where.expected = "b:0|b:1|i:<integer>|f:<decimal>";
+    else where.expected = type;
+    // Cut long values on a UTF-8 boundary.
+    where.received = record.last();
+    if (where.received.size() > 80) {
+        std::size_t end = 77;
+        while (end > 0 && (static_cast<unsigned char>(where.received[end]) & 0xC0) == 0x80) --end;
+        where.received = where.received.substr(0, end) + "...";
+    }
+    return where;
+}
+
 } // namespace
 
 std::vector<Command> read_batch(std::istream& stream) {
@@ -473,25 +502,44 @@ std::vector<Command> read_batch(std::istream& stream) {
         }
         if (index == max_batch) throw Error(ErrorCode::limit, "Batch command limit exceeded");
         std::string name;
+        std::string_view input;
+        Record record(line);
         try {
-            Record record(line);
             name = record.word();
             const auto op = std::ranges::find(operations, name, &Operation::name);
-            if (op != operations.end()) commands.push_back(op->parse(record));
-            else {
+            if (op != operations.end()) {
+                input = op->input;
+                commands.push_back(op->parse(record));
+            } else {
                 const auto aliases = legacy::device_operations();
                 const auto alias = std::ranges::find(aliases, name, &legacy::Operation::name);
                 if (alias == aliases.end()) throw Error(ErrorCode::format, "Unknown command");
+                input = alias->fields;
                 commands.push_back(alias->read(record));
             }
+            input = {}; // Every field was read; a later error is not about one of them.
             record.end();
         } catch (const Error& error) {
             std::string prefix = "command " + std::to_string(index);
             if (!name.empty()) prefix += " (" + name + ")";
-            throw Error(error.code, prefix + ": " + error.what());
+            auto where = unread_field(record, input, name);
+            where.index = index;
+            std::string message = prefix + ": " + error.what();
+            if (!where.field.empty()) message += " (field " + where.field + ", expected " + where.expected + ")";
+            throw Error(error.code, message, std::move(where));
         }
     }
     return commands;
+}
+
+Error locate_error(const Error& error, std::span<const Command> commands) {
+    if (!error.fault || !error.fault->operation.empty() || error.fault->index >= commands.size()) return error;
+    const auto op = std::ranges::find(operations, commands[error.fault->index].index(), &Operation::kind);
+    if (op == operations.end()) return error;
+    auto where = *error.fault;
+    where.operation = op->name;
+    const auto message = "command " + std::to_string(where.index) + " (" + where.operation + "): " + error.what();
+    return Error(error.code, message, std::move(where));
 }
 
 void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discovery profile) {

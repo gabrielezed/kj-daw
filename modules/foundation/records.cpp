@@ -5,12 +5,17 @@
 namespace kj {
 
 std::string Record::word() {
+    ++position_;
+    last_.clear();
     std::string token;
     if (!(stream_ >> token)) throw Error(ErrorCode::format, "Missing field");
+    last_ = token;
     return token;
 }
 
 std::string Record::name() {
+    ++position_;
+    last_.clear();
     stream_ >> std::ws;
     if (stream_.get() != '"') throw Error(ErrorCode::format, "Expected quoted name");
     std::string value;
@@ -20,6 +25,7 @@ std::string Record::name() {
             if (next != std::char_traits<char>::eof() && !std::isspace(next)) {
                 throw Error(ErrorCode::format, "Expected field separator after quoted name");
             }
+            last_ = value;
             return value;
         }
         if (byte == '\\' && (!stream_.get(byte) || (byte != '\\' && byte != '"'))) {

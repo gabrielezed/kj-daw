@@ -15,10 +15,10 @@ If no `kj_*` tool is available, the server is not registered. In Claude Code the
 2. `kj_connect` with exactly the scopes the task needs:
    - reading: `project.read`
    - editing: add `project.write`
-   - importing local audio files: add `assets.import` (requires `project.write` and `project.read`; every file still requires musician confirmation in KJ)
+   - importing local audio files: add `assets.import` (requires `project.write` and `project.read`; every import request still requires musician confirmation in KJ)
    - playback: `transport.read`, and `transport.control` to play, pause, stop or seek
    - audio: `audio.render` and `audio.analyze` for temporary renders and measurements
-3. Tell the musician to open **Session → Review Connection Request** and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending, because it expires after 60 seconds.
+3. Tell the musician to click **Review Connection** in the KJ footer (or **Session → Review Connection Request**) and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending. It expires after `approvalSeconds` (five minutes); `kj_disconnect` withdraws it.
 
 ## Read before you write
 
@@ -40,7 +40,7 @@ If no `kj_*` tool is available, the server is not registered. In Claude Code the
 3. Commit with `kj_commit_transaction`, using the same base and operations, only when the musician asked for the change. Each commit is one undo step in KJ. When a change needs several commits, give each the same short `step` name (for example "Agent arrangement"): consecutive commits with that name undo together, and KJ shows the name. An edit by the musician, an undo or a reconnection closes the step.
 4. If you need IDs from a step (a new track or clip), commit that step first, read the returned `created` IDs and the new revision, then plan the next batch.
 5. On `conflict`, re-read status and the affected pages, then plan again. Never retry on an old base.
-6. On `arguments` or `method`, read `details`: `command` (zero-based index in the batch), `operation`, `field`, `received` and `expected`. Correct that field and preview again instead of resending the same batch.
+6. When an error has `details` with a `command`, read them: `command` (zero-based index in the batch), `operation`, `field`, `received` and `expected`. Correct that field and preview again instead of resending the same batch.
 7. On `uncertain`, call `kj_session_status`, inspect the material, then `kj_resolve_write` with `discard` or an explicit `retry`.
 8. `kj_undo` and `kj_redo` move the musician's shared history and need the current base.
 
@@ -100,7 +100,7 @@ Each block is one call. Replace every `$name` with the value from an earlier rep
 | --- | --- |
 | Tracks | `tracks.add`, `tracks.add-child`, `tracks.rename`, `tracks.move`, `tracks.remove` (keeps the MIDI sources its clips used; add `sources.remove-unused` to the same batch to drop the ones nothing else references, in one undo step) |
 | MIDI | `clips.add`, `clips.move`, `clips.resize`, `clips.split`, `clips.duplicate` (independent copy), `clips.duplicate-linked`, `midi.add-note`, `midi.move-notes`, `midi.quantize-notes` |
-| Audio import | `kj_assets_import` (`session`, `base`, absolute local `path`, `name`). Requires `assets.import` scope and musician confirmation in KJ (showing path, size and format). Returns `assetId`, `sampleRateHz`, `channels`, `frames`, `digest` and the new `revision`; bind it to a Sampler with `devices.bind-audio` in the next transaction. |
+| Audio import | `kj_assets_import` (`session`, `base`, absolute local `path`, `name`). Requires `assets.import` scope and musician confirmation in KJ (showing path, size and format). Returns `assetId`, `sampleRateHz`, `channels`, `frames`, `digest` and the new `revision`; bind it to a Sampler with `devices.bind-audio` in the next transaction. For a kit or several sounds use `kj_assets_import_files` (`files`: up to 64 `{path, name}`) with one file per sound: the musician answers once and the reply lists `assets` in the same order. |
 | Audio | `audio-regions.add` (also copies a region: same asset, offset and frames), `audio-regions.move`, `audio-regions.trim`, `audio-regions.split`, `audio-regions.remove` |
 | Mix and routing | `tracks.set-gain`, `tracks.set-pan`, `tracks.set-mute`, `tracks.set-solo`, `master.set-gain`, `groups.add`, `routing.output`, `routing.send` |
 | Fades | `audio-regions.set-fades` (region, fadeIn, fadeOut in the region's asset frames; they must fit without overlapping). For a crossfade, overlap two regions on one track and give the earlier a fade-out and the later a fade-in equal to the overlap. |
@@ -123,7 +123,7 @@ A plug-in type that is discovered but not loaded is loaded by KJ when a preview 
 - Only on request, if `restartable` is true and the grant includes `transport.read` and `transport.control`, call `kj_transport_control` with the session, `channel` from `channelId`, and the exact `type` and `generation` strings. For slot `"0"` use `action` set to `restart-instrument` and omit `slot`. For an insert use `restart-effect` and pass `slot` from `slotId`. Never supply a path or preset. Poll status for a new generation and `running`. On a conflict or lost reply read again. Never retry automatically. Restart uses committed settings without a project edit or undo step.
 - `kj_transport_control` with `play`, `pause`, `stop`, `seek` (`position_ticks`) or `loop-pattern`. `kj_transport_status` reports the processed position, preparation state, `latencyFrames` and `compensation` (on builds that have plug-in delay compensation).
 - `kj_transport_latency` (with `transport.read` and `project.read`) reports plug-in delay compensation: total latency, each insert and every delayed edge.
-- To check what a change sounds like without touching the project, use `kj_render_audio` with `production-stereo`, a tick range and your operations as a candidate. Then call `kj_analyze_audio` for peak, RMS and clipping, and poll `kj_audio_job`. Release jobs when done. Measurements are not listening: say so when you report.
+- To check what a change sounds like without touching the project, use `kj_render_audio` with `production-stereo`, a tick range and your operations as a candidate. Then call `kj_analyze_audio` for peak, RMS and clipping, and poll `kj_audio_job`. To check timing, pass `analyzers: ["onsets"]` with `events: true` and compare the returned ticks with the written notes; use `transients` only on sparse material. Release jobs when done. Measurements are not listening: say so when you report.
 
 ## Manners
 

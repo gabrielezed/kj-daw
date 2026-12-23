@@ -217,6 +217,35 @@ async def run(args):
             assets_after = await tool("query", kind="assets", base=rev)
             assert assets_after["total"] == 1 and assets_after["items"][0]["digest"] == imported["digest"]
 
+            # #118: one answer covers a whole kit. A bad file or a denial imports nothing.
+            kit = [{"path": str(tone_wav), "name": f"Kit {index}"} for index in range(12)]
+            broken = await tool("assets_import_files", error="missing", base=rev,
+                                files=[*kit, {"path": str(directory / "absent.wav"), "name": "Absent"}])
+            assert broken["error"]["details"]["file"] == 12, broken
+            assert broken["error"]["details"]["path"].endswith("absent.wav"), broken
+            corrupt = directory / "corrupt.wav"
+            # A valid container header admits the prompt; the content only fails once it is decoded.
+            corrupt.write_bytes(b"RIFF" + struct.pack("<I", 56) + b"WAVE" + b"\xff" * 52)
+
+            denied_kit = asyncio.create_task(tool("assets_import_files", error="import_denied", base=rev, files=kit))
+            await step(directory, "deny-files", app)
+            await denied_kit
+            broken_kit = asyncio.create_task(tool("assets_import_files", error="format", base=rev, files=[
+                *kit[:11], {"path": str(corrupt), "name": "Kit 11"}]))
+            await step(directory, "corrupt-files", app)
+            assert (await broken_kit)["error"]["details"]["file"] == 11
+            assert (await tool("query", kind="assets", base=rev))["total"] == 1
+
+            allowed_kit = asyncio.create_task(tool("assets_import_files", base=rev, files=kit))
+            await step(directory, "allow-files", app)
+            received = await allowed_kit
+            assert [asset["name"] for asset in received["assets"]] == [item["name"] for item in kit], received
+            assert received["createdAssets"] == [asset["assetId"] for asset in received["assets"]], received
+            rev = received["revision"]
+            assert (await tool("query", kind="assets", base=rev))["total"] == 13
+            rev = (await tool("undo", base=rev))["revision"]
+            assert (await tool("query", kind="assets", base=rev))["total"] == 1
+
             await first_loop(importer, tool, session, rev, assets_after["items"][0]["id"])
 
             # Save and reopen preserves and verifies the imported asset.

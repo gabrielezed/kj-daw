@@ -279,6 +279,26 @@ TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders
     CHECK_THROWS_AS(jobs.submit_analysis("unrelated", "x", "base", {{}, 0}, {loudness, false, "quiet"}), Error);
 
     jobs.submit_analysis("owner", "bars", "base", {{}, 0}, {loudness, true});
+    // #79: event lists are optional, and a comparison reports them for both renders.
+    CHECK_THROWS_AS(jobs.submit_analysis("owner", "x", "base", {{}, 0}, {{}, false, {}, {}, true}), Error);
+    const auto attacks = parse_listening_analyzers("loudness,onsets");
+    jobs.submit_analysis("owner", "events", "base", {{}, 0}, {attacks, false, {}, {}, true});
+    jobs.submit_analysis("owner", "ab-events", "base", {{}, 0}, {attacks, false, "quiet", {}, true});
+    const auto events = finished(jobs, "events", AudioJobKind::analysis);
+    REQUIRE(events.listening);
+    INFO(*events.listening);
+    const auto list = events.listening->find("\"events\":{\"onsets\":{\"total\":2,\"truncated\":false,\"items\":[");
+    REQUIRE(list != std::string::npos);
+    auto at = list;
+    for (const long long written : {100, 300}) { // The clip starts at tick 100 and its second note 200 ticks later.
+        at = events.listening->find("\"tick\":", at) + 7;
+        CHECK(std::abs(std::stoll(events.listening->substr(at)) - written) <= 10);
+    }
+    const auto ab_events = finished(jobs, "ab-events", AudioJobKind::analysis);
+    REQUIRE(ab_events.listening);
+    const auto first_events = ab_events.listening->find("\"events\":{\"onsets\"");
+    REQUIRE(first_events != std::string::npos);
+    CHECK(ab_events.listening->find("\"events\":{\"onsets\"", first_events + 1) != std::string::npos);
     jobs.submit_analysis("owner", "ab", "base", {{}, 0}, {loudness, false, "quiet"});
     const auto bars = finished(jobs, "bars", AudioJobKind::analysis);
     REQUIRE(bars.state == AudioJobState::completed);
@@ -287,6 +307,7 @@ TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders
     CHECK(bars.analysis); // The time-domain measurements are unchanged.
     CHECK(bars.listening->find("\"bar\":1,") != std::string::npos);
     CHECK(bars.listening->find("\"bands.mid\"") != std::string::npos);
+    CHECK(bars.listening->find("\"events\"") == std::string::npos);
     const auto ab = finished(jobs, "ab", AudioJobKind::analysis);
     REQUIRE(ab.state == AudioJobState::completed);
     REQUIRE(ab.listening);

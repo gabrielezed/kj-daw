@@ -69,11 +69,13 @@ std::vector<std::uint64_t> events_attacks(const void* prepared, FrameRange range
 }
 constexpr MeasureInfo fields[]{
     {"firstFrame", "frames", "First attack in this range from the start of the render, null for none"},
-    {"count", "", "Estimated attacks whose peak falls in the range"},
+    {"count", "", "Estimated attacks whose peak falls in the range, a lower bound on limited material"},
     {"perSecond", "Hz", "Estimated attack count divided by range duration"},
 };
 }
 extern constexpr ListeningAnalyzer transients_analyzer{
-    "transients", 1, "Linked peak rises above -40 dBFS with at least 25 ms between attacks",
+    "transients", 1, "Linked peak rises above -40 dBFS with at least 25 ms between attacks. Each must double the recent peak, so dense or "
+    "heavily limited mixes report few or none: a low count there does not mean missing drums. "
+    "Prefer onsets for such material",
     fields, false, begin_attacks, measure_attacks, events_attacks};
 }

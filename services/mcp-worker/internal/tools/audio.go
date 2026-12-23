@@ -142,9 +142,11 @@ func (c *catalog) submission(method obj) *definition {
 			}
 			parts = append(parts, checkpoint)
 		}
-		if _, ok := a["bars"].(bool); !ok && a["bars"] != nil {
-			return nil, argError("arguments", nil, opName, "bars", formatReceived(a["bars"]),
-				"boolean", `invalid value for field "bars"`)
+		for _, flag := range []string{"bars", "events"} {
+			if _, ok := a[flag].(bool); !ok && a[flag] != nil {
+				return nil, argError("arguments", nil, opName, flag, formatReceived(a[flag]),
+					"boolean", fmt.Sprintf("invalid value for field %q", flag))
+			}
 		}
 		if a["analyzers"] != nil {
 			analyzers, e := encodeField("analyzers")
@@ -154,6 +156,9 @@ func (c *catalog) submission(method obj) *definition {
 			parts = append(parts, "analyzers", analyzers)
 			if a["bars"] == true {
 				parts = append(parts, "bars")
+			}
+			if a["events"] == true {
+				parts = append(parts, "events")
 			}
 			if a["compare_render_id"] != nil {
 				compareID, e := encodeField("compare_render_id")
@@ -170,8 +175,8 @@ func (c *catalog) submission(method obj) *definition {
 				parts = append(parts, "stems", stems)
 			}
 		} else {
-			for _, dependent := range []string{"bars", "compare_render_id", "stems"} {
-				if (dependent == "bars" && a["bars"] == true) || (dependent != "bars" && a[dependent] != nil) {
+			for _, dependent := range []string{"bars", "events", "compare_render_id", "stems"} {
+				if value := a[dependent]; value != nil && value != false {
 					return nil, argError("arguments", nil, opName, dependent, formatReceived(a[dependent]),
 						`requires "analyzers" to be set`, fmt.Sprintf("field %q requires \"analyzers\"", dependent))
 				}

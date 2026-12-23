@@ -2205,21 +2205,32 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             checkpoint("deny-import", [&] {
                 require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected pending import to deny");
                 const auto req = live.pending_import();
-                require(req && req->format == "WAV" && req->bytes > 44 && !req->path.empty(), "Invalid import metadata");
+                require(req && req->files.size() == 1 && req->files[0].format == "WAV" && req->bytes() > 44 && !req->files[0].path.empty(),
+                        "Invalid import metadata");
                 live.decide_import(req->id, false);
             });
             checkpoint("timeout-import", [&] {
                 require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected pending import to time out");
-                live.advance_grant_clock(2min);
+                live.advance_grant_clock(LiveSession::approval_window + 1min);
                 live.tick();
                 require(!live.pending_import().has_value(), "Pending import did not expire");
             });
             checkpoint("allow-import", [&] {
                 require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected pending import to allow");
                 const auto req = live.pending_import();
-                require(req && req->format == "WAV" && req->bytes > 44 && !req->path.empty(), "Invalid import metadata");
+                require(req && req->files.size() == 1 && req->files[0].format == "WAV" && req->bytes() > 44 && !req->files[0].path.empty(),
+                        "Invalid import metadata");
                 live.decide_import(req->id, true);
             });
+            for (const std::string_view name : {"deny-files", "corrupt-files", "allow-files"})
+                checkpoint(name.data(), [&] {
+                    require(wait([&] { return live.pending_import().has_value(); }, 10s), "Expected a pending import of several files");
+                    const auto req = live.pending_import();
+                    require(req && req->files.size() == 12 && req->files.back().name == "Kit 11" &&
+                            req->bytes() > 11 * req->files.front().bytes, "Invalid metadata for several files");
+                    live.decide_import(req->id, name != "deny-files");
+                    require(!live.pending_import().has_value(), "One answer did not cover every file");
+                });
             checkpoint("save-reopen", [&] {
                 state.save(saved.getFullPathName().toWideCharPointer());
                 state.replace(Project{"Cleared", 120'000, 1, {}});
@@ -2634,7 +2645,9 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         if (mode == "--verify-mcp") checkpoint("deny", [&] {
             const auto pending = live.pending();
             require(pending.has_value(), "Expected an IPC pairing request to deny");
+            require(wait([&] { return live_request.isVisible(); }, 2s), "A pending request is not visible in the main window");
             live.decide(pending->ticket, false, false);
+            require(wait([&] { return !live_request.isVisible(); }, 2s), "An answered request is still announced");
         });
         checkpoint("read", [&] { approve(false); });
         checkpoint("write-a", [&] { approve(true); });
@@ -2730,7 +2743,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         checkpoint("revoke", [&] { dispatch(live_revoke); });
         checkpoint("expiring", [&] { approve(false); });
         checkpoint("expire-grant", [&] { live.advance_grant_clock(31min); });
-        checkpoint("expire-pairing", [&] { live.advance_grant_clock(2min); });
+        checkpoint("expire-pairing", [&] { live.advance_grant_clock(LiveSession::approval_window + 1min); });
         checkpoint("final-write", [&] { approve(true); });
         checkpoint("shutdown", [&] {
             const auto before = state.view.revision;

@@ -31,7 +31,7 @@ Before any confirmation dialog is shown and before any audio body is read or dec
 
 ### Per-request confirmation and TOCTOU defense
 
-- At most one audio import confirmation may be pending across the live session (`busy` otherwise), with a 60-second expiry window.
+- At most one audio import confirmation may be pending across the live session (`busy` otherwise), with a five-minute expiry window (60 seconds before #96).
 - After pre-validation succeeds, the desktop keeps the opened read-only `LocalMediaFile` handle pinned inside the pending import state and presents a confirmation dialog to the musician showing the client label and PID, the absolute file path, the exact file size, the detected format and the requested asset name, with **Allow** and **Deny** actions.
 - **TOCTOU mitigation**: on Windows the pinned handle is opened with `FILE_SHARE_READ` only (no write or delete sharing), preventing modification, truncation or replacement while confirmation is pending. On POSIX the pinned file descriptor refers to the same inode throughout and `read_all()` re-verifies `fstat` regularity and exact size plus zero trailing bytes. When the musician clicks **Allow**, KJ reads and decodes from that exact pinned handle, never re-opening by path.
 - On **Deny**, timeout, cancellation, grant revocation, disconnect or project replacement, the pinned handle is closed immediately without reading the body, the project remains unchanged, and the client receives a clear error (`import_denied`, `timeout` or `cancelled`) without invalidating the session grant.
@@ -43,6 +43,10 @@ Before any confirmation dialog is shown and before any audio body is read or dec
 - The Go MCP worker `kj-mcp` exposes one tool, `kj_assets_import`, derived from discovery. The worker only passes the UTF-8 path string and asset name over the pipe; it never accesses the filesystem, lists directories, globs or fetches URLs. While the desktop reports `pending`, `kj_assets_import` polls `assets.import-status` until completion, denial, timeout or error, and sends a best-effort `assets.import-cancel` if the MCP tool call is cancelled.
 - On completion, `assets.import` / `kj_assets_import` returns `assetId`, `name`, `sampleRateHz`, `channels`, `frames`, `digest`, `bytes`, `revision`, `changed` and `createdAssets`, allowing the next transaction to bind the asset with `devices.bind-audio`.
 - Headless `kj-headless import-audio PROJECT WAV NAME [--report]` reuses `StagedAudioImport` and `AdmitAudioAsset` and, with `--report`, emits the same JSON metadata receipt.
+
+### Several files in one request
+
+Amendment for [#118](https://github.com/gabrielezed/kj-daw/issues/118). `assets.import-files` takes a `baseRevision` followed by a `KJ-IMPORT 1` batch of 1 to 64 `"path" "name"` records, under the same `assets.import` scope and the single pending-confirmation slot. Every file passes the same pre-validation and stays pinned from then on, and together they may not exceed 2 GiB. The dialog lists every path, size, format and name with the total, and one answer covers them all. After approval KJ decodes one file per message-loop turn, so status polling stays responsive, then commits every asset as one revision and one undo step. Any refused file imports nothing: the error names it in the message and in `details` (`file`, the zero-based position, and `path`). MCP exposes it as `kj_assets_import_files`.
 
 ### Why not a raw `KJ-EDIT` batch command?
 

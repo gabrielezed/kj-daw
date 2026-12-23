@@ -19,6 +19,8 @@ public:
     std::string name();
     void end();
     bool more(); // True while fields remain.
+    std::size_t position() const { return position_; } // Fields started so far, including the operation name.
+    const std::string& last() const { return last_; }  // The last complete field, empty if it could not be read.
 
     template<class Integer>
     Integer integer() {
@@ -33,6 +35,8 @@ public:
 
 private:
     std::istringstream stream_;
+    std::size_t position_{};
+    std::string last_;
 };
 
 inline constexpr std::size_t max_record_bytes = 1024;

@@ -464,6 +464,13 @@ if(missing_track_status EQUAL 0
     message(FATAL_ERROR "Unexpected error for clips.move missing field: ${missing_track_error}")
 endif()
 
+file(WRITE "${WORK}/refused.kje" "KJ-EDIT 1\ntracks.add \"Drums\"\nclips.remove 999999\n")
+execute_process(COMMAND "${KJ}" preview "${source}" "${WORK}/refused.kje"
+    RESULT_VARIABLE refused_status ERROR_VARIABLE refused_error)
+if(refused_status EQUAL 0 OR NOT refused_error MATCHES "^missing: command 1 \\(clips\\.remove\\):")
+    message(FATAL_ERROR "A refused command did not name its index and operation: ${refused_error}")
+endif()
+
 # ANALYSIS-001 / #79: --events outputs attack frames and TempoIndex project ticks, while omitting --events stays unchanged.
 set(ev_seed "${WORK}/transient-events-seed.kj")
 set(ev_proj "${WORK}/transient-events.kj")

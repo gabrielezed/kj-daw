@@ -477,8 +477,12 @@ int run(const std::vector<std::string>& args) {
         if (!batch) throw Error(ErrorCode::io, "Cannot open edit batch");
         const auto commands = read_batch(batch);
         const auto revision = session.snapshot().revision;
+        const auto located = [&](auto&& edit) {
+            try { return edit(); }
+            catch (const Error& error) { throw locate_error(error, commands); }
+        };
         if (op == "preview") {
-            const auto result = session.preview(revision, commands);
+            const auto result = located([&] { return session.preview(revision, commands); });
             if (size == 4) {
                 write_edit_receipt(std::cout, revision, result, true);
                 std::cout << '\n';
@@ -490,7 +494,7 @@ int run(const std::vector<std::string>& args) {
             if (same_file(path(args[1]), output) || same_file(path(args[2]), output)) {
                 throw Error(ErrorCode::invalid, "Apply requires a separate output file");
             }
-            const auto result = session.commit(revision, commands);
+            const auto result = located([&] { return session.commit(revision, commands); });
             save_project(output, *result.state.project);
             write_edit_receipt(std::cout, revision, result, false);
             std::cout << '\n';
