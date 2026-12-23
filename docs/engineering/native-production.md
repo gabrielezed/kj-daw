@@ -39,4 +39,4 @@ The legacy mono export continues to use the historical Reference Sine renderer a
 4. Press **Space** to play. Drag a fader or pan slider and release to commit one undoable change. Enter a value in the text box for an exact edit. Instrument sliders use the same gesture boundary. Undo with **Ctrl+Z**, redo with **Ctrl+Shift+Z**.
 5. Save, reopen and use **File → Export Stereo WAV…**. The **Export Reference Mono WAV…** action selects the compatibility renderer.
 
-**File → Open Copper Coast** opens an editable two-tempo eight-bar composition. Bass, harmony and lead use different oscillator settings, gains and positions. The arrangement repeats linked patterns and resolves the lead with an independent variation. The project is distributed with the other original, editable fixtures.
+The test fixture `tests/fixtures/copper-coast.kj` is a two-tempo eight-bar composition. Open a copy to edit it. Bass, harmony and lead use different oscillator settings, gains and positions. The arrangement repeats linked patterns and resolves the lead with an independent variation.

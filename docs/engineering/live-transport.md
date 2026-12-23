@@ -57,7 +57,7 @@ A fresh comparison before render, history, replacement or a same-device mutation
 
 ## Interactive playtest
 
-Launch the candidate with `KJ.exe --demo`, select one of the populated clips and enable **Session → Enable Local Access**. Use the existing [Codex configuration](mcp.md). Have the client request `project.read,transport.read,transport.control` and add `device.read` only if you want device status. Review the list in KJ, then select **Allow Requested Access**.
+Launch the candidate, open a copy of a project with MIDI clips, such as `tests/fixtures/evening-desktop.kj`, select one of the populated clips and enable **Session → Enable Local Access**. Use the existing [Codex configuration](mcp.md). Have the client request `project.read,transport.read,transport.control` and add `device.read` only if you want device status. Review the list in KJ, then select **Allow Requested Access**.
 
 > Inspect the selected MIDI clip and its arrangement placement. Seek to its beginning and start playback if the transport grant permits it. Report the observed position and pause when I ask. Keep the musical project intact.
 

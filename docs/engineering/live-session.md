@@ -4,7 +4,7 @@ For playback and device status, use the separate [runtime scopes and methods](li
 
 [ADR-008](../decisions/0008-authorized-local-session-access.md) describes the shared control boundary. The [protocol reference](live-protocol.md) specifies how independent clients connect. [Windows verification](../verification/windows-live-session.md) records the artifact and checks.
 
-Start with `KJ.exe --demo`, which loads an editable copy of the bundled Evening Study. Add a MIDI track or change a note in the GUI without saving, then choose **Session → Enable Local Access**. Keep the same PowerShell 7 process open for the entire workflow. The following reference client uses no stored credentials.
+Start KJ and open a copy of a project, for example `tests/fixtures/evening-desktop.kj`. Add a MIDI track or change a note in the GUI without saving, then choose **Session → Enable Local Access**. Keep the same PowerShell 7 process open for the entire workflow. The following reference client uses no stored credentials.
 
 ```powershell
 . ./tools/kj-live.ps1

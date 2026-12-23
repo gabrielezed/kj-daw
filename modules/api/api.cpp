@@ -436,7 +436,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << "tick:value,tick:value~curve,... (ascending project ticks; record must fit within maxRecordBytes)\""
                 << ",\"curve\":\"optional shape of the segment after the point: 0 straight, up to 100 starts slowly, down to -100 starts fast\""
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_automation_points
-                << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
+                << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << " before the fader, which multiplies it; slot 0 pan: permille "
                 << -pan_limit << ".." << pan_limit << "; effect parameter with a scale: thousandths of its unit; other effect "
                    "parameters: millionths 0.." << automation_normalized << "; a value may instead carry its unit, such as 200hz or -6db\"";
         } else if (type == "noteList") {
