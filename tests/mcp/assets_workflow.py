@@ -336,7 +336,7 @@ async def run(args):
                 await tool("audio_job", kind="render", action="release", job_id=rendered["jobId"])
                 return result["channelMeasurements"]
 
-            schema = await tool("discover_operations", assets=True)
+            schema = await tool("discover_operations", assets=True, detail="full")
             assert len(schema["operations"]) == 49
             # The headless routing test checks the exact registry size; here the profile must reach MCP whole.
             names = set((await tool("discover_operations", routing=True))["operations"])

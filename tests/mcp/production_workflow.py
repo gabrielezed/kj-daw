@@ -60,7 +60,7 @@ async def run(args):
                 assert [item["label"] for item in result["channelMeasurements"]] == ["left", "right"]
                 return render, result["channelMeasurements"]
 
-            catalog = await tool("discover_operations", production=True)
+            catalog = await tool("discover_operations", production=True, detail="full")
             headless = json.loads(subprocess.check_output([args.headless, "discover-production"]))
             assert catalog["operations"] == [command["name"] for command in headless["commands"]]
             assert catalog["instrumentTypes"] == headless["instrumentTypes"]
