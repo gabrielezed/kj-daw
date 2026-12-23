@@ -1,0 +1,550 @@
+KJ-PROJECT 17
+project "Wave Synth Showcase" 101 5 3 0
+assets 1 1 0
+tempo 1 0 116000
+meter 2 0 4 4
+source 1 "Bassline" 15360
+note 5 0 420 38 110
+note 6 480 420 38 95
+note 7 960 420 50 105
+note 8 1440 420 38 95
+note 9 1920 420 41 105
+note 10 2400 420 38 95
+note 11 2880 420 45 105
+note 12 3360 420 43 100
+note 13 3840 420 34 110
+note 14 4320 420 34 95
+note 15 4800 420 46 105
+note 16 5280 420 34 95
+note 17 5760 420 38 105
+note 18 6240 420 34 95
+note 19 6720 420 41 105
+note 20 7200 420 38 100
+note 21 7680 420 43 110
+note 22 8160 420 43 95
+note 23 8640 420 55 105
+note 24 9120 420 43 95
+note 25 9600 420 46 105
+note 26 10080 420 43 95
+note 27 10560 420 50 105
+note 28 11040 420 46 100
+note 29 11520 420 45 110
+note 30 12000 420 45 95
+note 31 12480 420 57 105
+note 32 12960 420 45 95
+note 33 13440 420 43 105
+note 34 13920 420 41 100
+note 35 14400 420 40 105
+note 36 14880 420 36 100
+source 2 "Chords" 15360
+note 37 0 3720 50 85
+note 38 0 3720 57 82
+note 39 0 3720 60 80
+note 40 0 3720 64 78
+note 41 0 3720 65 80
+note 42 3840 3720 46 85
+note 43 3840 3720 53 82
+note 44 3840 3720 57 80
+note 45 3840 3720 62 80
+note 46 7680 3720 43 85
+note 47 7680 3720 50 82
+note 48 7680 3720 53 80
+note 49 7680 3720 58 80
+note 50 11520 3720 45 85
+note 51 11520 3720 52 82
+note 52 11520 3720 55 80
+note 53 11520 3720 62 80
+source 3 "Arp" 15360
+note 54 0 240 62 92
+note 55 480 240 65 85
+note 56 960 240 69 90
+note 57 1440 240 74 95
+note 58 1920 240 72 88
+note 59 2400 240 69 84
+note 60 2880 240 65 88
+note 61 3360 240 69 85
+note 62 3840 240 62 92
+note 63 4320 240 65 85
+note 64 4800 240 70 90
+note 65 5280 240 74 95
+note 66 5760 240 70 88
+note 67 6240 240 65 84
+note 68 6720 240 69 88
+note 69 7200 240 65 85
+note 70 7680 240 62 92
+note 71 8160 240 67 85
+note 72 8640 240 70 90
+note 73 9120 240 74 95
+note 74 9600 240 70 88
+note 75 10080 240 67 84
+note 76 10560 240 62 88
+note 77 11040 240 67 85
+note 78 11520 240 64 92
+note 79 12000 240 67 85
+note 80 12480 240 69 90
+note 81 12960 240 73 95
+note 82 13440 240 76 92
+note 83 13920 240 73 88
+note 84 14400 240 69 86
+note 85 14880 240 64 84
+source 4 "Melody" 15360
+note 86 3840 1100 74 105
+note 87 4800 1100 77 108
+note 88 5760 1100 76 102
+note 89 6720 960 72 100
+note 90 7680 1100 70 104
+note 91 8640 1100 74 108
+note 92 9600 1100 72 102
+note 93 10560 960 67 98
+note 94 11520 1600 69 106
+note 95 12960 1100 73 108
+note 96 13920 1440 74 110
+track 1 "Bass" 0 0 0 0 "kj.wave-synth" 1 110 0
+parameter amp-attack f:2
+parameter amp-decay f:180
+parameter amp-release f:110
+parameter amp-sustain f:65
+parameter amp-velocity f:60
+parameter env2-attack f:2
+parameter env2-decay f:210
+parameter env2-release f:120
+parameter env2-sustain f:15
+parameter env3-attack f:2
+parameter env3-decay f:300
+parameter env3-release f:200
+parameter env3-sustain f:80
+parameter filter-cutoff f:320
+parameter filter-drive f:6
+parameter filter-envelope f:36
+parameter filter-key f:0
+parameter filter-resonance f:22
+parameter filter-type i:2
+parameter glide f:35
+parameter level f:-10
+parameter lfo1-division i:7
+parameter lfo1-fade f:0
+parameter lfo1-phase f:0
+parameter lfo1-rate f:2
+parameter lfo1-scope i:0
+parameter lfo1-sync b:0
+parameter lfo1-wave i:0
+parameter lfo2-division i:7
+parameter lfo2-fade f:0
+parameter lfo2-phase f:0
+parameter lfo2-rate f:2
+parameter lfo2-scope i:0
+parameter lfo2-sync b:0
+parameter lfo2-wave i:0
+parameter mod1-amount f:0
+parameter mod1-source i:0
+parameter mod1-target i:14
+parameter mod2-amount f:0
+parameter mod2-source i:0
+parameter mod2-target i:14
+parameter mod3-amount f:0
+parameter mod3-source i:0
+parameter mod3-target i:14
+parameter mod4-amount f:0
+parameter mod4-source i:0
+parameter mod4-target i:14
+parameter mod5-amount f:0
+parameter mod5-source i:0
+parameter mod5-target i:14
+parameter mod6-amount f:0
+parameter mod6-source i:0
+parameter mod6-target i:14
+parameter mod7-amount f:0
+parameter mod7-source i:0
+parameter mod7-target i:14
+parameter mod8-amount f:0
+parameter mod8-source i:0
+parameter mod8-target i:14
+parameter noise-color f:0
+parameter noise-level f:0
+parameter osc1-coarse i:0
+parameter osc1-detune f:12
+parameter osc1-fine f:0
+parameter osc1-free b:0
+parameter osc1-level f:85
+parameter osc1-on b:1
+parameter osc1-pan f:0
+parameter osc1-phase f:0
+parameter osc1-position f:0
+parameter osc1-spread f:50
+parameter osc1-unison i:1
+parameter osc1-wave i:2
+parameter osc1-width f:50
+parameter osc2-coarse i:0
+parameter osc2-detune f:12
+parameter osc2-fine f:-7
+parameter osc2-free b:0
+parameter osc2-level f:55
+parameter osc2-on b:1
+parameter osc2-pan f:0
+parameter osc2-phase f:0
+parameter osc2-position f:0
+parameter osc2-spread f:50
+parameter osc2-unison i:1
+parameter osc2-wave i:3
+parameter osc2-width f:35
+parameter osc3-coarse i:0
+parameter osc3-detune f:12
+parameter osc3-fine f:0
+parameter osc3-free b:0
+parameter osc3-level f:80
+parameter osc3-on b:0
+parameter osc3-pan f:0
+parameter osc3-phase f:0
+parameter osc3-position f:0
+parameter osc3-spread f:50
+parameter osc3-unison i:1
+parameter osc3-wave i:2
+parameter osc3-width f:50
+parameter play-mode i:1
+parameter pm-2-1 f:0
+parameter pm-3-1 f:0
+parameter pm-3-2 f:0
+parameter sub-direct b:1
+parameter sub-level f:70
+parameter sub-octave i:-1
+parameter sub-wave i:0
+parameter tune f:0
+parameter voices i:16
+clip 97 "Bassline" 0 15360 1
+track 2 "Pad" 0 0 0 0 "kj.wave-synth" 1 110 0
+parameter amp-attack f:450
+parameter amp-decay f:800
+parameter amp-release f:900
+parameter amp-sustain f:78
+parameter amp-velocity f:60
+parameter env2-attack f:2
+parameter env2-decay f:300
+parameter env2-release f:200
+parameter env2-sustain f:80
+parameter env3-attack f:2
+parameter env3-decay f:300
+parameter env3-release f:200
+parameter env3-sustain f:80
+parameter filter-cutoff f:1450
+parameter filter-drive f:0
+parameter filter-envelope f:0
+parameter filter-key f:35
+parameter filter-resonance f:18
+parameter filter-type i:1
+parameter glide f:0
+parameter level f:-18
+parameter lfo1-division i:2
+parameter lfo1-fade f:0
+parameter lfo1-phase f:0
+parameter lfo1-rate f:2
+parameter lfo1-scope i:1
+parameter lfo1-sync b:1
+parameter lfo1-wave i:0
+parameter lfo2-division i:7
+parameter lfo2-fade f:0
+parameter lfo2-phase f:0
+parameter lfo2-rate f:2
+parameter lfo2-scope i:0
+parameter lfo2-sync b:0
+parameter lfo2-wave i:0
+parameter mod1-amount f:22
+parameter mod1-source i:3
+parameter mod1-target i:14
+parameter mod2-amount f:0
+parameter mod2-source i:0
+parameter mod2-target i:14
+parameter mod3-amount f:0
+parameter mod3-source i:0
+parameter mod3-target i:14
+parameter mod4-amount f:0
+parameter mod4-source i:0
+parameter mod4-target i:14
+parameter mod5-amount f:0
+parameter mod5-source i:0
+parameter mod5-target i:14
+parameter mod6-amount f:0
+parameter mod6-source i:0
+parameter mod6-target i:14
+parameter mod7-amount f:0
+parameter mod7-source i:0
+parameter mod7-target i:14
+parameter mod8-amount f:0
+parameter mod8-source i:0
+parameter mod8-target i:14
+parameter noise-color f:0
+parameter noise-level f:0
+parameter osc1-coarse i:0
+parameter osc1-detune f:22
+parameter osc1-fine f:0
+parameter osc1-free b:1
+parameter osc1-level f:68
+parameter osc1-on b:1
+parameter osc1-pan f:0
+parameter osc1-phase f:0
+parameter osc1-position f:0
+parameter osc1-spread f:85
+parameter osc1-unison i:6
+parameter osc1-wave i:2
+parameter osc1-width f:50
+parameter osc2-coarse i:12
+parameter osc2-detune f:18
+parameter osc2-fine f:0
+parameter osc2-free b:1
+parameter osc2-level f:42
+parameter osc2-on b:1
+parameter osc2-pan f:0
+parameter osc2-phase f:0
+parameter osc2-position f:0
+parameter osc2-spread f:90
+parameter osc2-unison i:4
+parameter osc2-wave i:3
+parameter osc2-width f:42
+parameter osc3-coarse i:0
+parameter osc3-detune f:12
+parameter osc3-fine f:0
+parameter osc3-free b:0
+parameter osc3-level f:40
+parameter osc3-on b:1
+parameter osc3-pan f:0
+parameter osc3-phase f:0
+parameter osc3-position f:45
+parameter osc3-spread f:50
+parameter osc3-unison i:1
+parameter osc3-wave i:4
+parameter osc3-width f:50
+parameter play-mode i:0
+parameter pm-2-1 f:0
+parameter pm-3-1 f:0
+parameter pm-3-2 f:0
+parameter sub-direct b:0
+parameter sub-level f:0
+parameter sub-octave i:-1
+parameter sub-wave i:0
+parameter tune f:0
+parameter voices i:16
+clip 98 "Chords" 0 15360 2
+track 3 "Pluck" 0 0 0 0 "kj.wave-synth" 1 110 0
+parameter amp-attack f:2
+parameter amp-decay f:280
+parameter amp-release f:320
+parameter amp-sustain f:0
+parameter amp-velocity f:60
+parameter env2-attack f:2
+parameter env2-decay f:160
+parameter env2-release f:150
+parameter env2-sustain f:0
+parameter env3-attack f:2
+parameter env3-decay f:300
+parameter env3-release f:200
+parameter env3-sustain f:80
+parameter filter-cutoff f:2400
+parameter filter-drive f:0
+parameter filter-envelope f:30
+parameter filter-key f:0
+parameter filter-resonance f:15
+parameter filter-type i:1
+parameter glide f:0
+parameter level f:-13
+parameter lfo1-division i:7
+parameter lfo1-fade f:0
+parameter lfo1-phase f:0
+parameter lfo1-rate f:2
+parameter lfo1-scope i:0
+parameter lfo1-sync b:0
+parameter lfo1-wave i:0
+parameter lfo2-division i:7
+parameter lfo2-fade f:0
+parameter lfo2-phase f:0
+parameter lfo2-rate f:2
+parameter lfo2-scope i:0
+parameter lfo2-sync b:0
+parameter lfo2-wave i:0
+parameter mod1-amount f:18
+parameter mod1-source i:1
+parameter mod1-target i:13
+parameter mod2-amount f:0
+parameter mod2-source i:0
+parameter mod2-target i:14
+parameter mod3-amount f:0
+parameter mod3-source i:0
+parameter mod3-target i:14
+parameter mod4-amount f:0
+parameter mod4-source i:0
+parameter mod4-target i:14
+parameter mod5-amount f:0
+parameter mod5-source i:0
+parameter mod5-target i:14
+parameter mod6-amount f:0
+parameter mod6-source i:0
+parameter mod6-target i:14
+parameter mod7-amount f:0
+parameter mod7-source i:0
+parameter mod7-target i:14
+parameter mod8-amount f:0
+parameter mod8-source i:0
+parameter mod8-target i:14
+parameter noise-color f:0
+parameter noise-level f:0
+parameter osc1-coarse i:0
+parameter osc1-detune f:12
+parameter osc1-fine f:0
+parameter osc1-free b:0
+parameter osc1-level f:85
+parameter osc1-on b:1
+parameter osc1-pan f:-25
+parameter osc1-phase f:0
+parameter osc1-position f:0
+parameter osc1-spread f:50
+parameter osc1-unison i:1
+parameter osc1-wave i:0
+parameter osc1-width f:50
+parameter osc2-coarse i:12
+parameter osc2-detune f:12
+parameter osc2-fine f:0
+parameter osc2-free b:0
+parameter osc2-level f:0
+parameter osc2-on b:1
+parameter osc2-pan f:0
+parameter osc2-phase f:0
+parameter osc2-position f:0
+parameter osc2-spread f:50
+parameter osc2-unison i:1
+parameter osc2-wave i:0
+parameter osc2-width f:50
+parameter osc3-coarse i:0
+parameter osc3-detune f:12
+parameter osc3-fine f:0
+parameter osc3-free b:0
+parameter osc3-level f:45
+parameter osc3-on b:1
+parameter osc3-pan f:25
+parameter osc3-phase f:0
+parameter osc3-position f:0
+parameter osc3-spread f:50
+parameter osc3-unison i:1
+parameter osc3-wave i:1
+parameter osc3-width f:50
+parameter play-mode i:0
+parameter pm-2-1 f:34
+parameter pm-3-1 f:0
+parameter pm-3-2 f:0
+parameter sub-direct b:0
+parameter sub-level f:0
+parameter sub-octave i:-1
+parameter sub-wave i:0
+parameter tune f:0
+parameter voices i:16
+clip 99 "Arp" 0 15360 3
+track 4 "Lead" 0 0 0 0 "kj.wave-synth" 1 110 0
+parameter amp-attack f:12
+parameter amp-decay f:260
+parameter amp-release f:280
+parameter amp-sustain f:75
+parameter amp-velocity f:60
+parameter env2-attack f:2
+parameter env2-decay f:300
+parameter env2-release f:200
+parameter env2-sustain f:80
+parameter env3-attack f:2
+parameter env3-decay f:300
+parameter env3-release f:200
+parameter env3-sustain f:80
+parameter filter-cutoff f:2100
+parameter filter-drive f:4
+parameter filter-envelope f:20
+parameter filter-key f:50
+parameter filter-resonance f:28
+parameter filter-type i:2
+parameter glide f:55
+parameter level f:-12
+parameter lfo1-division i:7
+parameter lfo1-fade f:0
+parameter lfo1-phase f:0
+parameter lfo1-rate f:2
+parameter lfo1-scope i:0
+parameter lfo1-sync b:0
+parameter lfo1-wave i:0
+parameter lfo2-division i:7
+parameter lfo2-fade f:250
+parameter lfo2-phase f:0
+parameter lfo2-rate f:5.5
+parameter lfo2-scope i:0
+parameter lfo2-sync b:0
+parameter lfo2-wave i:0
+parameter mod1-amount f:1.2
+parameter mod1-source i:4
+parameter mod1-target i:0
+parameter mod2-amount f:0
+parameter mod2-source i:0
+parameter mod2-target i:14
+parameter mod3-amount f:0
+parameter mod3-source i:0
+parameter mod3-target i:14
+parameter mod4-amount f:0
+parameter mod4-source i:0
+parameter mod4-target i:14
+parameter mod5-amount f:0
+parameter mod5-source i:0
+parameter mod5-target i:14
+parameter mod6-amount f:0
+parameter mod6-source i:0
+parameter mod6-target i:14
+parameter mod7-amount f:0
+parameter mod7-source i:0
+parameter mod7-target i:14
+parameter mod8-amount f:0
+parameter mod8-source i:0
+parameter mod8-target i:14
+parameter noise-color f:0
+parameter noise-level f:0
+parameter osc1-coarse i:0
+parameter osc1-detune f:14
+parameter osc1-fine f:0
+parameter osc1-free b:0
+parameter osc1-level f:80
+parameter osc1-on b:1
+parameter osc1-pan f:0
+parameter osc1-phase f:0
+parameter osc1-position f:0
+parameter osc1-spread f:55
+parameter osc1-unison i:4
+parameter osc1-wave i:2
+parameter osc1-width f:50
+parameter osc2-coarse i:7
+parameter osc2-detune f:12
+parameter osc2-fine f:0
+parameter osc2-free b:0
+parameter osc2-level f:25
+parameter osc2-on b:1
+parameter osc2-pan f:0
+parameter osc2-phase f:0
+parameter osc2-position f:0
+parameter osc2-spread f:50
+parameter osc2-unison i:1
+parameter osc2-wave i:3
+parameter osc2-width f:28
+parameter osc3-coarse i:0
+parameter osc3-detune f:12
+parameter osc3-fine f:0
+parameter osc3-free b:0
+parameter osc3-level f:80
+parameter osc3-on b:0
+parameter osc3-pan f:0
+parameter osc3-phase f:0
+parameter osc3-position f:0
+parameter osc3-spread f:50
+parameter osc3-unison i:1
+parameter osc3-wave i:2
+parameter osc3-width f:50
+parameter play-mode i:2
+parameter pm-2-1 f:14
+parameter pm-3-1 f:0
+parameter pm-3-2 f:0
+parameter sub-direct b:0
+parameter sub-level f:0
+parameter sub-octave i:-1
+parameter sub-wave i:0
+parameter tune f:0
+parameter voices i:16
+clip 100 "Melody" 0 15360 4
+end

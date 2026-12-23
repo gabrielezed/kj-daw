@@ -77,8 +77,9 @@ struct ParameterConstraint { ParameterRelation relation; std::string_view parame
 struct ParameterCondition { std::string_view parameter; std::span<const std::int32_t> values; };
 // ADR-053: how a numeric parameter divides its range, for knobs and for automation between two points.
 // `normalized` parameters keep automation values in millionths of the range (hosted plug-ins). The other
-// scales store thousandths of the parameter's own unit and move evenly or by equal ratios.
-enum class ParameterScale { normalized, linear, logarithmic };
+// scales store thousandths of the parameter's own unit and move evenly, by equal ratios, or by the square of
+// the position. `quadratic` gives fine control near the minimum and, unlike `logarithmic`, can start at zero.
+enum class ParameterScale { normalized, linear, logarithmic, quadratic };
 // ADR-058: what automation of an instrument parameter moves while a note sounds. `note` parameters are read once,
 // when a note starts. The others name the quantity, so the host can prepare it for every sounding note.
 // `bend_range` marks the parameter that holds how many semitones a full pitch bend covers.
