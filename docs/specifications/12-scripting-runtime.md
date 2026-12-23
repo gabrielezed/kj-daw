@@ -1,6 +1,6 @@
 # Scripting runtime
 
-**Status: proposed contract for REQ-08, SCRIPT-001. Nothing here is implemented.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
+**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. Nothing here is implemented, and development has not been scheduled.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
 
 A client sends one Lua program. KJ runs it in an isolated process against a private candidate of the open project, then previews or commits the result as one undo step. The script uses the operations and queries that already exist. It is a real programming language, never a catalogue of genre generators or macros.
 
@@ -347,10 +347,10 @@ At that rate, process calls would add about 2 ms to the song and about 25 ms to 
 
 | Package | Content | Needs | Done when |
 | --- | --- | --- | --- |
-| **S1** Runtime | Pinned Lua with patches and notices, the `script-host` application, library allowlist, limits, frame codec, decision record | Nothing: **can start now** | Hostile table and reproducibility pass on Linux and Windows, without the system sandbox |
+| **S1** Runtime | Pinned Lua with patches and notices, the `script-host` application, library allowlist, limits, frame codec, decision record | Owner go-ahead | Hostile table and reproducibility pass on Linux and Windows, without the system sandbox |
 | **S2** Core | `Candidate`, typed operation input, `creates`, query module (L1 to L4) | #123 merged, because it changes the same files | Existing tests pass, the gateway uses the query module, generated state shows `creates` |
 | **S3** Binding and CLI | The `scripting` module, `kj` table, errors, helpers, `kj-headless script`, Linux isolation, type annotations | S1, S2 | Correctness list passes on Linux |
-| **S4** Desktop | `script.*` methods, worker thread, watchdog, Windows sandbox, footer with Stop, L5, dialog text, decision record | S3, #110 merged | Safety list passes on Windows |
+| **S4** Desktop | `script.*` methods, worker thread, watchdog, Windows sandbox, footer with Stop, L5, dialog text, decision record | S3 | Safety list passes on Windows |
 | **S5** MCP | `kj_run_script`, `run_id` in renders, discovery examples, skill | S4 | Use list passes |
 | **S6** Listening | Section 12 | S5 | A script reaches a loudness target on a fixture |
 | **S7** Reuse | Section 12, with SDK-001 | S5 and an owner decision | Own specification |
