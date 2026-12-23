@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- #154: KJ hears what a sample contains. **Analyze** under the Sampler waveform shows its notes, likely keys with scores, and tempo, and proposes cuts at phrases, notes or beats to adjust before applying them to consecutive keys. **Match Key** transposes the sample to a chosen key, **Match Root** tunes it to its root. Agents have the same through `analysis.asset` (`kj_analyze_asset`, `kj-headless analyze-asset`) and new Sampler operations ([reference](docs/engineering/sample-analysis.md), [accuracy](docs/verification/sample-analysis.md)).
+- #154: KJ hears what a sample contains. **Analyze** under the Sampler waveform shows its notes, likely keys with scores, and tempo, and proposes cuts at phrases, notes or beats to adjust before applying them to consecutive keys. **Match Key** transposes the sample to a chosen key, **Match Root** tunes it to its root. The key follows how a melody unfolds and where it rests, and changes of key are shown as sections. Audio items have the same analysis and **Match Key** in Item Properties (F2), so a vocal track needs no Sampler. Agents have the same through `analysis.asset` (`kj_analyze_asset`, `kj-headless analyze-asset`) and new Sampler operations ([reference](docs/engineering/sample-analysis.md), [accuracy](docs/verification/sample-analysis.md)).
 
 - #146: KJ has an icon and a splash screen. The splash shows the current step, such as "Loading plug-ins 3 of 8", and gives way to the main window when the project is ready or KJ has a question. Projects are read and their plug-ins loaded outside the interface thread, so the window no longer freezes; File > Open shows the same progress in the window. Plug-ins that fail or are missing are named. Live requests get `busy` while a project opens.
 

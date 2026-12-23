@@ -381,7 +381,7 @@ private:
                     commit(commands, gesture->base);
                 };
                 rows.addAndMakeVisible(*field.markers);
-                field.analysis = std::make_unique<SourceAnalysis>(theme, *provider, *field.markers);
+                field.analysis = std::make_unique<SourceAnalysis>(theme, *provider, descriptor.id, *field.markers);
                 field.analysis->invoke = [this, &field](std::vector<DeviceInvocation> calls) {
                     const auto gesture = std::exchange(field.gesture, std::nullopt);
                     if (gesture && gesture->generation != state.generation) { refresh(); return; }

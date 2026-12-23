@@ -104,16 +104,18 @@ public:
     // A chord repeats at a period far below its notes. Its apparent pitch then has no energy of its own and gaps
     // among its next harmonics, while one voice with a missing fundamental still has a full series above it. A pitch
     // whose first harmonics hold almost none of the sound is refused too.
-    bool overlapping(std::ptrdiff_t center, double hz) const {
+    bool overlapping(std::ptrdiff_t center, double hz) {
         const auto half = static_cast<std::ptrdiff_t>(signal_.rate * std::min(0.05, 3 / hz));
         std::array<double, 7> power{};
         double weights = 0, squares = 0, energy = 0;
+        weighted_.clear();
         for (auto i = -half; i <= half; ++i) {
             const auto w = 0.5 + 0.5 * std::cos(std::numbers::pi * static_cast<double>(i) / static_cast<double>(half + 1));
             const auto sample = w * signal_.at(center + i);
             weights += w;
             squares += w * w;
             energy += sample * sample;
+            weighted_.push_back(sample);
         }
         energy /= squares;
         for (std::size_t h = 0; h < power.size(); ++h) {
@@ -123,9 +125,7 @@ public:
             const double cosine = std::cos(turn), sine = std::sin(turn);
             double x = std::cos(turn * static_cast<double>(-half)), y = std::sin(turn * static_cast<double>(-half));
             double re = 0, im = 0;
-            for (auto i = -half; i <= half; ++i) {
-                const auto w = 0.5 + 0.5 * std::cos(std::numbers::pi * static_cast<double>(i) / static_cast<double>(half + 1));
-                const auto sample = w * signal_.at(center + i);
+            for (const auto sample : weighted_) {
                 re += sample * x;
                 im += sample * y;
                 const auto next = x * cosine - y * sine;
@@ -144,7 +144,7 @@ private:
     const Signal& signal_;
     std::size_t window_, shortest_, longest_;
     std::vector<float> local_;
-    std::vector<double> difference_;
+    std::vector<double> difference_, weighted_;
 };
 
 // The cheapest path through the candidates, with "no pitch" as the last choice of every frame.

@@ -4,7 +4,7 @@
 
 namespace kj::sample {
 
-SampleKeys keys(const Signal&, std::stop_token);
+SampleKeys keys(const Signal&, const SampleNotes&, std::stop_token);
 SampleCuts phrases(const Signal&, const std::vector<double>& levels, double shortest_pause);
 // How much the spectrum rises in each frame.
 std::vector<double> attack_curve(const Signal&, const std::vector<double>& levels, std::stop_token);

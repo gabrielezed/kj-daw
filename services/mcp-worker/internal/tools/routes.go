@@ -49,7 +49,7 @@ func (c *catalog) definitions() map[string]*definition {
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_tracks"] = d
 		case name == "analysis.asset":
-			d := &definition{description: "Analyze an audio asset as recorded, or a frame_range of it, for musical use: the notes of one voice or instrument, scored key candidates, phrases, proposed cuts, and tempo candidates with a first beat (" + get(m, "permission") + "). Candidates are estimates, never a certainty: read ambiguous and compare the scores. Chords and full mixes list no notes (texture unclear). Poll kj_audio_job with kind analysis; the result holds sample", props: obj{}}
+			d := &definition{description: "Analyze an audio asset as recorded, or a frame_range of it, for musical use: the notes of one voice or instrument, scored key candidates and key sections, phrases, proposed cuts, and tempo candidates with a first beat (" + get(m, "permission") + "). Candidates are estimates, never a certainty: read ambiguous and compare the scores. Chords and full mixes list no notes (texture unclear). Poll kj_audio_job with kind analysis; the result holds sample", props: obj{}}
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_asset"] = d
 		case m["sequence"] == "runtime":

@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -603,8 +605,34 @@ struct KeyMatch {
     SampleKeys keys;
     SampleTransposition move;
 };
+// Preview, commit and query of one operation read the same region, so the last few results are kept. They depend on
+// nothing but the audio and the range, and do not keep the audio alive.
+SampleKeys region_keys(const DeviceOperationContext& context) {
+    struct Known {
+        std::weak_ptr<const void> owner;
+        const float* samples;
+        FrameRange range;
+        SampleKeys keys;
+    };
+    static std::mutex guard;
+    static std::array<Known, 4> known;
+    static std::size_t next;
+    const auto region = played_region(context);
+    const auto& owner = context.audio.front().owner;
+    if (owner) {
+        std::scoped_lock lock(guard);
+        for (const auto& entry : known)
+            if (entry.owner.lock() == owner && entry.samples == region.interleaved.data() && entry.range == region.range) return entry.keys;
+    }
+    auto keys = detect_sample_keys(region);
+    if (owner) {
+        std::scoped_lock lock(guard);
+        known[next++ % known.size()] = {owner, region.interleaved.data(), region.range, keys};
+    }
+    return keys;
+}
 KeyMatch match_target(const DeviceOperationContext& context) {
-    const auto keys = detect_sample_keys(played_region(context));
+    const auto keys = region_keys(context);
     const auto move = suggest_transposition(keys, std::get<std::int32_t>(context.arguments[0].value),
                                             static_cast<SampleScale>(std::get<std::int32_t>(context.arguments[1].value)));
     if (!move) throw Error(ErrorCode::invalid, "The played region has no clear key");

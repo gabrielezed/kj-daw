@@ -14,6 +14,7 @@
 #include <random>
 #include <sstream>
 #include <thread>
+#include <tuple>
 
 namespace {
 using namespace kj;
@@ -178,6 +179,48 @@ TEST_CASE("An ambiguous sample keeps several keys and an unpitched one has none"
     CHECK(none.candidates.empty());
     CHECK_FALSE(suggest_transposition(none, 0, SampleScale::major));
     CHECK(detect_sample_keys(whole(std::vector<float>(rate), rate)).candidates.empty());
+}
+
+TEST_CASE("Where a melody comes to rest decides between keys with the same notes", "[audio][sample-analysis]") {
+    constexpr unsigned rate = 44'100;
+    // The white keys, once settling on A and once on C.
+    const std::vector<double> steps{64, 65, 67, 69, 71, 72, 71, 69, 67, 65, 64, 62};
+    for (const auto& [rests, tonic, scale] : {std::tuple{std::array{69.0, 64.0}, 9, SampleScale::minor}, std::tuple{std::array{60.0, 67.0}, 0, SampleScale::major}}) {
+        std::vector<Played> melody;
+        double at = 0;
+        const auto sing = [&](double pitch, double length) { melody.push_back({at, length, pitch}), at += length; };
+        for (const auto step : steps) sing(step, 0.2);
+        sing(rests[1], 0.7);
+        at += 0.3;
+        for (const auto step : steps) sing(step, 0.2);
+        sing(rests[1], 0.3);
+        sing(rests[0], 0.9);
+        const auto audio = play(melody, at + 0.3, rate);
+        const auto keys = detect_sample_keys(whole(audio, rate));
+        REQUIRE_FALSE(keys.candidates.empty());
+        CAPTURE(tonic, sample_key_name(keys.candidates[0].tonic, keys.candidates[0].scale));
+        CHECK(keys.candidates[0].tonic == tonic);
+        CHECK(keys.candidates[0].scale == scale);
+        CHECK(keys.sections.size() == 1);
+        CHECK(keys.sections[0].frames == FrameRange{0, audio.size()});
+    }
+}
+
+TEST_CASE("A sample that changes key reports each stretch", "[audio][sample-analysis]") {
+    constexpr unsigned rate = 44'100;
+    const std::vector<double> steps{0, 4, 7, 9, 7, 5, 4, 2, 0, 5, 4, 2, 7, 0};
+    std::vector<Played> melody;
+    for (int part = 0; part < 2; ++part)
+        for (const auto step : steps) melody.push_back({0.4 * static_cast<double>(melody.size()), 0.4, 60 + part + step});
+    const auto audio = play(melody, 11.5, rate);
+    const auto keys = detect_sample_keys({audio, rate, 1, {100, audio.size()}});
+    REQUIRE(keys.sections.size() == 2);
+    CHECK(keys.sections[0].key.tonic == 0);
+    CHECK(keys.sections[1].key.tonic == 1);
+    CHECK(keys.sections[0].frames.start == 100);
+    CHECK(keys.sections[0].frames.end == keys.sections[1].frames.start);
+    CHECK(keys.sections[1].frames.end == audio.size());
+    CHECK_THAT(static_cast<double>(keys.sections[1].frames.start) / rate, WithinAbs(5.6, 0.5));
 }
 
 TEST_CASE("Phrases end at pauses and their cuts keep the attack", "[audio][sample-analysis]") {
