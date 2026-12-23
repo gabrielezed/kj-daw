@@ -140,7 +140,7 @@ Ducking: put `kj.compressor` on the bass, then `inserts.set-key` with the kick a
 
 Native effects for loudness and grit: `kj.compressor` has `makeup` (0 to +24 dB). `kj.distortion` has `drive`, `curve` (Soft Clip, Hard Clip or Fold, not automatable), `tone` and `output`. `kj.limiter` holds a true-peak `ceiling` in dBTP (`-1db`) and adds look-ahead latency that KJ compensates; put it last on the master. `kj.eq` has a `shape` (Bell, Low Shelf, High Shelf) and `kj.filter` a `mode` (Low-pass, Band-pass, High-pass), both choices. Write values with their unit (`120hz`, `4:1`) or as plain numbers in that unit. `kj.step-gate` has `steps` (16 or 32), `rate`, and `level-1` to `level-32` and `length-1` to `length-32` in percent. `kj.delay` has `sync` for note values. Read exact ranges and choices with `kj_discover_operations` and `device`.
 
-A plug-in type that is discovered but not loaded is loaded by KJ when a preview or commit adds it. Windows runs retained VST3 instruments and effects in separate processes. Original editors still run in KJ and can end the session. Add a plug-in only when the musician asked for it. Plug-in editors and scanning stay in the desktop.
+A plug-in type that is discovered but not loaded is loaded by KJ when a preview or commit adds it. Windows runs retained VST3 instruments, effects and original editor windows in processes separate from KJ. Add a plug-in only when the musician asked for it. Plug-in editors and scanning stay in the desktop.
 
 ## Playback and audio feedback
 
