@@ -627,7 +627,7 @@ TEST_CASE("ANALYSIS-001 one table measures every track in every section") {
     const auto table = listen_to_tracks(project, config, kj::test::devices(), request);
 
     REQUIRE(table.rows.size() == 3);
-    CHECK(table.rows[0].kind == "mix");
+    CHECK(std::string(table.rows[0].kind) == "mix"); // A std::string: Catch2 cannot print string_view on MSVC.
     CHECK(table.rows[1].id == loud.value);
     CHECK(table.rows[2].id == quiet.value);
     REQUIRE(table.sections.size() >= 4); // Runs of eight bars without named sections.
@@ -768,7 +768,7 @@ TEST_CASE("ANALYSIS-001 the table measures groups and aligns rows behind effects
     const ListeningTableRequest request{parse_listening_analyzers("loudness")};
     const auto plain = listen_to_tracks(project, {8'000, {}}, devices, request);
     REQUIRE(plain.rows.size() == 4);
-    CHECK(plain.rows[3].kind == "group");
+    CHECK(std::string(plain.rows[3].kind) == "group");
     CHECK(plain.rows[3].id == 50);
     CHECK(plain.rows[3].whole == plain.rows[1].whole);
     REQUIRE(cell(plain, plain.rows[3].sections[0], "level"));

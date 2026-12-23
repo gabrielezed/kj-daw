@@ -32,10 +32,10 @@ async def run(args):
                 "project.read", "project.write", "project.save", "audio.export", "audio.render", "audio.analyze"])
             await step(directory, "pair-files", app)
 
-            async def tool(name, **kwargs):
+            async def tool(name, /, **kwargs):
                 return await invoke(client, name, session=session, **kwargs)
 
-            async def confirmed(checkpoint, name, **kwargs):
+            async def confirmed(checkpoint, name, /, **kwargs):
                 """Send a request that waits for the musician, then let the desktop answer it."""
                 request = asyncio.create_task(tool(name, **kwargs))
                 await step(directory, checkpoint, app)

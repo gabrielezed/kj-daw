@@ -22,7 +22,7 @@ Arrangement plans and preview notes are published with generation and hazard che
 
 ## Ownership audit
 
-The desktop example menu and fixture paths are assembled in `apps/desktop/examples.hpp`. The workspace verification implementation lives in `tests/desktop` and is compiled for test builds. Discovery inventories come from the command registry and the active device catalog, with dedicated adapters for frozen profiles. MIDI quantization, stereo PCM and waveform/peak calculations remain core operations with fixed, documented semantics. General audio analysis extensions, sample assets, retained track processing and external plugin scan and hosting have their own roadmap entries and lifecycle requirements.
+The workspace verification implementation lives in `tests/desktop` and is compiled for test builds. Discovery inventories come from the command registry and the active device catalog, with dedicated adapters for frozen profiles. MIDI quantization, stereo PCM and waveform/peak calculations remain core operations with fixed, documented semantics. General audio analysis extensions, sample assets, retained track processing and external plugin scan and hosting have their own roadmap entries and lifecycle requirements.
 
 ## Add a provider
 

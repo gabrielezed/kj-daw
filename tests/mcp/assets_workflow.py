@@ -294,7 +294,7 @@ async def run(args):
             schema = await tool("discover_operations", assets=True)
             assert len(schema["operations"]) == 49
             # The headless routing test checks the exact registry size; here the profile must reach MCP whole.
-            names = {row["name"] for row in (await tool("discover_operations", routing=True))["operations"]}
+            names = set((await tool("discover_operations", routing=True))["operations"])
             assert {"tracks.add", "audio-regions.glue", "automation.set", "inserts.add", "markers.remove"} <= names, names
             assert len((await tool("discover_operations", devices=True))["operations"]) == 46
             provider = next(row for row in schema["instrumentTypes"] if row["audioBindings"])
