@@ -30,8 +30,12 @@ public:
         body->title_changed = [this](juce::String title) { setName(title); };
         centreWithSize(1280, 800);
         if (preferences) restoreWindowStateFromString(preferences->getValue("windowState"));
+    }
+    // The window stays hidden behind the splash until it can be used.
+    void present() {
         setVisible(true);
         kj::ui::set_main_window(this);
+        toFront(true);
         body->grabKeyboardFocus();
     }
     ~Window() override { kj::ui::set_main_window(nullptr); }
@@ -174,11 +178,17 @@ public:
             quit();
             return;
         }
+        if (args.size() == 2 && args[0] == "--verify-opening") {
+            async_verification = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            async_verification->verify_opening(devices, juce::File::getCurrentWorkingDirectory().getChildFile(args[1]),
+                [this](bool ok) { setApplicationReturnValue(ok ? 0 : 1); quit(); });
+            return;
+        }
         if (args.size() == 2 && args[0] == "--verify-assets-ui") {
-            asset_verification = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            async_verification = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1])
                 .getNonexistentChildFile("asset-workspace", "");
-            asset_verification->verify_assets_ui(directory,
+            async_verification->verify_assets_ui(directory,
                 [this](bool ok) { setApplicationReturnValue(ok ? 0 : 1); quit(); });
             return;
         }
@@ -210,6 +220,12 @@ public:
             return;
         }
 #endif
+        splash = std::make_unique<kj::ui::Splash>(getApplicationVersion());
+        splash->show([this, args] { start(args); });
+    }
+
+    // Builds the workspace once the splash is on screen.
+    void start(const juce::StringArray& args) {
         juce::PropertiesFile::Options options;
         options.applicationName = "KJ Desktop";
         options.filenameSuffix = "settings";
@@ -224,8 +240,13 @@ public:
             std::vector<kj::ui::DeviceOffer> offers;
             for (const auto& entry : external->offers())
                 offers.push_back({entry.type, entry.description.name.toStdString(),
-                                  entry.description.manufacturerName.toStdString(), entry.description.isInstrument});
+                                  entry.description.manufacturerName.toStdString(), entry.description.isInstrument,
+                                  entry.fingerprint});
             return offers;
+        };
+        plugins.offers.begin = [this](const std::string& type) {
+            auto load = external->begin(type);
+            return kj::ui::DeviceLoad{std::move(load.work), std::move(load.finish)};
         };
         plugins.offers.prepare = [this](const std::string& type) { external->prepare(type); };
         plugins.rescan = [this] { external->rescan(); };
@@ -249,16 +270,23 @@ public:
 #endif
         // An unknown or retired option, such as --demo in an old shortcut, opens an empty project.
         if (args.size() == 1 && !args[0].startsWith("--"))
-            window->workspace().load(juce::File::getCurrentWorkingDirectory().getChildFile(args[0]));
+            window->workspace().open(juce::File::getCurrentWorkingDirectory().getChildFile(args[0]),
+                {[this](const kj::ui::LoadStep& step) { if (splash) splash->set(step); }, [this] { finish_start(); }});
+        else finish_start();
+    }
+    void finish_start() {
+        window->present();
+        splash.reset();
     }
 
     void shutdown() override {
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
-        asset_verification.reset();
+        async_verification.reset();
 #endif
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
         timeline_verification.reset();
 #endif
+        splash.reset();
         window.reset();
 #ifdef KJ_VST3_HOST
         external.reset();
@@ -271,7 +299,7 @@ public:
 private:
     kj::ui::SecondaryAlerts<> secondary_alerts;
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
-    std::unique_ptr<kj::ui::Workspace> asset_verification;
+    std::unique_ptr<kj::ui::Workspace> async_verification;
 #endif
     kj::DeviceCatalog devices = kj::make_application_devices();
 #ifdef KJ_VST3_HOST
@@ -279,6 +307,7 @@ private:
 #endif
     juce::ApplicationProperties properties;
     std::unique_ptr<Window> window;
+    std::unique_ptr<kj::ui::Splash> splash;
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     std::unique_ptr<kj::ui::Workspace> timeline_verification;
 #endif

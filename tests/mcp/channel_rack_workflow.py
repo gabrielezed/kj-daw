@@ -128,7 +128,7 @@ async def run(args):
             assert await measure(undone["revision"], last["start"]) == last_mix
             redone = await tool("redo", base=undone["revision"])
             assert await measure(redone["revision"], last["start"]) == changed_last_mix
-            routing = await tool("discover_operations", routing=True)
+            routing = await tool("discover_operations", routing=True, detail="full")
             assert "patterns.add" in routing["operations"]
             effect = routing["effectTypes"][0]
             base = redone["revision"]

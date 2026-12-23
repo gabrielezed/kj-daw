@@ -181,7 +181,7 @@ func jsonExample(kind string) any {
 
 // describeOperation replaces record encodings with the JSON this worker accepts (#114).
 // The catalog keeps the desktop description, so callers receive a copy.
-func describeOperation(op obj) obj {
+func (c *catalog) describeOperation(op obj) obj {
 	out := maps.Clone(op)
 	fields := make([]any, 0, len(list(op["fields"])))
 	for _, raw := range list(op["fields"]) {
@@ -189,6 +189,9 @@ func describeOperation(op obj) obj {
 		if example := jsonExample(get(f, "type")); example != nil {
 			f = maps.Clone(f)
 			f["encoding"] = "JSON " + describeField(f) + "; the operation must still fit maxRecordBytes"
+			if f["type"] == "noteList" && c.continuation(get(op, "name")) != "" {
+				f["encoding"] = "JSON " + describeField(f) + "; a list longer than maxItems or maxRecordBytes is split into several commands of the same batch, unless the operation has a name in \"as\""
+			}
 			f["example"] = example
 		}
 		fields = append(fields, f)
@@ -366,6 +369,10 @@ func truncate(s string) string {
 }
 
 func formatReceived(value any) string {
+	// Name the type: a bare 1 reads like the string "1" once it is inside details (#157).
+	if n, ok := value.(json.Number); ok {
+		return truncate("the number " + n.String())
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return truncate(fmt.Sprintf("%v", value))
@@ -429,6 +436,44 @@ func argError(code string, command *int, operation, field, received, expected, r
 		"message": msg.String(),
 		"details": details,
 	}
+}
+
+// idHint says how to send an ID that arrived as a JSON number.
+func idHint(kind string, value any) string {
+	hint := func(n json.Number) string {
+		if !unsigned.MatchString(string(n)) {
+			return ""
+		}
+		if exact, err := strconv.ParseUint(string(n), 10, 64); err != nil || exact > 1<<53-1 {
+			return "send the exact decimal string, because a number this large may already be rounded"
+		}
+		return fmt.Sprintf("send the string %q", string(n))
+	}
+	if strings.HasSuffix(kind, "Ids") {
+		for i, item := range list(value) {
+			if n, ok := item.(json.Number); ok {
+				if text := hint(n); text != "" {
+					return fmt.Sprintf("item %d is the number %s, %s", i, n, text)
+				}
+			}
+		}
+		return ""
+	}
+	if n, ok := value.(json.Number); ok && (kind == "id" || kind == "revision" || strings.HasSuffix(kind, "Id")) {
+		return hint(n)
+	}
+	return ""
+}
+
+// valueError refuses a value whose JSON shape does not match its discovered field.
+func valueError(command *int, operation, name string, f obj, value any) live.Error {
+	e := argError("arguments", command, operation, name, formatReceived(value), describeField(f),
+		fmt.Sprintf("invalid value for field %q", name))
+	if hint := idHint(get(f, "type"), value); hint != "" {
+		dict(e["details"])["hint"] = hint
+		e["message"] = get(obj(e), "message") + "; " + hint
+	}
+	return e
 }
 
 func describeField(f obj) string {
@@ -544,8 +589,7 @@ func ordered(operation string, command *int, fields []any, values obj) ([]string
 		}
 		value := encode(get(f, "type"), raw)
 		if value == "" {
-			return nil, argError("arguments", command, operation, name, formatReceived(raw), describeField(f),
-				fmt.Sprintf("invalid value for field %q", name))
+			return nil, valueError(command, operation, name, f, raw)
 		}
 		parts = append(parts, value)
 	}
@@ -570,14 +614,16 @@ func ordered(operation string, command *int, fields []any, values obj) ([]string
 	return parts, nil
 }
 
-func (c *catalog) batch(operation, field string, f obj, value any) ([]string, live.Error) {
+// batch encodes the caller's operations as records. sources tells which operation each record after the signature
+// came from, because a long note list becomes several records.
+func (c *catalog) batch(operation, field string, f obj, value any) ([]string, []source, live.Error) {
 	if !knownField(f) {
-		return nil, argError("arguments", nil, operation, field, formatReceived(value), describeField(f),
+		return nil, nil, argError("arguments", nil, operation, field, formatReceived(value), describeField(f),
 			"unsupported batch grammar")
 	}
 	items, ok := value.([]any)
 	if !ok || len(items) == 0 {
-		return nil, argError("arguments", nil, operation, field, formatReceived(value), describeField(f),
+		return nil, nil, argError("arguments", nil, operation, field, formatReceived(value), describeField(f),
 			fmt.Sprintf("invalid value for field %q", field))
 	}
 	noun := "commands"
@@ -587,21 +633,22 @@ func (c *catalog) batch(operation, field string, f obj, value any) ([]string, li
 	if max, ok := f["maxItems"].(json.Number); ok {
 		n, err := max.Int64()
 		if err != nil || int64(len(items)) > n {
-			return nil, argError("arguments", nil, operation, field,
+			return nil, nil, argError("arguments", nil, operation, field,
 				fmt.Sprintf("%d %s", len(items), noun),
 				fmt.Sprintf("1..%d %s", n, noun),
 				fmt.Sprintf("too many %s in field %q", noun, field))
 		}
 	}
 	if f["follows"] == importBatch {
-		return importRecords(operation, items)
+		records, e := importRecords(operation, items)
+		return records, nil, e
 	}
-	records := []string{editBatch}
+	records, sources := []string{editBatch}, []source{}
 	for i, item := range items {
 		idx := i
 		entry := dict(item)
 		if entry == nil {
-			return nil, argError("arguments", &idx, operation, field, formatReceived(item),
+			return nil, nil, argError("arguments", &idx, operation, field, formatReceived(item),
 				`object with "name" and "fields"`, "invalid batch command entry")
 		}
 		rawName, hasName := entry["name"]
@@ -611,12 +658,12 @@ func (c *catalog) batch(operation, field string, f obj, value any) ([]string, li
 			if hasName {
 				received = formatReceived(rawName)
 			}
-			return nil, argError("arguments", &idx, "", "name", received,
+			return nil, nil, argError("arguments", &idx, "", "name", received,
 				"a discovered operation name", `missing or invalid field "name"`)
 		}
 		op := c.commands[name]
 		if op == nil {
-			return nil, argError("method", &idx, name, "name", formatReceived(name),
+			return nil, nil, argError("method", &idx, name, "name", formatReceived(name),
 				"a discovered operation name", "unknown operation")
 		}
 		extra := []string{}
@@ -628,7 +675,7 @@ func (c *catalog) batch(operation, field string, f obj, value any) ([]string, li
 		if len(extra) > 0 {
 			slices.Sort(extra)
 			key := extra[0]
-			return nil, argError("arguments", &idx, name, key, formatReceived(entry[key]),
+			return nil, nil, argError("arguments", &idx, name, key, formatReceived(entry[key]),
 				`only "name" and "fields"`, fmt.Sprintf("unknown field %q", key))
 		}
 		rawFields, hasFields := entry["fields"]
@@ -638,25 +685,36 @@ func (c *catalog) batch(operation, field string, f obj, value any) ([]string, li
 			if hasFields {
 				received = formatReceived(rawFields)
 			}
-			return nil, argError("arguments", &idx, name, "fields", received,
+			return nil, nil, argError("arguments", &idx, name, "fields", received,
 				"object mapping field names to values", `missing or invalid field "fields"`)
 		}
 		parts, e := ordered(name, &idx, list(op["fields"]), fieldValues)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
-		record := strings.Join(append([]string{name}, parts...), " ")
+		alias := ""
 		if as := entry["as"]; as != nil {
-			alias, _ := as.(string)
+			alias, _ = as.(string)
 			if !batchName.MatchString(alias) {
-				return nil, argError("arguments", &idx, name, "as", formatReceived(as),
+				return nil, nil, argError("arguments", &idx, name, "as", formatReceived(as),
 					`"$" and 1 to 32 letters, digits, - or _`, `invalid value for field "as"`)
 			}
-			record = alias + " = " + record
 		}
-		records = append(records, record)
+		split, e := c.fit(idx, alias, op, parts)
+		if e != nil {
+			return nil, nil, e
+		}
+		for _, record := range split {
+			records, sources = append(records, record), append(sources, source{idx, name})
+		}
 	}
-	return records, nil
+	if max, ok := f["maxItems"].(json.Number); ok {
+		if n, err := max.Int64(); err == nil && int64(len(sources)) > n {
+			return nil, nil, argError("limit", nil, operation, field, fmt.Sprintf("%d commands", len(sources)),
+				fmt.Sprintf("at most %d commands", n), "too many commands once long note lists are split; send the notes in several transactions")
+		}
+	}
+	return records, sources, nil
 }
 
 // importRecords quotes each file for KJ, which alone validates and opens it (ADR-046).

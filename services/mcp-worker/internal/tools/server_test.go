@@ -171,6 +171,15 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 				obj{"name": "files.cancel", "permission": "authorized", "fields": id},
 			)
 		}
+		if d.mode == "describe" {
+			meta["methods"] = append(list(meta["methods"]), obj{"name": "devices.describe", "queryKind": "device_type", "fields": []any{
+				obj{"name": "revision", "type": "revision", "optional": false},
+				obj{"name": "type", "type": "string", "optional": false},
+				obj{"name": "offset", "type": "offset", "default": 0, "optional": false},
+				obj{"name": "limit", "type": "limit", "minimum": 1, "maximum": 128, "default": 128, "optional": false},
+				obj{"name": "filter", "type": "string", "optional": true},
+			}})
+		}
 		if d.mode == "incompatible" {
 			meta["routingVersion"] = 2
 		}
@@ -272,6 +281,14 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 			fail("format")
 		}
 		out = obj{"revision": "7", "checkpoint": session}
+	case "devices.describe":
+		// Echo the request, so the test sees what the worker asked for.
+		if words[7] == `"kj.none"` {
+			fail("missing")
+			break
+		}
+		out = obj{"revision": "7", "device": obj{"id": "kj.keys", "role": "instrument", "asked": strings.Join(words[6:], " "),
+			"parameters": []any{obj{"id": "tune", "description": "Pitch"}}}, "total": 300, "offset": 128, "nextOffset": 256}
 	case "render.submit":
 		if strings.Contains(string(body), " section ") {
 			out = obj{"record": strings.Join(words[6:], " ")}
@@ -591,7 +608,7 @@ func TestExplicitProfileRefresh(t *testing.T) {
 	p := start(t, "normal")
 	p.authorize()
 	for _, want := range []json.Number{"2", "3"} {
-		got := p.call("discover_operations", obj{"session": session, "future": true}, "")
+		got := p.call("discover_operations", obj{"session": session, "future": true, "detail": "full"}, "")
 		if dict(list(got["instrumentTypes"])[0])["id"] != want {
 			t.Fatal("stale profile within an authorized grant")
 		}
@@ -601,7 +618,7 @@ func TestExplicitProfileRefresh(t *testing.T) {
 func TestSingleOperationOmitsDeviceCatalog(t *testing.T) {
 	p := start(t, "normal")
 	p.authorize()
-	full := p.call("discover_operations", obj{"session": session, "future": true}, "")
+	full := p.call("discover_operations", obj{"session": session, "future": true, "detail": "full"}, "")
 	if full["instrumentTypes"] == nil || !slices.Contains(list(full["sections"]), any("instrumentTypes")) {
 		t.Fatalf("listing lost the device catalog: %v", full)
 	}
@@ -702,7 +719,7 @@ func TestActionableArgumentErrors(t *testing.T) {
 	out = p.call("query", obj{"session": session, "kind": "tracks", "base": 7}, "arguments")
 	errObj = dict(out["error"])
 	details = dict(errObj["details"])
-	if _, hasCmd := details["command"]; hasCmd || details["operation"] != "tracks.list" || details["field"] != "base" || details["received"] != "7" {
+	if _, hasCmd := details["command"]; hasCmd || details["operation"] != "tracks.list" || details["field"] != "base" || details["received"] != "the number 7" || details["hint"] != `send the string "7"` {
 		t.Fatalf("unexpected non-batch details: %#v", errObj)
 	}
 
@@ -710,7 +727,7 @@ func TestActionableArgumentErrors(t *testing.T) {
 	out = p.call("query", obj{"session": session, "kind": "tracks", "base": "7", "bogus": 1}, "arguments")
 	errObj = dict(out["error"])
 	details = dict(errObj["details"])
-	if _, hasCmd := details["command"]; hasCmd || details["field"] != "bogus" || details["received"] != "1" {
+	if _, hasCmd := details["command"]; hasCmd || details["field"] != "bogus" || details["received"] != "the number 1" {
 		t.Fatalf("unexpected unknown-field details: %#v", errObj)
 	}
 
