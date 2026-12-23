@@ -153,6 +153,9 @@ struct AudioTake {
     bool operator==(const AudioTake&) const = default;
 };
 
+inline constexpr std::uint32_t unit_stretch = 1'000'000, min_stretch = unit_stretch / 4, max_stretch = unit_stretch * 4;
+inline constexpr int max_region_pitch = 2400;
+
 struct AudioRegion {
     AudioRegionId id;
     AudioAssetId asset;
@@ -172,8 +175,23 @@ struct AudioRegion {
     // Format 16 inactive takes, in order. The active take is position `take` among all takes.
     std::vector<AudioTake> takes{};
     std::uint32_t take{};
+    // Format 21 played length over source length in millionths, and pitch in cents (ADR-057). `offset` and `frames` stay
+    // a source window; fades and everything on the timeline count played frames, still at the asset's rate.
+    std::uint32_t stretch{unit_stretch};
+    int pitch{};
     bool operator==(const AudioRegion&) const = default;
 };
+
+// Frames the timeline spends on `frames` of source, and the source frames behind `played` timeline frames.
+constexpr std::uint64_t played_frames(std::uint64_t frames, std::uint32_t stretch) {
+    return stretch == unit_stretch ? frames : std::max<std::uint64_t>(1, (frames * stretch + unit_stretch / 2) / unit_stretch);
+}
+constexpr std::uint64_t played_frames(const AudioRegion& region) { return played_frames(region.frames, region.stretch); }
+constexpr std::uint64_t source_frames(std::uint64_t played, std::uint32_t stretch) {
+    return stretch == unit_stretch ? played : (played * unit_stretch + stretch / 2) / stretch;
+}
+// The stretch at which plain resampling moves the pitch by `cents`, as on tape or in a sampler.
+std::uint32_t tape_stretch(int cents);
 
 struct Track {
     TrackId id;

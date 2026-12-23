@@ -153,6 +153,8 @@ async def item_state(tool, base, track, asset):
         op("audio-regions.add-take", region=region, asset=asset["id"], offset=1, select=0),
         op("audio-regions.select-take", region=region, index=1),
         op("audio-regions.set-take-gain", region=region, gain=-125),
+        op("audio-regions.set-speed", region=region, pitch=-1200),
+        op("audio-regions.set-time-pitch", region=region, stretch=1500000, pitch=-300),
     ])
     channel = next(row for row in await pages(tool, "routing", edited["revision"]) if row["id"] == track)
     item = next(row for row in channel["regions"] if row["id"] == region)
@@ -160,6 +162,7 @@ async def item_state(tool, base, track, asset):
     assert (item["asset"], item["start"], item["offsetFrames"], item["frames"]) == (asset["id"], 0, "1", str(frames)), item
     assert (item["colour"], item["group"], item["takeGain"], item["take"]) == (0x336699, 7, -125, 1), item
     assert item["takes"] == [{"asset": asset["id"], "offsetFrames": "0", "gain": 1450}], item
+    assert (item["stretch"], item["pitch"], item["playedFrames"]) == (1500000, -300, str(frames * 3 // 2)), item
     # API-009: an agent reads what Normalize Items reads and can apply the same take gain.
     levels = item["levels"]
     assert 0 < levels["peak"] <= 1 and len(levels["channels"]) == asset["channels"], levels

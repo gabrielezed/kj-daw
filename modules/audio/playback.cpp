@@ -1,6 +1,7 @@
 #include <kj/playback.hpp>
 #include <kj/mix_graph.hpp>
 #include <kj/render.hpp>
+#include "stretch.hpp"
 #include "occurrences.hpp"
 #include "processor_track.hpp"
 
@@ -101,7 +102,7 @@ Tick playback_extent(const Project& project) {
     for (const auto& track : project.tracks)
         for (const auto& region : track.regions) {
             const auto& meta = find_asset(project, region.asset)->metadata;
-            const auto end = clock.frame(region.start).value + (region.frames * 192000 + meta.rate - 1) / meta.rate;
+            const auto end = clock.frame(region.start).value + (played_frames(region) * 192000 + meta.rate - 1) / meta.rate;
             auto tick = clock.tick({end});
             if (clock.frame(tick).value < end && tick.value < max_tick) ++tick.value;
             extent = std::max(extent, tick);
@@ -216,14 +217,16 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             if (!media->content) { missing = true; continue; }
             const auto begin = frame(region.start);
             const auto& meta = media->metadata;
-            const auto end = begin + (region.frames * rate + meta.rate - 1) / meta.rate;
+            const auto end = begin + (played_frames(region) * rate + meta.rate - 1) / meta.rate;
             if (active_frames && (begin >= active_frames->second || end <= active_frames->first)) continue;
             if (channel >= playback_max_tracks)
                 throw RenderLimitError("tracks", std::to_string(channel + 1), std::to_string(playback_max_tracks));
             if (channel == plan.tracks.size()) plan.tracks.push_back(track.id);
-            plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), region.offset, region.frames,
+            auto prepared = stretch_region(region, media->content, stop);
+            const auto offset = prepared ? 0 : region.offset;
+            plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), offset, played_frames(region),
                                     region.fade_in, region.fade_out, region.muted ? 0.0f : linear_gain(region.gain) * linear_gain(region.take_gain),
-                                    region.reversed});
+                                    region.reversed, std::move(prepared)});
             plan.frames = std::max(plan.frames, end);
         }
         if (missing) plan.unavailable.push_back(track.id);
@@ -961,7 +964,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 const auto& item = plan.regions[region];
                 if (item.gain == 0.0f) continue;
                 const auto& meta = item.content->metadata();
-                const auto samples = item.content->samples();
+                const auto samples = item.prepared ? std::span<const float>(*item.prepared) : item.content->samples();
                 const auto stop = item.offset + item.frames;
                 for (auto frame = std::max(first, item.begin); frame < std::min(last, item.end); ++frame) {
                     const auto position_numerator = (frame - item.begin) * meta.rate;
@@ -1182,20 +1185,22 @@ GluedAudio glue_regions(const Project& project, std::span<const AudioRegion> reg
     const TempoIndex clock(project.tempos, glued.rate);
     const auto origin = clock.frame(glued.start).value;
     std::uint64_t frames = 0;
-    for (const auto& region : regions) frames = std::max(frames, clock.frame(region.start).value - origin + region.frames);
+    for (const auto& region : regions) frames = std::max(frames, clock.frame(region.start).value - origin + played_frames(region));
     if (frames * glued.channels > max_audio_asset_samples) throw Error(ErrorCode::limit, "Glued audio exceeds the asset size limit");
     glued.samples.assign(static_cast<std::size_t>(frames * glued.channels), 0.0f);
     for (const auto& region : regions) {
         if (region.muted) continue;
         const auto& content = *find_asset(project, region.asset)->content;
         const auto& meta = content.metadata();
-        const auto samples = content.samples();
+        const auto prepared = stretch_region(region, find_asset(project, region.asset)->content);
+        const auto samples = prepared ? std::span<const float>(*prepared) : content.samples();
+        const auto offset = prepared ? 0 : region.offset, played = played_frames(region);
         const auto begin = clock.frame(region.start).value - origin;
         const auto gain = linear_gain(region.gain) * linear_gain(region.take_gain);
-        for (std::uint64_t at = 0; at < region.frames; ++at) {
-            const auto source = region.reversed ? region.offset + region.frames - 1 - at : region.offset + at;
+        for (std::uint64_t at = 0; at < played; ++at) {
+            const auto source = region.reversed ? offset + played - 1 - at : offset + at;
             auto level = gain;
-            const auto to_end = region.frames - at;
+            const auto to_end = played - at;
             if (at < region.fade_in)
                 level *= std::sin(std::numbers::pi_v<float> * 0.5f * static_cast<float>(at) / static_cast<float>(region.fade_in));
             if (to_end <= region.fade_out)

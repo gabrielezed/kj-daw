@@ -1082,6 +1082,10 @@ private:
                          {number("region", *id), number("track", *track), number("start", value("start"))});
                 else issue(key, "track", "The audio item's track is not in ours");
             }
+            const bool time_changed = use({"stretch", "pitch"});
+            if (time_changed)
+                step(key, "audio-regions.set-time-pitch",
+                     {number("region", *id), number("stretch", value("stretch")), number("pitch", value("pitch"))});
             if (trim_changed) {
                 step(key, "audio-regions.trim",
                      {number("region", *id), number("start", value("start")), number("offset", value("offset")),
@@ -1090,7 +1094,7 @@ private:
             if (use({"fadeIn", "fadeOut"})) {
                 step(key, "audio-regions.set-fades",
                      {number("region", *id), number("fadeIn", value("fadeIn")), number("fadeOut", value("fadeOut"))});
-            } else if (trim_changed) {
+            } else if (trim_changed || time_changed) {
                 if (const auto* cur = find_region(*scratch_.snapshot().project, *id)) {
                     const auto want_in = value("fadeIn"), want_out = value("fadeOut");
                     if (std::to_string(cur->fade_in) != want_in || std::to_string(cur->fade_out) != want_out)

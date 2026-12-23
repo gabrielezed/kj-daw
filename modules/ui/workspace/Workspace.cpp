@@ -3053,6 +3053,7 @@ void Workspace::paste_items() {
                 matched.insert(region.id);
                 if (d.gain || d.muted || d.reversed || d.colour)
                     properties.emplace_back(SetRegionProperties{region.id, d.gain, d.muted, d.reversed, d.colour});
+                if (d.stretch != unit_stretch || d.pitch) properties.emplace_back(SetRegionTimePitch{region.id, d.stretch, d.pitch});
                 if (d.fade_in || d.fade_out) properties.emplace_back(SetRegionFades{region.id, d.fade_in, d.fade_out});
                 if (d.take_gain) properties.emplace_back(SetTakeGain{region.id, d.take_gain});
                 // Alternates follow the active take; they keep their sources, offsets and gains.

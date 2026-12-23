@@ -41,6 +41,10 @@ struct SplitAudioRegion { AudioRegionId region; Tick at; };
 struct RemoveAudioRegion { AudioRegionId region; };
 struct SetRegionFades { AudioRegionId region; std::uint64_t fade_in, fade_out; };
 struct SetRegionProperties { AudioRegionId region; int gain; bool muted, reversed; std::uint32_t colour; };
+// Played length in millionths of the source length, and pitch in cents, independent of each other (ADR-057).
+struct SetRegionTimePitch { AudioRegionId region; std::uint32_t stretch; int pitch; };
+// Both at once, as on tape: a lower pitch lasts longer.
+struct SetRegionSpeed { AudioRegionId region; int pitch; };
 struct SetRegionGroup { AudioRegionId region; std::uint32_t group; };
 struct SetTakeGain { AudioRegionId region; int gain; };
 // Adds an alternate take after the existing ones; it becomes active when `select` is set.
@@ -201,7 +205,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert, SetInsertKey,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
-                             ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetRegionFades, SetRegionProperties,
+                             ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetRegionFades, SetRegionProperties, SetRegionTimePitch, SetRegionSpeed,
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
                              InvokeDeviceOperation, InvokeInsertOperation,
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker>;

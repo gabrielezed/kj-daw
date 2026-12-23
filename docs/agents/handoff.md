@@ -9,6 +9,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 - **#38 and #41** in #48 (`fix/automation-chunks-and-headless-ids`): chunked automation operations (`automation.add-points`, `automation.replace-range`, `automation.remove-range`) and JSON created-ID receipts from `kj-headless apply` / `preview --report`.
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY. API-010 to API-012 done, API-008 VERIFY.
 - **#103, #105, #106, #107** integrated together. Open: MIDI-004 live/MCP.
+- **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: owner listening, then lengths that follow the tempo.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
 - **API-004-EXPORT and TIME-003** (#78, #82): save, export and sections for agents. Next: owner check of the dialogs and the SECTIONS lane, then EXPORT-002 stems.
@@ -18,7 +19,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 - SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): the Go worker `kj-mcp` replaced the Python adapter. ADR-045 is accepted. The CI Windows package ships it with its skill. A model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
-- Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)), per-chop pitch and stretch ([issue #40](https://github.com/gabrielezed/kj-daw/issues/40)).
+- Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)).
 
 ## Owner checks still open
 

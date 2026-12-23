@@ -104,10 +104,14 @@ Tick region_end(const Project& project, const AudioRegion& region) {
     const auto* asset = find_asset(project, region.asset);
     if (!asset || asset->metadata.rate == 0) return region.start;
     const TempoIndex clock(project.tempos, asset->metadata.rate);
-    const auto end = clock.frame(region.start).value + region.frames;
+    const auto end = clock.frame(region.start).value + played_frames(region);
     auto tick = clock.tick({end});
     if (clock.frame(tick).value < end && tick.value < max_tick) ++tick.value;
     return tick;
+}
+
+std::uint32_t tape_stretch(int cents) {
+    return static_cast<std::uint32_t>(std::lround(unit_stretch * std::pow(2.0, -cents / 1200.0)));
 }
 
 const Pattern* find_pattern(const Project& project, PatternId id) {
@@ -301,7 +305,12 @@ void validate(const Project& project) {
             require(region.start.value >= 0 && region.start.value < max_tick, "Invalid audio start");
             require(region.frames > 0 && region.offset < asset->metadata.frames &&
                     region.frames <= asset->metadata.frames - region.offset, "Audio region exceeds its asset");
-            require(region.fade_in <= region.frames && region.fade_out <= region.frames - region.fade_in,
+            require(region.stretch >= min_stretch && region.stretch <= max_stretch && region.pitch >= -max_region_pitch &&
+                    region.pitch <= max_region_pitch, "Invalid audio region stretch or pitch");
+            const auto played = played_frames(region);
+            if (played > max_audio_asset_samples / asset->metadata.channels)
+                throw Error(ErrorCode::limit, "Stretched audio exceeds the asset size limit");
+            require(region.fade_in <= played && region.fade_out <= played - region.fade_in,
                     "Audio region fades exceed the region");
             require(region.gain >= silent_gain && region.gain <= max_gain && region.colour <= 0xffffff,
                     "Invalid audio region gain or colour");

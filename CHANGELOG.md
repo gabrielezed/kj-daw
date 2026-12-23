@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #40: every audio item has its own pitch and length. `audio-regions.set-time-pitch` changes them independently, from 25% to 400% and two octaves each way, and `audio-regions.set-speed` moves them together as on tape. Item Properties (F2) has Pitch and Length knobs, a Tape switch and Fit to Bars. Project format 21; older projects sound the same.
+
 - #79, #43: one request measures the whole song. `analysis.tracks` (`kj_analyze_tracks`, `kj-headless analyze --table`) returns the mix, every track and every group for each named section or run of bars: peak, level, contribution to the mix, loudness and band energy. It streams a single render, so songs longer than two minutes and more than eight tracks fit.
 
 - #81: sidechain. The native compressor and gate can listen to another track or group. The effect panel has a source list and a PRE/POST switch: PRE hears the source before its fader and mute, so a muted ghost kick still ducks the bass, POST follows them. `inserts.set-key` does the same for agents, `routing.list` reports `key` and discovery marks `keyInput`. The key stays aligned with the signal when either side has latency. Project format 20 ([ADR-055](docs/decisions/0055-sidechain-keys.md)).

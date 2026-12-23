@@ -603,7 +603,7 @@ public:
                         next.items.push_back({region.id, index, region.start, region.offset, region.frames,
                                               asset ? asset->metadata.frames : region.offset + region.frames,
                                               asset ? asset->metadata.rate : 48000u, region.fade_in, region.fade_out,
-                                              region.reversed});
+                                              region.reversed, region.stretch});
                     }
             if (!next.items.empty()) region_drag = std::move(next);
             return;
@@ -674,9 +674,9 @@ public:
             const auto& c = clock(item.rate);
             const auto origin = c.frame(item.start).value;
             const auto at = c.frame({std::max<std::int64_t>(0, timeline.tick(e.x - header_width))}).value;
-            const auto inside = std::clamp<std::uint64_t>(at > origin ? at - origin : 0, 0, item.frames);
-            d.fade = d.mode == RegionMode::fade_in ? std::min(inside, item.frames - item.fade_out)
-                                                   : std::min(item.frames - inside, item.frames - item.fade_in);
+            const auto inside = std::clamp<std::uint64_t>(at > origin ? at - origin : 0, 0, item.played());
+            d.fade = d.mode == RegionMode::fade_in ? std::min(inside, item.played() - item.fade_out)
+                                                   : std::min(item.played() - inside, item.played() - item.fade_in);
             d.changed = d.fade != (d.mode == RegionMode::fade_in ? item.fade_in : item.fade_out);
             repaint();
             return;
@@ -686,7 +686,7 @@ public:
             if (d.generation != state.generation || d.base != state.view.revision) { cancel(); return; }
             const auto dx = static_cast<std::int64_t>(std::llround((e.x - d.x) / timeline.pixels_per_tick()));
             const auto& lead = d.items.front();
-            const auto origin = d.mode == RegionMode::right ? region_end_tick(lead.start, lead.frames, lead.rate).value
+            const auto origin = d.mode == RegionMode::right ? region_end_tick(lead.start, lead.played(), lead.rate).value
                                                              : lead.start.value;
             d.delta = (snap > 0 || snap_bars) && !e.mods.isAltDown() ? snapped(origin + dx) - origin : dx;
             const auto size = static_cast<int>(state.view.project->tracks.size());
@@ -1035,7 +1035,7 @@ private:
                 }
             for (const auto& region : track.regions) {
                 const auto* asset = find_asset(*state.view.project, region.asset);
-                const auto end = asset ? region_end_tick(region.start, region.frames, asset->metadata.rate).value : region.start.value;
+                const auto end = asset ? region_end_tick(region.start, played_frames(region), asset->metadata.rate).value : region.start.value;
                 if (region.start.value <= high && end >= low) {
                     selection.regions.insert(region.id);
                     touched = true;
@@ -1097,6 +1097,8 @@ private:
         unsigned rate;
         std::uint64_t fade_in{}, fade_out{};
         bool reversed{};
+        std::uint32_t stretch{unit_stretch};
+        std::uint64_t played() const { return played_frames(frames, stretch); }
         // Source frames that an edge drag can reveal before the timeline start and after the timeline end.
         std::uint64_t room_before() const { return reversed ? asset_frames - offset - frames : offset; }
         std::uint64_t room_after() const { return reversed ? offset : asset_frames - offset - frames; }
@@ -1150,15 +1152,16 @@ private:
         const auto& c = clock(item.rate);
         const auto origin = c.frame(item.start).value;
         if (mode == RegionMode::right) {
-            const auto end = region_end_tick(item.start, item.frames, item.rate).value + delta;
-            const auto frames = std::clamp<std::uint64_t>(c.frame({std::max(end, item.start.value)}).value - origin, 1,
-                                                          item.frames + item.room_after());
+            const auto end = region_end_tick(item.start, item.played(), item.rate).value + delta;
+            const auto played = c.frame({std::max(end, item.start.value)}).value - origin;
+            const auto frames = std::clamp<std::uint64_t>(source_frames(played, item.stretch), 1, item.frames + item.room_after());
             // A reversed item grows at its end by revealing earlier source frames.
             return {item.start, item.reversed ? item.offset + item.frames - frames : item.offset, frames};
         }
         const Tick start{item.start.value + delta};
         const auto moved = static_cast<std::int64_t>(c.frame(start).value) - static_cast<std::int64_t>(origin);
-        const auto shift = std::clamp<std::int64_t>(moved, -static_cast<std::int64_t>(item.room_before()),
+        const auto distance = static_cast<std::int64_t>(source_frames(static_cast<std::uint64_t>(std::abs(moved)), item.stretch));
+        const auto shift = std::clamp<std::int64_t>(moved < 0 ? -distance : distance, -static_cast<std::int64_t>(item.room_before()),
                                                     static_cast<std::int64_t>(item.frames) - 1);
         const auto frames = static_cast<std::uint64_t>(static_cast<std::int64_t>(item.frames) - shift);
         return {start, item.reversed ? item.offset : static_cast<std::uint64_t>(static_cast<std::int64_t>(item.offset) + shift), frames};
@@ -1167,14 +1170,14 @@ private:
         if (mode == RegionMode::move) return std::clamp(delta, -item.start.value, max_tick - 1 - item.start.value);
         const auto& c = clock(item.rate);
         if (mode == RegionMode::right) {
-            const auto end = region_end_tick(item.start, item.frames, item.rate).value;
-            const auto longest = region_end_tick(item.start, item.frames + item.room_after(), item.rate).value;
+            const auto end = region_end_tick(item.start, item.played(), item.rate).value;
+            const auto longest = region_end_tick(item.start, played_frames(item.frames + item.room_after(), item.stretch), item.rate).value;
             return std::clamp(delta, std::min<std::int64_t>(0, item.start.value + 1 - end), std::max<std::int64_t>(0, longest - end));
         }
         // The left edge can reveal earlier material down to the asset start and stops before the end.
         const auto origin = static_cast<std::int64_t>(c.frame(item.start).value);
-        const auto earliest = c.tick({static_cast<std::uint64_t>(std::max<std::int64_t>(0, origin - static_cast<std::int64_t>(item.room_before())))});
-        const auto latest = region_end_tick(item.start, item.frames, item.rate).value - 1;
+        const auto earliest = c.tick({static_cast<std::uint64_t>(std::max<std::int64_t>(0, origin - static_cast<std::int64_t>(item.room_before() ? played_frames(item.room_before(), item.stretch) : 0)))});
+        const auto latest = region_end_tick(item.start, item.played(), item.rate).value - 1;
         const auto low = std::min<std::int64_t>(0, std::max(-item.start.value, earliest.value - item.start.value));
         return std::clamp(delta, low, std::max<std::int64_t>(0, latest - item.start.value));
     }
@@ -1189,7 +1192,7 @@ private:
         for (auto it = track.regions.rbegin(); it != track.regions.rend(); ++it) {
             const auto* asset = find_asset(*state.view.project, it->asset);
             const auto left = static_cast<float>(header_width) + timeline.x(it->start.value);
-            const auto end = asset ? region_end_tick(it->start, it->frames, asset->metadata.rate).value : it->start.value;
+            const auto end = asset ? region_end_tick(it->start, played_frames(*it), asset->metadata.rate).value : it->start.value;
             const auto right = std::max(left + 3, static_cast<float>(header_width) + timeline.x(end));
             if (static_cast<float>(x) >= left && static_cast<float>(x) <= right) return {&track, &*it};
         }
@@ -1205,13 +1208,13 @@ private:
         if (!asset) return RegionMode::move;
         const auto left = static_cast<float>(header_width) + timeline.x(region.start.value);
         const auto right = static_cast<float>(header_width) +
-            timeline.x(region_end_tick(region.start, region.frames, asset->metadata.rate).value);
+            timeline.x(region_end_tick(region.start, played_frames(region), asset->metadata.rate).value);
         if (right - left < 24) return RegionMode::move;
         // AUDIO-002 fade handles sit in the region header at the end of each fade.
         if (track_height(lane_at(y)) >= 34 && y - row(lane_at(y)) <= 18) {
             const auto rate = asset->metadata.rate;
             const auto in = region_x(region, region.fade_in, rate);
-            const auto out = region_x(region, region.frames - region.fade_out, rate);
+            const auto out = region_x(region, played_frames(region) - region.fade_out, rate);
             if (std::abs(static_cast<float>(x) - in) < 7) return RegionMode::fade_in;
             if (std::abs(static_cast<float>(x) - out) < 7) return RegionMode::fade_out;
         }
@@ -1428,8 +1431,9 @@ private:
         if (!asset) return;
         const auto& meta = asset->metadata;
         const auto& c = clock(meta.rate);
+        const auto played = played_frames(frames, region.stretch);
         const auto left = timeline.x(start.value);
-        const auto right = std::max(left + 3, timeline.x(region_end_tick(start, frames, meta.rate).value));
+        const auto right = std::max(left + 3, timeline.x(region_end_tick(start, played, meta.rate).value));
         const auto width = static_cast<float>(getWidth() - header_width);
         if (right < 0 || left >= width) return;
         const auto lane_height = track_height(lane);
@@ -1458,6 +1462,8 @@ private:
                         (region.group ? "  [group " + juce::String(static_cast<int>(region.group)) + "]" : juce::String()) +
                         (region.gain != 0 && !region.muted ? "  " + juce::String(region.gain / 100.0, 1) + " dB" : juce::String()) +
                         (region.take_gain != 0 ? "  [norm " + juce::String(region.take_gain / 100.0, 1) + " dB]" : juce::String()) +
+                        (region.pitch ? "  " + juce::String(region.pitch > 0 ? "+" : "") + juce::String(region.pitch / 100.0, region.pitch % 100 ? 2 : 1) + " st" : juce::String()) +
+                        (region.stretch != unit_stretch ? "  " + juce::String(region.stretch / 10'000.0, 1) + "%" : juce::String()) +
                         (region.takes.empty() ? juce::String() : "  [take " + juce::String(static_cast<int>(region.take) + 1) + "/" +
                                                                  juce::String(static_cast<int>(region.takes.size()) + 1) + "]"),
                      {static_cast<int>(std::max(left, 0.0f)) + 5, static_cast<int>(y), 300, 15},
@@ -1465,7 +1471,7 @@ private:
         }
         g.setColour((active ? p.accent : tint).withAlpha(active ? opacity : opacity * 0.75f));
         g.drawRect(box, active ? 2.0f : 0.8f);
-        paint_fades(g, p, region, start, frames, meta.rate, box, opacity);
+        paint_fades(g, p, region, start, played, meta.rate, box, opacity);
         if (!asset->content) return;
         const auto top = y + (header ? 17.0f : 2.0f);
         const auto height = h - (header ? 19.0f : 4.0f);
@@ -1473,10 +1479,11 @@ private:
         const auto channels = meta.channels;
         const bool split_channels = channels == 2 && height >= 56;
         const auto band = split_channels ? height / 2 : height;
-        const auto origin = static_cast<double>(c.frame(start).value) - static_cast<double>(offset);
+        const auto origin = static_cast<double>(c.frame(start).value);
+        const auto speed = static_cast<double>(unit_stretch) / region.stretch;
         const auto stop = static_cast<double>(offset + frames);
         const auto from = std::max(0.0f, std::floor(left)), to = std::min(width, std::ceil(right));
-        const auto asset_frame = [&](double pixel) { return frame_at(c, timeline.tick_at(pixel)) - origin; };
+        const auto asset_frame = [&](double pixel) { return (frame_at(c, timeline.tick_at(pixel)) - origin) * speed + static_cast<double>(offset); };
         const auto peak = tint.interpolatedWith(p.ink, 0.42f).withAlpha(0.92f * opacity);
         const auto body = tint.interpolatedWith(p.ink, 0.78f).withAlpha(opacity);
         const auto per_pixel = asset_frame(from + 1) - asset_frame(from);
@@ -1585,28 +1592,28 @@ private:
     void crossfade(const Track& track, const AudioRegion& region) {
         const auto* asset = find_asset(*state.view.project, region.asset);
         if (!asset) return;
-        const auto end = region_end_tick(region.start, region.frames, asset->metadata.rate);
+        const auto end = region_end_tick(region.start, played_frames(region), asset->metadata.rate);
         auto fade_in = region.fade_in, fade_out = region.fade_out;
         std::vector<Command> commands;
         const auto frames_in = [&](const AudioRegion& item, unsigned rate, Tick from, Tick to) {
             const auto& c = clock(rate);
-            return std::min(item.frames, c.frame(to).value - c.frame(from).value);
+            return std::min(played_frames(item), c.frame(to).value - c.frame(from).value);
         };
         for (const auto& other : track.regions) {
             if (other.id == region.id) continue;
             const auto* media = find_asset(*state.view.project, other.asset);
             if (!media) continue;
-            const auto other_end = region_end_tick(other.start, other.frames, media->metadata.rate);
+            const auto other_end = region_end_tick(other.start, played_frames(other), media->metadata.rate);
             const Tick from{std::max(region.start.value, other.start.value)}, to{std::min(end.value, other_end.value)};
             if (from.value >= to.value) continue;
             if (other.start.value <= region.start.value) {
                 // The other region comes first: it fades out while this one fades in.
                 fade_in = frames_in(region, asset->metadata.rate, from, to);
-                const auto out = std::min(frames_in(other, media->metadata.rate, from, to), other.frames - other.fade_in);
+                const auto out = std::min(frames_in(other, media->metadata.rate, from, to), played_frames(other) - other.fade_in);
                 commands.emplace_back(SetRegionFades{other.id, other.fade_in, out});
             } else {
                 fade_out = frames_in(region, asset->metadata.rate, from, to);
-                const auto in = std::min(frames_in(other, media->metadata.rate, from, to), other.frames - other.fade_out);
+                const auto in = std::min(frames_in(other, media->metadata.rate, from, to), played_frames(other) - other.fade_out);
                 commands.emplace_back(SetRegionFades{other.id, in, other.fade_out});
             }
         }
@@ -1614,8 +1621,8 @@ private:
             if (report) report("This region does not overlap another region on its track.");
             return;
         }
-        fade_in = std::min(fade_in, region.frames);
-        fade_out = std::min(fade_out, region.frames - fade_in);
+        fade_in = std::min(fade_in, played_frames(region));
+        fade_out = std::min(fade_out, played_frames(region) - fade_in);
         commands.emplace_back(SetRegionFades{region.id, fade_in, fade_out});
         state.commit(commands, state.view.revision);
     }
@@ -1647,8 +1654,12 @@ public:
                     const auto& next = items[j];
                     const bool same = next.asset == merged.asset && next.gain == merged.gain && next.muted == merged.muted &&
                                       next.reversed == merged.reversed && next.colour == merged.colour &&
-                                      next.group == merged.group && next.take_gain == merged.take_gain;
-                    const bool adjacent = c.frame(next.start).value == c.frame(merged.start).value + merged.frames;
+                                      next.group == merged.group && next.take_gain == merged.take_gain &&
+                                      next.stretch == merged.stretch && next.pitch == merged.pitch;
+                    // A stretched cut rounds to whole source frames, at most half of one on each side.
+                    const auto gap = static_cast<std::int64_t>(c.frame(next.start).value) -
+                                     static_cast<std::int64_t>(c.frame(merged.start).value + played_frames(merged));
+                    const bool adjacent = std::abs(gap) <= (merged.stretch == unit_stretch ? 0 : merged.stretch / unit_stretch + 1);
                     const bool continuous = merged.reversed ? next.offset + next.frames == merged.offset
                                                             : merged.offset + merged.frames == next.offset;
                     if (!same || !adjacent || !continuous) break;
@@ -1662,8 +1673,8 @@ public:
             }
             if (j > i + 1) {
                 commands.emplace_back(TrimAudioRegion{merged.id, merged.start, merged.offset, merged.frames});
-                commands.emplace_back(SetRegionFades{merged.id, std::min(merged.fade_in, merged.frames),
-                                                     std::min(merged.fade_out, merged.frames - std::min(merged.fade_in, merged.frames))});
+                const auto played = played_frames(merged), fade_in = std::min(merged.fade_in, played);
+                commands.emplace_back(SetRegionFades{merged.id, fade_in, std::min(merged.fade_out, played - fade_in)});
             }
             i = j;
         }
@@ -1741,6 +1752,7 @@ public:
                 const auto shift = base_frame - static_cast<std::int64_t>(c.frame(other.start).value);
                 const auto offset = static_cast<std::int64_t>(other.offset) + shift;
                 if (!source || source->metadata.rate != media->metadata.rate || other.reversed || offset < 0 ||
+                    other.stretch != unit_stretch || base.stretch != unit_stretch || other.pitch != base.pitch ||
                     static_cast<std::uint64_t>(offset) + base.frames > source->metadata.frames) {
                     ++skipped;
                     continue;
@@ -1836,12 +1848,12 @@ private:
                 else if (result == 2) {
                     const auto* asset = find_asset(*w.view.project, found->asset);
                     if (!asset) return;
-                    const auto end = guard->region_end_tick(found->start, found->frames, asset->metadata.rate);
+                    const auto end = guard->region_end_tick(found->start, played_frames(*found), asset->metadata.rate);
                     // The copy keeps the item's fades and properties.
                     const auto copy = *found;
                     const auto ids = w.commit({AddAudioRegion{owner->id, copy.asset, end, copy.offset, copy.frames}});
                     const AudioRegionId made{ids.front()};
-                    w.commit({SetRegionFades{made, copy.fade_in, copy.fade_out},
+                    w.commit({SetRegionTimePitch{made, copy.stretch, copy.pitch}, SetRegionFades{made, copy.fade_in, copy.fade_out},
                               SetRegionProperties{made, copy.gain, copy.muted, copy.reversed, copy.colour},
                               SetTakeGain{made, copy.take_gain}});
                     for (const auto& take : copy.takes)
