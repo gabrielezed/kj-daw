@@ -188,9 +188,8 @@ private:
 };
 } // namespace
 
-Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* settings, bool silent_audio,
-                     std::span<const ExampleProject> bundled_examples)
-    : preferences(settings), examples(bundled_examples), state(catalog), transport(catalog, silent_audio),
+Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* settings, bool silent_audio)
+    : preferences(settings), state(catalog), transport(catalog, silent_audio),
       arrangement(state, theme), roll(state, theme),
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
@@ -208,6 +207,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         dock_mixer = preferences->getBoolValue("mixerDocked", false);
         dock_height = preferences->getIntValue("mixerDockHeight", dock_height);
         roll.typing_keyboard = preferences->getBoolValue("typingKeyboard", true);
+        transport.follow_automation(preferences->getBoolValue("previewAutomation", false));
     }
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
@@ -277,7 +277,21 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     live_request.setTitle("Pending local access request");
     live_request.setTooltip("An application is waiting for your answer. Click to review the request.");
     live_request.setToggleState(true, juce::dontSendNotification);
-    live_request.onClick = [this] { dispatch(live.pending() ? live_review : live_review_import); };
+    live_request.onClick = [this] {
+        dispatch(live.pending() ? live_review : live.pending_import() ? live_review_import : live_review_file);
+    };
+    live.file_actions.save = [this](const std::filesystem::path& path, bool create_only) {
+        state.save(path, create_only);
+        report("Saved  /  " + juce_path(path).getFileName(), false);
+    };
+    live.file_actions.export_wave = [this](WaveDestination destination, std::shared_ptr<const Project> project,
+                                           RenderConfig config, bool replace) {
+        return run_wave_export(std::move(destination), std::move(project), config, replace);
+    };
+    live.file_actions.exporting = [this] { return export_busy; };
+    live.file_actions.folder = [] {
+        return file_path(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
+    };
 #endif
     export_status.setTitle("Export status");
     export_progress.setTitle("Export progress");
@@ -413,6 +427,15 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             throw Error(ErrorCode::conflict, "Apply or close the effect editor first");
     };
     mixer.report = arrangement.report;
+    mixer.show_automation = [this](std::uint64_t channel) {
+        show_mixer = false;
+        resized();
+        arrangement.reveal_automation(channel);
+    };
+    mixer.preview = [this](const Command* command) {
+        if (command) transport.preview_level(*command);
+        else transport.end_level_preview();
+    };
     mixer.edit_instrument = [this](TrackId track) { show_instrument(track); };
     mixer.open_fx = arrangement.open_fx = [this](std::uint64_t channel) { show_fx(channel); };
     fx_chain.timing = [this](std::uint64_t owner, SlotId slot) {
@@ -821,7 +844,9 @@ void Workspace::refresh() {
     clip_end = v.source ? v.source->length.value : bar;
     if (layout_revision != state.view.revision) {
         const auto timing_end = std::max(state.view.project->tempos.back().start, state.view.project->meters.back().start);
-        const auto content_end = std::max(timing_end, playback_extent(*state.view.project));
+        auto content_end = std::max(timing_end, playback_extent(*state.view.project));
+        for (const auto& marker : state.view.project->markers)
+            content_end = std::max(content_end, Tick{marker.start.value + marker.length.value});
         layout_end = std::max(state.meter().tick(9, 1, 0).value, state.meter().next_bar(content_end).value);
         layout_revision = state.view.revision;
     }
@@ -915,6 +940,10 @@ void Workspace::timerCallback() {
             prompted_import_id = import_req->id;
             review_import();
         }
+        if (const auto request = live.pending_file(); request && request->id != prompted_file_id) {
+            prompted_file_id = request->id;
+            review_file();
+        }
     }
     const auto connection_status = live.status();
     if (connection_status != live_status) {
@@ -1005,8 +1034,6 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(new_project, "New Project    Ctrl+N");
         m.addItem(open_project, "Open Project...    Ctrl+O");
         m.addItem(recover_project, "Recover Project...");
-        for (std::size_t example = 0; example < examples.size(); ++example)
-            m.addItem(example_action + static_cast<int>(example), "Open " + juce::String(examples[example].name));
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
@@ -1054,6 +1081,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(typing_keys, "Typing Keyboard to Piano", show_piano, roll.typing_keyboard);
+        m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
         m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
     } else if (index == 2) {
@@ -1072,6 +1100,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addSubMenu("Workspace Layout", layouts);
         m.addItem(tempo_at_playhead, "Tempo at playhead…    Alt+T");
         m.addItem(meter_at_playhead, "Meter at playhead…    Alt+M");
+        m.addItem(section_at_playhead, "Add section…    Alt+K");
         m.addItem(inspector_view, "Inspector...    I");
         m.addSeparator();
         m.addItem(dark_theme, "Dark Theme", true, dark);
@@ -1104,6 +1133,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(live_enable, "Enable Local Access", !live.enabled());
         m.addItem(live_review, "Review Connection Request...", live.pending().has_value());
         m.addItem(live_review_import, "Review Audio Import Request...", live.pending_import().has_value());
+        m.addItem(live_review_file, "Review Save or Export Request...", live.pending_file().has_value());
         m.addItem(live_revoke, "Revoke All Access", live.enabled());
         m.addItem(live_disable, "Disable Local Access", live.enabled());
         const auto connections = live.connections();
@@ -1132,6 +1162,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     if (!ctrl && key.getModifiers().isAltDown()) {
         if (code == 't' || code == 'T') { dispatch(tempo_at_playhead); return true; }
         if (code == 'm' || code == 'M') { dispatch(meter_at_playhead); return true; }
+        if (code == 'k' || code == 'K') { dispatch(section_at_playhead); return true; }
         if (code == 's' || code == 'S') { dispatch(toggle_snap); return true; }
         if (code == 'c' || code == 'C') { dispatch(cycle_folder); return true; }
         if (!state.selection.piano && (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey)) {
@@ -1231,6 +1262,7 @@ void Workspace::dispatch(int action) {
         if (action == live_revoke) { live.revoke(); return; }
         if (action == live_review) { review_connection(); return; }
         if (action == live_review_import) { review_import(); return; }
+        if (action == live_review_file) { review_file(); return; }
 #endif
         if (action == new_project) {
             request_replace([this] {
@@ -1263,16 +1295,6 @@ void Workspace::dispatch(int action) {
         } else if (action == about) {
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("About KJ")
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
-        } else if (action >= example_action && static_cast<std::size_t>(action - example_action) < examples.size()) {
-            request_close([this, example = examples[static_cast<std::size_t>(action - example_action)]] {
-                const auto file = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile(example.file);
-                if (load(file, true)) {
-                    if (example.conductor) arrangement.conductor = true;
-                    if (example.mixer) show_mixer = true;
-                    resized();
-                    refresh();
-                }
-            });
         }
         else if (action == rescan_plugins && plugin_host.rescan) plugin_host.rescan();
         else if (action == add_plugin_folder && plugin_host.add_folder) plugin_host.add_folder();
@@ -1402,9 +1424,15 @@ void Workspace::dispatch(int action) {
         else if (action == automation_view) {
             arrangement.cancel();
             arrangement.automation = !arrangement.automation;
-            arrangement.repaint();
+            arrangement.layout_changed();
             report(arrangement.automation ? "Automation: click a track to add points, drag to move, double-click to remove, "
                                             "right-click to choose the parameter" : "Automation hidden", false);
+        }
+        else if (action == preview_automation) {
+            transport.follow_automation(!transport.auditions_follow_automation());
+            if (preferences) preferences->setValue("previewAutomation", transport.auditions_follow_automation());
+            report(transport.auditions_follow_automation() ? "Note and sample previews follow the volume automation at the playhead"
+                                                           : "Previews follow only the master fader", false);
         }
         else if (action == automation_lanes_view) {
             arrangement.set_automation_lanes(!arrangement.automation_lanes);
@@ -1420,6 +1448,7 @@ void Workspace::dispatch(int action) {
             resized();
             arrangement.timing_at_playhead(action == tempo_at_playhead);
         }
+        else if (action == section_at_playhead) arrangement.section_at_playhead();
         else if (action == channel_rack) {
             if (!show_rack || show_mixer) show_channel_rack();
             else { rack.cancel(); show_rack = false; resized(); arrangement.grabKeyboardFocus(); }
@@ -1560,8 +1589,11 @@ void Workspace::stop_live() {
 // A footer button while a request waits for the musician. It only opens the review dialog.
 void Workspace::show_live_request() {
     const bool connection = live.pending().has_value();
-    const bool waiting = connection || live.pending_import().has_value();
-    if (waiting) live_request.setButtonText(connection ? "Review Connection" : "Review Audio Import");
+    const bool importing = live.pending_import().has_value();
+    const auto file = live.pending_file();
+    const bool waiting = connection || importing || file;
+    if (waiting) live_request.setButtonText(connection ? "Review Connection" : importing ? "Review Audio Import"
+                                            : file->exporting ? "Review Export" : "Review Save");
     if (live_request.isVisible() == waiting) return;
     live_request.setVisible(waiting);
     resized();
@@ -1628,6 +1660,47 @@ void Workspace::review_import() {
             try { guard->live.decide_import(id, button == 1); }
             catch (const std::exception& error) { guard->report(error.what()); }
         }), true);
+}
+
+// ADR-051: the client proposed a file name only. The musician accepts the shown destination or picks another one.
+void Workspace::review_file() {
+    const auto request = live.pending_file();
+    if (!request) return;
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    const auto file = juce_path(request->path);
+    auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to " +
+        (request->exporting ? "export audio from " : "save a new project file from ") + juce::String(state.view.project->name) +
+        ".\n\nFile: " + file.getFileName() + "\nFolder: " + file.getParentDirectory().getFullPathName();
+    if (request->exporting) message += "\nContent: " + juce::String::fromUTF8(request->content.c_str());
+    else message += "\n\nThe new file becomes the open project.";
+    auto dialog = std::make_unique<juce::AlertWindow>(request->exporting ? "Allow WAV export?" : "Allow Save As?", message,
+        juce::MessageBoxIconType::WarningIcon, this);
+    dialog->addButton(request->exporting ? "Export" : "Save", 1);
+    dialog->addButton("Choose Location...", 2);
+    dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, request = *request](int button) {
+            if (!guard) return;
+            if (button == 2) guard->choose_file(request);
+            else guard->decide_file(request.id, button == 1);
+        }), true);
+}
+
+// Closing the native dialog leaves the request open. The footer button shows it again until it expires.
+void Workspace::choose_file(const LiveSession::FileRequest& request) {
+    const auto* extension = request.exporting ? "wav" : "kj";
+    file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                juce::FileBrowserComponent::warnAboutOverwriting,
+                request.exporting ? "Export stereo PCM16 WAV" : "Save KJ project", juce::String("*.") + extension,
+                juce_path(request.path), [this, id = request.id, extension](const juce::File& selected) {
+        const auto file = output_file(selected, extension);
+        // The dialog confirmed replacing the selected name only, before the extension was added.
+        decide_file(id, true, file_path(file), file == selected);
+    });
+}
+
+void Workspace::decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen, bool replace) {
+    try { live.decide_file(id, allow, chosen, replace); }
+    catch (const std::exception& error) { report(error.what()); }
 }
 #endif
 
@@ -1847,7 +1920,7 @@ bool Workspace::load(const juce::File& file, bool as_copy) {
     try {
         if (as_copy) {
             state.replace(load_project(path));
-            report("Demo copy  /  Save As to keep your changes", false);
+            report("Project copy  /  Save As to keep your changes", false);
             return true;
         }
         auto owner = state.refers_to(path) ? state.writer() : nullptr;
@@ -1974,18 +2047,30 @@ void Workspace::export_to(const juce::File& file, bool stereo) {
 
 void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool replace) {
     if (export_busy || close_after_export || !synchronize_device(false)) return;
-    const auto snapshot = state.view.project;
+    run_wave_export(std::move(destination), state.view.project, {48'000, {}, stereo, &transport.domain()}, replace);
+}
+
+std::shared_ptr<WaveExportTask> Workspace::run_wave_export(WaveDestination destination, std::shared_ptr<const Project> snapshot,
+                                                           RenderConfig config, bool replace) {
+    if (export_busy || close_after_export) return {};
     const auto guard = juce::Component::SafePointer<Workspace>(this);
-    const auto task = std::make_shared<ActiveExport>();
-    task->format = stereo ? "Stereo PCM16 WAV, 48 kHz" : "Reference mono PCM16 WAV, 48 kHz";
-    const auto seconds = static_cast<double>(state.elapsed().frame(playback_extent(*snapshot)).value) / 1000.0;
-    task->estimate = "  /  Arrangement ~" + juce::String(seconds, 1) + " s";
-    export_job = std::jthread([guard, snapshot, destination = std::move(destination), stereo, replace,
-                               task, devices = state.devices, domain = &transport.domain()] {
+    const auto task = std::make_shared<WaveExportTask>();
+    task->path = destination.path();
+    task->sample_rate = config.sample_rate;
+    task->format = juce::String(config.production_stereo ? "Stereo" : "Reference mono") + " PCM16 WAV, " +
+        juce::String(config.sample_rate / 1000.0) + " kHz";
+    const auto milliseconds = TempoIndex::milliseconds(snapshot->tempos);
+    const auto range = config.range.value_or(TickRange{{0}, playback_extent(*snapshot)});
+    const auto seconds = static_cast<double>(milliseconds.frame(range.end).value - milliseconds.frame(range.start).value) / 1000.0;
+    task->estimate = juce::String("  /  ") + (config.range ? "Section" : "Arrangement") + " ~" + juce::String(seconds, 1) + " s";
+    export_job = std::jthread([guard, snapshot = std::move(snapshot), destination = std::move(destination), config, replace,
+                               task, devices = state.devices] {
         juce::String result;
-        bool failure = false;
+        auto outcome = WaveExportTask::State::completed;
+        std::string code, error;
+        WaveExportResult stats{};
         try {
-            const auto stats = kj::export_wave(*snapshot, {48'000, {}, stereo, domain}, devices, destination, replace, task->control,
+            stats = kj::export_wave(*snapshot, config, devices, destination, replace, task->control,
                 [&task](ExportProgress progress) {
                     task->total.store(progress.total_frames, std::memory_order_relaxed);
                     task->completed.store(progress.completed_frames, std::memory_order_relaxed);
@@ -1995,8 +2080,18 @@ void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool
                      juce::String(static_cast<double>(stats.frames) / stats.sample_rate, 2) + " s";
         } catch (const AudioCancelled&) {
             result = "Export cancelled";
-        } catch (const std::exception& e) { result = e.what(); failure = true; }
-        juce::MessageManager::callAsync([guard, result, failure] {
+            outcome = WaveExportTask::State::cancelled;
+        } catch (const std::exception& e) {
+            result = error = e.what();
+            const auto* known = dynamic_cast<const Error*>(&e);
+            code = known ? std::string(code_name(known->code)) : "internal";
+            outcome = WaveExportTask::State::failed;
+        }
+        juce::MessageManager::callAsync([guard, task, result, outcome, code, error, stats] {
+            task->result = stats;
+            task->error_code = code;
+            task->error = error;
+            task->state = outcome;
             if (!guard) return;
             guard->active_export.reset();
             guard->export_busy = false;
@@ -2004,7 +2099,7 @@ void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool
             guard->export_progress.setVisible(false);
             guard->export_cancel.setVisible(false);
             guard->resized();
-            guard->report(result, failure);
+            guard->report(result, outcome == WaveExportTask::State::failed);
         });
     });
     active_export = task;
@@ -2016,6 +2111,7 @@ void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool
     export_cancel.setVisible(true);
     update_export_progress();
     resized();
+    return task;
 }
 
 void Workspace::cancel_wave_export() {
@@ -2035,8 +2131,8 @@ void Workspace::update_export_progress() {
     if (stage == ExportStage::preparing) label = "Preparing snapshot  /  " + label + task.estimate;
     else if (stage == ExportStage::rendering) {
         label = "Rendering snapshot  /  " + label;
-        if (total) label += "  /  " + juce::String(static_cast<double>(completed) / 48'000, 1) +
-            " of " + juce::String(static_cast<double>(total) / 48'000, 1) + " s";
+        if (total) label += "  /  " + juce::String(static_cast<double>(completed) / task.sample_rate, 1) +
+            " of " + juce::String(static_cast<double>(total) / task.sample_rate, 1) + " s";
     } else label = "Validating and publishing  /  " + label;
     export_fraction = stage == ExportStage::rendering && total ?
         std::min(1.0, static_cast<double>(completed) / static_cast<double>(total)) : -1.0;
@@ -2436,7 +2532,7 @@ void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) 
     const auto found = std::ranges::find(tracks, track, &Track::id);
     audition_track = track;
     audition_instrument = found == tracks.end() ? DeviceState{} : found->instrument;
-    if (!transport.audition(pitch, velocity, audition_instrument, state.view.project.get()) && transport.error().isNotEmpty())
+    if (!transport.audition(pitch, velocity, audition_instrument, state.view.project.get(), track) && transport.error().isNotEmpty())
         report(transport.error());
 }
 

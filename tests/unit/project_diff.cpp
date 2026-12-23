@@ -26,6 +26,7 @@ Project base() {
     p.master_automation.push_back({{}, "gain", {{{0}, 0}}});
     p.patterns.push_back({{12}, "Beat", {960}, {{{13}, "Kick", {10}, {1}}}});
     p.pattern_placements.push_back({{14}, {12}, {0}});
+    p.markers.push_back({{15}, "Drop A", {0}, {3840}});
     p.assets.push_back({{6}, "Take", {"sha256:00", "audio/wav", 10, 48'000, 2, 100}});
     return p;
 }
@@ -78,6 +79,9 @@ TEST_CASE("Project diff sees every modeled field", "[unit]") {
         [](Project& p) { p.tempos[0].ramp = true; },
         [](Project& p) { p.meters[0].meter.numerator = 3; },
         [](Project& p) { p.meters[0].meter.denominator = 8; },
+        [](Project& p) { p.markers[0].name = "Drop B"; },
+        [](Project& p) { p.markers[0].start = {960}; },
+        [](Project& p) { p.markers[0].length = {0}; },
         [](Project& p) { p.assets[0].name = "Renamed"; },
         [](Project& p) { p.assets[0].metadata.digest = "sha256:01"; },
         [](Project& p) { p.sources[0].name = "Other"; },

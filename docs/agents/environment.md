@@ -23,10 +23,10 @@ JUCE 8.0.13 rejects MinGW. Use an x64 MSVC developer environment or configure th
 cmake --preset desktop-release
 cmake --build --preset desktop-release
 ctest --preset desktop-release
-& .local/build/desktop-msvc/kj-desktop_artefacts/Release/KJ.exe --demo
+& .local/build/desktop-msvc/kj-desktop_artefacts/Release/KJ.exe
 ```
 
-Keep a separate build directory from WinLibs. Running `kj-headless` or configuring a headless preset never downloads JUCE. The desktop target places the authorized synthetic MIDI fixture beside the executable.
+Keep a separate build directory from WinLibs. Running `kj-headless` or configuring a headless preset never downloads JUCE. No project ships with the desktop: verification builds read `tests/fixtures` from the source tree.
 
 ## MCP worker
 

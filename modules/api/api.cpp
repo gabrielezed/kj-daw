@@ -361,6 +361,15 @@ constexpr std::array operations{
     }>("audio-regions.remove-take", "region:audioRegionId index:u32 others:u32"),
     operation<[](Record& r) { return GlueAudioRegions{id_list<AudioRegionId>(r)}; }>(
         "audio-regions.glue", "regions:audioRegionIds"),
+    operation<[](Record& r) { return AddMarker{r.name(), tick(r), tick(r)}; }>(
+        "markers.add", "name:string start:tick length:tick"),
+    operation<[](Record& r) { return RenameMarker{entity<MarkerId>(r), r.name()}; }>(
+        "markers.rename", "marker:markerId name:string"),
+    operation<[](Record& r) { return MoveMarker{entity<MarkerId>(r), tick(r)}; }>(
+        "markers.move", "marker:markerId start:tick"),
+    operation<[](Record& r) { return ResizeMarker{entity<MarkerId>(r), tick(r)}; }>(
+        "markers.resize", "marker:markerId length:tick"),
+    operation<[](Record& r) { return RemoveMarker{entity<MarkerId>(r)}; }>("markers.remove", "marker:markerId"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
@@ -396,7 +405,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (type == "tick") {
             const auto unit = (key == "at" || key == "end") ? "project-tick" : key != "start" ? "tick" : operation_name == "sources.add-note" ? "source-tick" :
                               operation_name.starts_with("midi.") ? "clip-tick" : "project-tick";
-            out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" ? 0 : 1)
+            out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" || operation_name.starts_with("markers.") ? 0 : 1)
                 << ",\"maximum\":" << max_tick;
         } else if (key == "pitch" || key == "velocity" || key == "semitones") {
             out << ",\"unit\":\"" << (key == "velocity" ? "midi-velocity" : "semitone")
@@ -412,7 +421,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"encoding\":\"" << (allow_none ? "none | " : "")
                 << "tick:value,tick:value,... (ascending project ticks; record must fit within maxRecordBytes)\""
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_automation_points
-                << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
+                << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << " before the fader, which multiplies it; slot 0 pan: permille "
                 << -pan_limit << ".." << pan_limit << "; effect parameter with a scale: thousandths of its unit; other effect "
                    "parameters: millionths 0.." << automation_normalized << "; a value may instead carry its unit, such as 200hz or -6db\"";
         } else if (type == "noteList") {
@@ -583,7 +592,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                          op.name == "devices.remove-instrument" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
-                         op.name.starts_with("automation."))) continue;
+                         op.name.starts_with("automation.") || op.name.starts_with("markers."))) continue;
         if (op.name.starts_with("pattern") && !patterns) continue;
         if (profile == Discovery::legacy && (op.name.starts_with("tempo.") || op.name.starts_with("meter."))) continue;
         if (op.name == "tracks.set-gain") {
@@ -633,7 +642,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     }
     stream << ",\"queries\":[\"project.snapshot\"";
     if (assets) stream << ",\"assets.list\",\"resources.tracks\"";
-    if (routing) stream << ",\"routing.list\"";
+    if (routing) stream << ",\"routing.list\",\"markers.list\"";
     if (patterns)
         stream << ",\"patterns.list\",\"pattern-lanes.list\",\"pattern-placements.list\",\"clips.list-ordinary\"";
     stream << "],"

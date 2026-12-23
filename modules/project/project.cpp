@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <tuple>
 #include <unordered_set>
 
 namespace kj {
@@ -110,6 +111,17 @@ Tick region_end(const Project& project, const AudioRegion& region) {
 const Pattern* find_pattern(const Project& project, PatternId id) {
     const auto found = std::ranges::lower_bound(project.patterns, id, {}, &Pattern::id);
     return found == project.patterns.end() || found->id != id ? nullptr : &*found;
+}
+
+const Marker& find_section(const Project& project, std::string_view name) {
+    const auto quoted = '"' + std::string(name) + '"';
+    const auto found = std::ranges::find(project.markers, name, &Marker::name);
+    if (found == project.markers.end()) throw Error(ErrorCode::missing, "No section is named " + quoted);
+    if (std::ranges::find(std::next(found), project.markers.end(), name, &Marker::name) != project.markers.end())
+        throw Error(ErrorCode::invalid, "Several markers are named " + quoted + ". Rename them or use ticks");
+    if (found->length.value == 0)
+        throw Error(ErrorCode::invalid, "The marker " + quoted + " is a point. Give it a length to use it as a range");
+    return *found;
 }
 
 void validate(const Project& project) {
@@ -296,6 +308,17 @@ void validate(const Project& project) {
         const auto* pattern = find_pattern(project, placement.pattern);
         require(pattern != nullptr, "Pattern placement references a missing pattern");
         require(valid_range(placement.start, pattern->length, max_tick), "Invalid pattern placement range");
+    }
+    if (project.markers.size() > max_markers) throw Error(ErrorCode::limit, "Too many markers");
+    const Marker* prior_marker{};
+    for (const auto& marker : project.markers) {
+        check_id(marker.id);
+        require(valid_name(marker.name), "Invalid marker name");
+        require(marker.start.value >= 0 && marker.start.value < max_tick && marker.length.value >= 0 &&
+                marker.length.value <= max_tick - marker.start.value, "Invalid marker range");
+        require(!prior_marker || std::tie(prior_marker->start, prior_marker->id) < std::tie(marker.start, marker.id),
+                "Markers must be ordered by start");
+        prior_marker = &marker;
     }
 }
 

@@ -52,9 +52,9 @@ constexpr auto usage =
     "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
-    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK] [--overwrite] [--report]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo]\n"
-    "kj-headless analyze PROJECT [START_TICK END_TICK] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
+    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--overwrite] [--report]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
     "kj-headless graph PROJECT\n"
     "kj-headless bench PROJECT\n";
 
@@ -94,6 +94,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     using namespace kj;
     RenderConfig config;
     bool replace{}, report{}, set_rate{};
+    std::optional<std::string> section;
     for (std::size_t index = 3; index < args.size(); ++index) {
         const auto& option = args[index];
         if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
@@ -102,6 +103,8 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         else if (option == "--range" && !config.range && args.size() - index >= 3) {
             config.range = TickRange{tick(args[index + 1]), tick(args[index + 2])};
             index += 2;
+        } else if (option == "--section" && !section && args.size() - index >= 2) {
+            section = args[++index];
         } else if (option == "--rate" && !set_rate && args.size() - index >= 2) {
             const auto& value = args[++index];
             const auto* end = value.data() + value.size();
@@ -114,7 +117,10 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete render option: " + option);
         }
     }
+    if (section && config.range) throw Error(ErrorCode::invalid, "Choose --range or --section, not both");
     const auto input = path(args[1]);
+    const auto project = load_project(input);
+    if (section) config.range = section_range(project, *section);
     const auto destination = select_wave_destination(path(args[2]), input);
     if (destination.exists() && !replace)
         throw Error(ErrorCode::conflict, "Output exists. Use --overwrite or choose a different name.");
@@ -132,7 +138,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (export_interrupt) control.cancel();
     });
-    const auto result = export_wave(load_project(input), config, devices, destination, replace, control);
+    const auto result = export_wave(project, config, devices, destination, replace, control);
     if (report) {
         std::cout << std::setprecision(15)
                   << "{\"renderer\":\"" << (config.production_stereo ? "native-stereo" : "reference-sine")
@@ -212,11 +218,12 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         config.range = TickRange{tick(args[2]), tick(args[3])};
         index = 4;
     }
-    std::optional<std::string> list, compare, stems;
+    std::optional<std::string> list, compare, stems, section;
     bool bars{}, events{};
     for (; index < args.size(); ++index) {
         const auto& option = args[index];
         if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
+        else if (option == "--section" && !section && !config.range && index + 1 < args.size()) section = args[++index];
         else if (option == "--bars" && !bars) bars = true;
         else if (option == "--events" && !events) events = true;
         else if (option == "--analyzers" && !list && index + 1 < args.size()) list = args[++index];
@@ -237,6 +244,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
                                  std::move(segments), std::move(result)};
     };
     const auto project = load_project(path(args[1]));
+    if (section) config.range = section_range(project, *section);
     const auto mix = measure(project, config);
     std::optional<TempoIndex> mix_tempo;
     std::optional<ListeningEventTiming> mix_events;
@@ -280,7 +288,10 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         write_listening_stems(std::cout, mix.result, measured, mix.segments, mix_events ? &*mix_events : nullptr);
     } else if (compare) {
         const auto other_project = load_project(path(*compare));
-        const auto other = measure(other_project, config);
+        // A named section is compared with the section of the same name, which may sit elsewhere.
+        auto other_config = config;
+        if (section) other_config.range = section_range(other_project, *section);
+        const auto other = measure(other_project, other_config);
         if (other.frames != mix.frames)
             throw Error(ErrorCode::invalid, "Compared renders must have the same length; pass the same tick range");
         std::optional<TempoIndex> other_tempo;
@@ -522,8 +533,10 @@ int run(const std::vector<std::string>& args) {
                (args.back() == "--stereo" ? size == 3 || size == 5 : size == 2 || size == 4)) {
         RenderConfig config;
         config.production_stereo = args.back() == "--stereo";
-        if (size >= 4) config.range = TickRange{tick(args[2]), tick(args[3])};
-        const auto signal = render_signal(load_project(path(args[1])), config, devices);
+        const auto project = load_project(path(args[1]));
+        if (size >= 4)
+            config.range = args[2] == "--section" ? section_range(project, args[3]) : TickRange{tick(args[2]), tick(args[3])};
+        const auto signal = render_signal(project, config, devices);
         if (config.production_stereo) write_stereo_analysis(signal);
         else write_analysis(signal);
     } else if (size == 2 && op == "graph") {

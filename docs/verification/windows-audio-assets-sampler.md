@@ -50,7 +50,7 @@ The five-track offline render took 24 ms inside the running desktop. These are e
 | External access | `modules/ui/core/LiveSession.cpp` and the former Python MCP adapter add revision-bound reads and descriptor-backed writes through the existing scopes and gateway. |
 | Build and verification wiring | `CMakeLists.txt`, `cmake/ExtensionBoundaries.cmake`, `cmake/CheckExtensionSources.cmake`, `cmake/KJDesktop.cmake`, `tests/CMakeLists.txt` and `.github/workflows/ci.yml` enforce links, isolate tests and assemble application and verification targets. |
 
-The provider-only implementation is `providers/native/sampler/include/kj/native/sampler.hpp` and `providers/native/sampler/sampler.cpp`. Composition is in `apps/composition/devices.cpp` and `CMakeLists.txt`. Dependency enforcement is in `cmake/ExtensionBoundaries.cmake` and `cmake/CheckExtensionSources.cmake`. Its focused DSP check is `tests/unit/sampler.cpp`. Demo selection lives in `apps/desktop/examples.hpp` and `cmake/KJDesktop.cmake`, with original generated media and provenance under `tests/fixtures/after-hours`.
+The provider-only implementation is `providers/native/sampler/include/kj/native/sampler.hpp` and `providers/native/sampler/sampler.cpp`. Composition is in `apps/composition/devices.cpp` and `CMakeLists.txt`. Dependency enforcement is in `cmake/ExtensionBoundaries.cmake` and `cmake/CheckExtensionSources.cmake`. Its focused DSP check is `tests/unit/sampler.cpp`. The original generated media and provenance are under `tests/fixtures/after-hours`.
 
 ## Reproduce
 
