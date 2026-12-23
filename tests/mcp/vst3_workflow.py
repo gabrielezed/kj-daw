@@ -198,6 +198,16 @@ async def run(args):
             level = next(p["id"] for p in instrument["parameters"] if p["label"] == "Level")
             created = await tool("commit_transaction", base="0", operations=[op("tracks.add", name="VST3 track")])
             track = created["created"][0]
+            # #150: one device's parameters, in pages and by name.
+            described, offset = [], 0
+            while offset is not None:
+                page = await tool("query", kind="device_type", base="1", type=instrument["id"], offset=offset)
+                assert page["device"]["role"] == "instrument" and page["total"] == 2048, page["total"]
+                described += page["device"]["parameters"]
+                offset = page["nextOffset"]
+            assert [p["id"] for p in described] == [p["id"] for p in instrument["parameters"]]
+            page = await tool("query", kind="device_type", base="1", type=instrument["id"], filter="macro 2044")
+            assert [p["label"] for p in page["device"]["parameters"]] == ["Macro 2044"]
             assigned = await tool("commit_transaction", base=created["revision"], operations=[
                 op("devices.assign-instrument", track=track, type=instrument["id"]),
                 op("devices.set-parameter", track=track, parameter=level, value="f:0.2"),
