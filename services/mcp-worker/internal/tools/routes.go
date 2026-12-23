@@ -48,6 +48,10 @@ func (c *catalog) definitions() map[string]*definition {
 			d := &definition{description: "Measure every track, group and the mix per section in one job, for a song of any length: peak, level, contribution to the mix, loudness and band energy. Sections are the named ones, or runs of bars_per_section bars (" + get(m, "permission") + " and audio.render). Poll kj_audio_job with kind analysis; the result holds table", props: obj{}}
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_tracks"] = d
+		case name == "analysis.asset":
+			d := &definition{description: "Analyze an audio asset as recorded, or a frame_range of it, for musical use: the notes of one voice or instrument, scored key candidates and key sections, phrases, proposed cuts, and tempo candidates with a first beat (" + get(m, "permission") + "). Candidates are estimates, never a certainty: read ambiguous and compare the scores. Chords and full mixes list no notes (texture unclear). Poll kj_audio_job with kind analysis; the result holds sample", props: obj{}}
+			d.run = d.ranged(c, m)
+			defs["kj_analyze_asset"] = d
 		case m["sequence"] == "runtime":
 			controls[suffix] = m
 		case name == "render.submit" || name == "analysis.submit":
@@ -395,15 +399,19 @@ func (d *definition) ranged(c *catalog, m obj) handler {
 		if fields["range"] == nil {
 			return c.invoke(ctx, m, a, false)
 		}
-		bounds, e := rangeParts(get(m, "name"), "tick", fields, a)
+		unit := "tick"
+		if fields["start_frame"] != nil {
+			unit = "frame"
+		}
+		bounds, e := rangeParts(get(m, "name"), unit, fields, a)
 		if e != nil {
 			return nil, e
 		}
 		flat := maps.Clone(a)
-		delete(flat, "tick_range")
+		delete(flat, unit+"_range")
 		flat["range"] = bounds[0]
-		if bounds[0] == "ticks" {
-			flat["start_tick"], flat["end_tick"] = json.Number(bounds[1]), json.Number(bounds[2])
+		if len(bounds) == 3 {
+			flat["start_"+unit], flat["end_"+unit] = json.Number(bounds[1]), json.Number(bounds[2])
 		}
 		return c.invoke(ctx, m, flat, false)
 	}

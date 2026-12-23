@@ -7,3 +7,13 @@ Return aggregate summaries or bounded pages instead of implicitly sending full a
 **Implemented reference time-domain slice.** [API-004](../engineering/render-analysis.md) defines signed PCM16 normalization, sampled peak and RMS, silence, rail counts, half-open frame intervals and bounded min/max bins with revision provenance. Analysis runs in the offline job domain.
 
 Production stereo analysis uses aligned half-open frame intervals and independent left and right measurements and waveform bins. The retained PCM is interleaved left/right. Pre-clamp counts describe floating-point samples over full scale, and post-clamp saturation counts describe PCM rails. [Stereo job schema](../engineering/render-analysis.md#production-stereo)
+
+## Musical analysis of recorded audio
+
+Requested by the owner for #154, extended on December 23, 2026. [ADR-062](../decisions/0062-sample-analysis.md) records the design and [the reference](../engineering/sample-analysis.md) the fields.
+
+- Estimate the key from how the material unfolds: note lengths, phrase endings and successive stretches, not only which pitches occur.
+- Report stretches in different keys separately when the material is long enough to tell.
+- Keep the uncertainty visible. A fragment of a few notes returns several candidates and `ambiguous`, never one silent guess.
+- Offer the same engine for a Sampler's sample and for an audio item, such as an a cappella vocal track, without requiring an instrument.
+- Publish measured accuracy on material with known keys, for whole songs and for fragments, failures included.

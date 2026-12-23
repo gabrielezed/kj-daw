@@ -65,6 +65,7 @@ Use an interactive Codex session that can prompt you for approval of MCP tool ca
 | `kj_audio_discover`, `kj_render_audio` | Inspect budgets and profiles. Render a `base` revision, optional `checkpoint` or candidate `operations`. Supply `tick_range` with `start` and `end`, or a `section` name, for a window. |
 | `kj_analyze_audio` | Supply `render_id`, optional `frame_range` or `section`, `waveform_bins` and `analyzers`. Listening options include `bars`, `events` (attack positions in frames and ticks), `compare_render_id` or `stems`. |
 | `kj_analyze_tracks` | Measure the mix, every track and every group per section of a `base` revision in one job, for a whole song. Optional `section` or `tick_range`, `bars_per_section`, `analyzers` and `tracks`. Read `table` from the analysis job result. |
+| `kj_analyze_asset` | Read the notes, key candidates, phrases, cuts and tempo of an audio asset (`asset_id`) of a `base` revision, optionally in a `frame_range` of the asset. Read [`sample`](sample-analysis.md) from the analysis job result. |
 | `kj_audio_job` | Choose `kind` render or analysis and `action` list, status, result, cancel or release. Supply `job_id` except for list. Release completed jobs to free capacity. |
 | `kj_resolve_write` | Inspect status and musical state first. Choose `discard` to clear a pending receipt, or explicitly `retry` the same payload and ID. A retry can apply an originally unadmitted write. |
 

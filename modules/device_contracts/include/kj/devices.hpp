@@ -376,6 +376,22 @@ struct DeviceOperation {
     bool reads_audio{};
     DeviceState (*mutate)(const DeviceOperationContext&){};
     std::vector<DeviceParameter> (*query)(const DeviceOperationContext&){};
+    // Optional presentation hint: generic editors offer this mutation as a button, with a selector for each argument.
+    // Only for mutations whose arguments are all choices.
+    bool offered{};
+};
+struct DeviceInvocation {
+    std::string_view operation;
+    std::vector<DeviceParameter> arguments;
+};
+// Optional presentation hint (ADR-062): how a provider divides one bound source, so generic editors can draw the
+// divisions over it and edit them. Places are fractions of the whole source, in increasing order.
+struct SourceDivisions {
+    std::string_view binding, label;
+    std::size_t maximum;
+    std::vector<double> (*read)(const DeviceState&);
+    // The declared operations that replace all divisions. Places the device cannot use are left out.
+    std::vector<DeviceInvocation> (*write)(const DeviceState&, std::span<const double>);
 };
 inline constexpr std::size_t device_max_operations = 32;
 
@@ -404,6 +420,7 @@ struct InstrumentProvider {
     // An instrument whose prepared notes follow NoteRequest::modulation. The host then turns pitch bend, volume,
     // expression, the sustain pedal and automation of its pitch and level parameters into that signal (ADR-058).
     bool modulation{};
+    std::optional<SourceDivisions> divisions{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

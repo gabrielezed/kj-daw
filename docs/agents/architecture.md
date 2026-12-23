@@ -5,6 +5,7 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | Target | Direct dependencies | Owns |
 | --- | --- | --- |
 | foundation | C++ standard library | Units, typed IDs, error codes, bounded record parsing |
+| signal | foundation | Musical analysis of recorded samples, shared by audio jobs and providers |
 | device_contracts | foundation | Bounded device values, descriptors, catalog, prepared notes and retained processor interfaces |
 | compatibility | device_contracts | Frozen numeric identities and historical format 1–4 mappings |
 | project | device_contracts | Canonical value model, ownership and structural invariants |
@@ -13,8 +14,8 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | platform | foundation, Windows security/I/O and Threads for desktop IPC | Native writer ownership, durability operations, staged replacement and local named pipe |
 | media | project, platform, Threads | Checked local byte input, optional desktop conversion, PCM and float WAV decoding, digest verification and shared immutable audio backing |
 | persistence | project, media, platform, compatibility | Versioned project state, managed asset publication, historical project decoders and recoverable publication |
-| audio | project, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
-| reference_sine, poly_synth, sampler, wave_synth, drive, mix, limiter, distortion | device_contracts | Independent production instrument and effect descriptions, validation and processing |
+| audio | project, signal, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
+| reference_sine, poly_synth, sampler, wave_synth, drive, mix, limiter, distortion | device_contracts; sampler also signal | Independent production instrument and effect descriptions, validation and processing |
 | application_devices | device_contracts, reference_sine, poly_synth, sampler, wave_synth, drive, mix, limiter, distortion | Explicit static product catalog |
 | headless | api, persistence, media, audio, application_devices | Process composition, arguments and exit status |
 | vst3_adapter (Windows x64 desktop only) | device_contracts, Windows API and pinned JUCE hosting and cryptography linked at composition | Scanner, local binary admission, stable ABI identities, opaque presets, original editor and retained VST3 processing |
