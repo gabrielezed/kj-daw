@@ -11,11 +11,13 @@
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
+#include <kj/output_name.hpp>
 #include <kj/wave_export.hpp>
 
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <fstream>
 #include <iomanip>
@@ -58,7 +60,7 @@ constexpr auto usage =
     "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
-    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--overwrite] [--report]\n"
+    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--overwrite | --keep-both] [--report [--loudness]]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]\n"
@@ -67,6 +69,11 @@ constexpr auto usage =
 
 std::filesystem::path path(const std::string& value) {
     return std::filesystem::path(std::u8string(value.begin(), value.end()));
+}
+
+std::string utf8(const std::filesystem::path& value) {
+    const auto text = value.u8string();
+    return {text.begin(), text.end()};
 }
 
 bool same_file(const std::filesystem::path& first, const std::filesystem::path& second) {
@@ -100,13 +107,31 @@ void interrupt_export(int) { export_interrupt.store(true, std::memory_order_rela
 void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
     using namespace kj;
     RenderConfig config;
-    bool replace{}, report{}, set_rate{};
+    WaveExportOptions options;
+    bool replace{}, keep_both{}, report{}, set_rate{}, set_format{}, set_tail{}, set_silence{};
     std::optional<std::string> section;
     for (std::size_t index = 3; index < args.size(); ++index) {
         const auto& option = args[index];
         if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
-        else if (option == "--overwrite" && !replace) replace = true;
+        else if (option == "--overwrite" && !replace && !keep_both) replace = true;
+        else if (option == "--keep-both" && !replace && !keep_both) keep_both = true;
         else if (option == "--report" && !report) report = true;
+        else if (option == "--loudness" && !options.measure) options.measure = true;
+        else if (option == "--dither" && !options.dither) options.dither = true;
+        else if (option == "--format" && !set_format && args.size() - index >= 2) {
+            options.samples = parse_wave_samples(args[++index]);
+            set_format = true;
+        } else if (option == "--tail" && !set_tail && args.size() - index >= 2) {
+            options.tail = parse_wave_tail(args[++index]);
+            set_tail = true;
+        } else if (option == "--silence-db" && !set_silence && args.size() - index >= 2) {
+            const auto& value = args[++index];
+            const auto* end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, options.silence_db);
+            if (parsed.ec != std::errc{} || parsed.ptr != end)
+                throw Error(ErrorCode::invalid, "The silence threshold must be a whole number of dBFS");
+            set_silence = true;
+        }
         else if (option == "--range" && !config.range && args.size() - index >= 3) {
             config.range = TickRange{tick(args[index + 1]), tick(args[index + 2])};
             index += 2;
@@ -125,12 +150,21 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         }
     }
     if (section && config.range) throw Error(ErrorCode::invalid, "Choose --range or --section, not both");
+    if (set_silence && options.tail != WaveTail::trim)
+        throw Error(ErrorCode::invalid, "--silence-db requires --tail trim");
+    if (options.measure && !report) throw Error(ErrorCode::invalid, "--loudness requires --report");
+    validate_wave_options(options, config.production_stereo);
     const auto input = path(args[1]);
     const auto project = load_project(input);
     if (section) config.range = section_range(project, *section);
-    const auto destination = select_wave_destination(path(args[2]), input);
+    auto output = std::filesystem::absolute(path(args[2]));
+    if (keep_both) {
+        if (!output.has_extension()) throw Error(ErrorCode::invalid, "--keep-both requires a file name with an extension");
+        output = available_output(output.parent_path(), utf8(output.filename()));
+    }
+    const auto destination = select_wave_destination(output, input);
     if (destination.exists() && !replace)
-        throw Error(ErrorCode::conflict, "Output exists. Use --overwrite or choose a different name.");
+        throw Error(ErrorCode::conflict, "Output exists. Use --overwrite, --keep-both or choose a different name.");
     ExportControl control;
     // The console handler only sets a flag. The watcher requests cooperative stop.
 #ifdef _WIN32
@@ -145,8 +179,15 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (export_interrupt) control.cancel();
     });
-    const auto result = export_wave(project, config, devices, destination, replace, control);
+    const auto result = export_wave(project, config, devices, destination, replace, control, {}, {}, options);
     if (report) {
+        const auto decibels = [](const std::optional<double>& value) {
+            std::ostringstream text;
+            if (value) text << std::fixed << std::setprecision(2) << *value;
+            else text << "null";
+            return text.str();
+        };
+        const auto peak = std::max(result.left_peak, result.right_peak);
         std::cout << std::setprecision(15)
                   << "{\"renderer\":\"" << (config.production_stereo ? "native-stereo" : "reference-sine")
                   << "\",\"rendererVersion\":1,\"sampleRate\":" << result.sample_rate
@@ -161,7 +202,16 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
                   << ",\"encodedAssetBytes\":" << result.encoded_asset_bytes
                   << ",\"preClampOverRangeByChannel\":[" << result.left_over_range;
         if (result.channels == 2) std::cout << ',' << result.right_over_range;
-        std::cout << "]}\n";
+        std::cout << ']';
+        if (result.channels == 2)
+            std::cout << ",\"format\":\"" << wave_samples_name(options.samples) << "\",\"dither\":" << (options.dither ? "true" : "false")
+                      << ",\"tail\":\"" << wave_tail_name(options.tail) << "\",\"trimmedFrames\":" << result.trimmed_frames
+                      << ",\"peakDbfs\":" << decibels(peak > 0 ? std::optional{20 * std::log10(peak)} : std::nullopt)
+                      << ",\"clippedSamples\":" << result.clipped_samples();
+        if (options.measure)
+            std::cout << ",\"truePeakDbtp\":" << decibels(result.true_peak_dbtp)
+                      << ",\"integratedLufs\":" << decibels(result.loudness_lufs);
+        std::cout << ",\"fileName\":" << json_quote(utf8(destination.path().filename())) << "}\n";
     }
 }
 

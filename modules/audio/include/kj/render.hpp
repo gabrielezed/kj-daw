@@ -35,6 +35,9 @@ struct RenderConfig {
     std::optional<TickRange> range;
     bool production_stereo{};
     class ProcessorDomain* domain{}; // Host outlives the admitted render.
+    // Streamed production export only. Unset keeps the tail of a whole arrangement and cuts a range at its end.
+    // A range with a tail ends its notes and items at the range end, so later material never sounds in it.
+    std::optional<bool> tail{};
 };
 
 struct ReferenceSignal {

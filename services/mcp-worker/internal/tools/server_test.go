@@ -146,6 +146,10 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "startTick", "type": "tick", "optional": true},
 					obj{"name": "endTick", "type": "tick", "optional": true},
 					obj{"name": "section", "type": "string", "optional": true},
+					obj{"name": "sampleFormat", "type": "enum", "enum": []any{"pcm16", "pcm24", "float32"}, "optional": true},
+					obj{"name": "dither", "type": "flag", "optional": true},
+					obj{"name": "tail", "type": "enum", "enum": []any{"auto", "full", "trim", "cut"}, "optional": true},
+					obj{"name": "silenceDb", "type": "integer", "minimum": -96, "maximum": -48, "optional": true},
 				}},
 				obj{"name": "analysis.tracks", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
 					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
@@ -748,6 +752,8 @@ func TestSaveAndExportWorkflow(t *testing.T) {
 		{obj{"name": "Mix"}, `7 "Mix" 48000 full`},
 		{obj{"name": "Mix", "tick_range": obj{"start": 960, "end": 1920}}, `7 "Mix" 48000 ticks 960 1920`},
 		{obj{"name": "Mix", "section": "Drop A"}, `7 "Mix" 48000 section "Drop A"`},
+		{obj{"name": "Mix", "sample_format": "pcm24", "dither": true, "tail": "trim", "silence_db": -70}, `7 "Mix" 48000 full pcm24 dither trim -70`},
+		{obj{"name": "Mix", "section": "Drop A", "dither": false, "tail": "full"}, `7 "Mix" 48000 section "Drop A" full`},
 	} {
 		if got := p.call("export_wav", args(tc.more), ""); got["state"] != "running" || got["record"] != tc.record {
 			t.Fatalf("unexpected export state: %#v", got)
@@ -758,6 +764,7 @@ func TestSaveAndExportWorkflow(t *testing.T) {
 	}
 	p.call("export_wav", args(obj{"name": "Mix", "section": "Drop A", "tick_range": obj{"start": 0, "end": 1}}), "arguments")
 	p.call("export_wav", args(obj{"name": "Mix", "tick_range": obj{"start": 0}}), "arguments")
+	p.call("export_wav", args(obj{"name": "Mix", "dither": "yes"}), "arguments")
 	if got := p.call("files_cancel", obj{"session": session, "request_id": session}, ""); got["cancelled"] != true {
 		t.Fatalf("unexpected cancel receipt: %#v", got)
 	}

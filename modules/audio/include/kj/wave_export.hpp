@@ -4,6 +4,8 @@
 
 #include <atomic>
 #include <functional>
+#include <string>
+#include <string_view>
 
 namespace kj {
 
@@ -20,6 +22,40 @@ struct ExportProgress {
     std::uint64_t completed_frames{}, total_frames{};
 };
 
+enum class WaveSamples { pcm16, pcm24, float32 };
+// automatic keeps the tail of a whole arrangement and cuts a range at its end. trim ends the file shortly after
+// the last sample above a threshold, also when the sound stops before the arrangement or range does.
+enum class WaveTail { automatic, full, trim, cut };
+
+inline constexpr int wave_silence_min_db = -96, wave_silence_max_db = -48, wave_silence_default_db = -80;
+inline constexpr unsigned wave_trim_hold_ms = 250; // Kept after the last sample above the threshold.
+
+// Everything but the default sample format and tail requires the production profile.
+struct WaveExportOptions {
+    WaveSamples samples{WaveSamples::pcm16};
+    bool dither{};                            // Triangular, one step wide each way. Integer formats only.
+    WaveTail tail{WaveTail::automatic};
+    int silence_db{wave_silence_default_db};  // Trim threshold in dBFS.
+    bool measure{};                           // Adds loudness and true peak to the result.
+    bool operator==(const WaveExportOptions&) const = default;
+};
+
+std::string_view wave_samples_name(WaveSamples) noexcept; // "pcm16", "pcm24" or "float32".
+std::string_view wave_tail_name(WaveTail) noexcept;       // "auto", "full", "trim" or "cut".
+WaveSamples parse_wave_samples(std::string_view);
+WaveTail parse_wave_tail(std::string_view);
+// Throws invalid for an unusable combination.
+void validate_wave_options(const WaveExportOptions&, bool production_stereo);
+// The options in words, for people: "24-bit PCM, dithered, stops when silent (-80 dBFS)".
+std::string describe_wave_options(const WaveExportOptions&);
+
+// What a production export will hold before its tail, from the tempo map alone.
+struct WaveEstimate {
+    std::uint64_t frames, bytes; // Without the tail. Trimming can end the file earlier.
+    bool may_have_tail;
+};
+WaveEstimate estimate_wave(const Project&, const RenderConfig&, const WaveExportOptions&);
+
 struct WaveExportResult {
     unsigned sample_rate, channels;
     std::uint64_t frames, start_frame, occurrence_frames;
@@ -29,6 +65,14 @@ struct WaveExportResult {
     std::uint64_t compensation_frames{};
     std::uint64_t effect_tail_frames{};
     bool effect_tail_truncated{};
+    WaveExportOptions options{};
+    std::uint64_t trimmed_frames{};             // Silence removed from the end by WaveTail::trim.
+    double left_peak{}, right_peak{};           // Largest absolute sample before clamping and dither. 1 is full scale.
+    std::optional<double> loudness_lufs{}, true_peak_dbtp{}; // Null for silence, and unless measured.
+    // Samples that an integer format clamped. Float files keep them above full scale.
+    std::uint64_t clipped_samples() const noexcept {
+        return options.samples == WaveSamples::float32 ? 0 : left_over_range + right_over_range;
+    }
 };
 
 struct ExportBuffering {
@@ -45,7 +89,7 @@ private:
     friend WaveDestination select_wave_destination(const std::filesystem::path&, const std::filesystem::path&);
     friend WaveExportResult export_wave(const Project&, const RenderConfig&, const DeviceCatalog&,
                                        const WaveDestination&, bool, ExportControl&,
-                                       const std::function<void(ExportProgress)>&, ExportBuffering);
+                                       const std::function<void(ExportProgress)>&, ExportBuffering, const WaveExportOptions&);
     explicit WaveDestination(std::shared_ptr<const OutputDestination> output) : output_(std::move(output)) {}
     std::shared_ptr<const OutputDestination> output_;
 };
@@ -58,7 +102,7 @@ public:
 private:
     friend WaveExportResult export_wave(const Project&, const RenderConfig&, const DeviceCatalog&,
                                        const WaveDestination&, bool, ExportControl&,
-                                       const std::function<void(ExportProgress)>&, ExportBuffering);
+                                       const std::function<void(ExportProgress)>&, ExportBuffering, const WaveExportOptions&);
     enum class State { active, cancelled, publishing };
     std::atomic<State> state_{State::active};
     std::stop_source stop_;
@@ -74,6 +118,6 @@ WaveDestination select_wave_destination(const std::filesystem::path&,
 WaveExportResult export_wave(const Project&, const RenderConfig&, const DeviceCatalog&,
                              const WaveDestination&, bool replace, ExportControl&,
                              const std::function<void(ExportProgress)>& progress = {},
-                             ExportBuffering buffering = {});
+                             ExportBuffering buffering = {}, const WaveExportOptions& options = {});
 
 } // namespace kj

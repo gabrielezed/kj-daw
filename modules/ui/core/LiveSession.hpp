@@ -49,7 +49,7 @@ public:
         std::uint32_t pid{};
         bool exporting{};           // WAV export, otherwise Save As.
         std::filesystem::path path; // Proposed destination. Free when the request arrived.
-        std::string content;        // Section or tick range and format of an export.
+        std::string content;        // Section or tick range, sample format and tail of an export.
     };
 
     // Provided by the workspace. The gateway itself never writes a file.
@@ -57,7 +57,8 @@ public:
         // Saves the project and throws on failure. With create_only an existing file is a conflict.
         std::function<void(const std::filesystem::path&, bool create_only)> save;
         // Starts an export of an immutable snapshot, or returns null while another export runs.
-        std::function<std::shared_ptr<WaveExportTask>(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace)> export_wave;
+        std::function<std::shared_ptr<WaveExportTask>(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace,
+                                                       const WaveExportOptions&)> export_wave;
         std::function<bool()> exporting = [] { return false; };
         // Destination folder for a project that was never saved.
         std::function<std::filesystem::path()> folder;

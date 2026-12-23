@@ -366,9 +366,10 @@ struct MixRamp {
     LevelPreview preview{};
 };
 
+// With `until`, notes and audio items end there at the latest and later ones are left out.
 PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const DeviceCatalog&,
                               std::stop_token = {}, bool offline = false, ProcessorDomain* = nullptr,
-                              std::span<const ProcessorBinding> = {});
+                              std::span<const ProcessorBinding> = {}, std::optional<Tick> until = std::nullopt);
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
                                      std::stop_token, ProcessorDomain* = nullptr,
                                      std::optional<std::pair<Tick, Tick>> window = std::nullopt);
