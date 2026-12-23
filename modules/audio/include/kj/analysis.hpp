@@ -1,12 +1,9 @@
 #pragma once
 
+#include <kj/frame_range.hpp>
 #include <kj/render.hpp>
 
 namespace kj {
-
-struct FrameRange {
-    std::uint64_t start, end;
-};
 
 inline constexpr unsigned max_waveform_bins = 256;
 

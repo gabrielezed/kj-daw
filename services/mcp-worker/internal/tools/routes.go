@@ -48,10 +48,10 @@ func (c *catalog) definitions() map[string]*definition {
 			d := &definition{description: "Measure every track, group and the mix per section in one job, for a song of any length: peak, level, contribution to the mix, loudness and band energy. Sections are the named ones, or runs of bars_per_section bars (" + get(m, "permission") + " and audio.render). Poll kj_audio_job with kind analysis; the result holds table", props: obj{}}
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_tracks"] = d
-		case name == "analysis.notes":
-			d := &definition{description: "List the notes that one voice or instrument plays in an audio asset, as recorded: start and end frames, MIDI note, cents, frequency and confidence, with silent and unpitched parts marked (" + get(m, "permission") + "). Chords and full mixes are not supported: texture reads unclear and no notes are listed, although a mix that one part dominates can still read as single. Omit frame_range for the whole asset. Poll kj_audio_job with kind analysis; the result holds notes", props: obj{}}
+		case name == "analysis.asset":
+			d := &definition{description: "Analyze an audio asset as recorded, or a frame_range of it, for musical use: the notes of one voice or instrument, scored key candidates, phrases, proposed cuts, and tempo candidates with a first beat (" + get(m, "permission") + "). Candidates are estimates, never a certainty: read ambiguous and compare the scores. Chords and full mixes list no notes (texture unclear). Poll kj_audio_job with kind analysis; the result holds sample", props: obj{}}
 			d.run = d.ranged(c, m)
-			defs["kj_analyze_notes"] = d
+			defs["kj_analyze_asset"] = d
 		case m["sequence"] == "runtime":
 			controls[suffix] = m
 		case name == "render.submit" || name == "analysis.submit":

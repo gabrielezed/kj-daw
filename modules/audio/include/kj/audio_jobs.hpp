@@ -2,7 +2,7 @@
 
 #include <kj/analysis.hpp>
 #include <kj/listening.hpp>
-#include <kj/sample_notes.hpp>
+#include <kj/sample_analysis.hpp>
 
 #include <chrono>
 #include <memory>
@@ -56,6 +56,9 @@ struct SampleSource {
     AudioAssetId asset;
 };
 
+// Fails when the asset is unknown or its audio is offline.
+std::shared_ptr<const AudioAssetContent> available_asset(const Project&, AudioAssetId);
+
 enum class AudioJobKind { render, analysis };
 enum class AudioJobState { queued, running, completed, failed, cancelled, expired };
 
@@ -68,7 +71,7 @@ struct AudioJobInfo {
     std::shared_ptr<const SignalAnalysis> analysis;
     std::shared_ptr<const SignalAnalysis> right_analysis{};
     std::shared_ptr<const std::string> listening{}; // JSON from write_listening, _comparison or _stems.
-    std::string_view listening_key{"listening"};      // "listening", "comparison", "stems", "table" or "notes".
+    std::string_view listening_key{"listening"};      // "listening", "comparison", "stems", "table" or "sample".
     std::string compare_render_id{};
     std::optional<SampleSource> sample{}; // Set instead of `render` when the job analyzes an asset.
     std::string error;         // Stable code, empty unless the job failed.
@@ -102,9 +105,9 @@ public:
     // Measures tracks by sections in one streamed render of the source, without a prior render job.
     AudioJobInfo submit_table(std::string owner, std::string id, RenderSource source, RenderConfig config,
                               ListeningTableRequest request);
-    // Finds the notes of an asset over a frame range, or over the whole asset, without a prior render job.
-    AudioJobInfo submit_notes(std::string owner, std::string id, const Project&, SampleSource source,
-                              std::optional<FrameRange> range);
+    // Analyzes an asset over a frame range, or the whole asset, without a prior render job.
+    AudioJobInfo submit_sample(std::string owner, std::string id, const Project&, SampleSource source,
+                               std::optional<FrameRange> range);
     // The immutable project a completed render of this owner was made from, to derive stem candidates.
     std::shared_ptr<const Project> render_project(const std::string& owner, const std::string& render_id) const;
     AudioJobInfo status(const std::string& owner, const std::string& id, AudioJobKind kind) const;

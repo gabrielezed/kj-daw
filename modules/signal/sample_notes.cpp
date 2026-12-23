@@ -1,4 +1,4 @@
-#include <kj/sample_notes.hpp>
+#include "sample_signal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,10 +11,12 @@
 namespace kj {
 namespace {
 
+using namespace sample;
+
 // Pitch candidates come from YIN (de Cheveigné and Kawahara, 2002) every 10 ms. A Viterbi path picks one
 // candidate or "no pitch" per frame, and a second path turns the pitch curve into notes, so vibrato and glides do
 // not break a note into pieces. Costs below are on the scale of the normalized difference: 0 periodic, 1 noise.
-constexpr double hop_seconds = 0.010, window_seconds = 0.030;
+constexpr double window_seconds = 0.030;
 constexpr std::size_t max_candidates = 8;
 constexpr double clear_percent = 50;     // Below this share of pitched sound, notes would be guesses.
 constexpr double unpitched_cost = 0.22;  // A frame less periodic than this is better explained as unpitched.
@@ -22,62 +24,11 @@ constexpr double octave_cost = 0.02;     // Per octave below the highest pitch: 
 constexpr double overlap_cost = 0.10;    // A pitch without energy of its own needs to be much clearer than the others.
 constexpr double jump_cost = 0.35;       // Per octave between neighboring frames.
 constexpr double voicing_cost = 0.14;    // Entering or leaving a pitched part.
-constexpr double silence_floor = -60, silence_below_peak = -50; // dBFS, and dB relative to the loudest frame.
 constexpr double note_change_cost = 6;   // Against a squared distance from the note in units of `note_spread`.
 constexpr double note_spread = 0.5, note_far = 8;
 constexpr std::size_t shortest_note = 6, attack_span = 4, longest_attack = 5; // In 10 ms frames.
 constexpr double attack_rise = 6, attack_dip = 3; // dB: a rise over `attack_span` frames after a dip repeats a note.
 
-double decibels(double power) { return power > 0 ? 10 * std::log10(power) : -200.0; }
-double semitones(double hz) { return 69 + 12 * std::log2(hz / 440.0); }
-
-struct Signal {
-    std::vector<float> samples;
-    double rate;
-    std::ptrdiff_t size() const { return static_cast<std::ptrdiff_t>(samples.size()); }
-    float at(std::ptrdiff_t index) const {
-        return index < 0 || index >= size() ? 0.0f : samples[static_cast<std::size_t>(index)];
-    }
-};
-
-// Sums to mono, removes the mean and divides rates of 40 kHz and more by a whole factor, to at least 20 kHz.
-Signal prepare(std::span<const float> input, unsigned rate, unsigned channels, FrameRange range, std::stop_token stop) {
-    const auto frames = static_cast<std::ptrdiff_t>(range.end - range.start);
-    std::vector<float> mono(static_cast<std::size_t>(frames));
-    double mean = 0;
-    for (std::size_t i = 0; i < mono.size(); ++i) {
-        if (i % 65536 == 0) check_audio_stop(stop);
-        float sum = 0;
-        for (unsigned c = 0; c < channels; ++c) sum += input[(static_cast<std::size_t>(range.start) + i) * channels + c];
-        mono[i] = sum / static_cast<float>(channels);
-        mean += mono[i];
-    }
-    mean /= static_cast<double>(frames);
-    for (auto& sample : mono) sample -= static_cast<float>(mean);
-    const auto factor = static_cast<std::ptrdiff_t>(std::max(1u, rate / 20'000));
-    if (factor == 1) return {std::move(mono), static_cast<double>(rate)};
-    const auto half = 8 * factor;
-    std::vector<float> taps(static_cast<std::size_t>(2 * half + 1));
-    double gain = 0;
-    for (std::ptrdiff_t i = -half; i <= half; ++i) {
-        const auto x = std::numbers::pi * 0.9 * static_cast<double>(i) / static_cast<double>(factor);
-        const auto tap = (i == 0 ? 1 : std::sin(x) / x) *
-                         (0.5 + 0.5 * std::cos(std::numbers::pi * static_cast<double>(i) / static_cast<double>(half + 1)));
-        taps[static_cast<std::size_t>(i + half)] = static_cast<float>(tap);
-        gain += tap;
-    }
-    Signal result{std::vector<float>(static_cast<std::size_t>((frames + factor - 1) / factor)),
-                  static_cast<double>(rate) / static_cast<double>(factor)};
-    for (std::ptrdiff_t out = 0; out < result.size(); ++out) {
-        if (out % 16384 == 0) check_audio_stop(stop);
-        const auto center = out * factor;
-        float sum = 0;
-        for (auto i = std::max(-half, -center); i <= std::min(half, frames - 1 - center); ++i)
-            sum += taps[static_cast<std::size_t>(i + half)] * mono[static_cast<std::size_t>(center + i)];
-        result.samples[static_cast<std::size_t>(out)] = sum / static_cast<float>(gain);
-    }
-    return result;
-}
 
 struct Candidate {
     double hz, difference;
@@ -116,18 +67,6 @@ public:
           shortest_(std::max<std::size_t>(2, static_cast<std::size_t>(signal.rate / sample_notes_highest_hz))),
           longest_(static_cast<std::size_t>(std::ceil(signal.rate / sample_notes_lowest_hz)) + 1),
           local_(window_ + 2 * longest_ + 4), difference_(longest_ + 1) {}
-
-    double level(std::ptrdiff_t center) const {
-        const auto half = static_cast<std::ptrdiff_t>(window_ / 2);
-        double sum = 0, weight = 0;
-        for (auto i = -half; i <= half; ++i) {
-            const auto w = 0.5 + 0.5 * std::cos(std::numbers::pi * static_cast<double>(i) / static_cast<double>(half + 1));
-            const double x = signal_.at(center + i);
-            sum += w * x * x;
-            weight += w;
-        }
-        return decibels(sum / weight);
-    }
 
     void candidates(std::ptrdiff_t center, Frame& frame) {
         // Both compared windows sit symmetrically around the frame, so long periods do not shift it in time.
@@ -328,40 +267,14 @@ SampleSegment describe(const std::vector<Frame>& frames, const Part& part) {
 
 } // namespace
 
-std::shared_ptr<const AudioAssetContent> available_asset(const Project& project, AudioAssetId id) {
-    const auto* asset = find_asset(project, id);
-    if (!asset) throw Error(ErrorCode::missing, "Unknown audio asset");
-    if (!asset->content) throw Error(ErrorCode::missing, "The audio of this asset is unavailable; restore it first");
-    return asset->content;
-}
-
-void check_sample_range(FrameRange range, std::uint64_t frames, unsigned rate) {
-    if (range.start >= range.end || range.end > frames)
-        throw Error(ErrorCode::invalid, "Choose a non-empty frame range inside the sample's " + std::to_string(frames) + " frames");
-    if (range.end - range.start > std::uint64_t{rate} * sample_notes_max_seconds)
-        throw Error(ErrorCode::limit, "Select at most " + std::to_string(sample_notes_max_seconds) + " seconds of the sample");
-}
-
-SampleNotes detect_sample_notes(std::span<const float> input, unsigned rate, unsigned channels, FrameRange range,
-                                std::stop_token stop) {
-    if (rate == 0 || channels == 0 || input.size() % channels != 0)
-        throw Error(ErrorCode::invalid, "Invalid sample layout");
-    check_sample_range(range, input.size() / channels, rate);
-    const auto signal = prepare(input, rate, channels, range, stop);
+SampleNotes sample::notes(const Signal& signal, const std::vector<double>& level, std::stop_token stop) {
     PitchReader reader(signal);
-    const auto hop = signal.rate * hop_seconds;
-    const auto center = [&](std::size_t f) { return static_cast<std::ptrdiff_t>((static_cast<double>(f) + 0.5) * hop); };
-    std::vector<Frame> frames(std::max<std::size_t>(1, static_cast<std::size_t>(static_cast<double>(signal.size()) / hop)));
-    auto loudest = -200.0;
-    for (std::size_t f = 0; f < frames.size(); ++f) {
-        if (f % 64 == 0) check_audio_stop(stop);
-        frames[f].level = reader.level(center(f));
-        loudest = std::max(loudest, frames[f].level);
-    }
-    const auto floor = std::max(silence_floor, loudest + silence_below_peak);
+    std::vector<Frame> frames(level.size());
+    const auto floor = silence_level(level);
     for (std::size_t f = 0; f < frames.size(); ++f) {
         if (f % 16 == 0) check_audio_stop(stop);
-        if (frames[f].level >= floor) reader.candidates(center(f), frames[f]);
+        frames[f].level = level[f];
+        if (level[f] >= floor) reader.candidates(signal.center(f), frames[f]);
     }
     choose_pitch(frames);
     std::size_t sounding = 0, pitched = 0;
@@ -370,7 +283,7 @@ SampleNotes detect_sample_notes(std::span<const float> input, unsigned rate, uns
         sounding += frame.level >= floor;
         pitched += frame.hz > 0;
     }
-    SampleNotes result{range, rate, SampleTexture::silent, 0, 0, {}, 0};
+    SampleNotes result{SampleTexture::silent, 0, 0, {}, 0};
     if (sounding) {
         result.pitched = 100.0 * static_cast<double>(pitched) / static_cast<double>(sounding);
         result.texture = result.pitched >= clear_percent ? SampleTexture::single : SampleTexture::unclear;
@@ -409,41 +322,19 @@ SampleNotes detect_sample_notes(std::span<const float> input, unsigned rate, uns
     }
     std::erase_if(merged, [](const Part& part) { return part.first == part.last; });
     result.total = merged.size();
-    if (merged.size() > sample_notes_max_segments) merged.resize(sample_notes_max_segments);
+    if (merged.size() > sample_analysis_max_segments) merged.resize(sample_analysis_max_segments);
     for (const auto& part : merged) {
-        const auto edge = [&](std::size_t f) {
-            return f == frames.size() ? range.end
-                                      : range.start + static_cast<std::uint64_t>(static_cast<double>(f) * hop_seconds * rate);
-        };
         auto segment = describe(frames, part);
-        segment.frames = {edge(part.first), edge(part.last)};
+        segment.frames = {signal.edge(part.first), signal.edge(part.last)};
         result.segments.push_back(segment);
     }
     result.tuning = 100 * tuning;
     return result;
 }
 
-void write_sample_notes(std::ostream& out, const SampleNotes& result) {
-    constexpr std::array textures{"single", "unclear", "silent"};
-    constexpr std::array kinds{"note", "unpitched", "silent"};
-    const auto rounded = [](double value, double scale) { return std::round(value * scale) / scale; };
-    out << "{\"algorithm\":\"" << sample_notes_algorithm << "\",\"version\":" << sample_notes_version
-        << ",\"startFrame\":" << result.frames.start << ",\"endFrame\":" << result.frames.end
-        << ",\"sampleRateHz\":" << result.rate << ",\"texture\":\"" << textures[static_cast<std::size_t>(result.texture)]
-        << "\",\"pitchedPercent\":" << rounded(result.pitched, 10) << ",\"tuningCents\":" << rounded(result.tuning, 10)
-        << ",\"total\":" << result.total << ",\"truncated\":" << (result.total > result.segments.size() ? "true" : "false")
-        << ",\"segments\":[";
-    for (std::size_t i = 0; i < result.segments.size(); ++i) {
-        const auto& segment = result.segments[i];
-        out << (i ? "," : "") << "{\"kind\":\"" << kinds[static_cast<std::size_t>(segment.kind)]
-            << "\",\"startFrame\":" << segment.frames.start << ",\"endFrame\":" << segment.frames.end;
-        if (segment.kind == SampleSegmentKind::note)
-            out << ",\"note\":" << segment.note << ",\"cents\":" << rounded(segment.cents, 10)
-                << ",\"frequencyHz\":" << rounded(segment.frequency, 100)
-                << ",\"confidence\":" << rounded(segment.confidence, 10);
-        out << '}';
-    }
-    out << "]}";
+SampleNotes detect_sample_notes(const SampleView& view, std::stop_token stop) {
+    const auto signal = prepare(view, stop);
+    return sample::notes(signal, levels(signal, stop), stop);
 }
 
 } // namespace kj

@@ -133,7 +133,7 @@ enum Method {
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
-    analysis_submit, analysis_tracks, analysis_notes, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
+    analysis_submit, analysis_tracks, analysis_asset, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
 
 constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
@@ -274,7 +274,7 @@ constexpr struct MethodInfo {
     {"render.release", "audio.render", "jobId"},
     {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames|section [startFrame endFrame | \"section\"] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
     {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [trackId,...]"},
-    {"analysis.notes", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame]"},
+    {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
@@ -449,7 +449,7 @@ juce::Array<var> method_fields(Method method) {
             field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
             field("barsPerSection", "integer"), analyzers, field("tracks", "ids", true)};
     }
-    case analysis_notes: {
+    case analysis_asset: {
         // Frames of the asset itself, which can be longer than a render.
         const auto frame = [](const char* name) {
             auto result = field(name, "integer", true);
@@ -476,7 +476,7 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
         if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
         if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
-        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_notes) entry.getDynamicObject()->setProperty("sequence", "audio");
+        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
                 {"minimum", 0}, {"maximum", tick_value({max_tick})}}));
@@ -930,7 +930,7 @@ struct LiveSession::Request {
             if (table.bars > 1000) throw Error(ErrorCode::invalid, "Sections hold at most 1000 bars");
             table.analyzers = parse_listening_analyzers(header.word());
             if (header.more()) table.tracks = read_tracks(header, listening_table_max_rows);
-        } else if (method == analysis_notes) {
+        } else if (method == analysis_asset) {
             base = header.integer<Revision>();
             asset = {header.integer<std::uint64_t>()};
             const auto range = header.word();
@@ -2287,7 +2287,8 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 {"maxListeningSegments", int(listening_max_segments)},
                 {"maxTableRows", int(listening_table_max_rows)}, {"maxTableSections", int(listening_table_max_sections)},
                 {"maxTableCells", int(listening_table_max_cells)}, {"maxTableSeconds", int(wave_export_max_seconds)},
-                {"maxNotesSeconds", int(sample_notes_max_seconds)}, {"maxNotesSegments", int(sample_notes_max_segments)}})},
+                {"maxAssetSeconds", int(sample_analysis_max_seconds)}, {"maxAssetSegments", int(sample_analysis_max_segments)},
+                {"maxAssetCuts", int(sample_analysis_max_cuts)}})},
             {"listening", listening_discovery()},
             {"checkpointRequires", scope_list(project_read | scope_for("history.read") | audio_render_scope)},
             {"candidateRequires", scope_list(project_read | project_write | audio_render_scope)}}));
@@ -2295,7 +2296,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
     const auto& owner = grant.client.ticket;
     const auto kind = r.method < analysis_submit ? AudioJobKind::render : AudioJobKind::analysis;
     if (r.method == render_submit || r.method == analysis_submit || r.method == analysis_tracks ||
-        r.method == analysis_notes) {
+        r.method == analysis_asset) {
         if (r.candidate && !(grant.scopes & project_write))
             throw missing_scope("project.write", grant.scopes, "Candidate validation requires project.write");
         if ((!r.stem_tracks.empty() || r.method == analysis_tracks) && !(grant.scopes & audio_render_scope))
@@ -2345,10 +2346,10 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 if (r.section) config.range = section_range(*state.view.project, *r.section);
                 admitted = audio.submit_table(owner, platform::LocalPipe::random_id(),
                                               {state.view.project, session_id, r.base, {}}, config, r.table);
-            } else if (r.method == analysis_notes) {
+            } else if (r.method == analysis_asset) {
                 state.require_synchronized();
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
-                admitted = audio.submit_notes(owner, platform::LocalPipe::random_id(), *state.view.project,
+                admitted = audio.submit_sample(owner, platform::LocalPipe::random_id(), *state.view.project,
                                               {session_id, r.base, r.asset}, r.analysis_config.range);
             } else {
                 auto listening = r.listening;

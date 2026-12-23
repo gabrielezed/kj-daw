@@ -224,6 +224,9 @@ void check_operations(const InstrumentProvider& provider) {
                                                                      : !operation.query || operation.mutate || operation.results.empty()) ||
             operation.arguments.size() > 16 || operation.results.size() > 16 ||
             (operation.reads_audio && provider.audio_bindings.empty()) ||
+            (operation.offered && (!mutation || std::ranges::any_of(operation.arguments, [](const auto& field) {
+                return field.kind != ParameterKind::choice;
+            }))) ||
             std::ranges::count(provider.operations, operation.id, &DeviceOperation::id) != 1)
             throw Error(ErrorCode::invalid, "Invalid device operation descriptor");
         for (const auto fields : {operation.arguments, operation.results}) {
@@ -235,6 +238,10 @@ void check_operations(const InstrumentProvider& provider) {
             }
         }
     }
+    if (const auto& divisions = provider.divisions; divisions &&
+        (!divisions->read || !divisions->write || !divisions->maximum || !valid_name(divisions->label) ||
+         std::ranges::find(provider.audio_bindings, divisions->binding, &AudioBindingDescriptor::id) == provider.audio_bindings.end()))
+        throw Error(ErrorCode::invalid, "Invalid source divisions");
 }
 
 // An estimate of the memory and JSON text that one descriptor takes, counting escaping.
