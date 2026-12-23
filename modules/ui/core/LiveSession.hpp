@@ -1,5 +1,6 @@
 #pragma once
 
+#include "WaveExportTask.hpp"
 #include "WorkspaceState.hpp"
 #include <kj/audio_jobs.hpp>
 #include <kj/local_pipe.hpp>
@@ -17,7 +18,7 @@ class Transport;
 // The GUI and this gateway share WorkspaceState on the JUCE message thread.
 class LiveSession {
 public:
-    // How long the musician has to answer a connection or audio import request.
+    // How long the musician has to answer a connection, audio import, save or export request.
     static constexpr std::chrono::minutes approval_window{5};
 
     struct Pairing {
@@ -41,6 +42,27 @@ public:
         std::uint64_t bytes() const;
     };
 
+    // A save or export that a client asked for (ADR-051). The client proposed a file name, KJ chose the folder.
+    struct FileRequest {
+        std::string id;
+        std::string label;
+        std::uint32_t pid{};
+        bool exporting{};           // WAV export, otherwise Save As.
+        std::filesystem::path path; // Proposed destination. Free when the request arrived.
+        std::string content;        // Section or tick range and format of an export.
+    };
+
+    // Provided by the workspace. The gateway itself never writes a file.
+    struct FileActions {
+        // Saves the project and throws on failure. With create_only an existing file is a conflict.
+        std::function<void(const std::filesystem::path&, bool create_only)> save;
+        // Starts an export of an immutable snapshot, or returns null while another export runs.
+        std::function<std::shared_ptr<WaveExportTask>(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace)> export_wave;
+        std::function<bool()> exporting = [] { return false; };
+        // Destination folder for a project that was never saved.
+        std::function<std::filesystem::path()> folder;
+    } file_actions;
+
     LiveSession(WorkspaceState& workspace, Transport& controller);
     ~LiveSession();
     void start();
@@ -52,6 +74,10 @@ public:
     std::optional<Pairing> pending() const;
     void decide_import(const std::string& id, bool allow);
     std::optional<ImportRequest> pending_import() const;
+    // Without a chosen path the proposed destination is used and must still be free. A path chosen in the native
+    // dialog may replace a file only when the musician confirmed that. Throws when the save or export cannot start.
+    void decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen = {}, bool replace = false);
+    std::optional<FileRequest> pending_file() const;
     juce::String status() const;
     juce::StringArray connections() const;
     bool enabled() const { return bool(pipe); }
@@ -65,7 +91,13 @@ private:
     struct Request;
     struct Exchange;
     struct PendingImport;
-    struct ImportOutcome {
+    struct PendingFile;
+    struct RunningExport {
+        std::string id, owner;
+        Revision base{};
+        std::shared_ptr<WaveExportTask> task;
+    };
+    struct RequestOutcome {
         std::string id;
         std::string owner;
         std::string state;
@@ -100,7 +132,11 @@ private:
     Clock::time_point pairing_deadline{};
     std::unique_ptr<PendingImport> import_request;
     Clock::time_point import_deadline{};
-    std::deque<ImportOutcome> import_outcomes;
+    std::deque<RequestOutcome> import_outcomes;
+    std::unique_ptr<PendingFile> file_request;
+    Clock::time_point file_deadline{};
+    std::optional<RunningExport> running_export;
+    std::deque<RequestOutcome> file_outcomes;
     std::vector<Grant> grants;
     std::deque<LostGrant> lost;
     std::mutex mailbox_lock;
@@ -116,10 +152,15 @@ private:
 
     void synchronize();
     void remember_loss(const std::string& ticket, const char* reason);
-    void record_import_outcome(ImportOutcome outcome);
+    void record_outcome(std::deque<RequestOutcome>& outcomes, RequestOutcome outcome);
     // Decodes one approved file per call so clients can keep polling, then commits all of them as one revision.
     void advance_import();
-    void drop_imports_for(const std::string& owner);
+    void drop_requests_for(const std::string& owner);
+    void drop_requests();
+    void cancel_export();
+    // Records the outcome of an export that the workspace finished.
+    void advance_export();
+    juce::var dispatch_files(const Request&, const Grant&);
     std::string receive(std::string, std::uint32_t, const platform::LocalPipe::Cancelled&);
     juce::var dispatch(const Request&);
     juce::var history_result(const Request&, unsigned scopes);
