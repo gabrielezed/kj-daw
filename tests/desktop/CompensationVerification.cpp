@@ -131,6 +131,25 @@ void verify_level_preview() {
         require(std::ranges::all_of(left, [&](float v) { return near(v, base * half); }), "Committing a drag moved the level");
     }
     transport.stop();
+
+    // Auditions play through the master fader and follow the volume automation only on request.
+    const auto& asset = state.project->assets.front();
+    const auto audition = [&] {
+        require(transport.audition_asset(asset), "The audition did not start");
+        for (int i = 0; i < 8; ++i) transport.verify_callback(left, right);
+        return left.back();
+    };
+    const auto heard = audition();
+    require(heard > 0.05f, "The audition is silent");
+    transport.follow_automation(true);
+    require(near(audition(), heard * half), "The audition did not follow the master automation");
+    transport.follow_automation(false);
+    require(near(audition(), heard), "The audition kept following the automation");
+    transport.preview_level(SetMasterGain{silent_gain});
+    for (int i = 0; i < 2; ++i) transport.verify_callback(left, right);
+    require(left.back() == 0.0f && right.back() == 0.0f, "The audition bypassed the master fader");
+    transport.end_level_preview();
+    transport.cancel_audition();
 }
 
 } // namespace

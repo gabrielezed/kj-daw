@@ -158,6 +158,10 @@ public:
         const auto& tracks = current->schedule->tracks;
         const auto store = [&](Target target, std::size_t index, int value) {
             level_release = false;
+            if (target == Target::master) {
+                dragged_master = value;
+                set_audition_level();
+            }
             level_preview.store(pack_level(current->schedule_id, {target, static_cast<std::uint16_t>(index), value}));
         };
         const auto on_track = [&](TrackId id, Target target, int value) {
@@ -338,6 +342,7 @@ public:
                     p.mode = extent.value == 0 ? TransportMode::stopped : TransportMode::ended;
             });
         }
+        set_audition_level();
         const auto rate = device_rate.load();
         if (pending && (pending->generation != requested || pending->source != project ||
                         pending->pattern != preview_pattern || pending->rate != rate))
@@ -484,7 +489,17 @@ public:
         }
     }
 
-    bool audition(unsigned pitch, unsigned velocity, const DeviceState& instrument = {}, const Project* project = nullptr) {
+    bool auditions_follow_automation() const { return audition_automation; }
+    void follow_automation(bool value) {
+        audition_automation = value;
+        set_audition_level();
+    }
+
+    // The track names the automation that the audition follows on request.
+    bool audition(unsigned pitch, unsigned velocity, const DeviceState& instrument = {}, const Project* project = nullptr,
+                  TrackId track = {}) {
+        audition_track = track;
+        set_audition_level();
         if (pitch > 127 || velocity == 0 || velocity > 127 || !open()) return false;
         try {
             const auto rate = device_rate.load();
@@ -517,6 +532,8 @@ public:
     }
 
     bool audition_asset(const AudioAsset& asset) {
+        audition_track = {};
+        set_audition_level();
         if (!open()) return false;
         try {
             const auto rate = device_rate.load();
@@ -737,11 +754,41 @@ private:
     }
     std::atomic<std::uint64_t> level_preview{};
     bool level_release{}; // Message thread.
+    std::optional<int> dragged_master;
+    // Auditions play through the master fader. The message thread follows the fader and, on request, the
+    // volume automation at the playhead; the audio thread ramps to it.
+    bool audition_automation{};
+    TrackId audition_track;
+    std::atomic<float> audition_level{1.0f};
+    float used_audition_level{1.0f}; // Audio thread.
+
+    void set_audition_level() {
+        if (!observed_project) return;
+        const auto& project = *observed_project;
+        auto level = linear_gain(dragged_master.value_or(project.master_gain));
+        if (audition_automation) {
+            const auto at = position();
+            const auto lane = [&](const std::vector<Automation>& lanes) {
+                const auto found = std::ranges::find_if(lanes, [](const Automation& item) {
+                    return item.slot.value == 0 && item.parameter == "gain";
+                });
+                if (found != lanes.end()) level *= linear_gain(static_cast<int>(std::lround(automation_value(*found, at))));
+            };
+            lane(project.master_automation);
+            if (const auto track = std::ranges::find(project.tracks, audition_track, &Track::id); track != project.tracks.end()) {
+                lane(track->automation);
+                if (const auto group = std::ranges::find(project.groups, track->output, &Group::id); group != project.groups.end())
+                    lane(group->automation);
+            }
+        }
+        audition_level.store(level, std::memory_order_relaxed);
+    }
     std::uint64_t used_level{}; // Audio thread.
 
     void settle_level_preview() {
         if (!level_release || (current && !plan_ready() && !plan_failed)) return;
         level_release = false;
+        dragged_master.reset();
         level_preview.store(0);
     }
 
@@ -916,7 +963,11 @@ private:
         if (request != used_preview) {
             used_preview = request;
             preview_frame = 0;
+            used_audition_level = audition_level.load(std::memory_order_relaxed);
         }
+        const auto level_from = used_audition_level;
+        const auto level_to = audition_level.load(std::memory_order_relaxed);
+        used_audition_level = level_to;
         bool nonzero = false;
         std::array<float, playback_block> scratch;
         for (std::size_t offset = 0; offset < output.size() && preview_frame < preview->note.frames;) {
@@ -932,8 +983,9 @@ private:
             else preview->note.add(preview_frame, block);
             if (preview_serial.load() != request) break;
             for (std::size_t i = 0; i < count; ++i) {
-                output[offset + i] += right.empty() ? (block[i] + other[i]) * 0.5f : block[i];
-                if (!right.empty()) right[offset + i] += other[i];
+                const auto level = std::lerp(level_from, level_to, static_cast<float>(offset + i) / static_cast<float>(output.size()));
+                output[offset + i] += level * (right.empty() ? (block[i] + other[i]) * 0.5f : block[i]);
+                if (!right.empty()) right[offset + i] += level * other[i];
                 nonzero |= std::max(std::abs(block[i]), std::abs(other[i])) > 0.001f;
             }
             preview_frame += count;

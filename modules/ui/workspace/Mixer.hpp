@@ -18,6 +18,10 @@ class Mixer final : public juce::Component {
                 if ((channel || !is_group) && mixer.open_fx) mixer.open_fx(channel);
             };
             addAndMakeVisible(fx);
+            automated.setClickingTogglesState(false);
+            automated.setToggleState(true, juce::dontSendNotification);
+            automated.onClick = [this] { if (mixer.show_automation) mixer.show_automation(is_group ? group.value : id.value); };
+            addChildComponent(automated);
             name.onClick = [this] {
                 if (is_group) { mixer.path.inspect(group); return; }
                 if (id.value == 0) return;
@@ -106,6 +110,7 @@ class Mixer final : public juce::Component {
             group = item.id;
             title(juce::String(item.name));
             describe(item.inserts, {});
+            find_lanes(item.automation);
             name.setToggleState(mixer.path.group() == group, juce::dontSendNotification);
             if (!gain_gesture) gain.setValue(item.gain / 100.0, juce::dontSendNotification);
         }
@@ -116,6 +121,7 @@ class Mixer final : public juce::Component {
             if (!gain_gesture)
                 gain.setValue((track ? track->mix.gain : master_gain) / 100.0, juce::dontSendNotification);
             if (!track) describe(mixer.state.view.project->master_inserts, {});
+            find_lanes(track ? track->automation : mixer.state.view.project->master_automation);
             if (track) {
                 describe(track->inserts, track->output);
                 instrument.setButtonText(juce::String(device_label(mixer.state.devices, track->instrument)));
@@ -124,6 +130,23 @@ class Mixer final : public juce::Component {
                 solo.setToggleState(track->mix.solo, juce::dontSendNotification);
             }
             repaint();
+        }
+
+        // The A LED lights when any lane drives this channel, and opens its lanes.
+        void find_lanes(const std::vector<Automation>& lanes) {
+            const auto mix = [&](std::string_view parameter) -> std::optional<Automation> {
+                const auto found = std::ranges::find_if(lanes, [&](const Automation& lane) {
+                    return lane.slot.value == 0 && lane.parameter == parameter;
+                });
+                return found == lanes.end() ? std::nullopt : std::optional(*found);
+            };
+            gain_lane = mix("gain");
+            pan_lane = mix("pan");
+            automated.setVisible(!lanes.empty());
+            automated.setTitle("Show automation");
+            automated.setTooltip(juce::String(static_cast<int>(lanes.size())) + (lanes.size() == 1 ? " automation lane" : " automation lanes") +
+                                 (gain_lane ? ". The arrow beside the fader shows the volume lane, which plays before the fader." : "") +
+                                 " Click to show.");
         }
 
         void describe(const std::vector<Insert>& chain, GroupId output) {
@@ -139,6 +162,7 @@ class Mixer final : public juce::Component {
 
         void resized() override {
             auto area = getLocalBounds().reduced(4, 5);
+            automated.setBounds(getWidth() - 24, 6, 20, 17);
             area.removeFromTop(19);
             name.setBounds(area.removeFromTop(26));
             area.removeFromTop(3);
@@ -191,11 +215,17 @@ class Mixer final : public juce::Component {
             else line("OUT  " + route, 106, p.ink);
             if (master_strip) line("STEREO", 106, p.muted);
             else if (!is_group && pan.isVisible())
-                text(g, "PAN", compact ? pan_label.withTrimmedRight(pan_label.getWidth() / 2) : pan_label,
-                     p.muted, 10, true, juce::Justification::centred);
+                text(g, pan_lane ? "A " + pan.getTextFromValue(automation_value(*pan_lane, playhead) / 10.0) : juce::String("PAN"), compact ? pan_label.withTrimmedRight(pan_label.getWidth() / 2) : pan_label,
+                     pan_lane ? p.accent : p.muted, 10, true, juce::Justification::centred);
             if (compact) text(g, "VOL", gain_label, p.muted, 10, true, juce::Justification::centred);
             const auto high_water = std::max(held.left, held.right);
             const bool overload = reading.clipping || high_water > 1.0f;
+            if (gain_lane && !compact && (is_group || master_strip)) {
+                const auto level = automation_value(*gain_lane, playhead) / 100.0;
+                text(g, "AUTO", pan_label, p.muted, 10, true, juce::Justification::centred);
+                text(g, level < min_gain / 100.0 ? juce::String("-inf dB") : juce::String(level, 1) + " dB",
+                     pan_label.translated(0, 14).withHeight(18), p.accent, 13, true, juce::Justification::centred);
+            }
             line(overload ? "CLIP" : high_water > 0.001f ? juce::String(20 * std::log10(high_water), 1) + " dB" : "-inf dB",
                  peak_label.getY(), overload ? p.danger : p.muted);
             const auto display = [&](float level, float high, juce::Rectangle<int> r) {
@@ -232,7 +262,18 @@ class Mixer final : public juce::Component {
 
         }
 
+        // The volume lane at the playhead, on the scale of the fader.
+        void paintOverChildren(juce::Graphics& g) override {
+            if (!gain_lane || compact) return;
+            const auto y = static_cast<float>(gain.getY()) + gain.getPositionOfValue(automation_value(*gain_lane, playhead) / 100.0);
+            juce::Path arrow;
+            arrow.addTriangle(2.0f, y - 5.0f, 2.0f, y + 5.0f, 10.0f, y);
+            g.setColour(mixer.theme.colors.accent);
+            g.fillPath(arrow);
+        }
+
         void tick(const Transport& transport) {
+            playhead = transport.position();
             reading = transport.meter(id, group);
             const auto now = juce::Time::getMillisecondCounterHiRes();
             const auto hold = [now](float level, float& peak, double& until) {
@@ -252,7 +293,7 @@ class Mixer final : public juce::Component {
         Mixer& mixer;
         bool is_group{};
         GroupId group{};
-        juce::TextButton name, instrument, fx{"FX"}, mute{"Mute"}, solo{"Solo"};
+        juce::TextButton name, instrument, fx{"FX"}, mute{"Mute"}, solo{"Solo"}, automated{"A"};
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
             pan{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxRight};
         std::optional<Revision> gain_gesture, pan_gesture;
@@ -283,6 +324,8 @@ class Mixer final : public juce::Component {
             }
         }
         juce::String inserts, route;
+        std::optional<Automation> gain_lane, pan_lane;
+        Tick playhead{};
         Transport::MeterReading reading{};
         StereoLevel held{};
         double left_until{}, right_until{};
@@ -394,6 +437,7 @@ public:
 
     std::function<void(TrackId)> edit_instrument;
     std::function<void(std::uint64_t)> open_fx;
+    std::function<void(std::uint64_t)> show_automation; // A track, a group or 0 for the master.
     std::function<void(const juce::String&)> report;
     std::function<void(const Command*)> preview; // The level being dragged, or null when the gesture ends.
 
