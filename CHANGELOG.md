@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- #154, step 1: agents can read the notes of a sample. `analysis.notes` (`kj_analyze_notes`, `kj-headless asset-notes`) lists what one voice or instrument plays in an audio asset or part of it: start, end, note, cents, frequency and confidence, with silent and unpitched parts marked. Chords, noise and drums are reported as `unclear` instead of guessed ([ADR-062](docs/decisions/0062-sample-notes.md), [accuracy](docs/verification/sample-notes.md)). The desktop does not show the notes yet.
+- #154: KJ hears what a sample contains. **Analyze** under the Sampler waveform shows its notes, likely keys with scores, and tempo, and proposes cuts at phrases, notes or beats to adjust before applying them to consecutive keys. **Match Key** transposes the sample to a chosen key, **Match Root** tunes it to its root. Agents have the same through `analysis.asset` (`kj_analyze_asset`, `kj-headless analyze-asset`) and new Sampler operations ([reference](docs/engineering/sample-analysis.md), [accuracy](docs/verification/sample-analysis.md)).
 
 - #146: KJ has an icon and a splash screen. The splash shows the current step, such as "Loading plug-ins 3 of 8", and gives way to the main window when the project is ready or KJ has a question. Projects are read and their plug-ins loaded outside the interface thread, so the window no longer freezes; File > Open shows the same progress in the window. Plug-ins that fail or are missing are named. Live requests get `busy` while a project opens.
 

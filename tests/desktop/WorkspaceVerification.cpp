@@ -375,6 +375,116 @@ bool Workspace::capture(const juce::File& folder) {
     }
 }
 
+// ADR-062: the analysis panel hears a melody of two phrases, proposes cuts that the musician can edit, and changes the
+// Sampler only through its public operations, in one undo step each.
+void Workspace::verify_sample_analysis(const juce::File& folder, std::function<void(bool)> done, int step) {
+    try {
+        if (step == 0) {
+            require(folder.createDirectory().wasOk(), "Cannot create the verification folder");
+            setSize(1280, 800);
+            constexpr unsigned rate = 44'100;
+            constexpr std::array melody{60, 64, 67, 69, 67, 65, 64, 62, 60, 67, 64, 60};
+            std::vector<float> samples(rate * 13 / 2);
+            for (std::size_t i = 0; i < melody.size(); ++i) {
+                const auto first = static_cast<std::size_t>((0.5 * static_cast<double>(i) + (i > 6 ? 0.5 : 0)) * rate);
+                const auto hz = 440 * std::exp2((melody[i] - 69) / 12.0);
+                for (std::size_t f = 0; f < rate / 2; ++f) {
+                    const auto t = static_cast<double>(f) / rate, phase = juce::MathConstants<double>::twoPi * hz * t;
+                    const auto level = 0.4 * std::min({1.0, t / 0.005, (0.5 - t) / 0.02}) * std::exp(-2 * t);
+                    samples[first + f] = static_cast<float>(level * (std::sin(phase) + std::sin(2 * phase) / 2 + std::sin(3 * phase) / 3));
+                }
+            }
+            const Command asset[]{AdmitAudioAsset{"Two phrases", AssetMedia::create(rate, 1, std::move(samples))}};
+            state.commit(asset, state.view.revision);
+            const auto id = state.view.project->assets.front().id;
+            const TrackId track{state.commit({AddTrack{"Melody"}}).front()};
+            state.commit({AssignInstrument{track, "kj.sampler"}, BindDeviceAudio{track, "sample", id}});
+            state.selection.track = track;
+            show_instrument(track);
+            auto* listen = control<LampButton>(instrument_editor, "Analyze sample");
+            require(listen && listen->isEnabled(), "Missing sample analysis");
+            listen->onClick();
+        }
+        auto* listen = control<LampButton>(instrument_editor, "Analyze sample");
+        require(listen != nullptr, "The analysis panel disappeared");
+        if (listen->getName() == "CANCEL") {
+            require(step < 1000, "The sample analysis did not finish");
+            juce::Timer::callAfterDelay(20, [this, folder, done = std::move(done), step] {
+                verify_sample_analysis(folder, done, step + 1);
+            });
+            return;
+        }
+        require(listen->getToggleState(), "The sample analysis failed");
+        const auto track = instrument_editor.shown();
+        const auto value = [&](const char* id) {
+            const auto& tracks = state.view.project->tracks;
+            const auto effective = state.devices.effective(std::ranges::find(tracks, track, &Track::id)->instrument);
+            return *device_value(effective, id);
+        };
+        auto* markers = control<SourceMarkers>(instrument_editor, "Sample markers");
+        auto* apply = control<juce::TextButton>(instrument_editor, "Apply cuts");
+        auto* clear = control<juce::TextButton>(instrument_editor, "Remove all cuts");
+        auto* phrases = control<LampButton>(instrument_editor, "Cut at phrases");
+        auto* notes = control<LampButton>(instrument_editor, "Cut at notes");
+        require(markers && apply && clear && phrases && notes && !apply->isEnabled(), "Missing cut controls");
+        const auto place = [&](double fraction) {
+            return juce::Point<int>(2 + juce::roundToInt(fraction * (markers->getWidth() - 4)), markers->getHeight() / 2);
+        };
+        const auto committed = state.view.revision;
+        phrases->onClick();
+        require(markers->shown_divisions().size() == 1 && std::abs(markers->shown_divisions()[0] - 4 / 6.5) < 0.005,
+                "The phrase cut is not at the second phrase");
+        notes->onClick();
+        require(markers->shown_divisions().size() == 11 && phrases->getToggleState() == false, "The note cuts are wrong");
+        // Move the first cut, add one in the pause and take the last one away.
+        const auto from = place(markers->shown_divisions()[0]), to = from.translated(20, 0);
+        markers->mouseDown(mouse(*markers, from));
+        markers->mouseDrag(mouse(*markers, to, 1, from, true));
+        markers->mouseUp(mouse(*markers, to, 1, from, true));
+        markers->mouseDown(mouse(*markers, place(3.7 / 6.5), 1, {}, false, juce::ModifierKeys::altModifier));
+        const auto last = place(markers->shown_divisions().back());
+        markers->mouseDown(mouse(*markers, last, 2));
+        markers->mouseDoubleClick(mouse(*markers, last, 2));
+        markers->mouseUp(mouse(*markers, last, 2));
+        const auto wanted = markers->shown_divisions();
+        require(wanted.size() == 11 && state.view.revision == committed, "Editing proposed cuts changed the project");
+        require(image(*this, folder.getChildFile("sample-analysis-proposed.png"), 2), "Could not capture the proposed cuts");
+        apply->onClick();
+        require(value("slices") == ParameterValue{std::int32_t{12}} && markers->shown_divisions().size() == wanted.size(),
+                "Apply did not cut the sample");
+        for (std::size_t i = 0; i < wanted.size(); ++i)
+            require(std::abs(markers->shown_divisions()[i] - wanted[i]) < 1e-6, "A cut moved when it was applied");
+        // An applied cut moves with the same gesture, as one edit.
+        const auto applied = state.view.revision;
+        markers->mouseDown(mouse(*markers, to));
+        markers->mouseDrag(mouse(*markers, from, 1, to, true));
+        markers->mouseUp(mouse(*markers, from, 1, to, true));
+        require(state.view.revision > applied && std::abs(markers->shown_divisions()[0] - 0.5 / 6.5) < 0.005,
+                "Dragging an applied cut did not move the slice");
+        auto* match = control<juce::TextButton>(instrument_editor, "Match Key");
+        auto* key = control<juce::ComboBox>(instrument_editor, "Target Key");
+        require(match && key && match->isEnabled(), "Missing key controls");
+        key->setSelectedId(3, juce::sendNotificationSync);
+        match->onClick();
+        require(value("tune") == ParameterValue{std::int32_t{2}}, "Match Key did not move C major to D major");
+        require(image(*this, folder.getChildFile("sample-analysis.png"), 2), "Could not capture the sample analysis");
+        dispatch(undo);
+        dispatch(undo);
+        dispatch(undo);
+        instrument_editor.refresh();
+        require(value("slices") == ParameterValue{std::int32_t{1}} && value("tune") == ParameterValue{std::int32_t{0}} &&
+                markers->shown_divisions().empty(), "Three undo steps did not restore the sample");
+        close_properties();
+        require(folder.getChildFile("sample-analysis.txt").replaceWithText(
+            "PASS: analysis, proposed cuts edited and applied, applied cut moved, key matched, undo.\n"), "Cannot record results");
+        done(true);
+    } catch (const std::exception& error) {
+        folder.getChildFile("sample-analysis.txt").replaceWithText("FAIL: " + juce::String(error.what()));
+        std::cerr << error.what() << '\n';
+        done(false);
+    }
+}
+
 void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bool)> done, int step) {
     try {
         const auto source = folder.getChildFile("local-source.wav");

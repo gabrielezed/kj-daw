@@ -8,6 +8,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -201,6 +202,9 @@ TEST_CASE("Phrases end at pauses and their cuts keep the attack", "[audio][sampl
     CHECK(all.cuts.cuts.size() == 5);
     CHECK(all.cuts.total == 5);
     CHECK(std::ranges::is_sorted(all.cuts.cuts, {}, &SampleCut::frame));
+    constexpr std::array starts{0.59, 0.89, 1.8, 2.1, 2.4};
+    for (std::size_t i = 0; i < starts.size(); ++i)
+        CHECK_THAT(static_cast<double>(all.cuts.cuts[i].frame) / rate, WithinAbs(starts[i], 0.008));
     for (const auto& cut : all.cuts.cuts) CHECK((cut.strength >= 50) == (cut.kind == SampleCutKind::phrase));
 }
 

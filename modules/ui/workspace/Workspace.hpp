@@ -68,6 +68,7 @@ public:
     bool verify_production(const juce::File& folder);
     bool verify_channel_rack(const juce::File& folder);
     void verify_assets_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
+    void verify_sample_analysis(const juce::File&, std::function<void(bool)> done, int step = 0);
     void verify_opening(DeviceCatalog&, const juce::File&, std::function<void(bool)> done);
     int verify_native(const juce::File& folder);
 #ifdef KJ_ENABLE_LIVE_VERIFICATION

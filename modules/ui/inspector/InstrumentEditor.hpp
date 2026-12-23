@@ -5,7 +5,7 @@
 #include "../transport/DeviceHosting.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "DeviceControl.hpp"
-#include "SourceMarkers.hpp"
+#include "SourceAnalysis.hpp"
 
 #include <numeric>
 
@@ -71,6 +71,9 @@ public:
 
     void show(TrackId id) {
         refresh_host({});
+        if (track != id)
+            for (auto& field : bindings)
+                if (field->analysis) field->analysis->clear();
         track = id;
         refresh();
     }
@@ -143,6 +146,7 @@ public:
                         if (const auto* value = device_value(effective, descriptor.id))
                             markers.push_back({&descriptor, std::visit([](auto item) { return double(item); }, *value)});
                 field->markers->show(asset ? asset->content : nullptr, std::move(markers));
+                if (field->analysis) field->analysis->show(asset ? asset->content : nullptr, effective);
             }
         }
         preview.setEnabled(playable);
@@ -156,6 +160,8 @@ public:
         resized();
         repaint();
     }
+
+    TrackId shown() const noexcept { return track; }
 
     bool has_markers() const {
         return std::ranges::any_of(bindings, [](const auto& field) { return field->markers != nullptr; });
@@ -233,6 +239,7 @@ private:
         juce::ComboBox control;
         std::vector<AudioAssetId> choices;
         std::unique_ptr<SourceMarkers> markers;
+        std::unique_ptr<SourceAnalysis> analysis;
         std::optional<Gesture> gesture;
     };
     static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8,
@@ -259,6 +266,7 @@ private:
     // Panels flow left to right, wrap to the width and stretch to fill each row.
     int layout(int width, bool place) {
         int y = 0;
+        if (place) rows.panels.clear();
         for (auto& field : bindings) {
             if (place) {
                 auto row = juce::Rectangle<int>(0, y, width, row_height).reduced(0, 3);
@@ -270,8 +278,15 @@ private:
                 if (place) field->markers->setBounds(0, y + 2, width, marker_height - 6);
                 y += marker_height;
             }
+            if (field->analysis) {
+                const auto panel = ControlPanels::header + SourceAnalysis::height + 8;
+                if (place) {
+                    rows.panels.push_back({{0, y, width, panel}, "Analysis"});
+                    field->analysis->setBounds(8, y + ControlPanels::header + 4, width - 16, SourceAnalysis::height);
+                }
+                y += panel;
+            }
         }
-        if (place) rows.panels.clear();
         struct Plan { juce::String name; std::vector<std::vector<Field*>> lines; int width{}, height{}; };
         std::vector<Plan> plans;
         const auto span = [](const Field& field) { return field.descriptor.kind == ParameterKind::choice ? 2 : 1; };
@@ -366,6 +381,18 @@ private:
                     commit(commands, gesture->base);
                 };
                 rows.addAndMakeVisible(*field.markers);
+                field.analysis = std::make_unique<SourceAnalysis>(theme, *provider, *field.markers);
+                field.analysis->invoke = [this, &field](std::vector<DeviceInvocation> calls) {
+                    const auto gesture = std::exchange(field.gesture, std::nullopt);
+                    if (gesture && gesture->generation != state.generation) { refresh(); return; }
+                    std::vector<Command> commands;
+                    for (const auto& call : calls)
+                        commands.push_back(InvokeDeviceOperation{gesture ? gesture->target : track, std::string(call.operation),
+                                                                 encode_operation_arguments(call.arguments)});
+                    commit(commands, gesture ? gesture->base : state.view.revision);
+                };
+                field.analysis->report = [this](const juce::String& message) { if (report) report(message); };
+                rows.addAndMakeVisible(*field.analysis);
             }
         }
         if (!provider->sparse_parameters)
