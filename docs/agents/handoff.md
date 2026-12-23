@@ -7,7 +7,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 - **PLUGIN-002** in [#110](https://github.com/gabrielezed/kj-daw/pull/110), merged. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. First use still starts audio hosts in series. Check overlapping graphs and samplers above 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY. API-010 to API-012 done, API-008 VERIFY.
-- **ANALYSIS-002** [sample notes](../decisions/0062-sample-notes.md) (#154) implemented. Next: Sampler view, then key candidates.
+- **ANALYSIS-002** [sample analysis](../decisions/0062-sample-analysis.md) (#154) implemented. Next: owner listening, recorded voices.
 - **AUTO-002 and MIDI-004** instrument automation and MIDI controls ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)) implemented. Next: owner listening, then MIDI files in live and MCP.
 - **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented. Next: use in a real agent session.
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: owner listening, then lengths that follow the tempo.

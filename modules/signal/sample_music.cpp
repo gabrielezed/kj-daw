@@ -147,13 +147,15 @@ double attack_start(const Signal& signal, double seconds) {
         return sum;
     };
     double highest = 0, lowest = std::numeric_limits<double>::infinity();
+    auto quietest = center;
     for (auto at = center - reach; at < center + reach; at += width) {
-        highest = std::max(highest, level(at));
-        lowest = std::min(lowest, level(at));
+        const auto here = level(at);
+        highest = std::max(highest, here);
+        if (here <= lowest) lowest = here, quietest = at; // After the end of the sound before.
     }
     auto start = center;
     if (lowest < 0.2 * highest) // Otherwise the sound goes on through the change of note.
-        for (start = center - reach; start < center + reach && level(start) < lowest + 0.2 * (highest - lowest);) start += width;
+        for (start = quietest; start < center + reach && level(start) < lowest + 0.2 * (highest - lowest);) start += width;
     const auto earliest = start - reach / 4;
     for (auto at = start; at >= earliest; --at)
         if (signal.at(at) == 0 || (signal.at(at - 1) < 0) != (signal.at(at) < 0)) return static_cast<double>(at) / signal.rate;

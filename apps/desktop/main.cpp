@@ -192,6 +192,12 @@ public:
                 [this](bool ok) { setApplicationReturnValue(ok ? 0 : 1); quit(); });
             return;
         }
+        if (args.size() == 2 && args[0] == "--verify-sample-ui") {
+            async_verification = std::make_unique<kj::ui::Workspace>(devices, nullptr, true);
+            async_verification->verify_sample_analysis(juce::File::getCurrentWorkingDirectory().getChildFile(args[1]),
+                [this](bool ok) { setApplicationReturnValue(ok ? 0 : 1); quit(); });
+            return;
+        }
         if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
                                  args[0] == "--verify-native" || args[0] == "--verify-production-device" ||
                                  args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui")) {
