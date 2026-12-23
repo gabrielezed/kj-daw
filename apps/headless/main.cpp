@@ -55,6 +55,7 @@ constexpr auto usage =
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--overwrite] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
+    "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]\n"
     "kj-headless graph PROJECT\n"
     "kj-headless bench PROJECT\n";
 
@@ -209,6 +210,20 @@ void write_stereo_analysis(const kj::ReferenceSignal& signal) {
     std::cout << "]}\n";
 }
 
+std::vector<kj::TrackId> track_ids(std::string_view rest, std::size_t limit) {
+    using namespace kj;
+    std::vector<TrackId> chosen;
+    for (;;) {
+        const auto comma = rest.find(',');
+        const TrackId track{number(std::string(rest.substr(0, comma)))};
+        if (std::ranges::find(chosen, track) != chosen.end()) throw Error(ErrorCode::invalid, "Duplicate track");
+        if (chosen.size() == limit) throw Error(ErrorCode::limit, "Too many tracks");
+        chosen.push_back(track);
+        if (comma == std::string_view::npos) return chosen;
+        rest.remove_prefix(comma + 1);
+    }
+}
+
 // ANALYSIS-001: listening analyzers over one render, or the A/B comparison of two projects over the same range.
 void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
     using namespace kj;
@@ -218,7 +233,8 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         config.range = TickRange{tick(args[2]), tick(args[3])};
         index = 4;
     }
-    std::optional<std::string> list, compare, stems, section;
+    std::optional<std::string> list, compare, stems, section, table;
+    std::optional<unsigned> table_bars;
     bool bars{}, events{};
     for (; index < args.size(); ++index) {
         const auto& option = args[index];
@@ -229,8 +245,27 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         else if (option == "--analyzers" && !list && index + 1 < args.size()) list = args[++index];
         else if (option == "--compare" && !compare && !stems && index + 1 < args.size()) compare = args[++index];
         else if (option == "--stems" && !stems && !compare && index + 1 < args.size()) stems = args[++index];
+        else if (option == "--table" && !table && index + 1 < args.size()) table = args[++index];
+        else if (option == "--bars-per-section" && !table_bars && index + 1 < args.size())
+            table_bars = static_cast<unsigned>(std::clamp<std::uint64_t>(number(args[++index]), 1, 100'000));
         else throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete analyze option: " + option);
     }
+    if (table) {
+        if (bars || events || compare || stems)
+            throw Error(ErrorCode::invalid, "--table takes only --analyzers, --bars-per-section and a range");
+        const auto project = load_project(path(args[1]));
+        if (section) config.range = section_range(project, *section);
+        ListeningTableRequest request{parse_listening_analyzers(list.value_or("loudness,bands")), table_bars.value_or(0), {}};
+        if (*table != "all") request.tracks = track_ids(*table, listening_table_max_rows);
+        const auto measured = listen_to_tracks(project, config, devices, request);
+        std::cout << std::setprecision(10) << "{\"renderer\":\"native-stereo\",\"sampleRateHz\":" << measured.sample_rate
+                  << ",\"startTick\":" << measured.ticks.start.value << ",\"endTick\":" << measured.ticks.end.value
+                  << ",\"frameCount\":\"" << measured.frames << "\",\"table\":";
+        write_listening_table(std::cout, measured);
+        std::cout << "}\n";
+        return;
+    }
+    if (table_bars) throw Error(ErrorCode::invalid, "--bars-per-section needs --table");
     if (!list) throw Error(ErrorCode::invalid, "--bars, --events, --compare and --stems need --analyzers");
     const auto analyzers = parse_listening_analyzers(*list);
     // Production stereo streams block by block, so it is bounded by the local export limit rather than the
@@ -260,16 +295,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
               << "\",\"frameCount\":\"" << mix.frames << "\",";
     if (stems) {
         // Each stem is the same range rendered as a canonical candidate with only that track soloed.
-        std::vector<TrackId> chosen;
-        for (std::string_view rest = *stems;;) {
-            const auto comma = rest.find(',');
-            const TrackId track{number(std::string(rest.substr(0, comma)))};
-            if (std::ranges::find(chosen, track) != chosen.end()) throw Error(ErrorCode::invalid, "Duplicate stem track");
-            if (chosen.size() == listening_max_stems) throw Error(ErrorCode::limit, "Too many stems");
-            chosen.push_back(track);
-            if (comma == std::string_view::npos) break;
-            rest.remove_prefix(comma + 1);
-        }
+        const auto chosen = track_ids(*stems, listening_max_stems);
         auto stem_config = config;
         stem_config.range = mix.ticks;
         std::vector<ListeningStem> measured;

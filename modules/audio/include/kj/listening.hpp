@@ -148,6 +148,43 @@ struct ListeningStem {
 // contribution is its band level minus the mix's; a pair's balance is a's band level minus b's. Both need `bands`.
 void write_listening_stems(std::ostream&, const ListeningResult& mix, std::span<const ListeningStem>,
                            std::span<const ListeningSegment>, const ListeningEventTiming* events = nullptr);
+// #79: every track, group and the mix measured per section in one streamed render, so a song of any length
+// that can be exported needs one request. A track is measured where it leaves its fader: after its effects,
+// gain, pan, mute and sidechain, before groups and the master.
+inline constexpr std::size_t listening_table_max_rows = 64, listening_table_max_sections = 128,
+                             listening_table_max_cells = 2048;
+inline constexpr unsigned listening_table_default_bars = 8;
+
+struct ListeningTableRequest {
+    std::vector<const ListeningAnalyzer*> analyzers;
+    unsigned bars{};               // Section length in bars. Zero uses the named sections, or 8 bars without any.
+    std::vector<TrackId> tracks{}; // Empty measures every track that sounds, and every group.
+};
+
+struct ListeningTable {
+    struct Section { std::string name; ListeningSegment segment; }; // The name is empty for a run of bars.
+    struct Row {
+        std::string_view kind; // "mix", "track" or "group"
+        std::uint64_t id;
+        std::string name;
+        std::vector<std::optional<double>> whole;
+        std::vector<std::vector<std::optional<double>>> sections;
+    };
+    struct Column { std::string name, unit; };
+    unsigned sample_rate;
+    TickRange ticks;
+    std::uint64_t start_frame, frames;
+    std::vector<const ListeningAnalyzer*> analyzers;
+    std::vector<Section> sections;
+    std::vector<Column> columns;
+    std::vector<Row> rows;
+};
+
+ListeningTable listen_to_tracks(const Project&, RenderConfig, const DeviceCatalog&, const ListeningTableRequest&,
+                                std::stop_token = {});
+// Writes {"analyzers","columns":[{name,unit}],"sections":[{name,startTick,endTick,startBar,startFrame,endFrame}],
+// "rows":[{kind,id,name,whole:[value],sections:[[value]]}]}. Values follow the order of the columns.
+void write_listening_table(std::ostream&, const ListeningTable&);
 // Discovery: every analyzer with its version, description and measures.
 void write_listening_analyzers(std::ostream&);
 

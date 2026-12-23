@@ -847,6 +847,10 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         return static_cast<float>(std::min<std::size_t>(ramp.elapsed + sample, ramp.duration)) /
                static_cast<float>(ramp.duration);
     };
+    for (auto& output : work.outputs) {
+        std::ranges::fill(output.left, 0.0f);
+        std::ranges::fill(output.right, 0.0f);
+    }
     // Hands a channel's signal to the effects that listen to it. `level` is its fader at a sample.
     const auto feed_keys = [&](std::size_t node, std::span<const float> a, std::span<const float> b, const auto& level) {
         for (auto& key : mix.keys) {
@@ -954,6 +958,12 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 return StereoLevel{std::lerp(from.left, to.left, t), std::lerp(from.right, to.right, t)};
             });
         }
+        if (channel < work.outputs.size())
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                const auto fraction = blend(j);
+                work.outputs[channel].left[j] = mono[j] * std::lerp(initial.left, gain.left, fraction);
+                work.outputs[channel].right[j] = other[j] * std::lerp(initial.right, gain.right, fraction);
+            }
         const auto track_post_t0 = now();
         auto* out_l = route.output == max_groups ? left.data() : work.buses[route.output].left.data();
         auto* out_r = route.output == max_groups ? right.data() : work.buses[route.output].right.data();
@@ -1030,6 +1040,10 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             b[j] *= level;
             peak.left = std::max(peak.left, std::abs(a[j]));
             peak.right = std::max(peak.right, std::abs(b[j]));
+        }
+        if (mix.routes.size() + index < work.outputs.size()) {
+            std::ranges::copy(a, work.outputs[mix.routes.size() + index].left.begin());
+            std::ranges::copy(b, work.outputs[mix.routes.size() + index].right.begin());
         }
         if (group.output_line != no_delay_line) lines[group.output_line].process(a, b);
         for (std::size_t j = 0; j < left.size(); ++j) {
