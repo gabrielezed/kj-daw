@@ -2,6 +2,7 @@
 
 #include <kj/playback.hpp>
 #include "DeviceHosting.hpp"
+#include <kj/session.hpp>
 #include <kj/transport_state.hpp>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <array>
@@ -148,6 +149,44 @@ public:
         return false;
     }
 
+    // Lets a level control be heard while it is dragged, before its one command commits. The audio
+    // thread ramps to the previewed value; the project, the plan and the revision stay untouched.
+    void preview_level(const Command& command) {
+        using Target = LevelPreview::Target;
+        if (closing || !current) return;
+        const auto& mix = current->mix;
+        const auto& tracks = current->schedule->tracks;
+        const auto store = [&](Target target, std::size_t index, int value) {
+            level_release = false;
+            level_preview.store(pack_level(current->schedule_id, {target, static_cast<std::uint16_t>(index), value}));
+        };
+        const auto on_track = [&](TrackId id, Target target, int value) {
+            const auto found = std::ranges::find(tracks, id);
+            if (found != tracks.end()) store(target, static_cast<std::size_t>(found - tracks.begin()), value);
+        };
+        const auto group = [&](GroupId id) {
+            return static_cast<std::size_t>(std::ranges::find(mix.groups, id, &GroupMix::id) - mix.groups.begin());
+        };
+        if (const auto* gain = std::get_if<SetTrackGain>(&command)) on_track(gain->track, Target::track_gain, gain->gain);
+        else if (const auto* pan = std::get_if<SetTrackPan>(&command)) on_track(pan->track, Target::track_pan, pan->pan);
+        else if (const auto* bus = std::get_if<SetGroupGain>(&command)) {
+            if (const auto index = group(bus->group); index < mix.groups.size()) store(Target::group, index, bus->gain);
+        } else if (const auto* master = std::get_if<SetMasterGain>(&command)) store(Target::master, 0, master->gain);
+        else if (const auto* send = std::get_if<SetSend>(&command)) {
+            // Only the level of the existing send. A new destination needs its own mix.
+            const auto found = std::ranges::find(tracks, send->track);
+            const auto index = static_cast<std::size_t>(found - tracks.begin());
+            if (found != tracks.end() && group(send->destination) < mix.groups.size() &&
+                mix.routes[index].send == group(send->destination)) store(Target::send, index, send->gain);
+        }
+    }
+
+    // Ends the gesture. The preview holds until the committed mix is published, so the level never jumps back.
+    void end_level_preview() {
+        level_release = true;
+        settle_level_preview();
+    }
+
     void cancel_parameter_preview() {
         if (!previewing) return;
         invalidate_schedule();
@@ -258,6 +297,7 @@ public:
 
     void update(std::shared_ptr<const Project> project) {
         if (closing) return;
+        settle_level_preview();
         service_clear();
         hosts.service(current ? current->schedule.get() : nullptr, project.get(),
                         current && !pending && prepared == project && current->generation == requested &&
@@ -683,10 +723,34 @@ private:
                                                             devices, processors, epoch);
         } catch (const std::exception& e) { last_error = e.what(); }
     }
+    // One word, so the audio thread never sees half a preview. The schedule scopes the positions.
+    static_assert(playback_max_tracks <= 0x10000 && max_groups <= 0x10000);
+    static constexpr std::uint64_t level_schedule_mask = 0xffffff;
+    static std::uint64_t pack_level(std::uint64_t schedule, LevelPreview level) noexcept {
+        return (schedule & level_schedule_mask) << 40 | std::uint64_t{static_cast<std::uint8_t>(level.target)} << 32 |
+               std::uint64_t{level.index} << 16 | static_cast<std::uint16_t>(static_cast<std::int16_t>(level.value));
+    }
+    static LevelPreview unpack_level(std::uint64_t word, std::uint64_t schedule) noexcept {
+        if (word >> 40 != (schedule & level_schedule_mask)) return {};
+        return {static_cast<LevelPreview::Target>(word >> 32 & 0xff), static_cast<std::uint16_t>(word >> 16 & 0xffff),
+                static_cast<std::int16_t>(static_cast<std::uint16_t>(word & 0xffff))};
+    }
+    std::atomic<std::uint64_t> level_preview{};
+    bool level_release{}; // Message thread.
+    std::uint64_t used_level{}; // Audio thread.
+
+    void settle_level_preview() {
+        if (!level_release || (current && !plan_ready() && !plan_failed)) return;
+        level_release = false;
+        level_preview.store(0);
+    }
+
     struct MixerRuntime {
         MixScratch scratch;
         std::array<StereoLevel, playback_max_tracks + max_groups + 1> peaks{};
         std::array<StereoLevel, playback_max_tracks> from{}, target{};
+        std::array<float, playback_max_tracks> sends_from{}, sends_target{};
+        std::array<float, max_groups> groups_from{}, groups_target{};
         float master_from{}, master_target{};
         unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
     };
@@ -918,20 +982,28 @@ private:
             }
         }
 
-        if (serial != used_plan) {
+        const auto level_word = level_preview.load();
+        const auto level = unpack_level(level_word, live.schedule_id);
+        if (serial != used_plan || level_word != used_level) {
             const auto t = work.ramp_frames != 0
                 ? static_cast<float>(work.ramp_elapsed) / static_cast<float>(work.ramp_frames) : 1.0f;
+            const auto retarget = [&](float& from, float& target, float next) {
+                from = same_schedule ? std::lerp(from, target, t) : next;
+                target = next;
+            };
             for (std::size_t i = 0; i < channels; ++i) {
-                work.from[i] = same_schedule ?
-                    StereoLevel{std::lerp(work.from[i].left, work.target[i].left, t),
-                                std::lerp(work.from[i].right, work.target[i].right, t)} : live.mix.tracks[i];
-                work.target[i] = live.mix.tracks[i];
+                const auto next = track_level(live.mix, i, level);
+                retarget(work.from[i].left, work.target[i].left, next.left);
+                retarget(work.from[i].right, work.target[i].right, next.right);
+                retarget(work.sends_from[i], work.sends_target[i], send_level(live.mix, i, level));
             }
-            work.master_from = same_schedule ? std::lerp(work.master_from, work.master_target, t) : live.mix.master;
-            work.master_target = live.mix.master;
+            for (std::size_t i = 0; i < live.mix.groups.size(); ++i)
+                retarget(work.groups_from[i], work.groups_target[i], group_level(live.mix, i, level));
+            retarget(work.master_from, work.master_target, master_level(live.mix, level));
             work.ramp_frames = same_schedule ? std::max(1u, plan.rate / 200) : 0;
             work.ramp_elapsed = 0;
             used_plan = serial;
+            used_level = level_word;
             used_schedule = live.schedule_id;
         }
         if (clear_done.load(std::memory_order_acquire) != clear_wanted.load(std::memory_order_relaxed)) {
@@ -953,7 +1025,9 @@ private:
             auto l = output.subspan(offset, count);
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             if (!mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
-                    {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames}, tap.get())) {
+                    {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames,
+                     std::span(work.sends_from).first(channels),
+                     std::span(work.groups_from).first(live.mix.groups.size()), level}, tap.get())) {
                 // The compensation no longer matches the processors. Suppress the callback, hold the
                 // cursor and invalidate the epoch.
                 continuous = false;

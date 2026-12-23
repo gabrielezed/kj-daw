@@ -396,6 +396,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         }
     };
     mixer.report = arrangement.report;
+    mixer.preview = [this](const Command* command) {
+        if (command) transport.preview_level(*command);
+        else transport.end_level_preview();
+    };
     mixer.edit_instrument = [this](TrackId track) { show_instrument(track); };
     mixer.open_fx = arrangement.open_fx = [this](std::uint64_t channel) { show_fx(channel); };
     fx_chain.timing = [this](std::uint64_t owner, SlotId slot) {

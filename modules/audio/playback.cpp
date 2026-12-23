@@ -415,11 +415,11 @@ StereoLevel channel_level(float gain, float pan, bool stereo) noexcept {
     return {pan >= pan_limit ? 0.0f : gain * std::cos(angle), pan <= -pan_limit ? 0.0f : gain * std::sin(angle)};
 }
 
-StereoLevel route_level(const ChannelRoute& route, std::uint64_t frame) noexcept {
-    if (route.silent) return {};
-    const auto gain = route.gain_curve.empty() ? route.static_gain : route.gain_curve.at(frame);
-    const auto pan = route.pan_curve.empty() ? route.static_pan : route.pan_curve.at(frame);
-    return channel_level(curve_gain(gain), std::clamp(pan, -1000.0f, 1000.0f), route.stereo);
+// The automation stage before the fader. The pan control belongs to the fader stage unless a curve drives it.
+StereoLevel automation_level(const ChannelRoute& route, std::uint64_t frame) noexcept {
+    const auto gain = route.gain_curve.empty() ? 1.0f : curve_gain(route.gain_curve.at(frame));
+    if (route.pan_curve.empty()) return {gain, gain};
+    return channel_level(gain, std::clamp(route.pan_curve.at(frame), -1000.0f, 1000.0f), route.stereo);
 }
 
 AutomationCurve resolve_curve(const PlaybackPlan& plan, const Automation& lane) {
@@ -583,6 +583,10 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         if (track.id != plan.tracks[mix.tracks.size()]) continue;
         mix.routes.push_back({destination(track.output), destination(track.send), linear_gain(track.send_gain),
                               chain(track.id.value, track.inserts)});
+        auto& route = mix.routes.back();
+        route.silent = track.mix.mute || (solo && !track.mix.solo);
+        route.static_gain = track.mix.gain;
+        route.static_pan = track.mix.pan;
         if (!production) {
             // Express the historical live level in the same coefficient domain as production
             // so the first mix edit can interpolate from the actual previous output.
@@ -590,14 +594,14 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             continue;
         }
         const auto gain = track.mix.mute || (solo && !track.mix.solo) ? 0.0f : linear_gain(track.mix.gain);
-        auto& route = mix.routes.back();
         route.stereo = std::ranges::binary_search(plan.stereo_channels, mix.tracks.size()) || (!plan.regions.empty() && !track.regions.empty()) ||
             std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane.channel == mix.tracks.size(); });
-        route.silent = track.mix.mute || (solo && !track.mix.solo);
-        route.static_gain = static_cast<float>(track.mix.gain);
-        route.static_pan = static_cast<float>(track.mix.pan);
         if (const auto* lane = find_lane(track.automation, "gain")) route.gain_curve = resolve_curve(plan, *lane);
         if (const auto* lane = find_lane(track.automation, "pan")) route.pan_curve = resolve_curve(plan, *lane);
+        if (!route.pan_curve.empty()) {
+            mix.tracks.push_back({gain, gain});
+            continue;
+        }
         if (route.stereo) {
             const auto balance = static_cast<float>(track.mix.pan) / pan_limit;
             mix.tracks.push_back({gain * std::min(1.0f, 1 - balance), gain * std::min(1.0f, 1 + balance)});
@@ -631,6 +635,30 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         parameters(project.groups[i].id.value, project.groups[i].automation, mix.groups[i].chain);
     parameters(0, project.master_automation, mix.master_chain);
     return mix;
+}
+
+StereoLevel track_level(const MixPlan& mix, std::size_t track, const LevelPreview& preview) noexcept {
+    const bool gain = preview.target == LevelPreview::Target::track_gain, pan = preview.target == LevelPreview::Target::track_pan;
+    if ((!gain && !pan) || preview.index != track) return mix.tracks[track];
+    const auto& route = mix.routes[track];
+    if (route.silent) return {};
+    const auto level = linear_gain(gain ? preview.value : route.static_gain);
+    if (!route.pan_curve.empty()) return {level, level};
+    return channel_level(level, static_cast<float>(pan ? preview.value : route.static_pan), route.stereo);
+}
+
+float send_level(const MixPlan& mix, std::size_t track, const LevelPreview& preview) noexcept {
+    return preview.target == LevelPreview::Target::send && preview.index == track
+        ? linear_gain(preview.value) : mix.routes[track].send_gain;
+}
+
+float group_level(const MixPlan& mix, std::size_t group, const LevelPreview& preview) noexcept {
+    return preview.target == LevelPreview::Target::group && preview.index == group
+        ? linear_gain(preview.value) : mix.groups[group].gain;
+}
+
+float master_level(const MixPlan& mix, const LevelPreview& preview) noexcept {
+    return preview.target == LevelPreview::Target::master ? linear_gain(preview.value) : mix.master;
 }
 
 void EffectTap::write(std::span<const float> l, std::span<const float> r) noexcept {
@@ -767,17 +795,26 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         const auto channel = work.active[i];
         const auto track_t0 = now();
         const auto& route = mix.routes[channel];
-        auto gain = mix.tracks[channel];
-        auto initial = smoothing ? ramp.from[channel] : gain;
+        const auto gain = track_level(mix, channel, ramp.preview);
+        const auto initial = smoothing ? ramp.from[channel] : gain;
         // Automated levels sweep linearly across the block, at the position this channel's output carries.
         const auto sweep = route.automated();
-        if (sweep) {
-            initial = route_level(route, behind(first, route.chain_latency));
-            gain = route_level(route, behind(first + left.size(), route.chain_latency));
-        }
-        const auto blend = [&](std::size_t j) {
-            return sweep ? static_cast<float>(j) / span : smoothing ? position(j) : 1.0f;
+        const auto lane_from = sweep ? automation_level(route, behind(first, route.chain_latency)) : StereoLevel{1, 1};
+        const auto lane_to = sweep ? automation_level(route, behind(first + left.size(), route.chain_latency)) : StereoLevel{1, 1};
+        // The automation stage in series with the fader.
+        const auto level = [&](std::size_t j) {
+            const auto fraction = smoothing ? position(j) : 1.0f;
+            StereoLevel value{std::lerp(initial.left, gain.left, fraction), std::lerp(initial.right, gain.right, fraction)};
+            if (sweep) {
+                const auto at = static_cast<float>(j) / span;
+                value.left *= std::lerp(lane_from.left, lane_to.left, at);
+                value.right *= std::lerp(lane_from.right, lane_to.right, at);
+            }
+            return value;
         };
+        const auto send_to = send_level(mix, channel, ramp.preview);
+        const auto send_from = smoothing && !ramp.sends_from.empty() ? ramp.sends_from[channel] : send_to;
+        const auto send_at = [&](std::size_t j) { return smoothing ? std::lerp(send_from, send_to, position(j)) : send_to; };
         const bool plugin = processor < plan.processors.size() && plan.processors[processor].channel == channel;
         while (region < plan.regions.size() && plan.regions[region].channel < channel) ++region;
         auto last_region = region;
@@ -858,17 +895,18 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             auto el = std::span(work.edge_left).first(mono.size());
             auto er = std::span(work.edge_right).first(mono.size());
             for (std::size_t j = 0; j < mono.size(); ++j) {
-                const auto fraction = blend(j);
-                el[j] = mono[j] * std::lerp(initial.left, gain.left, fraction);
-                er[j] = other[j] * std::lerp(initial.right, gain.right, fraction);
+                const auto fader = level(j);
+                el[j] = mono[j] * fader.left;
+                er[j] = other[j] * fader.right;
                 peak.left = std::max(peak.left, std::abs(el[j]));
                 peak.right = std::max(peak.right, std::abs(er[j]));
             }
             if (route.send != max_groups) {
                 // The main edge reuses mono and other once the send has consumed them.
                 for (std::size_t j = 0; j < mono.size(); ++j) {
-                    mono[j] = el[j] * route.send_gain;
-                    other[j] = er[j] * route.send_gain;
+                    const auto send = send_at(j);
+                    mono[j] = el[j] * send;
+                    other[j] = er[j] * send;
                 }
                 if (route.send_line != no_delay_line) lines[route.send_line].process(mono, other);
                 for (std::size_t j = 0; j < mono.size(); ++j) {
@@ -882,14 +920,15 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 out_r[j] += er[j];
             }
         } else for (std::size_t j = 0; j < mono.size(); ++j) {
-            const auto fraction = blend(j);
-            const auto l = mono[j] * std::lerp(initial.left, gain.left, fraction);
-            const auto r = other[j] * std::lerp(initial.right, gain.right, fraction);
+            const auto fader = level(j);
+            const auto l = mono[j] * fader.left;
+            const auto r = other[j] * fader.right;
             out_l[j] += l;
             out_r[j] += r;
             if (route.send != max_groups) {
-                work.buses[route.send].left[j] += l * route.send_gain;
-                work.buses[route.send].right[j] += r * route.send_gain;
+                const auto send = send_at(j);
+                work.buses[route.send].left[j] += l * send;
+                work.buses[route.send].right[j] += r * send;
             }
             peak.left = std::max(peak.left, std::abs(l));
             peak.right = std::max(peak.right, std::abs(r));
@@ -912,10 +951,13 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         const auto group_t0 = now();
         StereoLevel peak;
         const auto lag = group.input_latency + group.chain_latency;
-        const auto from = group.gain_curve.empty() ? group.gain : curve_gain(group.gain_curve.at(behind(first, lag)));
-        const auto to = group.gain_curve.empty() ? group.gain : curve_gain(group.gain_curve.at(behind(first + left.size(), lag)));
+        const auto lane_from = group.gain_curve.empty() ? 1.0f : curve_gain(group.gain_curve.at(behind(first, lag)));
+        const auto lane_to = group.gain_curve.empty() ? 1.0f : curve_gain(group.gain_curve.at(behind(first + left.size(), lag)));
+        const auto to = group_level(mix, index, ramp.preview);
+        const auto from = smoothing && !ramp.groups_from.empty() ? ramp.groups_from[index] : to;
         for (std::size_t j = 0; j < left.size(); ++j) {
-            const auto level = std::lerp(from, to, static_cast<float>(j) / span);
+            const auto level = (smoothing ? std::lerp(from, to, position(j)) : to) *
+                               std::lerp(lane_from, lane_to, static_cast<float>(j) / span);
             a[j] *= level;
             b[j] *= level;
             peak.left = std::max(peak.left, std::abs(a[j]));
@@ -939,11 +981,12 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         if constexpr (Profiled) record(profile->master_insert_nodes[stage_idx], stage_t0, true);
     }
     const auto master_t0 = now();
-    const auto master_from = mix.master_curve.empty() ? 0.0f : curve_gain(mix.master_curve.at(behind(first, mix.latency)));
-    const auto master_to = mix.master_curve.empty() ? 0.0f : curve_gain(mix.master_curve.at(behind(first + left.size(), mix.latency)));
+    const auto master = master_level(mix, ramp.preview);
+    const auto master_from = mix.master_curve.empty() ? 1.0f : curve_gain(mix.master_curve.at(behind(first, mix.latency)));
+    const auto master_to = mix.master_curve.empty() ? 1.0f : curve_gain(mix.master_curve.at(behind(first + left.size(), mix.latency)));
     for (std::size_t i = 0; i < left.size(); ++i) {
-        const auto gain = !mix.master_curve.empty() ? std::lerp(master_from, master_to, static_cast<float>(i) / span) :
-            smoothing ? std::lerp(ramp.master_from, mix.master, position(i)) : mix.master;
+        const auto gain = (smoothing ? std::lerp(ramp.master_from, master, position(i)) : master) *
+                          std::lerp(master_from, master_to, static_cast<float>(i) / span);
         left[i] *= gain;
         right[i] *= gain;
     }

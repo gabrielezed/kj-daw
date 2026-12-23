@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #124: volume automation on a track, group or the master is now a gain stage in series before the fader, so the fader always scales the result and `-inf` silences the channel. Before, a volume lane replaced the fader. Projects that have both a volume lane and a fader away from 0 dB sound different; set that fader to 0 dB to hear the lane alone. Dragging a track, group or master fader, a pan knob or a send level is heard at once, still commits one undo step on release, and Escape cancels it. Group and send level changes ramp over 5 ms like the other levels.
+
 - #79 (partial): `analysis.submit` and `kj_analyze_audio` accept `events`, which adds the frame and tick of each attack found by `onsets` and `transients` (`--events` in `kj-headless`), so an agent can compare what sounds with the written notes. Analyzer discovery reports `reportsEvents` and `maxEvents`.
 
 - #96: a pending connection or audio import request shows a button in the footer that opens its approval dialog, and waits five minutes instead of one. `session.disconnect` (`kj_disconnect`) withdraws a pending request and frees the pairing slot at once. `kj-mcp` accepts the window the desktop reports; update the worker together with KJ, because earlier workers accept only 60 seconds.

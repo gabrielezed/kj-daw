@@ -80,6 +80,18 @@ class Mixer final : public juce::Component {
                 addAndMakeVisible(control);
         }
 
+        ~Strip() override {
+            if ((gain_gesture || pan_gesture) && mixer.preview) mixer.preview(nullptr);
+        }
+
+        // Escape abandons the drag: the level returns and nothing commits.
+        bool keyPressed(const juce::KeyPress& key) override {
+            if (key != juce::KeyPress::escapeKey || (!gain_gesture && !pan_gesture)) return false;
+            cancelled = true;
+            if (mixer.preview) mixer.preview(nullptr);
+            return true;
+        }
+
         void title(const juce::String& full) {
             name.setButtonText(full.length() > 12 ? full.substring(0, 10) + ".." : full);
             name.setTitle(full);
@@ -244,6 +256,7 @@ class Mixer final : public juce::Component {
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
             pan{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxRight};
         std::optional<Revision> gain_gesture, pan_gesture;
+        bool cancelled{};
         juce::Rectangle<int> meters, peak_label, pan_label, gain_label;
         static constexpr int compact_below = 96;
         bool compact{};
@@ -275,15 +288,23 @@ class Mixer final : public juce::Component {
         double left_until{}, right_until{};
 
         void bind(juce::Slider& slider, std::optional<Revision>& gesture, auto command) {
-            slider.onDragStart = [this, &gesture] { gesture = mixer.state.view.revision; };
+            slider.onDragStart = [this, &gesture] {
+                gesture = mixer.state.view.revision;
+                cancelled = false;
+            };
+            // A drag is heard at once and commits one transaction at the end.
             slider.onValueChange = [this, &slider, &gesture, command] {
-                if (!gesture) mixer.commit(command(slider.getValue()), mixer.state.view.revision);
+                const Command edit = command(slider.getValue());
+                if (!gesture) mixer.commit(edit, mixer.state.view.revision);
+                else if (!cancelled && mixer.preview) mixer.preview(&edit);
             };
             slider.onDragEnd = [this, &slider, &gesture, command] {
                 if (!gesture) return;
                 const auto base = *gesture;
                 gesture.reset();
-                mixer.commit(command(slider.getValue()), base);
+                if (cancelled) mixer.refresh();
+                else mixer.commit(command(slider.getValue()), base);
+                if (mixer.preview) mixer.preview(nullptr);
             };
         }
     };
@@ -300,6 +321,7 @@ public:
         addAndMakeVisible(path);
         path.apply = [this](Command command, Revision base) { commit(std::move(command), base); };
         path.changed = [this] { refresh(); };
+        path.preview = [this](const Command* command) { if (preview) preview(command); };
     }
 
     void refresh() {
@@ -373,6 +395,7 @@ public:
     std::function<void(TrackId)> edit_instrument;
     std::function<void(std::uint64_t)> open_fx;
     std::function<void(const juce::String&)> report;
+    std::function<void(const Command*)> preview; // The level being dragged, or null when the gesture ends.
 
 private:
     int width{96};

@@ -622,6 +622,11 @@ bool Workspace::verify_production(const juce::File& folder) {
         gain->setValue(-8, juce::sendNotificationSync);
         gain->setValue(-6, juce::sendNotificationSync);
         require(state.view.revision == base, "Fader drag published intermediate edits");
+        require(gain->getParentComponent()->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not cancel the fader drag");
+        gain->onDragEnd();
+        require(state.view.revision == base && std::abs(gain->getValue() + 1.8) < 0.001, "A cancelled fader drag changed the project");
+        gain->onDragStart();
+        gain->setValue(-6, juce::sendNotificationSync);
         gain->onDragEnd();
         require(state.view.revision == base + 1 && state.view.project->tracks.front().mix.gain == -600,
                 "Fader drag did not produce one transaction");

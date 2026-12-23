@@ -47,7 +47,7 @@ private:
     std::size_t position{};
 };
 
-std::shared_ptr<const AudioAssetContent> impulse(std::uint32_t frames, std::uint32_t at, const fs::path& folder) {
+std::shared_ptr<const AudioAssetContent> impulse(std::uint32_t frames, std::uint32_t at, const fs::path& folder, bool hold = false) {
     const auto path = folder / ("compensation-" + std::to_string(std::random_device{}()) + ".wav");
     const std::uint32_t data = frames * 2;
     std::vector<std::uint8_t> bytes{'R','I','F','F'};
@@ -58,7 +58,7 @@ std::shared_ptr<const AudioAssetContent> impulse(std::uint32_t frames, std::uint
     u32(16); u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16);
     for (char c : std::string("data")) bytes.push_back(static_cast<std::uint8_t>(c));
     u32(data);
-    for (std::uint32_t n = 0; n < frames; ++n) u16(n == at ? std::uint16_t{16384} : std::uint16_t{0});
+    for (std::uint32_t n = 0; n < frames; ++n) u16(hold || n == at ? std::uint16_t{16384} : std::uint16_t{0});
     {
         std::ofstream out(path, std::ios::binary);
         out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
@@ -72,12 +72,74 @@ std::shared_ptr<const AudioAssetContent> impulse(std::uint32_t frames, std::uint
 struct Failure { std::string what; };
 void require(bool condition, const std::string& what) { if (!condition) throw Failure{what}; }
 
+
+// #124: every dragged level is heard before it commits, also on automated channels.
+void verify_level_preview() {
+    DeviceCatalog catalog{std::span<const InstrumentProvider* const>{}, {}};
+    Session session(Project{"Levels", 120'000, 1, {}}, catalog);
+    auto state = session.commit(0, std::array<Command, 4>{
+        AdmitAudioAsset{"Hold", impulse(16000, 0, fs::temp_directory_path(), true)}, AddTrack{"A"}, AddGroup{"Bus"}, AddGroup{"Send"}}).state;
+    const auto track = state.project->tracks[0].id;
+    const auto bus = state.project->groups[0].id, send = state.project->groups[1].id;
+    state = session.commit(state.revision, std::array<Command, 5>{
+        SetTrackAudio{track, {1}, {0}}, SetOutput{track, bus}, SetSend{track, send, silent_gain},
+        SetAutomation{0, {}, "gain", {{{0}, -600}}}, SetAutomation{track.value, {}, "gain", {{{0}, -600}}}}).state;
+
+    ui::Transport transport(catalog);
+    transport.verify_device(8000, 64);
+    transport.update(state.project);
+    require(transport.plan_ready() && transport.start_playback() == TransportError::none, "The level preview plan did not start");
+    std::array<float, 64> left{}, right{};
+    float previous = 0;
+    const auto settle = [&] {
+        // The ramp takes 5 ms, less than one callback.
+        for (int i = 0; i < 2; ++i) {
+            transport.verify_callback(left, right);
+            for (const auto sample : left) {
+                require(std::abs(sample - previous) < 0.02f || previous == 0.0f, "A level change clicked");
+                previous = sample;
+            }
+        }
+        return std::pair{left.back(), right.back()};
+    };
+    const auto near = [](float a, float b) { return std::abs(a - b) < 1e-3f; };
+    const auto base = settle().first;
+    require(near(base, 0.5f * std::pow(10.0f, -0.6f)), "Automation did not reach the output");
+    const auto half = std::pow(10.0f, -0.3f);
+    const auto drag = [&](const Command& edit, float expected, const std::string& name) {
+        transport.preview_level(edit);
+        require(near(settle().first, expected), name + " drag was not heard");
+        transport.end_level_preview();
+        require(near(settle().first, base), name + " did not return after a cancelled drag");
+    };
+    drag(SetMasterGain{-600}, base * half, "Master");
+    drag(SetGroupGain{bus, -600}, base * half, "Group");
+    drag(SetTrackGain{track, -600}, base * half, "Track");
+    drag(SetTrackPan{track, 500}, base * 0.5f, "Pan");
+    drag(SetSend{track, send, -600}, base * (1 + half), "Send");
+    drag(SetMasterGain{silent_gain}, 0, "Silent master");
+
+    // The committed value takes over from the preview without a jump back.
+    const Command edit = SetMasterGain{-600};
+    transport.preview_level(edit);
+    settle();
+    state = session.commit(state.revision, std::span(&edit, 1)).state;
+    transport.update(state.project);
+    transport.end_level_preview();
+    for (int i = 0; i < 4; ++i) {
+        transport.verify_callback(left, right);
+        require(std::ranges::all_of(left, [&](float v) { return near(v, base * half); }), "Committing a drag moved the level");
+    }
+    transport.stop();
+}
+
 } // namespace
 
 int verify_compensation() {
     using namespace kj;
     owner = std::this_thread::get_id();
     try {
+        verify_level_preview();
         auto provider = std::make_shared<InstrumentProvider>();
         provider->id = "verify.owner-delay";
         provider->name = "Owner delay";
