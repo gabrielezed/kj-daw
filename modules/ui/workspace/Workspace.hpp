@@ -11,6 +11,7 @@
 #include "Mixer.hpp"
 #include "FxChain.hpp"
 #include "AssetLibrary.hpp"
+#include "RenderPanel.hpp"
 #include "Versions.hpp"
 #include "../core/Splash.hpp"
 #include "../core/WaveExportTask.hpp"
@@ -22,7 +23,7 @@
 namespace kj::ui {
 
 enum Action {
-    new_project = 1, open_project, save, save_as, export_wave,
+    new_project = 1, open_project, save, save_as, render_window,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
     live_enable, live_review, live_review_import, live_review_file, live_revoke, live_disable, recover_project,
@@ -211,7 +212,12 @@ private:
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window;
+    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window, render_view;
+    RenderPanel* render_panel{}; // Lives in render_view while it is open.
+    RenderSettings render_settings;
+    void show_render();
+    void refresh_render();
+    void start_render();
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
     VersionsPanel* versions_panel{};
     bool keep_track_layout{};
@@ -378,7 +384,10 @@ private:
                      std::function<void(const juce::File&)> continuation);
     void export_to(const juce::File&, bool stereo = true);
     void start_wave_export(WaveDestination, bool stereo, bool replace);
-    std::shared_ptr<WaveExportTask> run_wave_export(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace);
+    std::shared_ptr<WaveExportTask> run_wave_export(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace,
+                                                    const WaveExportOptions& = {});
+    void confirm_replace(const WaveDestination&, std::function<void()> proceed);
+    void finish_wave_export(std::shared_ptr<WaveExportTask>);
     void cancel_wave_export();
     void update_export_progress();
     void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});

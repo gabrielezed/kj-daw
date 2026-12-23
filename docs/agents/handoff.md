@@ -13,7 +13,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: owner listening, then lengths that follow the tempo.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
-- **API-004-EXPORT and TIME-003** (#78, #82): save, export and sections for agents. Next: owner check of the dialogs and the SECTIONS lane, then EXPORT-002 stems.
+- **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Next: owner check: dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), then EXPORT-002 FLAC/MP3 and stems.
 - **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-007.
 
 ## Next candidates

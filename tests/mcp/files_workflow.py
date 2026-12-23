@@ -142,8 +142,17 @@ async def run(args):
             with wave.open(str(outputs / "Drop A.wav"), "rb") as audio:
                 assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (2, 2, 48000)
                 assert audio.getnframes() == int(result["frameCount"]) and any(audio.readframes(4800))
-            second = await exported(await confirmed("allow-second", "export_wav", base=base, name="Drop A"))
-            assert second["fileName"] == "Drop A 2.wav", second
+            assert result["format"] == {"sampleRateHz": 48000, "channels": 2, "samples": "pcm16", "dither": False}, result
+            # ADR-061: the options of the Render window. KJ refuses an unusable combination before it asks the musician.
+            await tool("export_wav", base=base, name="Mix", sample_format="float32", dither=True, error="invalid")
+            await tool("export_wav", base=base, name="Mix", tail="full", silence_db=-70, error="invalid")
+            second = await exported(await confirmed("allow-second", "export_wav", base=base, name="Drop A",
+                                                    sample_format="pcm24", dither=True, tail="trim", silence_db=-70))
+            assert second["fileName"] == "Drop A 2.wav" and second["clippedSamples"] == second["wholeRenderPreClampOverRangeSamples"], second
+            assert second["format"] == {"sampleRateHz": 48000, "channels": 2, "samples": "pcm24", "dither": True}, second
+            assert second["peakDbfs"] <= second["truePeakDbtp"] + 0.01 and second["integratedLufs"] < 0, second
+            with wave.open(str(outputs / "Drop A 2.wav"), "rb") as audio:
+                assert (audio.getnchannels(), audio.getsampwidth()) == (2, 3) and audio.getnframes() == int(second["frameCount"])
             # A cancellation in KJ reaches the agent through the request itself or through its status.
             cancelled = asyncio.create_task(client.call_tool("kj_export_wav", {
                 "session": session, "base": base, "name": "Cancelled", "sample_rate_hz": 96000}))
