@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wave Synth: phase modulation from oscillator 2 alone no longer reads unset memory, which could make two renders of the same project differ.
+
 - #148: the Render window (File > Render, Ctrl+Alt+R) chooses what to export and how: whole project, time selection or a named section; 16-bit, 24-bit or 32-bit float WAV with optional dither; 44.1 to 96 kHz; a tail that rings out, stops when silent or is cut; name, folder and what to do when the file exists. It shows length and size first, warns about muted and soloed tracks, and reports peak, true peak, loudness and clipping. `kj-headless render`, `export.wav` and `kj_export_wav` have the same options. Defaults sound and measure as before ([ADR-061](docs/decisions/0061-render-options.md)).
 
 - #83: agents can describe the tracks, groups, devices, inserts and routing they want, and KJ makes only the changes that are needed (`project.plan`, `project.apply`, `kj-headless plan`). Applying a description twice changes nothing, and what it leaves out stays. A batch can name what it creates, such as `$lead`, and use the name in later operations ([format](docs/engineering/project-descriptions.md)).
