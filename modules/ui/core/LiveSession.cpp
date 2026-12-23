@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <future>
 #include <string>
 
@@ -242,7 +243,8 @@ constexpr struct MethodInfo {
     // ADR-051: the client proposes a file name. KJ picks the folder and asks the musician.
     {"project.save", "project.save", "baseRevision"},
     {"project.save-as", "project.save", "baseRevision \"name\""},
-    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"]"},
+    // ADR-061: the choices of the Render window, in this order and each optional.
+    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim]"},
     {"files.status", "authorized", "requestId"},
     {"files.cancel", "authorized", "requestId"},
     {"runtime.discover", "authorized", ""},
@@ -405,8 +407,14 @@ juce::Array<var> method_fields(Method method) {
         auto name = field("name", "string");
         name.getDynamicObject()->setProperty("maxUtf8Bytes", int(max_output_name_bytes));
         if (method == project_save_as) return {base, name};
+        auto samples = choices("sampleFormat", {"pcm16", "pcm24", "float32"}), tail = choices("tail", {"auto", "full", "trim", "cut"});
+        auto silence = field("silenceDb", "integer", true);
+        for (auto* option : {&samples, &tail}) option->getDynamicObject()->setProperty("optional", true);
+        silence.getDynamicObject()->setProperty("minimum", wave_silence_min_db);
+        silence.getDynamicObject()->setProperty("maximum", wave_silence_max_db);
         return {base, name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
-            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true)};
+            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
+            samples, field("dither", "flag", true), tail, silence};
     }
     case files_status: case files_cancel: return {field("requestId", "digest")};
     case assets_import_status: case assets_import_cancel: return {field("importId", "digest")};
@@ -659,6 +667,7 @@ struct LiveSession::Request {
     std::vector<ImportFile> import_files;
     bool candidate{};
     RenderConfig render_config;
+    WaveExportOptions wave_options;
     AnalysisConfig analysis_config;
     ListeningRequest listening;
     ListeningTableRequest table;
@@ -710,6 +719,31 @@ struct LiveSession::Request {
             render_config.range = TickRange{{record.integer<std::int64_t>()}, {record.integer<std::int64_t>()}};
         else if (range == "section") section = record.name();
         else if (range != "full") throw Error(ErrorCode::invalid, "Invalid render range type");
+    }
+
+    // Optional words in a fixed order: sample format, dither, tail and, after trim, its threshold.
+    void read_wave_options(Record& record) {
+        wave_options.measure = true;
+        auto word = record.more() ? record.word() : std::string{};
+        const auto next = [&] { word = record.more() ? record.word() : std::string{}; };
+        if (word.starts_with("pcm") || word.starts_with("float")) {
+            wave_options.samples = parse_wave_samples(word);
+            next();
+        }
+        if (word == "dither") {
+            wave_options.dither = true;
+            next();
+        }
+        const auto threshold = [&word] { return word.starts_with('-') || (!word.empty() && word.front() >= '0' && word.front() <= '9'); };
+        if (!word.empty() && !threshold()) {
+            wave_options.tail = parse_wave_tail(word);
+            if (record.more()) {
+                if (wave_options.tail == WaveTail::trim) wave_options.silence_db = record.integer<int>();
+                else next();
+            }
+        }
+        if (threshold()) throw Error(ErrorCode::invalid, "silenceDb requires tail trim");
+        validate_wave_options(wave_options, true);
     }
 
     void parse() {
@@ -832,6 +866,7 @@ struct LiveSession::Request {
             render_config.sample_rate = header.integer<unsigned>();
             render_config.production_stereo = true;
             read_tick_range(header);
+            read_wave_options(header);
         }
         if (method == transport_restart_effect || method == transport_restart_instrument) {
             parent = header.integer<std::uint64_t>();
@@ -972,6 +1007,7 @@ struct LiveSession::PendingFile {
     Revision base{};
     std::shared_ptr<const Project> project; // An export writes the revision the client observed.
     RenderConfig config;
+    WaveExportOptions options;
 };
 
 std::uint64_t LiveSession::ImportRequest::bytes() const {
@@ -1163,7 +1199,8 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
             auto destination = select_wave_destination(path, state.path);
             if (destination.exists() && !overwrite)
                 throw Error(ErrorCode::conflict, "A file with this name already exists");
-            auto task = file_actions.export_wave(std::move(destination), request->project, request->config, overwrite);
+            auto task = file_actions.export_wave(std::move(destination), request->project, request->config, overwrite,
+                                                 request->options);
             if (!task) throw LiveError{"busy", "Another export is running"};
             running_export = RunningExport{id, request->owner, request->base, std::move(task)};
             return;
@@ -1201,12 +1238,19 @@ void LiveSession::advance_export() {
     auto result = file_receipt("completed", finished.id, task.path, finished.base);
     auto& out = *result.getDynamicObject();
     out.setProperty("format", object({{"sampleRateHz", int(task.result.sample_rate)}, {"channels", int(task.result.channels)},
-        {"samples", "pcm16"}}));
+        {"samples", std::string(wave_samples_name(task.result.options.samples)).c_str()}, {"dither", task.result.options.dither}}));
     out.setProperty("frameCount", number(task.result.frames));
     out.setProperty("durationSeconds", static_cast<double>(task.result.frames) / task.result.sample_rate);
     out.setProperty("wholeRenderPreClampOverRangeSamples", number(task.result.left_over_range + task.result.right_over_range));
     out.setProperty("effectTailFrames", number(task.result.effect_tail_frames));
     out.setProperty("effectTailTruncated", task.result.effect_tail_truncated);
+    const auto decibels = [](const std::optional<double>& value) { return value ? var(std::round(*value * 100) / 100) : var{}; };
+    const auto peak = std::max(task.result.left_peak, task.result.right_peak);
+    out.setProperty("trimmedFrames", number(task.result.trimmed_frames));
+    out.setProperty("peakDbfs", decibels(peak > 0 ? std::optional{20 * std::log10(peak)} : std::nullopt));
+    out.setProperty("truePeakDbtp", decibels(task.result.true_peak_dbtp));
+    out.setProperty("integratedLufs", decibels(task.result.loudness_lufs));
+    out.setProperty("clippedSamples", number(task.result.clipped_samples()));
     record_outcome(file_outcomes, {finished.id, finished.owner, "completed", {}, {}, std::move(result)});
 }
 
@@ -2158,6 +2202,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         if (file_actions.exporting()) throw LiveError{"busy", "Another export is running"};
         request->project = state.view.project;
         request->config = r.render_config;
+        request->options = r.wave_options;
         request->config.domain = &transport.domain();
         const auto extent = playback_extent(*request->project);
         if (extent.value == 0) throw LiveError{"empty", "The project has nothing to export"};
@@ -2173,7 +2218,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         request->info.content = (r.section ? "Section \"" + *r.section + "\"" : range ? std::string("Part of the arrangement")
                                                                                      : std::string("Whole arrangement")) +
             (range ? ", from " + bar_at(range->start) + " to " + bar_at({range->end.value - 1}) : "") +
-            ", stereo PCM16 WAV at " + std::to_string(rate) + " Hz";
+            ", stereo WAV at " + std::to_string(rate) + " Hz, " + describe_wave_options(request->options);
     }
     const auto folder = state.path.empty() ? file_actions.folder() : state.path.parent_path();
     request->info.path = available_output(folder, output_file_name(r.name_arg, request->info.exporting ? ".wav" : ".kj"));
