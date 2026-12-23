@@ -132,7 +132,12 @@ Project read_records(std::istream& stream, unsigned format) {
             lane = &lanes.back();
         } else if (format >= 11 && kind == "point" && lane) {
             if (lane->points.size() >= max_automation_points) throw Error(ErrorCode::limit, "Too much automation");
-            lane->points.push_back({{record.integer<std::int64_t>()}, record.integer<int>()});
+            auto& point = lane->points.emplace_back(AutomationPoint{{record.integer<std::int64_t>()}, record.integer<int>()});
+            if (format >= 19 && record.more()) {
+                // Format 19 adds the segment curve. Straight segments keep two fields.
+                point.curve = record.integer<int>();
+                if (!point.curve) throw Error(ErrorCode::format, "Invalid automation curve");
+            }
         } else if (format >= 7 && kind == "pattern" && project.pattern_placements.empty()) {
             pattern_section = true;
             lane = nullptr;
@@ -404,7 +409,11 @@ void write_project(std::ostream& stream, const Project& project) {
         for (const auto& item : lanes) {
             emit([&](auto& line) { line << "automation " << item.slot.value << ' ' << std::quoted(item.parameter) << '\n'; });
             for (const auto& point : item.points)
-                emit([&](auto& line) { line << "point " << point.at.value << ' ' << point.value << '\n'; });
+                emit([&](auto& line) { 
+                    line << "point " << point.at.value << ' ' << point.value;
+                    if (point.curve) line << ' ' << point.curve;
+                    line << '\n';
+                });
         }
     };
     for (const auto& track : project.tracks) {

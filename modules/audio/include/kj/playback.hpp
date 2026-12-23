@@ -233,10 +233,11 @@ struct Compensation {
 
 inline constexpr std::size_t no_delay_line = ~std::size_t{};
 
-// AUTO-001: one automation lane resolved to mix frames. Linear between points, held outside.
+// AUTO-001: one automation lane resolved to mix frames. Straight or curved between points, held outside.
 struct AutomationCurve {
     std::vector<std::uint64_t> frames;
     std::vector<float> values;
+    std::vector<std::int8_t> bends{}; // Curve of the segment after each point; empty when all are straight.
     bool empty() const noexcept { return frames.empty(); }
     float at(std::uint64_t frame) const noexcept;
 };

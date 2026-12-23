@@ -99,6 +99,9 @@ struct ParameterDescriptor {
     // roles and kinds it automates at all (AUTO-001); this flag only narrows that.
     bool automatable{true};
     ParameterScale scale{};
+    // Optional presentation hint: numeric parameters with the same bank are the steps of one pattern, in
+    // descriptor order. Generic editors draw a bank as one row of faders. `label` names the single step.
+    std::string_view bank{};
 };
 // A number with a unit, as a client writes it: "120hz", "-6db", "250ms", "4:1".
 struct ParameterQuantity { double number{}; std::string unit; };
@@ -111,6 +114,10 @@ double scale_position(ParameterScale, double minimum, double maximum, double val
 double scale_value(ParameterScale, double minimum, double maximum, double position) noexcept;
 inline constexpr int automation_normalized = 1'000'000, automation_units = 1'000;
 // Conversions between a parameter value and the integer an automation lane stores for it.
+// Progress along an automation segment, from 0 to 1. A curve of 0 is a straight line. Up to 100 it starts
+// slowly and ends fast, down to -100 it starts fast. Part of a curved segment is the same curve times its share.
+inline constexpr int automation_curve_limit = 100;
+double automation_progress(int curve, double position) noexcept;
 int automation_encode(const ParameterDescriptor&, double value);
 double automation_decode(const ParameterDescriptor&, int stored) noexcept;
 void validate_parameter(const ParameterDescriptor&, const ParameterValue&);
@@ -215,6 +222,13 @@ struct ProcessorEvent {
     std::uint64_t occurrence;
     bool on;
 };
+// The project's tempo map in frames of the running configuration. Real-time safe.
+struct MusicalClock {
+    virtual std::uint64_t frame(Tick) const noexcept = 0; // Frame of the tick, rounded down.
+    virtual Tick tick(std::uint64_t frame) const noexcept = 0; // Last tick whose frame is not later.
+protected:
+    ~MusicalClock() = default;
+};
 struct ProcessorContext {
     std::uint64_t frame;
     Tick tick;
@@ -223,6 +237,8 @@ struct ProcessorContext {
     // One absolute wait budget across the entire live callback, including all sub-blocks.
     // Offline contexts have no live deadline.
     std::chrono::steady_clock::time_point deadline{};
+    // Valid during process() only. Null where the host has no tempo map, such as an isolated plug-in process.
+    const MusicalClock* clock{};
 };
 
 // The factory restores configuration. Only reset and process are real-time operations.

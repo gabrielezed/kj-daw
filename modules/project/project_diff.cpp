@@ -77,7 +77,10 @@ public:
     void automation(const std::string& owner, const std::vector<Automation>& lanes) {
         for (const auto& lane : lanes) {
             auto& e = add("automation", owner + "/automation:" + number(lane.slot.value) + ':' + lane.parameter);
-            for (const auto& point : lane.points) set(e, "at." + number(point.at.value), number(point.value));
+            for (const auto& point : lane.points) {
+                set(e, "at." + number(point.at.value), number(point.value));
+                if (point.curve) set(e, "curve." + number(point.at.value), number(point.curve));
+            }
         }
     }
 

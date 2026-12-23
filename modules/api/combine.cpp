@@ -745,7 +745,11 @@ private:
     static std::string sorted_points(const Fields& fields) {
         std::vector<std::pair<std::int64_t, std::string>> list;
         for (const auto& [name, value] : fields)
-            if (name.starts_with("at.")) list.emplace_back(parse<std::int64_t>(std::string_view(name).substr(3)), value);
+            if (name.starts_with("at.")) {
+                const auto curve = fields.find("curve." + name.substr(3));
+                list.emplace_back(parse<std::int64_t>(std::string_view(name).substr(3)),
+                                  curve == fields.end() ? value : value + '~' + curve->second);
+            }
         std::ranges::sort(list);
         std::string text;
         for (const auto& [tick, value] : list) text += (text.empty() ? "" : ",") + std::to_string(tick) + ':' + value;

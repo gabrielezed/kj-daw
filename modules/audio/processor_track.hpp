@@ -87,6 +87,13 @@ void prepare_effects(PlaybackPlan& plan, const Project& project, std::uint64_t o
     }
 }
 
+struct PlanClock final : MusicalClock {
+    explicit PlanClock(const TempoIndex& index) noexcept : timing(index) {}
+    std::uint64_t frame(Tick at) const noexcept override { return timing.frame(at).value; }
+    Tick tick(std::uint64_t at) const noexcept override { return timing.tick({at}); }
+    const TempoIndex& timing;
+};
+
 // The stage hears the arrangement `upstream` frames behind the mix frame (ADR-031), so its
 // musical context is offset by that delay and split at tempo and meter boundaries.
 bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::uint64_t first, std::uint64_t upstream,
@@ -98,6 +105,7 @@ bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::uint64_t
     }
     if (first != lane.next) lane.instance->reset();
     lane.next = first + left.size();
+    const PlanClock clock(plan.timing);
     for (auto mixed = first; !left.empty();) {
         // Until the delayed signal arrives the stage processes silence at position zero.
         const auto arrived = mixed >= upstream;
@@ -109,7 +117,7 @@ bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::uint64_t
         else if (boundary != plan.boundaries.end()) count = std::min(count, static_cast<std::size_t>(boundary->frame - frame));
         const auto position = plan.timing.tick({frame});
         lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
-                                musical.meter.denominator, plan.looping, deadline}, {}, left.first(count), right.first(count));
+                                musical.meter.denominator, plan.looping, deadline, &clock}, {}, left.first(count), right.first(count));
         mixed += count;
         left = left.subspan(count);
         right = right.subspan(count);
@@ -204,6 +212,7 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
         std::ranges::fill(right, 0.f);
         return true;
     }
+    const PlanClock clock(plan.timing);
     const auto run = [&](std::uint64_t frame, std::span<float> l, std::span<float> r) {
         auto event = std::ranges::lower_bound(track.events, frame, {}, &ProcessorTrack::Event::frame);
         while (!l.empty()) {
@@ -219,7 +228,7 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
             }
             const auto position = plan.timing.tick({frame});
             lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
-                                    musical.meter.denominator, plan.looping, work.deadline},
+                                    musical.meter.denominator, plan.looping, work.deadline, &clock},
                                    std::span(work.events).first(n), l.first(count), r.first(count));
             frame += count;
             l = l.subspan(count);

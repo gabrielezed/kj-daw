@@ -111,6 +111,7 @@ inline constexpr std::size_t max_automation_lanes = 256, max_automation_points =
 struct AutomationPoint {
     Tick at;
     int value{};
+    int curve{}; // Shape of the segment that starts here, see automation_progress().
     bool operator==(const AutomationPoint&) const = default;
 };
 struct Automation {
@@ -241,8 +242,6 @@ const Marker& find_section(const Project&, std::string_view name);
 // Range of an automation target, or nothing when the channel has no such parameter.
 // The structural range of a lane. Inserts accept any bounded value here; the provider's descriptor narrows it.
 std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation&);
-// Value of a lane at a tick: linear between breakpoints, held before the first and after the last.
-double automation_value(const Automation&, Tick) noexcept;
 // Project tick just past the last frame of the region under the project's tempo map.
 Tick region_end(const Project&, const AudioRegion&);
 

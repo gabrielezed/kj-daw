@@ -296,6 +296,7 @@ void validate(const Project& project) {
             for (const auto& point : lane.points) {
                 require(point.at.value > previous.value && point.at.value < max_tick, "Automation points must be ordered ticks");
                 require(point.value >= range->first && point.value <= range->second, "Automation value out of range");
+                require(std::abs(point.curve) <= automation_curve_limit, "Automation curve out of range");
                 previous = point.at;
             }
         }
@@ -333,17 +334,6 @@ std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& c
         std::ranges::any_of(lane.parameter, [](unsigned char c) { return c <= ' ' || c == '"'; }))
         return {};
     return std::pair{-max_automation_value, max_automation_value};
-}
-
-double automation_value(const Automation& lane, Tick at) noexcept {
-    const auto& points = lane.points;
-    if (points.empty()) return 0;
-    const auto next = std::ranges::upper_bound(points, at.value, {}, [](const AutomationPoint& p) { return p.at.value; });
-    if (next == points.begin()) return points.front().value;
-    if (next == points.end()) return points.back().value;
-    const auto& before = *std::prev(next);
-    const auto t = static_cast<double>(at.value - before.at.value) / static_cast<double>(next->at.value - before.at.value);
-    return before.value + t * (next->value - before.value);
 }
 
 } // namespace kj

@@ -1796,7 +1796,8 @@ juce::var LiveSession::dispatch(const Request& r) {
         return reply(page(snapshot.revision, lanes, r.offset, r.count, [&](const Lane& item) {
             juce::Array<var> points;
             for (const auto& point : item.lane->points)
-                points.add(object({{"tick", number(static_cast<std::uint64_t>(point.at.value))}, {"value", point.value}}));
+                points.add(object({{"tick", number(static_cast<std::uint64_t>(point.at.value))}, {"value", point.value},
+                                   {"curve", point.curve}}));
             return object({{"channelId", number(item.channel)}, {"channelKind", item.kind},
                 {"slotId", number(item.lane->slot.value)}, {"parameter", juce::String(item.lane->parameter)},
                 {"unit", item.lane->slot.value ? automation_unit(item) : juce::String(item.lane->parameter == "pan" ? "permille" : "centi-dB")},

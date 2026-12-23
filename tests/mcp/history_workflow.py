@@ -96,7 +96,7 @@ async def run(args):
                 op("midi.add-note", clip=clip["id"], start=720, duration=120, pitch=62, velocity=116),
                 op("devices.set-parameter", track=track["id"], parameter="tune", value="i:7"),
                 op("automation.set", channel=track["id"], slot="0", parameter="pan",
-                   points=[{"tick": 0, "value": -800}, {"tick": 1920, "value": 700}]),
+                   points=[{"tick": 0, "value": -800, "curve": 40}, {"tick": 1920, "value": 700}]),
                 op("tracks.set-gain", track=track["id"], gain=-640),
             ]
             candidate = await measure(first, edits)
@@ -107,6 +107,7 @@ async def run(args):
             assert await query("notes", first, parent=clip["id"]) == notes
             assert len(await query("notes", parent=clip["id"])) == len(notes) + 1
             assert (await query("automation"))[0]["points"][1]["value"] == 700
+            assert (await query("automation"))[0]["points"][0]["curve"] == 40
             # #98: the optional channel narrows the page, also at a checkpoint; unknown channels are missing.
             lanes = await query("automation", channel=track["id"])
             assert [(lane["channelId"], lane["parameter"]) for lane in lanes] == [(track["id"], "pan")]

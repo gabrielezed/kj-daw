@@ -716,6 +716,8 @@ struct Apply {
                 throw Error(ErrorCode::invalid, "Automation points must be ordered ticks within the target range");
             if (point.value < range.first || point.value > range.second)
                 throw Error(ErrorCode::invalid, "Automation value out of range");
+            if (std::abs(point.curve) > automation_curve_limit)
+                throw Error(ErrorCode::invalid, "Automation curves go from -100 to 100");
             previous = point.at;
         }
     }
@@ -811,6 +813,91 @@ struct Apply {
     }
     void operator()(const RemoveAutomationRange& cmd) {
         replace_automation_range(cmd.channel, cmd.slot, cmd.parameter, cmd.start, cmd.end, {});
+    }
+    // The lane at `at` as a point: its value there and the curve of what remains of the segment. The part of
+    // the segment before `at` keeps `before`, its share of the curve.
+    struct AutomationCut { AutomationPoint point; int before{}; };
+    AutomationCut cut_automation(std::uint64_t channel, const Automation& lane, Tick at) {
+        const auto& points = lane.points;
+        const auto next = std::ranges::upper_bound(points, at.value, {}, [](const AutomationPoint& p) { return p.at.value; });
+        if (next == points.begin()) return {{at, points.front().value}};
+        const auto& from = *std::prev(next);
+        if (from.at == at) return {from};
+        if (next == points.end()) return {{at, from.value}};
+        const auto share = static_cast<double>(at.value - from.at.value) / static_cast<double>(next->at.value - from.at.value);
+        const auto progress = automation_progress(from.curve, share);
+        auto scale = ParameterScale::linear;
+        double low = 0, high = 1;
+        if (lane.slot.value != 0) {
+            const auto& state = get(chain(channel), lane.slot).state;
+            if (devices.processor_effect(state.type)) {
+                const auto& descriptor = devices.effect_parameter(state, lane.parameter);
+                scale = descriptor.scale;
+                low = automation_encode(descriptor, descriptor.minimum);
+                high = automation_encode(descriptor, descriptor.maximum);
+            }
+        }
+        // Points interpolate along the scale, so a cut through a frequency sweep falls on it.
+        const auto a = scale_position(scale, low, high, from.value), b = scale_position(scale, low, high, next->value);
+        const auto value = static_cast<int>(std::lround(scale_value(scale, low, high, a + progress * (b - a))));
+        return {{at, value, static_cast<int>(std::lround(from.curve * (1 - share)))},
+                static_cast<int>(std::lround(from.curve * share))};
+    }
+    void operator()(const RepeatAutomationRange& cmd) {
+        automation_target_range(cmd.channel, cmd.slot, cmd.parameter);
+        const auto length = cmd.end.value - cmd.start.value;
+        if (cmd.start.value < 0 || length <= 0 || cmd.times < 1 || cmd.times > max_automation_points ||
+            cmd.end.value > max_tick - 1 - length * static_cast<std::int64_t>(cmd.times))
+            throw Error(ErrorCode::invalid, "A repeat needs start < end, at least one copy and room before the end of the timeline");
+        auto& lanes = automation(cmd.channel);
+        const auto lane = std::ranges::find_if(lanes, [&](const Automation& item) {
+            return item.slot == cmd.slot && item.parameter == cmd.parameter;
+        });
+        if (lane == lanes.end()) throw Error(ErrorCode::missing, "No such automation lane");
+        const auto& points = lane->points;
+        const auto at = [&](std::int64_t tick) {
+            return std::ranges::lower_bound(points, tick, {}, [](const AutomationPoint& p) { return p.at.value; });
+        };
+        // One pass: the points inside the range, from its start to a closing value just before its end.
+        const auto head = cut_automation(cmd.channel, *lane, cmd.start).point;
+        std::vector<AutomationPoint> pass(at(cmd.start.value), at(cmd.end.value));
+        if (pass.empty() || pass.front().at != cmd.start) pass.insert(pass.begin(), head);
+        const auto closing = at(cmd.end.value);
+        // A range that ends on the value it starts with joins its copies without a step.
+        const bool seamless = closing != points.end() && closing->at == cmd.end && closing->value == head.value;
+        if (!seamless) {
+            const auto last = cut_automation(cmd.channel, *lane, {cmd.end.value - 1}).point;
+            auto& from = pass.back();
+            const auto share = closing == points.end() ? 0 : static_cast<double>(last.at.value - from.at.value) /
+                                                                 static_cast<double>(closing->at.value - from.at.value);
+            const bool level = from.value == last.value && last.value == head.value;
+            const bool cut = !level && from.at != last.at;
+            from.curve = cut ? static_cast<int>(std::lround(from.curve * share)) : 0;
+            if (cut) pass.push_back({last.at, last.value});
+        }
+        const auto finish = cmd.end.value + length * static_cast<std::int64_t>(cmd.times);
+        const auto after = at(finish);
+        if (points.size() + pass.size() * (std::size_t{cmd.times} + 1) > 2 * max_automation_points)
+            throw Error(ErrorCode::limit, "Too much automation");
+        std::vector<AutomationPoint> updated(points.begin(), at(cmd.start.value));
+        // The range itself keeps its shape too, now that a copy follows it instead of the old points.
+        for (std::uint32_t copy = 0; copy <= cmd.times; ++copy)
+            for (auto point : pass) {
+                point.at.value += length * copy;
+                updated.push_back(point);
+            }
+        // The lane goes on after the copies as it did before.
+        if (seamless && (after == points.end() || after->at.value != finish))
+            updated.push_back({{finish}, head.value, after == points.end() ? 0 : cut_automation(cmd.channel, *lane, {finish}).point.curve});
+        else if (after != points.end() && after->at.value != finish)
+            updated.push_back(cut_automation(cmd.channel, *lane, {finish}).point);
+        updated.insert(updated.end(), after, points.end());
+        // A segment that reached into the range now ends on the inserted start point.
+        const auto before = at(cmd.start.value);
+        if (before != points.begin() && (before == points.end() || before->at != cmd.start))
+            updated[static_cast<std::size_t>(before - points.begin()) - 1].curve =
+                cut_automation(cmd.channel, *lane, cmd.start).before;
+        lane->points = std::move(updated);
     }
     void operator()(const MoveInsert& cmd) {
         auto& slots = chain(cmd.channel);

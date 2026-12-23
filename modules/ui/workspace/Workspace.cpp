@@ -2266,12 +2266,14 @@ std::pair<std::unique_ptr<juce::Component>, EditorSession> Workspace::descriptor
     const InstrumentProvider& provider, const DeviceState& device, std::uint64_t channel, SlotId slot, std::uint64_t window_id) {
     auto guard = juce::Component::SafePointer<Workspace>(this);
     auto editor = std::make_unique<EffectEditor>(theme, provider,
-        [guard, window_id, channel, slot](const std::string& parameter, ParameterValue value) {
+        [guard, window_id, channel, slot](StepBank::Changes changes) {
             if (!guard || guard->fx_editor_id != window_id) return;
             try {
                 const juce::ScopedValueSetter flag(guard->applying_fx, true);
-                const Command command{SetInsertParameter{channel, slot, parameter, value}};
-                guard->state.commit(std::span(&command, 1), guard->state.view.revision);
+                std::vector<Command> commands;
+                for (auto& [parameter, value] : changes)
+                    commands.push_back(SetInsertParameter{channel, slot, std::move(parameter), std::move(value)});
+                guard->state.commit(commands, guard->state.view.revision);
             } catch (const std::exception& e) { guard->report(e.what()); }
             // Shows the committed value again when the edit was refused.
             const auto* updated = guard->find_insert(channel, slot);

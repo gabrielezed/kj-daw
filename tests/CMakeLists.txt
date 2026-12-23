@@ -14,7 +14,7 @@ target_sources(kj-tests PRIVATE unit/argument_errors.cpp)
 target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
 target_sources(kj-tests PRIVATE unit/midi_file.cpp)
-target_sources(kj-tests PRIVATE unit/effect_units.cpp)
+target_sources(kj-tests PRIVATE unit/effect_units.cpp unit/rhythm_effects.cpp)
 target_sources(kj-tests PRIVATE unit/markers.cpp unit/output_name.cpp)
 kj_configure(kj-tests)
 target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"

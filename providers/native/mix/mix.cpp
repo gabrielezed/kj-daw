@@ -117,17 +117,76 @@ template<bool eq> struct Filter {
     }
 };
 
+constexpr std::int32_t no_sync[]{0};
+constexpr ParameterCondition free_time[]{{"sync", no_sync}};
+constexpr ParameterChoice note_values[]{{0, "Off"}, {1, "1/32"}, {2, "1/16 T"}, {3, "1/16"}, {4, "1/8 T"}, {5, "1/16 D"},
+    {6, "1/8"}, {7, "1/4 T"}, {8, "1/8 D"}, {9, "1/4"}, {10, "1/2 T"}, {11, "1/4 D"}, {12, "1/2"}};
+constexpr std::int64_t note_ticks[]{0, 120, 160, 240, 320, 360, 480, 640, 720, 960, 1280, 1440, 1920};
+constexpr double sync_seconds = 2;
+
 template<bool room> struct Echo {
-    static constexpr std::array params{mix, room ?
-        quantity("decay", "Decay", "%", 0, 90, .1, 54., "Room feedback.") :
-        quantity("feedback", "Feedback", "%", 0, 60, .1, 24., "Level of each repeat against the previous one."),
-        room ? quantity("damping", "Damping", "%", 0, 90, .1, 36., "High frequency absorption.") :
-        quantity("time", "Time", "ms", 1, 501, .1, 251., "Time between repeats.")};
+    static constexpr auto params = [] {
+        if constexpr (room) {
+            return std::array{mix, quantity("decay", "Decay", "%", 0, 90, .1, 54., "Room feedback."),
+                quantity("damping", "Damping", "%", 0, 90, .1, 36., "High frequency absorption.")};
+        } else {
+            auto time = quantity("time", "Time", "ms", 1, 501, .1, 251., "Time between repeats while Sync is off.");
+            time.active_when = free_time;
+            auto sync = selection("sync", "Sync", note_values,
+                "Time between repeats as a note value that follows the tempo. Above two seconds the time halves until it fits.");
+            sync.maximum = 12;
+            return std::array{mix, quantity("feedback", "Feedback", "%", 0, 60, .1, 24.,
+                                            "Level of each repeat against the previous one."), time, sync};
+        }
+    }();
     std::array<std::vector<float>, 2> buffer;
     size_t cursor{};
     std::array<std::array<float, 4>, 2> memory{};
     void allocate(unsigned rate) {
-        for (auto& line : buffer) line.resize(rate / 2 + rate / 100 + 1);
+        // The room needs half a second. Synchronized repeats reach two.
+        for (auto& line : buffer) line.resize(room ? rate / 2 + rate / 100 + 1 : 2 * rate + 2);
+    }
+    // Repeats land on the grid even while the tempo moves: the stretch of audio between two grid lines is read
+    // over the next stretch, faster or slower as the tempo asks. At a steady tempo the lag is constant.
+    void run_synced(double rate, const auto& p, const ProcessorContext& time, auto left, auto right) noexcept {
+        const auto capacity = static_cast<double>(buffer[0].size() - 2);
+        const auto wet = static_cast<float>(p[0] / 100), feedback = static_cast<float>(p[1] / 100);
+        for (std::size_t done = 0; done < left.size();) {
+            const auto frame = time.frame + done;
+            const auto lag_of = [&](unsigned tempo, std::int64_t ticks) { return rate * 60'000 * static_cast<double>(ticks) / (960. * tempo); };
+            auto ticks = note_ticks[static_cast<std::size_t>(p[3])];
+            while (lag_of(time.milli_bpm, ticks) > capacity) ticks /= 2;
+            auto count = left.size() - done;
+            auto lag = std::round(lag_of(time.milli_bpm, ticks)), drift = 0.;
+            if (time.clock) {
+                const auto line = time.clock->tick(frame).value / ticks * ticks;
+                const auto begin = time.clock->frame({line}), end = time.clock->frame({line + ticks});
+                const auto previous = line ? static_cast<double>(begin - time.clock->frame({line - ticks})) : static_cast<double>(end - begin);
+                const auto current = static_cast<double>(end - begin);
+                if (end > frame) count = std::min(count, static_cast<std::size_t>(end - frame));
+                if (std::abs(current - previous) > 1.5 && std::max(current, previous) <= capacity) {
+                    drift = (current - previous) / current;
+                    lag = previous + static_cast<double>(frame - begin) * drift;
+                } else if (std::abs(current - lag) > 1.5) {
+                    lag = std::min(current, capacity); // Inside a ramp too gentle to need a warp.
+                }
+            }
+            const auto size = buffer[0].size();
+            for (std::size_t i = done; i < done + count; ++i, lag += drift) {
+                const auto whole = static_cast<std::size_t>(lag);
+                const auto part = static_cast<float>(lag - static_cast<double>(whole));
+                unsigned c = 0;
+                for (auto channel : {left, right}) {
+                    auto& line = buffer[c++];
+                    auto& x = channel[i];
+                    const auto y = std::lerp(line[(cursor + size - whole) % size], line[(cursor + size - whole - 1) % size], part);
+                    line[cursor] = x + feedback * y;
+                    x += wet * (y - x);
+                }
+                cursor = (cursor + 1) % size;
+            }
+            done += count;
+        }
     }
     void run(double rate, const auto& p, auto left, auto right) noexcept {
         const auto size = buffer[0].size();
@@ -181,6 +240,13 @@ template<class Dsp> struct Processor final : RetainedProcessor {
     ProcessorTiming activate() override {
         if constexpr (requires { dsp.allocate(rate); }) {
             dsp.allocate(rate);
+            if constexpr (std::is_same_v<Dsp, Echo<false>>)
+                if (values[3] != 0) {
+                    // Repeats of up to two seconds until they fall below -60 dB.
+                    const auto level = std::clamp(values[1] / 100, .01, .6);
+                    const auto repeats = 1 + std::ceil(std::log(.001) / std::log(level));
+                    return {0, static_cast<std::int64_t>(repeats * sync_seconds) * rate};
+                }
             return {0, 10 * static_cast<std::int64_t>(rate)};
         } else {
             // `else` keeps MSVC from flagging the fallback as unreachable (C4702) in allocating effects.
@@ -205,10 +271,12 @@ template<class Dsp> struct Processor final : RetainedProcessor {
         }
         return false;
     }
-    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float> left,
+    void process(ProcessorContext time, std::span<const ProcessorEvent>, std::span<float> left,
                  std::span<float> right) noexcept override {
         std::array<double, count> p;
         for (size_t i = 0; i < count; ++i) p[i] = values[i].load(std::memory_order_relaxed);
+        if constexpr (std::is_same_v<Dsp, Echo<false>>)
+            if (p[3] != 0) return dsp.run_synced(rate, p, time, left, right);
         dsp.run(rate, p, left, right);
     }
 };

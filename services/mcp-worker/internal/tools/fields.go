@@ -71,8 +71,9 @@ func schema(f obj) obj {
 			"items": object(obj{
 				"tick":  obj{"type": "integer", "minimum": 0, "maximum": 1000000000, "description": "project tick"},
 				"value": obj{"type": []any{"integer", "string"}, "description": "automation value, or a number with the parameter's unit such as \"200hz\" or \"-6db\""},
+				"curve": obj{"type": "integer", "minimum": -100, "maximum": 100, "description": "shape of the segment after this point: 0 or absent is straight, positive starts slowly, negative starts fast"},
 			}, "tick", "value"),
-			"description": "Ordered {tick, value} automation points.",
+			"description": "Ordered {tick, value, curve} automation points.",
 		}
 	case "noteList":
 		s = obj{
@@ -246,10 +247,18 @@ func encode(kind string, value any) string {
 				if text, ok := point["value"].(string); ok && quantity.MatchString(text) {
 					v = text
 				}
-				if len(point) != 2 || tick == "" || v == "" {
+				size := 2
+				part = tick + ":" + v
+				if bend, ok := point["curve"]; ok {
+					size = 3
+					if numeric(bend) == "" {
+						return ""
+					}
+					part += "~" + numeric(bend)
+				}
+				if len(point) != size || tick == "" || v == "" {
 					return ""
 				}
-				part = tick + ":" + v
 			case "csv":
 				part = encode("enum", item)
 			case "ids":
@@ -390,7 +399,7 @@ func describeField(f obj) string {
 	case kind == "noteList":
 		return "array of [start, duration, pitch, velocity] integer 4-tuples"
 	case kind == "automationPoints":
-		return `array of {"tick": <integer>, "value": <integer or a number with its unit, such as "200hz">} objects`
+		return `array of {"tick": <integer>, "value": <integer or a number with its unit, such as "200hz">, "curve": <optional integer (-100..100)>} objects`
 	case kind == "csv":
 		return "array of strings"
 	case kind == "ids":
