@@ -15,6 +15,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 - **API-004-EXPORT and TIME-003** (#78, #82): save, export and sections for agents. Next: owner check of the dialogs and the SECTIONS lane, then EXPORT-002 stems.
 - **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-006.
+- **UX-007** splash, icon: owner check.
 
 ## Next candidates
 

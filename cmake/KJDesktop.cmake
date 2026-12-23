@@ -35,7 +35,9 @@ add_custom_target(kj-desktop-identity
     BYPRODUCTS "${identity}"
     VERBATIM
 )
-juce_add_gui_app(kj-desktop PRODUCT_NAME "KJ" COMPANY_NAME "KJ")
+juce_add_gui_app(kj-desktop PRODUCT_NAME "KJ" COMPANY_NAME "KJ"
+    ICON_BIG "${PROJECT_SOURCE_DIR}/apps/desktop/assets/kj-icon.svg"
+    ICON_SMALL "${PROJECT_SOURCE_DIR}/apps/desktop/assets/kj-icon-small.svg")
 add_dependencies(kj-desktop kj-desktop-identity)
 target_include_directories(kj-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(kj-desktop PRIVATE KJ_BUILD_CONFIGURATION="$<CONFIG>" KJ_VERSION="${KJ_PRODUCT_VERSION}")
@@ -50,6 +52,7 @@ set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementAutomation.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/core/FloatingWindow.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
+    "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Opening.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
 )
 target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
@@ -149,12 +152,13 @@ if(BUILD_TESTING)
     target_compile_definitions(kj-desktop PRIVATE KJ_ENABLE_DESKTOP_VERIFICATION=1)
     set(verification_source "${PROJECT_SOURCE_DIR}/tests/desktop/WorkspaceVerification.cpp")
     set(compensation_source "${PROJECT_SOURCE_DIR}/tests/desktop/CompensationVerification.cpp")
-    target_sources(kj-desktop PRIVATE "${verification_source}" "${compensation_source}")
+    set(opening_source "${PROJECT_SOURCE_DIR}/tests/desktop/OpeningVerification.cpp")
+    target_sources(kj-desktop PRIVATE "${verification_source}" "${compensation_source}" "${opening_source}")
     # Verification reads the fixtures from the source tree. No project ships beside the executable.
-    set_source_files_properties("${verification_source}" PROPERTIES
+    set_source_files_properties("${verification_source}" "${opening_source}" PROPERTIES
         COMPILE_DEFINITIONS "KJ_TEST_FIXTURES=\"${PROJECT_SOURCE_DIR}/tests/fixtures\"")
     if(MSVC)
-        set_source_files_properties("${verification_source}" "${compensation_source}" PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
+        set_source_files_properties("${verification_source}" "${compensation_source}" "${opening_source}" PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
     endif()
     add_test(NAME compensation-transport-workflow COMMAND kj-desktop --verify-compensation)
     set_tests_properties(compensation-transport-workflow PROPERTIES LABELS "desktop;audio;compensation" TIMEOUT 30)
@@ -164,6 +168,9 @@ if(BUILD_TESTING)
     add_test(NAME production-desktop-workflow
         COMMAND kj-desktop --verify-production-ui "${CMAKE_BINARY_DIR}/production-verification")
     set_tests_properties(production-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)
+    add_test(NAME opening-desktop-workflow
+        COMMAND kj-desktop --verify-opening "${CMAKE_BINARY_DIR}/opening-verification")
+    set_tests_properties(opening-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 45)
     add_test(NAME asset-desktop-workflow
         COMMAND kj-desktop --verify-assets-ui "${CMAKE_BINARY_DIR}/asset-desktop-verification")
     set_tests_properties(asset-desktop-workflow PROPERTIES LABELS "desktop;integration;assets" TIMEOUT 45)
@@ -187,6 +194,7 @@ if(BUILD_TESTING)
             "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementAutomation.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/FloatingWindow.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/patterns/ChannelRack.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Opening.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
             "${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
