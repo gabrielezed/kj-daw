@@ -50,7 +50,7 @@ Not available yet, because prepared notes carry no state between notes or blocks
 7. Use **File → Export Stereo WAV…** for the production mix. **Export Reference Mono WAV…** is the historical synthesis comparison profile.
 8. For unavailable audio, select the affected asset in **Assets** and use **Restore…** with an exact copy of the original WAV. Assigned unavailable tracks play silently, and production rendering reports unavailable dependencies.
 
-Use **File → Open After Hours** to explore the editable [eight-bar fixture](../../tests/fixtures/after-hours/README.md).
+To explore a finished project, open a copy of the [eight-bar test fixture](../../tests/fixtures/after-hours/README.md) together with its asset directory.
 
 ## Programmatic workflow
 

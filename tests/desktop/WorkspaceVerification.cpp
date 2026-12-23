@@ -38,6 +38,10 @@ std::string text_of(const Project& project) {
     return out.str();
 }
 
+juce::File fixture_file(const char* name) {
+    return juce::File(juce::String::fromUTF8(KJ_TEST_FIXTURES)).getChildFile(name);
+}
+
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -67,8 +71,7 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
         rack.create.onClick();
         const auto pattern_id = state.selection.pattern;
         require(pattern_id.value != 0 && state.dirty(), "The rack New button did not create a dirty pattern");
-        const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                 .getSiblingFile("yard-signal.kj");
+        const auto fixture = fixture_file("yard-signal/yard-signal.kj");
         const auto sample_project = load_project(fixture.getFullPathName().toWideCharPointer());
         const auto& original_sample = sample_project.assets.front();
         state.commit({AdmitAudioAsset{original_sample.name, original_sample.content}});
@@ -263,7 +266,7 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
     }
 }
 
-bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
+bool Workspace::capture(const juce::File& folder) {
     try {
         require(folder.createDirectory().wasOk(), "Cannot create screenshot directory");
         setSize(1280, 800);
@@ -323,7 +326,7 @@ bool Workspace::capture(const juce::File& folder, const juce::File& fixture) {
         dark = false;
         change_theme();
         setSize(1280, 800);
-        require(load(fixture, true), "Cannot load representative session");
+        require(load(fixture_file("evening-desktop.kj"), true), "Cannot load representative session");
         const auto& track = state.view.project->tracks.front();
         state.selection.choose(track.id, track.clips.front().id, false);
         state.selection.piano = true;
@@ -381,8 +384,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
         const auto copied = folder.getChildFile("asset-copy.kj");
         if (step == 0) {
             require(folder.createDirectory().wasOk(), "Cannot create the verification folder");
-            const auto objects = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                .getSiblingFile("after-hours.kj.kj-assets").findChildFiles(juce::File::findFiles, false);
+            const auto objects = fixture_file("after-hours/after-hours.kj.kj-assets").findChildFiles(juce::File::findFiles, false);
             require(objects.size() == 4 && objects[0].copyFileTo(source), "Cannot stage original WAV input");
             setSize(1280, 800);
             dispatch(assets_view);
@@ -528,8 +530,7 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
             require(transport.observed_signal(), "The device callback did not observe sample playback");
             profile = "Single track. " + transport.profile();
             transport.manager.closeAudioDevice();
-            const auto demo = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                .getSiblingFile("after-hours.kj");
+            const auto demo = fixture_file("after-hours/after-hours.kj");
             require(load(demo, true), "Cannot load the five-track callback fixture");
             const auto demo_score = state.view.project;
             Transport mixed(state.devices, true);
@@ -563,7 +564,7 @@ bool Workspace::verify_production(const juce::File& folder) {
     try {
         require(run.createDirectory().wasOk(), "Cannot create production verification directory");
         setSize(1280, 800);
-        const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("copper-coast.kj");
+        const auto fixture = fixture_file("copper-coast.kj");
         require(load(fixture, true), "Cannot load Copper Coast");
         const auto before = state.view.project;
         const auto track = before->tracks.front().id;
@@ -1752,8 +1753,7 @@ int Workspace::verify_native(const juce::File& folder) {
         click(instruments_button.getBounds().getCentre());
         require(instruments.list.isVisible() && instruments.getNumRows() == 1, "Instrument browser failed");
         click(instruments_button.getBounds().getCentre());
-        const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-            .getSiblingFile("after-hours.kj");
+        const auto bundled = fixture_file("after-hours/after-hours.kj");
         require(load(bundled, true), "Cannot load native asset fixture");
         click(assets_button.getBounds().getCentre());
         require(assets.isVisible(), "Win32 click did not open the asset library");
@@ -1765,7 +1765,7 @@ int Workspace::verify_native(const juce::File& folder) {
         require(audition && audition->isEnabled(), "The native selection did not enable sample audition");
         click(assets_button.getBounds().getCentre());
         require(!assets.isVisible(), "Win32 click did not close the asset library");
-        require(load(bundled.getSiblingFile("yard-signal.kj"), true), "Cannot load native Channel Rack fixture");
+        require(load(fixture_file("yard-signal/yard-signal.kj"), true), "Cannot load native Channel Rack fixture");
         show_channel_rack();
         const auto* lane_model = rack.selected_lane();
         require(lane_model != nullptr, "The native rack did not select a lane");
@@ -2059,8 +2059,7 @@ void Workspace::verify_timeline_ui(const juce::File& folder, std::function<void(
         if (step == 0) {
             const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
             require(run.createDirectory().wasOk(), "Cannot create timeline verification directory");
-            const auto fixture = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                     .getSiblingFile("live-session.kj");
+            const auto fixture = fixture_file("live-session.kj");
             setSize(1280, 800);
             require(load(fixture, true), "Cannot load timeline verification project");
             dispatch(add_track);
@@ -2160,9 +2159,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
         const auto rack_workflow = mode == "--verify-rack-live";
         const auto import_workflow = mode == "--verify-import-live";
         const auto files_workflow = mode == "--verify-files-live";
-        const auto bundled = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                                 .getSiblingFile(asset_workflow || rack_workflow ? "after-hours.kj" :
-                                     production ? "copper-coast.kj" : "live-session.kj");
+        const auto bundled = fixture_file(asset_workflow || rack_workflow ? "after-hours/after-hours.kj" :
+                                          production ? "copper-coast.kj" : "live-session.kj");
         require(bundled.copyFileTo(fixture), "Cannot copy the bundled live fixture");
         if (asset_workflow || rack_workflow)
             require(bundled.getSiblingFile("after-hours.kj.kj-assets").copyDirectoryTo(folder.getChildFile("fixture.kj.kj-assets")),

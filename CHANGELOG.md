@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- KJ no longer ships the old example projects (Evening Study, Harbor Signals, Lantern Crossing, Copper Coast, After Hours and Yard Signal). Their **File** menu entries, their copies beside `KJ.exe` and the `--demo` option are gone; an old shortcut with `--demo` opens an empty project. The files remain in `tests/fixtures` for the tests.
+
 - #78: agents can save and export. With the new `project.save` scope, `project.save` (`kj_project_save`) writes the project's own file and `project.save-as` (`kj_project_save_as`) asks the musician to save under a proposed file name. With `audio.export`, `export.wav` (`kj_export_wav`) exports a WAV after one confirmation and reports progress through `files.status`. Clients never choose a folder and never replace a file ([ADR-051](docs/decisions/0051-agent-save-and-export.md)). `session.describe` adds `fileName` and `saveAsRequired`.
 
 - #82: named sections and point markers in the project, with `markers.*` operations, `markers.list`, a SECTIONS lane in the arrangement (Alt+K adds one) and undo. Renders, analyses and exports accept a section name, also with `--section` in `kj-headless`. Project format 18; older projects migrate without markers ([ADR-052](docs/decisions/0052-named-sections.md)).

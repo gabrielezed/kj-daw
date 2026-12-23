@@ -188,9 +188,8 @@ private:
 };
 } // namespace
 
-Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* settings, bool silent_audio,
-                     std::span<const ExampleProject> bundled_examples)
-    : preferences(settings), examples(bundled_examples), state(catalog), transport(catalog, silent_audio),
+Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* settings, bool silent_audio)
+    : preferences(settings), state(catalog), transport(catalog, silent_audio),
       arrangement(state, theme), roll(state, theme),
       inspector(state, theme), menu(this),
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
@@ -1035,8 +1034,6 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(new_project, "New Project    Ctrl+N");
         m.addItem(open_project, "Open Project...    Ctrl+O");
         m.addItem(recover_project, "Recover Project...");
-        for (std::size_t example = 0; example < examples.size(); ++example)
-            m.addItem(example_action + static_cast<int>(example), "Open " + juce::String(examples[example].name));
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
         m.addItem(save_as, "Save As...    Ctrl+Shift+S");
@@ -1298,16 +1295,6 @@ void Workspace::dispatch(int action) {
         } else if (action == about) {
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withTitle("About KJ")
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
-        } else if (action >= example_action && static_cast<std::size_t>(action - example_action) < examples.size()) {
-            request_close([this, example = examples[static_cast<std::size_t>(action - example_action)]] {
-                const auto file = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile(example.file);
-                if (load(file, true)) {
-                    if (example.conductor) arrangement.conductor = true;
-                    if (example.mixer) show_mixer = true;
-                    resized();
-                    refresh();
-                }
-            });
         }
         else if (action == rescan_plugins && plugin_host.rescan) plugin_host.rescan();
         else if (action == add_plugin_folder && plugin_host.add_folder) plugin_host.add_folder();
@@ -1933,7 +1920,7 @@ bool Workspace::load(const juce::File& file, bool as_copy) {
     try {
         if (as_copy) {
             state.replace(load_project(path));
-            report("Demo copy  /  Save As to keep your changes", false);
+            report("Project copy  /  Save As to keep your changes", false);
             return true;
         }
         auto owner = state.refers_to(path) ? state.writer() : nullptr;
