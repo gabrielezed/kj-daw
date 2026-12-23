@@ -36,15 +36,21 @@ thread_local bool g_count_allocs = false;
 thread_local std::size_t g_alloc_count = 0;
 } // namespace
 
-void* operator new(std::size_t size) {
+#if defined(__GNUC__) || defined(__clang__)
+#define KJ_TEST_NOINLINE [[gnu::noinline]]
+#else
+#define KJ_TEST_NOINLINE
+#endif
+
+KJ_TEST_NOINLINE void* operator new(std::size_t size) {
     if (g_count_allocs) ++g_alloc_count;
     void* ptr = std::malloc(size == 0 ? 1 : size);
     if (!ptr) throw std::bad_alloc{};
     return ptr;
 }
 
-void operator delete(void* ptr) noexcept { std::free(ptr); }
-void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+KJ_TEST_NOINLINE void operator delete(void* ptr) noexcept { std::free(ptr); }
+KJ_TEST_NOINLINE void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
 #endif
 
 namespace {
