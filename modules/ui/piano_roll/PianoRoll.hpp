@@ -655,7 +655,7 @@ private:
     // The strip's name opens its menu. The LED is lit while the source holds controls.
     void draw_strip_header(juce::Graphics& g, const Palette& p, const MidiSource& source) const {
         const auto top = notes_bottom();
-        const auto name = controls.control ? ControlLaneEditor::label(*controls.control).toUpperCase() : juce::String("VELOCITY");
+        const auto name = controls.control ? ControlLaneEditor::label(*controls.control) : juce::String("Velocity");
         g.setColour(p.well);
         g.fillRoundedRectangle(4.0f, static_cast<float>(top + 4), static_cast<float>(keyboard_width - 9), 18.0f, 3.0f);
         text(g, name, {8, top + 4, keyboard_width - 26, 18}, controls.control ? p.accent : p.muted, 10, true);

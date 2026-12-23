@@ -240,9 +240,9 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
     if (track.events.size() > std::numeric_limits<std::uint32_t>::max()) throw Error(ErrorCode::limit, "Too many processor events");
     for (std::size_t i = 0; i < track.events.size(); ++i) {
         if (track.events[i].message.kind == ProcessorEventKind::note) continue;
-        const auto id = control_of(track.events[i].message);
-        auto found = std::ranges::find(track.controls, id, &ProcessorTrack::Control::id);
-        if (found == track.controls.end()) found = track.controls.insert(found, {id, {}});
+        const auto control = control_of(track.events[i].message);
+        auto found = std::ranges::find(track.controls, control, &ProcessorTrack::Control::id);
+        if (found == track.controls.end()) found = track.controls.insert(found, {control, {}});
         found->events.push_back(static_cast<std::uint32_t>(i));
     }
     static std::atomic<std::uint64_t> serial{};
