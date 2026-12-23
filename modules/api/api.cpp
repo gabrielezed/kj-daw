@@ -405,7 +405,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"encoding\":\"" << (allow_none ? "none | " : "")
                 << "tick:value,tick:value,... (ascending project ticks; record must fit within maxRecordBytes)\""
                 << ",\"minItems\":" << (allow_none ? 0 : 1) << ",\"maxItems\":" << max_record_automation_points
-                << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << "; slot 0 pan: permille "
+                << ",\"units\":\"slot 0 gain: centi-dB " << silent_gain << ".." << max_gain << " before the fader, which multiplies it; slot 0 pan: permille "
                 << -pan_limit << ".." << pan_limit << "; plug-in parameter: millionths 0.." << automation_normalized << "\"";
         } else if (type == "noteList") {
             const bool allow_none = operation_name == "sources.replace-notes" || operation_name == "midi.replace-notes";

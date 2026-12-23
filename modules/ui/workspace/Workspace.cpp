@@ -208,6 +208,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         dock_mixer = preferences->getBoolValue("mixerDocked", false);
         dock_height = preferences->getIntValue("mixerDockHeight", dock_height);
         roll.typing_keyboard = preferences->getBoolValue("typingKeyboard", true);
+        transport.follow_automation(preferences->getBoolValue("previewAutomation", false));
     }
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
@@ -427,6 +428,15 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             throw Error(ErrorCode::conflict, "Apply or close the effect editor first");
     };
     mixer.report = arrangement.report;
+    mixer.show_automation = [this](std::uint64_t channel) {
+        show_mixer = false;
+        resized();
+        arrangement.reveal_automation(channel);
+    };
+    mixer.preview = [this](const Command* command) {
+        if (command) transport.preview_level(*command);
+        else transport.end_level_preview();
+    };
     mixer.edit_instrument = [this](TrackId track) { show_instrument(track); };
     mixer.open_fx = arrangement.open_fx = [this](std::uint64_t channel) { show_fx(channel); };
     fx_chain.timing = [this](std::uint64_t owner, SlotId slot) {
@@ -1074,6 +1084,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(typing_keys, "Typing Keyboard to Piano", show_piano, roll.typing_keyboard);
+        m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
         m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
     } else if (index == 2) {
@@ -1426,9 +1437,15 @@ void Workspace::dispatch(int action) {
         else if (action == automation_view) {
             arrangement.cancel();
             arrangement.automation = !arrangement.automation;
-            arrangement.repaint();
+            arrangement.layout_changed();
             report(arrangement.automation ? "Automation: click a track to add points, drag to move, double-click to remove, "
                                             "right-click to choose the parameter" : "Automation hidden", false);
+        }
+        else if (action == preview_automation) {
+            transport.follow_automation(!transport.auditions_follow_automation());
+            if (preferences) preferences->setValue("previewAutomation", transport.auditions_follow_automation());
+            report(transport.auditions_follow_automation() ? "Note and sample previews follow the volume automation at the playhead"
+                                                           : "Previews follow only the master fader", false);
         }
         else if (action == automation_lanes_view) {
             arrangement.set_automation_lanes(!arrangement.automation_lanes);
@@ -2488,7 +2505,7 @@ void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) 
     const auto found = std::ranges::find(tracks, track, &Track::id);
     audition_track = track;
     audition_instrument = found == tracks.end() ? DeviceState{} : found->instrument;
-    if (!transport.audition(pitch, velocity, audition_instrument, state.view.project.get()) && transport.error().isNotEmpty())
+    if (!transport.audition(pitch, velocity, audition_instrument, state.view.project.get(), track) && transport.error().isNotEmpty())
         report(transport.error());
 }
 

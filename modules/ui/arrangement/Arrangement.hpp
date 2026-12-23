@@ -44,6 +44,13 @@ public:
         if (it == tracks.end()) return {};
         return row(static_cast<int>(it - tracks.begin()));
     }
+    // Top of the first automation lane of a group, or of the master (ID 0), while lanes are shown.
+    std::optional<int> bus_lane_of(std::uint64_t channel) const {
+        const auto& buses = bus_bands();
+        const auto found = std::ranges::find(buses, channel, &BusBand::channel);
+        if (found == buses.end()) return {};
+        return bus_box(static_cast<std::size_t>(found - buses.begin())).top;
+    }
     std::function<void(Tick)> seek;
     std::function<void(const juce::String&)> report;
     std::function<void()> pianoOpened;
@@ -147,8 +154,22 @@ public:
         automation_lanes = value;
         layout_changed();
     }
-    void choose_automation_target(TrackId track, AutomationTarget target) {
-        automation_targets[track.value] = std::move(target);
+    // A track, a group or the master (ID 0) as an owner of automation lanes. Borrows from the current project.
+    struct AutomationChannel {
+        AutomationChannel(const Track&);
+        explicit AutomationChannel(const Group&);
+        explicit AutomationChannel(const Project&);
+        std::uint64_t id{};
+        std::string name;
+        const std::vector<Insert>& inserts;
+        const std::vector<Automation>& automation;
+        int gain{}, pan{};
+        bool track{};
+    };
+    // Opens the automation lanes and scrolls to those of one channel.
+    void reveal_automation(std::uint64_t channel);
+    void choose_automation_target(std::uint64_t channel, AutomationTarget target) {
+        automation_targets[channel] = std::move(target);
         layout_changed();
     }
     std::int64_t snapped(std::int64_t tick) const {
@@ -273,7 +294,19 @@ public:
                 text(g, !track.regions.empty() && track.clips.empty() ? juce::String("Audio") : juce::String(device_label(state.devices, track.instrument)), {35 + indent, y + 25, header_width - 95 - indent, 17}, p.muted, 12);
             g.setColour(p.line);
             g.drawHorizontalLine(y + lane_height - 1, 0, static_cast<float>(getWidth()));
-            if (automation_lanes) paint_band_headers(g, p, track, i);
+        }
+        {
+            // Lane headers stay while their track row is scrolled above the view.
+            juce::Graphics::ScopedSaveState guard(g);
+            g.reduceClipRegion(0, lane_top(), header_width, getHeight() - lane_top());
+            for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
+                const auto& bands = bands_of(i);
+                for (std::size_t band = 0; band < bands.size(); ++band)
+                    paint_band_header(g, p, tracks[static_cast<std::size_t>(i)], bands[band], band_box(i, band));
+            }
+            const auto& buses = bus_bands();
+            for (std::size_t i = 0; i < buses.size(); ++i)
+                if (const auto channel = automation_channel(buses[i].channel)) paint_band_header(g, p, *channel, buses[i].target, bus_box(i));
         }
         {
             juce::Graphics::ScopedSaveState guard(g);
@@ -313,9 +346,14 @@ public:
             if (automation)
                 for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i)
                     paint_automation(g, p, tracks[static_cast<std::size_t>(i)], i);
-            if (automation_lanes)
-                for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i)
-                    paint_bands(g, p, tracks[static_cast<std::size_t>(i)], i);
+            for (int i = first_visible(); i < static_cast<int>(tracks.size()) && row(i) < getHeight(); ++i) {
+                const auto& bands = bands_of(i);
+                for (std::size_t band = 0; band < bands.size(); ++band)
+                    paint_band(g, p, tracks[static_cast<std::size_t>(i)], bands[band], band_box(i, band));
+            }
+            const auto& buses = bus_bands();
+            for (std::size_t i = 0; i < buses.size(); ++i)
+                if (const auto channel = automation_channel(buses[i].channel)) paint_band(g, p, *channel, buses[i].target, bus_box(i));
             if (region_drag && region_drag->changed) {
                 for (const auto& item : region_drag->items) {
                     const Track* owner{};
@@ -471,6 +509,13 @@ public:
         };
         const int lane = lane_at(e.y);
         const auto& tracks = state.view.project->tracks;
+        if (const auto bus = bus_at(e.y)) {
+            const auto item = bus_bands()[*bus];
+            const auto channel = automation_channel(item.channel);
+            if (channel && e.x >= header_width) automation_mouse(e, *channel, item.target, bus_box(*bus), true);
+            else if (channel && e.mods.isPopupMenu()) automation_menu(*channel, e.getPosition());
+            return;
+        }
         if (lane < 0 || lane >= static_cast<int>(tracks.size())) {
             // A plain click below the tracks clears the item selection, as a click on empty lane space does.
             if (e.x >= header_width && e.mods.isLeftButtonDown() && !e.mods.isShiftDown() && !e.mods.isCommandDown()) {
@@ -483,7 +528,7 @@ public:
         }
         const auto& track = tracks[static_cast<std::size_t>(lane)];
         if (const auto band = band_at(e.y); band.lane == lane) {
-            if (e.x >= header_width) automation_mouse(e, track, lane, static_cast<int>(band.band));
+            if (e.x >= header_width) automation_mouse(e, track, bands_of(lane)[band.band], band_box(lane, band.band), true);
             else {
                 state.selection.choose(track.id, {}, false);
                 state.publish();
@@ -492,7 +537,7 @@ public:
             return;
         }
         if (automation && e.x >= header_width) {
-            automation_mouse(e, track, lane);
+            automation_mouse(e, track, automation_target(track), overlay_box(lane), false);
             return;
         }
         const auto hit = hit_clip(e.x, e.y);
@@ -803,6 +848,7 @@ private:
     int scroll_y{};
     ClipId hover;
     std::uint64_t layout_version{};
+    struct BusBand { std::uint64_t channel; AutomationTarget target; };
     struct Layout {
         const Project* project{};
         Revision revision{};
@@ -812,6 +858,7 @@ private:
         std::vector<int> heights;
         std::vector<int> offsets;
         std::vector<std::vector<AutomationTarget>> bands;
+        std::vector<BusBand> buses;
     };
     mutable Layout layout;
     struct HeightDrag { TrackId id; int lane, y, height; };
@@ -1222,14 +1269,19 @@ private:
                 const auto size = inherited == Folder::collapsed ? 0 : inherited == Folder::compact ? compact_height
                                 : custom == track_heights.end() ? lane_height : custom->second;
                 auto& bands = layout.bands.emplace_back();
-                if (automation_lanes && size > compact_height) {
-                    for (const auto& lane : track.automation)
-                        if (!lane.points.empty()) bands.push_back({lane.slot, lane.parameter});
-                    if (const auto chosen = automation_target(track); std::ranges::find(bands, chosen) == bands.end())
-                        if (automation_targets.contains(track.id.value)) bands.push_back(chosen);
-                }
+                if (automation_lanes && size > compact_height) bands = automation_bands(track);
                 layout.heights.push_back(size);
                 layout.offsets.push_back(layout.offsets.back() + size + static_cast<int>(bands.size()) * band_height);
+            }
+            // Groups and the master have no row of their own, so their volume lane always shows with the automation.
+            if (automation || automation_lanes) {
+                const auto add = [&](const AutomationChannel& channel) {
+                    auto bands = automation_bands(channel);
+                    if (const AutomationTarget volume; std::ranges::find(bands, volume) == bands.end()) bands.insert(bands.begin(), volume);
+                    for (auto& target : bands) layout.buses.push_back({channel.id, std::move(target)});
+                };
+                for (const auto& group : project->groups) add(AutomationChannel(group));
+                add(AutomationChannel(*project));
             }
         }
         return layout.offsets;
@@ -1271,8 +1323,30 @@ private:
     EnvelopeBox band_box(int lane, std::size_t band) const {
         return {band_top(lane) + static_cast<int>(band) * band_height, band_height};
     }
+    // Lanes with points, then the one chosen from the menu.
+    std::vector<AutomationTarget> automation_bands(const AutomationChannel& channel) const {
+        std::vector<AutomationTarget> bands;
+        for (const auto& lane : channel.automation)
+            if (!lane.points.empty()) bands.push_back({lane.slot, lane.parameter});
+        if (const auto chosen = automation_target(channel); std::ranges::find(bands, chosen) == bands.end())
+            if (automation_targets.contains(channel.id)) bands.push_back(chosen);
+        return bands;
+    }
+    const std::vector<BusBand>& bus_bands() const {
+        offsets();
+        return layout.buses;
+    }
+    EnvelopeBox bus_box(std::size_t index) const {
+        return {row(static_cast<int>(state.view.project->tracks.size())) + static_cast<int>(index) * band_height, band_height};
+    }
+    std::optional<std::size_t> bus_at(int y) const {
+        const auto count = bus_bands().size();
+        const auto top = bus_box(0).top;
+        if (y < std::max(top, lane_top()) || y >= top + static_cast<int>(count) * band_height) return {};
+        return static_cast<std::size_t>((y - top) / band_height);
+    }
     void clamp_scroll() {
-        scroll_y = std::clamp(scroll_y, 0, std::max(0, offsets().back() - getHeight() + lane_top() + lane_height));
+        scroll_y = std::clamp(scroll_y, 0, std::max(0, offsets().back() + static_cast<int>(bus_bands().size()) * band_height - getHeight() + lane_top() + lane_height));
     }
     static std::int64_t clamp_tick(std::int64_t tick) { return std::clamp(tick, std::int64_t{}, max_tick); }
 
@@ -1294,28 +1368,32 @@ private:
     struct AutomationDrag {
         Revision base;
         std::uint64_t generation;
-        TrackId track;
+        std::uint64_t channel;
         AutomationTarget target;
         std::vector<AutomationPoint> points;
         std::size_t index;
         bool changed;
-        int band{-1}; // An automation lane below the track, or -1 for the overlay of automation mode.
+        bool band{}; // In a lane of its own, or over the clips in automation mode.
     };
     std::optional<AutomationDrag> automation_drag;
-    AutomationTarget automation_target(const Track&) const;
-    std::pair<int, int> automation_bounds(const Track&, const AutomationTarget&) const;
-    int automation_default(const Track&, const AutomationTarget&) const;
-    juce::String automation_label(const Track&, const AutomationTarget&) const;
+    std::optional<AutomationChannel> automation_channel(std::uint64_t id) const;
+    // Where the dragged lane is now, after any relayout.
+    std::optional<EnvelopeBox> automation_box(const AutomationDrag&) const;
+    AutomationTarget automation_target(const AutomationChannel&) const;
+    std::pair<int, int> automation_bounds(const AutomationChannel&, const AutomationTarget&) const;
+    int automation_default(const AutomationChannel&, const AutomationTarget&) const;
+    juce::String automation_label(const AutomationChannel&, const AutomationTarget&) const;
+    juce::String automation_text(const AutomationChannel&, const AutomationTarget&, int value) const;
     float automation_y(int value, std::pair<int, int> bounds, EnvelopeBox) const;
     int automation_value_at(int y, std::pair<int, int> bounds, EnvelopeBox) const;
     void paint_automation(juce::Graphics&, const Palette&, const Track&, int lane) const;
-    void paint_envelope(juce::Graphics&, const Palette&, const Track&, const AutomationTarget&, EnvelopeBox, bool label) const;
-    void paint_bands(juce::Graphics&, const Palette&, const Track&, int lane) const;
-    void paint_band_headers(juce::Graphics&, const Palette&, const Track&, int lane) const;
-    void automation_mouse(const juce::MouseEvent&, const Track&, int lane, int band = -1);
+    void paint_envelope(juce::Graphics&, const Palette&, const AutomationChannel&, const AutomationTarget&, EnvelopeBox, bool label) const;
+    void paint_band(juce::Graphics&, const Palette&, const AutomationChannel&, const AutomationTarget&, EnvelopeBox) const;
+    void paint_band_header(juce::Graphics&, const Palette&, const AutomationChannel&, const AutomationTarget&, EnvelopeBox) const;
+    void automation_mouse(const juce::MouseEvent&, const AutomationChannel&, const AutomationTarget&, EnvelopeBox, bool band);
     void automation_move(const juce::MouseEvent&);
     void automation_release();
-    void automation_menu(const Track&, juce::Point<int>);
+    void automation_menu(const AutomationChannel&, juce::Point<int>);
 
     void paint_timing(juce::Graphics&, const Palette&) const;
     void paint_patterns(juce::Graphics&, const Palette&) const;
