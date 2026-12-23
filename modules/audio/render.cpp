@@ -197,6 +197,7 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
             std::map<std::uint64_t, std::uint64_t> active_onsets;
             for (const auto& ev : track.events) {
                 if (ev.frame >= start) break;
+                if (ev.message.kind != ProcessorEventKind::note) continue;
                 if (ev.message.on) active_onsets[ev.message.occurrence] = ev.frame;
                 else active_onsets.erase(ev.message.occurrence);
             }

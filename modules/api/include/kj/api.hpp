@@ -42,7 +42,7 @@ void write_discovery(std::ostream&, const DeviceCatalog& = empty_device_catalog,
 void write_instrument_types(std::ostream&, const DeviceCatalog&, bool legacy = false, bool include_audio = false);
 void write_instrument_state(std::ostream&, const DeviceCatalog&, const DeviceState&, bool legacy = false,
                             bool include_audio = false);
-// `effect` selects processor-effect automation capability; instrument parameters are not automatable.
+// `effect` selects the automation capability of processor effects instead of instruments (ADR-058).
 void write_parameters(std::ostream&, const InstrumentProvider&, bool effect = false);
 // The stored configuration of a retained processor insert, for queries.
 void write_effect_state(std::ostream&, const DeviceState&);

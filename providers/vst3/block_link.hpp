@@ -114,7 +114,7 @@ public:
         request.count = static_cast<U32>(events.size());
         for (std::size_t i = 0; i < events.size(); ++i) {
             const auto& e = events[i];
-            request.events[i] = {e.occurrence, e.offset, e.pitch, e.velocity, e.on};
+            request.events[i] = {e.occurrence, e.offset, e.pitch, e.velocity, (static_cast<U32>(e.kind) << 1) | U32{e.on}};
         }
         std::ranges::copy(left, request.pcm.left.begin());
         std::ranges::copy(right, request.pcm.right.begin());

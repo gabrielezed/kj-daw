@@ -23,6 +23,20 @@ constexpr ParameterDescriptor describe(ParameterDescriptor descriptor, std::stri
     descriptor.constraints = rules;
     return descriptor;
 }
+constexpr ParameterDescriptor moves(ParameterDescriptor descriptor, ParameterResponse response) {
+    descriptor.response = response;
+    return descriptor;
+}
+constexpr ParameterDescriptor fixed(ParameterDescriptor descriptor) {
+    descriptor.automatable = false;
+    return descriptor;
+}
+// Automation of numeric parameters is written in their own units.
+template<std::size_t N> constexpr std::array<ParameterDescriptor, N> in_units(std::array<ParameterDescriptor, N> list) {
+    for (auto& item : list)
+        if (item.kind == ParameterKind::integer || item.kind == ParameterKind::continuous) item.scale = ParameterScale::linear;
+    return list;
+}
 constexpr std::int32_t sustain_loop[]{2}, held_modes[]{1, 2}, unlooped_modes[]{0, 1}, one_slice[]{1};
 constexpr ParameterCondition looping[]{{"mode", sustain_loop}, {"slices", one_slice}};
 constexpr ParameterCondition releasing[]{{"mode", held_modes}};
@@ -35,7 +49,7 @@ constexpr ParameterConstraint after_loop_start[]{{ParameterRelation::greater, "l
 
 // Positions are percentages of the source frames, so they stay valid for any sample length.
 // The `binding` hint lets generic editors draw them as markers over the bound sample.
-constexpr std::array parameters{
+constexpr std::array parameters = in_units(std::array{
     describe({"start", "Sample Start", "%", ParameterKind::continuous, 0, 100, 0.0001, 0.0, {}, "sample", "Sample"},
              "Where playback begins in the sample, as a percentage of its length", {}, before_end),
     describe({"end", "Sample End", "%", ParameterKind::continuous, 0, 100, 0.0001, 100.0, {}, "sample", "Sample"},
@@ -48,10 +62,12 @@ constexpr std::array parameters{
              "Plays the region between start and end backwards"),
     describe({"root", "Root Note", "note", ParameterKind::integer, 0, 127, 1, std::int32_t{60}, {}, {}, "Pitch"},
              "MIDI note that plays the sample at its original pitch, or the first slice"),
-    describe({"tune", "Transpose", "st", ParameterKind::integer, -48, 48, 1, std::int32_t{0}, {}, {}, "Pitch"},
-             "Pitch shift in semitones, applied to every note"),
-    describe({"fine", "Fine Tune", "ct", ParameterKind::integer, -100, 100, 1, std::int32_t{0}, {}, {}, "Pitch"},
-             "Pitch shift in cents, added to Transpose"),
+    moves(describe({"tune", "Transpose", "st", ParameterKind::integer, -48, 48, 1, std::int32_t{0}, {}, {}, "Pitch"},
+             "Pitch shift in semitones, applied to every note"), ParameterResponse::semitones),
+    moves(describe({"fine", "Fine Tune", "ct", ParameterKind::integer, -100, 100, 1, std::int32_t{0}, {}, {}, "Pitch"},
+             "Pitch shift in cents, added to Transpose"), ParameterResponse::cents),
+    moves(describe({"bend-range", "Pitch Bend Range", "st", ParameterKind::integer, 0, 48, 1, std::int32_t{2}, {}, {}, "Pitch"},
+             "Semitones that a full pitch bend moves the notes up or down"), ParameterResponse::bend_range),
     describe({"keytrack", "Follow Keyboard", "", ParameterKind::boolean, 0, 1, 1, true, {}, {}, "Pitch"},
              "When on, notes above and below the root play the sample higher and lower", unsliced),
     describe({"mode", "Playback Mode", "", ParameterKind::choice, 0, 2, 1, std::int32_t{0}, modes, {}, "Playback"},
@@ -62,8 +78,8 @@ constexpr std::array parameters{
              "End of the sustain loop, as a percentage of the sample length", looping, after_loop_start),
     describe({"crossfade", "Loop Crossfade", "ms", ParameterKind::integer, 0, 1000, 1, std::int32_t{0}, {}, {}, "Playback"},
              "Blends the loop end into the audio before the loop start to hide the seam", looping),
-    describe({"slices", "Slices", "", ParameterKind::integer, 1, 64, 1, std::int32_t{1}, {}, {}, "Playback"},
-             "Divides the region equally unless custom markers are set. Clear markers before changing the count."),
+    fixed(describe({"slices", "Slices", "", ParameterKind::integer, 1, 64, 1, std::int32_t{1}, {}, {}, "Playback"},
+             "Divides the region equally unless custom markers are set. Clear markers before changing the count.")),
     describe({"velocity-slices", "Slice by Velocity", "", ParameterKind::boolean, 0, 1, 1, false, {}, {}, "Playback"},
              "Velocity spreads over slices: slice = floor((velocity - 1) * slices / 127); "
              "slice n from 0 starts at velocity ceil(127n/slices) + 1. Keys transpose from root."),
@@ -75,8 +91,8 @@ constexpr std::array parameters{
              "Level held after the decay, as a percentage of full level"),
     describe({"release", "Release", "ms", ParameterKind::integer, 0, 10000, 1, std::int32_t{30}, {}, {}, "Envelope"},
              "Time to fall to silence after note-off; one-shot notes ignore note-off", releasing),
-    describe({"level", "Output Level", "dB", ParameterKind::continuous, -60, 12, 0.1, -6.0, {}, {}, "Output"},
-             "Overall output gain"),
+    moves(describe({"level", "Output Level", "dB", ParameterKind::continuous, -60, 12, 0.1, -6.0, {}, {}, "Output"},
+             "Overall output gain"), ParameterResponse::decibels),
     describe({"velocity", "Velocity Sensitivity", "%", ParameterKind::integer, 0, 100, 1, std::int32_t{100}, {}, {}, "Output"},
              "How much note velocity scales the level; 0 plays every note at full level"),
     describe({"interpolation", "Interpolation", "", ParameterKind::choice, 0, 1, 1, std::int32_t{1}, interpolations, {}, "Output"},
@@ -84,7 +100,7 @@ constexpr std::array parameters{
     describe({"stereo", "Stereo", "", ParameterKind::boolean, 0, 1, 1, true, {}, {}, "Output"},
              "Plays a two-channel sample in stereo. When off, both channels are summed to mono as (L + R) / 2; "
              "mono samples play the same either way"),
-};
+});
 constexpr std::array audio{AudioBindingDescriptor{"sample", "Sample", true, 2}};
 
 std::int32_t integral(const DeviceState& state, std::string_view id) {
@@ -217,6 +233,8 @@ struct Prepared : std::enable_shared_from_this<Prepared> {
     Settings data;
 };
 
+constexpr std::uint64_t max_slowdown = 4096;
+
 struct Voice {
     double step;
     std::uint64_t held, first, length;
@@ -280,8 +298,8 @@ float envelope(const Settings& data, const Voice& voice, std::uint64_t at) noexc
 }
 
 // Adds the mono sum to `output` when `right` is empty, otherwise one source channel to each side.
-void add_sample(const Voice& voice, const void* prepared, std::uint64_t offset, std::span<float> output,
-                std::span<float> right) noexcept {
+void add_sample(const Voice& voice, const void* prepared, const NoteModulation& modulation, std::uint64_t offset,
+                std::span<float> output, std::span<float> right) noexcept {
     const auto& data = static_cast<const Prepared*>(prepared)->data;
     std::uint64_t loop_begin = 0, loop_end = 0;
     if (data.looping) {
@@ -294,7 +312,8 @@ void add_sample(const Voice& voice, const void* prepared, std::uint64_t offset, 
     const auto length = static_cast<double>(voice.length);
     for (std::size_t i = 0; i < output.size(); ++i) {
         const auto at = offset + i;
-        const auto unwrapped = static_cast<double>(at) * voice.step;
+        const auto moved = modulation.at(at);
+        const auto unwrapped = moved.travel * voice.step;
         auto position = unwrapped;
         if (loop_end > loop_begin && position >= static_cast<double>(loop_end))
             position = static_cast<double>(loop_begin) + std::fmod(position - static_cast<double>(loop_begin), span);
@@ -306,7 +325,7 @@ void add_sample(const Voice& voice, const void* prepared, std::uint64_t offset, 
             const auto t = static_cast<float>((position - (static_cast<double>(loop_end) - crossfade)) / crossfade);
             return std::lerp(value, reader.sample(position - span, tap), t);
         };
-        auto gain = voice.gain * envelope(data, voice, at);
+        auto gain = voice.gain * moved.gain * envelope(data, voice, at);
         if (data.fade_in && unwrapped < static_cast<double>(data.fade_in))
             gain *= static_cast<float>(unwrapped / static_cast<double>(data.fade_in));
         if (data.fade_out && loop_end == loop_begin && length - position < static_cast<double>(data.fade_out))
@@ -318,10 +337,6 @@ void add_sample(const Voice& voice, const void* prepared, std::uint64_t offset, 
         }
     }
 }
-void add_mono(const Voice& voice, const void* prepared, std::uint64_t offset, std::span<float> output) noexcept {
-    add_sample(voice, prepared, offset, output, {});
-}
-
 PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const ResolvedAudioAsset> resources) {
     if (resources.size() != 1) throw Error(ErrorCode::missing, "Assign an available sample");
     const auto& resource = resources.front();
@@ -391,6 +406,8 @@ PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const R
             static_cast<std::uint32_t>(frames_for(data.attack_ms)), static_cast<std::uint32_t>(frames_for(data.decay_ms)),
             static_cast<std::uint32_t>(frames_for(data.release_ms))};
         auto frames = static_cast<std::uint64_t>(std::ceil(static_cast<double>(length) / step));
+        // The slowest modulation plays the material this many times longer.
+        if (request.modulation) frames = request.modulation.frames_for(static_cast<double>(length) / step, frames * max_slowdown);
         if (data.looping) frames = request.held_frames + voice.release;
         else if (data.gated) frames = std::min(frames, request.held_frames + voice.release);
         if (data.sustain == 0) {
@@ -399,8 +416,8 @@ PreparedInstrument prepare(const DeviceState& state, unsigned, std::span<const R
             frames = std::min(frames, data.gated ? std::min(request.held_frames, audible) + voice.release : audible);
         }
         // The note pins the settings, which pin the media.
-        return data.stereo ? PreparedNote::make_stereo<Voice, add_sample>(frames, voice, holder.shared_from_this())
-                           : PreparedNote::make<Voice, add_mono>(frames, voice, holder.shared_from_this());
+        return PreparedNote::make_modulated<Voice, add_sample>(frames, voice, holder.shared_from_this(),
+                                                               std::move(request.modulation), data.stereo);
     }};
 }
 
@@ -567,7 +584,7 @@ constexpr std::array operations{
 const InstrumentProvider& sampler() {
     static const InstrumentProvider provider{"kj.sampler", "Sampler", schema, parameters, nullptr, validate_bounds,
                                              migrate, audio, prepare, device_max_tail_seconds, {}, {}, {}, {}, {}, {},
-                                             {}, operations, false, 2};
+                                             {}, operations, false, 2, nullptr, false, true};
     return provider;
 }
 

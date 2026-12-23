@@ -52,7 +52,7 @@ async def sampler_configuration(tool, measure, base, provider, binding, assets):
     loop_first, loop_last = frames // 4, frames // 2
     wanted = {
         "start": position(first), "end": position(last), "fade-in": 2, "fade-out": 3, "reverse": True,
-        "root": 57, "tune": 3, "fine": -25, "keytrack": False, "mode": 2,
+        "root": 57, "tune": 3, "fine": -25, "bend-range": 12, "keytrack": False, "mode": 2,
         "loop-start": position(loop_first), "loop-end": position(loop_last), "crossfade": 5, "slices": 4,
         "attack": 10, "decay": 20, "sustain": 50.0, "release": 40, "level": -3.0, "velocity": 50, "interpolation": 0,
         "velocity-slices": False, "stereo": False,
@@ -251,6 +251,12 @@ async def routing_entities(tool, base, track):
         op("inserts.add", channel="0", type="kj.drive", value=150),
         op("automation.set", channel=track, slot="0", parameter="gain",
            points=[{"tick": 0, "value": -300}, {"tick": 960, "value": 0}]),
+        op("devices.assign-instrument", track=child, type="kj.poly-synth"),
+        op("automation.set", channel=child, slot="0", parameter="instrument:attack",
+           points=[{"tick": 0, "value": "5ms"}, {"tick": 960, "value": 40000, "curve": 30}]),
+        op("sources.set-control", source=source, control="pitch-bend",
+           points=[{"tick": 0, "value": 0}, {"tick": 480, "value": 8191}]),
+        op("sources.replace-control-range", source=source, control="cc64", start=0, end=960, points=[{"tick": 0, "value": 127}]),
         op("pattern-lanes.add", pattern=pattern, track=child, name="MCP Lane", source=source),
         op("pattern-placements.add", pattern=pattern, start=0),
         op("master.set-gain", gain=-150)])
@@ -302,10 +308,12 @@ async def run(args):
             assert binding["category"] == "audio-asset" and binding["required"]
             assert provider["parameters"]
             # DEVICE-001: semantics, conditions, constraints and automation capability reach the agent.
-            assert all(row["description"] and row["automatable"] is False for row in provider["parameters"]), provider
-            assert "AUTO-001" in provider["automation"]["limits"]
+            assert all(row["description"] for row in provider["parameters"]), provider
+            assert provider["automation"]["parameter"] == "instrument:PARAMETER", provider["automation"]
             rows = {row["id"]: row for row in provider["parameters"]}
             if provider["id"] == "kj.sampler":
+                assert rows["tune"]["automatable"] and rows["tune"]["follows"] == "sounding-notes", rows["tune"]
+                assert rows["reverse"]["automatable"] is False, rows["reverse"]
                 assert rows["start"]["constraints"] == [{"relation": "less", "parameter": "end"}], rows["start"]
                 assert {"parameter": "mode", "values": [2]} in rows["loop-start"]["activeWhen"], rows["loop-start"]
             base = status["revision"]

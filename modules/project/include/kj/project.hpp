@@ -32,11 +32,41 @@ struct MidiClip {
     bool operator==(const MidiClip&) const = default;
 };
 
+inline constexpr int max_automation_value = 1'000'000'000;
+inline constexpr std::size_t max_automation_lanes = 256, max_automation_points = 65'536;
+struct AutomationPoint {
+    Tick at;
+    int value{};
+    int curve{}; // Shape of the segment that starts here, see automation_progress().
+    bool operator==(const AutomationPoint&) const = default;
+};
+
+inline constexpr std::size_t max_control_points = 262'144; // In all sources of a project.
+// ADR-058: MIDI controls of a source. Numbers 0 to 119 are controllers.
+inline constexpr unsigned control_pitch_bend = 128, control_pressure = 129, max_controller = 119;
+inline constexpr int pitch_bend_limit = 8192;
+// "pitch-bend", "pressure" or "cc0" to "cc119".
+std::string control_name(unsigned control);
+std::optional<unsigned> decode_control(std::string_view) noexcept;
+constexpr std::pair<int, int> control_range(unsigned control) {
+    return control == control_pitch_bend ? std::pair{-pitch_bend_limit, pitch_bend_limit - 1} : std::pair{0, 127};
+}
+// The value a control has at rest, as "reset all controllers" sets it. Volume and pan have none.
+std::optional<int> control_rest(unsigned control) noexcept;
+// Points in ticks from the start of the source, with the shape of automation lanes. The first and last values hold
+// outside, for every note of this source and of no other. Values are those of MIDI, with a pitch bend from -8192 to 8191.
+struct ControlLane {
+    unsigned control{};
+    std::vector<AutomationPoint> points;
+    bool operator==(const ControlLane&) const = default;
+};
+
 struct MidiSource {
     SourceId id;
     std::string name;
     Tick length;
     std::vector<Note> notes;
+    std::vector<ControlLane> controls{}; // Ordered by control number, one lane each, none empty.
     bool operator==(const MidiSource&) const = default;
 };
 
@@ -110,24 +140,25 @@ struct Insert {
 
 // AUTO-001 parameter automation. A lane holds breakpoints in project ticks with linear
 // interpolation between them and the first and last values held outside. Slot zero addresses
-// the channel mixer: "gain" in centi-dB and, on tracks, "pan" in permille. A nonzero slot is a
+// the channel mixer: "gain" in centi-dB and, on tracks, "pan" in permille. With the prefix
+// "instrument:" it addresses a parameter of the track instrument (ADR-058). A nonzero slot is a
 // processor insert of the same channel and the parameter is its stable ID. Its values follow the
 // parameter's scale at the schema of the insert state: thousandths of the unit, or millionths of a
 // normalized range (ADR-053).
-inline constexpr int max_automation_value = 1'000'000'000;
-inline constexpr std::size_t max_automation_lanes = 256, max_automation_points = 65'536;
-struct AutomationPoint {
-    Tick at;
-    int value{};
-    int curve{}; // Shape of the segment that starts here, see automation_progress().
-    bool operator==(const AutomationPoint&) const = default;
-};
 struct Automation {
     SlotId slot{};
     std::string parameter;
     std::vector<AutomationPoint> points;
     bool operator==(const Automation&) const = default;
 };
+
+inline constexpr std::string_view instrument_lane_prefix = "instrument:";
+// The parameter ID when the lane drives the track instrument, or an empty view.
+constexpr std::string_view instrument_parameter(SlotId slot, std::string_view parameter) {
+    return slot.value == 0 && parameter.starts_with(instrument_lane_prefix) ? parameter.substr(instrument_lane_prefix.size())
+                                                                           : std::string_view{};
+}
+constexpr std::string_view instrument_parameter(const Automation& lane) { return instrument_parameter(lane.slot, lane.parameter); }
 
 struct Group {
     GroupId id;
@@ -271,7 +302,7 @@ const Pattern* find_pattern(const Project&, PatternId);
 // ambiguous or belongs to a point marker, which spans no time.
 const Marker& find_section(const Project&, std::string_view name);
 // Range of an automation target, or nothing when the channel has no such parameter.
-// The structural range of a lane. Inserts accept any bounded value here; the provider's descriptor narrows it.
+// The structural range of a lane. Inserts and instruments accept any bounded value here; the provider's descriptor narrows it.
 std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation&);
 // Value of a lane at a tick: straight or bent between breakpoints, held before the first and after the last.
 // `scale`, `low` and `high` describe a device parameter, whose values divide along its scale.

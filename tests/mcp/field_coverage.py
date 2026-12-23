@@ -35,6 +35,7 @@ async def collect(tool, base, status):
     reads = {kind: await pages(kind) for kind in PAGED}
     reads["status"] = status
     reads["source_notes"] = {row["id"]: await pages("source_notes", row["id"]) for row in reads["sources"]}
+    reads["source_controls"] = {row["id"]: await pages("source_controls", row["id"]) for row in reads["sources"]}
     reads["ordinary_clips"] = {row["id"]: await pages("ordinary_clips", row["id"]) for row in reads["resources"]}
     reads["pattern_lanes"] = {row["id"]: await pages("pattern_lanes", row["id"]) for row in reads["patterns"]}
     return reads
@@ -112,6 +113,9 @@ def compare(text, reads):
             row = by_id(reads["source_notes"].get(source, [])).get(fields[0], {})
             for key, value in zip(("start", "duration", "pitch", "velocity"), map(int, fields[1:])):
                 check(f"{where} {key}", value, row.get(key))
+        elif record == "control" and arity(fields, 1, record):
+            check(where + " listed", True, fields[0] in sources.get(source, {}).get("controls", []))
+            lane = {"points": iter([row for row in reads["source_controls"].get(source, []) if row["control"] == fields[0]])}
         elif record == "track" and arity(fields, 10, record):
             channel = ("track", fields[0])
             row = resources.get(fields[0], {})
@@ -211,7 +215,7 @@ def compare(text, reads):
             check(where + " start", int(fields[2]), row.get("start"))
         elif record == "end":
             break
-        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "source", "note", "track",
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "source", "note", "control", "track",
                             "parameter", "audio-binding", "lane", "region", "route", "insert", "insert-device",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):

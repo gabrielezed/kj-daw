@@ -5,6 +5,7 @@
 #include <kj/render_limits.hpp>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <memory>
 #include <optional>
 #include <span>
@@ -112,13 +113,19 @@ struct ProcessorLane : ProcessorLease {
     unsigned latency{};
     std::uint64_t next{~std::uint64_t{}};
     std::uint64_t primed_version{};
+    std::uint64_t primed_events{};       // The schedule whose control values the device last received.
+    std::bitset<130> sent_controls{};    // Controls the device has received since it started.
 };
 // The schedule of one retained instrument. Events change with every note edit, the lane does not.
 struct ProcessorTrack {
     struct Event { std::uint64_t frame; ProcessorEvent message; };
     std::shared_ptr<ProcessorLane> lane;
     std::vector<Event> events;
+    std::uint64_t serial{}; // Distinguishes this schedule from the ones the device played before.
     std::uint16_t channel{};
+    // Positions in `events` of the values of each MIDI control, so that playback can start anywhere with the right ones.
+    struct Control { unsigned id; std::vector<std::uint32_t> events; };
+    std::vector<Control> controls{};
 };
 struct MusicalBoundary {
     std::uint64_t frame;
@@ -152,7 +159,7 @@ struct PlaybackPlan {
     std::vector<ProcessorTrack> processors{};
     std::vector<MusicalBoundary> boundaries{};
     bool looping{};
-    std::size_t processor_notes{};
+    std::size_t processor_notes{}, control_events{};
     std::vector<const EffectProvider*> effects{};
     std::vector<PreparedRegion> regions{};
     std::vector<std::shared_ptr<ProcessorLane>> effect_lanes{};
@@ -251,7 +258,7 @@ struct ParameterAutomation {
     ProcessorLane* lane{};
     std::string parameter;
     AutomationCurve curve; // Positions 0 to 1 along the parameter's scale.
-    std::uint64_t upstream{};
+    std::uint64_t upstream{}, ahead{};
     ParameterScale scale{};
     double minimum{}, maximum{1};
     mutable float delivered{-1}; // Position
@@ -327,7 +334,8 @@ struct MixScratch {
     std::array<std::uint32_t, block_occurrences> voice;
     std::array<float, playback_block> mono, right;
     std::array<float, playback_block> edge_left, edge_right;
-    std::array<ProcessorEvent, 512> events;
+    static constexpr std::size_t event_capacity = 512, control_capacity = 128;
+    std::array<ProcessorEvent, event_capacity> events;
     using Bus = StereoBlock;
     std::array<Bus, max_groups> buses;
     // Offline measurement: when set, receives every channel and then every group after its fader, numbered
@@ -372,6 +380,8 @@ PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);
 bool same_audio_bindings(const Project&, const Project&) noexcept;
 // True when both projects request the same retained effect processors, so prepared lanes can be reused.
 bool same_effect_lanes(const Project&, const Project&);
+// False when an instrument automation change needs new prepared notes. Running processors read theirs from the mix.
+bool same_instrument_automation(const Track& earlier, const Track& current, const DeviceCatalog&);
 // True when the project still automates every parameter the mix drives, on one lane or on all of them.
 // A device keeps the last automated value, so dropping an automation needs a fresh instance.
 bool keeps_automation(const MixPlan&, const Project&, const ProcessorLane* only = nullptr);

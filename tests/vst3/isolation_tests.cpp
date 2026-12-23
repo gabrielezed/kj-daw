@@ -98,7 +98,7 @@ TEST_CASE("Isolation block validation bounds every event before indexing", "[uni
     SECTION("pitch") { ++r.events.back().pitch; }
     SECTION("offset") { ++r.events.back().offset; }
     SECTION("order") { r.events.front().offset = 1; }
-    SECTION("invalid flag") { r.events[0].on = 2; }
+    SECTION("invalid flag") { r.events[0].flags = 3; }
     SECTION("meter") { r.denominator = 3; }
     SECTION("tempo") { r.tempo = 0; }
     SECTION("frame overflow") { r.frame = UINT64_MAX; }

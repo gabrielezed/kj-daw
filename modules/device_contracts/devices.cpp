@@ -173,6 +173,10 @@ void check_semantics(const InstrumentProvider& provider, const ParameterDescript
     };
     if (!parameter.description.empty() && !valid_name(parameter.description))
         throw Error(ErrorCode::invalid, "Invalid parameter description");
+    if (parameter.response > ParameterResponse::bend_range ||
+        (parameter.response != ParameterResponse::note &&
+         (!provider.modulation || (parameter.kind != ParameterKind::integer && parameter.kind != ParameterKind::continuous))))
+        throw Error(ErrorCode::invalid, "Invalid parameter response");
     // A choice may carry a linear scale so that lanes saved before it became a choice keep their positions.
     if (parameter.scale > ParameterScale::logarithmic ||
         (parameter.scale != ParameterScale::normalized &&
@@ -246,6 +250,7 @@ void check_inventory(std::span<const InstrumentProvider* const> providers) {
             charge(320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() +
                               field.group.size() + field.description.size()));
             if (field.scale != ParameterScale::normalized) charge(24);
+            if (field.response != ParameterResponse::note) charge(24);
             for (const auto& condition : field.active_when) charge(48 + 2 * condition.parameter.size() + 12 * condition.values.size());
             for (const auto& constraint : field.constraints) charge(64 + 2 * constraint.parameter.size());
             for (const auto& choice : field.choices) charge(48 + 2 * choice.label.size());
@@ -280,7 +285,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
             instrument->post_note_seconds > device_max_tail_seconds ||
             !instrument->schema || instrument->parameters.size() > (instrument->sparse_parameters ? device_max_descriptors : device_max_parameters) ||
             std::ranges::count(instruments_, instrument->id, &InstrumentProvider::id) != 1 ||
-            instrument->id == audio_only_type)
+            instrument->id == audio_only_type || (instrument->modulation && instrument->create_processor))
             throw Error(ErrorCode::invalid, "Invalid instrument registration");
         std::unordered_set<std::string_view> ids;
         for (const auto& parameter : instrument->parameters) {

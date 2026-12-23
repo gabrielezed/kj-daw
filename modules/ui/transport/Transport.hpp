@@ -355,9 +355,10 @@ public:
                           (!current || current->generation == requested))) return;
         try {
             const auto reuse = current && !timing_rebuild && rate == prepared_rate && prepared &&
-                std::ranges::equal(prepared->tracks, project->tracks, [](const Track& a, const Track& b) {
+                std::ranges::equal(prepared->tracks, project->tracks, [this](const Track& a, const Track& b) {
+                    // Automation of the instrument shapes prepared notes, so it belongs to the schedule.
                     return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips &&
-                           a.regions == b.regions;
+                           a.regions == b.regions && same_instrument_automation(a, b, devices);
                 }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 prepared->sources == project->sources &&
                 prepared->patterns == project->patterns && prepared->pattern_placements == project->pattern_placements &&

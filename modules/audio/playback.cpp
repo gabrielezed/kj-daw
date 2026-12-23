@@ -2,6 +2,7 @@
 #include <kj/mix_graph.hpp>
 #include <kj/render.hpp>
 #include "stretch.hpp"
+#include "expression.hpp"
 #include "occurrences.hpp"
 #include "processor_track.hpp"
 
@@ -69,6 +70,13 @@ bool same_effect_lanes(const Project& earlier, const Project& current) {
            same_lanes(std::vector<Master>{{0, earlier.master_inserts}}, std::vector<Master>{{0, current.master_inserts}});
 }
 
+bool same_instrument_automation(const Track& earlier, const Track& current, const DeviceCatalog& devices) {
+    const auto* provider = devices.resolve(current.instrument);
+    if (provider && provider->create_processor) return true;
+    const auto driven = std::views::filter([](const Automation& lane) { return !instrument_parameter(lane).empty(); });
+    return std::ranges::equal(earlier.automation | driven, current.automation | driven);
+}
+
 bool keeps_automation(const MixPlan& mix, const Project& project, const ProcessorLane* only) {
     const auto automation = [&](std::uint64_t owner) -> const std::vector<Automation>* {
         if (!owner) return &project.master_automation;
@@ -80,7 +88,8 @@ bool keeps_automation(const MixPlan& mix, const Project& project, const Processo
         if (only && driven.lane != only) return true;
         const auto* lanes = automation(driven.lane->owner);
         return lanes && std::ranges::any_of(*lanes, [&](const Automation& lane) {
-            return lane.slot == driven.lane->slot && lane.parameter == driven.parameter;
+            return lane.slot == driven.lane->slot &&
+                   (lane.slot.value ? std::string_view(lane.parameter) : instrument_parameter(lane)) == driven.parameter;
         });
     });
 }
@@ -139,6 +148,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     const auto schedule = source_occurrences(project, playback_max_occurrences, stop, preview);
     // Summed serial insert tail per track that reaches the mix, in project track order.
     std::vector<std::pair<const Track*, std::uint64_t>> track_tails;
+    std::size_t modulation_cells{};
     for (const auto& track : project.tracks) {
         check_audio_stop(stop);
         const auto channel = plan.tracks.size();
@@ -155,9 +165,10 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                                   placements->second, sounding_limit, preview != nullptr, offline, stop, domain, active_frames, bindings);
                 return;
             }
-            PreparedInstrument instrument{};
+            std::optional<NoteExpression> expression;
             try {
-                instrument = prepare_instrument(*provider, devices.effective(track.instrument), rate, &project);
+                expression.emplace(plan, track, *provider, devices.effective(track.instrument), modulation_cells,
+                                   [&](const DeviceState& state) { return prepare_instrument(*provider, state, rate, &project); });
             } catch (const Error& error) {
                 if (error.code != ErrorCode::missing) throw;
                 plan.unavailable.push_back(track.id);
@@ -168,14 +179,17 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             const auto max_post = std::uint64_t(rate) * provider->post_note_seconds;
             for (const auto& [source, start] : placements->second) {
                 check_audio_stop(stop);
+                expression->enter(*source, start);
                 for (const auto& note : source->notes) {
                     check_audio_stop(stop);
                     const auto& data = note.data;
                     const auto begin = frame({start.value + data.start.value});
-                    const auto end = frame({start.value + data.start.value + data.duration.value});
+                    auto end = frame({start.value + data.start.value + data.duration.value});
                     if (begin == end) continue;
+                    end = expression->release(data, end);
                     if (active_frames && (begin >= active_frames->second || end + max_post <= active_frames->first)) continue;
-                    auto prepared = instrument.note({rate, data.pitch, data.velocity, end - begin});
+                    auto prepared = expression->instrument(begin).note({rate, data.pitch, data.velocity, end - begin,
+                                                                              expression->modulation(begin)});
                     if (!prepared.frames) continue;
                     if (prepared.frames > end - begin + max_post)
                         throw RenderLimitError("noteTailFrames", std::to_string(prepared.frames),
@@ -426,16 +440,7 @@ StereoLevel automation_level(const ChannelRoute& route, std::uint64_t frame) noe
     return channel_level(gain, std::clamp(route.pan_curve.at(frame), -1000.0f, 1000.0f), route.stereo);
 }
 
-AutomationCurve resolve_curve(const PlaybackPlan& plan, const Automation& lane) {
-    AutomationCurve curve;
-    for (const auto& point : lane.points) {
-        curve.frames.push_back(plan.timing.frame(point.at).value);
-        curve.values.push_back(static_cast<float>(point.value));
-        if (point.curve) curve.bends.resize(lane.points.size());
-        if (point.curve) curve.bends[curve.values.size() - 1] = static_cast<std::int8_t>(point.curve);
-    }
-    return curve;
-}
+AutomationCurve resolve_curve(const PlaybackPlan& plan, const Automation& lane) { return resolve_points(plan.timing, lane.points); }
 
 const Automation* find_lane(const std::vector<Automation>& lanes, std::string_view parameter) {
     const auto found = std::ranges::find_if(lanes, [&](const Automation& lane) { return lane.slot.value == 0 && lane.parameter == parameter; });
@@ -672,6 +677,25 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     }
     compensate(mix, pool);
     // Processor parameters follow the arrangement position their stage hears.
+    const auto drive = [&](ProcessorLane& device, std::string_view parameter, const Automation& lane, unsigned schema) -> ParameterAutomation& {
+        ParameterAutomation driven{&device, std::string(parameter), resolve_curve(plan, lane)};
+        const auto range = std::ranges::find(device.automation_ranges, parameter, &ProcessorLane::AutomationRange::parameter);
+        if (range == device.automation_ranges.end()) {
+            for (auto& value : driven.curve.values) value /= static_cast<float>(automation_normalized);
+        } else {
+            driven.scale = range->scale;
+            driven.minimum = range->minimum;
+            driven.maximum = range->maximum;
+            // A project that was never opened in a session may still hold an older schema.
+            const auto older = schema != device.schema && device.migrate_automation;
+            for (std::size_t i = 0; i < lane.points.size(); ++i) {
+                const auto value = older ? device.migrate_automation(schema, parameter, lane.points[i].value) : lane.points[i].value;
+                driven.curve.values[i] = static_cast<float>(scale_position(range->scale, range->minimum, range->maximum,
+                                                                           static_cast<double>(value) / automation_units));
+            }
+        }
+        return mix.parameters.emplace_back(std::move(driven));
+    };
     const auto parameters = [&](std::uint64_t owner, const std::vector<Automation>& lanes, const std::vector<Insert>& inserts,
                                 const std::vector<EffectStage>& stages) {
         for (const auto& lane : lanes) {
@@ -680,28 +704,19 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
                 return item.lane && item.lane->owner == owner && item.lane->slot == lane.slot;
             });
             if (stage == stages.end()) continue; // Bypassed or unavailable.
-            const auto& device = *stage->lane;
-            ParameterAutomation driven{stage->lane, lane.parameter, resolve_curve(plan, lane), stage->upstream};
-            const auto range = std::ranges::find(device.automation_ranges, lane.parameter, &ProcessorLane::AutomationRange::parameter);
-            if (range == device.automation_ranges.end()) {
-                for (auto& value : driven.curve.values) value /= static_cast<float>(automation_normalized);
-            } else {
-                driven.scale = range->scale;
-                driven.minimum = range->minimum;
-                driven.maximum = range->maximum;
-                // A project that was never opened in a session may still hold an older schema.
-                const auto insert = std::ranges::find(inserts, lane.slot, &Insert::id);
-                const auto older = insert != inserts.end() && insert->state.schema != device.schema && device.migrate_automation;
-                for (std::size_t i = 0; i < lane.points.size(); ++i) {
-                    const auto value = older ? device.migrate_automation(insert->state.schema, lane.parameter, lane.points[i].value)
-                                             : lane.points[i].value;
-                    driven.curve.values[i] = static_cast<float>(scale_position(range->scale, range->minimum, range->maximum,
-                                                                               static_cast<double>(value) / automation_units));
-                }
-            }
-            mix.parameters.push_back(std::move(driven));
+            const auto insert = std::ranges::find(inserts, lane.slot, &Insert::id);
+            drive(*stage->lane, lane.parameter, lane, insert == inserts.end() ? stage->lane->schema : insert->state.schema)
+                .upstream = stage->upstream;
         }
     };
+    for (const auto& item : plan.processors) {
+        // A running instrument plays ahead of the mix by its own latency.
+        const auto track = std::ranges::find(project.tracks, plan.tracks[item.channel], &Track::id);
+        if (track == project.tracks.end()) continue;
+        for (const auto& lane : track->automation)
+            if (const auto id = instrument_parameter(lane); !id.empty())
+                drive(*item.lane, id, lane, track->instrument.schema).ahead = item.lane->latency;
+    }
     for (std::size_t i = 0; i < mix.routes.size(); ++i) {
         const auto track = std::ranges::find(project.tracks, plan.tracks[i], &Track::id);
         if (track != project.tracks.end()) parameters(track->id.value, track->automation, track->inserts, mix.routes[i].chain);
@@ -847,7 +862,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
     auto* lines = mix.compensation ? mix.compensation->lines.data() : nullptr;
     for (const auto& automation : mix.parameters) {
         // Block-rate parameter automation at the position the stage hears.
-        const auto value = std::clamp(automation.curve.at(behind(first, automation.upstream)), 0.0f, 1.0f);
+        const auto value = std::clamp(automation.curve.at(behind(first, automation.upstream) + automation.ahead), 0.0f, 1.0f);
         if (automation.lane->block_muted) continue;
         const auto version = automation.lane->version.load();
         if ((value != automation.delivered || version != automation.version) && automation.lane->instance &&

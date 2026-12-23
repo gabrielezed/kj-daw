@@ -81,10 +81,14 @@ public:
     void automation(const std::string& owner, const std::vector<Automation>& lanes) {
         for (const auto& lane : lanes) {
             auto& e = add("automation", owner + "/automation:" + number(lane.slot.value) + ':' + lane.parameter);
-            for (const auto& point : lane.points) {
-                set(e, "at." + number(point.at.value), number(point.value));
-                if (point.curve) set(e, "curve." + number(point.at.value), number(point.curve));
-            }
+            points(e, lane.points);
+        }
+    }
+
+    static void points(ProjectEntity& entity, const std::vector<AutomationPoint>& list) {
+        for (const auto& point : list) {
+            set(entity, "at." + number(point.at.value), number(point.value));
+            if (point.curve) set(entity, "curve." + number(point.at.value), number(point.curve));
         }
     }
 
@@ -151,6 +155,10 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
             Builder::set(n, "duration", number(note.data.duration.value));
             Builder::set(n, "pitch", number(note.data.pitch));
             Builder::set(n, "velocity", number(note.data.velocity));
+        }
+        for (const auto& lane : source.controls) {
+            auto& c = b.add("control", "source:" + number(source.id.value) + "/control:" + control_name(lane.control));
+            b.points(c, lane.points);
         }
     }
     for (std::size_t i = 0; i < project.tracks.size(); ++i) {

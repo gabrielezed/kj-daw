@@ -10,7 +10,7 @@
 namespace kj::vst3::isolation {
 using U32 = std::uint32_t;
 using U64 = std::uint64_t;
-inline constexpr U32 version = 2, frames_limit = 256, event_limit = 512;
+inline constexpr U32 version = 3, frames_limit = 256, event_limit = 512;
 // ADR-031 budgets total serial delay separately from instrument priming.
 inline constexpr U32 insert_delay_limit = 65'536;
 enum class Kind : U32 { start = 1, ready, process, result, stop, capture, captured, describe };
@@ -66,7 +66,7 @@ inline bool valid(const Ready& r, const Start& s) noexcept {
 
 struct Event {
     U64 occurrence;
-    U32 offset, pitch, velocity, on;
+    U32 offset, pitch, velocity, flags; // Bit 0 is note-on, the rest a ProcessorEventKind.
 };
 struct Stereo {
     std::array<float, frames_limit> left, right;
@@ -101,7 +101,8 @@ inline bool valid(const Request& r, U64 sequence, U32 block, bool instrument) no
     for (U32 i = 0; i < r.count; ++i) {
         const auto& e = r.events[i];
         if (e.offset >= r.frames || (i && e.offset < r.events[i - 1].offset) ||
-            e.pitch > 127 || e.velocity > 127 || e.on > 1 || (e.on && !e.velocity)) return false;
+            e.pitch > 127 || e.flags > 6 || (e.flags != 1 && (e.flags & 1)) || (e.flags == 1 && !e.velocity) ||
+            e.velocity > (e.flags >> 1 == static_cast<U32>(ProcessorEventKind::pitch_bend) ? 16383u : 127u)) return false;
     }
     for (U32 i = 0; i < r.frames; ++i)
         if (!std::isfinite(r.pcm.left[i]) || !std::isfinite(r.pcm.right[i])) return false;

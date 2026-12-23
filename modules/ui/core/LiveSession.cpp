@@ -119,7 +119,7 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
-    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, tempos, meters, markers_list,
+    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
     timing_position, device_query, selection, preview, commit, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
@@ -204,6 +204,7 @@ constexpr struct MethodInfo {
     {"midi.notes.list", "project.read", "revision clipId offset limit", "notes"},
     {"sources.list", "project.read", "revision offset limit", "sources"},
     {"sources.notes.list", "project.read", "revision sourceId offset limit", "source_notes"},
+    {"sources.controls.list", "project.read", "revision sourceId offset limit", "source_controls"},
     {"tempo.list", "project.read", "revision offset limit", "tempos"},
     {"meter.list", "project.read", "revision offset limit", "meters"},
     {"markers.list", "project.read", "revision offset limit", "markers"},
@@ -342,7 +343,7 @@ juce::Array<var> method_fields(Method method) {
     const auto offset = field("offset", "offset"), limit = field("limit", "limit");
     if ((method >= tracks && method <= automation_list) || method == transport_meters) {
         const char* parent = method == clips || method == ordinary_clips ? "trackId" : method == notes ? "clipId" :
-            method == source_notes ? "sourceId" : method == lanes_list ? "patternId" : nullptr;
+            method == source_notes || method == source_controls ? "sourceId" : method == lanes_list ? "patternId" : nullptr;
         if (parent) return {revision, field(parent, "id"), offset, limit};
         // #98: an optional trailing channel (track, group or 0 for the master) narrows the automation page.
         if (method == automation_list) return {revision, offset, limit, field("channelId", "id", true)};
@@ -746,7 +747,7 @@ struct LiveSession::Request {
         }
         if ((method >= tracks && method <= automation_list) || method == transport_meters) {
             base = header.integer<Revision>();
-            if (method == clips || method == notes || method == source_notes || method == ordinary_clips ||
+            if (method == clips || method == notes || method == source_notes || method == source_controls || method == ordinary_clips ||
                 method == lanes_list) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
@@ -1824,14 +1825,24 @@ juce::var LiveSession::dispatch(const Request& r) {
             std::erase_if(lanes, [&](const Lane& lane) { return lane.channel != *channel; });
         }
         const auto automation_unit = [&](const Lane& item) -> juce::String {
-            const auto* inserts = &project.master_inserts;
-            for (const auto& track : project.tracks) if (track.id.value == item.channel) inserts = &track.inserts;
-            for (const auto& group : project.groups) if (group.id.value == item.channel) inserts = &group.inserts;
-            const auto slot = std::ranges::find(*inserts, item.lane->slot, &Insert::id);
-            const auto* provider = slot == inserts->end() ? nullptr : state.devices.processor_effect(slot->type);
-            if (!provider) return "millionths";
-            const auto found = std::ranges::find(provider->parameters, std::string_view(item.lane->parameter), &ParameterDescriptor::id);
-            if (found == provider->parameters.end() || found->scale == ParameterScale::normalized) return "millionths";
+            std::span<const ParameterDescriptor> parameters;
+            auto parameter = std::string_view(item.lane->parameter);
+            if (const auto driven = instrument_parameter(*item.lane); !driven.empty()) {
+                parameter = driven;
+                const auto track = std::ranges::find(project.tracks, TrackId{item.channel}, &Track::id);
+                const auto* provider = track == project.tracks.end() ? nullptr : state.devices.resolve(track->instrument);
+                if (provider) parameters = provider->parameters;
+            } else {
+                if (!item.lane->slot.value) return parameter == "pan" ? "permille" : "centi-dB";
+                const auto* inserts = &project.master_inserts;
+                for (const auto& track : project.tracks) if (track.id.value == item.channel) inserts = &track.inserts;
+                for (const auto& group : project.groups) if (group.id.value == item.channel) inserts = &group.inserts;
+                const auto slot = std::ranges::find(*inserts, item.lane->slot, &Insert::id);
+                const auto* provider = slot == inserts->end() ? nullptr : state.devices.processor_effect(slot->type);
+                if (provider) parameters = provider->parameters;
+            }
+            const auto found = std::ranges::find(parameters, parameter, &ParameterDescriptor::id);
+            if (found == parameters.end() || found->scale == ParameterScale::normalized) return "millionths";
             return "thousandths" + (found->unit.empty() ? juce::String() : " of " + juce::String(std::string(found->unit)));
         };
         return reply(page(snapshot.revision, lanes, r.offset, r.count, [&](const Lane& item) {
@@ -1841,7 +1852,7 @@ juce::var LiveSession::dispatch(const Request& r) {
                                    {"curve", point.curve}}));
             return object({{"channelId", number(item.channel)}, {"channelKind", item.kind},
                 {"slotId", number(item.lane->slot.value)}, {"parameter", juce::String(item.lane->parameter)},
-                {"unit", item.lane->slot.value ? automation_unit(item) : juce::String(item.lane->parameter == "pan" ? "permille" : "centi-dB")},
+                {"unit", automation_unit(item)},
                 {"points", points}});
         }));
     }
@@ -1948,9 +1959,23 @@ juce::var LiveSession::dispatch(const Request& r) {
                 for (const auto& lane : pattern.lanes) ++uses[lane.source];
         }
         return reply(page(snapshot.revision, project.sources, r.offset, r.count, [&](const MidiSource& source) {
+            juce::Array<var> controls;
+            for (const auto& lane : source.controls) controls.add(juce::String(control_name(lane.control)));
             return object({{"id", number(source.id.value)}, {"name", juce::String(source.name)},
                            {"length", tick_value(source.length)}, {"uses", int(stored ? uses[source.id] : state.uses(source.id))},
-                           {"noteCount", int(source.notes.size())}});
+                           {"noteCount", int(source.notes.size())}, {"controls", controls}});
+        }));
+    }
+    if (r.method == source_controls) {
+        // One row per point, so a page stays small however long a lane is.
+        const auto* source = find_source(project, SourceId{r.parent});
+        if (!source) throw Error(ErrorCode::missing, "MIDI source does not exist");
+        std::vector<std::pair<unsigned, AutomationPoint>> points;
+        for (const auto& lane : source->controls)
+            for (const auto& point : lane.points) points.emplace_back(lane.control, point);
+        return reply(page(snapshot.revision, points, r.offset, r.count, [](const auto& row) {
+            return object({{"control", juce::String(control_name(row.first))}, {"tick", tick_value(row.second.at)},
+                           {"value", row.second.value}, {"curve", row.second.curve}});
         }));
     }
     if (r.method == notes || r.method == source_notes) {
