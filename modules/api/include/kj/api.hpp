@@ -55,12 +55,22 @@ void write_batch_names(std::ostream&, const BatchNames&);
 // Names the command that failed while a decoded batch was applied. Other errors are returned unchanged.
 Error locate_error(const Error&, std::span<const Command>);
 enum class Discovery { legacy, timing, production, devices, assets, patterns, routing };
-void write_discovery(std::ostream&, const DeviceCatalog& = empty_device_catalog, Discovery = Discovery::timing);
-void write_instrument_types(std::ostream&, const DeviceCatalog&, bool legacy = false, bool include_audio = false);
+// Without a budget every device is described in full. A bounded transport passes the bytes it can spend on device
+// types: devices that do not fit keep their identity, with `parameterCount` and `parametersOmitted` instead of
+// their parameters and operations (ADR-060). write_device_description reads those one device at a time.
+inline constexpr std::size_t unlimited_device_budget = static_cast<std::size_t>(-1);
+void write_discovery(std::ostream&, const DeviceCatalog& = empty_device_catalog, Discovery = Discovery::timing,
+                     std::size_t device_budget = unlimited_device_budget);
+void write_instrument_types(std::ostream&, const DeviceCatalog&, bool legacy = false, bool include_audio = false,
+                            std::size_t device_budget = unlimited_device_budget);
+// One loaded instrument or effect with its operations and a page of the parameters whose ID or label contains
+// `filter`, ignoring ASCII case. A page also ends at device_page_bytes: follow nextOffset.
+inline constexpr std::size_t device_page_limit = 128;
+inline constexpr std::size_t device_page_bytes = 1024 * 1024;
+void write_device_description(std::ostream&, const DeviceCatalog&, std::string_view type, std::size_t offset = 0,
+                              std::size_t limit = device_page_limit, std::string_view filter = {});
 void write_instrument_state(std::ostream&, const DeviceCatalog&, const DeviceState&, bool legacy = false,
                             bool include_audio = false);
-// `effect` selects the automation capability of processor effects instead of instruments (ADR-058).
-void write_parameters(std::ostream&, const InstrumentProvider&, bool effect = false);
 // The stored configuration of a retained processor insert, for queries.
 void write_effect_state(std::ostream&, const DeviceState&);
 void write_audio_asset(std::ostream&, const AudioAsset&);

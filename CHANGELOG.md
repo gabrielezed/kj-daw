@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #150: large VST3 plug-ins no longer stop others from loading. The size of an agent's discovery reply used to limit the parameters of all loaded plug-ins together, so the loading order decided which ones worked. Now each plug-in has its own limit, and a refusal names the plug-in with the used and available amounts. When discovery would be too long, the largest devices keep only `parameterCount` and `parametersOmitted`, and the new `devices.describe` (`kj_query` kind `device_type`) reads one device's parameters in pages or by name ([ADR-060](docs/decisions/0060-device-description-budgets.md)).
+
 - #83: agents can describe the tracks, groups, devices, inserts and routing they want, and KJ makes only the changes that are needed (`project.plan`, `project.apply`, `kj-headless plan`). Applying a description twice changes nothing, and what it leaves out stays. A batch can name what it creates, such as `$lead`, and use the name in later operations ([format](docs/engineering/project-descriptions.md)).
 
 - #80: instruments follow automation, pitch bend and MIDI controllers. The lane menu offers every automatable parameter of the track's instrument, and the Piano Roll strip edits pitch bend, pressure and controllers besides velocity. `automation.*` accepts `instrument:PARAMETER` at slot 0, and `sources.set-control` and `sources.replace-control-range` write controls into a source. The Sampler and Poly Synth follow bends (new **Bend Range**), CC 7, CC 11 and the sustain pedal; VST3 instruments receive every controller. MIDI files keep controllers, bends and channel pressure. Project format 22; older projects sound the same ([ADR-058](docs/decisions/0058-instrument-automation-and-midi-controls.md)).
