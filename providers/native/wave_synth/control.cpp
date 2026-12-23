@@ -10,12 +10,13 @@ void VoiceAllocator::reset() noexcept {
     held_stack_size_ = 0;
     next_seq_ = 1;
     has_last_mono_pitch_ = false;
+    sustain_down_ = false;
 }
 
 std::uint32_t VoiceAllocator::active_count() const noexcept {
     std::uint32_t n = 0;
     for (const auto& s : slots_)
-        if (s.state == SlotState::held || s.state == SlotState::released) ++n;
+        if (s.state == SlotState::held || s.state == SlotState::sustained || s.state == SlotState::released) ++n;
     return n;
 }
 
@@ -52,7 +53,14 @@ std::uint32_t VoiceAllocator::pick_poly_victim() const noexcept {
     }
     if (best != total_voice_slots) return best;
 
-    // 2. Oldest held voice.
+    // 2. Oldest pedal-sustained waiting voice.
+    for (std::uint32_t i = 0; i < total_voice_slots; ++i) {
+        if (slots_[i].state != SlotState::sustained) continue;
+        if (best == total_voice_slots || slots_[i].start_seq < slots_[best].start_seq) best = i;
+    }
+    if (best != total_voice_slots) return best;
+
+    // 3. Oldest physically held voice.
     for (std::uint32_t i = 0; i < total_voice_slots; ++i) {
         if (slots_[i].state != SlotState::held) continue;
         if (best == total_voice_slots || slots_[i].start_seq < slots_[best].start_seq) best = i;
@@ -77,7 +85,8 @@ std::uint32_t VoiceAllocator::pick_fading_spare_to_kill() const noexcept {
 
 std::uint32_t VoiceAllocator::find_mono_slot() const noexcept {
     for (std::uint32_t i = 0; i < total_voice_slots; ++i)
-        if (slots_[i].state == SlotState::held || slots_[i].state == SlotState::released) return i;
+        if (slots_[i].state == SlotState::held || slots_[i].state == SlotState::sustained ||
+            slots_[i].state == SlotState::released) return i;
     return total_voice_slots;
 }
 
@@ -132,7 +141,7 @@ VoiceActionList VoiceAllocator::configure(PlayMode mode, std::int32_t voice_limi
         mode_ == PlayMode::poly ? static_cast<std::uint32_t>(voice_limit_) : 1u;
 
     if (mode_ != PlayMode::poly && prev_mode == PlayMode::poly) {
-        // Switching from Poly to Mono/Legato: keep the most recent held voice (or loudest released), fade the rest.
+        // Switching from Poly to Mono/Legato: keep the most recent held voice (or sustained, or loudest released).
         std::uint32_t keeper = total_voice_slots;
         for (std::uint32_t i = 0; i < total_voice_slots; ++i) {
             if (slots_[i].state != SlotState::held) continue;
@@ -140,11 +149,17 @@ VoiceActionList VoiceAllocator::configure(PlayMode mode, std::int32_t voice_limi
         }
         if (keeper == total_voice_slots) {
             for (std::uint32_t i = 0; i < total_voice_slots; ++i) {
+                if (slots_[i].state != SlotState::sustained) continue;
+                if (keeper == total_voice_slots || slots_[i].start_seq > slots_[keeper].start_seq) keeper = i;
+            }
+        }
+        if (keeper == total_voice_slots) {
+            for (std::uint32_t i = 0; i < total_voice_slots; ++i) {
                 if (slots_[i].state != SlotState::released) continue;
                 if (keeper == total_voice_slots || slots_[i].amplitude > slots_[keeper].amplitude) keeper = i;
             }
         }
-        // Rebuild held stack from all currently held voices in start_seq order so releasing keys works cleanly.
+        // Rebuild held stack from physically held voices only so waiting keys never take pitch back.
         held_stack_size_ = 0;
         std::array<std::uint32_t, max_active_voices> held_indices{};
         std::size_t held_n = 0;
@@ -159,7 +174,8 @@ VoiceActionList VoiceAllocator::configure(PlayMode mode, std::int32_t voice_limi
         if (keeper < total_voice_slots) has_last_mono_pitch_ = true;
 
         for (std::uint32_t i = 0; i < total_voice_slots; ++i) {
-            if (i != keeper && (slots_[i].state == SlotState::held || slots_[i].state == SlotState::released)) {
+            if (i != keeper && (slots_[i].state == SlotState::held || slots_[i].state == SlotState::sustained ||
+                                slots_[i].state == SlotState::released)) {
                 transition_to_fade(i, out);
             }
         }
@@ -183,6 +199,14 @@ VoiceActionList VoiceAllocator::note_on(unsigned pitch, unsigned velocity, std::
     VoiceActionList out{};
 
     if (mode_ == PlayMode::poly) {
+        // Re-striking a pitch held only by the sustain pedal releases the waiting voice first.
+        for (std::uint32_t i = 0; i < total_voice_slots; ++i) {
+            if (slots_[i].state == SlotState::sustained && slots_[i].pitch == pitch) {
+                slots_[i].state = SlotState::released;
+                out.push(VoiceAction{VoiceActionKind::release, i, slots_[i].pitch, slots_[i].velocity,
+                                     slots_[i].occurrence, false});
+            }
+        }
         const auto limit = static_cast<std::uint32_t>(voice_limit_);
         if (active_count() >= limit) {
             const std::uint32_t victim = pick_poly_victim();
@@ -204,7 +228,7 @@ VoiceActionList VoiceAllocator::note_on(unsigned pitch, unsigned velocity, std::
         return out;
     }
 
-    // Mono or Legato mode: one active voice, last-note priority.
+    // Mono or Legato mode: one active voice, last-note priority (physically held keys only).
     const bool overlapping = held_stack_size_ > 0u;
     push_held_key(pitch, velocity, occurrence);
     const std::uint32_t mono_slot = find_mono_slot();
@@ -243,7 +267,7 @@ VoiceActionList VoiceAllocator::note_on(unsigned pitch, unsigned velocity, std::
         return out;
     }
 
-    // Non-overlapping note in Legato mode: if a released voice is still sounding, fade it over 64 frames.
+    // Non-overlapping note in Legato mode (including over a pedal-waiting or released voice): fade old and start fresh.
     if (mono_slot < total_voice_slots) transition_to_fade(mono_slot, out);
     std::uint32_t slot_idx = lowest_free_slot();
     if (slot_idx >= total_voice_slots) {
@@ -262,8 +286,12 @@ VoiceActionList VoiceAllocator::note_off(unsigned /*pitch*/, std::uint64_t occur
     if (mode_ == PlayMode::poly) {
         for (std::uint32_t i = 0; i < total_voice_slots; ++i) {
             if (slots_[i].state == SlotState::held && slots_[i].occurrence == occurrence) {
-                slots_[i].state = SlotState::released;
-                out.push(VoiceAction{VoiceActionKind::release, i, slots_[i].pitch, slots_[i].velocity, occurrence, false});
+                if (sustain_down_) {
+                    slots_[i].state = SlotState::sustained;
+                } else {
+                    slots_[i].state = SlotState::released;
+                    out.push(VoiceAction{VoiceActionKind::release, i, slots_[i].pitch, slots_[i].velocity, occurrence, false});
+                }
                 return out;
             }
         }
@@ -280,13 +308,17 @@ VoiceActionList VoiceAllocator::note_off(unsigned /*pitch*/, std::uint64_t occur
     if (mono_slot >= total_voice_slots) return out;
 
     if (held_stack_size_ == 0u) {
-        slots_[mono_slot].state = SlotState::released;
-        out.push(VoiceAction{VoiceActionKind::release, mono_slot, slots_[mono_slot].pitch, slots_[mono_slot].velocity,
-                             occurrence, false});
+        if (sustain_down_) {
+            slots_[mono_slot].state = SlotState::sustained;
+        } else {
+            slots_[mono_slot].state = SlotState::released;
+            out.push(VoiceAction{VoiceActionKind::release, mono_slot, slots_[mono_slot].pitch, slots_[mono_slot].velocity,
+                                 occurrence, false});
+        }
         return out;
     }
 
-    // Return to the most recent still-held note.
+    // Return to the most recent still-physically-held note.
     const HeldKey& next = held_stack_[held_stack_size_ - 1u];
     slots_[mono_slot].state = SlotState::held;
     slots_[mono_slot].pitch = next.pitch;
@@ -295,6 +327,22 @@ VoiceActionList VoiceAllocator::note_off(unsigned /*pitch*/, std::uint64_t occur
     slots_[mono_slot].start_seq = next_seq_++;
     const auto kind = mode_ == PlayMode::mono ? VoiceActionKind::retrigger_mono : VoiceActionKind::change_pitch;
     out.push(VoiceAction{kind, mono_slot, next.pitch, next.velocity, next.occurrence, true});
+    return out;
+}
+
+VoiceActionList VoiceAllocator::set_sustain(bool down) noexcept {
+    VoiceActionList out{};
+    if (down == sustain_down_) return out;
+    sustain_down_ = down;
+    if (!down) {
+        for (std::uint32_t i = 0; i < total_voice_slots; ++i) {
+            if (slots_[i].state == SlotState::sustained) {
+                slots_[i].state = SlotState::released;
+                out.push(VoiceAction{VoiceActionKind::release, i, slots_[i].pitch, slots_[i].velocity,
+                                     slots_[i].occurrence, false});
+            }
+        }
+    }
     return out;
 }
 

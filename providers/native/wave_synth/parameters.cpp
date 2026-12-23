@@ -84,6 +84,8 @@ constexpr std::array mod_source_choices{
     ParameterChoice{5, "Velocity"},
     ParameterChoice{6, "Key"},
     ParameterChoice{7, "Random"},
+    ParameterChoice{8, "Mod Wheel"},
+    ParameterChoice{9, "Pressure"},
 };
 
 constexpr std::array mod_target_choices{
@@ -121,7 +123,7 @@ constexpr std::int32_t val_pulse[]{3};
 constexpr std::int32_t val_user[]{4};
 constexpr std::int32_t val_unison_multi[]{2, 3, 4, 5, 6, 7, 8};
 constexpr std::int32_t val_filter_active[]{1, 2, 3, 4, 5};
-constexpr std::int32_t val_mod_active[]{1, 2, 3, 4, 5, 6, 7};
+constexpr std::int32_t val_mod_active[]{1, 2, 3, 4, 5, 6, 7, 8, 9};
 constexpr std::int32_t val_mono_legato[]{1, 2};
 
 struct ParameterTable {
@@ -256,7 +258,7 @@ void append_mod_slot(ParameterTable& t, int index) {
     const std::string_view source_id = t.intern(pfx + "source");
     const auto when_active = t.cond({{source_id, val_mod_active}});
 
-    t.add(pfx + "source", "Mod " + num + " Source", "", choice, 0, 7, 1, std::int32_t{0}, mod_source_choices, group,
+    t.add(pfx + "source", "Mod " + num + " Source", "", choice, 0, 9, 1, std::int32_t{0}, mod_source_choices, group,
           "Modulation source for matrix slot " + num, {}, false);
     t.add(pfx + "target", "Mod " + num + " Target", "", choice, 0, 19, 1, std::int32_t{14}, mod_target_choices, group,
           "Destination parameter modulated by matrix slot " + num, when_active, false);
@@ -324,7 +326,7 @@ ParameterTable build_table() {
     // Matrix (24 parameters)
     for (int i = 1; i <= 8; ++i) append_mod_slot(t, i);
 
-    // Voice (5 parameters)
+    // Voice (6 parameters)
     const auto when_poly = t.cond({{"play-mode", val_0}});
     const auto when_glide = t.cond({{"play-mode", val_mono_legato}});
     t.add("play-mode", "Play Mode", "", choice, 0, 2, 1, std::int32_t{0}, play_mode_choices, "Voice",
@@ -337,6 +339,8 @@ ParameterTable build_table() {
           "Global fine tuning offset of the synthesizer in cents");
     t.add("level", "Output Level", "dB", continuous, -60, 12, 0.1, -12.0, {}, "Voice",
           "Master output gain in decibels; -60 dB is exact silence");
+    t.add("bend-range", "Pitch Bend Range", "st", integer, 0, 48, 1, std::int32_t{2}, {}, "Voice",
+          "Semitones that a full pitch bend moves sounding notes up or down", {}, false, ParameterScale::linear);
 
     return t;
 }
@@ -456,6 +460,10 @@ bool apply_parameter(Patch& patch, std::size_t index, const ParameterValue& valu
     if (index == 109) {
         patch.level_db = static_cast<float>(std::get<double>(value));
         patch.output_gain = level_db_to_gain(patch.level_db);
+        return true;
+    }
+    if (index == 110) {
+        patch.bend_range = std::get<std::int32_t>(value);
         return true;
     }
     return false;

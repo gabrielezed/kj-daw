@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- INST-003 (#112): Wave Synth (`kj.wave-synth`) now responds to MIDI pitch bend (new `bend-range` parameter, 0 to 48 st, default 2), sustain pedal (CC 64), volume (CC 7) and expression (CC 11) with quadratic `(value / 127)²` scaling, plus mod wheel (CC 1) and channel pressure as modulation matrix sources, all smoothly ramped and split-invariant. Retained processor renders and WAV exports now preserve notes held past their written end by the sustain pedal along with their release tails.
+
 - INST-003 (#112, G4): Wave Synth (`kj.wave-synth`) now supports 1 to 8 custom user waves stored as 256 signed 16-bit points or 128 harmonics with amplitude and phase in a versioned opaque state. Added provider operations `wave-set-points`, `wave-set-harmonics`, `wave-set-phases`, `wave-copy`, `wave-set-count` (`devices.invoke`) and queries `wave-points`, `wave-harmonics` (`devices.query` / `kj-headless device-query`). Empty states keep the built-in Sine and Saw waves unchanged.
 
 - #146: KJ has an icon and a splash screen. The splash shows the current step, such as "Loading plug-ins 3 of 8", and gives way to the main window when the project is ready or KJ has a question. Projects are read and their plug-ins loaded outside the interface thread, so the window no longer freezes; File > Open shows the same progress in the window. Plug-ins that fail or are missing are named. Live requests get `busy` while a project opens.

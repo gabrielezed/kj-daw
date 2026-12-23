@@ -50,6 +50,7 @@ struct ScheduledEvent {
     unsigned velocity;
     std::uint64_t occurrence;
     bool on;
+    ProcessorEventKind kind{ProcessorEventKind::note};
 };
 
 std::pair<std::vector<float>, std::vector<float>> render_events(
@@ -69,7 +70,7 @@ std::pair<std::vector<float>, std::vector<float>> render_events(
         evs.clear();
         for (const auto& e : schedule) {
             if (e.frame >= pos && e.frame < pos + n)
-                evs.push_back(ProcessorEvent{static_cast<unsigned>(e.frame - pos), e.pitch, e.velocity, e.occurrence, e.on});
+                evs.push_back(ProcessorEvent{static_cast<unsigned>(e.frame - pos), e.pitch, e.velocity, e.occurrence, e.on, e.kind});
         }
         const Tick tick{static_cast<std::int64_t>(pos * 1920ull / rate)};
         proc->process({pos, tick, 120000, 4, 4, false, {}}, evs,
@@ -91,17 +92,22 @@ float max_stereo_diff(const std::pair<std::vector<float>, std::vector<float>>& a
     return d;
 }
 
-TEST_CASE("Every one of the 110 Wave Synth parameters audibly changes the output when active",
+TEST_CASE("Every one of the 111 Wave Synth parameters audibly changes the output when active",
           "[unit][audio][wave-synth]") {
     const auto catalog = make_application_devices();
     const auto& provider = native::wave_synth();
     REQUIRE(catalog.find("kj.wave-synth") != nullptr);
-    REQUIRE(provider.parameters.size() == 110u);
+    REQUIRE(provider.parameters.size() == 111u);
 
     constexpr unsigned rate = 48000;
     constexpr std::uint64_t frames = 6400; // ~133 ms
     const std::vector<ScheduledEvent> default_notes{
         {0, 60, 90, 1, true},
+        {2400, 60, 0, 1, false},
+    };
+    const std::vector<ScheduledEvent> bend_notes{
+        {0, 60, 90, 1, true},
+        {400, 0, 16383, 0, false, ProcessorEventKind::pitch_bend},
         {2400, 60, 0, 1, false},
     };
     const std::vector<ScheduledEvent> poly_notes{
@@ -283,8 +289,11 @@ TEST_CASE("Every one of the 110 Wave Synth parameters audibly changes the output
             alt = 50.0;
         } else if (id == "level") {
             alt = -18.0;
+        } else if (id == "bend-range") {
+            notes = &bend_notes;
+            alt = std::int32_t{12};
         } else {
-            FAIL("Unhandled parameter in all-110 audibility test: " << id);
+            FAIL("Unhandled parameter in all-111 audibility test: " << id);
         }
 
         auto modified = base;
@@ -297,7 +306,7 @@ TEST_CASE("Every one of the 110 Wave Synth parameters audibly changes the output
         CHECK(diff > 1e-4f);
         ++tested;
     }
-    CHECK(tested == 110u);
+    CHECK(tested == 111u);
 }
 
 TEST_CASE("Wave Synth phase modulation works with level=0 modulator and documents PM aliasing",
@@ -550,9 +559,49 @@ TEST_CASE("Wave Synth phase modulation does not depend on what the stack held", 
     const auto clean_user = render_user(false);
     CHECK(std::ranges::any_of(clean_user, [](float x) { return x != 0.0f; }));
     CHECK((clean_user == render_user(true)));
+
+    // Also test MIDI controls (pitch bend, mod wheel, pressure, CC 7, CC 11, CC 64) against leftover stack NaNs.
+    auto ctrl_state = catalog.effective(state);
+    set_param(ctrl_state, "bend-range", std::int32_t{7});
+    set_param(ctrl_state, "filter-cutoff", 1600.0);
+    set_param(ctrl_state, "mod1-source", std::int32_t{8}); // Mod Wheel
+    set_param(ctrl_state, "mod1-target", std::int32_t{14}); // Filter cutoff
+    set_param(ctrl_state, "mod1-amount", 60.0);
+    set_param(ctrl_state, "mod2-source", std::int32_t{9}); // Pressure
+    set_param(ctrl_state, "mod2-target", std::int32_t{15}); // Filter resonance
+    set_param(ctrl_state, "mod2-amount", 50.0);
+    const auto render_ctrl = [&](bool dirty_stack) {
+        auto processor = provider.create_processor(catalog.effective(ctrl_state), {48000, 256, 2, true});
+        processor->prepare({});
+        processor->activate();
+        std::vector<float> left(2048), right(2048);
+        for (std::size_t at = 0; at < left.size(); at += 64) {
+            std::vector<ProcessorEvent> events;
+            if (at == 0) {
+                events.push_back({0, 64, 127, 0, false, ProcessorEventKind::controller});
+                events.push_back({0, 55, 110, 1, true, ProcessorEventKind::note});
+            }
+            if (at == 128) {
+                events.push_back({10, 0, 14000, 0, false, ProcessorEventKind::pitch_bend});
+                events.push_back({12, 1, 96, 0, false, ProcessorEventKind::controller});
+                events.push_back({14, 0, 88, 0, false, ProcessorEventKind::pressure});
+                events.push_back({16, 7, 100, 0, false, ProcessorEventKind::controller});
+                events.push_back({18, 11, 110, 0, false, ProcessorEventKind::controller});
+            }
+            if (at == 512) events.push_back({0, 55, 0, 1, false, ProcessorEventKind::note});
+            if (at == 1024) events.push_back({0, 64, 0, 0, false, ProcessorEventKind::controller});
+            if (dirty_stack) dirty();
+            processor->process({at, Tick{0}, 120000, 4, 4, false, {}}, events, std::span(left).subspan(at, 64),
+                               std::span(right).subspan(at, 64));
+        }
+        return left;
+    };
+    const auto clean_ctrl = render_ctrl(false);
+    CHECK(std::ranges::any_of(clean_ctrl, [](float x) { return x != 0.0f; }));
+    CHECK((clean_ctrl == render_ctrl(true)));
 }
 
-TEST_CASE("Wave Synth deliver() accepts all 109 parameters, rejects amp-release, smooths clicks and handles 2 writers",
+TEST_CASE("Wave Synth deliver() accepts all 110 parameters, rejects amp-release, smooths clicks and handles 2 writers",
           "[unit][audio][wave-synth]") {
     const auto catalog = make_application_devices();
     const auto& provider = native::wave_synth();
@@ -583,7 +632,7 @@ TEST_CASE("Wave Synth deliver() accepts all 109 parameters, rejects amp-release,
             ++accepted;
         }
     }
-    CHECK(accepted == 109);
+    CHECK(accepted == 110);
 
     // Re-apply test baseline and verify click-free live changes (level, cutoff, pan, wave, filter-type, mode)
     proc->deliver("osc1-wave", std::int32_t{0});
@@ -711,7 +760,7 @@ TEST_CASE("Wave Synth save, reopen, undo and candidate render work through publi
     CHECK(redone.project->tracks.front().instrument == committed.state.project->tracks.front().instrument);
 }
 
-TEST_CASE("Wave Synth follows automation in real units and ignores MIDI controls it does not map",
+TEST_CASE("Wave Synth follows automation in real units and maps supported MIDI controls",
           "[contract][audio][wave-synth]") {
     const auto catalog = make_application_devices();
     Session session(Project{"Wave Synth lanes", 120'000, 1, {}}, catalog);
@@ -736,7 +785,14 @@ TEST_CASE("Wave Synth follows automation in real units and ignores MIDI controls
     const auto open = render();
     REQUIRE(open.size() > 2 * 48'000);
 
-    edit("sources.set-control " + source + " \"pitch-bend\" 0:0,480:4096\nsources.set-control " + source + " \"cc1\" 0:10,960:90\n");
+    // Unmapped controllers and an unrouted mod wheel do not change the sound.
+    edit("sources.set-control " + source + " \"cc20\" 0:10,960:90\nsources.set-control " + source + " \"cc1\" 0:10,960:90\n");
+    CHECK(render() == open);
+
+    // Pitch bend acts directly on pitch.
+    edit("sources.set-control " + source + " \"pitch-bend\" 0:0,480:4096\n");
+    CHECK(render() != open);
+    session.undo(session.snapshot().revision);
     CHECK(render() == open);
 
     edit("devices.set-parameter " + track + " \"filter-cutoff\" \"200hz\"\n");

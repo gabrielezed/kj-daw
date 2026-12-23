@@ -1,6 +1,6 @@
 # Wave Synth
 
-The application composition root registers `kj.wave-synth` at provider schema 1 ([specification](../specifications/18-wave-synth.md)). Wave Synth is a general-purpose polyphonic wavetable synthesizer implemented as a stereo `RetainedProcessor` ([ADR-021](../decisions/0021-retained-processors.md)). It depends only on `kj_device_contracts` and exposes 110 descriptor-backed parameters across oscillators, phase modulation, sub, noise, multimode filter, envelopes, LFOs, an 8-slot modulation matrix and voice settings.
+The application composition root registers `kj.wave-synth` at provider schema 1 ([specification](../specifications/18-wave-synth.md)). Wave Synth is a general-purpose polyphonic wavetable synthesizer implemented as a stereo `RetainedProcessor` ([ADR-021](../decisions/0021-retained-processors.md)). It depends only on `kj_device_contracts` and exposes 111 descriptor-backed parameters across oscillators, phase modulation, sub, noise, multimode filter, envelopes, LFOs, an 8-slot modulation matrix and voice settings.
 
 ## Signal path and DSP
 
@@ -11,7 +11,8 @@ Each voice renders in order **Osc 3 → Osc 2 → Osc 1** so modulators precede 
 - **Sub and noise**: mono, centered (`1 / sqrt(2)` per side). Sub plays Sine or Square at `−1` or `−2` octaves and can bypass drive and filter (`sub-direct`). Noise uses a deterministic `(start_frame, pitch)`-seeded generator with a one-pole low-pass tone (`noise-color`).
 - **Drive and filter**: Padé waveshaper `x(27 + x²) / (27 + 9x²)` clamped to ±3 (0–24 dB, bypassed at 0 dB) into a trapezoidal SVF (`Off`, `Low 12`, `Low 24`, `Band 12` with unity peak gain, `High 12`, `Notch`). Cutoff is capped at 45 % of the sample rate; resonance maps logarithmically to Q 0.5–20 without self-oscillation. Key tracking around C4 and `filter-envelope` (Env 2) add in semitones.
 - **Envelopes and LFOs**: three closed-form exponential ADSR envelopes (`amp`, `env2`, `env3`, 16-frame minimum segment, release from current value to exact zero; zero sustain ends the voice after decay). `amp-velocity` scales amplitude by `1 − s + s × velocity / 127`. Two LFOs (`lfo1`, `lfo2`) with 6 shapes (`Sine`, `Triangle`, `Ramp up`, `Ramp down`, `Square`, `Random`), free rate (0.01–40 Hz) or 18 tempo divisions (`4 bars` to `1/32T`), per-note fade-in or shared phase anchored to frame/tick.
-- **Modulation matrix (`mod1`–`mod8`)**: sources `Off`, `Env 2`, `Env 3`, `LFO 1`, `LFO 2`, `Velocity` (0..1), `Key` (`(pitch − 60) / 60`), `Random` (−1..1); 20 targets covering pitch, oscillator levels/shapes, detune, PM depths, cutoff (±60 st), resonance, pan, amplitude and LFO rates (±4 octaves). Multiple slots targeting the same destination sum and clamp to the target range.
+- **Modulation matrix (`mod1`–`mod8`)**: sources `Off`, `Env 2`, `Env 3`, `LFO 1`, `LFO 2`, `Velocity` (0..1), `Key` (`(pitch − 60) / 60`), `Random` (−1..1), `Mod Wheel` (CC 1, 0..1) and `Pressure` (0..1); 20 targets covering pitch, oscillator levels/shapes, detune, PM depths, cutoff (±60 st), resonance, pan, amplitude and LFO rates (±4 octaves). Multiple slots targeting the same destination sum and clamp to the target range.
+- **MIDI controls**: pitch bend moves every sounding voice directly by `bend-range` (0–48 st, default 2). Sustain pedal (CC 64, down from 64 up) defers note-offs until pedal rise, releases a waiting voice on same-pitch re-strike, and never lets a waiting key reclaim pitch from a held key in Mono/Legato. Volume (CC 7) and expression (CC 11) each scale output level by `(value / 127)²`. Every continuous controller ramps smoothly over 64 frames (4 ticks) in a split-invariant way; `reset()` returns all controls to rest.
 - **Voice modes**: `Poly` (1–32 voices + 8 spare 64-frame stealing fade slots), `Mono` (last-note priority, retrigger from current envelope value, glide on every note) and `Legato` (overlapping notes glide without restarting envelopes or phase). Output `level` spans −60 dB (exact silence) to +12 dB.
 
 ## Phase modulation aliasing
@@ -29,7 +30,7 @@ High carrier/modulator frequencies with non-sinusoidal waveforms and high PM ind
 
 ## Programmatic workflow
 
-Assign the instrument with `devices.assign-instrument TRACK "kj.wave-synth"` and configure any subset of its 110 parameters with `devices.set-parameter` in physical units (Hz, ms, st, ct, %, dB, deg; percentage levels convert internally as `(percent / 100)²`). Edit custom user waves via `devices.invoke` (`wave-set-points`, `wave-set-harmonics`, `wave-set-phases`, `wave-copy`, `wave-set-count`) and inspect them via `devices.query` / `kj-headless device-query` (`wave-points`, `wave-harmonics`). Table building removes DC, normalizes peak amplitude, turns silent or constant waves into exact silence, and runs in `prepare()` only. Discovery (`discover-routing` / `kj_discover_operations`) publishes every parameter's description, group, choices, `activeWhen` conditions, `automatable` status, `scale` and provider operations. Preview, commit, candidate render, undo/redo and save/reopen work identically to other native instruments.
+Assign the instrument with `devices.assign-instrument TRACK "kj.wave-synth"` and configure any subset of its 111 parameters with `devices.set-parameter` in physical units (Hz, ms, st, ct, %, dB, deg; percentage levels convert internally as `(percent / 100)²`). Edit custom user waves via `devices.invoke` (`wave-set-points`, `wave-set-harmonics`, `wave-set-phases`, `wave-copy`, `wave-set-count`) and inspect them via `devices.query` / `kj-headless device-query` (`wave-points`, `wave-harmonics`). Table building removes DC, normalizes peak amplitude, turns silent or constant waves into exact silence, and runs in `prepare()` only. Discovery (`discover-routing` / `kj_discover_operations`) publishes every parameter's description, group, choices, `activeWhen` conditions, `automatable` status, `scale` and provider operations. Preview, commit, candidate render, undo/redo and save/reopen work identically to other native instruments.
 
 See `tests/fixtures/wave-synth-showcase.kj` for a four-track arrangement (Bass, Pad, Pluck and Lead) built entirely through public operations.
 
@@ -38,6 +39,5 @@ See `tests/fixtures/wave-synth-showcase.kj` for a four-track arrangement (Bass, 
 - Editing a note while playing restarts the retained instrument and cuts sounding notes (H3).
 - Turning a knob in the desktop generic editor is heard on release (H6).
 - Lanes drive every continuous parameter except the releases, once per host block (H4b).
-- Pitch bend, the sustain pedal and other MIDI controllers are ignored.
 - At most 16 tracks can host retained instruments simultaneously (H5).
 - Factory patches (`load-patch`, G5), dedicated desktop panel (G6) and SSE2 optimization (A3) remain open.

@@ -46,7 +46,7 @@ std::vector<std::string> expected_section_5_ids() {
         for (const char* suffix : {"source", "target", "amount"})
             ids.push_back(p + suffix);
     }
-    for (const char* id : {"play-mode", "voices", "glide", "tune", "level"})
+    for (const char* id : {"play-mode", "voices", "glide", "tune", "level", "bend-range"})
         ids.emplace_back(id);
     return ids;
 }
@@ -88,8 +88,8 @@ TEST_CASE("Wave Synth declares exact section 5 descriptors, valid defaults and c
     REQUIRE(provider.validate != nullptr);
 
     const auto expected = expected_section_5_ids();
-    REQUIRE(expected.size() == 110u);
-    REQUIRE(provider.parameters.size() == 110u);
+    REQUIRE(expected.size() == 111u);
+    REQUIRE(provider.parameters.size() == 111u);
 
     std::set<std::string> actual_set;
     std::vector<std::string> actual_order;
@@ -98,7 +98,7 @@ TEST_CASE("Wave Synth declares exact section 5 descriptors, valid defaults and c
         actual_order.emplace_back(p.id);
     }
     CHECK(actual_order == expected);
-    CHECK(actual_set.size() == 110u);
+    CHECK(actual_set.size() == 111u);
 
     for (const auto& p : provider.parameters) {
         INFO("parameter: " << std::string(p.id));
@@ -219,6 +219,7 @@ TEST_CASE("Wave Synth Patch converts defaults, minimums and maximums accurately"
         CHECK(p.tune_ct == Catch::Approx(0.0f));
         CHECK(p.level_db == Catch::Approx(-12.0f));
         CHECK(p.output_gain == Catch::Approx(std::pow(10.0f, -12.0f / 20.0f)));
+        CHECK(p.bend_range == 2);
     }
 
     // Minimums
@@ -289,6 +290,7 @@ TEST_CASE("Wave Synth Patch converts defaults, minimums and maximums accurately"
         CHECK(p.tune_ct == Catch::Approx(-100.0f));
         CHECK(p.level_db == Catch::Approx(-60.0f));
         CHECK(p.output_gain == 0.0f);
+        CHECK(p.bend_range == 0);
     }
 
     // Maximums
@@ -348,7 +350,7 @@ TEST_CASE("Wave Synth Patch converts defaults, minimums and maximums accurately"
             CHECK(p.lfo[i].fade_ms == Catch::Approx(5000.0f));
         }
         for (std::size_t i = 0; i < 8; ++i) {
-            CHECK(p.mod[i].source == ModSource::random);
+            CHECK(p.mod[i].source == ModSource::pressure);
             CHECK(p.mod[i].target == ModTarget::lfo2_rate);
             CHECK(p.mod[i].amount == Catch::Approx(1.0f));
         }
@@ -359,6 +361,7 @@ TEST_CASE("Wave Synth Patch converts defaults, minimums and maximums accurately"
         CHECK(p.tune_ct == Catch::Approx(100.0f));
         CHECK(p.level_db == Catch::Approx(12.0f));
         CHECK(p.output_gain == Catch::Approx(std::pow(10.0f, 12.0f / 20.0f)));
+        CHECK(p.bend_range == 48);
     }
 
     // Percentage level quadratic curve at 50% -> 0.25 amplitude, PM at 50% -> 0.5 cycles
