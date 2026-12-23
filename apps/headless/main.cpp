@@ -3,7 +3,7 @@
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
 #include <kj/listening.hpp>
-#include <kj/sample_notes.hpp>
+#include <kj/audio_jobs.hpp>
 #include <kj/mix_graph.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
@@ -51,7 +51,7 @@ constexpr auto usage =
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
     "kj-headless item-levels PROJECT\n"
-    "kj-headless asset-notes PROJECT ASSET_ID [START_FRAME END_FRAME]\n"
+    "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME]\n"
     "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
@@ -427,12 +427,12 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 2 && op == "item-levels") {
         write_project_item_levels(std::cout, load_project(path(args[1])));
         std::cout << '\n';
-    } else if (op == "asset-notes" && (size == 3 || size == 5)) {
+    } else if (op == "analyze-asset" && (size == 3 || size == 5)) {
         const auto content = available_asset(load_project(path(args[1])), {number(args[2])});
         const auto& media = content->metadata();
         const auto range = size == 5 ? FrameRange{number(args[3]), number(args[4])} : FrameRange{0, media.frames};
         std::cout << std::setprecision(10);
-        write_sample_notes(std::cout, detect_sample_notes(content->samples(), media.rate, media.channels, range));
+        write_sample_analysis(std::cout, analyze_sample({content->samples(), media.rate, media.channels, range}));
         std::cout << '\n';
     } else if ((size == 5 && op == "device-query") || (size == 6 && op == "insert-query")) {
         const bool insert = op == "insert-query";

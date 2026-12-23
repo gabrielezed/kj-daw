@@ -1,4 +1,5 @@
 #include <kj/native/sampler.hpp>
+#include <kj/sample_analysis.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -116,6 +117,7 @@ bool flag(const DeviceState& state, std::string_view id) {
 // Schema 3 stores interior boundaries as little-endian billionths of the selected region.
 // An empty blob retains exact integer division for historical equal slices.
 constexpr std::uint32_t scale = 1'000'000'000;
+constexpr std::size_t most_slices = 64;
 using Cuts = std::vector<std::uint32_t>;
 Cuts boundaries(const DeviceState& state) {
     const auto count = static_cast<unsigned>(integral(state, "slices"));
@@ -166,6 +168,44 @@ DeviceState clear_markers(const DeviceOperationContext& context) {
     auto state = context.state;
     state.opaque = {};
     return state;
+}
+DeviceState add_marker(const DeviceOperationContext& context) {
+    auto cuts = boundaries(context.state);
+    if (cuts.size() > most_slices) throw Error(ErrorCode::limit, "The region already has 64 slices");
+    const auto cut = static_cast<std::uint32_t>(std::llround(std::get<double>(context.arguments[0].value) * 1e7));
+    const auto next = std::ranges::lower_bound(cuts, cut);
+    if (next == cuts.end() || *next == cut) throw Error(ErrorCode::invalid, "A slice already starts or ends here");
+    cuts.insert(next, cut);
+    return marked(context.state, cuts);
+}
+DeviceState remove_marker(const DeviceOperationContext& context) {
+    auto cuts = boundaries(context.state);
+    cuts.erase(cuts.begin() + static_cast<std::ptrdiff_t>(marker_index(context)));
+    return marked(context.state, cuts);
+}
+DeviceState join_slices(const DeviceOperationContext& context) { return marked(context.state, {0, scale}); }
+
+// Slice boundaries as fractions of the whole sample, for editors that draw them over the waveform.
+std::vector<double> read_divisions(const DeviceState& state) {
+    const auto start = real(state, "start") / 100, length = real(state, "end") / 100 - start;
+    std::vector<double> result;
+    const auto cuts = boundaries(state);
+    for (std::size_t i = 1; i + 1 < cuts.size(); ++i) result.push_back(start + length * cuts[i] / scale);
+    return result;
+}
+std::vector<DeviceInvocation> write_divisions(const DeviceState& state, std::span<const double> divisions) {
+    const auto start = real(state, "start") / 100, length = real(state, "end") / 100 - start;
+    std::vector<DeviceInvocation> result{{"join-slices", {}}};
+    std::vector<std::uint32_t> cuts;
+    for (const auto division : divisions) {
+        const auto place = (division - start) / length;
+        if (!(place > 0 && place < 1)) continue; // Outside the played region.
+        const auto cut = static_cast<std::uint32_t>(std::llround(place * scale));
+        if (cut == 0 || cut == scale || std::ranges::find(cuts, cut) != cuts.end()) continue;
+        cuts.push_back(cut);
+        result.push_back({"add-marker", {{"position", cut / 1e7}}});
+    }
+    return result;
 }
 void validate_bounds(const DeviceState& state) {
     (void)boundaries(state);
@@ -528,7 +568,8 @@ constexpr std::array detected{
     ParameterDescriptor{"confidence", "Confidence", "%", ParameterKind::continuous, 0, 100, 0.01, 0.0},
 };
 constexpr std::string_view needs_pitch = "A sample is assigned and its played region holds a stable pitch";
-DeviceState detect_slices(const DeviceOperationContext& context) {
+// The part of the bound sample that the operations below read.
+SampleView played_region(const DeviceOperationContext& context) {
     if (context.audio.size() != 1) throw Error(ErrorCode::missing, "Assign an available sample");
     const auto& source = context.audio.front();
     const auto frames = static_cast<std::uint64_t>(source.samples.size() / source.channels);
@@ -536,17 +577,69 @@ DeviceState detect_slices(const DeviceOperationContext& context) {
     const auto begin = std::min(frame_at(frames, real(context.state, "start"), false), frames - 1);
     const auto end = std::clamp(frame_at(frames, real(context.state, "end"), true), begin + 1, frames);
     if (end - begin > std::uint64_t{source.rate} * 120)
-        throw Error(ErrorCode::limit, "Select at most 120 seconds for slicing");
+        throw Error(ErrorCode::limit, "Select at most 120 seconds of the sample");
+    return {source.samples, source.rate, source.channels, {begin, end}};
+}
+
+DeviceState slice_phrases(const DeviceOperationContext& context) {
+    const auto source = played_region(context);
+    const auto [begin, end] = source.range;
+    auto found = detect_sample_phrases(source, std::get<std::int32_t>(context.arguments[0].value) / 1000.0).cuts;
+    if (found.empty()) throw Error(ErrorCode::invalid, "No pause of this length separates two phrases");
+    // With more phrases than slices, the shortest pauses stay inside a slice.
+    if (found.size() >= most_slices) {
+        std::ranges::stable_sort(found, std::ranges::greater{}, &SampleCut::strength);
+        found.resize(most_slices - 1);
+        std::ranges::sort(found, {}, &SampleCut::frame);
+    }
+    Cuts cuts{0};
+    for (const auto& cut : found)
+        cuts.push_back(static_cast<std::uint32_t>(((cut.frame - begin) * scale + (end - begin) / 2) / (end - begin)));
+    cuts.push_back(scale);
+    return marked(context.state, cuts);
+}
+
+struct KeyMatch {
+    SampleKeys keys;
+    SampleTransposition move;
+};
+KeyMatch match_target(const DeviceOperationContext& context) {
+    const auto keys = detect_sample_keys(played_region(context));
+    const auto move = suggest_transposition(keys, std::get<std::int32_t>(context.arguments[0].value),
+                                            static_cast<SampleScale>(std::get<std::int32_t>(context.arguments[1].value)));
+    if (!move) throw Error(ErrorCode::invalid, "The played region has no clear key");
+    return {keys, *move};
+}
+std::vector<DeviceParameter> suggest_transpose(const DeviceOperationContext& context) {
+    const auto [keys, move] = match_target(context);
+    const auto& key = keys.candidates.front();
+    return {{"key", key.tonic}, {"scale", static_cast<std::int32_t>(key.scale)}, {"ambiguous", keys.ambiguous},
+            {"semitones", move.semitones}, {"cents", static_cast<std::int32_t>(std::lround(move.cents))},
+            {"score", move.score}, {"original", move.original}};
+}
+DeviceState match_key(const DeviceOperationContext& context) {
+    const auto move = match_target(context).move;
+    auto state = context.state;
+    for (auto& parameter : state.parameters) {
+        if (parameter.id == "tune") parameter.value = move.semitones;
+        if (parameter.id == "fine") parameter.value = static_cast<std::int32_t>(std::lround(move.cents));
+    }
+    return state;
+}
+
+DeviceState detect_slices(const DeviceOperationContext& context) {
+    const auto source = played_region(context);
+    const auto [begin, end] = source.range;
     const auto gap = std::max(1u, source.rate / 40);
     const auto decay = std::exp(-25.0 / source.rate);
     const auto threshold = std::get<double>(context.arguments[0].value);
     Cuts cuts{0};
     double envelope = 0;
     auto last = begin;
-    for (auto i = begin; i + gap < end && cuts.size() < 64; ++i) {
+    for (auto i = begin; i + gap < end && cuts.size() < most_slices; ++i) {
         double peak = 0;
         for (unsigned c = 0; c < source.channels; ++c)
-            peak = std::max(peak, std::abs(static_cast<double>(source.samples[i * source.channels + c])));
+            peak = std::max(peak, std::abs(static_cast<double>(source.interleaved[i * source.channels + c])));
         if (i - last >= gap && peak >= threshold && peak > 2 * envelope) {
             cuts.push_back(static_cast<std::uint32_t>(((i - begin) * scale + (end - begin) / 2) / (end - begin)));
             last = i;
@@ -563,6 +656,28 @@ constexpr std::array marker_args{marker};
 constexpr std::array edit_args{marker, position};
 constexpr std::array marker_results{position, ParameterDescriptor{"custom", "Custom Markers", "", ParameterKind::boolean, 0, 1, 1, false}};
 constexpr std::array detection_args{ParameterDescriptor{"threshold", "Minimum Peak", "", ParameterKind::continuous, .001, 1, .001, .1}};
+constexpr std::array place_args{position};
+constexpr std::array phrase_args{ParameterDescriptor{"pause", "Shortest Pause", "ms", ParameterKind::integer, 30, 2000, 1, std::int32_t{150}}};
+constexpr std::array tonics{ParameterChoice{0, "C"}, ParameterChoice{1, "C#"}, ParameterChoice{2, "D"}, ParameterChoice{3, "D#"},
+                            ParameterChoice{4, "E"}, ParameterChoice{5, "F"}, ParameterChoice{6, "F#"}, ParameterChoice{7, "G"},
+                            ParameterChoice{8, "G#"}, ParameterChoice{9, "A"}, ParameterChoice{10, "A#"}, ParameterChoice{11, "B"}};
+constexpr std::array scales{ParameterChoice{0, "Major"}, ParameterChoice{1, "Minor"}};
+constexpr ParameterDescriptor key_of(std::string_view label) {
+    return {"key", label, "", ParameterKind::choice, 0, 11, 1, std::int32_t{0}, tonics};
+}
+constexpr ParameterDescriptor scale_of(std::string_view label) {
+    return {"scale", label, "", ParameterKind::choice, 0, 1, 1, std::int32_t{0}, scales};
+}
+constexpr std::array key_args{key_of("Target Key"), scale_of("Target Scale")};
+constexpr std::array key_results{
+    key_of("Likely Key"), scale_of("Likely Scale"),
+    ParameterDescriptor{"ambiguous", "Other Keys Fit", "", ParameterKind::boolean, 0, 1, 1, false},
+    ParameterDescriptor{"semitones", "Transpose", "st", ParameterKind::integer, -6, 6, 1, std::int32_t{0}},
+    ParameterDescriptor{"cents", "Fine Tune", "ct", ParameterKind::integer, -50, 50, 1, std::int32_t{0}},
+    ParameterDescriptor{"score", "Fit After", "", ParameterKind::continuous, 0, 100, .01, 0.},
+    ParameterDescriptor{"original", "Fit Before", "", ParameterKind::continuous, 0, 100, .01, 0.},
+};
+constexpr std::string_view needs_key = "A sample is assigned and its played region of at most 120 seconds has pitched sound";
 constexpr std::array operations{
     DeviceOperation{"slice-marker", "Slice Marker", "Reads a boundary as percent of the selected region in source order",
                     DeviceOperationKind::query, marker_args, marker_results, "Index from 1 through Slices minus one", false, nullptr, read_marker},
@@ -570,13 +685,27 @@ constexpr std::array operations{
                     DeviceOperationKind::mutation, edit_args, {}, "Index from 1 through Slices minus one", false, edit_marker},
     DeviceOperation{"clear-markers", "Clear Markers", "Restores equal divisions with the same slice count",
                     DeviceOperationKind::mutation, {}, {}, {}, false, clear_markers},
+    DeviceOperation{"add-marker", "Add Marker", "Splits the slice at a percent of the selected region in source order",
+                    DeviceOperationKind::mutation, place_args, {}, "At most 64 slices", false, add_marker},
+    DeviceOperation{"remove-marker", "Remove Marker", "Joins the two slices beside a boundary",
+                    DeviceOperationKind::mutation, marker_args, {}, "Index from 1 through Slices minus one", false, remove_marker},
+    DeviceOperation{"join-slices", "Join Slices", "Removes every boundary, so the region plays as one slice",
+                    DeviceOperationKind::mutation, {}, {}, {}, false, join_slices},
+    DeviceOperation{"slice-phrases", "Slice Phrases",
+                    "Starts a slice at each phrase, after a pause at least this long. Slices play on consecutive keys from Root Note",
+                    DeviceOperationKind::mutation, phrase_args, {}, "Assigned region of at most 120 seconds with a pause", true, slice_phrases},
     DeviceOperation{"detect-slices", "Detect Slices", "Sets up to 64 slices from peak rises at least 25 ms apart",
                     DeviceOperationKind::mutation, detection_args, {}, "Assigned region of at most 120 seconds", true, detect_slices},
     DeviceOperation{"detect-root", "Detect Root", "Estimates the pitch of the played region as a note and cent offset",
                     DeviceOperationKind::query, {}, detected, needs_pitch, true, nullptr, detect_root_query},
     DeviceOperation{"match-root", "Match Root",
                     "Sets Root Note and Fine Tune so that the played region sounds at the key it was recorded at",
-                    DeviceOperationKind::mutation, {}, {}, needs_pitch, true, match_root},
+                    DeviceOperationKind::mutation, {}, {}, needs_pitch, true, match_root, nullptr, true},
+    DeviceOperation{"suggest-transpose", "Suggest Transpose",
+                    "Finds the smallest pitch change that makes the played region fit a key. The likely key is an estimate",
+                    DeviceOperationKind::query, key_args, key_results, needs_key, true, nullptr, suggest_transpose},
+    DeviceOperation{"match-key", "Match Key", "Sets Transpose and Fine Tune to the change that Suggest Transpose finds",
+                    DeviceOperationKind::mutation, key_args, {}, needs_key, true, match_key, nullptr, true},
 };
 
 } // namespace
@@ -584,7 +713,8 @@ constexpr std::array operations{
 const InstrumentProvider& sampler() {
     static const InstrumentProvider provider{"kj.sampler", "Sampler", schema, parameters, nullptr, validate_bounds,
                                              migrate, audio, prepare, device_max_tail_seconds, {}, {}, {}, {}, {}, {},
-                                             {}, operations, false, 2, nullptr, false, true};
+                                             {}, operations, false, 2, nullptr, false, true,
+                                             SourceDivisions{"sample", "Slices", most_slices - 1, read_divisions, write_divisions}};
     return provider;
 }
 

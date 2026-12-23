@@ -431,6 +431,100 @@ TEST_CASE("Sampler root detection is a provider-declared query and mutation", "[
     CHECK(*session.undo(committed.state.revision).project == *before.project);
 }
 
+// ADR-062: phrases, keys and hand-placed cuts reach the Sampler through declared operations.
+TEST_CASE("The Sampler cuts phrases onto keys and moves a sample to a key", "[contract][coverage][sampler]") {
+    const auto& catalog = application();
+    constexpr unsigned rate = 16'000;
+    // Two phrases of a C major melody, 20 cents sharp, with half a second between them.
+    const std::vector<double> steps{0, 4, 7, 9, 7, 5, 4, 2, 0};
+    std::vector<float> samples(rate * 5);
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const auto first = static_cast<std::size_t>((0.4 * static_cast<double>(i) + (i > 4 ? 0.5 : 0)) * rate);
+        const auto hz = 440 * std::exp2((60.2 + steps[i] - 69) / 12);
+        for (std::size_t f = 0; f < rate * 2 / 5; ++f) {
+            const auto t = static_cast<double>(f) / rate, phase = 2 * 3.141592653589793 * hz * t;
+            samples[first + f] = static_cast<float>(0.3 * std::min({1.0, t / 0.005, (0.4 - t) / 0.01}) * (std::sin(phase) + std::sin(2 * phase) / 2));
+        }
+    }
+    Session session(Project{"Phrases", 120'000, 1, {}}, catalog);
+    const Command admit[]{AdmitAudioAsset{"Melody", AssetMedia::create(rate, 1, std::move(samples))}};
+    const auto asset = session.commit(0, admit).created_assets.front();
+    const auto setup = session.commit(1, batch("tracks.add \"Sampler\"\n"));
+    const TrackId track{setup.created.front()};
+    const auto t = std::to_string(track.value);
+    auto revision = session.commit(setup.state.revision, batch("devices.assign-instrument " + t + " \"kj.sampler\"\ndevices.bind-audio " +
+                                                               t + " \"sample\" " + std::to_string(asset.value) + "\n")).state.revision;
+    const auto state = [&] { return catalog.effective(track_named(*session.snapshot().project, "Sampler").instrument); };
+    const auto invoke = [&](const std::string& operation, const std::string& arguments) {
+        const auto edit = batch("devices.invoke " + t + " \"" + operation + "\" \"" + arguments + "\"\n");
+        const auto candidate = session.preview(revision, edit);
+        const auto committed = session.commit(revision, edit);
+        CHECK(*candidate.state.project == *committed.state.project);
+        revision = committed.state.revision;
+    };
+    const auto query = [&](std::string_view operation, std::string_view arguments) {
+        std::ostringstream out;
+        write_device_query(out, *session.snapshot().project, catalog, track.value, 0, operation, arguments);
+        return out.str();
+    };
+    const auto original = session.snapshot().project;
+
+    invoke("slice-phrases", "none");
+    CHECK(*device_value(state(), "slices") == ParameterValue{std::int32_t{2}});
+    const auto marker = query("slice-marker", "index=i:1");
+    INFO(marker);
+    const std::string prefix = "{\"operation\":\"slice-marker\",\"results\":{\"position\":";
+    REQUIRE(marker.starts_with(prefix));
+    CHECK(std::abs(std::stod(marker.substr(prefix.size())) - 50) < 0.5); // The second phrase starts at 2.5 of 5 seconds.
+    CHECK_THROWS_AS(session.preview(revision, batch("devices.invoke " + t + " \"slice-phrases\" \"pause=i:600\"\n")), Error);
+
+    // Hand edits: split, refuse a second cut in the same place, join.
+    invoke("add-marker", "position=f:25");
+    CHECK(*device_value(state(), "slices") == ParameterValue{std::int32_t{3}});
+    CHECK_THROWS_AS(session.preview(revision, batch("devices.invoke " + t + " \"add-marker\" \"position=f:25\"\n")), Error);
+    CHECK_THROWS_AS(session.preview(revision, batch("devices.invoke " + t + " \"add-marker\" \"position=f:100\"\n")), Error);
+    invoke("remove-marker", "index=i:2");
+    CHECK(query("slice-marker", "index=i:1").find("\"position\":25,") != std::string::npos);
+
+    // Editors read and replace the divisions as fractions of the sample, through the same operations.
+    const auto& divisions = catalog.find("kj.sampler")->divisions;
+    REQUIRE(divisions);
+    CHECK(divisions->read(state()) == std::vector{0.25});
+    invoke("join-slices", "none");
+    CHECK(divisions->read(state()).empty());
+    CHECK(*session.snapshot().project == *original);
+    std::vector<double> wanted;
+    for (std::size_t i = 1; i <= divisions->maximum; ++i) wanted.push_back(static_cast<double>(i) / 100);
+    std::vector<Command> commands{SetDeviceParameter{track, "end", 80.0, "kj.sampler"}};
+    revision = session.commit(revision, commands).state.revision;
+    commands.clear();
+    wanted.push_back(0.9); // Outside the played region, so it is left out.
+    for (const auto& step : divisions->write(state(), wanted))
+        commands.push_back(InvokeDeviceOperation{track, std::string(step.operation), encode_operation_arguments(step.arguments)});
+    CHECK(commands.size() == 64);
+    revision = session.commit(revision, commands).state.revision;
+    const auto placed = divisions->read(state());
+    REQUIRE(placed.size() == 63);
+    for (std::size_t i = 0; i < placed.size(); ++i) CHECK(std::abs(placed[i] - wanted[i]) < 1e-8);
+    CHECK_THROWS_AS(session.preview(revision, batch("devices.invoke " + t + " \"add-marker\" \"position=f:99\"\n")), Error);
+    revision = session.undo(revision).revision;
+
+    // C major to E flat major: three semitones up and the 20 cents back.
+    const auto found = query("suggest-transpose", "key=i:3,scale=i:0");
+    INFO(found);
+    CHECK(found.find("\"key\":0,\"scale\":0,") != std::string::npos);
+    CHECK(found.find("\"semitones\":3,\"cents\":-") != std::string::npos);
+    const auto before = session.snapshot().project;
+    invoke("match-key", "key=i:3,scale=i:0");
+    CHECK(*device_value(state(), "tune") == ParameterValue{std::int32_t{3}});
+    CHECK(std::abs(std::get<std::int32_t>(*device_value(state(), "fine")) + 20) <= 4);
+    invoke("match-key", "key=i:3,scale=i:0"); // Absolute, so repeating it changes nothing.
+    CHECK(*device_value(state(), "tune") == ParameterValue{std::int32_t{3}});
+    revision = session.undo(revision).revision;
+    if (*session.snapshot().project != *before) revision = session.undo(revision).revision;
+    CHECK(*session.snapshot().project == *before);
+}
+
 } // namespace
 
 namespace {
