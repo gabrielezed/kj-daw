@@ -1,4 +1,4 @@
-#include "effect_host.hpp"
+#include "editor_channel.hpp"
 #include "library.hpp"
 
 #include <charconv>
@@ -320,15 +320,52 @@ private:
     bool effect{};
 };
 
+namespace presentation = isolation::presentation;
 class Editor final : public juce::Component, private juce::AudioProcessorListener {
 public:
     Editor(std::shared_ptr<const Definition> definition, const DeviceState& state, std::function<void(DeviceState, std::optional<DeviceParameter>)> commit,
-           std::function<void()> audition, std::function<void(juce::String)> report)
+           std::function<void()> audition, std::function<void(juce::String)> report, presentation::Bridge* bridge)
         : definition(std::move(definition)), plugin(create(this->definition->scan.description, {48'000, 256, 2, false})),
-          commit(std::move(commit)), audition(std::move(audition)), report(std::move(report)) {
+          commit(std::move(commit)), audition(std::move(audition)), report(std::move(report)), bridge(bridge) {
         this->definition->restore(*plugin, state);
         plugin->prepareToPlay(48'000, 256);
-        baseline = read_state();
+        baseline = presentation::Baseline(read_state());
+        if (bridge) {
+            bridge->begin = [this](const presentation::Command& command) {
+                baseline.settle(command.decision);
+                if (command.decision.verdict == static_cast<unsigned>(presentation::Verdict::refuse)) {
+                    blocked = true;
+                    status.setText("Change refused. Retry Apply or discard the edit.", juce::dontSendNotification);
+                } else if (command.decision.verdict) {
+                    status.setText("Track state saved to the current revision.", juce::dontSendNotification);
+                }
+            };
+            bridge->pending = [this] {
+                return silent || writers.load() || gestures.load() || (this->bridge->capture->reply.proposal.serial
+                    ? baseline.newer(changes.load()) : baseline.dirty(changes.load()));
+            };
+            bridge->tick = [this] {
+                if (requested) {
+                    const auto play = std::exchange(requested, 0) == 2;
+                    synchronize();
+                    this->bridge->capture->reply.audition = play;
+                } else service([this](std::string_view id, ParameterValue value) {
+                    if (id.empty()) this->bridge->capture->reply.cancel = 1;
+                    else {
+                        send_parameter(id, value);
+                        if (!rollback || rollback->id != id) {
+                            double previous{};
+                            DeviceParameter parameter{std::string(id), value};
+                            const bool exact = reproduces(parameter, baseline.committed(), &previous);
+                            parameter.value = exact && std::isfinite(previous) && previous >= 0 && previous <= 1 ? previous : -1.0;
+                            rollback = std::move(parameter);
+                        }
+                        this->bridge->capture->reply.revert = std::get<double>(rollback->value);
+                    }
+                    return true;
+                });
+            };
+        }
         for (auto* parameter : plugin->getParameters()) {
             const auto found = std::ranges::find(this->definition->metadata, parameter_id(*parameter), &Parameter::id);
             fields.push_back(found == this->definition->metadata.end() ? nullptr : &*found);
@@ -377,8 +414,16 @@ public:
         plugin->releaseResources();
         definition->restore(*plugin, state);
         plugin->prepareToPlay(rate, 256);
-        baseline = read_state();
-        accepted = changes.load();
+        auto restored = read_state();
+        if (bridge) baseline.restore(bridge->epoch, changes.load(), std::move(restored));
+        else {
+            baseline = presentation::Baseline(std::move(restored));
+            baseline.unchanged(changes.load());
+        }
+        silent = false;
+        requested = 0;
+        rollback.reset();
+        gestures.store(0);
         last_sink = {};
         single.store(-1);
         blocked = false;
@@ -410,27 +455,43 @@ public:
         processing.store(false);
     }
 
-    bool dirty() const { return writers.load() || changes.load() != accepted || gestures.load() != 0; }
-    bool differs() { return dirty() || read_state() != baseline || dirty(); }
+    bool dirty() const { return writers.load() || baseline.dirty(changes.load()) || gestures.load() != 0; }
+    bool differs() {
+        if (dirty()) return true;
+        silent = read_state() != baseline.committed();
+        return silent || dirty();
+    }
 
     void synchronize() {
         try {
             if (gestures.load()) throw Error(ErrorCode::conflict, "Finish the instrument gesture first");
             const auto serial = changes.load();
             // Consume eligibility before capture. Later callbacks belong to a new batch.
+            rollback.reset();
             auto live = incremental(single.exchange(-1));
             auto current = read_state();
-            if (live && current != baseline && !reproduces(*live, current)) live.reset();
+            if (live && current != baseline.committed() && !reproduces(*live, current)) live.reset();
             if (writers.load() || gestures.load() || serial != changes.load())
                 throw Error(ErrorCode::conflict, "Instrument changed during capture. Retry Apply.");
-            if (current != baseline) {
-                commit(current, std::move(live));
-                baseline = std::move(current);
+            if (current != baseline.committed()) {
+                if (bridge) {
+                    auto& proposal = *bridge->capture;
+                    if (live) send_parameter(live->id, live->value);
+                    baseline.propose(proposal.reply.request, serial, current);
+                    std::ranges::copy(current.opaque.view(), proposal.preset.begin());
+                    proposal.reply.preset_bytes = static_cast<unsigned>(current.opaque.size());
+                    proposal.reply.proposal = proposal.reply.request;
+                } else {
+                    commit(current, std::move(live));
+                    baseline = presentation::Baseline(std::move(current));
+                    baseline.unchanged(serial);
+                }
                 last_sink = {};
             } else {
                 cancel_preview();
+                baseline.unchanged(serial);
             }
-            accepted = serial;
+            silent = false;
             blocked = false;
         } catch (...) {
             cancel_preview();
@@ -440,7 +501,7 @@ public:
 
     void service(const ParameterSink& send) {
         const auto serial = changes.load();
-        if (serial == accepted || blocked || writers.load()) return;
+        if (!baseline.dirty(serial) || blocked || writers.load()) return;
         try {
             const auto index = single.load();
             const auto edit = incremental(index);
@@ -469,18 +530,21 @@ private:
     }
 
     // Replay the proposed change on an isolated component, never capture running DSP.
-    bool reproduces(const DeviceParameter& edit, const DeviceState& expected) {
+    bool reproduces(const DeviceParameter& edit, const DeviceState& expected, double* inverse = nullptr) {
         try {
             if (!reference) reference = create(definition->scan.description, {48'000, 256, 2, false});
             else reference->releaseResources();
-            definition->restore(*reference, baseline);
+            definition->restore(*reference, baseline.committed());
             reference->prepareToPlay(48'000, 256);
             const auto latency = reference->getLatencySamples();
             const auto tail = reference->getTailLengthSeconds();
             const auto layout = reference->getBusesLayout();
             for (auto* p : reference->getParameters()) {
                 if (parameter_id(*p) != edit.id) continue;
-                p->setValue(static_cast<float>(std::get<double>(edit.value)));
+                // The baseline can include a formerly opaque controller value.
+                // Only use it for rollback if explicitly replaying it preserves every byte.
+                if (inverse) *inverse = p->getValue();
+                p->setValue(static_cast<float>(inverse ? *inverse : std::get<double>(edit.value)));
                 juce::AudioBuffer<float> scratch(2, 1);
                 scratch.clear();
                 juce::MidiBuffer midi;
@@ -534,7 +598,7 @@ private:
         }
     }
     std::optional<DeviceParameter> incremental(int index) const {
-        if (metadata_changed.load() || index < 0 || static_cast<std::size_t>(index) >= fields.size()) return {};
+        if (!definition->scan.description.isInstrument || metadata_changed.load() || index < 0 || static_cast<std::size_t>(index) >= fields.size()) return {};
         const auto* field = fields[static_cast<std::size_t>(index)];
         if (!field || field->kind != ParameterKind::continuous) return {};
         return DeviceParameter{field->id, field->value(latest.load())};
@@ -547,7 +611,18 @@ private:
         plugin->processBlock(scratch, midi);
         return definition->capture(*plugin);
     }
+    void send_parameter(std::string_view id, ParameterValue value) {
+        auto& reply = bridge->capture->reply;
+        presentation::require_frame(id.size() <= reply.parameter.size());
+        std::ranges::copy(id, reply.parameter.begin());
+        reply.parameter_bytes = static_cast<unsigned>(id.size());
+        reply.value = std::get<double>(value);
+    }
     void checkpoint(bool play) {
+        if (bridge) {
+            requested = play ? 2 : 1;
+            return;
+        }
         try {
             synchronize();
             status.setText("Track state saved to the current revision.", juce::dontSendNotification);
@@ -572,11 +647,14 @@ private:
     juce::AudioBuffer<float> scratch;
     std::atomic<float> latest{};
     std::atomic<std::uint64_t> changes{};
-    std::uint64_t accepted{}, observed{};
+    std::uint64_t observed{};
     int quiet{};
-    bool blocked{};
+    bool blocked{}, silent{};
     ParameterSink last_sink;
-    DeviceState baseline;
+    presentation::Baseline baseline;
+    presentation::Bridge* bridge{};
+    int requested{};
+    std::optional<DeviceParameter> rollback;
     bool laying_out{};
     juce::TextButton apply{"Apply to track"}, preview{"Apply and audition"};
     juce::Label status;
@@ -730,6 +808,24 @@ std::string Host::admit(const ScanEntry& entry) {
     return entry.type;
 }
 
+EditorSession Host::open_editor(const DeviceState& state, void* main_window,
+    std::function<void(DeviceState, std::optional<DeviceParameter>)> commit,
+    std::function<void()> audition, std::function<void(juce::String)> report) {
+    const auto entry = std::ranges::find_if(impl->registrations, [&](const auto& item) { return item->provider.id == state.type; });
+    if (entry == impl->registrations.end() || !(*entry)->definition->editor)
+        throw Error(ErrorCode::missing, "Original plug-in editor is unavailable");
+    const auto definition = (*entry)->definition;
+    return presentation::open(definition->scan, state, static_cast<HWND>(main_window),
+        [definition](const DeviceState& next, const std::optional<DeviceParameter>& edit) {
+            definition->validate(next);
+            if (edit) {
+                const auto& fields = definition->metadata;
+                const auto field = std::ranges::find(fields, edit->id, &Parameter::id);
+                presentation::require_frame(field != fields.end() && field->kind == ParameterKind::continuous);
+            }
+        }, std::move(commit), std::move(audition), std::move(report));
+}
+
 bool Host::has_editor(const InstrumentProvider* provider) const {
     return std::ranges::any_of(impl->registrations, [&](const auto& entry) {
         return &entry->provider == provider && entry->definition->editor;
@@ -737,10 +833,14 @@ bool Host::has_editor(const InstrumentProvider* provider) const {
 }
 
 std::pair<std::unique_ptr<juce::Component>, EditorSession> Host::make_editor(const DeviceState& state, std::function<void(DeviceState, std::optional<DeviceParameter>)> commit,
-                                                  std::function<void()> audition, std::function<void(juce::String)> report) {
+                                                  std::function<void()> audition, std::function<void(juce::String)> report, presentation::Bridge* bridge) {
     const auto entry = std::ranges::find_if(impl->registrations, [&](const auto& item) { return item->provider.id == state.type; });
     if (entry == impl->registrations.end()) throw Error(ErrorCode::missing, "Original plug-in editor is unavailable");
-    auto editor = std::make_unique<Editor>((*entry)->definition, state, std::move(commit), std::move(audition), std::move(report));
+#ifndef KJ_EDITOR_REFERENCE_TEST
+    if (!impl->local_reference || !bridge)
+        throw Error(ErrorCode::conflict, "Original editor requires a dedicated presentation host");
+#endif
+    auto editor = std::make_unique<Editor>((*entry)->definition, state, std::move(commit), std::move(audition), std::move(report), bridge);
     const auto guard = juce::Component::SafePointer<Editor>(editor.get());
     EditorSession session{
         [guard] { return guard && guard->dirty(); },

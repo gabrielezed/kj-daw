@@ -247,6 +247,11 @@ Project read_records(std::istream& stream, unsigned format) {
             if (project.meters.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many meter points");
             project.meters.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::int64_t>()},
                                       {record.integer<unsigned>(), record.integer<unsigned>()}});
+        } else if (format >= 18 && kind == "marker" && !source && !track) {
+            // Format 18 writes named sections between the meter points and the sources.
+            if (project.markers.size() == max_markers) throw Error(ErrorCode::limit, "Too many markers");
+            project.markers.push_back({{record.integer<std::uint64_t>()}, record.name(),
+                                       {record.integer<std::int64_t>()}, {record.integer<std::int64_t>()}});
         } else if (format >= 2 && kind == "source" && !track) {
             project.sources.push_back({{record.integer<std::uint64_t>()}, record.name(),
                                        {record.integer<std::int64_t>()}, {}});
@@ -351,6 +356,11 @@ void write_project(std::ostream& stream, const Project& project) {
         emit([&](auto& line) {
             line << "meter " << point.id.value << ' ' << point.start.value << ' ' << point.meter.numerator
                  << ' ' << point.meter.denominator << '\n';
+        });
+    for (const auto& marker : project.markers)
+        emit([&](auto& line) {
+            line << "marker " << marker.id.value << ' ' << std::quoted(marker.name) << ' ' << marker.start.value
+                 << ' ' << marker.length.value << '\n';
         });
     for (const auto& source : project.sources) {
         emit([&](auto& line) {

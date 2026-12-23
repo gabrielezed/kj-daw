@@ -14,6 +14,27 @@
 
 namespace kj::ui {
 
+struct EditorRecord {
+    std::uint64_t channel{}, slot{};
+    std::string type;
+    EditorPhase phase{};
+    bool pending{};
+    const char* status() const {
+        switch (phase) {
+            case EditorPhase::opening: return "opening";
+            case EditorPhase::open: return "open";
+            case EditorPhase::unresponsive: return "not responding";
+            case EditorPhase::failed: return "failed";
+        }
+        return "failed";
+    }
+    const char* reason() const {
+        if (phase == EditorPhase::unresponsive) return "Editor did not respond within the deadline";
+        if (phase == EditorPhase::failed) return "Editor unavailable. Uncommitted edits lost";
+        return pending ? "Pending editor changes" : "";
+    }
+};
+
 struct ClipView {
     const Track* track{};
     const MidiClip* clip{};
@@ -211,9 +232,9 @@ public:
         const auto content = [](const Project& project) {
             const auto& [name, next_id, tracks, sources, next_source_id, tempos, meters, next_timing_id,
                          master_gain, assets, next_asset_id, patterns, placements, groups, master_inserts,
-                         master_automation] = project;
+                         master_automation, markers] = project;
             return std::tie(name, tracks, sources, tempos, meters, master_gain, assets, patterns, placements,
-                            groups, master_inserts, master_automation);
+                            groups, master_inserts, master_automation, markers);
         };
         return saved != view.project && content(*saved) != content(*view.project);
     }
@@ -224,13 +245,19 @@ public:
     }
     bool read_only() const { return !path.empty() && !storage; }
     bool save_as_required() const { return read_only() || needs_migration; }
-    void save(const std::filesystem::path& destination) {
+    // With create_only the save fails with conflict when a project already exists at a new destination.
+    void save(const std::filesystem::path& destination, bool create_only = false) {
         const auto snapshot = view.project;
         auto owner = storage;
         if (refers_to(destination)) {
             if (!owner) throw Error(ErrorCode::conflict, "Choose a different file for this read-only project.");
         } else {
             owner = std::make_shared<ProjectStorage>(destination);
+            if (create_only) {
+                const auto existing = owner->open();
+                if (existing.saved || existing.candidate)
+                    throw Error(ErrorCode::conflict, "A project with this name already exists.");
+            }
         }
         // Allocate the new path before publishing so workspace bookkeeping can finish without I/O.
         auto published_path = owner->path();
@@ -339,6 +366,7 @@ public:
     std::function<void()> history_changed = [] {};
     std::function<void()> changed;
     std::function<void(std::span<const Command>)> check_edit = [](auto) {};
+    std::function<std::vector<EditorRecord>()> editors = [] { return std::vector<EditorRecord>{}; };
     std::function<bool()> editor_pending = [] { return false; };
     std::function<void()> require_synchronized = [] {};
 

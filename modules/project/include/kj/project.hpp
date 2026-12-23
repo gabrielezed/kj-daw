@@ -63,6 +63,17 @@ struct PatternPlacement {
     bool operator==(const PatternPlacement&) const = default;
 };
 
+inline constexpr std::size_t max_markers = 1024;
+
+// TIME-003 (ADR-052) named arrangement section on the project timeline. Length zero is a point marker.
+struct Marker {
+    MarkerId id;
+    std::string name;
+    Tick start;
+    Tick length;
+    bool operator==(const Marker&) const = default;
+};
+
 inline constexpr int silent_gain = -6001;
 inline constexpr int min_gain = -6000;
 inline constexpr int max_gain = 1200;
@@ -188,6 +199,8 @@ struct Project {
     // Inserts on the master bus, applied after group summing and before the master gain. Channel ID 0.
     std::vector<Insert> master_inserts{};
     std::vector<Automation> master_automation{};
+    // Ordered by start, then ID.
+    std::vector<Marker> markers{};
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -221,6 +234,9 @@ MidiSource* find_source(Project&, SourceId);
 const MidiSource& source_of(const Project&, const MidiClip&);
 std::size_t source_uses(const Project&, SourceId);
 const Pattern* find_pattern(const Project&, PatternId);
+// The section with exactly this name. Throws missing when there is none, and invalid when the name is
+// ambiguous or belongs to a point marker, which spans no time.
+const Marker& find_section(const Project&, std::string_view name);
 // Range of an automation target, or nothing when the channel has no such parameter.
 std::optional<std::pair<int, int>> automation_range(const std::vector<Insert>& chain, bool track, const Automation&);
 // Value of a lane at a tick: linear between breakpoints, held before the first and after the last.

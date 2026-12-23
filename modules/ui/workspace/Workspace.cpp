@@ -207,6 +207,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         dock_mixer = preferences->getBoolValue("mixerDocked", false);
         dock_height = preferences->getIntValue("mixerDockHeight", dock_height);
         roll.typing_keyboard = preferences->getBoolValue("typingKeyboard", true);
+        transport.follow_automation(preferences->getBoolValue("previewAutomation", false));
     }
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
@@ -276,7 +277,21 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     live_request.setTitle("Pending local access request");
     live_request.setTooltip("An application is waiting for your answer. Click to review the request.");
     live_request.setToggleState(true, juce::dontSendNotification);
-    live_request.onClick = [this] { dispatch(live.pending() ? live_review : live_review_import); };
+    live_request.onClick = [this] {
+        dispatch(live.pending() ? live_review : live.pending_import() ? live_review_import : live_review_file);
+    };
+    live.file_actions.save = [this](const std::filesystem::path& path, bool create_only) {
+        state.save(path, create_only);
+        report("Saved  /  " + juce_path(path).getFileName(), false);
+    };
+    live.file_actions.export_wave = [this](WaveDestination destination, std::shared_ptr<const Project> project,
+                                           RenderConfig config, bool replace) {
+        return run_wave_export(std::move(destination), std::move(project), config, replace);
+    };
+    live.file_actions.exporting = [this] { return export_busy; };
+    live.file_actions.folder = [] {
+        return file_path(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
+    };
 #endif
     export_status.setTitle("Export status");
     export_progress.setTitle("Export progress");
@@ -368,33 +383,59 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     state.changed = [this] { refresh(); };
     state.history_changed = [this] { refresh_versions(); };
     state.history_busy = [this] {
-        return asset_busy || export_busy || applying_device || applying_fx || fx_editor_window || state.editor_pending();
+        return asset_busy || export_busy || applying_device || applying_fx || (fx_session.phase && fx_session.phase() != EditorPhase::failed) || state.editor_pending();
     };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
-    state.editor_pending = [this] { return editor_session.dirty && editor_session.dirty(); };
+    state.editor_pending = [this] {
+        return (editor_session.dirty && editor_session.dirty()) || (fx_session.dirty && fx_session.dirty());
+    };
+    state.editors = [this] {
+        std::vector<EditorRecord> result;
+        if (editor_session.phase)
+            result.push_back({edited_track.value, 0, editor_base.type, editor_session.phase(), editor_session.dirty()});
+        if (fx_session.phase)
+            result.push_back({fx_owner, fx_slot.value, fx_base.type, fx_session.phase(), fx_session.dirty()});
+        return result;
+    };
     state.require_synchronized = [this] {
         if (!applying_device && editor_session.differs && editor_session.differs())
             throw Error(ErrorCode::conflict, "Apply or close the instrument editor before changing or rendering this revision");
+        if (!applying_fx && fx_session.differs && fx_session.differs())
+            throw Error(ErrorCode::conflict, "Apply or close the effect editor before changing or rendering this revision");
     };
     state.check_edit = [this](std::span<const Command> commands) {
-        if (!device_window || applying_device) return;
+        if (!editor_session.phase && !fx_session.phase) return;
+        bool instrument{}, effect{};
         for (const auto& command : commands) {
-            const auto touches_slot = std::visit([this]<class T>(const T& change) {
+            std::visit([&]<class T>(const T& change) {
                 if constexpr (std::is_same_v<T, RemoveTrack> || std::is_same_v<T, AssignInstrument> ||
                               std::is_same_v<T, SetDeviceParameter> || std::is_same_v<T, CheckpointDeviceState> ||
-                              std::is_same_v<T, ResetDeviceParameters> || std::is_same_v<T, BindDeviceAudio>)
-                    return change.track == edited_track;
-                else return false;
+                              std::is_same_v<T, InvokeDeviceOperation> || std::is_same_v<T, ResetDeviceParameters> || std::is_same_v<T, BindDeviceAudio>)
+                    instrument |= change.track == edited_track;
+                if constexpr (std::is_same_v<T, RemoveTrack>) effect |= change.track.value == fx_owner;
+                if constexpr (std::is_same_v<T, RemoveGroup>) effect |= change.group.value == fx_owner;
+                if constexpr (std::is_same_v<T, RemoveInsert> || std::is_same_v<T, SetInsertParameter> ||
+                              std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, CheckpointInsertState>)
+                    effect |= change.channel == fx_owner && change.slot == fx_slot;
             }, command);
-            if (touches_slot) {
-                state.require_synchronized();
-                break;
-            }
         }
+        if (instrument && !applying_device && editor_session.differs && editor_session.differs())
+            throw Error(ErrorCode::conflict, "Apply or close the instrument editor first");
+        if (effect && !applying_fx && fx_session.differs && fx_session.differs())
+            throw Error(ErrorCode::conflict, "Apply or close the effect editor first");
     };
     mixer.report = arrangement.report;
+    mixer.show_automation = [this](std::uint64_t channel) {
+        show_mixer = false;
+        resized();
+        arrangement.reveal_automation(channel);
+    };
+    mixer.preview = [this](const Command* command) {
+        if (command) transport.preview_level(*command);
+        else transport.end_level_preview();
+    };
     mixer.edit_instrument = [this](TrackId track) { show_instrument(track); };
     mixer.open_fx = arrangement.open_fx = [this](std::uint64_t channel) { show_fx(channel); };
     fx_chain.timing = [this](std::uint64_t owner, SlotId slot) {
@@ -739,10 +780,11 @@ void Workspace::refresh() {
         const bool editable = state.selection.editing(*state.view.project).source != nullptr;
         if (notes_button.isEnabled() != editable || roll.isVisible() != (show_piano && editable)) resized();
     }
-    if (device_window && !applying_device) {
+    if (editor_session.phase && !applying_device) {
         const auto track = std::ranges::find(state.view.project->tracks, edited_track, &Track::id);
         if (editor_generation != state.generation || track == state.view.project->tracks.end() ||
-            track->instrument.type != editor_base.type || track->instrument.schema != editor_base.schema) {
+            track->instrument.type != editor_base.type || track->instrument.schema != editor_base.schema ||
+            (track->instrument != editor_base && editor_session.phase() == EditorPhase::opening)) {
             close_device_editor();
         } else if (track->instrument != editor_base) {
             try {
@@ -802,7 +844,9 @@ void Workspace::refresh() {
     clip_end = v.source ? v.source->length.value : bar;
     if (layout_revision != state.view.revision) {
         const auto timing_end = std::max(state.view.project->tempos.back().start, state.view.project->meters.back().start);
-        const auto content_end = std::max(timing_end, playback_extent(*state.view.project));
+        auto content_end = std::max(timing_end, playback_extent(*state.view.project));
+        for (const auto& marker : state.view.project->markers)
+            content_end = std::max(content_end, Tick{marker.start.value + marker.length.value});
         layout_end = std::max(state.meter().tick(9, 1, 0).value, state.meter().next_bar(content_end).value);
         layout_revision = state.view.revision;
     }
@@ -874,7 +918,7 @@ void Workspace::timerCallback() {
         finish();
         return;
     }
-    if (fx_session.service && !applying_fx) fx_session.service([](std::string_view, ParameterValue) { return false; });
+    if (!applying_fx) service_editor(fx_session, true);
     if (fx_session.monitor) {
         // The open effect editor receives the same input its slot processes during playback.
         auto& tap = transport.effect_tap();
@@ -886,11 +930,7 @@ void Workspace::timerCallback() {
             catch (const std::exception& e) { report(e.what()); fx_session.monitor = {}; break; }
         }
     }
-    if (editor_session.service && !applying_device) {
-        editor_session.service([this](std::string_view id, ParameterValue value) {
-            return transport.deliver(edited_track, *state.view.project, id, value);
-        });
-    }
+    if (!applying_device) service_editor(editor_session, false);
     update_export_progress();
     if (mixer.isVisible()) mixer.tick(transport);
 #ifdef _WIN32
@@ -899,6 +939,10 @@ void Workspace::timerCallback() {
         if (const auto import_req = live.pending_import(); import_req && import_req->id != prompted_import_id) {
             prompted_import_id = import_req->id;
             review_import();
+        }
+        if (const auto request = live.pending_file(); request && request->id != prompted_file_id) {
+            prompted_file_id = request->id;
+            review_file();
         }
     }
     const auto connection_status = live.status();
@@ -1037,6 +1081,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(quantize_notes, roll.typing_keyboard ? "Quantize Note Starts    Ctrl+Q" : "Quantize Note Starts    Q",
                   state.selection.piano && !state.selection.notes.empty() && roll.snap > 0);
         m.addItem(typing_keys, "Typing Keyboard to Piano", show_piano, roll.typing_keyboard);
+        m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
         m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
     } else if (index == 2) {
@@ -1055,6 +1100,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addSubMenu("Workspace Layout", layouts);
         m.addItem(tempo_at_playhead, "Tempo at playhead…    Alt+T");
         m.addItem(meter_at_playhead, "Meter at playhead…    Alt+M");
+        m.addItem(section_at_playhead, "Add section…    Alt+K");
         m.addItem(inspector_view, "Inspector...    I");
         m.addSeparator();
         m.addItem(dark_theme, "Dark Theme", true, dark);
@@ -1087,6 +1133,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(live_enable, "Enable Local Access", !live.enabled());
         m.addItem(live_review, "Review Connection Request...", live.pending().has_value());
         m.addItem(live_review_import, "Review Audio Import Request...", live.pending_import().has_value());
+        m.addItem(live_review_file, "Review Save or Export Request...", live.pending_file().has_value());
         m.addItem(live_revoke, "Revoke All Access", live.enabled());
         m.addItem(live_disable, "Disable Local Access", live.enabled());
         const auto connections = live.connections();
@@ -1115,6 +1162,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     if (!ctrl && key.getModifiers().isAltDown()) {
         if (code == 't' || code == 'T') { dispatch(tempo_at_playhead); return true; }
         if (code == 'm' || code == 'M') { dispatch(meter_at_playhead); return true; }
+        if (code == 'k' || code == 'K') { dispatch(section_at_playhead); return true; }
         if (code == 's' || code == 'S') { dispatch(toggle_snap); return true; }
         if (code == 'c' || code == 'C') { dispatch(cycle_folder); return true; }
         if (!state.selection.piano && (code == juce::KeyPress::upKey || code == juce::KeyPress::downKey)) {
@@ -1214,6 +1262,7 @@ void Workspace::dispatch(int action) {
         if (action == live_revoke) { live.revoke(); return; }
         if (action == live_review) { review_connection(); return; }
         if (action == live_review_import) { review_import(); return; }
+        if (action == live_review_file) { review_file(); return; }
 #endif
         if (action == new_project) {
             request_replace([this] {
@@ -1375,9 +1424,15 @@ void Workspace::dispatch(int action) {
         else if (action == automation_view) {
             arrangement.cancel();
             arrangement.automation = !arrangement.automation;
-            arrangement.repaint();
+            arrangement.layout_changed();
             report(arrangement.automation ? "Automation: click a track to add points, drag to move, double-click to remove, "
                                             "right-click to choose the parameter" : "Automation hidden", false);
+        }
+        else if (action == preview_automation) {
+            transport.follow_automation(!transport.auditions_follow_automation());
+            if (preferences) preferences->setValue("previewAutomation", transport.auditions_follow_automation());
+            report(transport.auditions_follow_automation() ? "Note and sample previews follow the volume automation at the playhead"
+                                                           : "Previews follow only the master fader", false);
         }
         else if (action == automation_lanes_view) {
             arrangement.set_automation_lanes(!arrangement.automation_lanes);
@@ -1393,6 +1448,7 @@ void Workspace::dispatch(int action) {
             resized();
             arrangement.timing_at_playhead(action == tempo_at_playhead);
         }
+        else if (action == section_at_playhead) arrangement.section_at_playhead();
         else if (action == channel_rack) {
             if (!show_rack || show_mixer) show_channel_rack();
             else { rack.cancel(); show_rack = false; resized(); arrangement.grabKeyboardFocus(); }
@@ -1533,8 +1589,11 @@ void Workspace::stop_live() {
 // A footer button while a request waits for the musician. It only opens the review dialog.
 void Workspace::show_live_request() {
     const bool connection = live.pending().has_value();
-    const bool waiting = connection || live.pending_import().has_value();
-    if (waiting) live_request.setButtonText(connection ? "Review Connection" : "Review Audio Import");
+    const bool importing = live.pending_import().has_value();
+    const auto file = live.pending_file();
+    const bool waiting = connection || importing || file;
+    if (waiting) live_request.setButtonText(connection ? "Review Connection" : importing ? "Review Audio Import"
+                                            : file->exporting ? "Review Export" : "Review Save");
     if (live_request.isVisible() == waiting) return;
     live_request.setVisible(waiting);
     resized();
@@ -1602,10 +1661,60 @@ void Workspace::review_import() {
             catch (const std::exception& error) { guard->report(error.what()); }
         }), true);
 }
+
+// ADR-051: the client proposed a file name only. The musician accepts the shown destination or picks another one.
+void Workspace::review_file() {
+    const auto request = live.pending_file();
+    if (!request) return;
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    const auto file = juce_path(request->path);
+    auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to " +
+        (request->exporting ? "export audio from " : "save a new project file from ") + juce::String(state.view.project->name) +
+        ".\n\nFile: " + file.getFileName() + "\nFolder: " + file.getParentDirectory().getFullPathName();
+    if (request->exporting) message += "\nContent: " + juce::String::fromUTF8(request->content.c_str());
+    else message += "\n\nThe new file becomes the open project.";
+    auto dialog = std::make_unique<juce::AlertWindow>(request->exporting ? "Allow WAV export?" : "Allow Save As?", message,
+        juce::MessageBoxIconType::WarningIcon, this);
+    dialog->addButton(request->exporting ? "Export" : "Save", 1);
+    dialog->addButton("Choose Location...", 2);
+    dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, request = *request](int button) {
+            if (!guard) return;
+            if (button == 2) guard->choose_file(request);
+            else guard->decide_file(request.id, button == 1);
+        }), true);
+}
+
+// Closing the native dialog leaves the request open. The footer button shows it again until it expires.
+void Workspace::choose_file(const LiveSession::FileRequest& request) {
+    const auto* extension = request.exporting ? "wav" : "kj";
+    file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                juce::FileBrowserComponent::warnAboutOverwriting,
+                request.exporting ? "Export stereo PCM16 WAV" : "Save KJ project", juce::String("*.") + extension,
+                juce_path(request.path), [this, id = request.id, extension](const juce::File& selected) {
+        const auto file = output_file(selected, extension);
+        // The dialog confirmed replacing the selected name only, before the extension was added.
+        decide_file(id, true, file_path(file), file == selected);
+    });
+}
+
+void Workspace::decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen, bool replace) {
+    try { live.decide_file(id, allow, chosen, replace); }
+    catch (const std::exception& error) { report(error.what()); }
+}
 #endif
 
 void Workspace::request_close(std::function<void()> continuation) {
-    if (!synchronize_device(true)) return;
+    if (!synchronize_device(true)) {
+        const auto stalled = [](const EditorSession& editor) {
+            return editor.phase && editor.phase() == EditorPhase::unresponsive;
+        };
+        if (stalled(editor_session) || stalled(fx_session)) {
+            request_editor_close(!stalled(editor_session), true,
+                [this, continuation = std::move(continuation)]() mutable { request_close(std::move(continuation)); });
+        }
+        return;
+    }
     if (!state.dirty()) { continuation(); return; }
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     if (cancelled_save_prompts) { ++*cancelled_save_prompts; return; }
@@ -1938,18 +2047,30 @@ void Workspace::export_to(const juce::File& file, bool stereo) {
 
 void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool replace) {
     if (export_busy || close_after_export || !synchronize_device(false)) return;
-    const auto snapshot = state.view.project;
+    run_wave_export(std::move(destination), state.view.project, {48'000, {}, stereo, &transport.domain()}, replace);
+}
+
+std::shared_ptr<WaveExportTask> Workspace::run_wave_export(WaveDestination destination, std::shared_ptr<const Project> snapshot,
+                                                           RenderConfig config, bool replace) {
+    if (export_busy || close_after_export) return {};
     const auto guard = juce::Component::SafePointer<Workspace>(this);
-    const auto task = std::make_shared<ActiveExport>();
-    task->format = stereo ? "Stereo PCM16 WAV, 48 kHz" : "Reference mono PCM16 WAV, 48 kHz";
-    const auto seconds = static_cast<double>(state.elapsed().frame(playback_extent(*snapshot)).value) / 1000.0;
-    task->estimate = "  /  Arrangement ~" + juce::String(seconds, 1) + " s";
-    export_job = std::jthread([guard, snapshot, destination = std::move(destination), stereo, replace,
-                               task, devices = state.devices, domain = &transport.domain()] {
+    const auto task = std::make_shared<WaveExportTask>();
+    task->path = destination.path();
+    task->sample_rate = config.sample_rate;
+    task->format = juce::String(config.production_stereo ? "Stereo" : "Reference mono") + " PCM16 WAV, " +
+        juce::String(config.sample_rate / 1000.0) + " kHz";
+    const auto milliseconds = TempoIndex::milliseconds(snapshot->tempos);
+    const auto range = config.range.value_or(TickRange{{0}, playback_extent(*snapshot)});
+    const auto seconds = static_cast<double>(milliseconds.frame(range.end).value - milliseconds.frame(range.start).value) / 1000.0;
+    task->estimate = juce::String("  /  ") + (config.range ? "Section" : "Arrangement") + " ~" + juce::String(seconds, 1) + " s";
+    export_job = std::jthread([guard, snapshot = std::move(snapshot), destination = std::move(destination), config, replace,
+                               task, devices = state.devices] {
         juce::String result;
-        bool failure = false;
+        auto outcome = WaveExportTask::State::completed;
+        std::string code, error;
+        WaveExportResult stats{};
         try {
-            const auto stats = kj::export_wave(*snapshot, {48'000, {}, stereo, domain}, devices, destination, replace, task->control,
+            stats = kj::export_wave(*snapshot, config, devices, destination, replace, task->control,
                 [&task](ExportProgress progress) {
                     task->total.store(progress.total_frames, std::memory_order_relaxed);
                     task->completed.store(progress.completed_frames, std::memory_order_relaxed);
@@ -1959,8 +2080,18 @@ void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool
                      juce::String(static_cast<double>(stats.frames) / stats.sample_rate, 2) + " s";
         } catch (const AudioCancelled&) {
             result = "Export cancelled";
-        } catch (const std::exception& e) { result = e.what(); failure = true; }
-        juce::MessageManager::callAsync([guard, result, failure] {
+            outcome = WaveExportTask::State::cancelled;
+        } catch (const std::exception& e) {
+            result = error = e.what();
+            const auto* known = dynamic_cast<const Error*>(&e);
+            code = known ? std::string(code_name(known->code)) : "internal";
+            outcome = WaveExportTask::State::failed;
+        }
+        juce::MessageManager::callAsync([guard, task, result, outcome, code, error, stats] {
+            task->result = stats;
+            task->error_code = code;
+            task->error = error;
+            task->state = outcome;
             if (!guard) return;
             guard->active_export.reset();
             guard->export_busy = false;
@@ -1968,7 +2099,7 @@ void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool
             guard->export_progress.setVisible(false);
             guard->export_cancel.setVisible(false);
             guard->resized();
-            guard->report(result, failure);
+            guard->report(result, outcome == WaveExportTask::State::failed);
         });
     });
     active_export = task;
@@ -1980,6 +2111,7 @@ void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool
     export_cancel.setVisible(true);
     update_export_progress();
     resized();
+    return task;
 }
 
 void Workspace::cancel_wave_export() {
@@ -1999,8 +2131,8 @@ void Workspace::update_export_progress() {
     if (stage == ExportStage::preparing) label = "Preparing snapshot  /  " + label + task.estimate;
     else if (stage == ExportStage::rendering) {
         label = "Rendering snapshot  /  " + label;
-        if (total) label += "  /  " + juce::String(static_cast<double>(completed) / 48'000, 1) +
-            " of " + juce::String(static_cast<double>(total) / 48'000, 1) + " s";
+        if (total) label += "  /  " + juce::String(static_cast<double>(completed) / task.sample_rate, 1) +
+            " of " + juce::String(static_cast<double>(total) / task.sample_rate, 1) + " s";
     } else label = "Validating and publishing  /  " + label;
     export_fraction = stage == ExportStage::rendering && total ?
         std::min(1.0, static_cast<double>(completed) / static_cast<double>(total)) : -1.0;
@@ -2141,12 +2273,16 @@ void Workspace::refresh_fx() {
         return;
     }
     if (fx_window && !fx_chain.refresh()) fx_window.reset();
-    if (!fx_editor_window || applying_fx) return;
+    if (!fx_session.phase || applying_fx) return;
     const auto* slot = find_insert(fx_owner, fx_slot);
     if (!slot || slot->state.type != fx_base.type || slot->state.schema != fx_base.schema ||
         !state.devices.processor_effect(slot->type)) {
         close_fx_editor();
     } else if (slot->state != fx_base) {
+        if (fx_session.phase() == EditorPhase::opening) {
+            close_fx_editor();
+            return;
+        }
         try {
             fx_session.restore(state.devices.effective_effect(slot->state));
             fx_base = slot->state;
@@ -2158,8 +2294,9 @@ void Workspace::refresh_fx() {
 }
 
 void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
-    if (fx_editor_window && fx_owner == channel && fx_slot == slot_id) {
-        fx_editor_window->toFront(true);
+    if (fx_session.phase && fx_owner == channel && fx_slot == slot_id && fx_session.phase() != EditorPhase::failed) {
+        if (fx_session.phase() == EditorPhase::unresponsive) request_editor_close(true, true);
+        else fx_session.front();
         return;
     }
     if (fx_session.checkpoint) {
@@ -2171,52 +2308,45 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
     if (!slot || slot->state.type.empty() || !editor_factory) return;
     try {
         const auto device = state.devices.effective_effect(slot->state);
-        const auto* provider = state.devices.processor_effect(slot->type);
         auto guard = juce::Component::SafePointer<Workspace>(this);
         const auto window_id = ++fx_editor_id;
         auto content = editor_factory(device, [guard, window_id, channel, slot_id](DeviceState next, std::optional<DeviceParameter>) {
             if (!guard || guard->fx_editor_id != window_id)
                 throw Error(ErrorCode::conflict, "This effect editor has expired");
+            const auto* current = guard->find_insert(channel, slot_id);
+            if (!current || current->state != guard->fx_base || guard->fx_generation != guard->state.generation)
+                throw Error(ErrorCode::conflict, "The effect editor belongs to an older slot revision");
             const juce::ScopedValueSetter flag(guard->applying_fx, true);
             const Command command{CheckpointInsertState{channel, slot_id, std::move(next)}};
             guard->state.commit(std::span(&command, 1), guard->state.view.revision);
             if (const auto* updated = guard->find_insert(channel, slot_id)) guard->fx_base = updated->state;
         }, {}, [this](juce::String error) { report(error); });
-        auto window = std::make_unique<DeviceWindow>(juce::String(std::string(provider ? provider->name : slot->type)),
-            [guard, window_id] {
-                if (!guard || guard->fx_editor_id != window_id) return;
-                try { if (guard->fx_session.checkpoint) guard->fx_session.checkpoint(); }
-                catch (const std::exception& e) { guard->report(juce::String("Effect edits were not saved: ") + e.what()); }
-                guard->close_fx_editor();
-            });
         fx_owner = channel;
         fx_slot = slot_id;
         fx_generation = state.generation;
         fx_base = slot->state;
-        window->setContentOwned(content.first.release(), true);
-        window->centreAroundComponent(this, window->getWidth(), window->getHeight());
-        fx_session = std::move(content.second);
+        fx_session = std::move(content);
         transport.effect_tap().clear();
         transport.effect_tap().slot.store(slot_id.value);
-        fx_editor_window = std::move(window);
-        fx_editor_window->setVisible(true);
-        fx_editor_window->toFront(true);
     } catch (const std::exception& error) { report(error.what()); }
 }
 
 void Workspace::close_fx_editor() {
     ++fx_editor_id;
     transport.effect_tap().slot.store(0);
+    transport.effect_tap().clear();
+    if (fx_session.end) fx_session.end();
     fx_session = {};
-    fx_editor_window.reset();
 }
 
 void Workspace::show_device_editor(TrackId target) {
-    if (device_window && target == edited_track) {
-        device_window->toFront(true);
+    if (editor_session.phase && target == edited_track && editor_session.phase() != EditorPhase::failed) {
+        if (editor_session.phase() == EditorPhase::unresponsive) request_editor_close(false, true);
+        else editor_session.front();
         return;
     }
-    if (!synchronize_device(true)) return;
+    if (!synchronize_editor(editor_session, false)) return;
+    close_device_editor();
     try {
         const auto track = std::ranges::find(state.view.project->tracks, target, &Track::id);
         if (track == state.view.project->tracks.end()) return;
@@ -2229,25 +2359,11 @@ void Workspace::show_device_editor(TrackId target) {
             guard->apply_device_checkpoint(std::move(next), std::move(edit));
         },
             [this, target] { audition_note(60, 100, target); }, [this](juce::String error) { report(error); });
-        auto window = std::make_unique<DeviceWindow>(juce::String(track->name), [guard, window_id] {
-            if (!guard || guard->editor_window_id != window_id || guard->synchronize_device(true)) return;
-            juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
-                "Discard instrument edits?", "KJ could not capture the editor state. Discard its pending edits?",
-                "Discard edits", "Keep editor open", guard.getComponent(),
-                juce::ModalCallbackFunction::create([guard, window_id](int discard) {
-                    if (guard && guard->editor_window_id == window_id && discard == 1) guard->close_device_editor();
-                }));
-        });
         edited_track = target;
         editor_base = track->instrument;
         editor_generation = state.generation;
-        window->setContentOwned(content.first.release(), true);
-        window->centreAroundComponent(this, window->getWidth(), window->getHeight());
-        editor_session = std::move(content.second);
-        device_window = std::move(window);
+        editor_session = std::move(content);
         close_properties();
-        device_window->setVisible(true);
-        device_window->toFront(true);
     } catch (const std::exception& error) { report(error.what()); }
 }
 
@@ -2267,23 +2383,85 @@ void Workspace::apply_device_checkpoint(DeviceState captured, std::optional<Devi
     editor_base = updated->instrument;
 }
 
-bool Workspace::synchronize_device(bool close) {
-    if (!editor_session.checkpoint) return true;
+bool Workspace::synchronize_editor(EditorSession& session, bool effect) {
+    if (!session.checkpoint) return true;
     try {
-        editor_session.checkpoint();
-        if (close) close_device_editor();
+        session.checkpoint();
         return true;
     } catch (const std::exception& error) {
-        report(juce::String("Instrument edits are pending: ") + error.what());
+        report(juce::String(effect ? "Effect edits are pending: " : "Instrument edits are pending: ") + error.what());
         return false;
     }
 }
 
+bool Workspace::synchronize_device(bool close) {
+    if (!synchronize_editor(editor_session, false) || !synchronize_editor(fx_session, true)) return false;
+    if (close) {
+        close_device_editor();
+        close_fx_editor();
+    }
+    return true;
+}
+
+void Workspace::service_editor(EditorSession& session, bool effect) {
+    if (!session.service) return;
+    if (effect) session.service([](std::string_view, ParameterValue) { return false; });
+    else session.service([this](std::string_view id, ParameterValue value) {
+        if (id.empty() && editor_session.phase && editor_session.phase() == EditorPhase::failed) {
+            withdraw_editor_preview();
+            return false;
+        }
+        return transport.deliver(edited_track, *state.view.project, id, value);
+    });
+    if (session.phase && session.phase() == EditorPhase::failed) {
+        if (effect) {
+            transport.effect_tap().slot.store(0);
+            transport.effect_tap().clear();
+        } else transport.cancel_parameter_preview();
+        session.service = {};
+        session.monitor = {};
+    } else if (session.take_close && session.take_close()) request_editor_close(effect, false);
+}
+
+void Workspace::request_editor_close(bool effect, bool discard, std::function<void()> resume) {
+    auto& session = effect ? fx_session : editor_session;
+    if (!discard && synchronize_editor(session, effect)) {
+        if (effect) close_fx_editor();
+        else close_device_editor();
+        return;
+    }
+    const auto id = effect ? fx_editor_id : editor_window_id;
+    juce::Component::SafePointer<Workspace> guard(this);
+    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
+        effect ? "Discard effect edits?" : "Discard instrument edits?",
+        "KJ could not capture this editor. Close it and discard its uncommitted edits?",
+        "Discard edits", "Keep editor open", this,
+        juce::ModalCallbackFunction::create([guard, effect, id, resume = std::move(resume)](int answer) {
+            if (!guard || answer != 1 || id != (effect ? guard->fx_editor_id : guard->editor_window_id)) return;
+            if (effect) guard->close_fx_editor();
+            else guard->close_device_editor();
+            if (resume) resume();
+        }));
+}
+
+void Workspace::withdraw_editor_preview() {
+    if (!transport.parameter_preview()) return;
+    if (editor_session.preview_revert && editor_generation == state.generation) {
+        const auto& project = state.view.project;
+        const auto track = std::ranges::find(project->tracks, edited_track, &Track::id);
+        const auto inverse = editor_session.preview_revert();
+        if (inverse && track != project->tracks.end() && track->instrument == editor_base &&
+            transport.acknowledge_edit(project.get(), edited_track, *inverse, project, state.view.revision))
+            return;
+    }
+    transport.cancel_parameter_preview();
+}
+
 void Workspace::close_device_editor() {
     ++editor_window_id;
-    transport.cancel_parameter_preview();
+    withdraw_editor_preview();
+    if (editor_session.end) editor_session.end();
     editor_session = {};
-    device_window.reset();
 }
 
 void Workspace::close_properties() {
@@ -2314,7 +2492,7 @@ void Workspace::audition_note(unsigned pitch, unsigned velocity, TrackId track) 
     const auto found = std::ranges::find(tracks, track, &Track::id);
     audition_track = track;
     audition_instrument = found == tracks.end() ? DeviceState{} : found->instrument;
-    if (!transport.audition(pitch, velocity, audition_instrument, state.view.project.get()) && transport.error().isNotEmpty())
+    if (!transport.audition(pitch, velocity, audition_instrument, state.view.project.get(), track) && transport.error().isNotEmpty())
         report(transport.error());
 }
 

@@ -34,7 +34,7 @@ async def recovery(args):
 
         async with Client(parameters(), mode="legacy", read_timeout_seconds=20) as client, \
                 Client(parameters(), mode="legacy", read_timeout_seconds=20) as reader:
-            session = await connect(client, ["project.read", "transport.read", "transport.control"])
+            session = await connect(client, ["project.read", "project.write", "audio.render", "transport.read", "transport.control"])
             assert session == await connect(reader, ["project.read"])
             baseline = await invoke(client, "session_status")
             base = baseline["revision"]
@@ -76,6 +76,27 @@ async def recovery(args):
             await tool("transport_control", **address(current), error="conflict")
             await tool("transport_control", action="play")
             await audible()
+            await desktop_step(directory, "editor-hang", app)
+            stuck = (await invoke(reader, "session_status"))["editors"][0]
+            assert stuck["state"] == "not responding" and stuck["pending"]
+            assert stuck["slotId"] == current["slotId"] and stuck["channelId"] == current["channelId"]
+            timings = {}
+            for method, fields in [
+                ("render_audio", dict(profile="production-stereo")),
+                ("commit_transaction", dict(operations=[op("inserts.remove", channel=current["channelId"],
+                                                          slot=current["slotId"])])),
+                ("undo", {}),
+            ]:
+                start = anyio.current_time()
+                await tool(method, base=base, error="conflict", **fields)
+                timings[method] = round(1000 * (anyio.current_time() - start), 2)
+                assert timings[method] < 1000, timings
+            print("Hung editor API round trips (ms)", timings, flush=True)
+            await desktop_step(directory, "editor-discard", app)
+            reopened = (await invoke(client, "session_status"))["editors"]
+            assert len(reopened) == 2 and all(e["state"] == "open" and not e["pending"] for e in reopened)
+            assert (await record("running"))["generation"] == current["generation"]
+            await audible()
             evidence = []
             for instrument in (False, True):
                 prefix = "synth-" if instrument else ""
@@ -90,6 +111,7 @@ async def recovery(args):
                     for kind in ("plugins", "resources", "routing"):
                         page = await tool("query", kind=kind, base=base)
                         assert page["hostingVersion"] == 1 and failed in page["hosting"], page["hosting"]
+                        assert page["editorVersion"] == 1 and page["editors"] == reopened
                         assert any((h["slotId"] == "0") != instrument and h["mode"] == "isolated"
                                        and h["state"] == "running" for h in page["hosting"])
                     during = await tool("transport_status")
@@ -111,6 +133,7 @@ async def recovery(args):
                     await audible()
                     evidence.append(dict(before=before, failure=failed, during=during, recovery=current))
             await desktop_step(directory, "recovered", app)
+            assert not (await invoke(client, "session_status"))["editors"]
             (directory / "recovery.json").write_text(json.dumps(evidence, indent=2))
             await desktop_step(directory, "finish", app)
         assert app.wait(timeout=20) == 0
@@ -189,6 +212,10 @@ async def run(args):
             full = await tool("query", kind="devices", base=assigned["revision"])
             assert len(full["items"][0]["instrument"]["parameters"]) == 512
             await step("editor")
+            view = await invoke(client, "session_status")
+            assert view["editorVersion"] == 1
+            assert view["editors"] == [dict(channelId=track, slotId="0", type=instrument["id"],
+                                            state="open", pending=False, reason="")]
             native = await tool("commit_transaction", base=assigned["revision"], operations=[
                 op("tracks.add", name="Native track"),
                 op("patterns.add", name="Shared phrase", length=15360),
@@ -253,6 +280,8 @@ async def run(args):
                 op("tracks.set-pan", track=native_track, pan=250)])
             pending = await tool("transport_status")
             assert pending["editorPending"]
+            editor = (await invoke(client, "session_status"))["editors"][0]
+            assert editor["channelId"] == track and editor["pending"] and editor["reason"]
             if active:
                 assert pending["parameterPreview"] and pending["activeRevision"] == "0", pending
             await step("save")

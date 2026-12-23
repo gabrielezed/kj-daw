@@ -2,12 +2,13 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 16
+RECORDS = """KJ-PROJECT 18
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40
 tempo 1 0 120000
 meter 2 0 4 4
+marker 14 "Drop A" 960 1920
 source 1 "Phrase" 1920
 note 3 0 480 60 100
 track 4 "Lead" -300 250 1 0 "kj.sampler" 2 1 0
@@ -39,6 +40,7 @@ def reads():
                     "sampleRateHz": 24000, "channels": 1, "frames": 40}],
         "tempos": [{"id": "1", "start": 0, "milliBpm": 120000, "ramp": False}],
         "meters": [{"id": "2", "start": 0, "numerator": 4, "denominator": 4}],
+        "markers": [{"id": "14", "name": "Drop A", "start": 960, "length": 1920}],
         "sources": [{"id": "1", "name": "Phrase", "length": 1920}],
         "source_notes": {"1": [{"id": "3", "start": 0, "duration": 480, "pitch": 60, "velocity": 100}]},
         "resources": [{"id": "4", "name": "Lead", "mixer": {"gain": -300, "pan": 250, "mute": True, "solo": False},
