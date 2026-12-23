@@ -45,6 +45,7 @@ struct ListeningRequest {
     bool bars{};
     std::string compare_render_id{};
     std::vector<ListeningStemSource> stems{}; // Rendered one at a time over the source render's tick range.
+    bool events{}; // Adds the bounded event lists of the analyzers that report them (#79).
 };
 
 enum class AudioJobKind { render, analysis };
@@ -61,7 +62,9 @@ struct AudioJobInfo {
     std::shared_ptr<const std::string> listening{}; // JSON from write_listening, _comparison or _stems.
     std::string_view listening_key{"listening"};      // "listening", "comparison" or "stems".
     std::string compare_render_id{};
-    std::string error;
+    std::string error;         // Stable code, empty unless the job failed.
+    std::string error_message; // Reason for people and agents, never a file path.
+    std::string error_limit, error_actual, error_maximum; // Set when a render budget refused the job.
     unsigned requested_bins{};
     std::uint64_t queue_us{}, run_us{};
 };

@@ -30,7 +30,7 @@ func (c *catalog) definitions() map[string]*definition {
 				props[name] = typ("boolean")
 			}
 		}
-		defs["kj_discover_operations"] = &definition{"List operation names and the device catalog, or give one operation for its ordered fields, units and bounds only (no device catalog).", props, nil, c.discover}
+		defs["kj_discover_operations"] = &definition{"Without options, list every current operation and device type by name. Give one operation for its ordered fields, units, bounds and JSON examples. A profile flag returns that profile with full device parameters. omittedOperations and omittedSections name what a listing leaves out and the flags that return each section.", props, nil, c.discover}
 	}
 	for name, m := range c.methods {
 		prefix, suffix, _ := strings.Cut(name, ".")
@@ -42,7 +42,9 @@ func (c *catalog) definitions() map[string]*definition {
 		case name == "history.discover":
 			defs["kj_history"] = c.historyTool()
 		case name == "assets.import":
-			defs["kj_assets_import"] = c.assetImportTool(m)
+			defs["kj_assets_import"] = c.assetImportTool(m, "Request musician confirmation in KJ to import a local audio file as a project asset")
+		case name == "assets.import-files":
+			defs["kj_assets_import_files"] = c.assetImportTool(m, "Request one musician confirmation in KJ to import several local audio files as project assets, all or none, in one undo step")
 		case m["sequence"] == "runtime":
 			controls[suffix] = m
 		case name == "render.submit" || name == "analysis.submit":
@@ -294,9 +296,9 @@ func (c *catalog) historyTool() *definition {
 
 // ADR-046: pass the path string through to KJ, which validates, confirms with
 // the musician, and decodes the file. Poll status so the single pipe never blocks.
-func (c *catalog) assetImportTool(m obj) *definition {
+func (c *catalog) assetImportTool(m obj, purpose string) *definition {
 	d := &definition{
-		description: "Request musician confirmation in KJ to import a local audio file as a project asset (" + get(m, "permission") + "). " + get(m, "parameters"),
+		description: purpose + " (" + get(m, "permission") + "). " + get(m, "parameters"),
 		props:       obj{},
 	}
 	for _, item := range list(m["fields"]) {

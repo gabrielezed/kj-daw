@@ -5,6 +5,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import tempfile
@@ -46,6 +47,49 @@ async def wait_audio_job(tool, kind, job_id):
                 return await tool("audio_job", kind=kind, action="result", job_id=job_id)
             assert status["state"] in ("queued", "running"), status
             await anyio.sleep(0.05)
+
+
+def recipe_calls():
+    """Every call of the skill's first-loop recipe, exactly as an agent reads it."""
+    skill = Path(__file__).parents[2] / "services/mcp-worker/skills/kj-daw/SKILL.md"
+    section = skill.read_text(encoding="utf-8").split("## From an empty project to the first loop", 1)[1].split("\n## ", 1)[0]
+    return [json.loads(block) for block in re.findall(r"```json\n(.*?)```", section, re.DOTALL)]
+
+
+def fill(value, known):
+    if isinstance(value, dict):
+        return {key: fill(item, known) for key, item in value.items()}
+    if isinstance(value, list):
+        return [fill(item, known) for item in value]
+    return known[value[1:]] if isinstance(value, str) and value.startswith("$") else value
+
+
+async def first_loop(client, tool, session, base, asset):
+    """#75: run the published recipe unchanged from an imported asset to a committed loop."""
+    imported, add_track, add_sampler, candidate, measure, commit = recipe_calls()
+    assert imported["tool"] == "kj_assets_import"
+    assert set(imported["arguments"]) == {"session", "base", "path", "name"}
+    known = {"session": session, "base": base, "asset": asset}
+
+    async def send(entry):
+        return await call(client, entry["tool"].removeprefix("kj_"), **fill(entry["arguments"], known))
+
+    for entry, name in ((add_track, "track"), (add_sampler, "clip")):
+        reply = await send(entry)
+        known[name], known["base"] = reply["created"][0], reply["revision"]
+    known["render"] = (await send(candidate))["jobId"]
+    await wait_audio_job(tool, "render", known["render"])
+    assert (await tool("query", kind="notes", base=known["base"], parent=known["clip"]))["total"] == 0
+    analysis = (await send(measure))["jobId"]
+    whole = (await wait_audio_job(tool, "analysis", analysis))["listening"]["whole"]
+    assert whole["loudness.integratedLufs"] is not None, whole
+    known["base"] = (await send(commit))["revision"]
+    assert (await tool("query", kind="notes", base=known["base"], parent=known["clip"]))["total"] == 5
+    await tool("audio_job", kind="analysis", action="release", job_id=analysis)
+    await tool("audio_job", kind="render", action="release", job_id=known["render"])
+    # The shared step name undoes the whole loop at once.
+    undone = (await tool("undo", base=known["base"]))["revision"]
+    assert (await tool("query", kind="tracks", base=undone))["total"] == 0
 
 
 async def run(args):
@@ -172,6 +216,37 @@ async def run(args):
             rev = (await tool("redo", base=rev))["revision"]
             assets_after = await tool("query", kind="assets", base=rev)
             assert assets_after["total"] == 1 and assets_after["items"][0]["digest"] == imported["digest"]
+
+            # #118: one answer covers a whole kit. A bad file or a denial imports nothing.
+            kit = [{"path": str(tone_wav), "name": f"Kit {index}"} for index in range(12)]
+            broken = await tool("assets_import_files", error="missing", base=rev,
+                                files=[*kit, {"path": str(directory / "absent.wav"), "name": "Absent"}])
+            assert broken["error"]["details"]["file"] == 12, broken
+            assert broken["error"]["details"]["path"].endswith("absent.wav"), broken
+            corrupt = directory / "corrupt.wav"
+            # A valid container header admits the prompt; the content only fails once it is decoded.
+            corrupt.write_bytes(b"RIFF" + struct.pack("<I", 56) + b"WAVE" + b"\xff" * 52)
+
+            denied_kit = asyncio.create_task(tool("assets_import_files", error="import_denied", base=rev, files=kit))
+            await step(directory, "deny-files", app)
+            await denied_kit
+            broken_kit = asyncio.create_task(tool("assets_import_files", error="format", base=rev, files=[
+                *kit[:11], {"path": str(corrupt), "name": "Kit 11"}]))
+            await step(directory, "corrupt-files", app)
+            assert (await broken_kit)["error"]["details"]["file"] == 11
+            assert (await tool("query", kind="assets", base=rev))["total"] == 1
+
+            allowed_kit = asyncio.create_task(tool("assets_import_files", base=rev, files=kit))
+            await step(directory, "allow-files", app)
+            received = await allowed_kit
+            assert [asset["name"] for asset in received["assets"]] == [item["name"] for item in kit], received
+            assert received["createdAssets"] == [asset["assetId"] for asset in received["assets"]], received
+            rev = received["revision"]
+            assert (await tool("query", kind="assets", base=rev))["total"] == 13
+            rev = (await tool("undo", base=rev))["revision"]
+            assert (await tool("query", kind="assets", base=rev))["total"] == 1
+
+            await first_loop(importer, tool, session, rev, assets_after["items"][0]["id"])
 
             # Save and reopen preserves and verifies the imported asset.
             await step(directory, "save-reopen", app)

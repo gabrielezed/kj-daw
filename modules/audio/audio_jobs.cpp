@@ -1,4 +1,5 @@
 #include <kj/audio_jobs.hpp>
+#include <kj/playback.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -135,18 +136,27 @@ struct AudioJobs::Impl {
             lock.unlock();
 
             auto outcome = AudioJobState::completed;
-            std::string_view error_code;
+            std::string error_code, error_message, limit, actual, maximum;
             try {
                 check_audio_stop(stop);
                 work.process(work, stop);
             } catch (const AudioCancelled&) {
                 outcome = AudioJobState::cancelled;
+            } catch (const RenderLimitError& error) {
+                outcome = AudioJobState::failed;
+                error_code = code_name(error.code);
+                error_message = error.what();
+                limit = error.limit;
+                actual = error.actual;
+                maximum = error.maximum;
             } catch (const Error& error) {
                 outcome = AudioJobState::failed;
                 error_code = code_name(error.code);
+                error_message = error.what();
             } catch (...) {
                 outcome = AudioJobState::failed;
                 error_code = "internal";
+                error_message = "The audio job failed unexpectedly";
             }
             work.process = {}; // Drop snapshots and analysis input before publishing.
             const auto end = Clock::now();
@@ -157,7 +167,11 @@ struct AudioJobs::Impl {
                 job->expires = published + expiry_notice;
             } else if (!stop.stop_requested()) {
                 job->info.state = outcome;
-                job->info.error = error_code;
+                job->info.error = std::move(error_code);
+                job->info.error_message = std::move(error_message);
+                job->info.error_limit = std::move(limit);
+                job->info.error_actual = std::move(actual);
+                job->info.error_maximum = std::move(maximum);
                 job->info.run_us = elapsed(start, end);
                 if (outcome == AudioJobState::completed) {
                     if (work.render) job->info.render = std::move(work.render);
@@ -194,6 +208,7 @@ AudioJobInfo AudioJobs::submit_render(std::string owner, std::string id, RenderS
     const TempoIndex timing{source.project->tempos, config.sample_rate};
     const auto bytes = render_frame_budget(config, timing) * sizeof(std::int16_t) *
                        (config.production_stereo ? 2 : 1);
+    if (config.range) require_render_extent(*config.range, playback_extent(*source.project));
     std::scoped_lock lock(impl_->mutex);
     impl_->check();
     if (bytes > pcm_limit - impl_->pcm.load()) throw Error(ErrorCode::limit, "Audio result memory budget exhausted");
@@ -225,8 +240,8 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
     if (!input.work.signal) throw Error(ErrorCode::invalid, "Analysis requires a completed render");
     (void) analysis_range(input.work.signal->audio.frame_count(), config);
     if (listening.analyzers.empty() &&
-        (listening.bars || !listening.compare_render_id.empty() || !listening.stems.empty()))
-        throw Error(ErrorCode::invalid, "Bars, comparison and stems need listening analyzers");
+        (listening.bars || listening.events || !listening.compare_render_id.empty() || !listening.stems.empty()))
+        throw Error(ErrorCode::invalid, "Bars, events, comparison and stems need listening analyzers");
     if (!listening.analyzers.empty() && config.range)
         throw Error(ErrorCode::invalid, "Listening analyzers measure the whole render; choose the range when rendering");
     if (!listening.compare_render_id.empty() && !listening.stems.empty())
@@ -287,21 +302,27 @@ AudioJobInfo AudioJobs::submit_analysis(std::string owner, std::string id, std::
         };
         try {
             const auto [segments, result] = measure(*signal, *project);
+            const TempoIndex tempo{project->tempos, signal->audio.sample_rate};
+            const ListeningEventTiming timing{&tempo, signal->start_frame};
+            const auto* events = listening.events ? &timing : nullptr;
             std::ostringstream out;
             out.imbue(std::locale::classic());
             out << std::setprecision(10);
             if (other_signal) {
                 const auto [other_segments, other_result] = measure(*other_signal, *other_project);
-                write_listening_comparison(out, result, segments, other_result, other_segments);
+                const TempoIndex other_tempo{other_project->tempos, other_signal->audio.sample_rate};
+                const ListeningEventTiming other_timing{&other_tempo, other_signal->start_frame};
+                write_listening_comparison(out, result, segments, other_result, other_segments, events,
+                                           events ? &other_timing : nullptr);
             } else if (!listening.stems.empty()) {
                 std::vector<ListeningStem> stems;
                 for (const auto& stem : listening.stems) {
                     const auto rendered = render_signal(*stem.project, stem_config, catalog, stop);
                     stems.push_back({stem.track, stem.name, measure(rendered, *stem.project).second});
                 }
-                write_listening_stems(out, result, stems, segments);
+                write_listening_stems(out, result, stems, segments, events);
             } else {
-                write_listening(out, result, segments);
+                write_listening(out, result, segments, events);
             }
             work.listening = std::make_shared<const std::string>(out.str());
         } catch (const Error&) {

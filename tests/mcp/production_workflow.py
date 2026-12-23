@@ -65,7 +65,14 @@ async def run(args):
             assert catalog["operations"] == [command["name"] for command in headless["commands"]]
             assert catalog["instrumentTypes"] == headless["instrumentTypes"]
             assert len(catalog["operations"]) == 44
-            assert len((await tool("discover_operations"))["operations"]) == 37
+            # #75: without options every current operation and device type is listed by name.
+            default = await tool("discover_operations")
+            routing = json.loads(subprocess.check_output([args.headless, "discover-routing"]))
+            assert default["operations"] == [command["name"] for command in routing["commands"]]
+            assert {"kj.sampler", "kj.compressor"} <= {device["id"] for device in default["deviceTypes"]}
+            assert "routing" in default["omittedSections"]["effectTypes"]
+            assert "instrumentTypes" not in default and "effectTypes" not in default
+            assert "inserts.add" in catalog["omittedOperations"]
 
             starting = (await status())["revision"]
             arrangement = await tool("query", kind="production", base=starting)

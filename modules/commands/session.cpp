@@ -1079,7 +1079,13 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     std::vector<std::uint64_t> created_timing;
     std::vector<AudioAssetId> created_assets;
     Apply apply{*candidate, devices_, media_, created, created_sources, created_timing, created_assets, creation_limit};
-    for (const auto& command : commands) std::visit(apply, command);
+    for (std::size_t i = 0; i < commands.size(); ++i) {
+        try {
+            std::visit(apply, commands[i]);
+        } catch (const Error& error) {
+            throw Error(error.code, error.what(), {i, {}, {}, {}, {}});
+        }
+    }
     apply.finish();
     std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
     std::ranges::sort(candidate->meters, {}, &MeterPoint::start);

@@ -177,16 +177,15 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                     auto prepared = instrument.note({rate, data.pitch, data.velocity, end - begin});
                     if (!prepared.frames) continue;
                     if (prepared.frames > end - begin + max_post)
-                        throw Error(ErrorCode::limit, "noteTailFrames " + std::to_string(prepared.frames) + " > " +
-                                                          std::to_string(end - begin + max_post));
+                        throw RenderLimitError("noteTailFrames", std::to_string(prepared.frames),
+                                               std::to_string(end - begin + max_post));
                     if (active_frames && begin + prepared.frames <= active_frames->first) continue;
                     if (plan.voices.size() + plan.processor_notes == sounding_limit)
-                        throw Error(ErrorCode::limit, "soundingOccurrences " +
-                                                          std::to_string(plan.voices.size() + plan.processor_notes + 1) + " > " +
-                                                          std::to_string(sounding_limit));
+                        throw RenderLimitError("soundingOccurrences", std::to_string(plan.voices.size() + plan.processor_notes + 1),
+                                               std::to_string(sounding_limit));
                     if (plan.tracks.size() == playback_max_tracks)
-                        throw Error(ErrorCode::limit, "tracks " + std::to_string(plan.tracks.size() + 1) + " > " +
-                                                          std::to_string(playback_max_tracks));
+                        throw RenderLimitError("tracks", std::to_string(plan.tracks.size() + 1),
+                                               std::to_string(playback_max_tracks));
                     const auto tail = begin + prepared.frames;
                     plan.frames = std::max(plan.frames, tail);
                     const auto mono_scale = provider->id == plan.historical_type ? plan.historical_scale : 1.0f;
@@ -220,8 +219,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             const auto end = begin + (region.frames * rate + meta.rate - 1) / meta.rate;
             if (active_frames && (begin >= active_frames->second || end <= active_frames->first)) continue;
             if (channel >= playback_max_tracks)
-                throw Error(ErrorCode::limit, "tracks " + std::to_string(channel + 1) + " > " +
-                                                  std::to_string(playback_max_tracks));
+                throw RenderLimitError("tracks", std::to_string(channel + 1), std::to_string(playback_max_tracks));
             if (channel == plan.tracks.size()) plan.tracks.push_back(track.id);
             plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), region.offset, region.frames,
                                     region.fade_in, region.fade_out, region.muted ? 0.0f : linear_gain(region.gain) * linear_gain(region.take_gain),
@@ -257,8 +255,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
         check_audio_stop(stop);
         while (!active.empty() && active.top() <= voice.begin) active.pop();
         if (active.size() == playback_max_simultaneous)
-            throw Error(ErrorCode::limit, "simultaneousVoices " + std::to_string(active.size() + 1) + " > " +
-                                              std::to_string(playback_max_simultaneous));
+            throw RenderLimitError("simultaneousVoices", std::to_string(active.size() + 1),
+                                   std::to_string(playback_max_simultaneous));
         active.push(voice.tail_end);
     }
     check_combined_polyphony(plan, stop);
@@ -471,8 +469,8 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
     mix.master_chain_latency = chain_latency(mix.master_chain, master);
     mix.latency = master + mix.master_chain_latency;
     if (mix.latency > playback_max_compensation_frames)
-        throw Error(ErrorCode::limit, "compensationFrames " + std::to_string(mix.latency) + " > " +
-                                          std::to_string(playback_max_compensation_frames));
+        throw RenderLimitError("compensationFrames", std::to_string(mix.latency),
+                               std::to_string(playback_max_compensation_frames));
     if (mix.latency == 0) return;
 
     auto state = std::make_shared<Compensation>();
@@ -480,8 +478,8 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
     const auto line = [&](std::uint64_t delay) {
         total += delay;
         if (total > playback_max_compensation_line_frames)
-            throw Error(ErrorCode::limit, "compensationLineFrames " + std::to_string(total) + " > " +
-                                              std::to_string(playback_max_compensation_line_frames));
+            throw RenderLimitError("compensationLineFrames", std::to_string(total),
+                                   std::to_string(playback_max_compensation_line_frames));
         state->lines.push_back({delay, std::vector<float>(delay), std::vector<float>(delay)});
         return state->lines.size() - 1;
     };
@@ -500,8 +498,8 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
     if (pool) {
         const auto bytes = total * 2 * sizeof(float);
         if (!pool->reserve(bytes))
-            throw Error(ErrorCode::limit, "compensationPoolBytes " + std::to_string(pool->used() + bytes) + " > " +
-                                              std::to_string(pool->capacity()));
+            throw RenderLimitError("compensationPoolBytes", std::to_string(pool->used() + bytes),
+                                   std::to_string(pool->capacity()));
         state->pool = pool;
         state->reserved = bytes;
     }

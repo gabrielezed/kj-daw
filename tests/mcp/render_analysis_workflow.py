@@ -121,6 +121,7 @@ async def run_path(args):
             await submit(base, client=editing, error="permission")
             await submit(str(int(base) - 1), error="conflict")
             await submit(base, tick_range={"start": 0, "end": 1_000_000}, error="limit")
+            await submit(base, tick_range={"start": 0, "end": 100_000}, error="invalid")  # Past the project, within 120 s.
 
             tracks = (await call(operator, "query", session=session, kind="tracks", base=base))["items"]
             clips = (await call(operator, "query", session=session, kind="clips", base=base,
@@ -187,6 +188,12 @@ async def run_path(args):
             compared = await analyze(baseline_id, analyzers=["loudness"], compare_render_id=candidate_id)
             assert compared["compareRenderId"] == candidate_id
             assert compared["comparison"]["delta"]["whole"]["loudness.samplePeakDbfs"] < 0
+            # #79: attack positions as frames and ticks, only when asked for.
+            assert "events" not in heard["listening"]
+            attacks = await analyze(baseline_id, analyzers=["onsets"], events=True)
+            onsets = attacks["listening"]["events"]["onsets"]
+            assert onsets["total"] >= 1 and not onsets["truncated"] and len(onsets["items"]) == onsets["total"]
+            assert set(onsets["items"][0]) == {"frame", "tick"}
             split = await analyze(baseline_id, analyzers=["loudness", "bands"], stems=[int(tracks[0]["id"])])
             assert split["stems"]["stems"][0]["track"] == int(tracks[0]["id"])
             assert "contributionDb" in split["stems"]["stems"][0] and split["stems"]["pairs"] == []
@@ -196,7 +203,7 @@ async def run_path(args):
                        error="invalid")
             await call(operator, "analyze_audio", session=session, render_id=baseline_id, analyzers=["unknown"],
                        error="invalid")
-            for checked in (heard, compared, split):
+            for checked in (heard, compared, attacks, split):
                 await job("analysis", "release", checked["jobId"])
                 held.remove(("analysis", checked["jobId"]))
             assert await status() == initial

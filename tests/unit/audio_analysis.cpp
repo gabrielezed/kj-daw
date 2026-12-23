@@ -226,6 +226,38 @@ TEST_CASE("Audio worker enforces aggregate reservations and cancels queued or ru
 }
 } // namespace
 
+TEST_CASE("Failed audio jobs keep the reason and the exceeded limit", "[audio]") {
+    // 15 notes held for 120 s exceed the 60,000,000 note-frame budget, which only the worker can measure.
+    constexpr std::int64_t length = 60 * 4 * ticks_per_quarter;
+    MidiSource dense{{1}, "Dense", {length}, {}};
+    for (int i = 0; i < 15; ++i)
+        dense.notes.push_back({{static_cast<std::uint64_t>(10 + i)}, {{0}, {length}, static_cast<unsigned>(48 + i), 100}});
+    Project heavy{"Heavy", 120'000, 100, {{{1}, "T", {{{2}, "C", {0}, {length}, {1}}}}}, {std::move(dense)}, 2};
+    validate(heavy);
+    const auto source = std::make_shared<const Project>(std::move(heavy));
+    AudioJobs jobs(kj::test::devices());
+    jobs.submit_render("owner", "dense", {source, "session", 1, {}}, {48'000, {}});
+    const auto failed = finished(jobs, "dense", AudioJobKind::render);
+    REQUIRE(failed.state == AudioJobState::failed);
+    CHECK(failed.error == "limit");
+    CHECK(failed.error_limit == "noteFrames");
+    CHECK(failed.error_maximum == "60000000");
+    CHECK(failed.error_message == "noteFrames " + failed.error_actual + " > 60000000");
+
+    // A range past the project is refused at submission and names both ticks.
+    try {
+        jobs.submit_render("owner", "late", {source, "session", 1, {}},
+                           {48'000, TickRange{{length - 960}, {length + 960}}});
+        FAIL("Expected a range error");
+    } catch (const Error& error) {
+        CHECK(error.code == ErrorCode::invalid);
+        const std::string message(error.what());
+        CHECK(message.find(std::to_string(length + 960)) != std::string::npos);
+        CHECK(message.find("extent at tick " + std::to_string(length)) != std::string::npos);
+    }
+    CHECK(jobs.list("owner", AudioJobKind::render).size() == 1);
+}
+
 TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders", "[audio]") {
     Session session(score());
     const auto base = session.snapshot();
@@ -247,6 +279,26 @@ TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders
     CHECK_THROWS_AS(jobs.submit_analysis("unrelated", "x", "base", {{}, 0}, {loudness, false, "quiet"}), Error);
 
     jobs.submit_analysis("owner", "bars", "base", {{}, 0}, {loudness, true});
+    // #79: event lists are optional, and a comparison reports them for both renders.
+    CHECK_THROWS_AS(jobs.submit_analysis("owner", "x", "base", {{}, 0}, {{}, false, {}, {}, true}), Error);
+    const auto attacks = parse_listening_analyzers("loudness,onsets");
+    jobs.submit_analysis("owner", "events", "base", {{}, 0}, {attacks, false, {}, {}, true});
+    jobs.submit_analysis("owner", "ab-events", "base", {{}, 0}, {attacks, false, "quiet", {}, true});
+    const auto events = finished(jobs, "events", AudioJobKind::analysis);
+    REQUIRE(events.listening);
+    INFO(*events.listening);
+    const auto list = events.listening->find("\"events\":{\"onsets\":{\"total\":2,\"truncated\":false,\"items\":[");
+    REQUIRE(list != std::string::npos);
+    auto at = list;
+    for (const long long written : {100, 300}) { // The clip starts at tick 100 and its second note 200 ticks later.
+        at = events.listening->find("\"tick\":", at) + 7;
+        CHECK(std::abs(std::stoll(events.listening->substr(at)) - written) <= 10);
+    }
+    const auto ab_events = finished(jobs, "ab-events", AudioJobKind::analysis);
+    REQUIRE(ab_events.listening);
+    const auto first_events = ab_events.listening->find("\"events\":{\"onsets\"");
+    REQUIRE(first_events != std::string::npos);
+    CHECK(ab_events.listening->find("\"events\":{\"onsets\"", first_events + 1) != std::string::npos);
     jobs.submit_analysis("owner", "ab", "base", {{}, 0}, {loudness, false, "quiet"});
     const auto bars = finished(jobs, "bars", AudioJobKind::analysis);
     REQUIRE(bars.state == AudioJobState::completed);
@@ -255,6 +307,7 @@ TEST_CASE("Analysis jobs run listening analyzers per bar and compare two renders
     CHECK(bars.analysis); // The time-domain measurements are unchanged.
     CHECK(bars.listening->find("\"bar\":1,") != std::string::npos);
     CHECK(bars.listening->find("\"bands.mid\"") != std::string::npos);
+    CHECK(bars.listening->find("\"events\"") == std::string::npos);
     const auto ab = finished(jobs, "ab", AudioJobKind::analysis);
     REQUIRE(ab.state == AudioJobState::completed);
     REQUIRE(ab.listening);

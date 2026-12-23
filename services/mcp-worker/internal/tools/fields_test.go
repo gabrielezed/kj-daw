@@ -209,3 +209,41 @@ func TestActionableBatchErrors(t *testing.T) {
 		}
 	})
 }
+
+// #114: every example that discovery publishes must be a valid argument.
+func TestDescribedExamplesAreAccepted(t *testing.T) {
+	kinds := map[string]string{"notes": "noteList", "points": "automationPoints", "ids": "noteIds", "regions": "audioRegionIds"}
+	for name, kind := range kinds {
+		source := obj{"name": "test.edit", "fields": []any{obj{"name": name, "type": kind, "minItems": json.Number("1"),
+			"maxItems": json.Number("128"), "encoding": "record encoding", "example": "0,480,60,100"}}}
+		described := describeOperation(source)
+		field := dict(list(described["fields"])[0])
+		if strings.Contains(get(field, "encoding"), "record encoding") || field["minItems"] == nil {
+			t.Fatalf("%s: unexpected description %#v", kind, field)
+		}
+		if get(dict(list(source["fields"])[0]), "encoding") != "record encoding" {
+			t.Fatal("describing an operation changed the catalog")
+		}
+		// Send the example as a client would: serialized and decoded with exact numbers.
+		data, err := json.Marshal(field["example"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var example any
+		decoder := json.NewDecoder(strings.NewReader(string(data)))
+		decoder.UseNumber()
+		if err := decoder.Decode(&example); err != nil {
+			t.Fatal(err)
+		}
+		c := &catalog{commands: map[string]obj{"test.edit": source}}
+		batch := obj{"name": "operations", "type": "batch", "follows": "KJ-EDIT 1", "maxItems": json.Number("2")}
+		if _, e := c.batch("transaction.preview", "operations", batch,
+			[]any{obj{"name": "test.edit", "fields": obj{name: example}}}); e != nil {
+			t.Fatalf("%s: the published example was rejected: %#v", kind, e)
+		}
+	}
+	plain := describeOperation(obj{"name": "x", "fields": []any{obj{"name": "value", "type": "string", "encoding": "b:0|b:1"}}})
+	if get(dict(list(plain["fields"])[0]), "encoding") != "b:0|b:1" {
+		t.Fatal("a string encoding was replaced")
+	}
+}

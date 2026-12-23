@@ -271,6 +271,14 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     addChildComponent(export_status);
     addChildComponent(export_progress);
     addChildComponent(export_cancel);
+#ifdef _WIN32
+    addChildComponent(live_request);
+    live_request.setComponentID("live-request");
+    live_request.setTitle("Pending local access request");
+    live_request.setTooltip("An application is waiting for your answer. Click to review the request.");
+    live_request.setToggleState(true, juce::dontSendNotification);
+    live_request.onClick = [this] { dispatch(live.pending() ? live_review : live_review_import); };
+#endif
     export_status.setTitle("Export status");
     export_progress.setTitle("Export progress");
     export_cancel.onClick = [this] { cancel_wave_export(); };
@@ -604,6 +612,9 @@ void Workspace::resized() {
 
     audio_button.setBounds(transport_row.removeFromRight(75).reduced(2, 1));
     device_label.setBounds(footer.removeFromRight(std::min(getWidth() / 2, 380)).reduced(10, 0));
+#ifdef _WIN32
+    if (live_request.isVisible()) live_request.setBounds(footer.removeFromLeft(170).reduced(6, 2));
+#endif
     status.setBounds(footer.reduced(10, 0));
     if (export_busy) {
         auto row = bounds.removeFromBottom(export_row_size).reduced(8, 3);
@@ -910,6 +921,7 @@ void Workspace::timerCallback() {
         live_status = connection_status;
         update_title();
     }
+    show_live_request();
 #endif
     transport.update(state.view.project);
     transport.collect();
@@ -1545,6 +1557,16 @@ void Workspace::stop_live() {
 }
 
 #ifdef _WIN32
+// A footer button while a request waits for the musician. It only opens the review dialog.
+void Workspace::show_live_request() {
+    const bool connection = live.pending().has_value();
+    const bool waiting = connection || live.pending_import().has_value();
+    if (waiting) live_request.setButtonText(connection ? "Review Connection" : "Review Audio Import");
+    if (live_request.isVisible() == waiting) return;
+    live_request.setVisible(waiting);
+    resized();
+}
+
 void Workspace::review_connection() {
     const auto request = live.pending();
     if (!request) return;
@@ -1572,21 +1594,33 @@ void Workspace::review_import() {
     const auto request = live.pending_import();
     if (!request) return;
     const auto guard = juce::Component::SafePointer<Workspace>(this);
-    auto size_text = juce::String(static_cast<juce::int64>(request->bytes)) + " bytes";
-    if (request->bytes >= 1024u * 1024u)
-        size_text += " (" + juce::String(static_cast<double>(request->bytes) / (1024.0 * 1024.0), 2) + " MiB)";
-    else if (request->bytes >= 1024u)
-        size_text += " (" + juce::String(static_cast<double>(request->bytes) / 1024.0, 1) + " KiB)";
-    const auto path_text = juce::String::fromUTF8(request->path.c_str(), static_cast<int>(request->path.size()));
-    const auto name_text = juce::String::fromUTF8(request->name.c_str(), static_cast<int>(request->name.size()));
-    const auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) +
-        ") requests to import a local audio file into " + juce::String(state.view.project->name) + ".\n\n" +
-        "Path: " + path_text + "\n" +
-        "Size: " + size_text + "\n" +
-        "Format: " + juce::String(request->format) + "\n" +
-        "Asset name: " + name_text;
-    auto dialog = std::make_unique<juce::AlertWindow>("Allow audio file import?", message,
+    const auto text = [](const std::string& value) { return juce::String::fromUTF8(value.data(), static_cast<int>(value.size())); };
+    const auto size_text = [](std::uint64_t bytes) {
+        auto size = juce::String(static_cast<juce::int64>(bytes)) + " bytes";
+        if (bytes >= 1024u * 1024u) size += " (" + juce::String(static_cast<double>(bytes) / (1024.0 * 1024.0), 2) + " MiB)";
+        else if (bytes >= 1024u) size += " (" + juce::String(static_cast<double>(bytes) / 1024.0, 1) + " KiB)";
+        return size;
+    };
+    const auto& files = request->files;
+    const auto count = juce::String(files.size());
+    auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to import " +
+        (files.size() == 1 ? juce::String("a local audio file") : count + " local audio files") + " into " +
+        juce::String(state.view.project->name) + ".";
+    juce::String list;
+    if (files.size() == 1) {
+        const auto& file = files.front();
+        message += "\n\nPath: " + text(file.path) + "\nSize: " + size_text(file.bytes) + "\nFormat: " +
+            juce::String(file.format) + "\nAsset name: " + text(file.name);
+    } else {
+        message += "\n\nTotal size: " + size_text(request->bytes()) + ". Your answer applies to every file below.";
+        for (std::size_t i = 0; i < files.size(); ++i)
+            list += juce::String(i + 1) + ". " + text(files[i].name) + "  /  " + juce::String(files[i].format) + "  /  " +
+                size_text(files[i].bytes) + "\n" + text(files[i].path) + "\n";
+    }
+    auto dialog = std::make_unique<juce::AlertWindow>(
+        files.size() == 1 ? juce::String("Allow audio file import?") : "Allow import of " + count + " audio files?", message,
         juce::MessageBoxIconType::WarningIcon, this);
+    if (list.isNotEmpty()) dialog->addTextBlock(list); // Scrolls when the list is long.
     dialog->addButton("Allow", 1);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, id = request->id](int button) {

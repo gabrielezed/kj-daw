@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -10,6 +11,12 @@ import (
 	"unicode"
 
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
+)
+
+// The two record grammars that can follow a request header.
+const (
+	editBatch   = "KJ-EDIT 1"
+	importBatch = "KJ-IMPORT 1"
 )
 
 func typ(t string) obj { return obj{"type": t} }
@@ -30,7 +37,7 @@ func knownField(f obj) bool {
 	t := get(f, "type")
 	switch t {
 	case "batch":
-		return f["follows"] == "KJ-EDIT 1"
+		return f["follows"] == editBatch || f["follows"] == importBatch
 	case "id", "revision", "integer", "offset", "limit", "tick", "string", "digest", "target", "enum", "csv", "ids", "keys", "object", "flag", "u32", "i32", "automationPoints", "noteList":
 		return true
 	default:
@@ -45,6 +52,10 @@ func schema(f obj) obj {
 	case "integer", "offset", "limit", "tick", "u32", "i32":
 		s = typ("integer")
 	case "batch":
+		if f["follows"] == importBatch {
+			s = obj{"type": "array", "items": object(obj{"path": str(), "name": str()}, "path", "name"), "description": "Absolute local audio files and the asset name for each. One musician confirmation covers the whole list."}
+			break
+		}
 		s = obj{"type": "array", "items": object(obj{"name": str(), "fields": typ("object")}, "name", "fields"), "description": "Ordered KJ-EDIT operations. Discover each name for field types, units and bounds."}
 	case "flag":
 		s = typ("boolean")
@@ -100,6 +111,38 @@ func schema(f obj) obj {
 		s["maxLength"] = v
 	}
 	return s
+}
+
+// jsonExample is a valid argument for the types whose JSON shape differs from the
+// KJ-EDIT record encoding. It is nil for types sent exactly as the desktop describes them.
+func jsonExample(kind string) any {
+	switch {
+	case kind == "noteList":
+		return []any{[]any{0, 480, 60, 100}, []any{480, 480, 64, 90}}
+	case kind == "automationPoints":
+		return []any{obj{"tick": 0, "value": 0}, obj{"tick": 960, "value": -600}}
+	case strings.HasSuffix(kind, "Ids"):
+		return []any{"5", "6"}
+	}
+	return nil
+}
+
+// describeOperation replaces record encodings with the JSON this worker accepts (#114).
+// The catalog keeps the desktop description, so callers receive a copy.
+func describeOperation(op obj) obj {
+	out := maps.Clone(op)
+	fields := make([]any, 0, len(list(op["fields"])))
+	for _, raw := range list(op["fields"]) {
+		f := dict(raw)
+		if example := jsonExample(get(f, "type")); example != nil {
+			f = maps.Clone(f)
+			f["encoding"] = "JSON " + describeField(f) + "; the operation must still fit maxRecordBytes"
+			f["example"] = example
+		}
+		fields = append(fields, f)
+	}
+	out["fields"] = fields
+	return out
 }
 
 func argument(f obj, query bool) string {
@@ -356,6 +399,8 @@ func describeField(f obj) string {
 			return fmt.Sprintf("integer (%v..%v)", minVal, maxVal)
 		}
 		return "integer"
+	case kind == "batch" && f["follows"] == importBatch:
+		return fmt.Sprintf(`non-empty array of at most %v {"path", "name"} files`, f["maxItems"])
 	case kind == "batch":
 		if max, ok := f["maxItems"]; ok {
 			return fmt.Sprintf(`non-empty array of at most %v {"name", "fields"} operations`, max)
@@ -444,7 +489,7 @@ func ordered(operation string, command *int, fields []any, values obj) ([]string
 }
 
 func (c *catalog) batch(operation, field string, f obj, value any) ([]string, live.Error) {
-	if f["follows"] != "KJ-EDIT 1" {
+	if !knownField(f) {
 		return nil, argError("arguments", nil, operation, field, formatReceived(value), describeField(f),
 			"unsupported batch grammar")
 	}
@@ -453,16 +498,23 @@ func (c *catalog) batch(operation, field string, f obj, value any) ([]string, li
 		return nil, argError("arguments", nil, operation, field, formatReceived(value), describeField(f),
 			fmt.Sprintf("invalid value for field %q", field))
 	}
+	noun := "commands"
+	if f["follows"] == importBatch {
+		noun = "files"
+	}
 	if max, ok := f["maxItems"].(json.Number); ok {
 		n, err := max.Int64()
 		if err != nil || int64(len(items)) > n {
 			return nil, argError("arguments", nil, operation, field,
-				fmt.Sprintf("%d commands", len(items)),
-				fmt.Sprintf("1..%d commands", n),
-				fmt.Sprintf("too many commands in field %q", field))
+				fmt.Sprintf("%d %s", len(items), noun),
+				fmt.Sprintf("1..%d %s", n, noun),
+				fmt.Sprintf("too many %s in field %q", noun, field))
 		}
 	}
-	var records []string
+	if f["follows"] == importBatch {
+		return importRecords(operation, items)
+	}
+	records := []string{editBatch}
 	for i, item := range items {
 		idx := i
 		entry := dict(item)
@@ -512,6 +564,20 @@ func (c *catalog) batch(operation, field string, f obj, value any) ([]string, li
 			return nil, e
 		}
 		records = append(records, strings.Join(append([]string{name}, parts...), " "))
+	}
+	return records, nil
+}
+
+// importRecords quotes each file for KJ, which alone validates and opens it (ADR-046).
+func importRecords(operation string, items []any) ([]string, live.Error) {
+	fields := []any{obj{"name": "path", "type": "string"}, obj{"name": "name", "type": "string"}}
+	records := []string{importBatch}
+	for i, item := range items {
+		parts, e := ordered(fmt.Sprintf("%s file %d", operation, i), nil, fields, dict(item))
+		if e != nil {
+			return nil, e
+		}
+		records = append(records, strings.Join(parts, " "))
 	}
 	return records, nil
 }

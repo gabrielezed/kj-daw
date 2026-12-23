@@ -133,7 +133,9 @@ func (c *Client) Connect(ctx context.Context, endpoint string, scopes any) (Obje
 		return nil, e
 	}
 	ticket, _ := reply["ticket"].(string)
-	if !digest.MatchString(ticket) || reply["approvalSeconds"] != json.Number("60") {
+	// The desktop owns the approval window and reports it.
+	window, _ := reply["approvalSeconds"].(json.Number)
+	if seconds, err := window.Int64(); err != nil || seconds < 1 || !digest.MatchString(ticket) {
 		return nil, Fail("response")
 	}
 	c.session, c.ticket, c.state = session, ticket, "pending"
@@ -229,8 +231,7 @@ func (c *Client) call(ctx context.Context, method, session, ticket, fields strin
 	}
 	lines := []string{header}
 	if len(records) > 0 {
-		lines = append(lines, "KJ-EDIT 1")
-		lines = append(lines, records...)
+		lines = append(lines, records...) // The signature of the batch grammar comes first.
 	}
 	for _, line := range lines {
 		if len(line) > 1024 || strings.ContainsAny(line, "\r\n\x00") {

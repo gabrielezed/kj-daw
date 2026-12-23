@@ -1,20 +1,33 @@
 #pragma once
 
 #include <compare>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace kj {
 
 enum class ErrorCode { invalid, missing, conflict, limit, format, version, io, history };
 std::string_view code_name(ErrorCode code) noexcept;
 
+// Where a batch failed, so a client can correct one command instead of resending blindly.
+struct CommandFault {
+    std::size_t index{};
+    std::string operation; // Empty until the API layer names the command.
+    std::string field, received, expected; // Set when one field could not be read.
+};
+
 class Error : public std::runtime_error {
 public:
     Error(ErrorCode code, const std::string& message) : std::runtime_error(message), code(code) {}
+    Error(ErrorCode code, const std::string& message, CommandFault where)
+        : std::runtime_error(message), code(code), fault(std::move(where)) {}
     const ErrorCode code;
+    std::optional<CommandFault> fault;
 };
 
 template<class Tag>

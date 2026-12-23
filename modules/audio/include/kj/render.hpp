@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/project.hpp>
+#include <kj/render_limits.hpp>
 
 #include <filesystem>
 #include <optional>
@@ -50,6 +51,8 @@ struct ReferenceSignal {
 
 struct AudioCancelled {};
 
+// Throws invalid, naming both ticks, when the range ends after the project content.
+void require_render_extent(TickRange range, Tick extent);
 std::uint64_t render_frame_budget(const RenderConfig& config, const TempoIndex& timing);
 // The cancellable entry point accepts a validated immutable project.
 ReferenceSignal render_signal(const Project& project, const RenderConfig& config,

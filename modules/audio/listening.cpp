@@ -13,6 +13,30 @@
 
 namespace kj {
 extern const ListeningAnalyzer transients_analyzer;
+extern const ListeningAnalyzer onsets_analyzer;
+
+void listening_fft(std::vector<std::complex<double>>& values) {
+    const auto n = values.size();
+    for (std::size_t i = 1, j = 0; i < n; ++i) {
+        auto bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap(values[i], values[j]);
+    }
+    for (std::size_t length = 2; length <= n; length <<= 1) {
+        const auto angle = -2 * std::numbers::pi / static_cast<double>(length);
+        const std::complex<double> step(std::cos(angle), std::sin(angle));
+        for (std::size_t i = 0; i < n; i += length) {
+            std::complex<double> w(1);
+            for (std::size_t k = 0; k < length / 2; ++k, w *= step) {
+                const auto u = values[i + k], v = values[i + k + length / 2] * w;
+                values[i + k] = u + v;
+                values[i + k + length / 2] = u - v;
+            }
+        }
+    }
+}
+
 namespace {
 
 double linear(std::int16_t sample) { return static_cast<double>(sample) / (sample < 0 ? 32768.0 : 32767.0); }
@@ -266,28 +290,6 @@ constexpr std::array<Band, 10> bands{{{"sub", 20, 60}, {"bass", 60, 120}, {"uppe
     {"lowMid", 250, 500}, {"mid", 500, 1000}, {"upperMid", 1000, 2000}, {"presence", 2000, 4000},
     {"brilliance", 4000, 8000}, {"air", 8000, 12000}, {"highAir", 12000, 20000}}};
 
-void fft(std::vector<std::complex<double>>& values) {
-    const auto n = values.size();
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        auto bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) std::swap(values[i], values[j]);
-    }
-    for (std::size_t length = 2; length <= n; length <<= 1) {
-        const auto angle = -2 * std::numbers::pi / static_cast<double>(length);
-        const std::complex<double> step(std::cos(angle), std::sin(angle));
-        for (std::size_t i = 0; i < n; i += length) {
-            std::complex<double> w(1);
-            for (std::size_t k = 0; k < length / 2; ++k, w *= step) {
-                const auto u = values[i + k], v = values[i + k + length / 2] * w;
-                values[i + k] = u + v;
-                values[i + k + length / 2] = u - v;
-            }
-        }
-    }
-}
-
 struct SpectralFrame {
     std::uint64_t center;
     std::array<double, bands.size()> left{}, right{}, cross{};
@@ -347,7 +349,7 @@ private:
             auto& values = c == 0 ? left_ : right_;
             for (std::size_t i = 0; i < size; ++i)
                 values[i] = i < available ? ring_[c][(start + i) % size] * window_[i] : 0.0;
-            fft(values);
+            listening_fft(values);
         }
         const auto rate = data_->rate;
         const auto nyquist = rate / 2.0;
@@ -565,6 +567,7 @@ const ListeningAnalyzer table[]{
     {"stereo", 1, "Correlation, mid and side, width and mono fold-down loss, overall and per band", stereo_measures,
      true, begin_stereo, measure_stereo},
     transients_analyzer,
+    onsets_analyzer,
 };
 
 void write_number(std::ostream& out, const std::optional<double>& value) {
@@ -851,7 +854,8 @@ void write_listening_analyzers(std::ostream& out) {
         const auto& analyzer = table[i];
         out << (i ? "," : "") << "{\"id\":" << std::quoted(analyzer.id) << ",\"version\":" << analyzer.version
             << ",\"description\":" << std::quoted(analyzer.description)
-            << ",\"requiresStereo\":" << (analyzer.needs_stereo ? "true" : "false") << ",\"measures\":[";
+            << ",\"requiresStereo\":" << (analyzer.needs_stereo ? "true" : "false")
+            << ",\"reportsEvents\":" << (analyzer.events ? "true" : "false") << ",\"measures\":[";
         for (std::size_t j = 0; j < analyzer.measures.size(); ++j) {
             const auto& measure = analyzer.measures[j];
             out << (j ? "," : "") << "{\"name\":" << std::quoted(std::string(analyzer.id) + '.' + std::string(measure.name))
@@ -861,7 +865,7 @@ void write_listening_analyzers(std::ostream& out) {
         }
         out << "]}";
     }
-    out << "],\"maxSegments\":" << listening_max_segments << ",\"blockMilliseconds\":100}";
+    out << "],\"maxSegments\":" << listening_max_segments << ",\"maxEvents\":" << listening_max_events << ",\"blockMilliseconds\":100}";
 }
 
 } // namespace kj
