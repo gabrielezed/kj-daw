@@ -1,4 +1,5 @@
 #include "patch.hpp"
+#include "user_waves.hpp"
 
 #include <algorithm>
 #include <array>
@@ -471,8 +472,7 @@ Patch patch_from_state(const DeviceState& state) {
 }
 
 void validate_state(const DeviceState& state) {
-    if (!state.opaque.empty())
-        throw Error(ErrorCode::invalid, "Wave Synth does not accept opaque state yet");
+    validate_user_waves(state.opaque);
 }
 
 } // namespace kj::native::wave_synth_detail

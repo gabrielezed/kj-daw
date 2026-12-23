@@ -521,6 +521,35 @@ TEST_CASE("Wave Synth phase modulation does not depend on what the stack held", 
     const auto clean = render(false);
     CHECK(std::ranges::any_of(clean, [](float x) { return x != 0.0f; }));
     CHECK((clean == render(true)));
+
+    // Also test custom user waves + morphing + PM against leftover stack NaNs.
+    const auto& provider = native::wave_synth();
+    const auto& set_pts = provider_operation(provider, "wave-set-points");
+    auto user_state = catalog.effective(state);
+    set_param(user_state, "osc1-wave", std::int32_t{4});
+    set_param(user_state, "osc1-position", 50.0);
+    set_param(user_state, "osc2-wave", std::int32_t{4});
+    set_param(user_state, "osc2-position", 25.0);
+    const auto pts_args = decode_operation_arguments(
+        set_pts, "wave=i:0,first=i:0,count=i:8,p0=i:0,p1=i:400,p2=i:800,p3=i:1000,p4=i:700,p5=i:200,p6=i:-500,p7=i:-900");
+    user_state = run_mutation(provider, set_pts, {user_state, {}, pts_args});
+    const auto render_user = [&](bool dirty_stack) {
+        auto processor = provider.create_processor(catalog.effective(user_state), {48000, 256, 2, true});
+        processor->prepare({});
+        processor->activate();
+        std::vector<float> left(2048), right(2048);
+        for (std::size_t at = 0; at < left.size(); at += 64) {
+            std::vector<ProcessorEvent> events;
+            if (at == 0) events.push_back({0, 55, 110, 1, true});
+            if (dirty_stack) dirty();
+            processor->process({at, Tick{0}, 120000, 4, 4, false, {}}, events, std::span(left).subspan(at, 64),
+                               std::span(right).subspan(at, 64));
+        }
+        return left;
+    };
+    const auto clean_user = render_user(false);
+    CHECK(std::ranges::any_of(clean_user, [](float x) { return x != 0.0f; }));
+    CHECK((clean_user == render_user(true)));
 }
 
 TEST_CASE("Wave Synth deliver() accepts all 109 parameters, rejects amp-release, smooths clicks and handles 2 writers",

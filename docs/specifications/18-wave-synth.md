@@ -1,6 +1,6 @@
 # Wave Synth
 
-**Status: INST-003, round 1 implemented** (work packages A1, G1 to G3 and A2 in section 14). User waves, live continuity, patches, optimization and the panel are still a proposal. Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
+**Status: INST-003, round 1 + G4 user waves implemented** (work packages A1, G1 to G4 and A2 in section 14). MIDI controls, live continuity, exact automation, patches, optimization and the panel remain open. Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
 
 Working identity: type `kj.wave-synth`, name "Wave Synth". The name can change at any time. The type ID is saved in projects, so it is fixed when package G1 merges. Poly Synth (`kj.poly-synth`) stays unchanged and existing projects keep their sound.
 
@@ -367,13 +367,13 @@ public:
 | **G2** Tables | Gemini | Double-precision IFFT, 24-level builder, factory waves (196.1 KiB/wave), aliasing (< −85 dB) & pitch (< 0.1 ct) tests | Boundary above | Section 12.2 aliasing and pitch limits pass | Done (Task 2) |
 | **G3** Control logic | Gemini | Envelopes, LFOs, seeded random, 32+8 voice allocator as pure separately tested units | G1 | Every row of sections 6.3 and 8 + 10,000 random events tested | Done (Task 3) |
 | **A2** Engine | Gemini (scalar) | Tick scheduler, dense active list, compiled patch/routes, unison, PM (440 Hz 1:1 sine PM aliasing −91.4 to −91.6 dB), Mono/Legato/glide, level/wave crossfades, `deliver()`, registration | A1, G1–G3 | `[coverage]`, all 110 audible parameters, splitting, click, repeatability, allocation & save/undo tests pass | Done (Tasks 4–5, awaiting owner listening) |
-| **G4** User waves | Gemini | Opaque state, operations of section 10, table rebuild, fuzz tests | G2, owner listening | An agent can draw, read back, undo and render a wave | Next (Task 6) |
+| **G4** User waves | Gemini | Opaque state (`KJWS` v1), 1–8 waves (256 points or 128 harmonics), section 10 operations (`wave-set-points`, `wave-set-harmonics`, `wave-set-phases`, `wave-copy`, `wave-set-count`, `wave-points`, `wave-harmonics`), table rebuild in `prepare()`, fuzz & aliasing tests | G2, owner listening | An agent can draw, read back, undo and render a wave | Done |
 | **H2** Scales | Claude | Descriptor `scale`, knob taper, discovery and quantities: done by [ADR-053](../decisions/0053-device-parameters-in-real-units.md), with `quadratic` for detune and times | PR #110 merged | Cutoff knob and API agree at every point | Done |
-| **H3 + H5** Continuity | Astra | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes | Pending |
+| **H3 + H5** Continuity | Gemini | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes | Pending |
 | **H4a** Automation model | Gemini | Target type, format migration, commands, reads, diff, combination, arrangement lanes | H2 | Old projects open unchanged; lanes survive every workflow | Done by [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) |
-| **H4b** Automation delivery | Astra | Resolved indices, 32-frame points, fallback for other processors. Today lanes arrive once per host block | H4a, A2 | A cutoff sweep is identical for every block size | Pending |
+| **H4b** Automation delivery | Gemini | Resolved indices, 32-frame points, fallback for other processors. Today lanes arrive once per host block | H4a, A2 | A cutoff sweep is identical for every block size | Pending |
 | **G5** Patches, H6 | Gemini | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening | Pending |
-| **A3** Optimization | Astra | SSE2/optional AVX2 replacement of `kernels.hpp`, profile B0 to B6 on MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Pending |
+| **A3** Optimization | Gemini | SSE2 replacement of `kernels.hpp`, profile B0 to B6 on Linux and MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Pending |
 | **G6** Panel | Gemini | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % | Pending |
 
 First day: A1 for Astra; G1, then G2, for Gemini. A1 touches only new files, the test list and `modules/audio/playback.cpp`, which PR #110 does not change. H2 and H3 wait because #110 changes the device contract, the instrument editor and the workspace.

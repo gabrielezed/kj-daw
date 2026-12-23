@@ -43,7 +43,12 @@ void fft_radix2(std::vector<Complex>& data, bool inverse) {
     }
 }
 
-std::uint32_t log2_size_for_harmonics(std::size_t harmonic_count) noexcept {
+std::uint32_t log2_size_for_harmonics(std::size_t harmonic_count, bool user_wave) noexcept {
+    if (user_wave) {
+        if (harmonic_count > 40u) return 12u; // 4,096: extra linear-interpolation headroom for bright user spectra
+        if (harmonic_count > 16u) return 11u; // 2,048
+        return 10u;                           // 1,024
+    }
     if (harmonic_count > 160u) return 12u; // 4,096
     if (harmonic_count > 40u) return 11u;  // 2,048
     return 10u;                            // 1,024
@@ -57,7 +62,7 @@ std::size_t max_harmonics_for_rate(unsigned rate) noexcept {
 
 } // namespace
 
-std::shared_ptr<const OwnedWave> build_wave_tables(unsigned rate, std::span<const Harmonic> harmonics) {
+std::shared_ptr<const OwnedWave> build_wave_tables(unsigned rate, std::span<const Harmonic> harmonics, bool user_wave) {
     const double edge = table_edge_hz(rate);
 
     struct LevelDraft {
@@ -83,7 +88,7 @@ std::shared_ptr<const OwnedWave> build_wave_tables(unsigned rate, std::span<cons
             }
         }
 
-        const std::uint32_t log2_sz = log2_size_for_harmonics(highest_active);
+        const std::uint32_t log2_sz = log2_size_for_harmonics(highest_active, user_wave);
         const std::size_t size = std::size_t{1} << log2_sz;
         const std::size_t limit = std::min(highest_active, (size / 2u) - 1u);
 
@@ -117,7 +122,7 @@ std::shared_ptr<const OwnedWave> build_wave_tables(unsigned rate, std::span<cons
     auto wave = std::make_shared<OwnedWave>();
     wave->storage.resize(total_floats, 0.0f);
     // One shared normalization gain across all 24 levels so pitch sweeps keep constant volume.
-    const double common_gain = max_peak > 0.0 ? (1.0 / max_peak) : 0.0;
+    const double common_gain = max_peak > 1e-12 ? (1.0 / max_peak) : 0.0;
 
     std::size_t offset = 0;
     for (std::size_t level = 0; level < table_level_count; ++level) {

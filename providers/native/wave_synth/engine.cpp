@@ -714,7 +714,7 @@ void Engine::render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp
     // Zeroed because oscillator 1 sums both, also when only one modulates it: 0 times stale NaN bits is NaN.
     alignas(32) std::array<float, control_tick_frames> osc3_mono{};
     alignas(32) std::array<float, control_tick_frames> osc2_mono{};
-    alignas(32) std::array<std::uint32_t, control_tick_frames> pm_offsets;
+    alignas(32) std::array<std::uint32_t, control_tick_frames> pm_offsets{};
     constexpr double cycles_to_u32 = 4294967296.0;
 
     const bool need_osc3_mono = cp.has_pm && (cf.pm_3_2 > 0.0f || cf.pm_3_1 > 0.0f) && cp.osc[2].enabled;

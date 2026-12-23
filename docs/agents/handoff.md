@@ -20,7 +20,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 
 - SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): the Go worker `kj-mcp` replaced the Python adapter. ADR-045 is accepted. The CI Windows package ships it with its skill. A model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
-- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): round 1 done. Next: user waves (package G4), then pitch bend and sustain.
+- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): round 1 and user waves (G4) done. Next: MIDI controls (bend, sustain, wheel, pressure).
 - Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)).
 
 ## Owner checks still open

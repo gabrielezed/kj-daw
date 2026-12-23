@@ -76,7 +76,8 @@ inline float read_pulse(const TableLevel& saw_level, std::uint32_t phase, std::u
     return read_table(saw_level, phase) - read_table(saw_level, phase + width_offset);
 }
 
-std::shared_ptr<const OwnedWave> build_wave_tables(unsigned rate, std::span<const Harmonic> harmonics);
+std::shared_ptr<const OwnedWave> build_wave_tables(unsigned rate, std::span<const Harmonic> harmonics,
+                                                   bool user_wave = false);
 std::shared_ptr<const OwnedWave> build_sine_wave(unsigned rate);
 std::shared_ptr<const OwnedWave> build_triangle_wave(unsigned rate);
 std::shared_ptr<const OwnedWave> build_saw_wave(unsigned rate);
