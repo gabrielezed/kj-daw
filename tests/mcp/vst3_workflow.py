@@ -40,7 +40,7 @@ async def recovery(args):
             base = baseline["revision"]
             assert baseline["dirty"] and baseline["canUndo"] and not baseline["canRedo"]
 
-            async def tool(name, **kwargs):
+            async def tool(name, /, **kwargs):
                 return await invoke(client, name, session=session, **kwargs)
 
             async def record(phase, instrument=False):
@@ -158,7 +158,7 @@ async def run(args):
                 while (await invoke(client, "session_status"))["state"] != "authorized":
                     await anyio.sleep(0.01)
 
-            async def tool(name, **kwargs):
+            async def tool(name, /, **kwargs):
                 return await invoke(client, name, session=session, **kwargs)
 
             async def step(name):
