@@ -430,6 +430,13 @@ private:
     void start_wave_export(WaveDestination, bool stereo, bool replace);
     std::shared_ptr<WaveExportTask> run_wave_export(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace,
                                                     const WaveExportOptions& = {});
+    // Writes separate tracks into a new folder. Throws when the choice holds nothing to write.
+    std::shared_ptr<WaveExportTask> run_track_export(const std::filesystem::path& folder, std::shared_ptr<const Project>, RenderConfig,
+                                                     const TrackExportOptions&);
+    using ExportWork = std::function<void(WaveExportTask&, const std::function<void(ExportProgress)>&)>;
+    // Runs one export on the background thread, or returns null while another one runs.
+    std::shared_ptr<WaveExportTask> run_export(const std::filesystem::path&, std::shared_ptr<const Project>, const RenderConfig&,
+                                               const std::string& format, ExportWork);
     void confirm_replace(const WaveDestination&, std::function<void()> proceed);
     void finish_wave_export(std::shared_ptr<WaveExportTask>);
     void cancel_wave_export();

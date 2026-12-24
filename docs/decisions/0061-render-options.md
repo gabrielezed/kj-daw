@@ -45,4 +45,4 @@ One value, `WaveExportOptions`, describes an export beyond its range and rate. T
 
 ## Not included
 
-FLAC and MP3, separate files per track or group (#149), and exports of checkpoints.
+FLAC and MP3, and exports of checkpoints. Separate files per track or group follow in [ADR-074](0074-separate-track-files.md).

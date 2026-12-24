@@ -2462,7 +2462,7 @@ bool Workspace::verify(const juce::File& folder) {
                     render_view && render_panel, "Ctrl+Alt+R did not open Render");
             const auto click = [this](const char* name) {
                 auto* button = control<juce::Button>(*render_panel, name);
-                require(button && button->isEnabled(), "A Render control is missing or disabled");
+                require(button && button->isEnabled(), ("A Render control is missing or disabled: " + juce::String(name) + ". " + render_panel->summary()).toRawUTF8());
                 button->onClick();
             };
             require(image(*render_panel, run.getChildFile("render-ready.png"), 2.0f), "Cannot capture Render");
@@ -2524,6 +2524,40 @@ bool Workspace::verify(const juce::File& folder) {
             click("WHOLE PROJECT");
             require(render_panel->summary().contains(juce::String(first.name)), "Render did not name the muted track");
             require(image(*render_panel, run.getChildFile("render-muted.png"), 2.0f), "Cannot capture the muted warning");
+            // #149: separate tracks, written to a new folder that never replaces one.
+            state.commit({SetTrackMute{first.id, false}});
+            refresh_render();
+            const auto single_width = render_panel->getWidth();
+            for (const auto* name : {"SEPARATE TRACKS", "BOTH", "CUT AT THE END"}) click(name);
+            require(render_panel->getWidth() > single_width, "Separate tracks did not open the track list");
+            control<juce::TextEditor>(*render_panel, "Folder name")->setText("Stems", juce::sendNotificationSync);
+            click("None");
+            require(!control<juce::Button>(*render_panel, "Render")->isEnabled(), "Render stayed available without a track");
+            click("Suggested");
+            const auto plan = plan_track_export(*state.view.project, render_panel->track_options());
+            require(plan.files.size() >= 2, "Both effects choices gave fewer than two files");
+            require(!control<juce::Button>(*render_panel, "REPLACE")->isEnabled(), "A folder of tracks could be replaced");
+            for (int i = 0; i < 2; ++i) {
+                click("Render");
+                require(export_busy, ("The track render did not start: " + render_panel->summary()).toRawUTF8());
+                wait();
+            }
+            for (const auto* name : {"Stems", "Stems 2"}) {
+                const auto files = renders.getChildFile(name).findChildFiles(juce::File::findFiles, false);
+                require(files.size() == static_cast<int>(plan.files.size()), "A track render has missing or extra files");
+                for (const auto& file : files)
+                    require(file.getSize() == files[0].getSize(), "The separate files differ in length");
+            }
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*render_panel, run.getChildFile(shade ? "render-tracks-dark.png" : "render-tracks-light.png"), 2.0f),
+                        "Cannot capture the separate tracks");
+            }
+            dark = was_dark;
+            change_theme();
+            click("MASTER MIX");
+            require(render_panel->getWidth() == single_width, "The master mix kept the track list open");
             render_panel = nullptr;
             render_view.reset();
             state.history(false);
@@ -3284,6 +3318,13 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             checkpoint("allow-second", [&] {
                 live.decide_file(request(true, L"Drop A 2.wav"), true);
                 require(wait([&] { return !export_busy; }, 20s), "The second export did not finish");
+            });
+            // ADR-074: one answer covers every file of a track export, in a folder that must not exist.
+            checkpoint("allow-tracks", [&] {
+                require(live.pending_file() || wait([&] { return live.pending_file().has_value(); }, 10s), "Expected a track export");
+                require(live.pending_file()->files >= 2, "The confirmation hides how many files it covers");
+                live.decide_file(request(true, L"Stems"), true);
+                require(wait([&] { return !export_busy; }, 20s), "The track export did not finish");
             });
             // ADR-069: Allow All from one confirmation answers it and every later one of that client.
             checkpoint("allow-all-export", [&] {

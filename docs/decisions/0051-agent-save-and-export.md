@@ -40,4 +40,4 @@ An agent connected through the live session could write a whole project and rend
 - An agent can finish the work: save a new project and deliver a WAV after one confirmation each.
 - `kj-mcp` gains `kj_project_save`, `kj_project_save_as`, `kj_export_wav`, `kj_files_status` and `kj_files_cancel` and still has no filesystem authority.
 - Results include the absolute path that the musician approved, so the agent can name it.
-- Stems, other formats (EXPORT-002) and exports of checkpoints are not covered.
+- Other formats (EXPORT-002) and exports of checkpoints are not covered. Separate tracks follow in [ADR-074](0074-separate-track-files.md).

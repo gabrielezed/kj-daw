@@ -18,6 +18,8 @@
 #ifdef __linux__
 #include <linux/fs.h>
 #include <sys/syscall.h>
+#else
+#include <cstdio>
 #endif
 #endif
 
@@ -563,6 +565,30 @@ void publish_project_file(const fs::path& staged, const fs::path& target, bool r
     }
 #endif
     fs::rename(staged, target);
+#endif
+}
+
+void publish_project_folder(const fs::path& staged, const fs::path& target) {
+#ifdef _WIN32
+    // A scanner that still reads a new file blocks the rename of its directory for a moment.
+    for (int attempt = 0;; ++attempt) {
+        if (MoveFileExW(staged.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) return;
+        const auto error = GetLastError();
+        if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS || GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES)
+            throw Error(ErrorCode::conflict, "The destination folder appeared during publication");
+        if (attempt == 40 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION))
+            io_failure("Cannot publish the folder", static_cast<int>(error));
+        Sleep(50);
+    }
+#else
+#ifdef __APPLE__
+    const auto moved = renamex_np(staged.c_str(), target.c_str(), RENAME_EXCL);
+#else
+    const auto moved = syscall(SYS_renameat2, AT_FDCWD, staged.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE);
+#endif
+    if (moved == 0) return;
+    if (errno == EEXIST) throw Error(ErrorCode::conflict, "The destination folder appeared during publication");
+    io_failure("Cannot publish the folder", errno);
 #endif
 }
 

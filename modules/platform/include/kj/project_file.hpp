@@ -76,5 +76,7 @@ void flush_project_file(const std::filesystem::path& path);
 void flush_project_directory(const std::filesystem::path& path);
 void publish_project_file(const std::filesystem::path& staged, const std::filesystem::path& target,
                           bool replace);
+// Renames a staged directory on one volume. Throws conflict when the target exists.
+void publish_project_folder(const std::filesystem::path& staged, const std::filesystem::path& target);
 
 } // namespace kj

@@ -53,11 +53,10 @@ std::string output_file_name(std::string_view proposed, std::string_view extensi
     return name;
 }
 
-fs::path available_output(const fs::path& folder, const std::string& file_name) {
-    const auto dot = file_name.rfind('.');
-    const auto stem = file_name.substr(0, dot), extension = file_name.substr(dot);
+namespace {
+fs::path first_free(const fs::path& folder, const std::string& stem, const std::string& extension, const char* taken_message) {
     for (int index = 1; index < 1000; ++index) {
-        const auto name = index == 1 ? file_name : stem + ' ' + std::to_string(index) + extension;
+        const auto name = index == 1 ? stem + extension : stem + ' ' + std::to_string(index) + extension;
         const auto path = folder / fs::path(std::u8string(name.begin(), name.end()));
         const auto companion = [&](const char* suffix) {
             auto sibling = path;
@@ -66,7 +65,31 @@ fs::path available_output(const fs::path& folder, const std::string& file_name) 
         };
         if (!taken(path) && !companion(".kj-assets") && !companion(".kj-history") && !companion(".kj-recovery")) return path;
     }
-    throw Error(ErrorCode::conflict, "Too many files with this name. Propose a different name");
+    throw Error(ErrorCode::conflict, taken_message);
+}
+} // namespace
+
+fs::path available_output(const fs::path& folder, const std::string& file_name) {
+    const auto dot = file_name.rfind('.');
+    return first_free(folder, file_name.substr(0, dot), file_name.substr(dot), "Too many files with this name. Propose a different name");
+}
+
+fs::path available_folder(const fs::path& parent, const std::string& name) {
+    return first_free(parent, name, {}, "Too many folders with this name. Propose a different name");
+}
+
+std::string file_name_part(std::string_view text, std::size_t max_bytes) {
+    std::string part;
+    for (const char ch : text)
+        part += static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f || std::string_view("<>:\"/\\|?*").find(ch) != std::string_view::npos ? '-' : ch;
+    if (part.size() > max_bytes) {
+        while (max_bytes && (static_cast<unsigned char>(part[max_bytes]) & 0xc0) == 0x80) --max_bytes;
+        part.resize(max_bytes);
+    }
+    const auto edge = [](char ch) { return ch == ' ' || ch == '.'; };
+    while (!part.empty() && edge(part.back())) part.pop_back();
+    const auto first = std::ranges::find_if_not(part, edge);
+    return {first, part.end()};
 }
 
 } // namespace kj
