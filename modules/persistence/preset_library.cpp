@@ -7,8 +7,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <iomanip>
+#include <memory>
 #include <random>
 #include <sstream>
+#include <tuple>
 
 namespace kj {
 namespace fs = std::filesystem;
@@ -112,7 +114,8 @@ std::vector<PresetInfo> PresetLibrary::list() const {
     for (fs::directory_iterator entry(folder_, error), end; !error && entry != end; entry.increment(error)) {
         const auto& path = entry->path();
         if (path.extension() != extension) continue;
-        const auto id = path.stem().string();
+        const auto stem = path.stem().u8string(); // string() can throw on Windows for a name that a user chose.
+        const std::string id(stem.begin(), stem.end());
         if (!valid_preset_id(id)) continue;
         std::error_code unreadable;
         const auto bytes = fs::file_size(path, unreadable);
@@ -197,8 +200,11 @@ void PresetLibrary::remove(std::string_view id) {
 fs::path default_preset_folder() {
 #ifdef _WIN32
     const auto variable = [](const wchar_t* name) -> fs::path {
-        const wchar_t* value = _wgetenv(name);
-        return value ? fs::path(value) : fs::path{};
+        wchar_t* value{};
+        std::size_t size{};
+        if (_wdupenv_s(&value, &size, name) != 0 || !value) return {};
+        const std::unique_ptr<wchar_t, decltype(&std::free)> owner(value, &std::free);
+        return fs::path(value);
     };
     if (auto chosen = variable(L"KJ_PRESETS"); !chosen.empty()) return chosen;
     const auto base = variable(L"APPDATA");
