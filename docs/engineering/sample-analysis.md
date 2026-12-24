@@ -56,6 +56,8 @@ These are [declared operations](../decisions/0036-provider-semantic-operations.m
 
 | Operation | Effect |
 | --- | --- |
+| `detect-slices` (`sensitivity=f:50,threshold=f:0.001`) | Starts a slice at each hit, at most 5 ms before it. For drums and other sounds with attacks |
+| `count-attacks` (query, same arguments) | How many hits that finds, and whether the 64 slice limit leaves some out |
 | `slice-phrases` (`pause=i:150`) | Starts a slice at each phrase, after a pause of at least that many ms. The longest pauses win when there are more than 64 phrases |
 | `add-marker` (`position=f:35`) | Splits the slice at that percent of the played region |
 | `remove-marker` (`index=i:1`) | Joins the two slices beside a boundary |
