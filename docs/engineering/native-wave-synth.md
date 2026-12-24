@@ -61,6 +61,17 @@ The instrument window shows a [dedicated panel](../decisions/0068-dedicated-devi
 - A control without effect is dimmed and keeps its value.
 - **DRAW** appears on an oscillator with the User wave and opens the eight user waves, which all oscillators share. Draw with the mouse, or choose a place with the left and right arrows and move it with up and down (Shift for small steps). **HARMONICS** shows the same wave as 128 levels. One stroke is one undo step.
 
-## Current limits
+## CPU cost
 
-- SSE2 optimization (A3) remains open.
+`kj-wave-synth-bench` in GCC 13 release builds on one core of a shared cloud Xeon, 48 kHz, 256 frames, December 24, 2026. The budget is the one of [section 12.1](../specifications/18-wave-synth.md#121-cpu-budgets), scaled by the Poly Synth reference of the same run (0.245 %).
+
+| Fixture | Before | After | Budget |
+| --- | --- | --- | --- |
+| B1: 1 note, 1 saw | 0.067 % | 0.050 % | 0.107 % |
+| B2: 16 notes, 2 × 4 | 1.97 % | 1.19 % | 1.28 % |
+| B3: 16 notes, 3 × 8, 8 routes | 4.08 % | 2.34 % | 3.20 % |
+| B4: B3 with 32 notes | 8.14 % | 4.65 % | 6.39 % |
+| B5: B3 with phase modulation | 4.51 % | 2.70 % | 4.26 % |
+| B6: B3 releasing | 1.61 % | 0.93 % | Below B3 |
+
+The gains come from SSE2 oscillators and drive, filters that run two stereo voices at once, and control values that are kept while their inputs stay the same. None of them changes a sample: `tests/unit/wave_synth_kernels.cpp` compares each kernel with the scalar reference bit by bit, and the renders of the showcase and of all 16 patches are byte-identical before and after. Voices of a fully mono patch still filter one by one. The `wave-synth-cost` test fails when B3 costs over 12.5 times the Poly Synth reference (9.7 when written).

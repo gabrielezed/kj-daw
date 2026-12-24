@@ -1,13 +1,14 @@
 #pragma once
 
 #include "control.hpp"
-#include "kernels.hpp"
+#include "kernels_select.hpp"
 #include "patch.hpp"
 #include "tables.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 
 namespace kj::native::wave_synth_detail {
@@ -104,6 +105,19 @@ private:
         std::size_t route_count{0};
     };
 
+    // Results of the last control tick. A held note mostly repeats its inputs, and equal inputs give equal results, so
+    // these save time without changing a bit. `patch` is the patch_version_ of the results; zero never matches.
+    struct ControlMemo {
+        struct Pitch { float note{std::numeric_limits<float>::quiet_NaN()}, hz{0.0f}; };
+        struct Level { double hz{-1.0}; std::uint32_t index{0}; };
+        struct Copies { std::uint64_t patch{0}; float centre_hz{0.0f}, max_hz{0.0f}; }; // Increments and gains
+        struct Filter { std::uint64_t patch{0}; float cutoff_hz{0.0f}, q{0.0f}; };      // Both targets
+        std::array<Pitch, osc_count + 1> pitch{}; // The last is the sub oscillator.
+        std::array<Level, osc_count + 1> level{};
+        std::array<Copies, osc_count> copies{};
+        Filter filter{};
+    };
+
     struct Voice {
         bool active{false};
         bool fading{false};
@@ -158,8 +172,11 @@ private:
         float pan_r_step{0.0f};
 
         ControlFrame ctrl{};
+        ControlMemo memo{};
     };
 
+    void recompile() noexcept;
+    float shared_lfo_value(std::size_t index, std::uint64_t abs_frame) noexcept;
     void compile_patch(const Patch& src, CompiledPatch& dst) const noexcept;
     void apply_actions(const VoiceActionList& actions, std::uint64_t abs_frame,
                        unsigned milli_bpm, std::size_t frames_to_next_tick) noexcept;
@@ -174,10 +191,19 @@ private:
                            const float* gl, const float* gr, std::uint32_t width_off, float position,
                            const std::uint32_t* pm_offsets, float* out_l, float* out_r, float* out_mono,
                            std::size_t n) const noexcept;
-    void render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp,
-                           kernels::SvfState& svf1_l, kernels::SvfState& svf1_r,
-                           kernels::SvfState& svf2_l, kernels::SvfState& svf2_r,
-                           bool advance_voice_state, float* buf_l, float* buf_r, std::size_t n) noexcept;
+    // One tick of a voice. `sub_direct` skips the filter.
+    struct VoiceBuffers {
+        alignas(32) std::array<float, control_tick_frames> left{}, right{}, sub_direct{};
+    };
+    void render_sources(Voice& v, const Patch& p, const CompiledPatch& cp, bool advance_voice_state,
+                        float* buf_l, float* buf_r, float* sub_direct_buf, std::size_t n) noexcept;
+    void filter_voice(Voice& v, const Patch& p, const CompiledPatch& cp,
+                      kernels::SvfState& svf1_l, kernels::SvfState& svf1_r,
+                      kernels::SvfState& svf2_l, kernels::SvfState& svf2_r,
+                      bool advance_voice_state, float* buf_l, float* buf_r, std::size_t n) noexcept;
+    static void add_direct_sub(const CompiledPatch& cp, VoiceBuffers& audio, std::size_t n) noexcept;
+    void finish_voice(Voice& v, VoiceBuffers& audio, float* out_l, float* out_r, std::size_t n) noexcept;
+    void render_two_voices(Voice& a, Voice& b, float* out_l, float* out_r, std::size_t n) noexcept;
     void render_voice_segment(Voice& v, float* out_l, float* out_r, std::size_t n) noexcept;
     void rebuild_active_list() noexcept;
 
@@ -188,11 +214,15 @@ private:
 
     Patch patch_{};
     CompiledPatch compiled_{};
+    std::uint64_t patch_version_{0}; // Of `compiled_`
     VoiceAllocator allocator_{};
 
     std::array<Lfo, lfo_count> shared_lfo_{};
     std::array<float, lfo_count> shared_lfo_rate_mod_{};
     bool shared_lfo_anchored_{false};
+    // The value of a shared LFO at one frame of the current block, the same for all voices.
+    struct SharedLfoMemo { bool valid{false}; std::uint64_t frame{0}; float value{0.0f}; };
+    std::array<SharedLfoMemo, lfo_count> shared_lfo_memo_{};
     std::uint64_t expected_next_frame_{0};
 
     // Exact integer elapsed/duration linear ramp so output is bit-identical across any block split.
