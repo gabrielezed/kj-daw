@@ -166,6 +166,13 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "range", "type": "enum", "enum": []any{"full", "frames"}, "optional": false},
 					obj{"name": "startFrame", "type": "integer", "optional": true},
 					obj{"name": "endFrame", "type": "integer", "optional": true},
+					obj{"name": "summary", "type": "flag", "optional": true},
+					obj{"name": "phraseOffset", "type": "integer", "optional": true},
+				}},
+				obj{"name": "analysis.fit", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
+					obj{"name": "regionId", "type": "id", "optional": false},
+					obj{"name": "milliBpm", "type": "integer", "optional": false, "default": 0},
+					obj{"name": "tracks", "type": "ids", "optional": true},
 				}},
 				obj{"name": "files.status", "permission": "authorized", "fields": id},
 				obj{"name": "files.cancel", "permission": "authorized", "fields": id},
@@ -247,7 +254,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"cancelled": true}
 	case "project.save":
 		out = obj{"state": "completed", "revision": "7", "fileName": "Song.kj"}
-	case "analysis.tracks", "analysis.asset":
+	case "analysis.tracks", "analysis.asset", "analysis.fit":
 		out = obj{"id": session, "state": "queued", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
 	case "project.save-as", "export.wav":
 		d.last, d.importPolls = strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1]), 0
@@ -817,12 +824,32 @@ func TestAssetAnalysis(t *testing.T) {
 	if got := p.call("analyze_asset", args, ""); got["record"] != "7 3 frames 4800 96000" {
 		t.Fatalf("unexpected asset range: %#v", got)
 	}
+	args["summary"], args["phrase_offset"] = true, 128
+	if got := p.call("analyze_asset", args, ""); got["record"] != "7 3 frames 4800 96000 summary 128" {
+		t.Fatalf("unexpected asset summary: %#v", got)
+	}
+	delete(args, "summary")
+	delete(args, "phrase_offset")
 	args["frame_range"] = obj{"start": 4800}
 	p.call("analyze_asset", args, "arguments")
 	delete(args, "frame_range")
 	args["tick_range"] = obj{"start": 0, "end": 960}
 	p.call("analyze_asset", args, "arguments")
 	p.call("analyze_asset", obj{"session": session, "base": "7"}, "arguments")
+}
+
+func TestAnalyzeFit(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	args := obj{"session": session, "base": "7", "region_id": "12"}
+	if got := p.call("analyze_fit", args, ""); got["record"] != "7 12 0" {
+		t.Fatalf("unexpected fit request: %#v", got)
+	}
+	args["milli_bpm"], args["tracks"] = 92000, []any{3, 4}
+	if got := p.call("analyze_fit", args, ""); got["record"] != "7 12 92000 3,4" {
+		t.Fatalf("unexpected fit over chosen tracks: %#v", got)
+	}
+	p.call("analyze_fit", obj{"session": session, "base": "7"}, "arguments")
 }
 
 func TestSectionRange(t *testing.T) {

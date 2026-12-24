@@ -280,6 +280,8 @@ SampleKeys sample::keys(const Signal& signal, const SampleNotes& notes, std::sto
     const auto whole = weigh(heard.moments, end, melody);
     if (whole.match < clear_match) return result;
     result.tuning = 100 * heard.tuning;
+    for (const auto& moment : heard.moments)
+        for (std::size_t i = 0; i < 12; ++i) result.pitch_classes[i] += (moment.end - moment.start) * moment.weights[i];
     result.scores = whole.scores;
     result.candidates = ranked(whole.scores);
     result.ambiguous = close(result.candidates, heard.moments.size(), melody);

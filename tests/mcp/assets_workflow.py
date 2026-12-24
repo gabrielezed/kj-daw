@@ -181,6 +181,34 @@ async def item_state(tool, base, track, asset):
     return edited["revision"]
 
 
+async def tempo_and_fit(tool, finished, base, track, asset):
+    """ADR-063: a confirmed tempo is shared state, and advice about an item reads it and changes nothing."""
+    changed = await tool("commit_transaction", base=base, operations=[
+        op("assets.set-tempo", asset=asset["id"], milliBpm=92000, firstBeat=100, beatsPerBar=3)])
+    revision = changed["revision"]
+    row = next(row for row in await pages(tool, "assets", revision) if row["id"] == asset["id"])
+    assert row["tempo"] == {"milliBpm": 92000, "firstBeatFrame": 100, "beatsPerBar": 3}, row
+    receipt = await tool("analyze_asset", base=revision, asset_id=asset["id"], summary=True)
+    sample = (await finished("analysis", receipt["jobId"]))["sample"]
+    assert sample["tempo"]["confirmed"]["bpm"] == 92 and sample["summary"]["offset"] == 0, sample
+    await tool("audio_job", kind="analysis", action="release", job_id=receipt["jobId"])
+    channel = next(row for row in await pages(tool, "routing", revision) if row["id"] == track)
+    region = channel["regions"][0]
+    receipt = await tool("analyze_fit", base=revision, region_id=region["id"])
+    heard = await finished("analysis", receipt["jobId"])
+    fit = heard["fit"]
+    assert heard["source"]["regionId"] == region["id"] and heard["source"]["revision"] == revision, heard
+    assert fit["algorithm"] == "sample-fit" and fit["region"] == region["id"] and fit["tempo"]["basis"] == "confirmed", fit
+    assert fit["advice"]["answer"] in ("fits", "some-clashes", "many-clashes", "not-assessable") and fit["advice"]["reasons"], fit
+    assert len(fit["advice"]["proposals"]) <= 3, fit
+    await tool("audio_job", kind="analysis", action="release", job_id=receipt["jobId"])
+    assert next(row for row in await pages(tool, "routing", revision) if row["id"] == track) == channel
+    await tool("analyze_fit", base=revision, region_id="999999", error="missing")
+    await tool("analyze_fit", base=base, region_id=region["id"], error="conflict")
+    await tool("preview_transaction", base=revision, operations=[op("assets.clear-tempo", asset=asset["id"])])
+    return revision
+
+
 async def glue_items(client, tool, base, asset):
     """API-007: glue renders items into a new asset inside the host and swaps them in one undoable step."""
     frames = min(int(asset["frames"]) // 2, 2000)
@@ -337,7 +365,7 @@ async def run(args):
                 return result["channelMeasurements"]
 
             schema = await tool("discover_operations", assets=True, detail="full")
-            assert len(schema["operations"]) == 49
+            assert len(schema["operations"]) == 51
             # The headless routing test checks the exact registry size; here the profile must reach MCP whole.
             names = set((await tool("discover_operations", routing=True))["operations"])
             assert {"tracks.add", "audio-regions.glue", "automation.set", "inserts.add", "markers.remove"} <= names, names
@@ -428,6 +456,7 @@ async def run(args):
             await step(directory, "assets-sampler-saved", app)
             current = await sampler_history(tool, measure, sampler)
             current = await item_state(tool, current, sampler["track"], assets[1])
+            current = await tempo_and_fit(tool, finished, current, sampler["track"], assets[1])
             current = await routing_entities(tool, current, sampler["track"])
             current = await described_project(tool, current)
             current = await glue_items(client, tool, current, assets[1])

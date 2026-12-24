@@ -1,5 +1,6 @@
 #include "workspace/Workspace.hpp"
 
+#include <utility>
 #include <iostream>
 #include <future>
 #include <sstream>
@@ -441,9 +442,91 @@ void Workspace::verify_sample_analysis(const juce::File& folder, std::function<v
             require(item().pitch == pitch, "Matching a key twice moved the item again");
             dispatch(undo);
             require(item().pitch == 0, "Undo did not restore the item pitch");
+            // ADR-063: the proposed tempo is a draft until it is confirmed. Halves, taps and marks correct it.
+            auto& tempo = panel->tempo;
+            const auto confirmed = [&] { return find_asset(*state.view.project, item().asset)->tempo; };
+            const auto reads = [&](double bpm) { return tempo.tempo() && std::abs(tempo.tempo()->milli_bpm / 1000.0 - bpm) < 0.6; };
+            const auto quiet = state.view.revision;
+            require(reads(120) && !tempo.confirmed() && !confirmed(), "The likely tempo was not proposed as a draft");
+            tempo.half.onClick();
+            require(reads(60), "Half tempo failed");
+            tempo.twice.onClick();
+            require(reads(120), "Double tempo failed");
+            for (int i = 0; i < 8; ++i) tempo.tapped(1000 + 600 * i + (i == 5 ? 20 : 0));
+            require(reads(100), "Tapping did not find the tempo");
+            tempo.clear.onClick();
+            require(!tempo.tempo(), "Clear kept the draft");
+            tempo.beats.setText("26", false);
+            tempo.beats.onReturnKey();
+            require(reads(120) && tempo.marks()->beats == 26, "Counted beats did not give the tempo");
+            tempo.move_last(static_cast<double>(rate) * 26);
+            require(reads(60), "Dragging the second mark did not change the tempo");
+            tempo.bpm.setText("120", false);
+            tempo.bpm.onReturnKey();
+            tempo.move_first(rate / 2.0);
+            require(state.view.revision == quiet, "Editing a draft changed the project");
+            tempo.confirm.onClick();
+            require(tempo.confirmed() && confirmed() == AssetTempo{120'000, rate / 2, 4}, "Confirm did not keep the tempo");
+            require(state.view.revision == quiet + 1, "Confirming took more than one step");
+            dispatch(undo);
+            require(!confirmed() && !tempo.confirmed(), "Undo did not remove the confirmed tempo");
             arrangement.item_panel.deleteAndZero();
+            // The melody is in C major. Chords of D major a tone above clash with it.
+            const TrackId keys{state.commit({AddTrack{"Keys"}}).front()};
+            state.commit({AssignInstrument{keys, "kj.poly-synth"}, AddClip{keys, "Chords", {}, {13 * 960}}});
+            const auto clip = state.view.project->tracks.back().clips.front().id;
+            constexpr std::array chords{std::array{50, 62, 66, 69}, std::array{55, 62, 67, 71}, std::array{57, 61, 64, 69}, std::array{50, 62, 66, 69}};
+            std::vector<Command> notes;
+            for (std::size_t bar = 0; bar < chords.size(); ++bar)
+                for (const auto pitch : chords[bar])
+                    notes.push_back(AddNote{clip, {{static_cast<std::int64_t>(bar) * 3840}, {bar == 3 ? 900 : 3800}, static_cast<unsigned>(pitch), 90}});
+            state.commit(notes, state.view.revision);
+            const auto& sung = state.view.project->assets.front();
+            const TrackId lead{state.commit({AddTrack{"Lead"}}).front()};
+            const AudioRegionId fitted{state.commit({AddAudioRegion{lead, sung.id, {}, 0, sung.metadata.frames}}).front()};
+            arrangement.item_panel = new ItemProperties(state, theme, fitted, arrangement.item_sound);
+            arrangement.addAndMakeVisible(arrangement.item_panel.getComponent());
+            arrangement.item_panel->advice.use_base({keys});
+            arrangement.item_panel->advice.ask.onClick();
+            again(4, 0);
+            return;
+        }
+        if (phase == 4) {
+            auto* panel = arrangement.item_panel.getComponent();
+            require(panel != nullptr, "The item panel closed");
+            auto& advice = panel->advice;
+            if (advice.busy()) {
+                again(4, waits + 1);
+                return;
+            }
+            const auto item = [&] { return state.view.project->tracks.back().regions.front(); };
+            require(advice.answer() && advice.answer()->notes.answer != FitAnswer::fits && !advice.clashes().empty(), "The clashes were missed");
+            const auto better = advice.answer()->notes.proposals;
+            require(!better.empty() && better.front() == 2, "The better transposition was missed");
+            advice.go_to(0);
+            require(transport.position().value > 1800 && transport.position().value < 1930, "Clicking a clash did not go to it");
+            require(image(*panel, folder.getChildFile("item-fit.png"), 2), "Could not capture the advice");
+            const auto before = advice.clashes().size();
+            const auto quiet = state.view.revision;
+            advice.lamps[static_cast<std::size_t>(2 + fit_reach)].onClick();
+            require(advice.chosen() == 2 && advice.clashes().size() <= before && state.view.revision == quiet, "Choosing a transposition failed");
+            advice.apply.onClick();
+            require(std::abs(item().pitch - 200) < 10 && state.view.revision == quiet + 1 && advice.answer(), "Apply did not change the item in one step");
+            require(!advice.apply.isEnabled() && advice.headline().startsWith("Applied"), "An applied choice was questioned");
+            dispatch(undo);
+            require(item().pitch == 0 && advice.apply.isEnabled(), "Undo did not take the advice back");
+            state.commit({SetTrackMute{state.view.project->tracks[state.view.project->tracks.size() - 2].id, true}});
+            require(!advice.answer(), "Advice about another base stayed");
+            // At exit JUCE deletes an open box after the workspace, so a closed panel must not call back.
+            panel->close();
+            bool called = false;
+            const auto playing = std::exchange(arrangement.item_sound.playing, [&called] { return called = true, false; });
+            arrangement.item_panel.deleteAndZero();
+            arrangement.item_sound.playing = playing;
+            require(!called, "A closed item panel still used the workspace");
             require(folder.getChildFile("sample-analysis.txt").replaceWithText(
-                "PASS: analysis, proposed cuts edited and applied, applied cut moved, key matched, undo, item key change and pitch.\n"),
+                "PASS: analysis, proposed cuts edited and applied, applied cut moved, key matched, undo, item key change and pitch, "
+                "tempo halved, tapped, marked and confirmed, advice shown, applied and undone.\n"),
                 "Cannot record results");
             done(true);
             return;
@@ -528,7 +611,7 @@ void Workspace::verify_sample_analysis(const juce::File& folder, std::function<v
         require(arrangement.item_panel && arrangement.item_panel->analyze.isEnabled(), "Missing item analysis");
         // The call-out closes whenever the application is not in front, so the rest of the check hosts the panel itself.
         if (auto* box = arrangement.item_panel->findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
-        arrangement.item_panel = new ItemProperties(state, theme, region);
+        arrangement.item_panel = new ItemProperties(state, theme, region, arrangement.item_sound);
         arrangement.addAndMakeVisible(arrangement.item_panel.getComponent());
         arrangement.item_panel->analyze.onClick();
         again(3, 0);

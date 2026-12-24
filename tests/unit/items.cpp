@@ -245,7 +245,7 @@ TEST_CASE("Item and asset levels are readable as Normalize Items reads them", "[
     CHECK(absent.str() == "null");
     std::ostringstream absent_asset;
     write_audio_asset(absent_asset, missing.assets[0]);
-    CHECK(absent_asset.str().ends_with(",\"levels\":null}"));
+    CHECK(absent_asset.str().ends_with(",\"levels\":null,\"tempo\":null}"));
 }
 
 TEST_CASE("Alternate takes swap, follow splits and persist", "[unit][items]") {

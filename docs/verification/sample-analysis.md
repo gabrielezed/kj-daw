@@ -1,6 +1,6 @@
 # Sample analysis accuracy
 
-Evidence for [ADR-062](../decisions/0062-sample-analysis.md), algorithm `sample-analysis` version 1, December 23, 2026, Linux release build.
+Evidence for [ADR-062](../decisions/0062-sample-analysis.md) and [ADR-063](../decisions/0063-confirmed-tempo-and-fit-advice.md), December 23 and 24, 2026, Linux release build. Notes, keys and cuts were measured with `sample-analysis` version 1 and their method is unchanged in version 2. Tempo is version 2. Fit is `sample-fit` version 1.
 
 ## In the test suite
 
@@ -81,12 +81,35 @@ These excerpts are short. "Für Elise" and the Dorian "Drunken Sailor" cause mos
 
 Six drum patterns (rock, house, hip hop, drum and bass, trap, break) of one, two and four bars at 80 to 178 BPM. Eighteen are exact loops. Eighteen start 0.37 s into the pattern with 4 ms of random timing.
 
-| Material | Files | Within 1% first | Right, half or double first | Among the three |
-| --- | --- | --- | --- | --- |
-| Exact loops | 18 | 16 | 18 | 18 |
-| Excerpts | 18 | 16 | 17 | 17 |
+Synthetic, like the rest of this section. "Right" allows 1.2%. Version 1 is in brackets where it differs.
+
+| Material | Files | Right first | Right, half or double first | Among the three | First beat right |
+| --- | --- | --- | --- | --- | --- |
+| Exact loops | 18 | 16 | 18 | 18 | 16 |
+| Excerpts | 18 | 15 | 17 | 18 | 15 |
+| Loops in 3/4 and 6/8 | 6 | 6 | 6 | 6 | 6 |
+| Moving tempo | 4 | 3 (0) | 3 (0) | 3 (0) | 3 (0) |
+| Sung melodies alone | 8 | 6 (0) | 8 (0) | 8 (0) | 5 (0) |
+
+For a moving tempo, 48 of 49 beats lay within 70 ms in three files; the fourth locked onto 4/3 of the tempo. The voices read double the tempo first at 72 and 84 BPM, and three had the first beat half a beat off. That is why a person confirms the tempo. Loops of a length that holds whole bars both of three and of four beats read as 4/4.
 
 The remaining first choices are drum and bass at half speed, except one single-bar break that was wrong. Every exact loop had its length in beats and its tempo within 0.01%. When louder or brighter attacks fall between the beats of an excerpt, the first beat can be half a beat off.
+
+## Fit
+
+47 generated cases of 20 s, over Poly Synth progressions in pop, minor and jazz harmony. They check that the method does what it says, not that it agrees with an ear.
+
+| Material | Result |
+| --- | --- |
+| Melody in the key of the base | `fits`, no proposals, in all three styles |
+| The same melody moved by -5 to +5 semitones, pop and minor | The way back is the first proposal in 19 of 20; pop moved by +5 reads as `fits` |
+| The same over jazz chords | First in 8 of 10; +5 has it second and -5 reads as `fits` |
+| Chord loops moved by 3 semitones | The way back is the only proposal, in all three styles |
+| Moved by 6 semitones | An equivalent shift is proposed |
+| Melody 35 cents flat | Correction of +34 cents |
+| Noise | `not-assessable` |
+
+`tests/unit/sample_fit.cpp` repeats the main cases and checks that the project stays unchanged, that applying takes one undo step and that a drum sound gets no proposals. `tests/integration/a_cappella.py` (CTest `a-cappella-workflow`) starts from a generated vocal at 92 BPM alone. Through the CLI it confirms the tempo, writes chords at 100 BPM in another key, asks for advice, applies it and renders: the vocal then `fits`, in time and on the bar.
 
 ## Phrases and cuts
 
@@ -102,9 +125,10 @@ Reverberation hides pauses of 300 ms and less. On the six drum patterns, 115 of 
 
 ## Desktop
 
-`KJ --verify-sample-ui` (CTest `sample-analysis-desktop-workflow`) analyzes a melody of two phrases, edits and applies the proposed cuts, moves an applied cut, matches a key and undoes each step. It then analyzes an audio item that moves from C to C# major, finds both sections, and sets the item's pitch with Match Key. PASS on a Linux debug build under Xvfb.
+`KJ --verify-sample-ui` (CTest `sample-analysis-desktop-workflow`) analyzes a melody of two phrases, edits and applies the proposed cuts, moves an applied cut, matches a key and undoes each step. It then analyzes an audio item that moves from C to C# major, finds both sections, and sets the item's pitch with Match Key. In the Tempo panel it halves, doubles, taps, marks and confirms a tempo and undoes it. In the Fit panel it asks about a melody over chords a tone away, goes to a clash, applies the proposal in one step and undoes it. PASS on a Linux debug build under Xvfb. The click and **TRY** were not heard there, because that machine has no audio device.
 
 ## Not run
 
 - Recorded voices with a reference transcription, which #154 asks for: NOT RUN, no such recordings are in the repository.
+- Recorded vocals for tempo and fit, and agreement of the answers with an ear: NOT RUN.
 - Owner listening: NOT RUN.

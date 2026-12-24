@@ -380,7 +380,7 @@ AudioJobInfo AudioJobs::submit_table(std::string owner, std::string id, RenderSo
 }
 
 AudioJobInfo AudioJobs::submit_sample(std::string owner, std::string id, const Project& project, SampleSource source,
-                                      std::optional<FrameRange> range) {
+                                      std::optional<FrameRange> range, std::optional<SamplePage> phrases) {
     const auto content = available_asset(project, source.asset);
     const auto& media = content->metadata();
     const auto frames = range.value_or(FrameRange{0, media.frames});
@@ -390,12 +390,37 @@ AudioJobInfo AudioJobs::submit_sample(std::string owner, std::string id, const P
     auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
     job.info.listening_key = "sample";
     job.info.sample = std::move(source);
-    job.work.process = [content, frames](JobWork& work, std::stop_token stop) {
+    job.work.process = [content, frames, phrases, context = sample_context(*find_asset(project, job.info.sample->asset))](JobWork& work, std::stop_token stop) {
         const auto& audio = content->metadata();
         std::ostringstream out;
         out.imbue(std::locale::classic());
         out << std::setprecision(10);
-        write_sample_analysis(out, analyze_sample({content->samples(), audio.rate, audio.channels, frames}, stop));
+        write_sample_analysis(out, analyze_sample({content->samples(), audio.rate, audio.channels, frames}, context, stop), phrases);
+        work.listening = std::make_shared<const std::string>(out.str());
+    };
+    return impl_->enqueue(std::move(job));
+}
+
+AudioJobInfo AudioJobs::submit_fit(std::string owner, std::string id, std::shared_ptr<const Project> project, SampleSource source,
+                                   FitRequest request, ProcessorDomain* domain) {
+    if (!project) throw Error(ErrorCode::invalid, "Invalid comparison source");
+    const auto* region = find_region(*project, request.region);
+    if (!region) throw Error(ErrorCode::missing, "Audio item does not exist");
+    (void) available_asset(*project, region->asset);
+    source.asset = region->asset;
+    source.region = request.region;
+    const DeviceCatalog catalog(devices_);
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check();
+    auto job = Impl::make_job(std::move(owner), std::move(id), AudioJobKind::analysis);
+    job.info.listening_key = "fit";
+    job.info.sample = std::move(source);
+    job.expires = job.admitted + table_lifetime;
+    job.work.process = [project = std::move(project), request = std::move(request), catalog, domain](JobWork& work, std::stop_token stop) {
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::setprecision(10);
+        write_fit(out, *project, fit_item(*project, request, catalog, domain, stop));
         work.listening = std::make_shared<const std::string>(out.str());
     };
     return impl_->enqueue(std::move(job));

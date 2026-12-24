@@ -332,13 +332,17 @@ PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& s
     return note;
 }
 
-PreparedNote prepare_asset_audition(const AudioAsset& asset, unsigned rate) {
+PreparedNote prepare_asset_audition(const AudioAsset& asset, unsigned rate, const AssetAudition& request) {
     if (!asset.content) throw Error(ErrorCode::missing, "Restore the audio asset before auditioning");
     if (rate == 0) return {};
+    const auto& media = asset.metadata;
+    const auto part = request.part.value_or(FrameRange{0, media.frames});
+    if (part.start >= part.end || part.end > media.frames) throw Error(ErrorCode::invalid, "The part to hear lies outside the audio asset");
+    if (request.clicks && request.clicks->milli_bpm == 0) throw Error(ErrorCode::invalid, "Clicks need a tempo");
     struct Preview {
-        double step;
-        unsigned channels;
-        std::uint64_t frames;
+        double step, first_beat, beat; // Source frames
+        std::uint64_t start, end;
+        unsigned channels, beats_per_bar, rate;
     };
     const auto add = [](const Preview& preview, const void* owner, std::uint64_t offset,
                         std::span<float> output) noexcept {
@@ -348,18 +352,34 @@ PreparedNote prepare_asset_audition(const AudioAsset& asset, unsigned rate) {
             return preview.channels == 1 ? samples[base] : (samples[base] + samples[base + 1]) * 0.5f;
         };
         for (std::size_t i = 0; i < output.size(); ++i) {
-            const auto position = static_cast<double>(offset + i) * preview.step;
-            if (position >= static_cast<double>(preview.frames)) break;
+            const auto position = static_cast<double>(preview.start) + static_cast<double>(offset + i) * preview.step;
+            if (position >= static_cast<double>(preview.end)) break;
             const auto first = static_cast<std::uint64_t>(position);
-            const auto second = std::min(first + 1, preview.frames - 1);
-            output[i] += std::lerp(mono(first), mono(second),
-                                   static_cast<float>(position - static_cast<double>(first)));
+            const auto second = std::min(first + 1, preview.end - 1);
+            auto sample = std::lerp(mono(first), mono(second), static_cast<float>(position - static_cast<double>(first)));
+            if (preview.beat > 0) {
+                const auto beats = (position - preview.first_beat) / preview.beat;
+                const auto whole = std::floor(beats);
+                const auto seconds = (beats - whole) * preview.beat / preview.rate;
+                if (seconds < 0.04) {
+                    // The first beat of a bar clicks higher and louder.
+                    const auto bar = std::fmod(whole, preview.beats_per_bar) == 0;
+                    sample += static_cast<float>((bar ? 0.5 : 0.32) * std::exp(-seconds * 110) *
+                                                 std::sin(2 * std::numbers::pi * (bar ? 1760 : 1175) * seconds));
+                }
+            }
+            output[i] += sample;
         }
     };
-    const auto& media = asset.metadata;
-    const auto frames = (media.frames * rate + media.rate - 1) / media.rate;
-    return PreparedNote::make<Preview, +add>(frames,
-        {static_cast<double>(media.rate) / rate, media.channels, media.frames}, asset.content);
+    const auto length = part.end - part.start;
+    const auto frames = (length * rate + media.rate - 1) / media.rate;
+    Preview preview{static_cast<double>(media.rate) / rate, 0, 0, part.start, part.end, media.channels, 4, media.rate};
+    if (request.clicks) {
+        preview.first_beat = static_cast<double>(request.clicks->first_beat);
+        preview.beat = 60'000.0 * media.rate / request.clicks->milli_bpm;
+        preview.beats_per_bar = std::max(1u, request.clicks->beats_per_bar);
+    }
+    return PreparedNote::make<Preview, +add>(frames, preview, asset.content);
 }
 
 namespace {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/playback.hpp>
+#include <kj/render.hpp>
 #include "DeviceHosting.hpp"
 #include <kj/session.hpp>
 #include <kj/transport_state.hpp>
@@ -532,14 +533,14 @@ public:
         }
     }
 
-    bool audition_asset(const AudioAsset& asset) {
+    bool audition_asset(const AudioAsset& asset, const AssetAudition& request = {}) {
         audition_track = {};
         set_audition_level();
         if (!open()) return false;
         try {
             const auto rate = device_rate.load();
             cancel_audition();
-            auto note = prepare_asset_audition(asset, rate);
+            auto note = prepare_asset_audition(asset, rate, request);
             if (note.frames == 0) return false;
             publish_preview(std::make_unique<Audition>(Audition{std::move(note), rate}));
             last_error.clear();
@@ -551,8 +552,26 @@ public:
         }
     }
 
+    // Plays part of another version of the project once, without touching the open one: a change to hear before it is
+    // made (ADR-063). Playback pauses meanwhile.
+    bool audition_project(std::shared_ptr<const Project> version, TickRange range) {
+        audition_track = {};
+        set_audition_level();
+        if (range.start >= range.end || !open()) return false;
+        pause();
+        cancel_audition();
+        queued_preview = std::move(version);
+        preview_range = range;
+        preview_epoch = device_epoch.load();
+        finish_preview(preview_epoch);
+        last_error.clear();
+        return true;
+    }
+    bool auditioning() const { return current_preview || queued_preview || (preview_job && !preview_job->worker.get_stop_token().stop_requested()); }
+
     void cancel_audition() {
         queued_preview.reset();
+        preview_range.reset();
         if (preview_job) preview_job->worker.request_stop();
         publish_preview({});
     }
@@ -716,8 +735,10 @@ private:
         unsigned rate;
         std::shared_ptr<const PlaybackPlan> schedule{};
         MixPlan mix{};
+        std::uint64_t start{}; // Of the schedule, in frames
     };
     std::shared_ptr<const Project> queued_preview;
+    std::optional<TickRange> preview_range; // Of a project version. Notes play from the start.
     std::unique_ptr<Preparation> preview_job;
     std::uint64_t preview_epoch{};
     std::atomic<std::uint64_t> completed_preview{};
@@ -729,10 +750,15 @@ private:
                 auto ready = std::move(preview_job);
                 if (!ready->worker.get_stop_token().stop_requested() && epoch == preview_epoch) {
                     if (ready->failure) std::rethrow_exception(ready->failure);
-                    auto mix = prepare_mix(*ready->source, *ready->result, true, &live_compensation_pool());
+                    auto mix = prepare_mix(*ready->source, *ready->result, !preview_range, &live_compensation_pool());
                     auto preview = std::make_unique<Audition>(Audition{{}, ready->rate, ready->result, std::move(mix)});
-                    preview->note.frames = std::min<std::uint64_t>(ready->result->frames, 2ULL * ready->rate) +
-                                           preview->mix.latency;
+                    auto length = std::min<std::uint64_t>(ready->result->frames, 2ULL * ready->rate);
+                    if (preview_range) {
+                        const auto& timing = ready->result->timing;
+                        preview->start = std::min(timing.frame(preview_range->start).value, ready->result->frames);
+                        length = std::min(timing.frame(preview_range->end).value, ready->result->frames) - preview->start;
+                    }
+                    preview->note.frames = length + preview->mix.latency;
                     publish_preview(std::move(preview));
                 }
             }
@@ -979,7 +1005,7 @@ private:
             std::array<float, playback_block> stereo{};
             auto other = preview->schedule || preview->note.stereo() ? std::span(stereo).first(count) : block;
             if (preview->schedule)
-                mix_stereo(*preview->schedule, preview->mix, preview_frame, block, other, mixer->scratch);
+                mix_stereo(*preview->schedule, preview->mix, preview->start + preview_frame, block, other, mixer->scratch);
             else if (preview->note.stereo()) preview->note.add(preview_frame, block, other);
             else preview->note.add(preview_frame, block);
             if (preview_serial.load() != request) break;

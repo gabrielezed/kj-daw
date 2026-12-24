@@ -80,8 +80,9 @@ public:
     }
 
     // Shows a committed state. Proposed cuts stay until they are applied, discarded or the source changes.
-    void show(std::shared_ptr<const AudioAssetContent> source, const DeviceState& current) {
-        if (source != content) clear();
+    void show(std::shared_ptr<const AudioAssetContent> source, const DeviceState& current, SampleContext known = {}) {
+        if (source != content || known.grid != context.grid) clear();
+        context = std::move(known);
         content = std::move(source);
         state = current;
         refresh();
@@ -99,7 +100,7 @@ public:
         const auto frames = content->metadata().frames;
         const auto [from, to] = view.played();
         listener.analyze(content, {static_cast<std::uint64_t>(from * static_cast<double>(frames)),
-                                   std::min(frames, static_cast<std::uint64_t>(std::ceil(to * static_cast<double>(frames))))});
+                                   std::min(frames, static_cast<std::uint64_t>(std::ceil(to * static_cast<double>(frames))))}, context);
     }
 
     void paint(juce::Graphics& g) override {
@@ -153,6 +154,7 @@ private:
     juce::TextButton apply{"Apply"}, join{"Clear"};
     std::vector<std::unique_ptr<Offer>> offers;
     std::shared_ptr<const AudioAssetContent> content;
+    SampleContext context;
     DeviceState state;
     std::optional<std::vector<double>> proposed;
     SampleListener listener; // Last, so it stops before anything it refers to.
@@ -184,10 +186,14 @@ private:
         const auto most = provider.divisions->maximum;
         std::vector<double> places;
         if (&lamp == &beats) {
-            if (heard()->tempos.empty()) return;
-            const auto& tempo = heard()->tempos.front();
-            const auto beat = 60.0 * heard()->rate / tempo.bpm;
-            const auto from = static_cast<double>(tempo.first_beat), end = static_cast<double>(heard()->frames.end);
+            if (!heard()->grid && heard()->tempos.empty()) return;
+            // A confirmed tempo needs no guess. Its first beat may lie before or after the played part.
+            const auto& grid = heard()->grid;
+            const auto beat = 60.0 * heard()->rate / (grid ? grid->bpm : heard()->tempos.front().bpm);
+            const auto end = static_cast<double>(heard()->frames.end);
+            auto from = static_cast<double>(grid ? grid->first_beat : heard()->tempos.front().first_beat);
+            if (grid) from += std::ceil((static_cast<double>(heard()->frames.start) - from) / beat) * beat;
+            if (from >= end) return;
             const auto count = static_cast<std::size_t>((end - from) / beat) + 1;
             std::size_t step = 1; // A long sample is cut at every second, fourth or eighth beat.
             while (count / step > most) step *= 2;
@@ -230,7 +236,7 @@ private:
         listen.setToggleState(heard().has_value(), juce::dontSendNotification);
         phrases.setEnabled(has(SampleCutKind::phrase));
         notes.setEnabled(has(SampleCutKind::note));
-        beats.setEnabled(heard() && !heard()->tempos.empty());
+        beats.setEnabled(heard() && (heard()->grid || !heard()->tempos.empty()));
         std::vector<double> applied;
         if (provider.divisions && content && !state.type.empty()) applied = provider.divisions->read(state);
         apply.setEnabled(proposed && !proposed->empty());

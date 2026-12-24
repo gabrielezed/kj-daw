@@ -950,6 +950,14 @@ private:
             if (use({"name"})) issue(key, "name", "Project name cannot be changed by a transaction");
         } else if (kind == "asset") {
             if (use({"name"})) step(key, "assets.rename", {number("asset", *id), text("name", value("name"))});
+            if (use({"tempo"})) {
+                const auto tempo = unquote(value("tempo")); // milliBpm:firstBeat:beatsPerBar, or none
+                const auto first = tempo.find(':'), last = tempo.rfind(':');
+                if (first == std::string::npos) step(key, "assets.clear-tempo", {number("asset", *id)});
+                else step(key, "assets.set-tempo", {number("asset", *id), number("milliBpm", tempo.substr(0, first)),
+                                                    number("firstBeat", tempo.substr(first + 1, last - first - 1)),
+                                                    number("beatsPerBar", tempo.substr(last + 1))});
+            }
         } else if (kind == "tempo") {
             if (use({"milliBpm"})) step(key, "tempo.edit-point", {number("point", *id), number("milliBpm", value("milliBpm"))});
             if (use({"start"})) step(key, "tempo.move-point", {number("point", *id), number("start", value("start"))});

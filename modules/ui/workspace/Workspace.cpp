@@ -520,6 +520,27 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         audition_track.reset();
         if (!transport.audition_asset(asset) && transport.error().isNotEmpty()) report(transport.error());
     };
+    arrangement.item_sound = {
+        [this](const AudioAsset& asset, const AssetAudition& request) {
+            audition_track.reset();
+            transport.pause();
+            if (transport.audition_asset(asset, request)) return true;
+            if (transport.error().isNotEmpty()) report(transport.error());
+            return false;
+        },
+        [this](std::shared_ptr<const Project> version, TickRange range) {
+            audition_track.reset();
+            if (transport.audition_project(std::move(version), range)) return true;
+            if (transport.error().isNotEmpty()) report(transport.error());
+            return false;
+        },
+        [this] { return transport.auditioning(); },
+        [this] { transport.cancel_audition(); },
+        [this](Tick tick) {
+            transport.seek(tick);
+            timerCallback();
+        },
+        &transport.domain()};
     patterns.placement_tick = [this] {
         return Tick{arrangement.snapped(transport.position().value)};
     };
@@ -548,6 +569,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 }
 
 Workspace::~Workspace() {
+    if (arrangement.item_panel) arrangement.item_panel->close();
     plugin_job.request_stop();
     if (open_job.joinable()) open_job.join();
     if (plugin_job.joinable()) plugin_job.join();
@@ -775,6 +797,7 @@ void Workspace::change_theme() {
 }
 
 void Workspace::refresh() {
+    if (arrangement.item_panel) arrangement.item_panel->load();
     if (show_instruments) instruments.list.updateContent();
     if (!show_mixer) {
         const bool editable = state.selection.editing(*state.view.project).source != nullptr;

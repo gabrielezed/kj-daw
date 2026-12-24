@@ -133,7 +133,7 @@ enum Method {
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
-    analysis_submit, analysis_tracks, analysis_asset, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
+    analysis_submit, analysis_tracks, analysis_asset, analysis_fit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
 };
 
 constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
@@ -274,7 +274,8 @@ constexpr struct MethodInfo {
     {"render.release", "audio.render", "jobId"},
     {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames|section [startFrame endFrame | \"section\"] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
     {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [trackId,...]"},
-    {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame]"},
+    {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame] [summary [phraseOffset]]"},
+    {"analysis.fit", "audio.analyze", "baseRevision regionId milliBpm|0 [trackId,...]"},
     {"analysis.list", "audio.analyze", ""},
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
@@ -456,7 +457,15 @@ juce::Array<var> method_fields(Method method) {
             result.getDynamicObject()->setProperty("maximum", static_cast<juce::int64>(max_audio_asset_samples));
             return result;
         };
-        return {base, field("assetId", "id"), choices("range", {"full", "frames"}), frame("startFrame"), frame("endFrame")};
+        return {base, field("assetId", "id"), choices("range", {"full", "frames"}), frame("startFrame"), frame("endFrame"),
+            field("summary", "flag", true), field("phraseOffset", "integer", true)};
+    }
+    case analysis_fit: {
+        auto tempo = field("milliBpm", "integer");
+        tempo.getDynamicObject()->setProperty("default", 0);
+        tempo.getDynamicObject()->setProperty("minimum", 0);
+        tempo.getDynamicObject()->setProperty("maximum", int(max_tempo));
+        return {base, field("regionId", "id"), tempo, field("tracks", "ids", true)};
     }
     default:
         if ((method >= render_status && method <= render_release) || (method >= analysis_status && method <= analysis_release))
@@ -476,7 +485,7 @@ var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
         if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
         if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
-        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset) entry.getDynamicObject()->setProperty("sequence", "audio");
+        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset || index == analysis_fit) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
                 {"minimum", 0}, {"maximum", tick_value({max_tick})}}));
@@ -575,8 +584,12 @@ var describe_job(const AudioJobInfo& job, bool include_result = false) {
     if (!job.compare_render_id.empty()) out->setProperty("compareRenderId", juce::String(job.compare_render_id));
     if (!include_result || job.state != AudioJobState::completed) return result;
     if (job.render) out->setProperty("render", describe_render(*job.render));
-    if (job.sample) out->setProperty("source", object({{"kind", "asset"}, {"session", juce::String(job.sample->session)},
-        {"revision", number(job.sample->base_revision)}, {"assetId", number(job.sample->asset.value)}}));
+    if (job.sample) {
+        auto source = object({{"kind", job.sample->region.value ? "region" : "asset"}, {"session", juce::String(job.sample->session)},
+            {"revision", number(job.sample->base_revision)}, {"assetId", number(job.sample->asset.value)}});
+        if (job.sample->region.value) source.getDynamicObject()->setProperty("regionId", number(job.sample->region.value));
+        out->setProperty("source", source);
+    }
     const auto listening = [&] {
         if (job.listening) out->setProperty(juce::String(std::string(job.listening_key)),
                                             juce::JSON::parse(juce::String::fromUTF8(job.listening->c_str())));
@@ -692,6 +705,8 @@ struct LiveSession::Request {
     ListeningTableRequest table;
     std::vector<TrackId> stem_tracks;
     AudioAssetId asset;
+    std::optional<SamplePage> phrases;
+    FitRequest fit;
     std::optional<std::string> section; // Named range, resolved against the project that is rendered.
     std::string audio_id, checkpoint, action, token, name_arg, destination;
     std::vector<std::string> take;
@@ -937,6 +952,17 @@ struct LiveSession::Request {
             if (range == "frames")
                 analysis_config.range = FrameRange{header.integer<std::uint64_t>(), header.integer<std::uint64_t>()};
             else if (range != "full") throw Error(ErrorCode::invalid, "Invalid analysis range type");
+            if (header.more()) {
+                if (header.word() != "summary") throw Error(ErrorCode::format, "Expected summary, then a phrase offset");
+                phrases = SamplePage{header.more() ? header.integer<std::size_t>() : 0, sample_phrase_page};
+            }
+        } else if (method == analysis_fit) {
+            base = header.integer<Revision>();
+            fit.region = {header.integer<std::uint64_t>()};
+            fit.milli_bpm = header.integer<unsigned>();
+            if (fit.milli_bpm && (fit.milli_bpm < min_tempo || fit.milli_bpm > max_tempo))
+                throw Error(ErrorCode::invalid, "Tempo must lie between 10 and 999 BPM, or be 0 for the confirmed one");
+            if (header.more()) fit.base = read_tracks(header, listening_table_max_rows);
         } else if (method == analysis_submit || (method >= render_status && method <= render_release) ||
                    (method >= analysis_status && method <= analysis_release)) {
             audio_id = header.word();
@@ -2296,7 +2322,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
     const auto& owner = grant.client.ticket;
     const auto kind = r.method < analysis_submit ? AudioJobKind::render : AudioJobKind::analysis;
     if (r.method == render_submit || r.method == analysis_submit || r.method == analysis_tracks ||
-        r.method == analysis_asset) {
+        r.method == analysis_asset || r.method == analysis_fit) {
         if (r.candidate && !(grant.scopes & project_write))
             throw missing_scope("project.write", grant.scopes, "Candidate validation requires project.write");
         if ((!r.stem_tracks.empty() || r.method == analysis_tracks) && !(grant.scopes & audio_render_scope))
@@ -2350,7 +2376,12 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 state.require_synchronized();
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
                 admitted = audio.submit_sample(owner, platform::LocalPipe::random_id(), *state.view.project,
-                                              {session_id, r.base, r.asset}, r.analysis_config.range);
+                                              {session_id, r.base, r.asset}, r.analysis_config.range, r.phrases);
+            } else if (r.method == analysis_fit) {
+                state.require_synchronized();
+                if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+                admitted = audio.submit_fit(owner, platform::LocalPipe::random_id(), state.view.project, {session_id, r.base, {}},
+                                            r.fit, &transport.domain());
             } else {
                 auto listening = r.listening;
                 auto config = r.analysis_config;

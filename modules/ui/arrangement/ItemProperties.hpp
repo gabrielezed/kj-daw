@@ -2,24 +2,28 @@
 
 #include "../core/WorkspaceState.hpp"
 #include "../components/LampButton.hpp"
-#include "../inspector/SampleListener.hpp"
+#include "../inspector/FitPanel.hpp"
+#include "../inspector/TempoPanel.hpp"
 
 #include <array>
 
 namespace kj::ui {
 
-// AUDIO-002 item properties (F2): gain, mute, reverse, pitch, length, colour and fades of one audio region.
+// AUDIO-002 item properties (F2): gain, mute, reverse, pitch, length, colour and fades of one audio region, the tempo
+// of its recording and advice about how it fits what plays under it (ADR-063).
 // Each change is one transaction; a knob drag commits once when released.
-class ItemProperties final : public juce::Component {
+class ItemProperties final : public juce::Component, private juce::Timer {
     WorkspaceState& state;
     Theme& theme;
     AudioRegionId region;
+    ItemSound& sound;
+    bool closed{};
 
 public:
     static constexpr std::array<std::uint32_t, 9> colours{0, 0xd9534f, 0xe59a50, 0xd8c34a, 0x5cb85c, 0x1eb69e, 0x438ede, 0xab80df, 0x8a8f94};
 
-    ItemProperties(WorkspaceState& workspace, Theme& appearance, AudioRegionId id)
-        : state(workspace), theme(appearance), region(id) {
+    ItemProperties(WorkspaceState& workspace, Theme& appearance, AudioRegionId id, ItemSound& output)
+        : state(workspace), theme(appearance), region(id), sound(output) {
         setTitle("Item properties");
         const auto knob = [this](const ParameterDescriptor& descriptor, auto apply) {
             auto control = make_device_control(descriptor, theme, 76, [] {}, [apply](const ParameterValue& value, bool) {
@@ -81,10 +85,41 @@ public:
         match.setTooltip("Sets the pitch of this item so that it fits the chosen key, by at most six semitones");
         match.onClick = [this] { match_key(); };
         for (auto* component : std::initializer_list<juce::Component*>{&wave, &analyze, &readout, &target, &scale, &match}) addAndMakeVisible(component);
-        listener.changed = [this] { show_heard(); };
+        tempo.commit = [this](const Command& command) { commit(command); };
+        tempo.changed = [this] { show_tempo(); };
+        advice.changed = [this] { show_clashes(); };
+        advice.report = [this](const juce::String& message) { if (report) report(message); };
+        advice.heard = [this](const FitReport& answer) {
+            if (!listener.heard()) tempo.propose(answer.tempo.candidates, answer.tempo.pulse);
+        };
+        for (auto* component : std::initializer_list<juce::Component*>{&tempo, &advice}) addAndMakeVisible(component);
+        wave.on_move = wave.on_commit = [this](const ParameterDescriptor& mark, double place) {
+            if (!source) return;
+            const auto frame = place * static_cast<double>(source->metadata().frames);
+            &mark == &first_mark ? tempo.move_first(frame) : tempo.move_last(frame);
+        };
+        wave.on_clash = [this](std::size_t index) { advice.go_to(index); };
+        listener.changed = [this] {
+            if (const auto& heard = listener.heard()) tempo.propose(heard->tempos, heard->pulse);
+            show_heard();
+        };
         listener.report = [this](const juce::String& message) { if (report) report(message); };
         load();
-        setSize(660, 520);
+        setSize(900, 700);
+        startTimerHz(8);
+    }
+    ~ItemProperties() override { close(); }
+
+    // Leaves the workspace alone from here on. The box that holds this panel can outlive the workspace, because JUCE
+    // deletes open boxes when the application ends.
+    void close() {
+        if (closed) return;
+        closed = true;
+        stopTimer();
+        for (auto* field : {&fade_in, &fade_out}) field->onFocusLost = nullptr;
+        listener.stop();
+        advice.close();
+        if (sound.stop && sound.playing && sound.playing()) sound.stop();
     }
 
     std::function<void(const juce::String&)> report;
@@ -92,12 +127,12 @@ public:
     void paint(juce::Graphics& g) override {
         g.fillAll(theme.colors.panel);
         text(g, title, {12, 8, getWidth() - 24, 20}, theme.colors.ink, 14, true);
-        text(g, "Colour", {12, 240, 60, 22}, theme.colors.muted, 12);
-        text(g, "Fade in", {12, 274, 60, 22}, theme.colors.muted, 12);
-        text(g, "ms", {132, 274, 30, 22}, theme.colors.muted, 12);
-        text(g, "Fade out", {174, 274, 60, 22}, theme.colors.muted, 12);
-        text(g, "ms", {298, 274, 30, 22}, theme.colors.muted, 12);
-        text(g, detail, {12, 306, getWidth() - 24, 20}, theme.colors.muted, 11);
+        text(g, "Colour", {12, 238, 60, 22}, theme.colors.muted, 12);
+        text(g, "Fade in", {326, 238, 50, 22}, theme.colors.muted, 12);
+        text(g, "ms", {438, 238, 24, 22}, theme.colors.muted, 12);
+        text(g, "Fade out", {470, 238, 56, 22}, theme.colors.muted, 12);
+        text(g, "ms", {588, 238, 24, 22}, theme.colors.muted, 12);
+        text(g, detail, {624, 238, getWidth() - 636, 22}, theme.colors.muted, 11, false, juce::Justification::centredRight);
     }
     void paintOverChildren(juce::Graphics& g) override {
         const auto caption = [&](const juce::Component& control, const juce::String& name) {
@@ -114,14 +149,17 @@ public:
     void resized() override {
         panels.setBounds(getLocalBounds());
         panels.panels = {{{12, 36, 200, 192}, "Level"}, {{220, 36, 212, 192}, "Pitch & Time"},
-                         {{12, 332, getWidth() - 24, getHeight() - 344}, "Analysis"}};
-        analyze.setBounds(20, 364, 92, 24);
-        readout.setBounds(118, 364, getWidth() - 138, 24);
-        auto row = juce::Rectangle<int>(20, getHeight() - 42, getWidth() - 40, 24);
+                         {{440, 36, getWidth() - 452, 192}, "Tempo"}, {{12, 268, getWidth() - 24, 224}, "Analysis"},
+                         {{12, 500, getWidth() - 24, 188}, "Fit"}};
+        tempo.setBounds(450, 66, getWidth() - 472, TempoPanel::height);
+        advice.setBounds(20, 532, getWidth() - 40, FitPanel::height);
+        analyze.setBounds(20, 300, 92, 24);
+        readout.setBounds(118, 300, getWidth() - 418, 24);
+        auto row = juce::Rectangle<int>(20, 300, getWidth() - 40, 24);
         match.setBounds(row.removeFromRight(100));
         scale.setBounds(row.removeFromRight(88).withTrimmedRight(6));
         target.setBounds(row.removeFromRight(76).withTrimmedRight(6));
-        wave.setBounds(20, 394, getWidth() - 40, getHeight() - 394 - 48);
+        wave.setBounds(20, 330, getWidth() - 40, 154);
         gain_knob.component->setBounds(22, 90, 84, 92);
         mute.setBounds(110, 90, 44, 66);
         reverse.setBounds(158, 90, 44, 66);
@@ -130,9 +168,9 @@ public:
         tape.setBounds(384, 90, 42, 66);
         fit.setBounds(304, 192, 118, 24);
         for (std::size_t i = 0; i < swatches.size(); ++i)
-            swatches[i].setBounds(72 + static_cast<int>(i) * 26, 240, 22, 22);
-        fade_in.setBounds(72, 274, 58, 22);
-        fade_out.setBounds(238, 274, 58, 22);
+            swatches[i].setBounds(72 + static_cast<int>(i) * 26, 238, 22, 22);
+        fade_in.setBounds(376, 238, 58, 22);
+        fade_out.setBounds(526, 238, 58, 22);
     }
 
     // The controls follow the stored item, for example after undo.
@@ -152,22 +190,28 @@ public:
         for (std::size_t i = 0; i < colours.size(); ++i)
             swatches[i].setToggleState(colours[i] == item->colour, juce::dontSendNotification);
         source = asset ? asset->content : nullptr;
-        wave.show(source, {});
+        context = asset ? sample_context(*asset) : SampleContext{};
         if (source) {
             const auto total = static_cast<double>(asset->metadata.frames);
             wave.show_part(static_cast<double>(item->offset) / total, static_cast<double>(item->offset + item->frames) / total);
         }
-        // Another take or another part of the recording needs a new analysis. Pitch and length only change how it reads.
-        if (heard_part != Part{item->asset, item->offset, item->frames}) {
-            heard_part = {item->asset, item->offset, item->frames};
+        // Another take, part of the recording or confirmed tempo needs a new analysis. Pitch and length only change how
+        // it reads.
+        const Part now{item->asset, item->offset, item->frames, context.grid};
+        if (heard_part != now) {
+            heard_part = now;
             listener.clear();
         } else {
             show_heard();
         }
+        tempo.show(asset, {item->offset, item->offset + item->frames});
+        advice.follow();
         detail = "Length " + juce::String(milliseconds(played_frames(*item)) / 1000.0, 3) + " s  /  source offset " +
                  juce::String(milliseconds(item->offset) / 1000.0, 3) + " s";
         repaint();
     }
+    TempoPanel tempo{theme, sound};
+    FitPanel advice{state, theme, sound, region};
     SourceMarkers wave{theme};
     LampButton analyze{theme, "ANALYZE", "Finds the notes, likely key and tempo of this item as it plays. Click again to hide them"};
     juce::Label readout;
@@ -191,6 +235,8 @@ private:
     static constexpr ParameterDescriptor length_descriptor{"length", "Item length", "%", ParameterKind::continuous, min_stretch / 10'000.0,
         max_stretch / 10'000.0, 0.01, 100.0, {}, {}, {}, "Length as a share of the original. The pitch stays the same unless Tape is on",
         {}, {}, true, ParameterScale::logarithmic};
+    static constexpr ParameterDescriptor first_mark{"first-beat", "First beat", "", ParameterKind::continuous, 0, 1, 0, 0};
+    static constexpr ParameterDescriptor last_mark{"last-beat", "Beats marked", "", ParameterKind::continuous, 0, 1, 0, 0};
     ControlPanels panels{theme};
     DeviceControl gain_knob, pitch_knob, length_knob;
     unsigned rate{48000};
@@ -200,11 +246,40 @@ private:
     struct Part {
         AudioAssetId asset{};
         std::uint64_t offset{}, frames{};
+        std::optional<SampleGrid> grid{};
         bool operator==(const Part&) const = default;
     };
     Part heard_part;
     std::shared_ptr<const AudioAssetContent> source;
+    SampleContext context;
     SampleListener listener; // Last, so it stops before anything it refers to.
+
+    void timerCallback() override {
+        tempo.show_playing();
+        advice.show_playing();
+    }
+    void show_tempo() {
+        if (!source) return wave.show(source, {});
+        const auto total = static_cast<double>(source->metadata().frames);
+        std::vector<SourceMarkers::Marker> marks;
+        if (const auto places = tempo.marks()) {
+            marks = {{&first_mark, places->first / total}, {&last_mark, std::min(1.0, places->last / total)}};
+            wave.show_beats(places->first / total, (places->last - places->first) / places->beats / total, tempo.tempo()->beats_per_bar);
+        } else {
+            wave.show_beats(0, 0, 4);
+        }
+        wave.show(source, std::move(marks));
+    }
+    void show_clashes() {
+        std::vector<std::pair<double, double>> places;
+        if (source)
+            for (const auto& clash : advice.clashes()) {
+                const auto range = advice.source(clash);
+                const auto total = static_cast<double>(source->metadata().frames);
+                places.emplace_back(static_cast<double>(range.start) / total, static_cast<double>(range.end) / total);
+            }
+        wave.show_clashes(std::move(places), advice.answer().has_value());
+    }
 
     // How the item changes the recording: semitones up and times faster.
     double shift() const {
@@ -217,7 +292,7 @@ private:
     }
     void listen() {
         const auto* item = find_region(*state.view.project, region);
-        if (item && source) listener.analyze(source, {item->offset, item->offset + item->frames});
+        if (item && source) listener.analyze(source, {item->offset, item->offset + item->frames}, context);
     }
     void show_heard() {
         readout.setColour(juce::Label::textColourId, theme.colors.ink);

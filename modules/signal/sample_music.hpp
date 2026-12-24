@@ -9,6 +9,7 @@ SampleCuts phrases(const Signal&, const std::vector<double>& levels, double shor
 // How much the spectrum rises in each frame.
 std::vector<double> attack_curve(const Signal&, const std::vector<double>& levels, std::stop_token);
 SampleCuts cuts(const Signal&, const std::vector<double>& levels, const SampleNotes&, const std::vector<double>& attacks);
-std::vector<SampleTempo> tempos(const Signal&, const std::vector<double>& attacks, std::stop_token);
+// Fills the tempo candidates, the variable beat and the grid of an analysis that already holds the notes and phrases.
+void tempo(SampleAnalysis&, const Signal&, const std::vector<double>& levels, const SampleContext&, std::stop_token);
 
 } // namespace kj::sample

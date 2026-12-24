@@ -421,6 +421,9 @@ struct InstrumentProvider {
     // expression, the sustain pedal and automation of its pitch and level parameters into that signal (ADR-058).
     bool modulation{};
     std::optional<SourceDivisions> divisions{};
+    // True when each written note sounds at its written pitch with this state, so analysis can read the notes instead
+    // of the audio (ADR-063). Leave it unset when transposition, samples or oscillator tuning can move the pitch.
+    bool (*written_pitch)(const DeviceState&){};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

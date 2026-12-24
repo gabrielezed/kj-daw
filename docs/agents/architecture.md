@@ -5,7 +5,7 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | Target | Direct dependencies | Owns |
 | --- | --- | --- |
 | foundation | C++ standard library | Units, typed IDs, error codes, bounded record parsing |
-| signal | foundation | Musical analysis of recorded samples, shared by audio jobs and providers |
+| signal | foundation | Musical analysis of recorded samples and comparison of two sounds, shared by audio jobs and providers |
 | device_contracts | foundation | Bounded device values, descriptors, catalog, prepared notes and retained processor interfaces |
 | compatibility | device_contracts | Frozen numeric identities and historical format 1–4 mappings |
 | project | device_contracts | Canonical value model, ownership and structural invariants |

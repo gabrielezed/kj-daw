@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -291,9 +292,111 @@ TEST_CASE("An asset job reads an asset of a revision and belongs to its owner", 
     CHECK(job.sample->asset.value == 1);
     CHECK((job.listening_key == "sample")); // Catch2 on MSVC cannot print a string_view.
     REQUIRE(job.listening);
-    CHECK(job.listening->starts_with("{\"algorithm\":\"sample-analysis\",\"version\":1,\"startFrame\":0,\"endFrame\":35280,"
+    CHECK(job.listening->starts_with("{\"algorithm\":\"sample-analysis\",\"version\":2,\"startFrame\":0,\"endFrame\":35280,"
                                      "\"sampleRateHz\":44100,\"notes\":{\"texture\":\"single\","));
     CHECK(job.listening->find("{\"kind\":\"note\",\"startFrame\":") != std::string::npos);
     CHECK(job.listening->find("\"note\":69,\"cents\":") != std::string::npos);
     CHECK(job.listening->ends_with("]}}"));
+}
+
+namespace {
+
+// Noise bursts with a strong low hit on the first beat of each bar.
+std::vector<float> beat_loop(double bpm, unsigned beats, unsigned per_bar, unsigned rate, double lead = 0) {
+    const auto beat = 60 / bpm;
+    std::vector<float> audio(static_cast<std::size_t>(std::llround((lead + beats * beat) * rate)));
+    std::mt19937 random(7);
+    std::uniform_real_distribution<double> noise(-1, 1);
+    for (unsigned half = 0; half < 2 * beats; ++half) {
+        const auto first = static_cast<std::size_t>((lead + half * beat / 2) * rate);
+        const auto strong = half % (2 * per_bar) == 0, on_beat = half % 2 == 0;
+        for (std::size_t i = 0; i < rate / 8 && first + i < audio.size(); ++i) {
+            const auto t = static_cast<double>(i) / rate;
+            audio[first + i] += static_cast<float>((on_beat ? 0.3 : 0.12) * noise(random) * std::exp(-60 * t) +
+                                                   (strong ? 0.6 : on_beat ? 0.25 : 0) * std::sin(2 * std::numbers::pi * 60 * t) * std::exp(-18 * t));
+        }
+    }
+    return audio;
+}
+
+unsigned notes_of(std::initializer_list<int> pitches) {
+    unsigned set = 0;
+    for (const auto pitch : pitches) set |= 1u << (pitch % 12);
+    return set;
+}
+
+} // namespace
+
+TEST_CASE("A loop that only holds whole bars of three reports them", "[audio][sample-analysis]") {
+    constexpr unsigned rate = 44'100;
+    const auto tempos = analyze_sample(whole(beat_loop(120, 18, 3, rate), rate)).tempos;
+    REQUIRE(!tempos.empty());
+    CHECK_THAT(tempos.front().bpm, WithinAbs(120, 0.5));
+    CHECK(tempos.front().beats == 18);
+    CHECK(tempos.front().beats_per_bar == 3);
+}
+
+TEST_CASE("File names and loop data suggest a tempo", "[audio][sample-analysis]") {
+    CHECK(sample_tempo_hints("Vocal 92bpm.wav", {}) == std::vector<double>{92});
+    CHECK(sample_tempo_hints("Vocal_174.5 BPM", {}) == std::vector<double>{174.5});
+    CHECK(sample_tempo_hints("Take 3", {}).empty());
+    CHECK(sample_tempo_hints("Loop 7000bpm", {}).empty());
+    std::vector<std::uint8_t> broken{'R', 'I', 'F', 'F', 0xff, 0xff, 0xff, 0xff, 'W', 'A', 'V', 'E', 'a', 'c', 'i', 'd', 0xff, 0xff, 0xff, 0x7f, 1};
+    CHECK(sample_tempo_hints("x", broken).empty());
+}
+
+TEST_CASE("A confirmed tempo turns frames into bars and beats", "[audio][sample-analysis]") {
+    constexpr unsigned rate = 48'000;
+    const SampleGrid grid{120, 12'000, 4}; // A beat lasts 24,000 frames.
+    CHECK(sample_position(grid, 12'000, rate).bar == 1);
+    CHECK_THAT(sample_position(grid, 12'000, rate).beat, WithinAbs(1, 0.001));
+    CHECK(sample_position(grid, 12'000 + 4 * 24'000 + 12'000, rate).bar == 2);
+    CHECK_THAT(sample_position(grid, 12'000 + 4 * 24'000 + 12'000, rate).beat, WithinAbs(1.5, 0.001));
+    CHECK(sample_position(grid, 0, rate).bar == 0); // A pickup lies before bar 1.
+    CHECK_THAT(sample_position(grid, 0, rate).beat, WithinAbs(4.5, 0.001));
+}
+
+TEST_CASE("Five notes list every scale that holds them", "[audio][sample-analysis]") {
+    std::array<double, 12> heard{};
+    for (const auto pitch : {9, 0, 2, 4, 7}) heard[static_cast<std::size_t>(pitch)] = 1; // A C D E G
+    const auto scales = fit_sample_scales(heard);
+    for (const int root : {0, 5, 7}) { // C, F and G major
+        CAPTURE(root);
+        const auto found = std::ranges::find_if(scales, [&](const auto& s) { return s.root == root && !s.harmonic_minor; });
+        REQUIRE(found != scales.end());
+        CHECK_THAT(found->inside, WithinAbs(100, 0.01));
+        CHECK(found->outside == 0);
+        CHECK(std::popcount(found->unused) == 2);
+    }
+    const auto c = std::ranges::find_if(scales, [](const auto& s) { return s.root == 0 && !s.harmonic_minor; });
+    CHECK(c->unused == notes_of({5, 11}));
+    CHECK(std::ranges::is_sorted(scales, std::ranges::greater{}, [](const auto& s) { return std::lround(s.inside); }));
+    const auto names = sample_scale_names(0, false);
+    CHECK(names.front() == "C major");
+    CHECK(std::ranges::find(names, "A minor") != names.end());
+    CHECK(std::ranges::find(names, "D dorian") != names.end());
+    CHECK(fit_sample_scales({}).empty());
+}
+
+TEST_CASE("A summary gives phrases in bars and pages them", "[audio][sample-analysis]") {
+    constexpr unsigned rate = 44'100;
+    // Two phrases of a bar each at 120 BPM, two bars apart.
+    const auto audio = play({{0.0, 0.5, 60}, {0.5, 0.5, 62}, {1.0, 0.8, 64}, {4.0, 0.5, 67}, {4.5, 1.3, 65}}, 7, rate);
+    SampleContext context;
+    context.grid = SampleGrid{120, 0, 4};
+    const auto result = analyze_sample(whole(audio, rate), context);
+    const auto phrases = summarize_phrases(result);
+    REQUIRE(phrases.size() == 2);
+    CHECK(phrases[0].lowest == 60);
+    CHECK(phrases[0].highest == 64);
+    REQUIRE(!phrases[1].bars.empty());
+    CHECK(phrases[1].bars.front().bar == 3);
+    CHECK(phrases[1].bars.front().notes.front().first == 65);
+    std::ostringstream page, all;
+    write_sample_analysis(page, result, SamplePage{0, 1});
+    CHECK(page.str().find("\"summary\":{\"total\":2,\"offset\":0,\"nextOffset\":1,") != std::string::npos);
+    CHECK(page.str().find("\"segments\":[]") != std::string::npos);
+    write_sample_analysis(all, result);
+    CHECK(all.str().size() > page.str().size());
+    CHECK(all.str().find("\"confirmed\":{\"bpm\":120") != std::string::npos);
 }

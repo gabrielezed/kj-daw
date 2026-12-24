@@ -143,6 +143,9 @@ struct ReplaceSourceControlRange {
 struct AdmitAudioAsset { std::string name; std::shared_ptr<const AudioAssetContent> content; };
 struct ReattachAudioAsset { AudioAssetId asset; std::shared_ptr<const AudioAssetContent> content; };
 struct RenameAudioAsset { AudioAssetId asset; std::string name; };
+// ADR-063: the confirmed tempo of a recording. Unset, KJ only proposes one.
+struct SetAssetTempo { AudioAssetId asset; AssetTempo tempo; };
+struct ClearAssetTempo { AudioAssetId asset; };
 struct RemoveAudioAsset { AudioAssetId asset; };
 struct BindDeviceAudio { TrackId track; std::string binding; AudioAssetId asset; };
 struct AddClip { TrackId track; std::string name; Tick start; Tick length; };
@@ -207,7 +210,7 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddMeterPoint, EditMeterPoint, MoveMeterPoint, RemoveMeterPoint,
                              AssignInstrument, RemoveInstrument, SetDeviceParameter, CheckpointDeviceState, SetTrackGain, SetTrackPan,
                              SetTrackMute, SetTrackSolo, SetMasterGain, ResetDeviceParameters,
-                             AdmitAudioAsset, RenameAudioAsset, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
+                             AdmitAudioAsset, RenameAudioAsset, SetAssetTempo, ClearAssetTempo, RemoveAudioAsset, BindDeviceAudio, ReattachAudioAsset,
                              AddPattern, RenamePattern, ResizePattern, DuplicatePattern, RemovePattern,
                              AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,
                              PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
