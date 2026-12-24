@@ -55,7 +55,7 @@ private:
 class Delay {
 public:
     void allocate(std::size_t frames) { line_.assign(frames, 0.f); at_ = 0; }
-    void clear() noexcept { std::ranges::fill(line_, 0.f); }
+    void clear(float value = 0) noexcept { std::ranges::fill(line_, value); }
     float push(float value) noexcept {
         if (line_.empty()) return value;
         std::swap(value, line_[at_]);

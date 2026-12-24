@@ -107,8 +107,8 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         require(!difference->getToggleState() && transport.listening(track.value, slot).empty(), "A lit lamp did not return to the output");
         input->onClick();
 
-        const auto capture = [&](const juce::String& name, float scale) {
-            const auto image = editor.createComponentSnapshot(editor.getLocalBounds(), true, scale);
+        const auto capture = [&](const juce::String& name, float scale, juce::Component& shown) {
+            const auto image = shown.createComponentSnapshot(shown.getLocalBounds(), true, scale);
             const auto file = folder.getChildFile(name + ".png");
             file.deleteFile();
             juce::FileOutputStream stream(file);
@@ -122,15 +122,68 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         const auto dark = theme.colors.ink == palette(true).ink;
         theme.apply(false);
         editor.sendLookAndFeelChange();
-        capture("compressor-light", 2);
+        capture("compressor-light", 2, editor);
         theme.apply(true);
         editor.sendLookAndFeelChange();
-        capture("compressor-dark", 2);
+        capture("compressor-dark", 2, editor);
         theme.apply(dark);
 
         input->onClick();
         close_fx_editor();
         require(transport.listening(track.value, slot).empty() && state.view.revision == listened, "Closing the editor kept a listening control");
+
+        // MIX-005 (#173): the limiter panel on the same sound.
+        state.commit({RemoveInsert{track.value, slot}, AddInsert{track.value, "kj.limiter", 0}});
+        const auto limiter = state.view.project->tracks.front().inserts.back().id;
+        state.commit({SetInsertParameter{track.value, limiter, "gain", 12.0}, SetInsertParameter{track.value, limiter, "ceiling", -3.0}});
+        ready();
+        show_fx_editor(track.value, limiter);
+        require(fx_controls != nullptr, "The limiter editor did not open");
+        auto& second = *fx_controls;
+        require(control<juce::Component>(second, "Limiter panel") != nullptr, "The limiter has no dedicated panel");
+        for (const auto& parameter : state.devices.processor_effect("kj.limiter")->parameters) {
+            auto* found = control<juce::Component>(second, juce::String(std::string(parameter.label)));
+            require(found && found->isVisible() && found->getWidth() >= 24 && found->getHeight() >= 20 &&
+                        second.getLocalBounds().contains(second.getLocalArea(found->getParentComponent(), found->getBounds())),
+                    "A limiter parameter has no control: " + std::string(parameter.id));
+        }
+        transport.seek({});
+        play(20);
+        const auto held = play(100);
+        const auto top = std::pow(10.0f, -3.0f / 20) / std::sqrt(2.0f); // The pan law takes 3 dB from a centered track.
+        require(held <= top && held > top * 0.95f, "The limiter does not hold its ceiling in playback: " + std::to_string(held));
+        auto* push = control<DeviceKnob>(second, "Gain");
+        const auto pushed = state.view.revision;
+        require(push != nullptr, "The gain fader is missing");
+        push->onDragStart();
+        push->setValue(0, juce::sendNotificationSync);
+        play(20);
+        const auto soft = play(100);
+        require(soft < held * 0.8f && state.view.revision == pushed, "A gain drag was not heard before its release");
+        push->onDragEnd();
+        ready();
+        require(state.view.revision == pushed + 1, "A gain drag did not make one revision");
+        dispatch(undo);
+        refresh_fx();
+        ready();
+        auto* removed = control<LampButton>(second, "Listen to difference");
+        require(removed && push->getValue() == 12, "Undo did not refresh the limiter panel");
+        removed->onClick();
+        require(removed->getToggleState(), "The difference lamp did not light");
+        removed->onClick();
+        require(!removed->getToggleState() && state.view.revision == pushed + 2, "Listening changed the project");
+        state.commit({SetInsertParameter{track.value, limiter, "gain", 20.0}});
+        refresh_fx();
+        ready();
+        transport.seek({});
+        play(170);
+        for (const bool darker : {false, true}) {
+            theme.apply(darker);
+            second.sendLookAndFeelChange();
+            capture(darker ? "limiter-dark" : "limiter-light", 2, second);
+        }
+        theme.apply(dark);
+        close_fx_editor();
         transport.stop();
         std::cout << "PASS live effect panel\n";
         return true;
