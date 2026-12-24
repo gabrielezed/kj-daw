@@ -14,6 +14,7 @@ int verify_isolation(const juce::StringArray&);
 int verify_vst3(const juce::File&, juce::File);
 int verify_external_vst3(const juce::File&, juce::File);
 int verify_vst3_effect(const juce::File&, juce::File);
+int verify_vst3_folders(const juce::File& instrument, const juce::File& effect, juce::File);
 int verify_external_effect(const juce::File&, juce::File);
 int verify_effect_determinism(const juce::File&, juce::File);
 #endif
@@ -81,6 +82,11 @@ public:
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
         if (!args.isEmpty() && (args[0] == "--verify-isolation" || args[0] == "--isolation-probe-child")) {
             setApplicationReturnValue(verify_isolation(args));
+            quit();
+            return;
+        }
+        if (args.size() == 4 && args[0] == "--verify-vst3-folders") {
+            setApplicationReturnValue(verify_vst3_folders(juce::File(args[1]), juce::File(args[2]), juce::File(args[3])));
             quit();
             return;
         }
@@ -275,7 +281,21 @@ public:
         };
         plugins.offers.prepare = [this](const std::string& type) { external->prepare(type); };
         plugins.rescan = [this] { external->rescan(); };
-        plugins.add_folder = [this] { external->add_folder(); };
+        plugins.folders.list = [this] {
+            std::vector<kj::ui::PluginFolder> folders;
+            for (const auto& folder : external->folders()) {
+                using From = kj::vst3::SearchedFolder::State;
+                using To = kj::ui::PluginFolder::State;
+                folders.push_back({folder.path, folder.problem, folder.standard,
+                                   folder.state == From::found ? To::found : folder.state == From::missing ? To::missing :
+                                   folder.state == From::incomplete ? To::incomplete : To::waiting, folder.plugins});
+            }
+            return folders;
+        };
+        plugins.folders.progress = [this] { return external->progress(); };
+        plugins.folders.add = [this](const juce::File& folder) { external->add_folder(folder); };
+        plugins.folders.change = [this](const juce::String& path, const juce::File& to) { external->change_folder(path, to); };
+        plugins.folders.remove = [this](const juce::String& path) { external->remove_folder(path); };
         plugins.show_report = [this] {
             juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::InfoIcon)
                 .withTitle("Plug-in Scan Report").withMessage(external->report()).withButton("Close")

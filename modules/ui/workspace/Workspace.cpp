@@ -584,6 +584,7 @@ Workspace::~Workspace() {
     versions_window.reset();
     render_view.reset();
     audio_render_view.reset();
+    folders_window.reset();
     close_fx_editor();
     fx_window.reset();
     close_device_editor();
@@ -804,6 +805,8 @@ void Workspace::change_theme() {
     if (fx_editor_window) fx_editor_window->sendLookAndFeelChange();
     if (render_panel) render_panel->apply_theme();
     if (audio_render_panel) audio_render_panel->apply_theme();
+    if (folders_window) folders_window->setBackgroundColour(theme.colors.panel);
+    if (folders_panel) folders_panel->apply_theme();
     repaint();
 }
 
@@ -977,6 +980,7 @@ void Workspace::timerCallback() {
     update_export_progress();
     refresh_render();
     refresh_audio_render();
+    if (folders_panel) folders_panel->sync();
     if (mixer.isVisible()) mixer.tick(transport);
     show_fx_readings();
 #ifdef _WIN32
@@ -1167,8 +1171,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(add_child, "Add Subtrack...    Ctrl+Shift+T", state.selection.track.value != 0);
         if (plugin_host.rescan) {
             juce::PopupMenu plugins;
+            plugins.addItem(plugin_folders, "Plug-in Folders...");
             plugins.addItem(rescan_plugins, "Rescan Plug-ins");
-            plugins.addItem(add_plugin_folder, "Add Plug-in Folder...");
             plugins.addItem(plugin_report, "Scan Report...");
             m.addSubMenu("Plug-ins", plugins);
         }
@@ -1362,7 +1366,7 @@ void Workspace::dispatch(int action) {
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
         }
         else if (action == rescan_plugins) rescan_project_plugins();
-        else if (action == add_plugin_folder && plugin_host.add_folder) plugin_host.add_folder();
+        else if (action == plugin_folders && plugin_host.folders.list) show_plugin_folders();
         else if (action == plugin_report && plugin_host.show_report) plugin_host.show_report();
         else if (action == split_items) split_at_playhead();
         else if (action == save || action == save_as) save_action(action == save_as);
@@ -3037,6 +3041,42 @@ void Workspace::show_render() {
     refresh_render();
     render_view->setVisible(true);
     render_view->toFront(true);
+}
+
+void Workspace::show_plugin_folders() {
+    if (folders_window) {
+        folders_window->toFront(true);
+        return;
+    }
+    juce::Component::SafePointer<Workspace> guard(this);
+    auto window = std::make_unique<DeviceWindow>("Plug-in Folders", [guard] {
+        if (!guard) return;
+        guard->folders_panel = nullptr;
+        guard->folders_window.reset();
+    }, false);
+    window->escape_closes = true;
+    window->setBackgroundColour(theme.colors.panel);
+    // The panel has no margin of its own, so that another window can hold it.
+    struct Frame final : juce::Component {
+        Frame(Theme& theme, PluginFolderHost host) : panel(theme, std::move(host)) {
+            addAndMakeVisible(panel);
+            panel.setTopLeftPosition(12, 12);
+            setSize(panel.getWidth() + 24, panel.getHeight() + 24);
+        }
+        PluginFolders panel;
+        juce::TooltipWindow tips{this};
+    };
+    auto* frame = new Frame(theme, plugin_host.folders);
+    folders_panel = &frame->panel;
+    folders_panel->rescan = [this] { rescan_project_plugins(); };
+    folders_panel->show_report = plugin_host.show_report;
+    window->setContentOwned(frame, true);
+    // The window lives outside the workspace, so it does not inherit the theme.
+    window->setLookAndFeel(&theme);
+    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+    folders_window = std::move(window);
+    folders_window->setVisible(true);
+    folders_window->toFront(true);
 }
 
 void Workspace::refresh_render() {
