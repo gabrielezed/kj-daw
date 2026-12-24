@@ -38,6 +38,7 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     lane->slot = slot;
     lane->schema = provider.schema;
     lane->migrate_automation = provider.migrate_automation;
+    lane->migrate_parameter = provider.migrate_parameter;
     lane->in_place = provider.in_place_changes;
     if (provider.timed_parameters)
         for (const auto& parameter : provider.parameters) lane->timed_parameters.emplace_back(parameter.id);

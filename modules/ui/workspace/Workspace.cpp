@@ -2396,42 +2396,75 @@ void Workspace::show_fx_key() {
 
 void Workspace::show_fx_readings() {
     if (!fx_controls) return;
+    std::array<float, 4096> left, right;
+    std::size_t other = 0; // The place of the watched channel, after the signals of the effect.
     for (const auto& lane : transport.effect_lanes()) {
-        const auto* feed = lane->owner == fx_owner && lane->slot == fx_slot && lane->instance ? lane->instance->readings() : nullptr;
-        if (!feed) continue;
-        const auto end = feed->written();
+        if (lane->owner != fx_owner || lane->slot != fx_slot || !lane->instance) continue;
+        const auto *feed = lane->instance->readings();
+        const auto *sounds = lane->instance->signals();
         if (fx_measured.lock() != lane) {
             fx_measured = lane;
-            fx_measured_entry = end;
+            fx_measured_entry = feed ? feed->written() : 0;
+            fx_heard_frame = sounds ? sounds->written() : 0;
         }
+        if (sounds) {
+            const auto written = sounds->written();
+            // Half of the ring stays free for the audio thread, which goes on while this reads.
+            const auto first = std::max(fx_heard_frame, written - std::min<std::uint64_t>(written, sounds->depth() / 2));
+            for (std::size_t signal = 0; signal < sounds->signals(); ++signal)
+                for (auto frame = first; frame < written; frame += left.size()) {
+                    const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(left.size(), written - frame));
+                    if (sounds->read(signal, frame, std::span(left).first(count), std::span(right).first(count)))
+                        fx_controls->heard(signal, std::span(left).first(count), std::span(right).first(count), sounds->rate());
+                }
+            fx_heard_frame = written;
+            other = sounds->signals();
+        }
+        if (!feed) break;
+        const auto end = feed->written();
         std::vector<ReadingFeed::Values> entries;
         const auto first = std::max(fx_measured_entry, end - std::min<std::uint64_t>(end, ReadingFeed::depth));
         for (auto entry = first; entry < end; ++entry)
             if (const auto values = feed->read(entry)) entries.push_back(*values);
         fx_measured_entry = end;
         if (!entries.empty()) fx_controls->measured(entries);
-        return;
+        break;
+    }
+    auto& watched = transport.effect_tap().other;
+    for (int pass = 0; pass < 8; ++pass) {
+        const auto count = watched.read(left, right);
+        if (!count) break;
+        fx_controls->heard(other, std::span(left).first(count), std::span(right).first(count), transport.output_rate());
     }
 }
 
 EditorSession Workspace::descriptor_editor(
     const InstrumentProvider& provider, const DeviceState& device, std::uint64_t channel, SlotId slot, std::uint64_t window_id) {
     auto guard = juce::Component::SafePointer<Workspace>(this);
-    auto editor = std::make_unique<EffectEditor>(theme, provider,
-        [guard, window_id, channel, slot](StepBank::Changes changes) {
-            if (!guard || guard->fx_editor_id != window_id) return;
+    // One undo step for what the open editor changes.
+    struct Commit {
+        std::uint64_t window, channel;
+        SlotId slot;
+        void run(Workspace& owner, const std::vector<Command>& commands) const {
+            if (owner.fx_editor_id != window || commands.empty()) return;
             try {
-                const juce::ScopedValueSetter flag(guard->applying_fx, true);
-                std::vector<Command> commands;
-                for (auto& [parameter, value] : changes)
-                    commands.push_back(SetInsertParameter{channel, slot, std::move(parameter), std::move(value)});
-                guard->state.commit(commands, guard->state.view.revision);
-            } catch (const std::exception& e) { guard->report(error_text(e)); }
+                const juce::ScopedValueSetter flag(owner.applying_fx, true);
+                owner.state.commit(commands, owner.state.view.revision);
+            } catch (const std::exception& e) { owner.report(error_text(e)); }
             // Shows the committed value again when the edit was refused.
-            const auto* updated = guard->find_insert(channel, slot);
-            if (!updated || !guard->fx_session.restore) return;
-            guard->fx_base = updated->state;
-            guard->fx_session.restore(guard->state.devices.effective_effect(updated->state));
+            const auto* updated = owner.find_insert(channel, slot);
+            if (!updated || !owner.fx_session.restore) return;
+            owner.fx_base = updated->state;
+            owner.fx_session.restore(owner.state.devices.effective_effect(updated->state));
+        }
+    };
+    const Commit commit{window_id, channel, slot};
+    auto editor = std::make_unique<EffectEditor>(theme, provider,
+        [guard, commit](StepBank::Changes changes) {
+            std::vector<Command> commands;
+            for (auto& [parameter, value] : changes)
+                commands.push_back(SetInsertParameter{commit.channel, commit.slot, std::move(parameter), std::move(value)});
+            if (guard) commit.run(*guard, commands);
         },
         [guard, window_id, channel, slot](InsertKey key) {
             if (!guard || guard->fx_editor_id != window_id) return;
@@ -2443,11 +2476,33 @@ EditorSession Workspace::descriptor_editor(
             guard->show_fx_key(); // The committed key again when the edit was refused.
         },
         device_panels,
-        [guard, channel, slot, &provider](std::string_view id, const ParameterValue& value) {
-            const auto control = std::ranges::find(provider.listening, id, &ParameterDescriptor::id);
-            if (guard && control != provider.listening.end()) guard->transport.listen(channel, slot, *control, value);
-        },
-        [guard, channel, slot] { return guard ? guard->transport.listening(channel, slot) : std::vector<DeviceParameter>{}; });
+        EffectEditor::Links{.invoke = [guard, commit](std::vector<DeviceInvocation> calls) {
+             std::vector<Command> commands;
+             for (auto& [operation, arguments] : calls)
+                 commands.push_back(InvokeInsertOperation{commit.channel, commit.slot, std::string(operation), encode_operation_arguments(arguments)});
+             if (guard) commit.run(*guard, commands);
+         },
+         .listen = [guard, channel, slot, &provider](std::string_view id, const ParameterValue& value) {
+             const auto control = std::ranges::find(provider.listening, id, &ParameterDescriptor::id);
+             if (guard && control != provider.listening.end()) guard->transport.listen(channel, slot, *control, value);
+         },
+         .listening = [guard, channel, slot] { return guard ? guard->transport.listening(channel, slot) : std::vector<DeviceParameter>{}; },
+         .channels = [guard, channel] {
+             std::vector<DevicePanelHost::Channel> found;
+             if (!guard) return found;
+             const auto add = [&](const auto& channels) {
+                 for (const auto& item : channels)
+                     if (item.id.value != channel) found.push_back({item.id.value, juce::String::fromUTF8(item.name.c_str())});
+             };
+             add(guard->state.view.project->tracks);
+             add(guard->state.view.project->groups);
+             return found;
+         },
+         .watch = [guard](std::uint64_t watched) {
+             if (!guard) return;
+             guard->transport.effect_tap().channel.store(watched);
+             guard->transport.effect_tap().other.clear();
+         }});
     editor->show(device);
     editor->hear = [guard, channel, slot](std::string_view parameter, const ParameterValue* value) {
         if (!guard) return;
@@ -2531,7 +2586,9 @@ void Workspace::close_fx_editor() {
     }
     ++fx_editor_id;
     transport.effect_tap().slot.store(0);
+    transport.effect_tap().channel.store(0);
     transport.effect_tap().clear();
+    transport.effect_tap().other.clear();
     if (fx_session.end) fx_session.end();
     fx_session = {};
 }

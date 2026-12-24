@@ -33,7 +33,6 @@ struct Gate {
     }
 };
 constexpr ParameterChoice responses[]{{0, "Low-pass"}, {1, "Band-pass"}, {2, "High-pass"}};
-constexpr ParameterChoice shapes[]{{0, "Bell"}, {1, "Low Shelf"}, {2, "High Shelf"}};
 constexpr ParameterDescriptor selection(std::string_view id, std::string_view label, std::span<const ParameterChoice> choices,
                                         std::string_view help, ParameterScale scale = {}) {
     ParameterDescriptor descriptor{id, label, "", ParameterKind::choice, 0, 2, 1, std::int32_t{0}, choices};
@@ -44,38 +43,16 @@ constexpr ParameterDescriptor selection(std::string_view id, std::string_view la
 }
 
 // Topology-preserving state variable filter. The two channels have independent integrators.
-template<bool eq> struct Filter {
+struct Filter {
     // The filter response keeps a linear scale: schema 1 stored it as a position that lanes could sweep.
-    static constexpr auto params = [] {
-        if constexpr (eq)
-            return std::array{frequency, resonance,
-                quantity("gain", "Gain", "dB", -18, 18, .01, 0., "Boost or cut of the bell or shelf."),
-                selection("shape", "Shape", shapes, "Bell around the frequency, or a shelf below or above it.")};
-        else
-            return std::array{frequency, resonance,
-                selection("mode", "Response", responses, "Which side of the frequency passes.", ParameterScale::linear)};
-    }();
+    static constexpr std::array params{frequency, resonance,
+        selection("mode", "Response", responses, "Which side of the frequency passes.", ParameterScale::linear)};
     double a[2]{}, b[2]{};
     void run(double rate, const auto& p, auto left, auto right) noexcept {
         auto g = std::tan(std::numbers::pi * std::min(.45, p[0] / rate));
         const auto k = 1 / p[1];
         double dry = 1, band_gain = 0, low_gain = 0;
-        if constexpr (eq) {
-            // Shelves follow A. Simper, "Linear Trapezoidal Integrated SVF"; half the gain lands at the frequency.
-            const auto root = std::pow(10., p[2] / 40), power = root * root;
-            if (p[3] < 1) {
-                band_gain = k * (power - 1);
-            } else if (p[3] < 2) {
-                g /= std::sqrt(root);
-                band_gain = k * (root - 1);
-                low_gain = power - 1;
-            } else {
-                g *= std::sqrt(root);
-                dry = power;
-                band_gain = k * (1 - root) * root;
-                low_gain = 1 - power;
-            }
-        } else if (p[2] < 1) {
+        if (p[2] < 1) {
             dry = 0;
             low_gain = 1;
         } else if (p[2] < 2) {
@@ -267,17 +244,17 @@ template<class Dsp> struct Processor final : RetainedProcessor {
 // Schema 1 stored the filter response as a position: low-pass below a third, high-pass from two thirds.
 template<class Dsp> DeviceState migrate_state(const DeviceState& original) {
     auto state = migrate_positions<Dsp::params>(original);
-    if constexpr (std::is_same_v<Dsp, Filter<false>>)
+    if constexpr (std::is_same_v<Dsp, Filter>)
         for (auto& entry : state.parameters)
             if (const auto* x = std::get_if<double>(&entry.value); x && entry.id == "mode")
                 entry.value = std::int32_t{*x < 1. / 3 ? 0 : *x < 2. / 3 ? 1 : 2};
     return state;
 }
-template<class Dsp> int migrate_lane(unsigned schema, std::string_view id, int value) {
-    if constexpr (std::is_same_v<Dsp, Filter<false>>)
-        if (schema == 1 && id == "mode")
+template<class Dsp> int migrate_lane(const DeviceState& written, std::string_view id, int value) {
+    if constexpr (std::is_same_v<Dsp, Filter>)
+        if (written.schema == 1 && id == "mode")
             return static_cast<int>(std::lround(3. * automation_units * value / automation_normalized));
-    return migrate_position<Dsp::params>(schema, id, value);
+    return migrate_position<Dsp::params>(written, id, value);
 }
 template<class Dsp> InstrumentProvider effect(std::string_view id, std::string_view name) {
     InstrumentProvider provider{id, name, 2, Dsp::params, nullptr, {}, migrate_state<Dsp>, {}, {}, 10,
@@ -288,8 +265,7 @@ template<class Dsp> InstrumentProvider effect(std::string_view id, std::string_v
 }
 }
 InstrumentProvider gate() { return effect<Gate>("kj.gate", "Gate"); }
-InstrumentProvider filter() { return effect<Filter<false>>("kj.filter", "Filter"); }
-InstrumentProvider equalizer() { return effect<Filter<true>>("kj.eq", "EQ"); }
+InstrumentProvider filter() { return effect<Filter>("kj.filter", "Filter"); }
 InstrumentProvider delay() { return effect<Echo<false>>("kj.delay", "Delay"); }
 InstrumentProvider reverb() { return effect<Echo<true>>("kj.reverb", "Reverb"); }
 }

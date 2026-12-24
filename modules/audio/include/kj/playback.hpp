@@ -75,7 +75,12 @@ struct ProcessorLane : ProcessorLease {
     struct AutomationRange { std::string parameter; ParameterScale scale; double minimum, maximum; };
     std::vector<AutomationRange> automation_ranges{}; // Only parameters with a scale.
     unsigned schema{};
-    int (*migrate_automation)(unsigned, std::string_view, int){};
+    int (*migrate_automation)(const DeviceState&, std::string_view, int){};
+    std::string_view (*migrate_parameter)(const DeviceState&, std::string_view){};
+    // The parameter that a lane written against `written` drives now.
+    std::string_view parameter_of(const DeviceState& written, std::string_view parameter) const {
+        return written.schema != schema && migrate_parameter ? migrate_parameter(written, parameter) : parameter;
+    }
     std::uint64_t owner{};
     SlotId slot{}; // Zero is the track instrument.
     std::shared_ptr<LiveHealth> monitor;
@@ -186,16 +191,22 @@ struct PlaybackPlan {
     std::vector<std::uint16_t> stereo_channels{}; // Channels with stereo notes, ascending.
 };
 
-// Lock-free single-producer, single-consumer copy of one processor insert's input for an open editor.
+// Lock-free single-producer, single-consumer copy of a stereo sound.
 // The audio callback writes and drops audio when full. The message thread reads.
-struct EffectTap {
+struct AudioTap {
     static constexpr std::size_t capacity = std::size_t{1} << 15;
-    std::atomic<std::uint64_t> slot{}; // Slot IDs are unique within a project. Zero disables the tap.
     std::array<float, capacity> left{}, right{};
     std::atomic<std::size_t> head{}, tail{};
     void write(std::span<const float> l, std::span<const float> r) noexcept;
     std::size_t read(std::span<float> l, std::span<float> r) noexcept;
     void clear() noexcept { tail.store(head.load()); }
+};
+// What an open effect editor hears besides the readings and signals of its effect.
+struct EffectTap : AudioTap { // The input of one processor insert.
+    std::atomic<std::uint64_t> slot{}; // Slot IDs are unique within a project. Zero disables the tap.
+    // ADR-072: another channel after its fader, to compare. Zero disables it.
+    std::atomic<std::uint64_t> channel{};
+    AudioTap other;
 };
 
 struct EffectStage {

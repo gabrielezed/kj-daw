@@ -15,11 +15,20 @@ struct DevicePanelHost {
     std::function<juce::Component&(std::string_view parameter, ControlLook)> control;
     // Runs operations of the device in one commit and undo step.
     std::function<void(std::vector<DeviceInvocation>)> invoke;
+    // For gestures that move several parameters, such as a point on a curve (ADR-072). `preview` plays values that are not
+    // committed, and an empty list takes them back. `write` commits all values in one undo step.
+    using Changes = std::vector<std::pair<std::string, ParameterValue>>;
+    std::function<void(const Changes&)> preview{};
+    std::function<void(Changes)> write{};
     // For effects (ADR-067). The picker of the key channel, or null. It belongs to the editor.
     juce::Component* key{};
     // Sets a declared listening control of the running effect, and returns those that differ from their defaults.
     std::function<void(std::string_view control, const ParameterValue&)> listen{};
     std::function<std::vector<DeviceParameter>()> listening{};
+    // The other tracks and groups, and the choice of one whose sound `heard` receives after its fader. Zero ends it.
+    struct Channel { std::uint64_t id; juce::String name; };
+    std::function<std::vector<Channel>()> channels{};
+    std::function<void(std::uint64_t channel)> watch{};
 };
 
 // The dedicated editor of a device type. It reads the public state and changes it only through its host, so everything
@@ -33,6 +42,11 @@ public:
     // What a running effect measured since the last call, oldest first, one entry every 10 ms in the order of its reading
     // descriptors. Called while the panel is open and new entries exist.
     virtual void measured(std::span<const ReadingFeed::Values>) {}
+    // New frames of a signal of the running effect, in the order of its signal descriptors (ADR-072). The channel that the panel
+    // watches comes after them.
+    virtual void heard(std::size_t signal, std::span<const float> left, std::span<const float> right, unsigned rate) {
+        juce::ignoreUnused(signal, left, right, rate);
+    }
 };
 
 // Dedicated panels by device type. The desktop composition root fills it. A type without one keeps the generic editor.
