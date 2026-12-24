@@ -1,8 +1,8 @@
 #include "equalizer_panel.hpp"
 
 #include "../settings.hpp"
-#include "analyzer.hpp"
 #include "components/LampButton.hpp"
+#include "panel/analyzer.hpp"
 #include "panel/level_screens.hpp"
 
 #include <map>

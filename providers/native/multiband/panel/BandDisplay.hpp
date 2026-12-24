@@ -1,12 +1,14 @@
 #pragma once
 
 #include "multiband/parameters.hpp"
+#include "panel/analyzer.hpp"
 #include "panel/level_screens.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -63,7 +65,8 @@ public:
             g.drawHorizontalLine(juce::roundToInt(y_of(level)), 1, area.getRight() - 1);
             ui::text(g, (level > 0 ? "+" : "") + juce::String(level), {5, juce::roundToInt(y_of(level)) + 1, 30, 12}, theme.colors.muted, 9.5f);
         }
-        if (behind) behind(g, *this);
+        spectrum(g, before, true);
+        spectrum(g, after, false);
         for (std::size_t b = 0; b < bands; ++b) if (is_on(b)) paint_band(g, b);
         // What all bands do now.
         juce::Path line;
@@ -81,8 +84,17 @@ public:
         g.setColour(hasKeyboardFocus(false) ? theme.colors.focus : theme.colors.line);
         g.drawRoundedRectangle(area.reduced(0.5f), 3.0f, 1.0f);
     }
-    // Draws the spectrum behind the bands.
-    std::function<void(juce::Graphics&, const BandDisplay&)> behind;
+    Trace before, after; // The sound in front of and behind the bands.
+    void advance(float seconds) {
+        before.advance(columns, seconds);
+        after.advance(columns, seconds);
+        if (before.visible() || after.visible() || std::exchange(sounding, false)) repaint();
+        sounding = before.visible() || after.visible();
+    }
+    void resized() override {
+        columns.resize(static_cast<std::size_t>(getWidth()) / column + 1);
+        for (std::size_t i = 0; i < columns.size(); ++i) columns[i] = frequency_of(static_cast<float>(i * column));
+    }
 
     float x_of(double frequency) const { return static_cast<float>(std::log(frequency / lowest_edge) / octaves * getWidth()); }
     double frequency_of(float x) const { return lowest_edge * std::exp(std::clamp(static_cast<double>(x) / std::max(1, getWidth()), 0., 1.) * octaves); }
@@ -126,7 +138,7 @@ public:
     }
     void mouseDoubleClick(const juce::MouseEvent& e) override {
         // Returns a gain to 0 dB.
-        if (const auto band = band_at(e.position.x); band && !hovered && commit) commit({{at(*band, band_output), 0}});
+        if (const auto band = band_at(e.position.x); band && !hovered && of(*band, band_output) != 0 && commit) commit({{at(*band, band_output), 0}});
     }
     bool keyPressed(const juce::KeyPress& key) override {
         const auto code = key.getKeyCode();
@@ -179,8 +191,11 @@ private:
     };
     static inline const double octaves = std::log(highest_edge / lowest_edge);
     static constexpr double narrowest = 1.06; // A drag keeps this ratio between the edges of a band.
+    static constexpr std::size_t column = 2; // Pixels of one level of the spectrum.
 
     ui::Theme& theme;
+    std::vector<double> columns; // The frequencies between them.
+    bool sounding{};
     Values values{};
     std::array<float, bands> live{};
     std::size_t selected{};
@@ -212,6 +227,27 @@ private:
         for (std::size_t b = 0; b < bands; ++b)
             if (is_on(b)) for (const auto range : {0., of(b, above_range), of(b, below_range)}) largest = std::max(largest, std::abs(of(b, band_output) + range));
         scale = largest <= 13 ? 15 : 34;
+    }
+
+    void spectrum(juce::Graphics& g, const Trace& trace, bool filled) const {
+        if (!trace.visible()) return;
+        juce::Path path;
+        for (std::size_t i = 0; i < trace.levels.size(); ++i) {
+            // Raised by 3 dB per octave around 1 kHz, so that music looks about level.
+            const auto level = trace.levels[i] + 3 * static_cast<float>(std::log2(columns[i] / 1'000));
+            const juce::Point<float> at(static_cast<float>(i * column), juce::jlimit(1.0f, static_cast<float>(getHeight()), static_cast<float>(getHeight()) * (level / -90)));
+            if (i) path.lineTo(at); else path.startNewSubPath(at);
+        }
+        if (filled) {
+            path.lineTo(static_cast<float>(getWidth()), static_cast<float>(getHeight()));
+            path.lineTo(0, static_cast<float>(getHeight()));
+            path.closeSubPath();
+            g.setColour(theme.colors.muted.withAlpha(0.22f));
+            g.fillPath(path);
+        } else {
+            g.setColour(theme.colors.meter.withAlpha(0.6f));
+            g.strokePath(path, juce::PathStrokeType(1.1f));
+        }
     }
 
     void paint_band(juce::Graphics& g, std::size_t b) {

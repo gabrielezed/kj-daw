@@ -323,6 +323,125 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         require(state.view.revision == edits + 1 && setting("b1-on") == 0 && setting("b1-gain") == 0, "Remove did not reset the band");
         close_fx_editor();
         require(transport.effect_tap().channel.load() == 0, "Closing the editor kept the other channel");
+
+        // MIX-007 (#175): the multiband panel. Edges and gains can be dragged on its display.
+        state.commit({RemoveInsert{track.value, eq}, AddInsert{track.value, "kj.multiband", 0}});
+        const auto multiband = state.view.project->tracks.front().inserts.back().id;
+        ready();
+        show_fx_editor(track.value, multiband);
+        require(fx_controls != nullptr, "The multiband editor did not open");
+        auto& fourth = *fx_controls;
+        require(control<juce::Component>(fourth, "Multiband Dynamics panel") != nullptr, "The multiband has no dedicated panel");
+        const auto now = [&](std::string_view parameter) {
+            return std::visit([](auto item) { return static_cast<double>(item); },
+                              *device_value(state.devices.effective_effect(find_insert(track.value, multiband)->state), parameter));
+        };
+        for (int band = 0; band <= 6; ++band) {
+            const auto prefix = band ? "Band " + juce::String(band) + " " : juce::String();
+            if (band) control<juce::Button>(fourth, "Show band " + juce::String(band))->onClick();
+            for (const auto& parameter : state.devices.processor_effect("kj.multiband")->parameters) {
+                const auto name = juce::String(std::string(parameter.label));
+                if (name.startsWith("Band ") != (band > 0) || !name.startsWith(prefix)) continue;
+                auto* found = control<juce::Component>(fourth, name);
+                require(found && found->isVisible() && found->getWidth() >= 24 && found->getHeight() >= 20 &&
+                            fourth.getLocalBounds().contains(fourth.getLocalArea(found->getParentComponent(), found->getBounds())),
+                        "A multiband parameter has no control: " + std::string(parameter.id));
+            }
+        }
+        curve = control<juce::Component>(fourth, "Bands");
+        require(curve != nullptr, "The multiband has no display");
+        // The display spans 10 Hz to 30 kHz, and 15 dB in both directions.
+        const auto point = [&](double frequency, double gain) {
+            return juce::Point<float>(static_cast<float>(std::log(frequency / 10) / std::log(3'000.) * curve->getWidth()),
+                                      static_cast<float>(curve->getHeight() * (0.5 - gain / 30)));
+        };
+        const auto click = [&](juce::Point<float> at) {
+            curve->mouseDown(mouse(at, at, left_button, false));
+            curve->mouseUp(mouse(at, at, left_button, false));
+            ready();
+        };
+        transport.seek({});
+        play(30);
+        const auto plain = play(100);
+        edits = state.view.revision;
+        click(point(150, 5));
+        require(state.view.revision == edits + 1 && now("b1-on") == 1 && std::abs(now("b1-low") - 75) < 3 && std::abs(now("b1-high") - 300) < 6,
+                "A click did not add one band");
+        control<juce::Button>(fourth, "Split band")->onClick();
+        ready();
+        require(state.view.revision == edits + 2 && now("b2-on") == 1 && now("b1-high") == now("b2-low"), "Split did not make two bands that meet");
+        const auto shared = now("b1-high");
+        // A shared edge moves both bands, a gain moves one. Each is heard while it moves and is one step.
+        drag(point(shared, 5), point(120, 5), left_button, [&] {
+            require(state.view.revision == edits + 2, "A moving edge committed before its release");
+        });
+        require(state.view.revision == edits + 3 && std::abs(now("b1-high") - 120) < 4 && now("b1-high") == now("b2-low"), "A shared edge did not move both bands once");
+        control<juce::Button>(fourth, "Show band 1")->onClick();
+        drag(point(95, 0), point(95, 10), left_button, [&] {
+            auto* knob = control<DeviceKnob>(fourth, "Band 1 Output");
+            require(knob && std::abs(knob->getValue() - 10) < 0.2, "The knob does not follow the band");
+            play(10);
+            const auto raised = play(100);
+            require(raised > plain * 1.2f && state.view.revision == edits + 3, "A moving gain was not heard before its release: " + std::to_string(plain) + " and " + std::to_string(raised));
+        });
+        require(state.view.revision == edits + 4 && std::abs(now("b1-output") - 10) < 0.2, "A moved gain did not commit once");
+        dispatch(undo);
+        refresh_fx();
+        ready();
+        require(now("b1-output") == 0 && control<DeviceKnob>(fourth, "Band 1 Output")->getValue() == 0, "Undo did not refresh the multiband panel");
+        edits = state.view.revision;
+        drag(point(95, 0), point(95, -6), with_alt);
+        require(state.view.revision == edits + 1 && std::abs(now("b1-above-range") + 6) < 0.2, "An Alt-drag did not set the range above");
+        drag(point(95, 0), point(95, 5), left_button, [&] { curve->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)); });
+        require(state.view.revision == edits + 1 && now("b1-output") == 0 && control<DeviceKnob>(fourth, "Band 1 Output")->getValue() == 0, "Escape did not take back a gain");
+        auto* only = control<LampButton>(fourth, "Solo the band");
+        require(only != nullptr, "The multiband solo lamp is missing");
+        only->onClick();
+        require(only->getToggleState() && transport.listening(track.value, multiband).size() == 1 && state.view.revision == edits + 1, "Solo is not a listening control");
+        only->onClick();
+        require(transport.listening(track.value, multiband).empty(), "Solo did not end");
+        control<juce::Button>(fourth, "Raise all bands")->onClick();
+        ready();
+        require(state.view.revision == edits + 2, "Adjust all did not make one revision");
+        control<juce::Button>(fourth, "Remove band")->onClick();
+        ready();
+        require(state.view.revision == edits + 3 && now("b1-on") == 0 && now("b2-on") == 1, "Remove did not switch one band off");
+
+        // A picture of a real setting.
+        std::vector<Command> setting_up;
+        const auto put = [&](const char* id, ParameterValue value) { setting_up.push_back(SetInsertParameter{track.value, multiband, id, value}); };
+        put("b2-on", false);
+        state.commit(setting_up);
+        setting_up.clear();
+        const std::array<std::array<double, 5>, 3> regions{{{40, 130, -34, -6, 1.5}, {130, 1'400, -36, -4, -1}, {1'400, 9'000, -44, -5, 2}}};
+        for (std::size_t b = 0; b < regions.size(); ++b) {
+            const auto prefix = "b" + std::to_string(b + 1) + "-";
+            const auto add = [&](const char* field, ParameterValue value) { setting_up.push_back(SetInsertParameter{track.value, multiband, prefix + field, value}); };
+            add("on", true);
+            add("low", regions[b][0]);
+            add("high", regions[b][1]);
+            add("above-threshold", regions[b][2]);
+            add("above-range", regions[b][3]);
+            add("output", regions[b][4]);
+        }
+        put("b2-below-range", 5.0);
+        state.commit(setting_up);
+        refresh_fx();
+        ready();
+        control<juce::Button>(fourth, "Show band 2")->onClick();
+        transport.seek({});
+        for (int i = 0; i < 40; ++i) {
+            play(4);
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            juce::Timer::callPendingTimersSynchronously();
+        }
+        for (const bool darker : {false, true}) {
+            theme.apply(darker);
+            fourth.sendLookAndFeelChange();
+            capture(darker ? "multiband-dark" : "multiband-light", 2, fourth);
+        }
+        theme.apply(dark);
+        close_fx_editor();
         transport.stop();
         std::cout << "PASS live effect panel\n";
         return true;

@@ -13,7 +13,7 @@ namespace {
 using namespace multiband_detail;
 using ui::ControlLook;
 
-class MultibandPanel final : public ui::DevicePanel {
+class MultibandPanel final : public ui::DevicePanel, private juce::Timer {
 public:
     explicit MultibandPanel(ui::DevicePanelHost owner)
         : host(std::move(owner)), theme(host.theme), frames(theme), display(theme),
@@ -106,11 +106,13 @@ public:
         frames.setBounds(getLocalBounds());
         choose(0);
         show_listening();
+        startTimerHz(30);
     }
+    ~MultibandPanel() override { display.abandon(); }
 
     void show(const DeviceState& next) override {
-        const auto before = values;
-        values = numbers(next);
+        const auto before = saved;
+        saved = values = numbers(next);
         // A band that just appeared is the one to work on. A band that left hands over to its neighbor.
         std::size_t chosen = selected;
         if (shown)
@@ -141,6 +143,7 @@ public:
             changes[b] = cut > boost ? -cut : boost;
         }
         display.move(changes);
+        rested = 0;
         // The outer ring of both thresholds follows the level that they are compared with.
         for (const auto field : {above_threshold, below_threshold})
             if (auto* knob = thresholds[selected][field == below_threshold]) {
@@ -149,6 +152,9 @@ public:
                 knob->getProperties().set(ui::Theme::modulation_high, position);
                 knob->repaint();
             }
+    }
+    void heard(std::size_t signal, std::span<const float> left, std::span<const float> right, unsigned rate) override {
+        if (signal < 2) (signal == 0 ? display.before : display.after).hear(left, right, rate);
     }
     void paintOverChildren(juce::Graphics& g) override {
         for (const auto& caption : captions)
@@ -176,10 +182,10 @@ private:
     std::array<std::array<juce::Slider*, 2>, bands> thresholds{};
     std::vector<Placed> placed;
     std::vector<Caption> captions;
-    Values values{};
+    Values saved{}, values{}; // Committed, and as they sound while something moves.
     std::array<float, bands> levels{-100, -100, -100, -100, -100, -100};
     std::size_t selected{}, band_frame{};
-    int group{-1};
+    int group{-1}, rested{};
     bool shown{};
 
     double value(Field field) const { return values[at(selected, field)]; }
@@ -297,11 +303,36 @@ private:
     }
 
     // --- The host ---
-    void preview(const Edits& edits);
-    void commit(const Edits& edits);
-    void cancel();
+    static ui::DevicePanelHost::Changes changes_of(const Edits& edits) {
+        ui::DevicePanelHost::Changes changes;
+        for (const auto& [index, amount] : edits) changes.emplace_back(std::string(parameters()[index].id), amount);
+        return changes;
+    }
+    // A movement on the display is heard at once, and the knobs follow it.
+    void preview(const Edits& edits) {
+        if (host.preview) host.preview(changes_of(edits));
+        follow(edits);
+    }
+    void commit(const Edits& edits) { if (host.write) host.write(changes_of(edits)); }
+    void cancel() {
+        if (host.preview) host.preview({});
+        follow({});
+    }
+    void follow(const Edits& edits) {
+        values = saved;
+        for (const auto& [index, amount] : edits) values[index] = amount;
+        for (const auto& item : placed)
+            if (auto* knob = dynamic_cast<juce::Slider*>(item.control)) knob->setValue(values[item.index], juce::dontSendNotification);
+        update();
+    }
     void invoke(std::string_view operation, std::vector<DeviceParameter> arguments) {
         if (host.invoke) host.invoke({{operation, std::move(arguments)}});
+    }
+
+    void timerCallback() override {
+        // Without new readings the sound has stopped, and the bands rest.
+        if (++rested == 10) display.move({});
+        display.advance(1.f / 30);
     }
 
     void toggle(std::string_view id, const ui::LampButton& button) { listen(id, !button.getToggleState()); }
