@@ -209,13 +209,13 @@ TEST_CASE("Multiband dynamics follow the published curve in all four directions"
         const auto state = settings(whole + Changes{{"b1-above-threshold", -24.}, {"b1-above-range", above}, {"b1-above-ratio", above_ratio},
                                                     {"b1-below-threshold", -40.}, {"b1-below-range", below}, {"b1-below-ratio", below_ratio}, {"knee", knee}});
         for (const double level : {-59., -50., -42., -40., -36., -30., -25., -24., -20., -12., -3.}) {
-            const auto side = [&](double over, double range, double slope) {
+            const auto change = [&](double over, double range, double slope) {
                 double past = std::max(over, 0.);
                 if (knee > 0 && std::abs(over) < knee / 2) past = std::pow(over + knee / 2, 2) / (2 * knee);
                 return std::copysign(std::min(past * slope, std::abs(range)), range);
             };
-            const auto expected = side(level + 24, above, above < 0 ? 1 - 1 / above_ratio : above_ratio - 1) +
-                                  side(-40 - level, below, below > 0 ? 1 - 1 / below_ratio : below_ratio - 1);
+            const auto expected = change(level + 24, above, above < 0 ? 1 - 1 / above_ratio : above_ratio - 1) +
+                                  change(-40 - level, below, below > 0 ? 1 - 1 / below_ratio : below_ratio - 1);
             INFO("above " << above << " below " << below << " level " << level);
             CHECK_THAT(gain_of(state, 1'000, level, 48'000, 3), WithinAbs(expected, .1));
             const auto answer = ask(state, "band-curve", {{"band", std::int32_t{1}}, {"level", level}});
