@@ -12,7 +12,7 @@
 
 namespace kj::native::wave_synth_detail {
 
-inline constexpr std::size_t parameter_count = 110;
+inline constexpr std::size_t parameter_count = 111;
 inline constexpr std::size_t table_level_count = 24;
 inline constexpr std::size_t osc_count = 3;
 inline constexpr std::size_t lfo_count = 2;
@@ -93,6 +93,8 @@ enum class ModSource : std::uint8_t {
     velocity = 5,
     key = 6,
     random = 7,
+    mod_wheel = 8,
+    pressure = 9,
 };
 
 enum class ModTarget : std::uint8_t {
@@ -204,6 +206,7 @@ struct Patch {
     float tune_ct{0.0f};       // -100..100 ct
     float level_db{-12.0f};    // -60..12 dB
     float output_gain{0.25118864f};
+    std::int32_t bend_range{2}; // 0..48 st
 };
 
 static_assert(std::is_trivially_copyable_v<Patch>);

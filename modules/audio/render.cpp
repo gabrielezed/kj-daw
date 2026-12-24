@@ -199,13 +199,26 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
         for (const auto& track : plan.processors) {
             need = std::max(need, static_cast<std::uint64_t>(track.lane->tail));
             std::map<std::uint64_t, std::uint64_t> active_onsets;
+            std::map<std::uint64_t, std::uint64_t> sustained_onsets;
+            bool sustain_down = false;
             for (const auto& ev : track.events) {
                 if (ev.frame >= start) break;
-                if (ev.message.kind != ProcessorEventKind::note) continue;
-                if (ev.message.on) active_onsets[ev.message.occurrence] = ev.frame;
-                else active_onsets.erase(ev.message.occurrence);
+                if (ev.message.kind == ProcessorEventKind::note) {
+                    if (ev.message.on) {
+                        active_onsets[ev.message.occurrence] = ev.frame;
+                    } else if (const auto it = active_onsets.find(ev.message.occurrence); it != active_onsets.end()) {
+                        if (sustain_down) sustained_onsets[it->first] = it->second;
+                        active_onsets.erase(it);
+                    }
+                } else if (ev.message.kind == ProcessorEventKind::controller && ev.message.pitch == 64u) {
+                    const bool next_down = ev.message.velocity >= 64u;
+                    if (sustain_down && !next_down) sustained_onsets.clear();
+                    sustain_down = next_down;
+                }
             }
             for (const auto& entry : active_onsets)
+                if (start > entry.second) need = std::max(need, start - entry.second);
+            for (const auto& entry : sustained_onsets)
                 if (start > entry.second) need = std::max(need, start - entry.second);
         }
         const auto pre_roll = std::min(start, std::min(cap, need));

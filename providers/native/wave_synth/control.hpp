@@ -360,7 +360,7 @@ struct VoiceActionList {
 
 class VoiceAllocator {
 public:
-    enum class SlotState : std::uint8_t { free = 0, held, released, fading };
+    enum class SlotState : std::uint8_t { free = 0, held, sustained, released, fading };
 
     struct SlotInfo {
         SlotState state{SlotState::free};
@@ -376,17 +376,19 @@ public:
     VoiceActionList configure(PlayMode mode, std::int32_t voice_limit) noexcept;
     VoiceActionList note_on(unsigned pitch, unsigned velocity, std::uint64_t occurrence) noexcept;
     VoiceActionList note_off(unsigned pitch, std::uint64_t occurrence) noexcept;
+    VoiceActionList set_sustain(bool down) noexcept;
 
     void set_amplitude(std::uint32_t slot, float amplitude) noexcept;
     void finish_slot(std::uint32_t slot) noexcept;
     void advance_fades(std::uint32_t frames) noexcept;
 
-    std::uint32_t active_count() const noexcept;  // held + released (<= effective limit <= 32)
+    std::uint32_t active_count() const noexcept;  // held + sustained + released (<= effective limit <= 32)
     std::uint32_t fading_count() const noexcept;  // fading spares (<= 8)
     std::uint32_t occupied_count() const noexcept; // active + fading (<= 40)
     const SlotInfo& slot(std::uint32_t index) const noexcept { return slots_[index]; }
     PlayMode play_mode() const noexcept { return mode_; }
     std::int32_t voice_limit() const noexcept { return voice_limit_; }
+    bool sustain_down() const noexcept { return sustain_down_; }
 
 private:
     struct HeldKey {
@@ -410,6 +412,7 @@ private:
     std::int32_t voice_limit_{16};
     std::uint64_t next_seq_{1};
     bool has_last_mono_pitch_{false};
+    bool sustain_down_{false};
 };
 
 } // namespace kj::native::wave_synth_detail

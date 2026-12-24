@@ -169,7 +169,8 @@ void prepare_controls(ProcessorTrack& track, const TempoIndex& timing, std::span
                 throw RenderLimitError("controlEvents", std::to_string(total), std::to_string(max_control_events));
             values.push_back({frame, control_event(id, value)});
         };
-        for (const auto* item : ordered) {
+        for (std::size_t idx = 0; idx < ordered.size(); ++idx) {
+            const auto* item = ordered[idx];
             check_audio_stop(stop);
             const auto begin = timing.frame(item->start).value;
             if (begin >= end) break;
@@ -194,6 +195,13 @@ void prepare_controls(ProcessorTrack& track, const TempoIndex& timing, std::span
                 for (auto frame = curve.frames[i] + control_event_frames; frame < curve.frames[i + 1]; frame += control_event_frames)
                     step(frame);
             }
+            // Match NoteExpression::release for prepared notes: lift a held sustain pedal at the end of its source.
+            if (id == control_sustain && last >= 64) {
+                const auto item_end = timing.frame({item->start.value + item->source->length.value}).value;
+                const bool covered_by_next = idx + 1 < ordered.size() &&
+                    timing.frame(ordered[idx + 1]->start).value <= item_end;
+                if (!covered_by_next && item_end > begin && item_end < end) send(item_end, 0);
+            }
         }
         track.events.insert(track.events.end(), values.begin(), values.end());
     }
@@ -211,7 +219,10 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
     ProcessorTrack track;
     track.channel = static_cast<std::uint16_t>(plan.tracks.size());
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
+    std::uint64_t max_placement_end = 0;
     for (const auto& [source, start] : placements) {
+        const auto placement_end = std::min(frame({start.value + source->length.value}), last_frame);
+        max_placement_end = std::max(max_placement_end, placement_end);
         for (const auto& note : source->notes) {
             check_audio_stop(stop);
             const auto& data = note.data;
@@ -229,7 +240,8 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
     }
     if (track.events.empty()) return;
     const auto last_note = std::ranges::max(track.events, {}, &ProcessorTrack::Event::frame).frame;
-    prepare_controls(track, plan.timing, placements, active_frames ? active_frames->second : last_note + 1, plan.control_events, stop);
+    const auto control_limit = active_frames ? active_frames->second : (std::max(last_note, max_placement_end) + 1);
+    prepare_controls(track, plan.timing, placements, control_limit, plan.control_events, stop);
     // Notes end first, then controls move, then notes start.
     const auto order = [](const ProcessorEvent& event) { return event.kind != ProcessorEventKind::note ? 1 : event.on ? 2 : 0; };
     std::ranges::stable_sort(track.events, [&](const auto& a, const auto& b) {
@@ -237,6 +249,28 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
         return std::tuple(a.frame, order(a.message), a.message.occurrence) <
                std::tuple(b.frame, order(b.message), b.message.occurrence);
     });
+    // Extend release tail start to when the sustain pedal releases any waiting note.
+    std::uint64_t last_release = last_note;
+    {
+        bool sustain_down = false;
+        bool waiting_on_pedal = false;
+        for (const auto& ev : track.events) {
+            if (ev.message.kind == ProcessorEventKind::note) {
+                if (!ev.message.on) {
+                    if (sustain_down) waiting_on_pedal = true;
+                    else last_release = std::max(last_release, ev.frame);
+                }
+            } else if (ev.message.kind == ProcessorEventKind::controller && ev.message.pitch == control_sustain) {
+                const bool next_down = ev.message.velocity >= 64u;
+                if (sustain_down && !next_down && waiting_on_pedal) {
+                    last_release = std::max(last_release, ev.frame);
+                    waiting_on_pedal = false;
+                }
+                sustain_down = next_down;
+            }
+        }
+        if (waiting_on_pedal) last_release = std::max(last_release, track.events.back().frame);
+    }
     if (track.events.size() > std::numeric_limits<std::uint32_t>::max()) throw Error(ErrorCode::limit, "Too many processor events");
     for (std::size_t i = 0; i < track.events.size(); ++i) {
         if (track.events[i].message.kind == ProcessorEventKind::note) continue;
@@ -262,7 +296,7 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
         throw RenderLimitError("processorLatency", std::to_string(timing.latency), std::to_string(playback_block));
     if (timing.tail < 0 || static_cast<std::uint64_t>(timing.tail) > max_tail)
         throw RenderLimitError("processorTail", std::to_string(timing.tail), std::to_string(max_tail));
-    plan.frames = std::max(plan.frames, last_note + static_cast<std::uint64_t>(timing.tail));
+    plan.frames = std::max(plan.frames, last_release + static_cast<std::uint64_t>(timing.tail));
     plan.tracks.push_back(id);
     plan.processors.push_back(std::move(track));
 }

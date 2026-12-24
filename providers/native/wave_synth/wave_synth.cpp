@@ -3,6 +3,7 @@
 #include "engine.hpp"
 #include "patch.hpp"
 #include "tables.hpp"
+#include "user_waves.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace kj::native {
 namespace {
@@ -153,15 +155,28 @@ private:
     void ensure_prepared() {
         if (prepared_) return;
         factory_waves_ = factory_waves_for_rate(rate_);
-        // Slots 0..2: factory Sine, Triangle, Saw; slots 3..4: default User waves (Sine, Saw) until Task 6.
-        const std::array<WaveTables, 5> wave_tables{
-            factory_waves_->sine->tables,
-            factory_waves_->triangle->tables,
-            factory_waves_->saw->tables,
-            factory_waves_->sine->tables,
-            factory_waves_->saw->tables,
-        };
-        engine_.prepare(rate_, wave_tables);
+        std::array<WaveTables, max_wave_slots> wave_tables{};
+        wave_tables[0] = factory_waves_->sine->tables;
+        wave_tables[1] = factory_waves_->triangle->tables;
+        wave_tables[2] = factory_waves_->saw->tables;
+        std::size_t total_waves = 3u;
+        user_waves_.clear();
+        if (state_.opaque.empty()) {
+            // Empty opaque state keeps the built-in Sine and Saw user waves.
+            wave_tables[3] = factory_waves_->sine->tables;
+            wave_tables[4] = factory_waves_->saw->tables;
+            total_waves = 5u;
+        } else {
+            const auto bank = decode_user_waves(state_.opaque);
+            user_waves_.reserve(bank.count);
+            for (std::size_t i = 0; i < bank.count; ++i) {
+                auto built = build_user_wave_tables(rate_, bank.waves[i]);
+                wave_tables[3u + i] = built->tables;
+                user_waves_.push_back(std::move(built));
+            }
+            total_waves = 3u + bank.count;
+        }
+        engine_.prepare(rate_, std::span<const WaveTables>(wave_tables.data(), total_waves));
         engine_.set_patch(patch_);
         prepared_ = true;
     }
@@ -175,6 +190,7 @@ private:
     static_assert(std::atomic<double>::is_always_lock_free);
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     std::shared_ptr<const FactoryWaveBank> factory_waves_;
+    std::vector<std::shared_ptr<const OwnedWave>> user_waves_;
     Engine engine_;
     bool prepared_{false};
 };
@@ -196,6 +212,13 @@ const InstrumentProvider& wave_synth() {
         [](const DeviceState& state, ProcessorSetup setup) {
             return std::make_unique<WaveSynthProcessor>(state, setup);
         },
+        {},
+        false,
+        {},
+        {},
+        {},
+        {},
+        user_wave_operations(),
     };
     return provider;
 }
