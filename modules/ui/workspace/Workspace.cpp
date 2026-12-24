@@ -1,7 +1,10 @@
 #include "Workspace.hpp"
 #include "AudioImport.hpp"
+#include "AudioSettings.hpp"
+#include "PluginSettings.hpp"
 #include "../core/FloatingWindow.hpp"
 #include "../core/Paths.hpp"
+#include "../core/Preferences.hpp"
 #include <kj_build_identity.hpp>
 
 #include <charconv>
@@ -39,145 +42,6 @@ void label(juce::Label& l, juce::String title, float size, bool bold = false) {
     l.setFont(font(size, bold));
     l.setText(std::move(title), juce::dontSendNotification);
 }
-
-class AudioSettings final : public juce::Component {
-public:
-        AudioSettings(Transport& playback, bool dark, std::function<void()> on_change)
-            : transport(playback), changed(std::move(on_change)) {
-        appearance.apply(dark);
-        setLookAndFeel(&appearance);
-        setSize(430, 324);
-        for (auto* control : {&backend, &device, &channels, &rate, &buffer}) addAndMakeVisible(*control);
-        // ASIO drivers such as ASIO4ALL configure buffers and routing in their own panel.
-        addChildComponent(panel);
-        panel.setTitle("Open the driver's control panel");
-        panel.onClick = [this] {
-            if (auto* active = transport.manager.getCurrentAudioDevice(); active && active->hasControlPanel()) {
-                transport.stop();
-                if (active->showControlPanel()) transport.manager.restartLastAudioDevice();
-                sync();
-                if (changed) changed();
-            }
-        };
-        auto& types = transport.manager.getAvailableDeviceTypes();
-        for (auto* type : types) backend.addItem(type->getTypeName(), backend.getNumItems() + 1);
-        backend.setTitle("Audio system");
-        device.setTitle("Output device");
-        channels.setTitle("Output channels");
-        rate.setTitle("Sample rate");
-        buffer.setTitle("Buffer size");
-        backend.onChange = [this] {
-            transport.stop();
-            transport.manager.setCurrentAudioDeviceType(backend.getText(), true);
-            sync();
-            if (changed) changed();
-        };
-        device.onChange = [this] { configure(true); };
-        channels.onChange = [this] { configure(false); };
-        rate.onChange = [this] { configure(false); };
-        buffer.onChange = [this] { configure(false); };
-        sync();
-    }
-
-    ~AudioSettings() override { setLookAndFeel(nullptr); }
-
-    void resized() override {
-        int y = 16;
-        for (auto* control : {&backend, &device, &channels, &rate, &buffer}) {
-            control->setBounds(142, y, getWidth() - 158, 28);
-            y += 43;
-        }
-        panel.setBounds(142, y, 180, 28);
-    }
-    void paint(juce::Graphics& g) override {
-        const auto color = findColour(juce::Label::textColourId);
-        int y = 16;
-        for (const auto* name : {"Audio system", "Output device", "Output channels", "Sample rate", "Buffer size"}) {
-            text(g, name, {16, y, 122, 28}, color);
-            y += 43;
-        }
-        text(g, message.isEmpty() ? transport.device_text() : message, {16, 270, getWidth() - 32, 38}, color, 12);
-    }
-
-private:
-    Transport& transport;
-    Theme appearance;
-    juce::ComboBox backend, device, channels, rate, buffer;
-    juce::TextButton panel{"Driver Control Panel..."};
-    std::function<void()> changed;
-    juce::String message;
-
-    void sync() {
-        auto& manager = transport.manager;
-        const auto setup = manager.getAudioDeviceSetup();
-        const auto current = manager.getCurrentAudioDeviceType();
-        backend.setText(current, juce::dontSendNotification);
-        device.clear(juce::dontSendNotification);
-        for (auto* type : manager.getAvailableDeviceTypes()) {
-            if (type->getTypeName() != current) continue;
-            type->scanForDevices();
-            for (const auto& name : type->getDeviceNames(false)) device.addItem(name, device.getNumItems() + 1);
-        }
-        device.setText(setup.outputDeviceName, juce::dontSendNotification);
-        channels.clear(juce::dontSendNotification);
-        channels.addItem("Default channels", 1);
-        auto selected_channels = 1;
-        rate.clear(juce::dontSendNotification);
-        buffer.clear(juce::dontSendNotification);
-        if (auto* active = manager.getCurrentAudioDevice()) {
-            const auto names = active->getOutputChannelNames();
-            for (int i = 0; i + 1 < names.size(); i += 2) {
-                channels.addItem(names[i] + " + " + names[i + 1], 100 + i);
-                juce::BigInteger pair;
-                pair.setBit(i); pair.setBit(i + 1);
-                if (!setup.useDefaultOutputChannels && pair == setup.outputChannels)
-                    selected_channels = 100 + i;
-            }
-            for (int i = 0; i < names.size(); ++i) {
-                channels.addItem(names[i] + " (mono)", 1000 + i);
-                juce::BigInteger mono;
-                mono.setBit(i);
-                if (!setup.useDefaultOutputChannels && mono == setup.outputChannels)
-                    selected_channels = 1000 + i;
-            }
-            for (auto n : active->getAvailableSampleRates()) rate.addItem(juce::String(n, 0), rate.getNumItems() + 1);
-            for (auto n : active->getAvailableBufferSizes()) buffer.addItem(juce::String(n), buffer.getNumItems() + 1);
-            rate.setText(juce::String(active->getCurrentSampleRate(), 0), juce::dontSendNotification);
-            buffer.setText(juce::String(active->getCurrentBufferSizeSamples()), juce::dontSendNotification);
-        }
-        channels.setSelectedId(selected_channels, juce::dontSendNotification);
-        channels.setEnabled(channels.getNumItems() > 1);
-        rate.setEnabled(rate.getNumItems() > 0);
-        buffer.setEnabled(buffer.getNumItems() > 0);
-        const auto* active = manager.getCurrentAudioDevice();
-        panel.setVisible(active && active->hasControlPanel());
-        repaint();
-    }
-
-    void configure(bool change_device) {
-        auto setup = transport.manager.getAudioDeviceSetup();
-        if (change_device) {
-            setup.outputDeviceName = device.getText();
-            setup.sampleRate = 0;
-            setup.bufferSize = 0;
-            setup.useDefaultOutputChannels = true;
-        } else {
-            const auto group = channels.getSelectedId();
-            setup.useDefaultOutputChannels = group <= 1;
-            if (group > 1) {
-                setup.outputChannels.clear();
-                if (group >= 1000) setup.outputChannels.setBit(group - 1000);
-                else { setup.outputChannels.setBit(group - 100); setup.outputChannels.setBit(group - 99); }
-            }
-            setup.sampleRate = rate.getText().getDoubleValue();
-            setup.bufferSize = buffer.getText().getIntValue();
-        }
-        transport.stop();
-        message = transport.manager.setAudioDeviceSetup(setup, true);
-        sync();
-        if (changed) changed();
-    }
-};
 } // namespace
 
 Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* settings, bool silent_audio)
@@ -187,19 +51,19 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
       arrange_scroll(arrangement.timeline, arrangement), roll_scroll(roll.timeline, roll) {
     if (preferences) {
         if (!silent_audio) transport.device_state = preferences->getXmlValue("audioDevice");
-        show_mixer = preferences->getBoolValue("mixing");
-        browser_width = preferences->getIntValue("browserWidth", browser_width);
-        rack_height = preferences->getIntValue("rackHeight", rack_height);
-        const auto browser = preferences->getIntValue("browser", 0);
+        show_mixer = stored_flag(*preferences, "mixing", false);
+        browser_width = stored_int(*preferences, "browserWidth", browser_width, 248, 420);
+        rack_height = stored_int(*preferences, "rackHeight", rack_height, 210, 1200);
+        const auto browser = stored_int(*preferences, "browser", 0, 0, 3);
         show_assets = browser == 2;
         show_instruments = browser == 3;
-        dark = preferences->getBoolValue("darkTheme", true);
-        show_piano = preferences->getBoolValue("piano", true);
-        lower_height = preferences->getIntValue("editorHeight", lower_height);
-        dock_mixer = preferences->getBoolValue("mixerDocked", false);
-        dock_height = preferences->getIntValue("mixerDockHeight", dock_height);
-        roll.typing_keyboard = preferences->getBoolValue("typingKeyboard", true);
-        transport.follow_automation(preferences->getBoolValue("previewAutomation", false));
+        dark = stored_flag(*preferences, "darkTheme", true);
+        show_piano = stored_flag(*preferences, "piano", true);
+        lower_height = stored_int(*preferences, "editorHeight", lower_height, 202, 8192);
+        dock_mixer = stored_flag(*preferences, "mixerDocked", false);
+        dock_height = stored_int(*preferences, "mixerDockHeight", dock_height, 220, 8192);
+        roll.typing_keyboard = stored_flag(*preferences, "typingKeyboard", true);
+        transport.follow_automation(stored_flag(*preferences, "previewAutomation", false));
     }
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
@@ -224,7 +88,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         if (id == 1) dispatch(layout_producer);
         else if (id == 2) dispatch(layout_engineer);
     };
-    if (preferences) layout_choice.setSelectedId(preferences->getIntValue("workspaceLayout", 0), juce::dontSendNotification);
+    if (preferences) layout_choice.setSelectedId(stored_int(*preferences, "workspaceLayout", 0, 0, 2), juce::dontSendNotification);
     addChildComponent(instruments.list);
     addAndMakeVisible(project_title);
     addAndMakeVisible(playback_target);
@@ -264,7 +128,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     addChildComponent(export_progress);
     addChildComponent(export_cancel);
 #ifdef _WIN32
-    notifications.enable(!preferences || preferences->getBoolValue("systemNotifications", true));
+    notifications.enable(!preferences || stored_flag(*preferences, "systemNotifications", true));
     addChildComponent(live_request);
     live_request.setComponentID("live-request");
     live_request.setTitle("Pending local access request");
@@ -330,6 +194,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         if (id != 5) snap_restore = id;
         arrangement.snap = roll.snap = choices[static_cast<std::size_t>(id - 1)];
         arrangement.snap_bars = id == 4;
+        if (preferences) {
+            preferences->setValue("snap", id);
+            preferences->setValue("snapRestore", snap_restore);
+        }
         arrangement.repaint();
         roll.repaint();
     };
@@ -560,11 +428,11 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         resized();
     };
     if (preferences) {
-        snap_restore = std::clamp(preferences->getIntValue("snapRestore", 1), 1, 7);
+        snap_restore = stored_int(*preferences, "snapRestore", 1, 1, 7);
         if (snap_restore == 5) snap_restore = 1;
-        snap.setSelectedId(std::clamp(preferences->getIntValue("snap", 1), 1, 7), juce::dontSendNotification);
-        tool.setSelectedId(std::clamp(preferences->getIntValue("tool", 1), 1, 2), juce::dontSendNotification);
-        lane_height.setSelectedId(std::clamp(preferences->getIntValue("laneHeight", 2), 1, 3), juce::dontSendNotification);
+        snap.setSelectedId(stored_int(*preferences, "snap", 1, 1, 7), juce::dontSendNotification);
+        tool.setSelectedId(stored_int(*preferences, "tool", 1, 1, 2), juce::dontSendNotification);
+        lane_height.setSelectedId(stored_int(*preferences, "laneHeight", 2, 1, 3), juce::dontSendNotification);
         render_settings.load(*preferences);
         snap.onChange();
         tool.onChange();
@@ -580,11 +448,11 @@ Workspace::~Workspace() {
     plugin_job.request_stop();
     if (open_job.joinable()) open_job.join();
     if (plugin_job.joinable()) plugin_job.join();
+    settings_panel = nullptr;
     settings_window.reset();
     versions_window.reset();
     render_view.reset();
     audio_render_view.reset();
-    folders_window.reset();
     close_fx_editor();
     fx_window.reset();
     close_device_editor();
@@ -805,8 +673,11 @@ void Workspace::change_theme() {
     if (fx_editor_window) fx_editor_window->sendLookAndFeelChange();
     if (render_panel) render_panel->apply_theme();
     if (audio_render_panel) audio_render_panel->apply_theme();
-    if (folders_window) folders_window->setBackgroundColour(theme.colors.panel);
-    if (folders_panel) folders_panel->apply_theme();
+    if (settings_panel) {
+        settings_window->setBackgroundColour(theme.colors.panel);
+        settings_window->sendLookAndFeelChange();
+        settings_panel->apply_theme();
+    }
     repaint();
 }
 
@@ -980,7 +851,7 @@ void Workspace::timerCallback() {
     update_export_progress();
     refresh_render();
     refresh_audio_render();
-    if (folders_panel) folders_panel->sync();
+    if (settings_panel) settings_panel->sync();
     if (mixer.isVisible()) mixer.tick(transport);
     show_fx_readings();
 #ifdef _WIN32
@@ -1138,6 +1009,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(preview_automation, "Previews Follow Automation", true, transport.auditions_follow_automation());
         m.addItem(record_keys, "Record Keys    Ctrl+E", show_piano && roll.isVisible(), roll.recording);
         m.addItem(delete_selection, "Delete    Del");
+        m.addSeparator();
+        m.addItem(settings_view, "Settings...    Ctrl+,");
     } else if (index == 2) {
         m.addItem(piano_view, "Piano Roll", true, show_piano);
         m.addItem(pattern_library, "Patterns    Ctrl+B", true, show_patterns);
@@ -1258,6 +1131,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     }
     if (ctrl) {
         switch (juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(code))) {
+            case ',': dispatch(settings_view); return true;
             case 'n': dispatch(new_project); return true;
             case 'o': dispatch(open_project); return true;
             case 's': dispatch(shift ? save_as : save); return true;
@@ -1366,7 +1240,7 @@ void Workspace::dispatch(int action) {
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
         }
         else if (action == rescan_plugins) rescan_project_plugins();
-        else if (action == plugin_folders && plugin_host.folders.list) show_plugin_folders();
+        else if (action == plugin_folders && plugin_host.folders.list) show_settings("Plug-ins");
         else if (action == plugin_report && plugin_host.show_report) plugin_host.show_report();
         else if (action == split_items) split_at_playhead();
         else if (action == save || action == save_as) save_action(action == save_as);
@@ -1417,12 +1291,9 @@ void Workspace::dispatch(int action) {
             // Playback continues from the new position when it is running.
             if (arrangement.seek) arrangement.seek(action == go_start ? Tick{} : playback_extent(*state.view.project));
         }
-        else if (action == devices) audio_settings();
-        else if (action == dark_theme) {
-            dark = !dark;
-            if (preferences) preferences->setValue("darkTheme", dark);
-            change_theme();
-        }
+        else if (action == devices) show_settings("Audio");
+        else if (action == settings_view) show_settings(settings_section);
+        else if (action == dark_theme) set_dark(!dark);
         else if (action == inspector_view) show_properties({146, menu.getBottom()});
         else if (action == instrument_view) show_instrument(state.selection.track);
         else if (action == mixer_view) {
@@ -1499,8 +1370,7 @@ void Workspace::dispatch(int action) {
                                             "right-click to choose the parameter" : "Automation hidden", false);
         }
         else if (action == preview_automation) {
-            transport.follow_automation(!transport.auditions_follow_automation());
-            if (preferences) preferences->setValue("previewAutomation", transport.auditions_follow_automation());
+            set_preview_automation(!transport.auditions_follow_automation());
             report(transport.auditions_follow_automation() ? "Note and sample previews follow the volume automation at the playhead"
                                                            : "Previews follow only the master fader", false);
         }
@@ -3043,42 +2913,6 @@ void Workspace::show_render() {
     render_view->toFront(true);
 }
 
-void Workspace::show_plugin_folders() {
-    if (folders_window) {
-        folders_window->toFront(true);
-        return;
-    }
-    juce::Component::SafePointer<Workspace> guard(this);
-    auto window = std::make_unique<DeviceWindow>("Plug-in Folders", [guard] {
-        if (!guard) return;
-        guard->folders_panel = nullptr;
-        guard->folders_window.reset();
-    }, false);
-    window->escape_closes = true;
-    window->setBackgroundColour(theme.colors.panel);
-    // The panel has no margin of its own, so that another window can hold it.
-    struct Frame final : juce::Component {
-        Frame(Theme& theme, PluginFolderHost host) : panel(theme, std::move(host)) {
-            addAndMakeVisible(panel);
-            panel.setTopLeftPosition(12, 12);
-            setSize(panel.getWidth() + 24, panel.getHeight() + 24);
-        }
-        PluginFolders panel;
-        juce::TooltipWindow tips{this};
-    };
-    auto* frame = new Frame(theme, plugin_host.folders);
-    folders_panel = &frame->panel;
-    folders_panel->rescan = [this] { rescan_project_plugins(); };
-    folders_panel->show_report = plugin_host.show_report;
-    window->setContentOwned(frame, true);
-    // The window lives outside the workspace, so it does not inherit the theme.
-    window->setLookAndFeel(&theme);
-    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
-    folders_window = std::move(window);
-    folders_window->setVisible(true);
-    folders_window->toFront(true);
-}
-
 void Workspace::refresh_render() {
     if (!render_panel) return;
     render_panel->show(state.view.project, juce::String(state.display_name()), arrangement.time_selection,
@@ -3200,27 +3034,105 @@ void Workspace::finish_audio_render(std::shared_ptr<AudioRenderTask> task) {
 }
 
 void Workspace::remember_audio_device() {
+    // Nothing is stored while KJ follows the default device. The transport opens this state again on demand.
+    transport.device_state = transport.manager.createStateXml();
     if (!preferences) return;
-    if (auto xml = transport.manager.createStateXml()) preferences->setValue("audioDevice", xml.get());
+    if (transport.device_state) preferences->setValue("audioDevice", transport.device_state.get());
     else preferences->removeValue("audioDevice");
     preferences->saveIfNeeded();
 }
 
-void Workspace::audio_settings() {
-    transport.open();
+void Workspace::set_dark(bool value) {
+    if (dark == value) return;
+    dark = value;
+    if (preferences) preferences->setValue("darkTheme", dark);
+    change_theme();
+}
+
+void Workspace::set_preview_automation(bool value) {
+    transport.follow_automation(value);
+    if (preferences) preferences->setValue("previewAutomation", value);
+}
+
+// The panels of the first start.
+void Workspace::reset_layout() {
+    rack.cancel();
+    show_mixer = dock_mixer = show_patterns = show_assets = show_instruments = show_rack = false;
+    show_piano = true;
+    browser_width = default_browser_width;
+    lower_height = default_editor_height;
+    dock_height = default_dock_height;
+    rack_height = default_rack_height;
+    rack_positioned = false;
+    layout_choice.setSelectedId(0, juce::dontSendNotification);
+    if (preferences) preferences->setValue("workspaceLayout", 0);
+    resized();
+}
+
+void Workspace::show_settings(const juce::String& section) {
     if (settings_window) {
+        settings_panel->show(section);
         settings_window->toFront(true);
         return;
     }
     juce::Component::SafePointer<Workspace> guard(this);
-    auto window = std::make_unique<DeviceWindow>("Audio Settings", [guard] { if (guard) guard->settings_window.reset(); }, false);
+    auto window = std::make_unique<DeviceWindow>("Settings", [guard] {
+        if (!guard) return;
+        guard->settings_panel = nullptr;
+        guard->settings_window.reset();
+    });
+    window->setResizeLimits(SettingsPanel::least_width, SettingsPanel::least_height, 1200, 1000);
     window->escape_closes = true;
     window->setBackgroundColour(theme.colors.panel);
-    window->setContentOwned(new AudioSettings(transport, dark, [this] { remember_audio_device(); }), true);
+    // While a project opens, the workspace waits and its settings with it.
+    const auto idle = [this](auto change) {
+        return [this, change](auto value) { if (!state.opening) change(value); };
+    };
+    std::vector<std::unique_ptr<SettingsSection>> pages;
+    pages.push_back(std::make_unique<AudioSettings>(theme, transport, [this] { remember_audio_device(); }));
+    if (plugin_host.folders.list) {
+        auto page = std::make_unique<PluginSettings>(theme, plugin_host.folders);
+        page->folders.rescan = [this] { rescan_project_plugins(); };
+        page->folders.show_report = plugin_host.show_report;
+        pages.push_back(std::move(page));
+    }
+    pages.push_back(std::make_unique<AppearanceSettings>(theme, AppearanceSettings::Link{
+        [this] { return dark; }, [this] { return layout_choice.getSelectedId(); },
+        [this](bool value) { set_dark(value); },
+        idle([this](int preset) {
+            apply_layout(preset);
+            if (settings_window) settings_window->toFront(true); // The layout moved the focus to the workspace.
+        }),
+        [this] {
+            set_dark(true);
+            if (!state.opening) reset_layout();
+        }}));
+    pages.push_back(std::make_unique<EditingSettings>(theme, EditingSettings::Link{
+        [this] { return snap.getSelectedId(); }, [this] { return roll.typing_keyboard; },
+        [this] { return transport.auditions_follow_automation(); },
+        idle([this](int id) { snap.setSelectedId(id, juce::sendNotificationSync); }),
+        idle([this](bool value) { roll.set_typing_keyboard(value); }),
+        idle([this](bool value) { set_preview_automation(value); }),
+        [this] {
+            if (state.opening) return;
+            snap_restore = 1;
+            snap.setSelectedId(1, juce::sendNotificationSync);
+            roll.set_typing_keyboard(true);
+            set_preview_automation(false);
+        }}));
+    auto* panel = new SettingsPanel(theme, std::move(pages));
+    panel->opened = [this](const juce::String& name) { settings_section = name; };
+    panel->close = [frame = window.get()] { frame->closeButtonPressed(); };
+    settings_panel = panel;
+    window->setContentOwned(panel, true);
+    // The window lives outside the workspace, so it does not inherit the theme.
+    window->setLookAndFeel(&theme);
     window->centreAroundComponent(this, window->getWidth(), window->getHeight());
     settings_window = std::move(window);
+    panel->apply_theme();
     settings_window->setVisible(true);
     settings_window->toFront(true);
+    panel->show(section);
 }
 
 void Workspace::edit_selection(int action) {
