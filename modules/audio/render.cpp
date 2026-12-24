@@ -268,6 +268,7 @@ void process_production_mix(const ProductionRender& render, std::size_t block_fr
         throw Error(ErrorCode::invalid, "Invalid production block length");
     MixScratch scratch;
     scratch.outputs = observer.outputs;
+    scratch.sources = observer.sources;
     std::array<float, playback_block> left{}, right{};
     const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
     // Mix output at frame F presents the arrangement at F - D. Consume [warm_start, end + D),
