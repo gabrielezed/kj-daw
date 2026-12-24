@@ -17,3 +17,11 @@ Requested by the owner for #154, extended on December 23, 2026. [ADR-062](../dec
 - Keep the uncertainty visible. A fragment of a few notes returns several candidates and `ambiguous`, never one silent guess.
 - Offer the same engine for a Sampler's sample and for an audio item, such as an a cappella vocal track, without requiring an instrument.
 - Publish measured accuracy on material with known keys, for whole songs and for fragments, failures included.
+
+Extended by the owner on December 23, 2026 ([ADR-063](../decisions/0063-confirmed-tempo-and-fit-advice.md)). An unaccompanied vocal must be enough for an agent to build a beat, remix or new instrumental around it at another tempo.
+
+- Classical algorithms only, tempo included. Do not ask for the original song.
+- Propose tempos, let a person confirm one by ear, and keep it with the recording. Then place phrases in bars and beats.
+- List every scale that holds the notes, not only the likeliest key.
+- Say how well an item sits over its base as advice: never blocking, never applied by itself, always with its reasons. A musician's choice is not questioned again.
+- Drums and noise are not assessable. An item that already fits gets no proposals.

@@ -146,7 +146,6 @@ SamplePosition sample_position(const SampleGrid&, std::uint64_t frame, unsigned 
 struct SampleContext {
     std::optional<SampleGrid> grid{};
     std::vector<double> hints{};           // BPM written in the file or its name. Used only where the audio agrees.
-    std::optional<double> project_bpm{};   // Chooses between a tempo, its half and its double: the least stretching wins.
 };
 // BPM in a name such as `Loop 92bpm`, and in the `acid` chunk of a WAV file.
 std::vector<double> sample_tempo_hints(std::string_view name, std::span<const std::uint8_t> file);

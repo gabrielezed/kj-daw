@@ -180,7 +180,6 @@ public:
             swatches[i].setToggleState(colours[i] == item->colour, juce::dontSendNotification);
         source = asset ? asset->content : nullptr;
         context = asset ? sample_context(*asset) : SampleContext{};
-        context.project_bpm = tempo_at(state.view.project->tempos, item->start) / 1000.0;
         if (source) {
             const auto total = static_cast<double>(asset->metadata.frames);
             wave.show_part(static_cast<double>(item->offset) / total, static_cast<double>(item->offset + item->frames) / total);

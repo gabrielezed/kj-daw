@@ -7,7 +7,8 @@
 
 namespace kj {
 
-// What is known about an asset besides its audio: the confirmed tempo and what its file says (ADR-063).
+// What is known about an asset besides its audio: the confirmed tempo and what its file says (ADR-063). Every client
+// analyzes with it, so they all get the same candidates.
 SampleContext sample_context(const AudioAsset&);
 
 // ADR-063: does an audio item fit what plays under it? Advice only. It renders the item and the base away from the

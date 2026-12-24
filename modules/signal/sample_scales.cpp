@@ -89,6 +89,8 @@ std::vector<SamplePhrase> summarize_phrases(const SampleAnalysis& heard) {
             const auto total = std::accumulate(entry.notes.begin(), entry.notes.end(), 0.0, [](double sum, const auto& n) { return sum + n.second; });
             for (auto& [note, share] : entry.notes) share *= 100 / total;
             std::ranges::stable_sort(entry.notes, std::ranges::greater{}, &std::pair<int, double>::second);
+            // A note that only touches the bar line belongs to the next bar.
+            std::erase_if(entry.notes, [](const auto& note) { return note.second < 3; });
             if (entry.notes.size() > most_notes) entry.notes.resize(most_notes);
             phrase.bars.push_back(std::move(entry));
         }

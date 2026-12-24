@@ -101,7 +101,7 @@ TEST_CASE("A confirmed tempo is one undo step and survives file and merge", "[un
     REQUIRE(diff.changes.size() == 1);
     REQUIRE(diff.changes[0].fields.size() == 1);
     CHECK(diff.changes[0].fields[0].name == "tempo");
-    CHECK(diff.changes[0].fields[0].after == "92500:1200:3");
+    CHECK(diff.changes[0].fields[0].after == "\"92500:1200:3\"");
     std::stringstream file;
     write_project(file, s.project());
     CHECK(read_project(file).assets.back().tempo == expected);
@@ -173,8 +173,9 @@ TEST_CASE("Fit corrects the tuning apart from the transposition", "[audio][sampl
 
 TEST_CASE("Fit follows a confirmed tempo and only mentions a proposed one", "[audio][sample-fit]") {
     auto s = scene(shifted(0, 0.6)); // 100 BPM in a project at 120
-    CHECK(!fit(s).tempo.applied);
-    CHECK(fit(s).change(0).stretch == unit_stretch);
+    const auto unknown = fit(s);
+    CHECK(!unknown.tempo.applied);
+    CHECK(unknown.change(0).stretch == unit_stretch);
     const auto asked = fit(s, {{}, {}, 100'000});
     CHECK(asked.tempo.applied);
     REQUIRE(asked.tempo.stretch);

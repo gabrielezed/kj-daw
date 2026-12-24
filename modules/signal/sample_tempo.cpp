@@ -22,7 +22,6 @@ constexpr double frames_per_minute = 60 / hop_seconds;       // A beat of B BPM 
 constexpr double regular = 0.2;                              // Least correlation between the attacks and themselves one beat later
 constexpr double longest_loop = 128, loop_error = 0.1;       // Beats
 constexpr double loop_favor = 1.2, train_favor = 0.25, file_favor = 1.5; // Factors of the score
-constexpr double octave_choice = 0.45; // Least share of the best score at which the project tempo may pick a half or double
 
 // --- Curves ------------------------------------------------------------------------------------------------------
 
@@ -535,16 +534,6 @@ void sample::tempo(SampleAnalysis& heard, const Signal& signal, const std::vecto
         }
     }
     std::ranges::stable_sort(found, std::ranges::greater{}, &Candidate::score);
-    // Half, double and the beat itself fit about as well. In a project the one that needs the least stretching is meant.
-    if (context.project_bpm && found.size() > 1 && found.front().tempo.origin != SampleTempoOrigin::file) {
-        const auto distance = [&](const Candidate& c) { return std::abs(std::log2(c.tempo.bpm / *context.project_bpm)); };
-        auto best = found.begin();
-        for (auto it = found.begin() + 1; it != found.end(); ++it) {
-            const auto octaves = std::abs(std::log2(it->tempo.bpm / found.front().tempo.bpm));
-            if (std::abs(octaves - 1) < 0.02 && it->score > octave_choice * found.front().score && distance(*it) < distance(*best) - 0.05) best = it;
-        }
-        std::rotate(found.begin(), best, best + 1);
-    }
     if (found.size() > 3) found.resize(3);
     for (const auto& candidate : found) heard.tempos.push_back(candidate.tempo);
 }

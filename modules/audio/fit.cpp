@@ -202,8 +202,7 @@ FitReport fit_item(const Project& project, const FitRequest& request, const Devi
     report.current = {item.stretch, item.pitch, item.start};
     auto& tempo = report.tempo;
     tempo.project_bpm = tempo_at(project.tempos, item.start) / 1000.0;
-    auto context = sample_context(*asset);
-    context.project_bpm = tempo.project_bpm;
+    const auto context = sample_context(*asset);
     auto heard = analyze_sample({asset->content->samples(), rate, asset->metadata.channels, {item.offset, item.offset + item.frames}}, context, stop);
     tempo.candidates = std::move(heard.tempos);
     auto grid = context.grid;
