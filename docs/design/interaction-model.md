@@ -26,6 +26,7 @@ The floating **Channel Rack** (Ctrl+R, draggable and resizable within KJ, Escape
 | --- | --- |
 | Ctrl+N, Ctrl+O | New, Open |
 | Ctrl+S, Ctrl+Shift+S | Save, Save As |
+| Ctrl+, | Settings |
 | Ctrl+B | Toggle Patterns |
 | Ctrl+M | Toggle Mixer |
 | Alt+T, Alt+M | Tempo or meter actions at the playhead |
