@@ -2807,8 +2807,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             const auto deadline = std::chrono::steady_clock::now() + timeout;
             while (std::chrono::steady_clock::now() < deadline) {
 #ifdef _WIN32
-                // A WAV export reports its end through the message queue, which this loop has to serve itself.
-                if (files_workflow) {
+                // A WAV export or a render to audio reports its end through the message queue, which this loop has to serve itself.
+                if (files_workflow || asset_workflow) {
                     MSG event{};
                     while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
                         TranslateMessage(&event);
