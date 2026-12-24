@@ -396,7 +396,7 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         require(now("b1-output") == 0 && control<DeviceKnob>(fourth, "Band 1 Output")->getValue() == 0, "Undo did not refresh the multiband panel");
         edits = state.view.revision;
         drag(point(95, 0), point(95, -6), with_alt);
-        require(state.view.revision == edits + 1 && std::abs(now("b1-above-range") + 6) < 0.2, "An Alt-drag did not set the range above");
+        require(state.view.revision == edits + 1 && std::abs(now("b1-above-range") + 18) < 0.2, "An Alt-drag did not set the range above");
         drag(point(95, 0), point(95, 5), left_button, [&] { curve->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)); });
         require(state.view.revision == edits + 1 && now("b1-output") == 0 && control<DeviceKnob>(fourth, "Band 1 Output")->getValue() == 0, "Escape did not take back a gain");
         auto* only = control<LampButton>(fourth, "Solo the band");

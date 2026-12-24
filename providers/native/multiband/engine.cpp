@@ -527,7 +527,7 @@ private:
     }
 
     void finish(std::span<float> left, std::span<float> right, std::span<const Pair> dry, std::span<Pair> sound, std::span<const Pair> key) noexcept {
-        Line result;
+        Line result{};
         for (std::size_t i = 0; i < sound.size(); ++i) {
             const auto gain = smooth_.gain.next(), direct = smooth_.output.next(), difference = smooth_.difference.next(), hear = smooth_.key.next();
             const auto& in = dry[i];
