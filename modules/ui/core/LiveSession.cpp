@@ -1808,9 +1808,13 @@ juce::var LiveSession::dispatch(Request& r) {
         const auto report = transport.latency_report();
         const auto status = transport.latency_status();
         juce::Array<var> tracks, groups, inserts;
-        for (const auto& edge : report.tracks)
+        for (const auto& edge : report.tracks) {
+            juce::Array<var> sends;
+            for (const auto& send : edge.sends) sends.add(object({{"id", number(send.id)}, {"delayFrames", number(send.delay)}}));
             tracks.add(object({{"id", number(edge.id)}, {"chainFrames", number(edge.chain)},
-                {"outputDelayFrames", number(edge.output_delay)}, {"sendDelayFrames", number(edge.send_delay)}}));
+                {"outputDelayFrames", number(edge.output_delay)},
+                {"sendDelayFrames", number(edge.sends.empty() ? 0 : edge.sends.front().delay)}, {"sends", sends}}));
+        }
         for (const auto& edge : report.groups)
             groups.add(object({{"id", number(edge.id)}, {"inputFrames", number(edge.input)}, {"chainFrames", number(edge.chain)},
                 {"outputDelayFrames", number(edge.output_delay)}}));
@@ -2062,11 +2066,18 @@ juce::var LiveSession::dispatch(Request& r) {
                         {"playedFrames", number(played_frames(region))}, {"take", static_cast<juce::int64>(region.take)}, {"takes", takes},
                         {"levels", item_levels(project, region)}}));
                 }
+                juce::Array<var> sends;
+                for (const auto& send : t.sends)
+                    sends.add(object({{"id", number(send.id.value)}, {"destination", number(send.destination.value)},
+                        {"gain", send.gain}, {"pre", send.pre}, {"enabled", send.enabled}}));
                 const auto* lead = t.regions.empty() ? nullptr : &t.regions.front();
                 return object({{"kind", "track"}, {"id", number(t.id.value)}, {"name", juce::String(t.name)},
                     {"parent", number(t.parent.value)}, {"audioAsset", number(lead ? lead->asset.value : 0)},
                     {"audioStart", number(lead ? static_cast<std::uint64_t>(lead->start.value) : 0)}, {"regions", regions},
-                    {"output", number(t.output.value)}, {"send", number(t.send.value)}, {"sendGain", t.send_gain},
+                    {"output", number(t.output.value)},
+                    // Clients from before ADR-076 read one send.
+                    {"send", number(t.sends.empty() ? 0 : t.sends.front().destination.value)},
+                    {"sendGain", t.sends.empty() ? 0 : t.sends.front().gain}, {"sends", sends},
                     {"inserts", slots(t.inserts)}});
             }
             if (index == project.tracks.size() + project.groups.size())

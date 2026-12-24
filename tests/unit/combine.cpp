@@ -694,7 +694,7 @@ Project remap_created(Project project, const std::vector<std::pair<std::string, 
         t.id.value = map_id("track", t.id.value);
         if (t.parent.value) t.parent.value = map_id("track", t.parent.value);
         if (t.output.value) t.output.value = map_id("group", t.output.value);
-        if (t.send.value) t.send.value = map_id("group", t.send.value);
+        for (auto& send : t.sends) send.destination.value = map_id("group", send.destination.value);
         for (auto& c : t.clips) {
             c.id.value = map_id("clip", c.id.value);
             c.source.value = map_id("source", c.source.value);
@@ -722,7 +722,7 @@ Project remap_created(Project project, const std::vector<std::pair<std::string, 
 Project scramble(Project project, std::mt19937& random, const DeviceCatalog& devices) {
     const auto pick = [&](const auto& list) { return list[random() % list.size()]; };
     for (int edit = 0; edit < 10; ++edit) {
-        std::vector<std::string> tracks, sources, notes, clips, patterns, placements, tempos, assets, regions;
+        std::vector<std::string> tracks, sources, notes, clips, patterns, placements, tempos, assets, regions, groups, sends;
         std::vector<std::pair<std::string, std::string>> inserts, lanes;
         for (const auto& t : project.tracks) {
             const auto tid = std::to_string(t.id.value);
@@ -730,7 +730,9 @@ Project scramble(Project project, std::mt19937& random, const DeviceCatalog& dev
             for (const auto& c : t.clips) clips.push_back(std::to_string(c.id.value));
             for (const auto& r : t.regions) regions.push_back(std::to_string(r.id.value));
             for (const auto& ins : t.inserts) inserts.emplace_back(tid, std::to_string(ins.id.value));
+            for (const auto& send : t.sends) sends.push_back(std::to_string(send.id.value));
         }
+        for (const auto& g : project.groups) groups.push_back(std::to_string(g.id.value));
         for (const auto& ins : project.master_inserts) inserts.emplace_back("0", std::to_string(ins.id.value));
         for (const auto& source : project.sources) {
             sources.push_back(std::to_string(source.id.value));
@@ -748,7 +750,7 @@ Project scramble(Project project, std::mt19937& random, const DeviceCatalog& dev
         const auto tick = [&] { return std::to_string(random() % 8 * 240); };
         const auto note = [&] { return tick() + " 240 " + std::to_string(40 + random() % 40) + " " + std::to_string(1 + random() % 127); };
         std::string record;
-        switch (random() % 26) {
+        switch (random() % 32) {
         case 0: record = "tracks.add \"R" + std::to_string(edit) + "\""; break;
         case 1: if (!tracks.empty()) record = "tracks.remove " + pick(tracks); break;
         case 2: if (!tracks.empty()) record = "tracks.set-gain " + pick(tracks) + " -" + std::to_string(random() % 600); break;
@@ -780,6 +782,12 @@ Project scramble(Project project, std::mt19937& random, const DeviceCatalog& dev
         }
         break;
         case 24: if (!tempos.empty()) record = "tempo.set-ramp " + pick(tempos) + " " + std::to_string(random() % 2); break;
+        case 25: record = "groups.add \"G" + std::to_string(edit) + "\""; break;
+        case 26:
+        case 27: if (!tracks.empty() && !groups.empty()) record = "routing.add-send " + pick(tracks) + " " + pick(groups) + " -" + std::to_string(random() % 600) + " " + std::to_string(random() % 2); break;
+        case 28: if (!sends.empty()) record = "routing.set-send-gain " + pick(sends) + " -" + std::to_string(random() % 600); break;
+        case 29: if (!sends.empty() && !groups.empty()) record = "routing.set-send-destination " + pick(sends) + " " + pick(groups); break;
+        case 30: if (!sends.empty()) record = random() % 2 ? "routing.set-send-enabled " + pick(sends) + " 0" : "routing.remove-send " + pick(sends); break;
         default:
             if (!assets.empty() && !tracks.empty()) {
                 if (regions.empty() || random() % 2 == 0)

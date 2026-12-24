@@ -4,6 +4,7 @@
 #include <kj/project.hpp>
 #include <kj/processor_domain.hpp>
 #include <kj/render_limits.hpp>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bitset>
@@ -291,20 +292,37 @@ struct ParameterAutomation {
     unsigned index{}; // Of the parameter, when the device takes points.
 };
 
+// ADR-076: how much of a track's signal a send takes after the fader and before it. One of the two is zero, except
+// while a ramp moves the send from one side to the other.
+struct SendLevel { float post{}, pre{}; };
+
+struct SendRoute {
+    SendId id;
+    std::size_t group{max_groups};
+    SendLevel level{};
+    int gain{};
+    bool pre{}, enabled{true};
+    std::uint64_t delay{}; // Compensation after the send's level.
+    std::size_t line{no_delay_line};
+};
+
 struct ChannelRoute {
-    std::size_t output{max_groups}, send{max_groups};
-    float send_gain{};
+    std::size_t output{max_groups};
+    std::vector<SendRoute> sends{}; // In the order of the track.
     std::vector<EffectStage> chain{};
     std::uint64_t chain_latency{};
-    // Compensation applied after the channel gain on its main output and its post-fader send.
-    std::uint64_t output_delay{}, send_delay{};
-    std::size_t output_line{no_delay_line}, send_line{no_delay_line};
+    // Compensation applied after the channel gain on its main output.
+    std::uint64_t output_delay{};
+    std::size_t output_line{no_delay_line};
     // Automation is a gain stage in series before the fader. A pan curve takes the place of the pan control.
     AutomationCurve gain_curve{}, pan_curve{}; // Centi-dB and permille.
     int static_gain{}, static_pan{};
     bool stereo{}, silent{};
     bool muted{}; // By its own switch. `silent` also covers the solo of another track.
     bool tapped{}; // Feeds a key, so it is processed even when it is silent.
+    bool delayed() const noexcept {
+        return output_delay || std::ranges::any_of(sends, [](const SendRoute& send) { return send.delay != 0; });
+    }
     bool automated() const noexcept { return !gain_curve.empty() || !pan_curve.empty(); }
 };
 
@@ -360,7 +378,7 @@ struct MixScratch {
     std::array<std::uint16_t, block_occurrences> next;
     std::array<std::uint32_t, block_occurrences> voice;
     std::array<float, playback_block> mono, right;
-    std::array<float, playback_block> edge_left, edge_right;
+    std::array<float, playback_block> edge_left, edge_right, send_left, send_right;
     // Besides the events of the block: one value per control and one end per held note when a schedule takes over.
     static constexpr std::size_t event_capacity = 576, control_capacity = 128, held_capacity = playback_max_simultaneous;
     std::array<ProcessorEvent, event_capacity> events;
@@ -380,12 +398,15 @@ struct MixScratch {
 struct LevelPreview {
     enum class Target : std::uint8_t { none, track_gain, track_pan, send, group, master, item };
     Target target{};
-    std::uint16_t index{}; // Track or group position in the mix, or item position in the plan.
+    std::uint16_t index{}; // Track or group position in the mix, item position in the plan, or send_index().
     int value{};           // Centi-dB, or permille for pan.
 };
 // Fader coefficients of the mix, without automation. Safe on the audio thread.
 StereoLevel track_level(const MixPlan&, std::size_t track, const LevelPreview& = {}) noexcept;
-float send_level(const MixPlan&, std::size_t track, const LevelPreview& = {}) noexcept;
+// The place of a send among those of every track, for previews and ramps.
+constexpr std::size_t send_index(std::size_t track, std::size_t send) noexcept { return track * max_sends + send; }
+static_assert(send_index(playback_max_tracks - 1, max_sends - 1) <= 0xffff);
+SendLevel send_level(const MixPlan&, std::size_t track, std::size_t send, const LevelPreview& = {}) noexcept;
 float group_level(const MixPlan&, std::size_t group, const LevelPreview& = {}) noexcept;
 float master_level(const MixPlan&, const LevelPreview& = {}) noexcept;
 float item_level(const PreparedRegion&, const LevelPreview& = {}) noexcept;
@@ -397,12 +418,13 @@ struct ItemRamp {
 };
 
 // Moves the fader coefficients from earlier values to the mix, or to the preview over it.
-// Empty send and group spans start at their targets.
+// Empty send and group spans start at their targets. Sends are placed by send_index().
 struct MixRamp {
     std::span<const StereoLevel> from;
     float master_from{};
     unsigned elapsed{}, duration{};
-    std::span<const float> sends_from{}, groups_from{};
+    std::span<const SendLevel> sends_from{};
+    std::span<const float> groups_from{};
     LevelPreview preview{};
     ItemRamp item{};
 };

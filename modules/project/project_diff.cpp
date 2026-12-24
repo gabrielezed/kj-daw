@@ -174,8 +174,6 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "name", json_text(track.name));
         Builder::set(e, "parent", number(track.parent.value));
         Builder::set(e, "output", number(track.output.value));
-        Builder::set(e, "send", number(track.send.value));
-        Builder::set(e, "sendGain", number(track.send_gain));
         Builder::set(e, "gain", number(track.mix.gain));
         Builder::set(e, "pan", number(track.mix.pan));
         Builder::set(e, "mute", boolean(track.mix.mute));
@@ -211,6 +209,13 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
                 Builder::set(r, "takes." + number(std::uint64_t{t}),
                              json_text(number(take.asset.value) + ':' + number(take.offset) + ':' + number(take.gain)));
             }
+        }
+        // Named by destination, which is unique on a track: a send that an older format gave another ID still matches.
+        for (const auto& send : track.sends) {
+            auto& s = b.add("send", owner + "/send:" + number(send.destination.value));
+            Builder::set(s, "gain", number(send.gain));
+            Builder::set(s, "pre", boolean(send.pre));
+            Builder::set(s, "enabled", boolean(send.enabled));
         }
         b.inserts(owner, track.inserts);
         b.automation(owner, track.automation);

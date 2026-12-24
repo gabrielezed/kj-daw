@@ -87,7 +87,15 @@ struct AddGroup { std::string name; };
 struct RemoveGroup { GroupId group; };
 struct SetGroupGain { GroupId group; int gain; };
 struct SetOutput { TrackId track; GroupId destination; };
+// ADR-076: the single send of older clients. Sets the level of the track's send to the group, or moves its only send there,
+// or adds the first one. Destination zero removes the only send. Refused when the track has several and none goes there.
 struct SetSend { TrackId track; GroupId destination; int gain; };
+struct AddSend { TrackId track; GroupId destination; int gain; bool pre; };
+struct RemoveSend { SendId send; };
+struct SetSendGain { SendId send; int gain; };
+struct SetSendDestination { SendId send; GroupId destination; };
+struct SetSendPre { SendId send; bool pre; };
+struct SetSendEnabled { SendId send; bool enabled; };
 struct AddInsert { std::uint64_t channel; std::string type; int value; };
 struct RemoveInsert { std::uint64_t channel; SlotId slot; };
 struct MoveInsert { std::uint64_t channel; SlotId slot; unsigned position; };
@@ -219,7 +227,8 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              AddPatternLane, RenamePatternLane, BindPatternLane, ReorderPatternLane, RemovePatternLane,
                              PlacePattern, MovePatternPlacement, DuplicatePatternPlacement, MakePatternUnique,
                              RemovePatternPlacement,
-                             AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert, SetInsertKey,
+                             AddGroup, RemoveGroup, SetGroupGain, SetOutput, SetSend, AddSend, RemoveSend, SetSendGain, SetSendDestination, SetSendPre,
+                             SetSendEnabled, AddInsert, RemoveInsert, MoveInsert, BypassInsert, SetInsert, SetInsertKey,
                              MoveTrack, SplitClip, AddAudioRegion, MoveAudioRegion, TrimAudioRegion, SplitAudioRegion,
                              RemoveAudioRegion, SetInsertParameter, CheckpointInsertState, SetAutomation, AddAutomationPoints,
                              ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetSourceControl, ReplaceSourceControlRange, SetRegionFades, SetRegionProperties, SetRegionTimePitch, SetRegionSpeed,

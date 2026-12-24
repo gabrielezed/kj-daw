@@ -13,7 +13,7 @@ namespace {
 
 constexpr double silence = 1.5849e-5; // -96 dBFS, where 16 bits end.
 
-bool plays_into(const Track& track, GroupId group) { return track.output == group || track.send == group; }
+bool plays_into(const Track& track, GroupId group) { return track.output == group || find_send(track, group); }
 
 const Track* track_of(const Project& project, std::uint64_t id) {
     const auto found = std::ranges::find(project.tracks, TrackId{id}, &Track::id);

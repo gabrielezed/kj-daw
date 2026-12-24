@@ -226,15 +226,15 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
         master_tail = stage_idx;
     }
 
-    // Connect track outputs and post-fader sends to groups or master.
+    // Connect track outputs and sends to groups or master.
     for (std::size_t c = 0; c < mix.routes.size(); ++c) {
         const auto& route = mix.routes[c];
         const auto from = track_tails[c];
         if (from == no_graph_index) continue;
         const auto target = route.output < group_heads.size() ? group_heads[route.output] : master_idx;
         graph.edges.push_back({from, target, "main", route.output_delay});
-        if (route.send < group_heads.size())
-            graph.edges.push_back({from, group_heads[route.send], "send", route.send_delay});
+        for (const auto& send : route.sends)
+            if (send.group < group_heads.size()) graph.edges.push_back({from, group_heads[send.group], "send", send.delay});
     }
     // Connect every group tail to master.
     for (std::size_t g = 0; g < mix.groups.size(); ++g)

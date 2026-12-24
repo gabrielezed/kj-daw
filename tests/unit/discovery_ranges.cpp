@@ -136,6 +136,8 @@ struct Fixture {
         name("recording", "tracks.add \"Recording\"");
         name("child", "tracks.add-child {other} \"Child\"");
         name("group", "groups.add \"Bus\"");
+        name("return", "groups.add \"Return\"");
+        name("send", "routing.add-send {track} {return} -600 0");
         run("devices.assign-instrument {track} \"kj.sampler\"");
         name("clip", "clips.add {track} \"Clip\" 0 3840");
         run("midi.add-note {clip} 480 240 60 100");
@@ -272,6 +274,12 @@ const std::map<std::string, std::string> samples{
     {"groups.set-gain", "{group} -600"},
     {"routing.output", "{track} {group}"},
     {"routing.send", "{track} {group} -600"},
+    {"routing.add-send", "{track} {group} -600 0"},
+    {"routing.remove-send", "{send}"},
+    {"routing.set-send-gain", "{send} -600"},
+    {"routing.set-send-destination", "{send} {group}"},
+    {"routing.set-send-pre", "{send} 1"},
+    {"routing.set-send-enabled", "{send} 0"},
     {"inserts.add", "{track} \"test.scalar\" 0"},
     {"inserts.remove", "{track} {gate}"},
     {"inserts.move", "{track} {gate} 0"},

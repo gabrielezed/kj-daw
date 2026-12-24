@@ -4,7 +4,7 @@ Replace finished entries. Keep owner projects, listening archives and builds. Ev
 
 ## In flight
 
-- **PLUGIN-002** in [#110](https://github.com/gabrielezed/kj-daw/pull/110), merged. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. First use starts audio hosts in series. Check samplers above 768 MiB.
+- **PLUGIN-002** in [#110](https://github.com/gabrielezed/kj-daw/pull/110), merged. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. Check samplers above 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY. API-010 to API-012 done, API-008 VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md) implemented. Next: owner listening, recorded voices.
@@ -23,6 +23,7 @@ Replace finished entries. Keep owner projects, listening archives and builds. Ev
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
 - **Bug issues** #124, #140, #155, #180, #183 to #186: fixed; owner checks: alerts, MCP tools, tails, slices, large plug-ins (#150).
 - **#111** [readable values](../decisions/0078-readable-device-values.md), [presets](../decisions/0079-device-presets.md), [files](../decisions/0080-preset-files.md): vendors.
+- **ROUTE-003** [several sends](../decisions/0076-several-sends-per-track.md) (#153): owner check, automation.
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **MIX-008** [Distortion](../engineering/native-distortion.md) (#192): listening, CPU at 8x.

@@ -335,6 +335,17 @@ constexpr std::array operations{
         "routing.output", "track:trackId destination:groupId"),
     operation<[](Record& r) { return SetSend{entity<TrackId>(r), entity<GroupId>(r), r.integer<int>()}; }>(
         "routing.send", "track:trackId destination:groupId gain:i32"),
+    operation<[](Record& r) { return AddSend{entity<TrackId>(r), entity<GroupId>(r), r.integer<int>(), flag(r)}; }>(
+        "routing.add-send", "track:trackId destination:groupId gain:i32 pre:u32"),
+    operation<[](Record& r) { return RemoveSend{entity<SendId>(r)}; }>("routing.remove-send", "send:sendId"),
+    operation<[](Record& r) { return SetSendGain{entity<SendId>(r), r.integer<int>()}; }>(
+        "routing.set-send-gain", "send:sendId gain:i32"),
+    operation<[](Record& r) { return SetSendDestination{entity<SendId>(r), entity<GroupId>(r)}; }>(
+        "routing.set-send-destination", "send:sendId destination:groupId"),
+    operation<[](Record& r) { return SetSendPre{entity<SendId>(r), flag(r)}; }>(
+        "routing.set-send-pre", "send:sendId pre:u32"),
+    operation<[](Record& r) { return SetSendEnabled{entity<SendId>(r), flag(r)}; }>(
+        "routing.set-send-enabled", "send:sendId enabled:u32"),
     operation<[](Record& r) { return AddInsert{r.integer<std::uint64_t>(), r.name(), r.integer<int>()}; }>(
         "inserts.add", "channel:channelId type:string value:i32"),
     operation<[](Record& r) { return RemoveInsert{r.integer<std::uint64_t>(), entity<SlotId>(r)}; }>(
@@ -519,6 +530,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
                    key == "select" || key == "others" || key == "ramp" || key == "pre") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
+        } else if (key == "enabled") {
+            out << ",\"minimum\":0,\"maximum\":1,\"default\":1";
         } else if ((operation_name == "pattern-lanes.reorder" || operation_name == "tracks.move") && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
         } else if (operation_name.starts_with("audio-regions.") && key == "index") {
@@ -527,7 +540,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"minimum\":0,\"maximum\":4294967295,\"default\":0";
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
-                                     key == "destination" || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
+                                     ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
                                      ((operation_name == "pattern-lanes.add" || operation_name == "inserts.set-key") && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;

@@ -366,6 +366,24 @@ bool Workspace::capture(const juce::File& folder) {
             state.publish();
             if (!show_mixer) dispatch(mixer_view);
             capture_matrix("routing");
+            // ADR-076: every send has its knob in the mixer and in the signal path.
+            const GroupId echo{state.commit({AddGroup{"Echo"}}).front()};
+            const SendId cue{state.commit({AddSend{first, echo, -300, true}}).front()};
+            state.commit({SetSendEnabled{state.view.project->tracks[0].sends[0].id, false}});
+            auto* knob = control<juce::Slider>(mixer, "Send level to Echo");
+            require(knob, "The mixer hides the second send");
+            knob->setValue(-12, juce::sendNotificationSync);
+            require(find_send(state.view.project->tracks[0], echo)->gain == -1200 && find_send(state.view.project->tracks[0], echo)->id == cue,
+                    "The send knob did not reach its send");
+            capture_matrix("sends");
+            for (int i = 3; i <= 8; ++i) {
+                const GroupId more{state.commit({AddGroup{"Bus " + std::to_string(i)}}).front()};
+                state.commit({AddSend{first, more, -100 * i, i % 2 == 0}});
+            }
+            setSize(1280, 800);
+            require(image(*this, folder.getChildFile("sends-eight.png"), 2), "Eight sends capture failed");
+            setSize(960, 640);
+            require(image(*this, folder.getChildFile("sends-compact.png"), 2), "Compact sends capture failed");
             state.commit({RenameTrack{first, "Long track name / separate room microphones / wide stereo pair"}});
             setSize(1280, 800);
             require(image(*this, folder.getChildFile("routing-overflow.png"), 1), "Overflow capture failed");

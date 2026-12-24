@@ -174,8 +174,7 @@ void probe(const DeviceCatalog& catalog, const juce::File& directory) {
         log << "routed peak " << level.left << " " << level.right << std::endl;
         source = std::make_shared<Project>(*source);
         source->groups.front().gain = -1200;
-        source->tracks.front().send = bus;
-        source->tracks.front().send_gain = -600;
+        source->tracks.front().sends.push_back({{source->next_id++}, bus, -600});
         transport.update(source);
         require(transport.plan_ready() && transport.schedule_count() == schedule, "Group edit rebuilt processor");
         log << "export us " << job.get() << std::endl;

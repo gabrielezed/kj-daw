@@ -141,6 +141,24 @@ TEST_CASE("RENDER-001 a rendered track replaces the original in the mix", "[audi
     CHECK(song.project().assets.size() == 1);
 }
 
+TEST_CASE("RENDER-001 a rendered track keeps all its sends", "[audio]") {
+    Song song;
+    const auto loop = song.audio(tone(9'000));
+    const auto room = song.make(AddGroup{"Room"}), echo = song.make(AddGroup{"Echo"}), idle = song.make(AddGroup{"Idle"});
+    song.edit({SetTrackGain{loop, -600}, AddSend{loop, {room}, -900, false}, AddSend{loop, {echo}, -300, true}});
+    const SendId off{song.make(AddSend{loop, {idle}, 0, false})};
+    song.edit({SetSendEnabled{off, false}});
+    const auto before = mix(song.project(), song.devices);
+    song.bounce({loop.value}, {.mute_original = true});
+    CHECK(largest_difference(before, mix(song.project(), song.devices)) < 1e-5);
+    const auto& copied = song.project().tracks.at(1).sends;
+    REQUIRE(copied.size() == 3);
+    CHECK(copied[0].destination.value == room);
+    CHECK(copied[1].pre);
+    CHECK(copied[1].gain == 300);
+    CHECK_FALSE(copied[2].enabled);
+}
+
 TEST_CASE("RENDER-001 a rendered group replaces the group", "[audio]") {
     Song song;
     const auto keys = song.synth(), loop = song.audio(tone(9'000));

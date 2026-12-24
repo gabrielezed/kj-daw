@@ -73,7 +73,7 @@ def build(executable, folder, name, lanes, patterns):
 
 def verify(folder):
     exe = Path(sys.argv[1]).resolve()
-    assert len(json.loads(subprocess.check_output([exe, "discover-routing"]))["commands"]) == 120
+    assert len(json.loads(subprocess.check_output([exe, "discover-routing"]))["commands"]) == 126
     build(exe, folder, "Concrete", [("Kick", 35), ("Snare", 51), ("Bass", 38),
                                     ("Guitar L", 50), ("Guitar R", 57), ("Vocals", 62)], False)
     if "--dense" in sys.argv:

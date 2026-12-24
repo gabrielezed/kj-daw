@@ -134,7 +134,7 @@ public:
         for (const auto& group : groups)
             check_fields(*group.json, group.path, {"as", "id", "name", "gain", "inserts", "automation", "remove"});
         for (const auto& track : tracks)
-            check_fields(*track.json, track.path, {"as", "id", "name", "parent", "gain", "pan", "mute", "solo", "output", "send",
+            check_fields(*track.json, track.path, {"as", "id", "name", "parent", "gain", "pan", "mute", "solo", "output", "send", "sends",
                                                    "instrument", "inserts", "automation", "remove"});
         // Names and existing entities first, so that entries may refer to each other in any order.
         for (auto& group : groups) find_channel(group, true);
@@ -346,6 +346,7 @@ private:
             step(track.path, "routing.output", {target, entity_field("destination", output->kind == Kind::null ? 0 :
                 refer(*output, place("output"), project().groups))});
         if (const auto* send = track.find("send")) set_send(track, *send, target);
+        if (track.find("sends")) set_sends(track, target);
         if (const auto* instrument = track.find("instrument")) set_instrument(track, *instrument, target);
     }
 
@@ -361,8 +362,50 @@ private:
         const auto destination = refer(*to, member(path, "to"), project().groups);
         const auto& current = *std::ranges::find(project().tracks, TrackId{track.id}, &Track::id);
         const auto* gain = send.find("gain");
-        const auto level = gain ? integer(*gain, member(path, "gain")) : current.send.value == destination ? current.send_gain : 0;
+        const auto level = gain ? integer(*gain, member(path, "gain")) : level_of(find_send(current, GroupId{destination}));
         step(path, "routing.send", {target, entity_field("destination", destination), number_field("gain", level)});
+    }
+
+    static int level_of(const Send* send) { return send ? send->gain : 0; }
+
+    // ADR-076: sends match by their group. Those not listed stay.
+    void set_sends(const Entry& track, const Field& target) {
+        if (track.find("send")) fail(member(track.path, "send"), "Give either \"send\" or \"sends\"");
+        const auto listed = entries(*track.json, track.path, "sends");
+        const auto current = [&](std::uint64_t destination) {
+            return find_send(*std::ranges::find(project().tracks, TrackId{track.id}, &Track::id), GroupId{destination});
+        };
+        std::set<std::uint64_t> seen;
+        std::vector<std::uint64_t> destinations;
+        for (const auto& send : listed) {
+            check_fields(*send.json, send.path, {"to", "gain", "pre", "enabled", "remove"});
+            const auto* to = send.find("to");
+            if (!to) fail(send.path, "Give the group in \"to\"");
+            destinations.push_back(refer(*to, member(send.path, "to"), project().groups));
+            if (!seen.insert(destinations.back()).second) fail(member(send.path, "to"), "Two sends describe the same group");
+        }
+        // Removals first, so that a full track can swap one send for another.
+        for (std::size_t i = 0; i < listed.size(); ++i)
+            if (const auto* send = current(destinations[i]); send && listed[i].flagged("remove"))
+                step(listed[i].path, "routing.remove-send", {entity_field("send", send->id.value)});
+        for (std::size_t i = 0; i < listed.size(); ++i) {
+            const auto& entry = listed[i];
+            if (entry.flagged("remove")) continue;
+            const auto *gain = entry.find("gain"), *pre = entry.find("pre"), *enabled = entry.find("enabled");
+            const auto level = gain ? integer(*gain, member(entry.path, "gain")) : 0;
+            const auto tap = pre && boolean(*pre, member(entry.path, "pre"));
+            if (!current(destinations[i])) {
+                step(entry.path, "routing.add-send", {target, entity_field("destination", destinations[i]),
+                                                      number_field("gain", level), number_field("pre", tap)});
+            } else {
+                const auto id = entity_field("send", current(destinations[i])->id.value);
+                if (gain) step(entry.path, "routing.set-send-gain", {id, number_field("gain", level)});
+                if (pre) step(entry.path, "routing.set-send-pre", {id, number_field("pre", tap)});
+            }
+            if (enabled)
+                step(entry.path, "routing.set-send-enabled", {entity_field("send", current(destinations[i])->id.value),
+                                                              number_field("enabled", boolean(*enabled, member(entry.path, "enabled")))});
+        }
     }
 
     const DeviceState& instrument_of(std::uint64_t track) const {

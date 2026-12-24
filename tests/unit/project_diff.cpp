@@ -20,6 +20,7 @@ Project base() {
     region.frames = 100;
     region.takes.push_back({{7}, 0, 0});
     track.regions.push_back(region);
+    track.sends.push_back({{16}, {8}, -300});
     p.tracks.push_back(track);
     p.groups.push_back({{8}, "Bus", 0, {{{9}, "test.knob", 0}}, {}});
     p.master_inserts.push_back({{11}, "test.knob", 0});
@@ -94,8 +95,11 @@ TEST_CASE("Project diff sees every modeled field", "[unit]") {
         [](Project& p) { p.tracks[0].mix.pan = 100; },
         [](Project& p) { p.tracks[0].mix.mute = true; },
         [](Project& p) { p.tracks[0].output = {8}; },
-        [](Project& p) { p.tracks[0].send = {8}; },
-        [](Project& p) { p.tracks[0].send_gain = -600; },
+        [](Project& p) { p.tracks[0].sends[0].destination = {9}; },
+        [](Project& p) { p.tracks[0].sends[0].gain = -600; },
+        [](Project& p) { p.tracks[0].sends[0].pre = true; },
+        [](Project& p) { p.tracks[0].sends[0].enabled = false; },
+        [](Project& p) { p.tracks[0].sends.push_back({{17}, {9}, -300}); },
         [](Project& p) { p.tracks[0].parent = {99}; },
         [](Project& p) { p.tracks[0].instrument.type = "test.other"; },
         [](Project& p) { p.tracks[0].instrument.schema = 2; },

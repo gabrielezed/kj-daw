@@ -20,6 +20,12 @@ bool rides_gain(const std::vector<Automation>& lanes) {
     return std::ranges::any_of(lanes, [](const Automation& lane) { return !lane.slot.value && lane.parameter == "gain"; });
 }
 
+// A send that is switched off brings nothing to its group.
+bool sends_to(const Track& track, GroupId group) {
+    const auto* send = find_send(track, group);
+    return send && send->enabled;
+}
+
 std::set<TrackId> audible_tracks(const Project& project, const std::vector<TrackExportSkip>& silent) {
     std::set<TrackId> audible;
     for (const auto& track : project.tracks) audible.insert(track.id);
@@ -36,7 +42,7 @@ bool adds_up(const Project& project, const std::set<TrackId>& audible, const std
         bool sent{}, all{true}, any{};
         for (const auto& track : project.tracks) {
             if (!audible.contains(track.id)) continue;
-            sent |= track.send == group.id;
+            sent |= sends_to(track, group.id);
             if (track.output != group.id) continue;
             any |= written.contains(track.id.value);
             all &= written.contains(track.id.value);
@@ -70,10 +76,9 @@ std::vector<std::uint64_t> default_export_channels(const Project& project) {
     std::vector<std::uint64_t> result;
     for (const auto& track : project.tracks) result.push_back(track.id.value);
     for (const auto& group : project.groups) {
-        const auto feeds = [&](GroupId Track::* route) {
-            return std::ranges::any_of(project.tracks, [&](const Track& track) { return track.*route == group.id; });
-        };
-        if (feeds(&Track::send) && !feeds(&Track::output)) result.push_back(group.id.value);
+        const auto any = [&](auto feeds) { return std::ranges::any_of(project.tracks, feeds); };
+        if (any([&](const Track& track) { return sends_to(track, group.id); }) &&
+            !any([&](const Track& track) { return track.output == group.id; })) result.push_back(group.id.value);
     }
     return result;
 }
@@ -91,7 +96,7 @@ std::vector<TrackExportSkip> silent_channels(const Project& project) {
     const auto audible = audible_tracks(project, result);
     for (const auto& group : project.groups)
         if (std::ranges::none_of(project.tracks, [&](const Track& track) {
-                return audible.contains(track.id) && (track.output == group.id || track.send == group.id);
+                return audible.contains(track.id) && (track.output == group.id || sends_to(track, group.id));
             }))
             result.push_back({group.id.value, true, group.name, "empty"});
     return result;

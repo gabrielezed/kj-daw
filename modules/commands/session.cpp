@@ -725,9 +725,32 @@ struct Apply {
     void operator()(const SetOutput& cmd) { get(project.tracks, cmd.track).output = cmd.destination; }
     void operator()(const SetSend& cmd) {
         auto& track = get(project.tracks, cmd.track);
-        track.send = cmd.destination;
-        track.send_gain = cmd.gain;
+        const auto existing = std::ranges::find(track.sends, cmd.destination, &Send::destination);
+        if (existing != track.sends.end()) existing->gain = cmd.gain;
+        else if (track.sends.size() > 1)
+            throw Error(ErrorCode::invalid, "This track has several sends. Use routing.add-send, routing.set-send-destination or routing.remove-send");
+        else if (!cmd.destination.value) track.sends.clear();
+        else if (track.sends.empty()) track.sends.push_back({{allocate()}, cmd.destination, cmd.gain});
+        else {
+            track.sends.front().destination = cmd.destination;
+            track.sends.front().gain = cmd.gain;
+        }
     }
+    void operator()(const AddSend& cmd) {
+        auto& sends = get(project.tracks, cmd.track).sends;
+        if (sends.size() >= max_sends) throw Error(ErrorCode::limit, "A track has at most 8 sends");
+        sends.push_back({{allocate()}, cmd.destination, cmd.gain, cmd.pre});
+    }
+    Track& send_owner(SendId id) {
+        for (auto& track : project.tracks)
+            if (std::ranges::find(track.sends, id, &Send::id) != track.sends.end()) return track;
+        throw Error(ErrorCode::missing, "Send does not exist");
+    }
+    void operator()(const RemoveSend& cmd) { erase(send_owner(cmd.send).sends, cmd.send); }
+    void operator()(const SetSendGain& cmd) { get(send_owner(cmd.send).sends, cmd.send).gain = cmd.gain; }
+    void operator()(const SetSendDestination& cmd) { get(send_owner(cmd.send).sends, cmd.send).destination = cmd.destination; }
+    void operator()(const SetSendPre& cmd) { get(send_owner(cmd.send).sends, cmd.send).pre = cmd.pre; }
+    void operator()(const SetSendEnabled& cmd) { get(send_owner(cmd.send).sends, cmd.send).enabled = cmd.enabled; }
     void operator()(const AddInsert& cmd) {
         if (devices.processor_effect(cmd.type)) {
             if (cmd.value != 0) throw Error(ErrorCode::invalid, "Processor effects take no scalar value");
