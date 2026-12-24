@@ -2763,6 +2763,12 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                     live.decide_import(req->id, name != "deny-files");
                     require(!live.pending_import().has_value(), "One answer did not cover every file");
                 });
+            // ADR-069: Allow All on a connection grants every permission and stops the confirmations.
+            checkpoint("allow-all-connection", [&] {
+                require(live.pending().has_value(), "Expected a pending connection to allow for the session");
+                live.allow_all(live.pending()->ticket);
+                require(live.status().contains("Allow All"), "The status hides Allow All");
+            });
             checkpoint("save-reopen", [&] {
                 state.save(saved.getFullPathName().toWideCharPointer());
                 state.replace(Project{"Cleared", 120'000, 1, {}});
@@ -2819,6 +2825,34 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 live.decide_file(request(true, L"Drop A 2.wav"), true);
                 require(wait([&] { return !export_busy; }, 20s), "The second export did not finish");
             });
+            // ADR-069: Allow All from one confirmation answers it and every later one of that client.
+            checkpoint("allow-all-export", [&] {
+                const auto id = request(true, L"Drop A 3.wav");
+                bool refused = false;
+                try { live.allow_all("unknown"); } catch (const Error& error) { refused = error.code == ErrorCode::missing; }
+                require(refused && live.pending_file(), "An unknown request was allowed for the session");
+                live.allow_all(id);
+                require(wait([&] { return !export_busy; }, 20s), "The export allowed for the session did not finish");
+            });
+            checkpoint("outlive-grant", [&] {
+                require(live.connections().size() == 2, "Expected the reader and the client with Allow All");
+                live.advance_grant_clock(31min);
+                live.tick();
+                require(live.connections().size() == 1 && live.connections()[0].contains("Allow All"),
+                        "Only the client with Allow All should outlive the ordinary time limit");
+            });
+            checkpoint("exited-client", [&] {
+                // The requesting process has already exited, so its session access ends at once.
+                require(live.pending().has_value(), "Expected the connection request of the exited client");
+                live.allow_all(live.pending()->ticket);
+                live.tick();
+                require(live.connections().size() == 1, "Allow All outlived the client process");
+            });
+            checkpoint("ask-again", [&] {
+                dispatch(live_revoke);
+                require(live.connections().isEmpty(), "Revoke All Access kept Allow All");
+            });
+            checkpoint("pair-again", [&] { approve(false); });
             checkpoint("cancel-export", [&] {
                 live.decide_file(request(true, L"Cancelled.wav"), true);
                 cancel_wave_export();

@@ -1,6 +1,6 @@
 # ADR-051 Save and audio export requested by an agent
 
-Status: proposed, implemented (issue [#78](https://github.com/gabrielezed/kj-daw/issues/78), API-004-EXPORT).
+Status: proposed, implemented (issue [#78](https://github.com/gabrielezed/kj-daw/issues/78), API-004-EXPORT). [ADR-069](0069-allow-all-in-this-session.md) lets the musician waive the confirmation for one connected client.
 
 ## Context
 

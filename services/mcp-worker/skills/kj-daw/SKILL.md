@@ -15,11 +15,11 @@ If no `kj_*` tool is available, the server is not registered. In Claude Code the
 2. `kj_connect` with exactly the scopes the task needs:
    - reading: `project.read`
    - editing: add `project.write`
-   - importing local audio files: add `assets.import` (requires `project.write` and `project.read`; every import request still requires musician confirmation in KJ)
+   - importing local audio files: add `assets.import` (requires `project.write` and `project.read`; the musician confirms every import request in KJ)
    - saving: add `project.save`; exporting a WAV file: add `audio.export` (the musician confirms each Save As and export in KJ)
    - playback: `transport.read`, and `transport.control` to play, pause, stop or seek
    - audio: `audio.render` and `audio.analyze` for temporary renders and measurements
-3. Tell the musician to click **Review Connection** in the KJ footer (or **Session → Review Connection Request**) and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending. It expires after `approvalSeconds` (five minutes); `kj_disconnect` withdraws it.
+3. Tell the musician to click **Review Connection** in the KJ footer (or **Session → Review Connection Request**) and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending. It expires after `approvalSeconds` (five minutes); `kj_disconnect` withdraws it. When the status reports `confirmationRequired: false`, the musician chose **Allow All in This Session**: imports, Save As and exports run without a question. Do not ask them to confirm in KJ, stay within what they asked for, and tell them which files you imported or created.
 
 ## Read before you write
 
