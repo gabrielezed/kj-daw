@@ -5,37 +5,172 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <type_traits>
 #include <iomanip>
 #include <locale>
 #include <iterator>
 #include <map>
 #include <optional>
+#include <utility>
 #include <sstream>
 
 namespace kj {
 namespace {
 
+[[noreturn]] void reject_field(std::string_view name, std::string expected, const std::string& received) {
+    throw Error(ErrorCode::format, "The field " + std::string(name) + " needs " + expected, {0, {}, std::string(name), received, std::move(expected)});
+}
+
+// Short text of a received value for an error.
+std::string shown(const Value& value) {
+    struct {
+        std::string operator()(std::monostate) const { return "nothing"; }
+        std::string operator()(bool item) const { return item ? "true" : "false"; }
+        std::string operator()(std::int64_t item) const { return std::to_string(item); }
+        std::string operator()(std::uint64_t item) const { return std::to_string(item); }
+        std::string operator()(double item) const {
+            std::ostringstream text;
+            text.imbue(std::locale::classic());
+            text << std::setprecision(15) << item;
+            return text.str();
+        }
+        std::string operator()(const std::string& item) const { return item.size() > 80 ? "a long text" : '"' + item + '"'; }
+        std::string operator()(const ValueList& items) const { return "a list of " + std::to_string(items.size()); }
+        std::string operator()(const ValueMap&) const { return "a table"; }
+    } text;
+    return std::visit(text, value.data);
+}
+
+// The exact integer of a value. A float counts only when it has one.
+template<class Integer>
+std::optional<Integer> exact_integer(const Value& value) {
+    if (const auto* whole = std::get_if<std::int64_t>(&value.data)) return std::in_range<Integer>(*whole) ? std::optional(static_cast<Integer>(*whole)) : std::nullopt;
+    if (const auto* whole = std::get_if<std::uint64_t>(&value.data)) return std::in_range<Integer>(*whole) ? std::optional(static_cast<Integer>(*whole)) : std::nullopt;
+    constexpr double exact = 9'007'199'254'740'992.0; // Above 2^53 a float no longer names one integer.
+    if (const auto* number = std::get_if<double>(&value.data); number && std::abs(*number) <= exact && *number == std::trunc(*number))
+        return exact_integer<Integer>({static_cast<std::int64_t>(*number)});
+    return {};
+}
+
+// The fields of one operation in the order of its declaration, from a text record or from typed values. Every operation
+// has one parser for both.
+class Input {
+public:
+    explicit Input(Record& record) : record_(&record) {}
+    Input(std::string_view declaration, const ValueMap& values) : declaration_(declaration), values_(&values) {}
+
+    Record* record() const { return record_; }
+    // The next typed value and its field name.
+    std::pair<std::string_view, const Value&> next() {
+        const auto field = declaration_.substr(0, declaration_.find(' '));
+        declaration_.remove_prefix(std::min(field.size() + 1, declaration_.size()));
+        const auto colon = field.find(':');
+        const auto name = field.substr(0, colon);
+        const auto* value = find_value(*values_, name);
+        if (!value || std::holds_alternative<std::monostate>(value->data))
+            reject_field(name, "a value of type " + std::string(field.substr(colon + 1)), "nothing");
+        return {name, *value};
+    }
+
+    template<class Integer> Integer integer() {
+        if (record_) return record_->integer<Integer>();
+        const auto [name, value] = next();
+        if (const auto number = exact_integer<Integer>(value)) return *number;
+        reject_field(name, std::is_unsigned_v<Integer> ? "a whole number, zero or more" : "a whole number", shown(value));
+    }
+    bool flag() {
+        if (record_) {
+            const auto value = record_->integer<unsigned>();
+            if (value > 1) throw Error(ErrorCode::format, "Expected 0 or 1");
+            return value == 1;
+        }
+        const auto [name, value] = next();
+        if (const auto* on = std::get_if<bool>(&value.data)) return *on;
+        if (const auto number = exact_integer<unsigned>(value); number && *number <= 1) return *number == 1;
+        reject_field(name, "true, false, 1 or 0", shown(value));
+    }
+    std::string name() { return record_ ? record_->name() : text(); }
+    std::string word() { return record_ ? record_->word() : text(); }
+
+private:
+    std::string text() {
+        const auto [name, value] = next();
+        if (const auto* item = std::get_if<std::string>(&value.data)) return *item;
+        reject_field(name, "text", shown(value));
+    }
+    Record* record_{};
+    std::string_view declaration_;
+    const ValueMap* values_{};
+};
+
+// Reads one row such as a note, given by position or by name. Rows of a query also carry an `id`, which is ignored.
+template<std::size_t count>
+std::array<const Value*, count> row_values(const Value& row, const std::array<const char*, count>& names, std::size_t required,
+                                           std::string_view field, std::size_t index) {
+    std::array<const Value*, count> values{};
+    const auto refuse = [&] {
+        std::string expected = "rows of {";
+        for (std::size_t i = 0; i < count; ++i) expected += std::string(i ? ", " : "") + names[i] + (i < required ? "" : " (optional)");
+        reject_field(field, expected + "}", shown(row) + " at position " + std::to_string(index + 1));
+    };
+    if (const auto* items = std::get_if<ValueList>(&row.data)) {
+        if (items->size() < required || items->size() > count) refuse();
+        for (std::size_t i = 0; i < items->size(); ++i) values[i] = &(*items)[i];
+    } else if (const auto* fields = std::get_if<ValueMap>(&row.data)) {
+        for (const auto& [name, value] : *fields) {
+            const auto known = std::ranges::find(names, std::string_view(name));
+            if (known != names.end()) values[static_cast<std::size_t>(known - names.begin())] = &value;
+            else if (name != "id") refuse();
+        }
+        for (std::size_t i = 0; i < required; ++i) if (!values[i]) refuse();
+    } else {
+        refuse();
+    }
+    return values;
+}
+
+template<class Integer>
+Integer row_integer(const Value& value, std::string_view field, const char* name, std::size_t index) {
+    if (const auto number = exact_integer<Integer>(value)) return *number;
+    reject_field(field, std::string("a whole number for ") + name, shown(value) + " at position " + std::to_string(index + 1));
+}
+
+const ValueList& rows(std::string_view name, const Value& value, std::size_t least, std::size_t most) {
+    static const ValueList none;
+    const auto* items = std::get_if<ValueList>(&value.data);
+    if (const auto* fields = std::get_if<ValueMap>(&value.data); fields && fields->empty()) items = &none;
+    if (!items || items->size() < least) reject_field(name, least ? "a list with at least one entry" : "a list", shown(value));
+    if (items->size() > most) throw Error(ErrorCode::limit, "The field " + std::string(name) + " takes at most " + std::to_string(most) + " entries");
+    return *items;
+}
+
 template<class Id>
-Id entity(Record& record) {
-    return {record.integer<std::uint64_t>()};
+Id entity(Input& input) {
+    return {input.integer<std::uint64_t>()};
 }
 
-Tick tick(Record& record) { return {record.integer<std::int64_t>()}; }
+Tick tick(Input& input) { return {input.integer<std::int64_t>()}; }
 
-bool flag(Record& record) {
-    const auto value = record.integer<unsigned>();
-    if (value > 1) throw Error(ErrorCode::format, "Expected 0 or 1");
-    return value == 1;
-}
+bool flag(Input& input) { return input.flag(); }
 
-NoteData note(Record& record) {
-    return {tick(record), tick(record), record.integer<unsigned>(), record.integer<unsigned>()};
+NoteData note(Input& input) {
+    return {tick(input), tick(input), input.integer<unsigned>(), input.integer<unsigned>()};
 }
 
 template <typename Id>
-std::vector<Id> id_list(Record& record) {
-    auto token = record.word();
+std::vector<Id> id_list(Input& input) {
+    if (!input.record()) {
+        const auto [name, value] = input.next();
+        std::vector<Id> ids;
+        for (const auto& item : rows(name, value, 1, max_batch)) {
+            const auto id = exact_integer<std::uint64_t>(item);
+            if (!id || *id == 0 || *id > max_entity_id) reject_field(name, "a list of IDs", shown(item) + " at position " + std::to_string(ids.size() + 1));
+            ids.push_back({*id});
+        }
+        return ids;
+    }
+    auto token = input.word();
     std::string_view remaining(token);
     std::vector<Id> ids;
     for (;;) {
@@ -54,13 +189,30 @@ std::vector<Id> id_list(Record& record) {
     return ids;
 }
 
-std::vector<NoteId> note_ids(Record& record) { return id_list<NoteId>(record); }
+std::vector<NoteId> note_ids(Input& input) { return id_list<NoteId>(input); }
 
 // "none" (when allow_none is set) or comma-separated tick:value pairs in ascending tick order.
 // A value may instead be a number with its unit, resolved against the target when the command applies.
-template<class Edit> Edit automation_points(Record& record, Edit edit, bool allow_none = true) {
-    const auto token = record.word();
+template<class Edit> Edit automation_points(Input& input, Edit edit, bool allow_none = true) {
     auto& points = edit.points;
+    if (!input.record()) {
+        const auto [name, value] = input.next();
+        for (const auto& row : rows(name, value, allow_none ? 0 : 1, max_automation_points)) {
+            const auto index = points.size();
+            const auto [at, level, curve] = row_values<3>(row, {"tick", "value", "curve"}, 2, name, index);
+            int stored{};
+            if (const auto* text = std::get_if<std::string>(&level->data)) {
+                auto quantity = decode_quantity(*text);
+                if (!quantity) reject_field(name, "a whole number or a number with its unit, such as \"200hz\"", shown(*level));
+                edit.quantities.push_back({index, std::move(*quantity)});
+            } else {
+                stored = row_integer<int>(*level, name, "value", index);
+            }
+            points.push_back({{row_integer<std::int64_t>(*at, name, "tick", index)}, stored, curve ? row_integer<int>(*curve, name, "curve", index) : 0});
+        }
+        return edit;
+    }
+    const auto token = input.word();
     if (allow_none && token == "none") return edit;
     std::string_view remaining(token);
     for (;;) {
@@ -102,14 +254,29 @@ template<class Edit> Edit automation_points(Record& record, Edit edit, bool allo
     return edit;
 }
 
-unsigned midi_control(Record& record) {
-    if (const auto control = decode_control(record.name())) return *control;
+unsigned midi_control(Input& input) {
+    if (const auto control = decode_control(input.name())) return *control;
     throw Error(ErrorCode::format, "Expected pitch-bend, pressure or cc0 to cc119");
 }
 
 // A typed value, or a number with its unit that the command resolves against the parameter.
-template<class Edit> Edit parameter_value(Record& record, Edit edit) {
-    const auto text = record.name();
+template<class Edit> Edit parameter_value(Input& input, Edit edit) {
+    std::string text;
+    if (input.record()) {
+        text = input.name();
+    } else {
+        const auto [name, value] = input.next();
+        if (const auto* on = std::get_if<bool>(&value.data)) {
+            edit.value = *on;
+            return edit;
+        }
+        // A bare number is in the unit of the parameter, whose kind is only known when the command applies.
+        if (const auto* number = std::get_if<double>(&value.data)) edit.quantity = ParameterQuantity{*number, {}};
+        else if (const auto whole = exact_integer<std::int64_t>(value)) edit.quantity = ParameterQuantity{static_cast<double>(*whole), {}};
+        else if (const auto* given = std::get_if<std::string>(&value.data)) text = *given;
+        else reject_field(name, "a number, true, false or text such as \"120hz\"", shown(value));
+        if (edit.quantity) return edit;
+    }
     if (auto quantity = decode_quantity(text)) edit.quantity = std::move(quantity);
     else edit.value = decode_parameter(text);
     return edit;
@@ -118,9 +285,21 @@ template<class Edit> Edit parameter_value(Record& record, Edit edit) {
 inline constexpr std::size_t max_record_notes = 128;
 
 // "none" (when allow_none is set) or semicolon-separated start,duration,pitch,velocity 4-tuples.
-std::vector<NoteData> note_list(Record& record, bool allow_none) {
-    const auto token = record.word();
+std::vector<NoteData> note_list(Input& input, bool allow_none) {
     std::vector<NoteData> notes;
+    if (!input.record()) {
+        const auto [name, value] = input.next();
+        const auto& items = rows(name, value, allow_none ? 0 : 1, max_bulk_notes);
+        notes.reserve(items.size());
+        for (const auto& row : items) {
+            const auto index = notes.size();
+            const auto [start, duration, pitch, velocity] = row_values<4>(row, {"start", "duration", "pitch", "velocity"}, 4, name, index);
+            notes.push_back({{row_integer<std::int64_t>(*start, name, "start", index)}, {row_integer<std::int64_t>(*duration, name, "duration", index)},
+                             row_integer<unsigned>(*pitch, name, "pitch", index), row_integer<unsigned>(*velocity, name, "velocity", index)});
+        }
+        return notes;
+    }
+    const auto token = input.word();
     if (token == "none") {
         if (!allow_none) throw Error(ErrorCode::invalid, "Note list must contain at least one note");
         return notes;
@@ -160,10 +339,33 @@ std::vector<NoteData> note_list(Record& record, bool allow_none) {
     return notes;
 }
 
+// Text such as `none` or `amount=f:0.5`, or a table of argument names and values.
+std::string operation_arguments(Input& input) {
+    if (input.record()) return input.name();
+    const auto [name, value] = input.next();
+    if (const auto* text = std::get_if<std::string>(&value.data)) return *text;
+    const auto* fields = std::get_if<ValueMap>(&value.data);
+    const auto* empty = std::get_if<ValueList>(&value.data);
+    if (!fields && !(empty && empty->empty())) reject_field(name, "a table of argument names and values", shown(value));
+    if (!fields || fields->empty()) return "none";
+    std::string text;
+    for (const auto& [argument, item] : *fields) {
+        if (argument.find_first_of(",=") != std::string::npos) reject_field(name, "argument names from discovery", '"' + argument + '"');
+        text += (text.empty() ? "" : ",") + argument + '=';
+        // Numbers go without a type tag: only the operation knows whether the argument is whole or continuous.
+        if (const auto* on = std::get_if<bool>(&item.data)) text += encode_parameter(*on);
+        else if (const auto whole = exact_integer<std::int64_t>(item)) text += std::to_string(*whole);
+        else if (const auto* number = std::get_if<double>(&item.data); number && std::isfinite(*number)) text += encode_parameter(*number).substr(2);
+        else reject_field(name, "numbers, true or false as arguments", shown(item) + " for " + argument);
+    }
+    return text;
+}
+
 struct Operation {
     std::string_view name;
     std::string_view input;
-    Command (*parse)(Record&);
+    std::string_view creates; // The kind of entity whose ID is the main result, or empty.
+    Command (*parse)(Input&);
     std::size_t kind;
 };
 
@@ -174,254 +376,254 @@ consteval std::size_t command_index(std::index_sequence<I...>) {
 }
 
 template<auto Parser>
-consteval Operation operation(std::string_view name, std::string_view input) {
-    using T = std::invoke_result_t<decltype(Parser), Record&>;
-    return {name, input, [](Record& record) -> Command { return Parser(record); },
+consteval Operation operation(std::string_view name, std::string_view input, std::string_view creates = {}) {
+    using T = std::invoke_result_t<decltype(Parser), Input&>;
+    return {name, input, creates, [](Input& fields) -> Command { return Parser(fields); },
             command_index<T>(std::make_index_sequence<std::variant_size_v<Command>>{})};
 }
 
 constexpr std::array operations{
-    operation<[](Record& r) { return SetTempo{r.integer<unsigned>()}; }>("project.set-tempo", "milliBpm:u32"),
-    operation<[](Record& r) { return AddTempoPoint{tick(r), r.integer<unsigned>()}; }>("tempo.add-point", "start:tick milliBpm:u32"),
-    operation<[](Record& r) { return EditTempoPoint{entity<TempoPointId>(r), r.integer<unsigned>()}; }>(
+    operation<[](Input& r) { return SetTempo{r.integer<unsigned>()}; }>("project.set-tempo", "milliBpm:u32"),
+    operation<[](Input& r) { return AddTempoPoint{tick(r), r.integer<unsigned>()}; }>("tempo.add-point", "start:tick milliBpm:u32", "tempoPoint"),
+    operation<[](Input& r) { return EditTempoPoint{entity<TempoPointId>(r), r.integer<unsigned>()}; }>(
         "tempo.edit-point", "point:tempoPointId milliBpm:u32"),
-    operation<[](Record& r) { return MoveTempoPoint{entity<TempoPointId>(r), tick(r)}; }>("tempo.move-point", "point:tempoPointId start:tick"),
-    operation<[](Record& r) { return RemoveTempoPoint{entity<TempoPointId>(r)}; }>("tempo.remove-point", "point:tempoPointId"),
-    operation<[](Record& r) { return SetTempoRamp{entity<TempoPointId>(r), flag(r)}; }>("tempo.set-ramp", "point:tempoPointId ramp:u32"),
-    operation<[](Record& r) { return AddMeterPoint{tick(r), {r.integer<unsigned>(), r.integer<unsigned>()}}; }>(
-        "meter.add-point", "start:tick numerator:u32 denominator:u32"),
-    operation<[](Record& r) { return EditMeterPoint{entity<MeterPointId>(r), {r.integer<unsigned>(), r.integer<unsigned>()}}; }>(
+    operation<[](Input& r) { return MoveTempoPoint{entity<TempoPointId>(r), tick(r)}; }>("tempo.move-point", "point:tempoPointId start:tick"),
+    operation<[](Input& r) { return RemoveTempoPoint{entity<TempoPointId>(r)}; }>("tempo.remove-point", "point:tempoPointId"),
+    operation<[](Input& r) { return SetTempoRamp{entity<TempoPointId>(r), flag(r)}; }>("tempo.set-ramp", "point:tempoPointId ramp:u32"),
+    operation<[](Input& r) { return AddMeterPoint{tick(r), {r.integer<unsigned>(), r.integer<unsigned>()}}; }>(
+        "meter.add-point", "start:tick numerator:u32 denominator:u32", "meterPoint"),
+    operation<[](Input& r) { return EditMeterPoint{entity<MeterPointId>(r), {r.integer<unsigned>(), r.integer<unsigned>()}}; }>(
         "meter.edit-point", "point:meterPointId numerator:u32 denominator:u32"),
-    operation<[](Record& r) { return MoveMeterPoint{entity<MeterPointId>(r), tick(r)}; }>("meter.move-point", "point:meterPointId start:tick"),
-    operation<[](Record& r) { return RemoveMeterPoint{entity<MeterPointId>(r)}; }>("meter.remove-point", "point:meterPointId"),
-    operation<[](Record& r) { return AddTrack{r.name()}; }>("tracks.add", "name:string"),
-    operation<[](Record& r) { return RenameTrack{entity<TrackId>(r), r.name()}; }>("tracks.rename", "track:trackId name:string"),
-    operation<[](Record& r) { return RemoveTrack{entity<TrackId>(r)}; }>("tracks.remove", "track:trackId"),
-    operation<[](Record& r) { return AddClip{entity<TrackId>(r), r.name(), tick(r), tick(r)}; }>("clips.add", "track:trackId name:string start:tick length:tick"),
-    operation<[](Record& r) { return MoveClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>("clips.move", "clip:clipId track:trackId start:tick"),
-    operation<[](Record& r) { return RemoveClip{entity<ClipId>(r)}; }>("clips.remove", "clip:clipId"),
-    operation<[](Record& r) { return AddNote{entity<ClipId>(r), note(r)}; }>("midi.add-note", "clip:clipId start:tick duration:tick pitch:u32 velocity:u32"),
-    operation<[](Record& r) { return AddNotes{entity<ClipId>(r), note_list(r, false)}; }>("midi.add-notes", "clip:clipId notes:noteList"),
-    operation<[](Record& r) { return ReplaceClipNotes{entity<ClipId>(r), note_list(r, true)}; }>("midi.replace-notes", "clip:clipId notes:noteList"),
-    operation<[](Record& r) { return EditNote{entity<NoteId>(r), note(r)}; }>("midi.edit-note", "note:noteId start:tick duration:tick pitch:u32 velocity:u32"),
-    operation<[](Record& r) { return RemoveNote{entity<NoteId>(r)}; }>("midi.remove-note", "note:noteId"),
-    operation<[](Record& r) { return RenameClip{entity<ClipId>(r), r.name()}; }>("clips.rename", "clip:clipId name:string"),
-    operation<[](Record& r) { return ResizeClip{entity<ClipId>(r), tick(r)}; }>("clips.resize", "clip:clipId length:tick"),
-    operation<[](Record& r) { return DuplicateClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>("clips.duplicate", "clip:clipId track:trackId start:tick"),
-    operation<[](Record& r) { return MoveNotes{entity<ClipId>(r), tick(r), r.integer<int>(), note_ids(r)}; }>(
+    operation<[](Input& r) { return MoveMeterPoint{entity<MeterPointId>(r), tick(r)}; }>("meter.move-point", "point:meterPointId start:tick"),
+    operation<[](Input& r) { return RemoveMeterPoint{entity<MeterPointId>(r)}; }>("meter.remove-point", "point:meterPointId"),
+    operation<[](Input& r) { return AddTrack{r.name()}; }>("tracks.add", "name:string", "track"),
+    operation<[](Input& r) { return RenameTrack{entity<TrackId>(r), r.name()}; }>("tracks.rename", "track:trackId name:string"),
+    operation<[](Input& r) { return RemoveTrack{entity<TrackId>(r)}; }>("tracks.remove", "track:trackId"),
+    operation<[](Input& r) { return AddClip{entity<TrackId>(r), r.name(), tick(r), tick(r)}; }>("clips.add", "track:trackId name:string start:tick length:tick", "clip"),
+    operation<[](Input& r) { return MoveClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>("clips.move", "clip:clipId track:trackId start:tick"),
+    operation<[](Input& r) { return RemoveClip{entity<ClipId>(r)}; }>("clips.remove", "clip:clipId"),
+    operation<[](Input& r) { return AddNote{entity<ClipId>(r), note(r)}; }>("midi.add-note", "clip:clipId start:tick duration:tick pitch:u32 velocity:u32", "note"),
+    operation<[](Input& r) { return AddNotes{entity<ClipId>(r), note_list(r, false)}; }>("midi.add-notes", "clip:clipId notes:noteList", "note"),
+    operation<[](Input& r) { return ReplaceClipNotes{entity<ClipId>(r), note_list(r, true)}; }>("midi.replace-notes", "clip:clipId notes:noteList", "note"),
+    operation<[](Input& r) { return EditNote{entity<NoteId>(r), note(r)}; }>("midi.edit-note", "note:noteId start:tick duration:tick pitch:u32 velocity:u32"),
+    operation<[](Input& r) { return RemoveNote{entity<NoteId>(r)}; }>("midi.remove-note", "note:noteId"),
+    operation<[](Input& r) { return RenameClip{entity<ClipId>(r), r.name()}; }>("clips.rename", "clip:clipId name:string"),
+    operation<[](Input& r) { return ResizeClip{entity<ClipId>(r), tick(r)}; }>("clips.resize", "clip:clipId length:tick"),
+    operation<[](Input& r) { return DuplicateClip{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>("clips.duplicate", "clip:clipId track:trackId start:tick", "clip"),
+    operation<[](Input& r) { return MoveNotes{entity<ClipId>(r), tick(r), r.integer<int>(), note_ids(r)}; }>(
         "midi.move-notes", "clip:clipId offset:tick semitones:i32 notes:noteIds"),
-    operation<[](Record& r) { return QuantizeNotes{entity<ClipId>(r), tick(r), note_ids(r)}; }>(
+    operation<[](Input& r) { return QuantizeNotes{entity<ClipId>(r), tick(r), note_ids(r)}; }>(
         "midi.quantize-notes", "clip:clipId step:tick notes:noteIds"),
-    operation<[](Record& r) { return DuplicateNotes{entity<ClipId>(r), note_ids(r)}; }>(
-        "midi.duplicate-notes", "clip:clipId notes:noteIds"),
-    operation<[](Record& r) { return AddSource{r.name(), tick(r)}; }>("sources.add", "name:string length:tick"),
-    operation<[](Record& r) { return RenameSource{entity<SourceId>(r), r.name()}; }>("sources.rename", "source:sourceId name:string"),
-    operation<[](Record& r) { return ResizeSource{entity<SourceId>(r), tick(r)}; }>("sources.resize", "source:sourceId length:tick"),
-    operation<[](Record& r) { return DuplicateSource{entity<SourceId>(r), r.name()}; }>("sources.duplicate", "source:sourceId name:string"),
-    operation<[](Record& r) { return RemoveSource{entity<SourceId>(r)}; }>("sources.remove", "source:sourceId"),
-    operation<[](Record&) { return RemoveUnusedSources{}; }>("sources.remove-unused", ""),
-    operation<[](Record& r) { return PlaceSource{entity<SourceId>(r), entity<TrackId>(r), r.name(), tick(r)}; }>(
-        "clips.place-source", "source:sourceId track:trackId name:string start:tick"),
-    operation<[](Record& r) { return DuplicateLinked{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>(
-        "clips.duplicate-linked", "clip:clipId track:trackId start:tick"),
-    operation<[](Record& r) { return MakeUnique{entity<ClipId>(r)}; }>("clips.make-unique", "clip:clipId"),
-    operation<[](Record& r) { return RebindClip{entity<ClipId>(r), entity<SourceId>(r)}; }>("clips.rebind-source", "clip:clipId source:sourceId"),
-    operation<[](Record& r) { return AddSourceNote{entity<SourceId>(r), note(r)}; }>(
-        "sources.add-note", "source:sourceId start:tick duration:tick pitch:u32 velocity:u32"),
-    operation<[](Record& r) { return AddSourceNotes{entity<SourceId>(r), note_list(r, false)}; }>(
-        "sources.add-notes", "source:sourceId notes:noteList"),
-    operation<[](Record& r) { return ReplaceSourceNotes{entity<SourceId>(r), note_list(r, true)}; }>(
-        "sources.replace-notes", "source:sourceId notes:noteList"),
-    operation<[](Record& r) {
+    operation<[](Input& r) { return DuplicateNotes{entity<ClipId>(r), note_ids(r)}; }>(
+        "midi.duplicate-notes", "clip:clipId notes:noteIds", "note"),
+    operation<[](Input& r) { return AddSource{r.name(), tick(r)}; }>("sources.add", "name:string length:tick", "source"),
+    operation<[](Input& r) { return RenameSource{entity<SourceId>(r), r.name()}; }>("sources.rename", "source:sourceId name:string"),
+    operation<[](Input& r) { return ResizeSource{entity<SourceId>(r), tick(r)}; }>("sources.resize", "source:sourceId length:tick"),
+    operation<[](Input& r) { return DuplicateSource{entity<SourceId>(r), r.name()}; }>("sources.duplicate", "source:sourceId name:string", "source"),
+    operation<[](Input& r) { return RemoveSource{entity<SourceId>(r)}; }>("sources.remove", "source:sourceId"),
+    operation<[](Input&) { return RemoveUnusedSources{}; }>("sources.remove-unused", ""),
+    operation<[](Input& r) { return PlaceSource{entity<SourceId>(r), entity<TrackId>(r), r.name(), tick(r)}; }>(
+        "clips.place-source", "source:sourceId track:trackId name:string start:tick", "clip"),
+    operation<[](Input& r) { return DuplicateLinked{entity<ClipId>(r), entity<TrackId>(r), tick(r)}; }>(
+        "clips.duplicate-linked", "clip:clipId track:trackId start:tick", "clip"),
+    operation<[](Input& r) { return MakeUnique{entity<ClipId>(r)}; }>("clips.make-unique", "clip:clipId", "source"),
+    operation<[](Input& r) { return RebindClip{entity<ClipId>(r), entity<SourceId>(r)}; }>("clips.rebind-source", "clip:clipId source:sourceId"),
+    operation<[](Input& r) { return AddSourceNote{entity<SourceId>(r), note(r)}; }>(
+        "sources.add-note", "source:sourceId start:tick duration:tick pitch:u32 velocity:u32", "note"),
+    operation<[](Input& r) { return AddSourceNotes{entity<SourceId>(r), note_list(r, false)}; }>(
+        "sources.add-notes", "source:sourceId notes:noteList", "note"),
+    operation<[](Input& r) { return ReplaceSourceNotes{entity<SourceId>(r), note_list(r, true)}; }>(
+        "sources.replace-notes", "source:sourceId notes:noteList", "note"),
+    operation<[](Input& r) {
         return automation_points(r, SetSourceControl{entity<SourceId>(r), midi_control(r), {}});
     }>("sources.set-control", "source:sourceId control:string points:automationPoints"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return automation_points(r, ReplaceSourceControlRange{entity<SourceId>(r), midi_control(r), tick(r), tick(r), {}});
     }>("sources.replace-control-range", "source:sourceId control:string start:tick end:tick points:automationPoints"),
-    operation<[](Record& r) { return MoveSourceNotes{entity<SourceId>(r), tick(r), r.integer<int>(), note_ids(r)}; }>(
+    operation<[](Input& r) { return MoveSourceNotes{entity<SourceId>(r), tick(r), r.integer<int>(), note_ids(r)}; }>(
         "sources.move-notes", "source:sourceId offset:tick semitones:i32 notes:noteIds"),
-    operation<[](Record& r) { return QuantizeSourceNotes{entity<SourceId>(r), tick(r), note_ids(r)}; }>(
+    operation<[](Input& r) { return QuantizeSourceNotes{entity<SourceId>(r), tick(r), note_ids(r)}; }>(
         "sources.quantize-notes", "source:sourceId step:tick notes:noteIds"),
-    operation<[](Record& r) { return DuplicateSourceNotes{entity<SourceId>(r), note_ids(r)}; }>(
-        "sources.duplicate-notes", "source:sourceId notes:noteIds"),
-    operation<[](Record& r) { return SetTrackGain{entity<TrackId>(r), r.integer<int>()}; }>(
+    operation<[](Input& r) { return DuplicateSourceNotes{entity<SourceId>(r), note_ids(r)}; }>(
+        "sources.duplicate-notes", "source:sourceId notes:noteIds", "note"),
+    operation<[](Input& r) { return SetTrackGain{entity<TrackId>(r), r.integer<int>()}; }>(
         "tracks.set-gain", "track:trackId gain:i32"),
-    operation<[](Record& r) { return SetTrackPan{entity<TrackId>(r), r.integer<int>()}; }>(
+    operation<[](Input& r) { return SetTrackPan{entity<TrackId>(r), r.integer<int>()}; }>(
         "tracks.set-pan", "track:trackId pan:i32"),
-    operation<[](Record& r) { return SetTrackMute{entity<TrackId>(r), flag(r)}; }>(
+    operation<[](Input& r) { return SetTrackMute{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-mute", "track:trackId mute:u32"),
-    operation<[](Record& r) { return SetTrackSolo{entity<TrackId>(r), flag(r)}; }>(
+    operation<[](Input& r) { return SetTrackSolo{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-solo", "track:trackId solo:u32"),
-    operation<[](Record& r) { return SetMasterGain{r.integer<int>()}; }>("master.set-gain", "gain:i32"),
-    operation<[](Record& r) { return AssignInstrument{entity<TrackId>(r), r.name()}; }>(
+    operation<[](Input& r) { return SetMasterGain{r.integer<int>()}; }>("master.set-gain", "gain:i32"),
+    operation<[](Input& r) { return AssignInstrument{entity<TrackId>(r), r.name()}; }>(
         "devices.assign-instrument", "track:trackId type:string"),
-    operation<[](Record& r) { return RemoveInstrument{entity<TrackId>(r)}; }>(
+    operation<[](Input& r) { return RemoveInstrument{entity<TrackId>(r)}; }>(
         "devices.remove-instrument", "track:trackId"),
-    operation<[](Record& r) { return parameter_value(r, SetDeviceParameter{entity<TrackId>(r), r.name(), {}}); }>(
+    operation<[](Input& r) { return parameter_value(r, SetDeviceParameter{entity<TrackId>(r), r.name(), {}}); }>(
         "devices.set-parameter", "track:trackId parameter:string value:string"),
-    operation<[](Record& r) { return InvokeDeviceOperation{entity<TrackId>(r), r.name(), r.name()}; }>(
+    operation<[](Input& r) { return InvokeDeviceOperation{entity<TrackId>(r), r.name(), operation_arguments(r)}; }>(
         "devices.invoke", "track:trackId operation:string arguments:string"),
-    operation<[](Record& r) { return ResetDeviceParameters{entity<TrackId>(r)}; }>(
+    operation<[](Input& r) { return ResetDeviceParameters{entity<TrackId>(r)}; }>(
         "devices.reset-parameters", "track:trackId"),
-    operation<[](Record& r) { return ApplyDevicePreset{entity<TrackId>(r), r.word()}; }>(
+    operation<[](Input& r) { return ApplyDevicePreset{entity<TrackId>(r), r.word()}; }>(
         "devices.apply-preset", "track:trackId preset:digest"),
-    operation<[](Record& r) { return RenameAudioAsset{entity<AudioAssetId>(r), r.name()}; }>(
+    operation<[](Input& r) { return RenameAudioAsset{entity<AudioAssetId>(r), r.name()}; }>(
         "assets.rename", "asset:audioAssetId name:string"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return SetAssetTempo{entity<AudioAssetId>(r), {r.integer<unsigned>(), r.integer<std::uint64_t>(), r.integer<unsigned>()}};
     }>("assets.set-tempo", "asset:audioAssetId milliBpm:u32 firstBeat:u32 beatsPerBar:u32"),
-    operation<[](Record& r) { return ClearAssetTempo{entity<AudioAssetId>(r)}; }>(
+    operation<[](Input& r) { return ClearAssetTempo{entity<AudioAssetId>(r)}; }>(
         "assets.clear-tempo", "asset:audioAssetId"),
-    operation<[](Record& r) { return RemoveAudioAsset{entity<AudioAssetId>(r)}; }>(
+    operation<[](Input& r) { return RemoveAudioAsset{entity<AudioAssetId>(r)}; }>(
         "assets.remove", "asset:audioAssetId"),
-    operation<[](Record& r) { return BindDeviceAudio{entity<TrackId>(r), r.name(), entity<AudioAssetId>(r)}; }>(
+    operation<[](Input& r) { return BindDeviceAudio{entity<TrackId>(r), r.name(), entity<AudioAssetId>(r)}; }>(
         "devices.bind-audio", "track:trackId binding:string asset:audioAssetId"),
-    operation<[](Record& r) { return AddPattern{r.name(), tick(r)}; }>("patterns.add", "name:string length:tick"),
-    operation<[](Record& r) { return RenamePattern{entity<PatternId>(r), r.name()}; }>(
+    operation<[](Input& r) { return AddPattern{r.name(), tick(r)}; }>("patterns.add", "name:string length:tick", "pattern"),
+    operation<[](Input& r) { return RenamePattern{entity<PatternId>(r), r.name()}; }>(
         "patterns.rename", "pattern:patternId name:string"),
-    operation<[](Record& r) { return ResizePattern{entity<PatternId>(r), tick(r)}; }>(
+    operation<[](Input& r) { return ResizePattern{entity<PatternId>(r), tick(r)}; }>(
         "patterns.resize", "pattern:patternId length:tick"),
-    operation<[](Record& r) { return DuplicatePattern{entity<PatternId>(r), r.name()}; }>(
-        "patterns.duplicate", "pattern:patternId name:string"),
-    operation<[](Record& r) { return RemovePattern{entity<PatternId>(r)}; }>("patterns.remove", "pattern:patternId"),
-    operation<[](Record& r) { return AddPatternLane{entity<PatternId>(r), entity<TrackId>(r), r.name(), entity<SourceId>(r)}; }>(
-        "pattern-lanes.add", "pattern:patternId track:trackId name:string source:sourceId"),
-    operation<[](Record& r) { return RenamePatternLane{entity<PatternId>(r), entity<PatternLaneId>(r), r.name()}; }>(
+    operation<[](Input& r) { return DuplicatePattern{entity<PatternId>(r), r.name()}; }>(
+        "patterns.duplicate", "pattern:patternId name:string", "pattern"),
+    operation<[](Input& r) { return RemovePattern{entity<PatternId>(r)}; }>("patterns.remove", "pattern:patternId"),
+    operation<[](Input& r) { return AddPatternLane{entity<PatternId>(r), entity<TrackId>(r), r.name(), entity<SourceId>(r)}; }>(
+        "pattern-lanes.add", "pattern:patternId track:trackId name:string source:sourceId", "patternLane"),
+    operation<[](Input& r) { return RenamePatternLane{entity<PatternId>(r), entity<PatternLaneId>(r), r.name()}; }>(
         "pattern-lanes.rename", "pattern:patternId lane:patternLaneId name:string"),
-    operation<[](Record& r) { return BindPatternLane{entity<PatternId>(r), entity<PatternLaneId>(r), entity<TrackId>(r)}; }>(
+    operation<[](Input& r) { return BindPatternLane{entity<PatternId>(r), entity<PatternLaneId>(r), entity<TrackId>(r)}; }>(
         "pattern-lanes.bind-track", "pattern:patternId lane:patternLaneId track:trackId"),
-    operation<[](Record& r) { return ReorderPatternLane{entity<PatternId>(r), entity<PatternLaneId>(r), r.integer<std::size_t>()}; }>(
+    operation<[](Input& r) { return ReorderPatternLane{entity<PatternId>(r), entity<PatternLaneId>(r), r.integer<std::size_t>()}; }>(
         "pattern-lanes.reorder", "pattern:patternId lane:patternLaneId position:u32"),
-    operation<[](Record& r) { return RemovePatternLane{entity<PatternId>(r), entity<PatternLaneId>(r)}; }>(
+    operation<[](Input& r) { return RemovePatternLane{entity<PatternId>(r), entity<PatternLaneId>(r)}; }>(
         "pattern-lanes.remove", "pattern:patternId lane:patternLaneId"),
-    operation<[](Record& r) { return PlacePattern{entity<PatternId>(r), tick(r)}; }>(
-        "pattern-placements.add", "pattern:patternId start:tick"),
-    operation<[](Record& r) { return MovePatternPlacement{entity<PatternPlacementId>(r), tick(r)}; }>(
+    operation<[](Input& r) { return PlacePattern{entity<PatternId>(r), tick(r)}; }>(
+        "pattern-placements.add", "pattern:patternId start:tick", "patternPlacement"),
+    operation<[](Input& r) { return MovePatternPlacement{entity<PatternPlacementId>(r), tick(r)}; }>(
         "pattern-placements.move", "placement:patternPlacementId start:tick"),
-    operation<[](Record& r) { return DuplicatePatternPlacement{entity<PatternPlacementId>(r), tick(r), flag(r)}; }>(
-        "pattern-placements.duplicate", "placement:patternPlacementId start:tick independent:u32"),
-    operation<[](Record& r) { return MakePatternUnique{entity<PatternPlacementId>(r)}; }>(
-        "pattern-placements.make-unique", "placement:patternPlacementId"),
-    operation<[](Record& r) { return RemovePatternPlacement{entity<PatternPlacementId>(r)}; }>(
+    operation<[](Input& r) { return DuplicatePatternPlacement{entity<PatternPlacementId>(r), tick(r), flag(r)}; }>(
+        "pattern-placements.duplicate", "placement:patternPlacementId start:tick independent:u32", "patternPlacement"),
+    operation<[](Input& r) { return MakePatternUnique{entity<PatternPlacementId>(r)}; }>(
+        "pattern-placements.make-unique", "placement:patternPlacementId", "pattern"),
+    operation<[](Input& r) { return RemovePatternPlacement{entity<PatternPlacementId>(r)}; }>(
         "pattern-placements.remove", "placement:patternPlacementId"),
-    operation<[](Record& r) { return AddChildTrack{entity<TrackId>(r), r.name()}; }>(
-        "tracks.add-child", "parent:trackId name:string"),
-    operation<[](Record& r) { return SetTrackParent{entity<TrackId>(r), entity<TrackId>(r)}; }>(
+    operation<[](Input& r) { return AddChildTrack{entity<TrackId>(r), r.name()}; }>(
+        "tracks.add-child", "parent:trackId name:string", "track"),
+    operation<[](Input& r) { return SetTrackParent{entity<TrackId>(r), entity<TrackId>(r)}; }>(
         "tracks.set-parent", "track:trackId parent:trackId"),
-    operation<[](Record& r) { return SetTrackAudio{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r)}; }>(
-        "tracks.set-audio", "track:trackId asset:audioAssetId start:tick"),
-    operation<[](Record& r) { return MoveTrack{entity<TrackId>(r), entity<TrackId>(r), r.integer<std::size_t>()}; }>(
+    operation<[](Input& r) { return SetTrackAudio{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r)}; }>(
+        "tracks.set-audio", "track:trackId asset:audioAssetId start:tick", "audioRegion"),
+    operation<[](Input& r) { return MoveTrack{entity<TrackId>(r), entity<TrackId>(r), r.integer<std::size_t>()}; }>(
         "tracks.move", "track:trackId parent:trackId position:u32"),
-    operation<[](Record& r) { return SplitClip{entity<ClipId>(r), tick(r)}; }>("clips.split", "clip:clipId at:tick"),
-    operation<[](Record& r) {
+    operation<[](Input& r) { return SplitClip{entity<ClipId>(r), tick(r)}; }>("clips.split", "clip:clipId at:tick", "clip"),
+    operation<[](Input& r) {
         return AddAudioRegion{entity<TrackId>(r), entity<AudioAssetId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
-    }>("audio-regions.add", "track:trackId asset:audioAssetId start:tick offset:u32 frames:u32"),
-    operation<[](Record& r) { return MoveAudioRegion{entity<AudioRegionId>(r), entity<TrackId>(r), tick(r)}; }>(
+    }>("audio-regions.add", "track:trackId asset:audioAssetId start:tick offset:u32 frames:u32", "audioRegion"),
+    operation<[](Input& r) { return MoveAudioRegion{entity<AudioRegionId>(r), entity<TrackId>(r), tick(r)}; }>(
         "audio-regions.move", "region:audioRegionId track:trackId start:tick"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return TrimAudioRegion{entity<AudioRegionId>(r), tick(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
     }>("audio-regions.trim", "region:audioRegionId start:tick offset:u32 frames:u32"),
-    operation<[](Record& r) { return SplitAudioRegion{entity<AudioRegionId>(r), tick(r)}; }>(
-        "audio-regions.split", "region:audioRegionId at:tick"),
-    operation<[](Record& r) { return RemoveAudioRegion{entity<AudioRegionId>(r)}; }>(
+    operation<[](Input& r) { return SplitAudioRegion{entity<AudioRegionId>(r), tick(r)}; }>(
+        "audio-regions.split", "region:audioRegionId at:tick", "audioRegion"),
+    operation<[](Input& r) { return RemoveAudioRegion{entity<AudioRegionId>(r)}; }>(
         "audio-regions.remove", "region:audioRegionId"),
-    operation<[](Record& r) { return AddGroup{r.name()}; }>(
-        "groups.add", "name:string"),
-    operation<[](Record& r) { return RemoveGroup{entity<GroupId>(r)}; }>(
+    operation<[](Input& r) { return AddGroup{r.name()}; }>(
+        "groups.add", "name:string", "group"),
+    operation<[](Input& r) { return RemoveGroup{entity<GroupId>(r)}; }>(
         "groups.remove", "group:groupId"),
-    operation<[](Record& r) { return SetGroupGain{entity<GroupId>(r), r.integer<int>()}; }>(
+    operation<[](Input& r) { return SetGroupGain{entity<GroupId>(r), r.integer<int>()}; }>(
         "groups.set-gain", "group:groupId gain:i32"),
-    operation<[](Record& r) { return SetOutput{entity<TrackId>(r), entity<GroupId>(r)}; }>(
+    operation<[](Input& r) { return SetOutput{entity<TrackId>(r), entity<GroupId>(r)}; }>(
         "routing.output", "track:trackId destination:groupId"),
-    operation<[](Record& r) { return SetSend{entity<TrackId>(r), entity<GroupId>(r), r.integer<int>()}; }>(
-        "routing.send", "track:trackId destination:groupId gain:i32"),
-    operation<[](Record& r) { return AddSend{entity<TrackId>(r), entity<GroupId>(r), r.integer<int>(), flag(r)}; }>(
-        "routing.add-send", "track:trackId destination:groupId gain:i32 pre:u32"),
-    operation<[](Record& r) { return RemoveSend{entity<SendId>(r)}; }>("routing.remove-send", "send:sendId"),
-    operation<[](Record& r) { return SetSendGain{entity<SendId>(r), r.integer<int>()}; }>(
+    operation<[](Input& r) { return SetSend{entity<TrackId>(r), entity<GroupId>(r), r.integer<int>()}; }>(
+        "routing.send", "track:trackId destination:groupId gain:i32", "send"),
+    operation<[](Input& r) { return AddSend{entity<TrackId>(r), entity<GroupId>(r), r.integer<int>(), flag(r)}; }>(
+        "routing.add-send", "track:trackId destination:groupId gain:i32 pre:u32", "send"),
+    operation<[](Input& r) { return RemoveSend{entity<SendId>(r)}; }>("routing.remove-send", "send:sendId"),
+    operation<[](Input& r) { return SetSendGain{entity<SendId>(r), r.integer<int>()}; }>(
         "routing.set-send-gain", "send:sendId gain:i32"),
-    operation<[](Record& r) { return SetSendDestination{entity<SendId>(r), entity<GroupId>(r)}; }>(
+    operation<[](Input& r) { return SetSendDestination{entity<SendId>(r), entity<GroupId>(r)}; }>(
         "routing.set-send-destination", "send:sendId destination:groupId"),
-    operation<[](Record& r) { return SetSendPre{entity<SendId>(r), flag(r)}; }>(
+    operation<[](Input& r) { return SetSendPre{entity<SendId>(r), flag(r)}; }>(
         "routing.set-send-pre", "send:sendId pre:u32"),
-    operation<[](Record& r) { return SetSendEnabled{entity<SendId>(r), flag(r)}; }>(
+    operation<[](Input& r) { return SetSendEnabled{entity<SendId>(r), flag(r)}; }>(
         "routing.set-send-enabled", "send:sendId enabled:u32"),
-    operation<[](Record& r) { return AddInsert{r.integer<std::uint64_t>(), r.name(), r.integer<int>()}; }>(
-        "inserts.add", "channel:channelId type:string value:i32"),
-    operation<[](Record& r) { return RemoveInsert{r.integer<std::uint64_t>(), entity<SlotId>(r)}; }>(
+    operation<[](Input& r) { return AddInsert{r.integer<std::uint64_t>(), r.name(), r.integer<int>()}; }>(
+        "inserts.add", "channel:channelId type:string value:i32", "slot"),
+    operation<[](Input& r) { return RemoveInsert{r.integer<std::uint64_t>(), entity<SlotId>(r)}; }>(
         "inserts.remove", "channel:channelId slot:slotId"),
-    operation<[](Record& r) { return MoveInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<unsigned>()}; }>(
+    operation<[](Input& r) { return MoveInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<unsigned>()}; }>(
         "inserts.move", "channel:channelId slot:slotId position:u32"),
-    operation<[](Record& r) { return BypassInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), flag(r)}; }>(
+    operation<[](Input& r) { return BypassInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), flag(r)}; }>(
         "inserts.bypass", "channel:channelId slot:slotId bypass:u32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return SetInsertKey{r.integer<std::uint64_t>(), entity<SlotId>(r), {r.integer<std::uint64_t>(), flag(r)}};
     }>("inserts.set-key", "channel:channelId slot:slotId source:channelId pre:u32"),
-    operation<[](Record& r) { return SetInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<int>()}; }>(
+    operation<[](Input& r) { return SetInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<int>()}; }>(
         "inserts.set", "channel:channelId slot:slotId value:i32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return parameter_value(r, SetInsertParameter{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), {}});
     }>("inserts.set-parameter", "channel:channelId slot:slotId parameter:string value:string"),
-    operation<[](Record& r) { return ApplyInsertPreset{r.integer<std::uint64_t>(), entity<SlotId>(r), r.word()}; }>(
+    operation<[](Input& r) { return ApplyInsertPreset{r.integer<std::uint64_t>(), entity<SlotId>(r), r.word()}; }>(
         "inserts.apply-preset", "channel:channelId slot:slotId preset:digest"),
     // API-010 (ADR-036): provider-declared mutations, named by the operation IDs discovery lists per device type.
-    operation<[](Record& r) {
-        return InvokeInsertOperation{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), r.name()};
+    operation<[](Input& r) {
+        return InvokeInsertOperation{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), operation_arguments(r)};
     }>("inserts.invoke", "channel:channelId slot:slotId operation:string arguments:string"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return automation_points(r, SetAutomation{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), {}});
     }>("automation.set", "channel:channelId slot:slotId parameter:string points:automationPoints"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return automation_points(r, AddAutomationPoints{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), {}}, false);
     }>("automation.add-points", "channel:channelId slot:slotId parameter:string points:automationPoints"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return automation_points(r, ReplaceAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r), {}});
     }>("automation.replace-range", "channel:channelId slot:slotId parameter:string start:tick end:tick points:automationPoints"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return RepeatAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r),
                                      r.integer<std::uint32_t>()};
     }>("automation.repeat-range", "channel:channelId slot:slotId parameter:string start:tick end:tick times:u32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return RemoveAutomationRange{r.integer<std::uint64_t>(), {r.integer<std::uint64_t>()}, r.name(), tick(r), tick(r)};
     }>("automation.remove-range", "channel:channelId slot:slotId parameter:string start:tick end:tick"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return SetRegionFades{entity<AudioRegionId>(r), r.integer<std::uint64_t>(), r.integer<std::uint64_t>()};
     }>("audio-regions.set-fades", "region:audioRegionId fadeIn:u32 fadeOut:u32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return SetRegionProperties{entity<AudioRegionId>(r), r.integer<int>(), flag(r), flag(r), r.integer<std::uint32_t>()};
     }>("audio-regions.set-properties", "region:audioRegionId gain:i32 muted:u32 reversed:u32 colour:u32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return SetRegionTimePitch{entity<AudioRegionId>(r), r.integer<std::uint32_t>(), r.integer<int>()};
     }>("audio-regions.set-time-pitch", "region:audioRegionId stretch:u32 pitch:i32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return SetRegionSpeed{entity<AudioRegionId>(r), r.integer<int>()};
     }>("audio-regions.set-speed", "region:audioRegionId pitch:i32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return SetRegionGroup{entity<AudioRegionId>(r), r.integer<std::uint32_t>()};
     }>("audio-regions.set-group", "region:audioRegionId group:u32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return SetTakeGain{entity<AudioRegionId>(r), r.integer<int>()};
     }>("audio-regions.set-take-gain", "region:audioRegionId gain:i32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return AddTake{entity<AudioRegionId>(r), entity<AudioAssetId>(r), r.integer<std::uint64_t>(), flag(r)};
     }>("audio-regions.add-take", "region:audioRegionId asset:audioAssetId offset:u32 select:u32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return SelectTake{entity<AudioRegionId>(r), r.integer<std::uint32_t>()};
     }>("audio-regions.select-take", "region:audioRegionId index:u32"),
-    operation<[](Record& r) {
+    operation<[](Input& r) {
         return RemoveTake{entity<AudioRegionId>(r), r.integer<std::uint32_t>(), flag(r)};
     }>("audio-regions.remove-take", "region:audioRegionId index:u32 others:u32"),
-    operation<[](Record& r) { return GlueAudioRegions{id_list<AudioRegionId>(r)}; }>(
-        "audio-regions.glue", "regions:audioRegionIds"),
-    operation<[](Record& r) { return AddMarker{r.name(), tick(r), tick(r)}; }>(
-        "markers.add", "name:string start:tick length:tick"),
-    operation<[](Record& r) { return RenameMarker{entity<MarkerId>(r), r.name()}; }>(
+    operation<[](Input& r) { return GlueAudioRegions{id_list<AudioRegionId>(r)}; }>(
+        "audio-regions.glue", "regions:audioRegionIds", "audioRegion"),
+    operation<[](Input& r) { return AddMarker{r.name(), tick(r), tick(r)}; }>(
+        "markers.add", "name:string start:tick length:tick", "marker"),
+    operation<[](Input& r) { return RenameMarker{entity<MarkerId>(r), r.name()}; }>(
         "markers.rename", "marker:markerId name:string"),
-    operation<[](Record& r) { return MoveMarker{entity<MarkerId>(r), tick(r)}; }>(
+    operation<[](Input& r) { return MoveMarker{entity<MarkerId>(r), tick(r)}; }>(
         "markers.move", "marker:markerId start:tick"),
-    operation<[](Record& r) { return ResizeMarker{entity<MarkerId>(r), tick(r)}; }>(
+    operation<[](Input& r) { return ResizeMarker{entity<MarkerId>(r), tick(r)}; }>(
         "markers.resize", "marker:markerId length:tick"),
-    operation<[](Record& r) { return RemoveMarker{entity<MarkerId>(r)}; }>("markers.remove", "marker:markerId"),
+    operation<[](Input& r) { return RemoveMarker{entity<MarkerId>(r)}; }>("markers.remove", "marker:markerId"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
@@ -614,7 +816,8 @@ Command read_command(const std::string& line, std::size_t index) {
         std::optional<Command> command;
         if (op != operations.end()) {
             input = op->input;
-            command = op->parse(record);
+            Input fields(record);
+            command = op->parse(fields);
         } else {
             const auto aliases = legacy::device_operations();
             const auto alias = std::ranges::find(aliases, name, &legacy::Operation::name);
@@ -654,10 +857,9 @@ std::vector<std::string_view> record_words(std::string_view line) {
     return words;
 }
 
-// Everything one command created, by the kind of ID.
-struct CreatedIds { std::vector<std::uint64_t> entities, sources, timing, assets; };
+using CreatedIds = Candidate::Created;
 
-const std::vector<std::uint64_t>& ids_for(const CreatedIds& ids, std::string_view type) {
+const std::vector<std::uint64_t>& ids_for(const CreatedIds& ids, std::string_view type) noexcept {
     if (type.starts_with("source")) return ids.sources;
     if (type.starts_with("tempoPoint") || type.starts_with("meterPoint")) return ids.timing;
     if (type.starts_with("audioAsset")) return ids.assets;
@@ -672,6 +874,45 @@ std::vector<Command> read_batch(std::istream& stream) {
     for (std::string line; read_command_record(stream, line, commands.size());)
         commands.push_back(read_command(line, commands.size()));
     return commands;
+}
+
+std::vector<OperationInfo> operation_list() {
+    std::vector<OperationInfo> list;
+    for (const auto& op : operations) list.push_back({op.name, op.input, op.creates});
+    return list;
+}
+
+Command read_command(std::string_view operation, const ValueMap& fields) {
+    const std::string name(operation);
+    const auto op = std::ranges::find(operations, operation, &Operation::name);
+    if (op == operations.end()) throw Error(ErrorCode::format, "Unknown operation", {0, name, {}, {}, {}});
+    for (const auto& field : fields) {
+        std::string known;
+        bool found = false;
+        for (std::string_view rest = op->input; !rest.empty() && !found;) {
+            const auto key = rest.substr(0, rest.find(':'));
+            found = key == field.first;
+            known += (known.empty() ? "" : ", ") + std::string(key);
+            const auto space = rest.find(' ');
+            rest = space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
+        }
+        if (!found)
+            throw Error(ErrorCode::format, "Unknown field " + field.first, {0, name, field.first, shown(field.second), known.empty() ? "no fields" : known});
+    }
+    try {
+        Input input(op->input, fields);
+        return op->parse(input);
+    } catch (const Error& error) {
+        auto where = error.fault.value_or(CommandFault{});
+        where.operation = name;
+        throw Error(error.code, error.what(), std::move(where));
+    }
+}
+
+std::uint64_t main_created(std::string_view creates, const Candidate::Created& created) noexcept {
+    if (creates.empty()) return 0;
+    const auto& ids = ids_for(created, creates);
+    return ids.empty() ? 0 : ids.front();
 }
 
 bool valid_batch_name(std::string_view name) noexcept {
@@ -796,12 +1037,13 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     stream << "{\"apiVersion\":" << api_version << ",\"ticksPerQuarter\":" << ticks_per_quarter
            << ",\"maxBatch\":" << max_batch << ",\"maxRecordBytes\":" << max_record_bytes << ",\"commands\":[\n";
     bool first = true;
-    const auto emit = [&](std::string_view name, std::string_view input, auto fields) {
+    const auto emit = [&](std::string_view name, std::string_view input, std::string_view creates, auto fields) {
         if (!first) stream << ",\n";
         first = false;
         stream << "  {\"name\":\"" << name << "\",\"input\":\"" << input
                << "\",\"permission\":\"project.write\",\"fields\":";
         fields();
+        if (!creates.empty()) stream << ",\"creates\":\"" << creates << '"';
         stream << ",\"output\":\"snapshot and created IDs\",\"history\":\"one step per changed batch\""
                   ",\"errors\":[\"format\",\"missing\",\"invalid\",\"limit\",\"conflict\"]}";
     };
@@ -820,12 +1062,12 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
             if (profile == Discovery::legacy || profile == Discovery::timing) break;
             if (profile == Discovery::production)
                 for (const auto& alias : legacy::device_operations())
-                    emit(alias.name, alias.fields, [&] { legacy::write_device_fields(stream, alias.name); });
+                    emit(alias.name, alias.fields, {}, [&] { legacy::write_device_fields(stream, alias.name); });
         }
         if (op.name.starts_with("devices.") && profile != Discovery::devices && !assets) continue;
         if (op.name.starts_with("assets.") && !assets) continue;
         if (op.name == "devices.bind-audio" && !assets) continue;
-        emit(op.name, op.input, [&] { write_fields(stream, op.input, op.name); });
+        emit(op.name, op.input, op.creates, [&] { write_fields(stream, op.input, op.name); });
     }
     stream << "\n]";
     if (profile == Discovery::production) {

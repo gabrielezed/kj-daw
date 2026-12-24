@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <unordered_set>
 
 namespace kj::script {
@@ -46,6 +47,10 @@ void Writer::value(const Value& value) {
         void operator()(std::monostate) const { to.nil(); }
         void operator()(bool item) const { to.boolean(item); }
         void operator()(std::int64_t item) const { to.integer(item); }
+        void operator()(std::uint64_t item) const {
+            if (item > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) throw ProtocolError("A number is too large");
+            to.integer(static_cast<std::int64_t>(item));
+        }
         void operator()(double item) const { to.number(item); }
         void operator()(const std::string& item) const { to.text(item); }
         void operator()(const List& items) const {

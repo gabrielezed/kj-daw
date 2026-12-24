@@ -17,7 +17,7 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | audio | project, signal, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
 | reference_sine, poly_synth, sampler, wave_synth, drive, mix, equalizer, compressor, limiter, multiband, distortion | device_contracts; sampler also signal | Independent production instrument and effect descriptions, validation and processing |
 | application_devices | device_contracts, reference_sine, poly_synth, sampler, wave_synth, drive, mix, equalizer, compressor, limiter, multiband, distortion | Explicit static product catalog |
-| script_protocol | C++ standard library | Frame codec between KJ and `kj-script`, compiled into both |
+| script_protocol | foundation, headers only | Frame codec between KJ and `kj-script`, compiled into both |
 | scripting | script_protocol, foundation, platform, Threads | One script run: process, deadlines, checked calls and result |
 | kj-script (separate process) | pinned Lua, script_protocol sources | Lua state, library allowlist, memory and time limits. No KJ library |
 | headless | api, persistence, media, audio, application_devices | Process composition, arguments and exit status |

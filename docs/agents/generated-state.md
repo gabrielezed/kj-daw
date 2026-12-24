@@ -26,25 +26,27 @@ Older profiles stay for older clients. New clients use the widest.
 
 ## Operations in `discover-routing`
 
+An arrow names the entity whose ID is the main result.
+
 - **assets**: clear-tempo, remove, rename, set-tempo
-- **audio-regions**: add, add-take, glue, move, remove, remove-take, select-take, set-fades, set-group, set-properties, set-speed, set-take-gain, set-time-pitch, split, trim
+- **audio-regions**: add → audioRegion, add-take, glue → audioRegion, move, remove, remove-take, select-take, set-fades, set-group, set-properties, set-speed, set-take-gain, set-time-pitch, split → audioRegion, trim
 - **automation**: add-points, remove-range, repeat-range, replace-range, set
-- **clips**: add, duplicate, duplicate-linked, make-unique, move, place-source, rebind-source, remove, rename, resize, split
+- **clips**: add → clip, duplicate → clip, duplicate-linked → clip, make-unique → source, move, place-source → clip, rebind-source, remove, rename, resize, split → clip
 - **devices**: apply-preset, assign-instrument, bind-audio, invoke, remove-instrument, reset-parameters, set-parameter
-- **groups**: add, remove, set-gain
-- **inserts**: add, apply-preset, bypass, invoke, move, remove, set, set-key, set-parameter
-- **markers**: add, move, remove, rename, resize
+- **groups**: add → group, remove, set-gain
+- **inserts**: add → slot, apply-preset, bypass, invoke, move, remove, set, set-key, set-parameter
+- **markers**: add → marker, move, remove, rename, resize
 - **master**: set-gain
-- **meter**: add-point, edit-point, move-point, remove-point
-- **midi**: add-note, add-notes, duplicate-notes, edit-note, move-notes, quantize-notes, remove-note, replace-notes
-- **pattern-lanes**: add, bind-track, remove, rename, reorder
-- **pattern-placements**: add, duplicate, make-unique, move, remove
-- **patterns**: add, duplicate, remove, rename, resize
+- **meter**: add-point → meterPoint, edit-point, move-point, remove-point
+- **midi**: add-note → note, add-notes → note, duplicate-notes → note, edit-note, move-notes, quantize-notes, remove-note, replace-notes → note
+- **pattern-lanes**: add → patternLane, bind-track, remove, rename, reorder
+- **pattern-placements**: add → patternPlacement, duplicate → patternPlacement, make-unique → pattern, move, remove
+- **patterns**: add → pattern, duplicate → pattern, remove, rename, resize
 - **project**: set-tempo
-- **routing**: add-send, output, remove-send, send, set-send-destination, set-send-enabled, set-send-gain, set-send-pre
-- **sources**: add, add-note, add-notes, duplicate, duplicate-notes, move-notes, quantize-notes, remove, remove-unused, rename, replace-control-range, replace-notes, resize, set-control
-- **tempo**: add-point, edit-point, move-point, remove-point, set-ramp
-- **tracks**: add, add-child, move, remove, rename, set-audio, set-gain, set-mute, set-pan, set-parent, set-solo
+- **routing**: add-send → send, output, remove-send, send → send, set-send-destination, set-send-enabled, set-send-gain, set-send-pre
+- **sources**: add → source, add-note → note, add-notes → note, duplicate → source, duplicate-notes → note, move-notes, quantize-notes, remove, remove-unused, rename, replace-control-range, replace-notes → note, resize, set-control
+- **tempo**: add-point → tempoPoint, edit-point, move-point, remove-point, set-ramp
+- **tracks**: add → track, add-child → track, move, remove, rename, set-audio → audioRegion, set-gain, set-mute, set-pan, set-parent, set-solo
 
 Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, `markers.list`, `patterns.list`, `pattern-lanes.list`, `pattern-placements.list`, `clips.list-ordinary`.
 

@@ -4,6 +4,7 @@
 #include <kj/asset_media.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
+#include <kj/value.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -347,5 +348,245 @@ TEST_CASE("Published ranges match what every operation accepts", "[contract][cov
             }
         }
     }
+}
+
+// The typed fields of a text record, as a client with real numbers and tables sends them.
+ValueMap typed_fields(std::string_view declaration, const std::vector<std::string>& record) {
+    const auto whole = [](std::string_view text) {
+        std::int64_t value{};
+        REQUIRE(std::from_chars(text.data(), text.data() + text.size(), value).ec == std::errc{});
+        return value;
+    };
+    const auto split = [](const std::string& text, char at) {
+        std::vector<std::string> parts;
+        std::istringstream input(text);
+        for (std::string part; std::getline(input, part, at);) parts.push_back(part);
+        return parts;
+    };
+    ValueMap fields;
+    std::istringstream input{std::string(declaration)};
+    std::size_t next = 0;
+    for (std::string field; input >> field; ++next) {
+        const auto colon = field.find(':');
+        const auto type = field.substr(colon + 1);
+        auto text = record.at(next);
+        if (text.front() == '"') text = text.substr(1, text.size() - 2);
+        Value value;
+        if (type == "string" || type == "digest") value.data = text;
+        else if (type == "parameterValue") value.data = text.starts_with("f:") ? Value{whole(std::string_view(text).substr(2))}.data : Value{text}.data;
+        else if (type == "noteList") {
+            ValueList notes;
+            for (const auto& note : split(text, ';')) {
+                ValueMap row;
+                const auto parts = split(note, ',');
+                constexpr std::array names{"start", "duration", "pitch", "velocity"};
+                for (std::size_t i = 0; i < names.size(); ++i) row.emplace_back(names[i], Value{whole(parts.at(i))});
+                notes.push_back({std::move(row)});
+            }
+            value.data = std::move(notes);
+        } else if (type == "automationPoints") {
+            ValueList points;
+            for (const auto& point : split(text, ',')) {
+                const auto parts = split(point, ':');
+                points.push_back({ValueList{{whole(parts.at(0))}, {whole(parts.at(1))}}});
+            }
+            value.data = std::move(points);
+        } else if (type.ends_with("Ids")) {
+            ValueList ids;
+            for (const auto& id : split(text, ',')) ids.push_back({static_cast<std::uint64_t>(whole(id))});
+            value.data = std::move(ids);
+        } else {
+            value.data = whole(text);
+        }
+        fields.emplace_back(field.substr(0, colon), std::move(value));
+    }
+    REQUIRE(next == record.size());
+    return fields;
+}
+
+std::vector<std::string> filled(const Fixture& fixture, const std::string& sample) {
+    auto text = sample;
+    for (const auto& [name, id] : fixture.ids)
+        for (auto at = text.find('{' + name + '}'); at != std::string::npos; at = text.find('{' + name + '}'))
+            text.replace(at, name.size() + 2, id);
+    return words(text);
+}
+
+template<class Call>
+Error error_of(Call&& call) {
+    try { call(); } catch (const Error& error) { return error; }
+    FAIL("No error");
+    throw std::logic_error("unreachable");
+}
+
+TEST_CASE("Every operation reads typed fields like a text record and declares what it creates", "[contract][coverage]") {
+    Fixture fixture;
+    const auto base = fixture.session.snapshot();
+    for (const auto& operation : operation_list()) {
+        INFO(operation.name);
+        const auto sample = samples.find(std::string(operation.name));
+        REQUIRE(sample != samples.end());
+        const auto fields = typed_fields(operation.input, filled(fixture, sample->second));
+        std::vector<Command> commands, text;
+        if (const auto before = preparation.find(sample->first); before != preparation.end()) commands = fixture.read(before->second);
+        text = commands;
+        text.push_back(fixture.read(sample->first + ' ' + sample->second).front());
+
+        Candidate candidate(base, fixture.devices, application_media_services());
+        for (const auto& command : commands) candidate.apply(command);
+        const auto created = candidate.apply(read_command(operation.name, fields));
+        const auto expected = fixture.session.preview(base.revision, text);
+        CHECK(candidate.result().state.project->operator==(*expected.state.project));
+        CHECK(candidate.result().created == expected.created);
+
+        // The declared kind and the IDs agree. A send level only creates the send when there is none.
+        const auto& [entities, sources, timing, assets] = created;
+        const bool any = !entities.empty() || !sources.empty() || !timing.empty() || !assets.empty();
+        if (operation.name == "routing.send") CHECK((!any && operation.creates == "send")); // This track has one already.
+        else if (operation.creates.empty()) CHECK_FALSE(any);
+        else CHECK(main_created(operation.creates, created) != 0);
+
+        auto extra = fields;
+        extra.emplace_back("nonsense", Value{true});
+        const auto unknown = error_of([&] { static_cast<void>(read_command(operation.name, extra)); });
+        REQUIRE(unknown.fault);
+        CHECK(unknown.fault->operation == operation.name);
+        CHECK(unknown.fault->field == "nonsense");
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            auto missing = fields;
+            missing.erase(missing.begin() + static_cast<std::ptrdiff_t>(i));
+            auto wrong = fields;
+            wrong[i].second = {ValueMap{{"unexpected", {true}}}};
+            for (const auto& bad : {missing, wrong}) {
+                if (&bad != &missing && fields[i].first == "arguments") continue; // A table of arguments is valid here.
+                const auto error = error_of([&] { static_cast<void>(read_command(operation.name, bad)); });
+                REQUIRE(error.fault);
+                CHECK(error.fault->operation == operation.name);
+                CHECK(error.fault->field == fields[i].first);
+            }
+        }
+    }
+}
+
+TEST_CASE("A candidate gives the project and the IDs of one batch", "[contract]") {
+    Fixture fixture;
+    const auto base = fixture.session.snapshot();
+    Candidate candidate(base, fixture.devices, application_media_services());
+    CHECK(candidate.result().state.revision == base.revision);
+    std::size_t refused = 0;
+    std::vector<std::uint64_t> entities;
+    for (const auto& [name, sample] : samples) { // Later samples can refer to entities that earlier ones removed.
+        INFO(name);
+        const auto command = fixture.read(name + ' ' + sample).front();
+        const auto before = candidate.project();
+        const auto count = candidate.commands().size();
+        std::vector<std::uint64_t> created;
+        try {
+            created = candidate.apply(command).entities;
+            entities.insert(entities.end(), created.begin(), created.end());
+        } catch (const Error&) {
+            ++refused;
+            CHECK(candidate.project() == before);
+            CHECK(candidate.commands().size() == count);
+            continue;
+        }
+        CHECK(candidate.commands().size() == count + 1);
+        std::optional<EditResult> batch;
+        try { batch = fixture.session.preview(base.revision, candidate.commands()); } catch (const Error&) {}
+        if (batch) {
+            CHECK(candidate.project() == *batch->state.project);
+            CHECK_NOTHROW(candidate.check());
+        } else {
+            // A commit would refuse this state, so go on without the command.
+            CHECK_THROWS_AS(candidate.check(), Error);
+            const std::vector<Command> kept(candidate.commands().begin(), candidate.commands().end() - 1);
+            entities.resize(entities.size() - created.size());
+            candidate = Candidate(base, fixture.devices, application_media_services());
+            for (const auto& earlier : kept) candidate.apply(earlier);
+            CHECK(candidate.project() == before);
+        }
+    }
+    CHECK(refused > 0);
+    CHECK(candidate.commands().size() > 60);
+    CHECK(*fixture.session.snapshot().project == *base.project); // The session never saw any of it.
+    const auto expected = candidate.result();
+    const auto committed = fixture.session.commit(base.revision, candidate.commands());
+    CHECK(*committed.state.project == *expected.state.project);
+    std::vector<std::uint64_t> ids;
+    for (const auto& id : committed.created) ids.push_back(id);
+    CHECK(ids == entities);
+}
+
+TEST_CASE("A candidate keeps the limits of its caller", "[contract]") {
+    Session session{Project{"Limits", 120'000, 1, {}}};
+    const auto add = [] { return read_command("tracks.add", {{"name", {std::string("Track")}}}); };
+    Candidate commands(session.snapshot(), empty_device_catalog, no_media_services, {10, 2});
+    commands.apply(add());
+    commands.apply(add());
+    CHECK(error_of([&] { commands.apply(add()); }).code == ErrorCode::limit);
+    CHECK(commands.project().tracks.size() == 2);
+    Candidate created(session.snapshot(), empty_device_catalog, no_media_services, {1, 10});
+    created.apply(add());
+    CHECK(error_of([&] { created.apply(add()); }).code == ErrorCode::limit);
+    CHECK(created.project().tracks.size() == 1);
+    // A transaction may be longer than a text batch when its caller says so.
+    std::vector<Command> many(max_batch + 1, SetTempo{100'000});
+    CHECK_THROWS_AS(session.preview(0, many), Error);
+    CHECK_NOTHROW(session.preview(0, many, {many.size(), many.size()}));
+}
+
+TEST_CASE("Typed fields accept what a script naturally writes", "[contract]") {
+    Fixture fixture;
+    const auto number = [&](const char* name) { return Value{static_cast<std::uint64_t>(std::stoull(fixture.ids.at(name)))}; };
+    const auto preview = [&](std::string_view name, const ValueMap& fields) {
+        const std::array commands{read_command(name, fields)};
+        return fixture.session.preview(fixture.session.snapshot().revision, commands).state.project;
+    };
+    const auto level = [&](Value value) {
+        const auto project = preview("devices.set-parameter", {{"track", number("track")}, {"parameter", {std::string("level")}}, {"value", std::move(value)}});
+        return std::get<double>(*device_value(project->tracks.front().instrument, "level"));
+    };
+    CHECK(level({std::int64_t{-3}}) == -3.0);
+    CHECK(level({-3.0}) == -3.0);
+    CHECK(level({std::string("-3dB")}) == -3.0);
+    CHECK_THROWS_AS(level({true}), Error);
+    CHECK_THROWS_AS(level({1000.0}), Error);
+    CHECK_THROWS_AS(level({std::numeric_limits<double>::quiet_NaN()}), Error);
+
+    // Rows by position, by name and as a query returns them, with whole floats from a division.
+    const auto notes = [&](Value row) {
+        return preview("midi.replace-notes", {{"clip", number("clip")}, {"notes", {ValueList{std::move(row)}}}})->sources.front().notes.front().data;
+    };
+    const NoteData expected{{120}, {240}, 60, 100};
+    CHECK(notes({ValueList{{std::int64_t{120}}, {240.0}, {std::int64_t{60}}, {std::int64_t{100}}}}) == expected);
+    CHECK(notes({ValueMap{{"id", {std::uint64_t{9}}}, {"velocity", {std::int64_t{100}}}, {"start", {120.0}}, {"duration", {std::int64_t{240}}}, {"pitch", {std::int64_t{60}}}}}) == expected);
+    CHECK_THROWS_AS(notes({ValueList{{0.5}, {240.0}, {std::int64_t{60}}, {std::int64_t{100}}}}), Error);
+    CHECK_THROWS_AS(notes({ValueList{{std::int64_t{0}}, {std::int64_t{240}}}}), Error);
+    CHECK(preview("midi.replace-notes", {{"clip", number("clip")}, {"notes", {ValueMap{}}}})->sources.front().notes.empty()); // An empty Lua table has no kind.
+
+    // The first ID of a split is the new clip, not a copied note.
+    const auto split = read_command("clips.split", {{"clip", number("clip")}, {"at", {std::int64_t{600}}}});
+    Candidate candidate(fixture.session.snapshot(), fixture.devices, application_media_services());
+    const auto id = main_created("clip", candidate.apply(split));
+    const auto& clips = candidate.project().tracks.front().clips;
+    const auto found = std::ranges::find(clips, id, [](const auto& clip) { return clip.id.value; });
+    REQUIRE(found != clips.end());
+    CHECK(found->start.value == 600);
+
+    // A device edited and removed in one batch, and a read between two edits that are only valid together.
+    CHECK_NOTHROW(fixture.session.preview(fixture.session.snapshot().revision, fixture.read("devices.set-parameter {track} \"level\" \"f:-3\"\ndevices.remove-instrument {track}")));
+
+    candidate.apply(fixture.read("inserts.add {track} \"kj.multiband\" 0").front());
+    const auto slot = std::to_string(candidate.project().tracks.front().inserts.back().id.value);
+    const auto edge = [&](const char* value) { candidate.apply(fixture.read("inserts.set-parameter {track} " + slot + ' ' + value).front()); };
+    edge("\"b1-high\" \"f:50\"");
+    edge("\"b1-low\" \"f:2000\"");
+    CHECK(*device_value(candidate.project().tracks.front().inserts.back().state, "b1-low") == ParameterValue{2000.0});
+    CHECK_THROWS_AS(candidate.check(), Error);
+    edge("\"b1-high\" \"f:8000\"");
+    CHECK_NOTHROW(candidate.check());
+
+    const auto unknown = error_of([] { static_cast<void>(read_command("tracks.fly", {})); });
+    CHECK(unknown.fault->operation == "tracks.fly");
 }
 } // namespace

@@ -72,7 +72,7 @@ $justified = [ordered]@{
 }
 $apiSource = Get-Content -Raw -LiteralPath (Join-Path $root 'modules/api/api.cpp')
 $operationOf = @{}
-foreach ($match in [regex]::Matches($apiSource, '(?s)operation<\[\]\(Record& r\)\s*\{(.*?)\}>\(\s*"([a-z.-]+)"')) {
+foreach ($match in [regex]::Matches($apiSource, '(?s)operation<\[\]\(Input& r\)\s*\{(.*?)\}>\(\s*"([a-z.-]+)"')) {
     $type = [regex]::Match($match.Groups[1].Value, 'return\s+(?:\w+\(r, )?(\w+)\s*\{')
     if (!$type.Success) { throw "Cannot find the command type of operation $($match.Groups[2].Value)" }
     if (!$operationOf.ContainsKey($type.Groups[1].Value)) { $operationOf[$type.Groups[1].Value] = [Collections.Generic.List[string]]::new() }
@@ -124,9 +124,16 @@ foreach ($entry in $catalogs.GetEnumerator()) {
 $lines.Add('')
 $lines.Add("## Operations in ``$($widest.Key)``")
 $lines.Add('')
+$lines.Add('An arrow names the entity whose ID is the main result.')
+$lines.Add('')
+$creates = @{}
+foreach ($command in $widest.Value.commands) { if ($command.creates) { $creates[$command.name] = $command.creates } }
 $groups = $widest.Value.commands | ForEach-Object { $_.name } | Group-Object { ($_ -split '\.', 2)[0] } | Sort-Object Name
 foreach ($group in $groups) {
-    $names = $group.Group | ForEach-Object { ($_ -split '\.', 2)[1] } | Sort-Object
+    $names = $group.Group | Sort-Object | ForEach-Object {
+        $name = ($_ -split '\.', 2)[1]
+        if ($creates.ContainsKey($_)) { "$name → $($creates[$_])" } else { $name }
+    }
     $lines.Add("- **$($group.Name)**: $($names -join ', ')")
 }
 $lines.Add('')

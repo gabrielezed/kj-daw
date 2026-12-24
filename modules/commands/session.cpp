@@ -80,10 +80,19 @@ struct Apply {
             pending_inserts.emplace_back(channel, slot);
     }
     // Applies each touched device's provider rules once, to its final state in the batch.
-    void finish() {
+    // Applies the rules between parameters that wait for the end of a batch. A reader in the middle of one keeps a device
+    // that breaks them as it is.
+    void finish(bool reading = false) {
+        const auto complete = [&](auto& state, auto&& effective) {
+            try {
+                state = effective(state);
+            } catch (const Error&) {
+                if (!reading) throw;
+            }
+        };
         for (const auto track : pending_instruments)
-            if (const auto found = std::ranges::find(project.tracks, track, &Track::id); found != project.tracks.end())
-                found->instrument = devices.effective(found->instrument);
+            if (const auto found = std::ranges::find(project.tracks, track, &Track::id); found != project.tracks.end() && !audio_only(found->instrument))
+                complete(found->instrument, [&](const DeviceState& state) { return devices.effective(state); });
         for (const auto& [channel, slot] : pending_inserts) {
             auto* inserts = channel == 0 ? &project.master_inserts : nullptr;
             for (auto& group : project.groups) if (group.id.value == channel) inserts = &group.inserts;
@@ -92,7 +101,8 @@ struct Apply {
                     inserts = &found->inserts;
             if (!inserts) continue;
             const auto insert = std::ranges::find(*inserts, slot, &Insert::id);
-            if (insert != inserts->end() && !insert->state.type.empty()) insert->state = devices.effective_effect(insert->state);
+            if (insert != inserts->end() && !insert->state.type.empty())
+                complete(insert->state, [&](const DeviceState& state) { return devices.effective_effect(state); });
         }
     }
 
@@ -358,6 +368,7 @@ struct Apply {
         auto& owner = clips(cmd.clip);
         auto& clip = get(owner, cmd.clip);
         const auto cut = cmd.at.value - clip.start.value;
+        const auto first = static_cast<std::ptrdiff_t>(created.size());
         if (cut <= 0 || cut >= clip.length.value) throw Error(ErrorCode::invalid, "Split position must be inside the clip");
         const auto original = clip.source;
         auto left = source(original);
@@ -398,6 +409,8 @@ struct Apply {
         target.length = {cut};
         auto tail = target;
         tail.id = {allocate()};
+        // The first ID a command creates is its main result, before the notes that moved with it.
+        std::rotate(created.begin() + first, created.end() - 1, created.end());
         tail.start.value += cut;
         tail.length = {source(right_id).length};
         tail.source = right_id;
@@ -1389,51 +1402,151 @@ void Session::check_base(Revision base) const {
     if (base == std::numeric_limits<Revision>::max()) throw Error(ErrorCode::limit, "Revision space exhausted");
 }
 
-EditResult Session::prepare(std::span<const Command> commands, std::size_t creation_limit) const {
-    if (commands.empty() || commands.size() > max_batch) throw Error(ErrorCode::limit, "Invalid batch size");
-    auto candidate = std::make_shared<Project>(*state_.project);
+namespace {
+// One transaction in progress. Session and Candidate share it, so both leave the same project.
+struct Draft {
+    Draft(const Project& base, const DeviceCatalog& devices, const MediaServices& media, std::size_t creation_limit)
+        : project(std::make_shared<Project>(base)),
+          apply{*project, devices, media, created, created_sources, created_timing, created_assets, creation_limit} {
+        upgrade_effects(*project, devices);
+    }
+    Draft(const Draft&) = delete;
+    Draft& operator=(const Draft&) = delete;
+
+    static bool sorted(const Project& project) {
+        return std::ranges::is_sorted(project.tempos, {}, &TempoPoint::start) && std::ranges::is_sorted(project.meters, {}, &MeterPoint::start) &&
+               std::ranges::is_sorted(project.markers, {}, marker_order);
+    }
+    static std::pair<Tick, MarkerId> marker_order(const Marker& marker) { return {marker.start, marker.id}; }
+    // The state after a batch: device rules applied once and timing in order.
+    static void settle(Apply& apply, bool reading = false) {
+        apply.finish(reading);
+        std::ranges::sort(apply.project.tempos, {}, &TempoPoint::start);
+        std::ranges::sort(apply.project.meters, {}, &MeterPoint::start);
+        std::ranges::sort(apply.project.markers, {}, marker_order);
+    }
+    bool settled() const { return apply.pending_instruments.empty() && apply.pending_inserts.empty() && sorted(*project); }
+    // A settled copy. The draft goes on unsettled, as it would inside a batch.
+    std::shared_ptr<Project> settled_copy(bool reading = false) const {
+        auto copy = std::make_shared<Project>(*project);
+        auto ids = created;
+        auto sources = created_sources;
+        auto timing = created_timing;
+        auto assets = created_assets;
+        Apply last{*copy, apply.devices, apply.media, ids, sources, timing, assets, apply.creation_limit,
+                   apply.pending_instruments, apply.pending_inserts};
+        settle(last, reading);
+        return copy;
+    }
+
+    std::shared_ptr<Project> project;
     std::vector<std::uint64_t> created;
     std::vector<SourceId> created_sources;
     std::vector<std::uint64_t> created_timing;
     std::vector<AudioAssetId> created_assets;
-    upgrade_effects(*candidate, devices_);
-    Apply apply{*candidate, devices_, media_, created, created_sources, created_timing, created_assets, creation_limit};
+    Apply apply;
+};
+
+// Validates a settled project and compares it with its base.
+EditResult conclude(const Snapshot& base, std::shared_ptr<Project> candidate, std::vector<std::uint64_t> created,
+                    std::vector<SourceId> sources, std::vector<std::uint64_t> timing, std::vector<AudioAssetId> assets) {
+    validate(*candidate);
+    const bool solo_changed = std::ranges::any_of(candidate->tracks, [&](const Track& track) {
+        const auto before = std::ranges::find(base.project->tracks, track.id, &Track::id);
+        return track.mix.solo != (before != base.project->tracks.end() && before->mix.solo);
+    });
+    if (same_music(*candidate, *base.project) && std::ranges::equal(candidate->assets, base.project->assets,
+        {}, &AudioAsset::content, &AudioAsset::content)) {
+        if (!solo_changed) return {base, {}};
+        // Only what the musician listens to changed: the music is still this revision.
+        return {{base.revision, std::move(candidate)}, {}, {}, {}, {}, true};
+    }
+    return {{base.revision + 1, std::move(candidate)}, std::move(created), std::move(sources), std::move(timing), std::move(assets), solo_changed};
+}
+} // namespace
+
+struct Candidate::Draft : kj::Draft {
+    using kj::Draft::Draft;
+};
+
+Candidate::Candidate(Snapshot base, const DeviceCatalog& devices, const MediaServices& media, BatchLimits limits)
+    : base_(std::move(base)), devices_(&devices), media_(&media), limits_(limits) {
+    restart();
+}
+Candidate::~Candidate() = default;
+Candidate::Candidate(Candidate&&) noexcept = default;
+Candidate& Candidate::operator=(Candidate&&) noexcept = default;
+
+void Candidate::restart() {
+    draft_ = std::make_unique<Draft>(*base_.project, *devices_, *media_, limits_.created);
+    for (const auto& command : commands_) std::visit(draft_->apply, command);
+    settled_.reset();
+}
+
+Candidate::Created Candidate::apply(Command command) {
+    if (commands_.size() >= limits_.commands) throw Error(ErrorCode::limit, "Too many operations in one transaction");
+    auto& draft = *draft_;
+    const auto entities = draft.created.size(), sources = draft.created_sources.size(), timing = draft.created_timing.size(),
+               assets = draft.created_assets.size();
+    commands_.push_back(std::move(command));
+    try {
+        std::visit(draft.apply, commands_.back());
+    } catch (...) {
+        commands_.pop_back();
+        restart(); // The command can have changed part of the draft.
+        throw;
+    }
+    settled_.reset();
+    const auto added = [](const auto& all, std::size_t from) {
+        std::vector<std::uint64_t> ids;
+        for (auto i = from; i < all.size(); ++i) {
+            if constexpr (requires { all[i].value; }) ids.push_back(all[i].value);
+            else ids.push_back(all[i]);
+        }
+        return ids;
+    };
+    return {added(draft.created, entities), added(draft.created_sources, sources), added(draft.created_timing, timing),
+            added(draft.created_assets, assets)};
+}
+
+const Project& Candidate::project() {
+    if (draft_->settled()) return *draft_->project;
+    if (!settled_) settled_ = draft_->settled_copy(true);
+    return *settled_;
+}
+
+void Candidate::check() const { validate(*draft_->settled_copy()); }
+
+EditResult Candidate::result() const {
+    if (commands_.empty()) return {base_, {}};
+    return conclude(base_, draft_->settled_copy(), draft_->created, draft_->created_sources, draft_->created_timing, draft_->created_assets);
+}
+
+EditResult Session::prepare(std::span<const Command> commands, BatchLimits limits) const {
+    if (commands.empty() || commands.size() > limits.commands) throw Error(ErrorCode::limit, "Invalid batch size");
+    Draft draft(*state_.project, devices_, media_, limits.created);
     for (std::size_t i = 0; i < commands.size(); ++i) {
         try {
-            std::visit(apply, commands[i]);
+            std::visit(draft.apply, commands[i]);
         } catch (const Error& error) {
             throw Error(error.code, error.what(), {i, {}, {}, {}, {}});
         }
     }
-    apply.finish();
-    std::ranges::sort(candidate->tempos, {}, &TempoPoint::start);
-    std::ranges::sort(candidate->meters, {}, &MeterPoint::start);
-    std::ranges::sort(candidate->markers, {}, [](const Marker& marker) { return std::pair{marker.start, marker.id}; });
-    validate(*candidate);
-    const bool solo_changed = std::ranges::any_of(candidate->tracks, [&](const Track& track) {
-        const auto before = std::ranges::find(state_.project->tracks, track.id, &Track::id);
-        return track.mix.solo != (before != state_.project->tracks.end() && before->mix.solo);
-    });
-    if (same_music(*candidate, *state_.project) && std::ranges::equal(candidate->assets, state_.project->assets,
-        {}, &AudioAsset::content, &AudioAsset::content)) {
-        if (!solo_changed) return {state_, {}};
-        // Only what the musician listens to changed: the music is still this revision.
-        return {{state_.revision, std::move(candidate)}, {}, {}, {}, {}, true};
-    }
-    return {{state_.revision + 1, std::move(candidate)}, std::move(created),
-            std::move(created_sources), std::move(created_timing), std::move(created_assets), solo_changed};
+    Draft::settle(draft.apply);
+    return conclude(state_, std::move(draft.project), std::move(draft.created), std::move(draft.created_sources),
+                    std::move(draft.created_timing), std::move(draft.created_assets));
 }
 
-EditResult Session::preview(Revision base, std::span<const Command> commands, std::size_t creation_limit) const {
+EditResult Session::preview(Revision base, std::span<const Command> commands, BatchLimits limits) const {
     const std::scoped_lock lock(mutex_);
     check_base(base);
-    return prepare(commands, creation_limit);
+    return prepare(commands, limits);
 }
 
-EditResult Session::commit(Revision base, std::span<const Command> commands, std::size_t creation_limit) {
+EditResult Session::commit(Revision base, std::span<const Command> commands, BatchLimits limits) {
     const std::scoped_lock lock(mutex_);
     check_base(base);
-    auto result = prepare(commands, creation_limit);
+    auto result = prepare(commands, limits);
     if (result.state.revision == state_.revision) {
         state_ = result.state; // At most Solo differs.
         return result;
@@ -1468,13 +1581,13 @@ void Session::remember(Steps& steps, std::shared_ptr<const Project> project, std
     }
 }
 
-EditResult Session::commit(Revision base, std::span<const Command> commands, std::size_t creation_limit,
+EditResult Session::commit(Revision base, std::span<const Command> commands, BatchLimits limits,
                            const HistoryStep& step) {
     if (!step.owner || step.name.size() > max_step_name_bytes || !valid_name(step.name))
         throw Error(ErrorCode::invalid, "A step name needs 1 to 64 UTF-8 bytes without control characters");
     const std::scoped_lock lock(mutex_);
     check_base(base);
-    auto result = prepare(commands, creation_limit);
+    auto result = prepare(commands, limits);
     if (result.state.revision == state_.revision) {
         state_ = result.state; // At most Solo differs.
         return result;
@@ -1495,10 +1608,10 @@ std::string Session::step_name(bool redo) const {
     return steps.empty() ? std::string{} : steps.back().name;
 }
 
-EditResult Session::amend(Revision base, std::span<const Command> commands, std::size_t creation_limit) {
+EditResult Session::amend(Revision base, std::span<const Command> commands, BatchLimits limits) {
     const std::scoped_lock lock(mutex_);
     check_base(base);
-    auto result = prepare(commands, creation_limit);
+    auto result = prepare(commands, limits);
     if (result.state.revision == state_.revision) {
         state_ = result.state; // At most Solo differs.
         return result;

@@ -1,12 +1,12 @@
 #pragma once
 
+#include <kj/value.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <variant>
 #include <vector>
 
 // The private protocol between KJ and one kj-script process. Both ends are built from the same source, but KJ treats the
@@ -38,15 +38,9 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-struct Value;
-using List = std::vector<Value>;
-using Record = std::vector<std::pair<std::string, Value>>; // Unique names, in the order received.
-
-// An empty Lua table has no visible kind and arrives as an empty list.
-struct Value {
-    std::variant<std::monostate, bool, std::int64_t, double, std::string, List, Record> data;
-    bool operator==(const Value&) const = default;
-};
+// An empty Lua table has no visible kind and arrives as an empty list. Unsigned integers arrive as signed ones.
+using List = ValueList;
+using Record = ValueMap;
 
 struct Failure {
     std::string code{}, message{}, operation{}, field{}, expected{}, received{};

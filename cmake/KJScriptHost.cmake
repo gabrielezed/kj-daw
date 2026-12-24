@@ -1,4 +1,4 @@
-# kj-script: Lua, the frame codec and nothing else. No kj library is linked, and the C++ runtime is static, so the
+# kj-script: Lua, the frame codec and nothing else. No kj library is linked: kj/value.hpp is only a header. The C++ runtime is static, so the
 # program runs from any folder with an empty environment.
 include(FetchContent)
 find_package(Git REQUIRED)
@@ -25,7 +25,7 @@ target_include_directories(kj_lua SYSTEM PUBLIC "${KJ_LUA_SOURCE}")
 target_compile_features(kj_lua PUBLIC cxx_std_20)
 
 add_executable(kj-script apps/script-host/main.cpp apps/script-host/runtime.cpp modules/script_protocol/script_frames.cpp)
-target_include_directories(kj-script PRIVATE modules/script_protocol/include)
+target_include_directories(kj-script PRIVATE modules/script_protocol/include modules/foundation/include)
 target_link_libraries(kj-script PRIVATE kj_lua)
 kj_configure(kj-script)
 

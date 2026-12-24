@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/session.hpp>
+#include <kj/value.hpp>
 
 #include <functional>
 #include <iosfwd>
@@ -39,6 +40,16 @@ inline constexpr HistoryOperation history_operations[]{
 };
 
 std::vector<Command> read_batch(std::istream& stream);
+// Every registered operation. `input` declares the fields as space-separated name:type pairs. `creates` is the kind of
+// entity whose ID is the main result, such as "clip" for a field of type clipId, or empty.
+struct OperationInfo { std::string_view name, input, creates; };
+std::vector<OperationInfo> operation_list();
+// The same operation from typed fields, for clients without text records. Whole floats count as integers, flags are
+// booleans or 0 and 1, notes and automation points are rows by position or by name, and a device value is a number in the
+// unit of its parameter, a boolean or text such as "120hz". Missing, unknown and mistyped fields are errors with a fault.
+Command read_command(std::string_view operation, const ValueMap& fields);
+// The main result of an applied operation, or zero.
+std::uint64_t main_created(std::string_view creates, const Candidate::Created&) noexcept;
 // ADR-059: a record such as `$lead = tracks.add "Lead"` names what it creates, and later ID fields take `$lead`.
 // The field's type picks the ID, so one name serves for a clip and for its source.
 using BatchNames = std::map<std::string, std::uint64_t>;

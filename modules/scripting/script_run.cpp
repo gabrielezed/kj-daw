@@ -213,6 +213,7 @@ std::string json_text(const Value& value) {
         void operator()(std::monostate) { text += "null"; }
         void operator()(bool item) { text += item ? "true" : "false"; }
         void operator()(std::int64_t item) { text += std::to_string(item); }
+        void operator()(std::uint64_t item) { text += std::to_string(item); }
         void operator()(double item) {
             if (!std::isfinite(item)) throw Error(ErrorCode::format, "JSON has no infinite or undefined numbers");
             std::array<char, 32> digits{};
