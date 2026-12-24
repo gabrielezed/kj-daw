@@ -42,6 +42,7 @@ struct WaveExportOptions {
     WaveTail tail{WaveTail::automatic};
     int silence_db{wave_silence_default_db};  // Trim threshold in dBFS.
     bool measure{};                           // Adds loudness and true peak to the result.
+    bool solo{};                              // Exports only what Solo leaves audible. Off, Solo is ignored (ADR-073).
     bool operator==(const WaveExportOptions&) const = default;
 };
 

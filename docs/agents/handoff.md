@@ -1,6 +1,6 @@
 # Handoff
 
-Replace entries when they finish. Keep owner projects, listening archives and builds. Every push uploads a `KJ-windows-x64-release` CI artifact for owner testing.
+Replace entries when they finish. Keep owner projects, listening archives and identified builds. Every push uploads a `KJ-windows-x64-release` CI artifact.
 
 ## In flight
 
@@ -9,23 +9,23 @@ Replace entries when they finish. Keep owner projects, listening archives and bu
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY. API-010 to API-012 done, API-008 VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md) implemented. Next: owner listening, recorded voices.
 - **AUTO-002 and MIDI-004** instrument automation and MIDI controls ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)) implemented. Next: owner listening, then MIDI files in live and MCP.
-- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented. Next: use in a real agent session.
+- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented. Next: real agent use.
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: owner listening, then lengths that follow the tempo.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
-- **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Next: owner check: dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
+- **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Next: check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
 - **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-007.
 
 ## Next candidates
 
 - SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
-- **#179** [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md): owner check.
+- **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
 - **Bug issues** #124, #140, #155, #180, #183 to #186: fixed. Next: owner checks on Windows: alerts, MCP tools, tails, slices, large plug-ins (#150).
-- **#128** plug-in folders: owner check.
+- **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **MIX-008** [Distortion](../engineering/native-distortion.md) (#192): listening, CPU at 8x.
-- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): implemented. Next: owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
+- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): Next: owner reviews the [panel](../decisions/0068-dedicated-device-panels.md).
 
 ## Owner checks still open
 

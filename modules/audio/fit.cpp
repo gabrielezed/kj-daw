@@ -54,13 +54,12 @@ Project alone(Project project, AudioRegionId id) {
     return project;
 }
 
-// Everything else, or the chosen tracks as if they were soloed.
+// Everything else, or the chosen tracks as if they were soloed. The musician's own Solo does not count (ADR-073).
 Project without(Project project, AudioRegionId id, std::span<const TrackId> base) {
     Track* owner{};
     const auto* item = &item_of(project, id, &owner);
     owner->regions.erase(owner->regions.begin() + (item - owner->regions.data()));
-    if (!base.empty())
-        for (auto& track : project.tracks) track.mix.solo = std::ranges::find(base, track.id) != base.end();
+    for (auto& track : project.tracks) track.mix.solo = std::ranges::find(base, track.id) != base.end();
     return project;
 }
 
@@ -345,8 +344,8 @@ Project fit_preview(const Project& project, AudioRegionId id, const FitReport::C
     item.muted = false;
     item.fade_in = std::min(item.fade_in, played_frames(item));
     item.fade_out = std::min(item.fade_out, played_frames(item) - item.fade_in);
-    if (!base.empty())
-        for (auto& track : result.tracks) track.mix.solo = track.id == owner->id || std::ranges::find(base, track.id) != base.end();
+    for (auto& track : result.tracks)
+        track.mix.solo = !base.empty() && (track.id == owner->id || std::ranges::find(base, track.id) != base.end());
     return result;
 }
 

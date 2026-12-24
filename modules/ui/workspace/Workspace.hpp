@@ -11,8 +11,10 @@
 #include "Mixer.hpp"
 #include "FxChain.hpp"
 #include "AssetLibrary.hpp"
+#include "AudioRenderPanel.hpp"
 #include "PluginFolders.hpp"
 #include "RenderPanel.hpp"
+#include "SettingsPanel.hpp"
 #include "Versions.hpp"
 #include "../core/RecentFiles.hpp"
 #include "../core/Splash.hpp"
@@ -26,7 +28,7 @@
 namespace kj::ui {
 
 enum Action {
-    new_project = 1, open_project, save, save_as, render_window,
+    new_project = 1, open_project, save, save_as, render_window, render_to_audio,
     undo, redo, select_all, copy_notes, paste_notes, duplicate, delete_selection, quantize_notes,
     add_track, inspector_view, piano_view, dark_theme, devices, play, stop, zoom_in, zoom_out, about,
     live_enable, live_review, live_review_import, live_review_file, live_revoke, live_disable, recover_project,
@@ -38,7 +40,7 @@ enum Action {
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
-    clear_recent,
+    clear_recent, settings_view,
     recent_project = 2000 // And the ones after it, one per entry of the list.
 };
 
@@ -70,6 +72,8 @@ public:
     void verify_export_close(Project, WaveDestination);
     bool capture(const juce::File& folder);
     void verify_project_files(const juce::File& run);
+    void verify_settings(const juce::File& run);
+    void verify_audio_settings(const juce::File& run);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);
     bool verify_channel_rack(const juce::File& folder);
@@ -230,14 +234,26 @@ private:
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window, render_view, folders_window;
+    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window, render_view, audio_render_view;
     RenderPanel* render_panel{}; // Lives in render_view while it is open.
-    PluginFolders* folders_panel{}; // Lives in folders_window while it is open.
-    void show_plugin_folders();
     RenderSettings render_settings;
+    SettingsPanel* settings_panel{}; // Lives in settings_window while it is open.
+    juce::String settings_section; // The section opened last.
     void show_render();
     void refresh_render();
     void start_render();
+    // RENDER-001 Render to Audio. The panel lives in audio_render_view while it is open.
+    AudioRenderPanel* audio_render_panel{};
+    AudioRenderSettings audio_render_settings;
+    void show_audio_render(std::uint64_t channel, bool items);
+    void refresh_audio_render();
+    void start_audio_render();
+    // Null while another render or export runs. Throws when the request cannot be rendered.
+    std::shared_ptr<AudioRenderTask> run_audio_render(std::shared_ptr<const Project>, ChannelRenderRequest, RenderPlacement,
+                                                      bool requested_by_client);
+    void finish_audio_render(std::shared_ptr<AudioRenderTask>);
+    void begin_export_progress(const char* cancel_label);
+    void end_export_progress();
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
     VersionsPanel* versions_panel{};
     bool keep_track_layout{};
@@ -298,13 +314,14 @@ private:
             host.browser_width = std::clamp(start + e.getDistanceFromDragStartX(), 248, 420);
             host.resized();
         }
-        void mouseDoubleClick(const juce::MouseEvent&) override { host.browser_width = 256; host.resized(); }
+        void mouseDoubleClick(const juce::MouseEvent&) override { host.browser_width = default_browser_width; host.resized(); }
     private:
         Workspace& host;
         int start{};
     };
     BrowserDivider divider{*this};
-    int browser_width{256};
+    static constexpr int default_browser_width = 256, default_editor_height = 285, default_dock_height = 360, default_rack_height = 320;
+    int browser_width{default_browser_width};
     Splitter splitter, dock_splitter{"Resize docked mixer"};
     class RackWindow final : public juce::DocumentWindow {
     public:
@@ -335,6 +352,7 @@ private:
     juce::ProgressBar export_progress{export_fraction};
     std::unique_ptr<juce::FileChooser> chooser;
     std::shared_ptr<WaveExportTask> active_export;
+    std::shared_ptr<AudioRenderTask> active_render; // Shares export_job and the progress row with exports.
     std::function<void()> close_after_export;
     std::jthread export_job;
     std::jthread asset_job;
@@ -366,7 +384,7 @@ private:
     bool show_assets{};
     bool show_mixer{};
     bool dock_mixer{};
-    int dock_height{360};
+    int dock_height{default_dock_height};
     juce::ComboBox layout_choice;
     void apply_layout(int preset);
     bool show_rack{};
@@ -375,10 +393,10 @@ private:
     juce::TextButton production_button{"Production"}, mixing{"Mixing"}, instruments_button{"Instruments"},
         rack_button{"Rack"}, notes_button{"Notes"};
     juce::Label project_title, playback_target;
-    int lower_height{285};
+    int lower_height{default_editor_height};
     // UX-006: the Piano Roll opens large and the docked mixer steps aside until it closes.
     bool piano_open{};
-    int rack_height{320};
+    int rack_height{default_rack_height};
     bool rack_positioned{};
     std::uint64_t current_generation{};
     Revision layout_revision{~Revision{}};
@@ -425,7 +443,10 @@ private:
     void update_export_progress();
     void choose_assets(AudioAssetId restore = {}, std::optional<Tick> drop = {});
     void import_assets(juce::Array<juce::File>, AudioAssetId, std::uint64_t generation, Revision base, std::optional<Tick> drop = {});
-    void audio_settings();
+    void show_settings(const juce::String& section);
+    void set_dark(bool);
+    void set_preview_automation(bool);
+    void reset_layout();
     void edit_time_selection(int action);
     void remember_audio_device();
     void show_properties(juce::Point<int> anchor);

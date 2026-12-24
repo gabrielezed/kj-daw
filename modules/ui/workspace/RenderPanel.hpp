@@ -70,7 +70,9 @@ public:
     static constexpr int panel_width = 660, panel_height = 630, tracks_width = 290;
 
     RenderPanel(Theme& appearance, RenderSettings initial)
-        : settings(std::move(initial)), theme(appearance), back(appearance), dither(appearance), tracks(*this), display(*this) {
+        : settings(std::move(initial)), theme(appearance), back(appearance),
+          solo(appearance, "SOLO ONLY", "Renders only what Solo leaves audible. Otherwise Solo is for listening and the file holds every track"),
+          dither(appearance), tracks(*this), display(*this) {
         setTitle("Render");
         addAndMakeVisible(back);
         const auto choose = [this](Bank& bank, std::initializer_list<std::pair<const char*, const char*>> items,
@@ -122,6 +124,8 @@ public:
                 changed();
             }
         };
+        solo.setTitle("Apply Solo");
+        solo.onClick = [this] { settings.options.solo = !settings.options.solo; changed(); };
         dither.setTitle("Dither");
         dither.setTooltip("Adds very quiet noise that hides rounding in quiet passages. For 16-bit and 24-bit files");
         dither.onClick = [this] { settings.options.dither = dither.getToggleState(); changed(); };
@@ -172,7 +176,7 @@ public:
         none.setTooltip("Choose nothing");
         suggested.setTooltip("Every track, and the groups that only receive sends, such as a shared reverb. These add up to the mix when no other group and no master effect changes the sound");
         addChildComponent(tracks);
-        for (auto* child : std::initializer_list<juce::Component*>{&sections, &dither, &dither_label, &existing_label, &threshold, &name, &folder, &browse})
+        for (auto* child : std::initializer_list<juce::Component*>{&sections, &solo, &dither, &dither_label, &existing_label, &threshold, &name, &folder, &browse})
             back.addAndMakeVisible(child);
         addAndMakeVisible(display);
         addAndMakeVisible(start);
@@ -258,6 +262,7 @@ public:
         TrackExportOptions options{settings.options, settings.effects != RenderSettings::Effects::after,
                                    settings.effects != RenderSettings::Effects::before};
         for (const auto& row : tracks.rows) if (row.chosen && row.available) options.channels.push_back(row.id);
+        options.wave.solo = false; // The list chooses the tracks.
         if (options.channels.empty()) throw Error(ErrorCode::invalid, "Choose at least one track with sound");
         return options;
     }
@@ -320,7 +325,8 @@ public:
         row(from.removeFromRight(3 * 100 + 8), effects, 100);
         inner.removeFromTop(gap);
         auto extent = panel(inner.removeFromTop(74), "Range");
-        sections.setBounds(row(extent, range, 128).withTrimmedLeft(4));
+        solo.setBounds(extent.removeFromRight(92));
+        sections.setBounds(row(extent, range, 122).withTrimmedLeft(4).withTrimmedRight(8));
         inner.removeFromTop(gap);
 
         auto middle = inner.removeFromTop(132);
@@ -571,6 +577,9 @@ private:
         threshold.setEnabled(options.tail == WaveTail::trim);
         threshold.setAlpha(threshold.isEnabled() ? 1.0f : 0.4f);
         dither.setAlpha(dither.isEnabled() ? 1.0f : 0.4f);
+        const auto soloed = track_list(&TrackMix::solo), muted = track_list(&TrackMix::mute);
+        solo.setEnabled(soloed.isNotEmpty() && !separate());
+        solo.setToggleState(options.solo && soloed.isNotEmpty() && !separate(), juce::dontSendNotification);
         // The proposal follows the range until the musician types a name.
         if (name.getText() == proposal) {
             proposal = proposed_name();
@@ -592,24 +601,23 @@ private:
                                 {"FORMAT", juce::String(options.samples == WaveSamples::pcm16 ? "16-bit" :
                                     options.samples == WaveSamples::pcm24 ? "24-bit" : "32-bit float") + " WAV"},
                                 {"SOURCE", "Master mix"}};
-            const auto soloed = track_list(&TrackMix::solo), muted = track_list(&TrackMix::mute);
-            display.message = !ready ? "The arrangement is empty" : "Ready to render";
             if (ready && separate()) {
                 const auto chosen_tracks = track_options();
                 const auto plan = plan_track_export(*project, chosen_tracks);
                 const auto files = plan.files.size();
                 display.expected[1].value = about + juce::String(static_cast<double>(estimate.bytes * files) / 1e6, 1) + " MB";
                 display.expected[3].value = juce::String(static_cast<int>(files)) + (files == 1 ? " file" : " files");
-                display.attention = soloed.isNotEmpty() || muted.isNotEmpty();
-                display.message = soloed.isNotEmpty() ? "Solo does not count here: the other chosen tracks are rendered too" :
-                    muted.isNotEmpty() ? "Muted, so without a file: " + muted :
+                display.attention = muted.isNotEmpty();
+                display.message = muted.isNotEmpty() ? "Muted, so without a file: " + muted :
                     !chosen_tracks.after ? juce::String("Ready to render") :
                     plan.adds_up_to_mix ? juce::String("Ready to render. Together the files after effects give the mix") :
                                           juce::String("Ready to render. The files after effects do not add up to the mix");
-            } else if (ready) {
-                display.attention = soloed.isNotEmpty() || muted.isNotEmpty();
-                if (soloed.isNotEmpty()) display.message = "Solo is on. The file will hold only: " + soloed;
-                else if (muted.isNotEmpty()) display.message = "Muted, so not in the file: " + muted;
+            } else {
+                display.attention = ready && (soloed.isNotEmpty() || muted.isNotEmpty());
+                display.message = !ready ? juce::String("The arrangement is empty") :
+                    soloed.isNotEmpty() && options.solo ? "Solo applies. The file will hold only: " + soloed :
+                    muted.isNotEmpty() ? "Muted, so not in the file: " + muted :
+                    soloed.isNotEmpty() ? juce::String("Solo is for listening. The file will hold every track") : juce::String("Ready to render");
             }
         } catch (const std::exception& e) {
             display.expected = {{"LENGTH", "-"}, {"FILE SIZE", "-"}, {"FORMAT", "-"}, {"SOURCE", separate() ? "No files" : "Master mix"}};
@@ -684,6 +692,7 @@ private:
     Bank source, effects, range, samples, rate, tail, existing;
     juce::ComboBox sections;
     std::vector<std::string> section_names;
+    LampButton solo;
     LedToggle dither;
     juce::Slider threshold{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow};
     juce::TextEditor name;

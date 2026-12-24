@@ -59,6 +59,7 @@ public:
     std::function<void(Tick)> placePattern;
     std::function<void(juce::Point<int>)> properties;
     std::function<void()> split;
+    std::function<void(TrackId, bool items)> render_audio; // The whole track, or its selected clips and items.
     std::function<void(std::uint64_t)> open_fx;
     Timeline timeline;
     std::int64_t snap{ticks_per_quarter / 4};
@@ -1827,6 +1828,7 @@ private:
         m.addSubMenu("Takes", takes);
         m.addItem(12, "Normalize Item");
         m.addItem(13, "Reset Take Gain", item->take_gain != 0);
+        m.addItem(18, "Render to Audio...", static_cast<bool>(render_audio));
         m.addItem(10, "Group Items    Ctrl+G", state.selection.regions.size() > 1);
         m.addItem(11, "Remove Items from Group    Ctrl+Shift+G", item->group != 0);
         juce::PopupMenu colours;
@@ -1871,6 +1873,7 @@ private:
                 else if (result == 6) guard->item_properties(region, anchor);
                 else if (result == 7) w.commit({SetRegionProperties{region, found->gain, !found->muted, found->reversed, found->colour}});
                 else if (result == 8) w.commit({SetRegionProperties{region, found->gain, found->muted, !found->reversed, found->colour}});
+                else if (result == 18 && guard->render_audio) guard->render_audio(owner->id, true);
                 else if (result == 9) guard->heal_splits(*owner);
                 else if (result == 10 || result == 11) guard->group_selection(result == 10);
                 else if (result == 12 || result == 13) guard->normalize_selection(result == 13);
@@ -1896,6 +1899,7 @@ private:
             m.addItem(2, "Duplicate Independently");
             m.addItem(6, "Duplicate Linked");
             m.addItem(7, "Make Unique");
+            m.addItem(12, "Render to Audio...", static_cast<bool>(render_audio));
             m.addItem(3, "Delete Clip");
         } else {
             m.addItem(8, "Add Subtrack...");
@@ -1903,6 +1907,7 @@ private:
             const auto item = std::ranges::find(tracks, track, &Track::id);
             if (item != tracks.end() && item->parent.value) m.addItem(10, "Move to Top Level");
             if (item != tracks.end() && !item->regions.empty()) m.addItem(9, "Remove Audio from Track");
+            m.addItem(12, "Render to Audio...", static_cast<bool>(render_audio));
             m.addItem(5, "Track Properties...");
             m.addItem(4, "Delete Track");
         }
@@ -1936,6 +1941,7 @@ private:
                 else if (result == 8 && guard->create_track) guard->create_track(track, anchor.y);
                 else if (result == 7) w.commit({MakeUnique{clip}});
                 else if (result == 11 && guard->split) guard->split();
+                else if (result == 12 && guard->render_audio) guard->render_audio(track, clip.value != 0);
             });
         });
     }

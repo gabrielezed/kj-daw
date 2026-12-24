@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AudioRenderTask.hpp"
 #include "WaveExportTask.hpp"
 #include "WorkspaceState.hpp"
 #include <kj/audio_jobs.hpp>
@@ -64,6 +65,8 @@ public:
         // The same for separate tracks in a new folder.
         std::function<std::shared_ptr<WaveExportTask>(const std::filesystem::path&, std::shared_ptr<const Project>, RenderConfig,
                                                        const TrackExportOptions&)> export_tracks;
+        // Starts a render of a channel into the project (ADR-075), or returns null while another render or export runs.
+        std::function<std::shared_ptr<AudioRenderTask>(std::shared_ptr<const Project>, ChannelRenderRequest, RenderPlacement)> render_audio;
         std::function<bool()> exporting = [] { return false; };
         // Destination folder for a project that was never saved.
         std::function<std::filesystem::path()> folder;
@@ -106,6 +109,11 @@ private:
         Revision base{};
         std::shared_ptr<WaveExportTask> task;
     };
+    struct Bounce {
+        std::string id, owner;
+        Revision base{};
+        std::shared_ptr<AudioRenderTask> task; // Holds its own outcome.
+    };
     struct RequestOutcome {
         std::string id;
         std::string owner;
@@ -147,6 +155,7 @@ private:
     Clock::time_point file_deadline{};
     std::optional<RunningExport> running_export;
     std::deque<RequestOutcome> file_outcomes;
+    std::deque<Bounce> bounces;
     std::vector<Grant> grants;
     std::deque<LostGrant> lost;
     std::mutex mailbox_lock;
@@ -169,6 +178,8 @@ private:
     void advance_file();
     void drop_requests_for(const std::string& owner);
     void drop_requests();
+    // A refused base also says what changed after it, so the client can keep what is still true (ADR-073).
+    juce::var refusal(const Request& request, const Error& error) const;
     void cancel_export();
     // Records the outcome of an export that the workspace finished.
     void advance_export();
@@ -177,6 +188,7 @@ private:
     juce::var dispatch(Request&);
     juce::var history_result(const Request&, unsigned scopes);
     juce::var dispatch_audio(Request&, Grant&);
+    juce::var dispatch_bounce(Request&, Grant&);
 };
 
 } // namespace kj::ui

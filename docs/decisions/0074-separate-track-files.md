@@ -18,7 +18,7 @@ A musician who hands a song to someone else, or continues it in another program,
 
 **Which channels.** Without a list: every track, plus the groups that no track uses as its output, such as a shared reverb fed by sends. A group that tracks play into would repeat them, so it is left out unless named. Groups have no `before` file, because their input is other channels. A list names tracks and groups by ID, 200 files at most.
 
-**Mute and Solo.** Muted and empty channels get no file and are reported with the reason. Solo is ignored, since it is a way of listening. An export with nothing left to write is refused.
+**Mute and Solo.** Muted and empty channels get no file and are reported with the reason. Solo is ignored, since it is a way of listening ([ADR-073](0073-solo-is-for-listening.md)), and the `solo` option of a mix is refused. An export with nothing left to write is refused.
 
 **Sum of the files.** Master gain, inserts and automation never reach the files. `addsUpToMix` is true when the `after` files alone give the mix: master neutral, no chosen group plays twice and no sound left out. In 32-bit float the sum then differs from the mix by less than 10⁻⁵ of full scale (−100 dBFS) per sample. Integer formats add their own rounding and dither for each file.
 

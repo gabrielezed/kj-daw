@@ -340,3 +340,17 @@ TEST_CASE("Silence after ten seconds of tail is not exported", "[unit][audio][ex
     CHECK(brief.render("brief.wav", {.tail = WaveTail::full}).frames == 3 * rate);
 }
 
+
+TEST_CASE("An export ignores Solo unless asked", "[unit][audio][export]") {
+    Song song;
+    const auto loud = song.audio(tone(8000, .5f));
+    const auto quiet = song.audio(tone(8000, .1f));
+    REQUIRE(loud != quiet);
+    const auto whole = song.render("whole.wav", {});
+    song.edit(SetTrackSolo{quiet, true});
+    song.render("ignored.wav", {});
+    CHECK(song.read("ignored.wav").bytes == song.read("whole.wav").bytes);
+    const auto applied = song.render("solo.wav", {.solo = true});
+    CHECK(applied.left_peak < whole.left_peak / 3);
+    CHECK_THROWS_AS(validate_wave_options({.solo = true}, false), Error);
+}

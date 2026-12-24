@@ -4,8 +4,10 @@
 #include <array>
 #include <cstdio>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <ostream>
+#include <span>
 #include <sstream>
 
 namespace kj {
@@ -177,7 +179,6 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "gain", number(track.mix.gain));
         Builder::set(e, "pan", number(track.mix.pan));
         Builder::set(e, "mute", boolean(track.mix.mute));
-        Builder::set(e, "solo", boolean(track.mix.solo));
         Builder::device(e, "instrument.", track.instrument);
         for (const auto& clip : track.clips) {
             auto& c = b.add("clip", "clip:" + number(clip.id.value));
@@ -291,30 +292,68 @@ ProjectDiff diff_projects(const Project& before, const Project& after) {
     return diff;
 }
 
-void write_project_diff(std::ostream& out, const ProjectDiff& diff) {
+namespace {
+void write_summary(std::ostream& out, const ProjectDiff& diff) {
     std::map<std::string, std::array<std::size_t, 3>> summary;
     for (const auto& change : diff.changes) ++summary[change.kind][static_cast<std::size_t>(change.change)];
-    out << "{\"changeCount\":" << diff.changes.size() << ",\"summary\":{";
+    out << "\"changeCount\":" << diff.changes.size() << ",\"summary\":{";
     bool first = true;
     for (const auto& [kind, counts] : summary) {
         out << (first ? "" : ",") << json_text(kind) << ":{\"added\":" << counts[0] << ",\"removed\":" << counts[1]
             << ",\"changed\":" << counts[2] << '}';
         first = false;
     }
-    const auto shown = std::min(diff.changes.size(), project_diff_max_entities);
-    out << "},\"truncated\":" << boolean(shown < diff.changes.size()) << ",\"changes\":[";
-    for (std::size_t c = 0; c < shown; ++c) {
-        const auto& change = diff.changes[c];
+    out << '}';
+}
+
+void write_changes(std::ostream& out, std::span<const EntityChange> changes, std::size_t field_limit) {
+    out << "\"changes\":[";
+    for (std::size_t c = 0; c < changes.size(); ++c) {
+        const auto& change = changes[c];
         out << (c ? "," : "") << "{\"entity\":" << json_text(change.key) << ",\"kind\":" << json_text(change.kind)
             << ",\"change\":\"" << change_name(change.change) << "\",\"fields\":{";
-        for (std::size_t f = 0; f < change.fields.size(); ++f) {
+        const auto shown = std::min(change.fields.size(), field_limit);
+        for (std::size_t f = 0; f < shown; ++f) {
             const auto& field = change.fields[f];
             out << (f ? "," : "") << json_text(field.name) << ":{\"before\":" << field.before.value_or("null")
                 << ",\"after\":" << field.after.value_or("null") << '}';
         }
-        out << "}}";
+        out << '}';
+        if (shown < change.fields.size()) out << ",\"omittedFields\":" << change.fields.size() - shown;
+        out << '}';
     }
-    out << "]}";
+    out << ']';
+}
+} // namespace
+
+void write_project_diff(std::ostream& out, const ProjectDiff& diff) {
+    const auto shown = std::min(diff.changes.size(), project_diff_max_entities);
+    out << '{';
+    write_summary(out, diff);
+    out << ",\"truncated\":" << boolean(shown < diff.changes.size()) << ',';
+    write_changes(out, std::span(diff.changes).first(shown), std::numeric_limits<std::size_t>::max());
+    out << '}';
+}
+
+void write_revision_changes(std::ostream& out, std::uint64_t since, std::uint64_t revision, const Project* before,
+                            const Project& after, const DiffPage& page) {
+    out << "{\"since\":\"" << since << "\",\"revision\":\"" << revision << "\",\"available\":" << boolean(before);
+    if (!before) {
+        out << ",\"reason\":\"KJ no longer holds that revision. Read the project again\"}";
+        return;
+    }
+    const auto diff = diff_projects(*before, after);
+    if (page.offset > diff.changes.size()) throw Error(ErrorCode::invalid, "Invalid page range");
+    const auto shown = std::span(diff.changes).subspan(page.offset, std::min(page.entities, diff.changes.size() - page.offset));
+    const auto next = page.offset + shown.size();
+    out << ',';
+    write_summary(out, diff);
+    out << ',';
+    write_changes(out, shown, page.fields);
+    out << ",\"nextOffset\":";
+    if (next < diff.changes.size()) out << next;
+    else out << "null";
+    out << '}';
 }
 
 } // namespace kj

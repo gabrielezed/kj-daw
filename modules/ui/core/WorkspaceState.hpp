@@ -213,6 +213,7 @@ public:
     // so the workspace stays attached to it and reports unsaved changes against the saved state.
     void restore_version(Project project, const std::string& variant = {}) {
         require_synchronized();
+        carry_solo(project, *view.project); // Solo belongs to who is listening, not to the version.
         auto prepared = std::make_unique<Session>(std::move(project), devices, application_media_services());
         auto initial = prepared->snapshot();
         // Leave the old session and head intact until preparation and reference publication succeed.
@@ -226,6 +227,7 @@ public:
     }
 
     bool dirty() const {
+        if (saved == view.project) return false;
         // Destructure every field so adding project state forces an explicit decision.
         // Undo preserves allocator high-water marks even when all musical changes are gone.
         const auto content = [](const Project& project) {
@@ -235,7 +237,10 @@ public:
             return std::tie(name, tracks, sources, tempos, meters, master_gain, assets, patterns, placements,
                             groups, master_inserts, master_automation, markers);
         };
-        return saved != view.project && content(*saved) != content(*view.project);
+        const auto differs = [&](const Project& a, const Project& b) { return content(a) != content(b); };
+        // Solo is saved with the project but is not an unsaved change (ADR-073).
+        if (!any_solo(*saved) && !any_solo(*view.project)) return differs(*saved, *view.project);
+        return differs(without_solo(*saved), without_solo(*view.project));
     }
     bool refers_to(const std::filesystem::path& destination) const {
         if (path.empty()) return false;
@@ -292,7 +297,7 @@ public:
         check_edit(commands);
         auto result = step ? session->commit(base, commands, creation_limit, *step)
                            : session->commit(base, commands, creation_limit);
-        if (result.state.revision != view.revision) {
+        if (result.state.project != view.project) { // Solo keeps the revision.
             view = result.state;
             publish();
         }
@@ -304,7 +309,7 @@ public:
         if (commands.empty()) return {view, {}};
         check_edit(commands);
         auto result = session->amend(view.revision, commands);
-        if (result.state.revision != view.revision) {
+        if (result.state.project != view.project) { // Solo keeps the revision.
             view = result.state;
             publish();
         }
@@ -328,6 +333,8 @@ public:
         session->restore_history({entries.undo, entries.redo});
         publish();
     }
+    // The project at an earlier revision of this session, or null when it is no longer held.
+    std::shared_ptr<const Project> past(Revision revision) const { return session->past(revision); }
     bool history_available(bool redo) const { return redo ? session->can_redo() : session->can_undo(); }
     std::string step_name(bool redo) const { return session->step_name(redo); }
     void publish() {
