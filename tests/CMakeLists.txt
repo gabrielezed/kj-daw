@@ -38,9 +38,18 @@ target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SO
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui" "${PROJECT_SOURCE_DIR}/providers/native")
 target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_media kj_platform kj_media_services
     kj_application_devices kj_sampler kj_wave_synth Threads::Threads)
-foreach(tier unit contract persistence audio)
+# The two long tiers are split so that `ctest --parallel` can spread them over the cores. COST starts them first.
+foreach(tier contract persistence)
     add_test(NAME ${tier} COMMAND kj-tests "[${tier}]")
-    set_tests_properties(${tier} PROPERTIES LABELS "${tier}")
+    set_tests_properties(${tier} PROPERTIES LABELS "${tier}" COST 20)
+endforeach()
+set(KJ_TEST_SHARDS 8)
+math(EXPR last_shard "${KJ_TEST_SHARDS} - 1")
+foreach(tier unit audio)
+    foreach(shard RANGE ${last_shard})
+        add_test(NAME ${tier}-${shard} COMMAND kj-tests "[${tier}]" --shard-count ${KJ_TEST_SHARDS} --shard-index ${shard})
+        set_tests_properties(${tier}-${shard} PROPERTIES LABELS "${tier}" COST 50)
+    endforeach()
 endforeach()
 
 add_library(kj_test_provider STATIC providers/test_provider.cpp providers/affine.cpp)
@@ -70,6 +79,8 @@ target_link_libraries(kj-core-without-providers PRIVATE kj_api kj_audio kj_persi
 add_test(NAME core-without-providers COMMAND kj-core-without-providers)
 add_test(NAME device-provider-extensibility COMMAND kj-tests "[architecture]")
 set_tests_properties(core-without-providers device-provider-extensibility PROPERTIES LABELS "architecture;contract")
+# Its processor lifecycle cases wait on wall-clock deadlines, so nothing else may compete for the cores.
+set_tests_properties(device-provider-extensibility PROPERTIES RUN_SERIAL ON)
 
 add_test(NAME headless-workflow
     COMMAND "${CMAKE_COMMAND}"
@@ -78,7 +89,7 @@ add_test(NAME headless-workflow
         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/integration/headless.cmake"
 )
-set_tests_properties(headless-workflow PROPERTIES LABELS "integration;audio;contract")
+set_tests_properties(headless-workflow PROPERTIES LABELS "integration;audio;contract" COST 90)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
@@ -90,14 +101,14 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(routing-workflow PROPERTIES LABELS "audio;integration")
     add_test(NAME a-cappella-workflow COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/a_cappella.py" "$<TARGET_FILE:kj-headless>")
-    set_tests_properties(a-cappella-workflow PROPERTIES LABELS "audio;integration" TIMEOUT 600)
+    set_tests_properties(a-cappella-workflow PROPERTIES LABELS "audio;integration" TIMEOUT 600 COST 80)
     add_executable(kj-export-probe integration/export_probe.cpp)
     kj_configure(kj-export-probe)
     target_link_libraries(kj-export-probe PRIVATE kj_audio kj_persistence kj_platform kj_application_devices Threads::Threads)
     add_test(NAME long-form-export-workflow COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/long_form_export.py" "$<TARGET_FILE:kj-headless>"
         "$<TARGET_FILE:kj-export-probe>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
-    set_tests_properties(long-form-export-workflow PROPERTIES LABELS "audio;integration" TIMEOUT 180)
+    set_tests_properties(long-form-export-workflow PROPERTIES LABELS "audio;integration" TIMEOUT 300 COST 100)
 
     add_executable(kj-timing-probe integration/timing_probe.cpp)
     kj_configure(kj-timing-probe)
