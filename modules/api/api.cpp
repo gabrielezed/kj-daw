@@ -902,6 +902,7 @@ void write_edit_receipt(std::ostream& out, Revision base, const EditResult& resu
     ids(result.created_timing);
     out << ",\"createdAssets\":";
     ids(result.created_assets);
+    if (result.solo_changed) out << ",\"soloChanged\":true";
     if (names) {
         out << ",\"names\":";
         write_batch_names(out, *names);

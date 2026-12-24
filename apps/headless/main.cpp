@@ -68,7 +68,7 @@ constexpr auto usage =
     "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
-    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--overwrite | --keep-both] [--report [--loudness]]\n"
+    "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo] [--overwrite | --keep-both] [--report [--loudness]]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]\n"
@@ -126,6 +126,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         else if (option == "--report" && !report) report = true;
         else if (option == "--loudness" && !options.measure) options.measure = true;
         else if (option == "--dither" && !options.dither) options.dither = true;
+        else if (option == "--solo" && !options.solo) options.solo = true;
         else if (option == "--format" && !set_format && args.size() - index >= 2) {
             options.samples = parse_wave_samples(args[++index]);
             set_format = true;
@@ -213,7 +214,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         std::cout << ']';
         if (result.channels == 2)
             std::cout << ",\"format\":\"" << wave_samples_name(options.samples) << "\",\"dither\":" << (options.dither ? "true" : "false")
-                      << ",\"tail\":\"" << wave_tail_name(options.tail) << "\",\"trimmedFrames\":" << result.trimmed_frames
+                      << ",\"tail\":\"" << wave_tail_name(options.tail) << "\",\"solo\":" << (options.solo ? "true" : "false") << ",\"trimmedFrames\":" << result.trimmed_frames
                       << ",\"peakDbfs\":" << decibels(peak > 0 ? std::optional{20 * std::log10(peak)} : std::nullopt)
                       << ",\"clippedSamples\":" << result.clipped_samples()
                       << ",\"effectTailFrames\":" << result.effect_tail_frames
@@ -299,6 +300,9 @@ std::vector<kj::TrackId> track_ids(std::string_view rest, std::size_t limit) {
     }
 }
 
+// Measurements hear the music, not the Solo the project was saved with (ADR-073).
+kj::Project load_music(const std::string& file) { return kj::without_solo(kj::load_project(path(file))); }
+
 // ANALYSIS-001: listening analyzers over one render, or the A/B comparison of two projects over the same range.
 void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
     using namespace kj;
@@ -328,7 +332,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     if (table) {
         if (bars || events || compare || stems)
             throw Error(ErrorCode::invalid, "--table takes only --analyzers, --bars-per-section and a range");
-        const auto project = load_project(path(args[1]));
+        const auto project = load_music(args[1]);
         if (section) config.range = section_range(project, *section);
         ListeningTableRequest request{parse_listening_analyzers(list.value_or("loudness,bands")), table_bars.value_or(0), {}};
         if (*table != "all") request.tracks = track_ids(*table, listening_table_max_rows);
@@ -353,7 +357,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         return StreamedListening{signal.audio.sample_rate, signal.ticks, signal.start_frame, signal.audio.frame_count(),
                                  std::move(segments), std::move(result)};
     };
-    const auto project = load_project(path(args[1]));
+    const auto project = load_music(args[1]);
     if (section) config.range = section_range(project, *section);
     const auto mix = measure(project, config);
     std::optional<TempoIndex> mix_tempo;
@@ -388,7 +392,7 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
         std::cout << "\"stems\":";
         write_listening_stems(std::cout, mix.result, measured, mix.segments, mix_events ? &*mix_events : nullptr);
     } else if (compare) {
-        const auto other_project = load_project(path(*compare));
+        const auto other_project = load_music(*compare);
         // A named section is compared with the section of the same name, which may sit elsewhere.
         auto other_config = config;
         if (section) other_config.range = section_range(other_project, *section);
@@ -720,7 +724,7 @@ int run(const std::vector<std::string>& args) {
                (args.back() == "--stereo" ? size == 3 || size == 5 : size == 2 || size == 4)) {
         RenderConfig config;
         config.production_stereo = args.back() == "--stereo";
-        const auto project = load_project(path(args[1]));
+        const auto project = load_music(args[1]);
         if (size >= 4)
             config.range = args[2] == "--section" ? section_range(project, args[3]) : TickRange{tick(args[2]), tick(args[3])};
         const auto signal = render_signal(project, config, devices);

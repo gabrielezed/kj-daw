@@ -299,6 +299,31 @@ var name_map(const BatchNames& names) {
     return result;
 }
 
+var revision_changes(const WorkspaceState& state, Revision since, const DiffPage& page) {
+    std::ostringstream out;
+    write_revision_changes(out, since, state.view.revision, state.past(since).get(), *state.view.project, page);
+    return juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
+}
+
+// Agents see what the musician listens to, although Solo moves no revision.
+var soloed_tracks(const Project& project) {
+    juce::Array<var> tracks;
+    for (const auto& track : project.tracks)
+        if (track.mix.solo) tracks.add(number(track.id.value));
+    return tracks;
+}
+
+// What a measurement hears: the music, and of the Solo switches only those that the batch itself turned on.
+std::shared_ptr<const Project> rendered(std::shared_ptr<const Project> project, std::span<const Command> commands = {}) {
+    if (!any_solo(*project)) return project;
+    auto result = without_solo(*project);
+    for (const auto& command : commands)
+        if (const auto* solo = std::get_if<SetTrackSolo>(&command))
+            if (const auto track = std::ranges::find(result.tracks, solo->track, &Track::id); track != result.tracks.end())
+                track->mix.solo = solo->solo;
+    return std::make_shared<const Project>(std::move(result));
+}
+
 var runtime_status(const Transport& transport, const WorkspaceState& state, const std::string& session) {
     const auto& snapshot = state.view;
     const auto position = transport.observation();
@@ -411,7 +436,7 @@ struct LiveSession::Request {
         else if (range != "full") throw Error(ErrorCode::invalid, "Invalid render range type");
     }
 
-    // Optional words in a fixed order: sample format, dither, tail and, after trim, its threshold.
+    // Optional words in a fixed order: sample format, dither, tail, its threshold after trim, and solo.
     void read_wave_options(Record& record) {
         wave_options.measure = true;
         auto word = record.more() ? record.word() : std::string{};
@@ -424,15 +449,26 @@ struct LiveSession::Request {
             wave_options.dither = true;
             next();
         }
+        const auto take_solo = [&] {
+            if (word != "solo") return false;
+            wave_options.solo = true;
+            next();
+            return true;
+        };
         const auto threshold = [&word] { return word.starts_with('-') || (!word.empty() && word.front() >= '0' && word.front() <= '9'); };
-        if (!word.empty() && !threshold()) {
+        if (!take_solo() && !word.empty() && !threshold()) {
             wave_options.tail = parse_wave_tail(word);
-            if (record.more()) {
-                if (wave_options.tail == WaveTail::trim) wave_options.silence_db = record.integer<int>();
-                else next();
+            next();
+            if (wave_options.tail == WaveTail::trim && threshold()) {
+                Record value(word);
+                wave_options.silence_db = value.integer<int>();
+                value.end();
+                next();
             }
+            take_solo();
         }
         if (threshold()) throw Error(ErrorCode::invalid, "silenceDb requires tail trim");
+        if (!word.empty()) throw Error(ErrorCode::format, "Unexpected export option");
         validate_wave_options(wave_options, true);
     }
 
@@ -574,6 +610,11 @@ struct LiveSession::Request {
         if (method == preset_import) {
             device_filter = header.name();
             import_files.push_back(read_import_file(header));
+        }
+        if (method == changes) {
+            base = header.integer<Revision>();
+            offset = header.integer<std::size_t>();
+            count = header.integer<std::size_t>();
         }
         if (method == timing_position) {
             base = header.integer<Revision>();
@@ -844,6 +885,17 @@ void LiveSession::drop_requests() {
     cancel_export();
     running_preset.reset(); // Its worker ends without an effect.
     file_outcomes.clear();
+}
+
+var LiveSession::refusal(const Request& r, const Error& error) const {
+    auto result = failure(r.id, error, r.commands);
+    // The base of project.changes is the question itself.
+    if (error.code != ErrorCode::conflict || r.method == changes || r.base == state.view.revision ||
+        std::ranges::none_of(method_fields(r.method), [](const var& field) { return field["type"] == "revision"; }))
+        return result;
+    constexpr DiffPage first{0, 16, 8};
+    result["error"].getDynamicObject()->setProperty("details", object({{"changes", revision_changes(state, r.base, first)}}));
+    return result;
 }
 
 void LiveSession::revoke() {
@@ -1237,7 +1289,7 @@ void LiveSession::tick() {
         if (job && state.opening) throw LiveError{"busy", "KJ is opening a project"};
         if (job) job->result.set_value(dispatch(job->request));
     } catch (const Error& error) {
-        if (job) job->result.set_value(failure(job->request.id, error, job->request.commands));
+        if (job) job->result.set_value(refusal(job->request, error));
     } catch (const LiveError& error) {
         if (job) job->result.set_value(failure(job->request.id, error.code, error.message.c_str(), error.reason, error.details));
     } catch (const std::exception&) {
@@ -1610,6 +1662,7 @@ juce::var LiveSession::dispatch(Request& r) {
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"undoStep", juce::String::fromUTF8(state.step_name(false).c_str())},
             {"redoStep", juce::String::fromUTF8(state.step_name(true).c_str())},
+            {"soloTracks", soloed_tracks(project)},
             {"permissions", scope_list(grant.scopes)}, {"confirmationRequired", !grant.allow_all}})));
     }
     if (r.method >= discover && r.method <= discover_routing) {
@@ -1633,6 +1686,10 @@ juce::var LiveSession::dispatch(Request& r) {
             {"patternPlacementId", number(state.selection.pattern_placement.value)},
             {"sourceId", number(state.selection.editing(project).source ? state.selection.editing(project).source->id.value : 0)},
             {"truncated", state.selection.notes.size() > page_limit || state.selection.clips.size() > page_limit}}));
+    }
+    if (r.method == changes) {
+        if (r.count == 0 || r.count > page_limit) throw Error(ErrorCode::invalid, "Invalid page range");
+        return reply(revision_changes(state, r.base, {r.offset, r.count, 32}));
     }
     if (((r.method >= tracks && r.method <= presets_list) || r.method == preset_save || r.method == transport_meters) &&
         r.base != snapshot.revision)
@@ -2031,7 +2088,8 @@ juce::var LiveSession::dispatch(Request& r) {
         return reply(object({{"revision", number(snapshot.revision)}, {"candidateRevision", number(candidate.state.revision)},
             {"changed", candidate.state.revision != snapshot.revision}, {"created", serialize_ids(candidate.created)},
             {"createdSources", serialize_ids(candidate.created_sources)}, {"createdTiming", serialize_ids(candidate.created_timing)},
-            {"createdAssets", serialize_ids(candidate.created_assets)}, {"names", name_map(r.names)}}));
+            {"createdAssets", serialize_ids(candidate.created_assets)}, {"names", name_map(r.names)},
+            {"soloChanged", candidate.solo_changed}}));
     }
     if (r.replayable()) {
         if (r.id == grant.last_write && r.raw == grant.last_request && !grant.last_response.isVoid())
@@ -2062,11 +2120,12 @@ juce::var LiveSession::dispatch(Request& r) {
             grant.last_response = reply(object({{"revision", number(snapshot.revision)},
                 {"changed", previous != snapshot.revision}, {"created", serialize_ids(edited.created)},
                 {"createdSources", serialize_ids(edited.created_sources)}, {"createdTiming", serialize_ids(edited.created_timing)},
-                {"createdAssets", serialize_ids(edited.created_assets)}, {"names", name_map(r.names)}}));
+                {"createdAssets", serialize_ids(edited.created_assets)}, {"names", name_map(r.names)},
+                {"soloChanged", edited.solo_changed}}));
             if (r.method == apply_document)
                 grant.last_response["result"].getDynamicObject()->setProperty("operationCount", int(r.commands.size()));
         } catch (const Error& error) {
-            grant.last_response = failure(r.id, error, r.commands);
+            grant.last_response = refusal(r, error);
         }
         return grant.last_response;
     }
@@ -2250,6 +2309,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                     source.project = state.preview(r.commands, r.base, creation_limit).state.project;
                     source.candidate = platform::LocalPipe::random_id();
                 }
+                source.project = rendered(std::move(source.project), r.commands);
                 auto config = r.render_config;
                 config.domain = &transport.domain();
                 if (r.section) config.range = section_range(*source.project, *r.section);
@@ -2261,7 +2321,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 config.domain = &transport.domain();
                 if (r.section) config.range = section_range(*state.view.project, *r.section);
                 admitted = audio.submit_table(owner, platform::LocalPipe::random_id(),
-                                              {state.view.project, session_id, r.base, {}}, config, r.table);
+                                              {rendered(state.view.project), session_id, r.base, {}}, config, r.table);
             } else if (r.method == analysis_asset) {
                 state.require_synchronized();
                 if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
@@ -2312,7 +2372,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
             grant.audio_response = failure(r.id, code_name(error.code), error.what(), nullptr,
                 limit_details(error.limit, error.actual, error.maximum));
         } catch (const Error& error) {
-            grant.audio_response = failure(r.id, error, r.commands);
+            grant.audio_response = refusal(r, error);
         } catch (const AudioBusy&) {
             grant.audio_response = failure(r.id, "busy", "The audio job capacity is exhausted");
         }

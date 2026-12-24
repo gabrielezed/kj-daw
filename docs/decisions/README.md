@@ -73,6 +73,7 @@
 | [ADR-070](0070-audible-effect-tails.md) | Exports follow audible effect tails for up to 60 seconds and report a cut | Proposed, implemented, #186 |
 | [ADR-071](0071-tools-listed-before-approval.md) | `kj-mcp` lists every tool before approval from a description shipped with it | Proposed, implemented, #155 |
 | [ADR-072](0072-signals-of-running-effects.md) | Signals and spectra of running effects, compared channels, gestures over several parameters, renamed parameters | Proposed, implemented, MIX-006 |
+| [ADR-073](0073-solo-is-for-listening.md) | Solo outside revision, undo and export, and a list of what changed after a revision | Proposed, implemented, #151 |
 | [ADR-075](0075-readable-device-values.md) | Current device values in the device's own words, and the value behind a text | Proposed, implemented, #111 |
 | [ADR-076](0076-device-presets.md) | Presets of any device in a library of the user | Proposed, implemented, #111 |
 | [ADR-077](0077-preset-files.md) | Preset files that other hosts read | Proposed, implemented, #111 |

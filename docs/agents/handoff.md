@@ -20,8 +20,8 @@ Replace finished entries. Keep owner projects, listening archives and builds. Ev
 
 - SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
-- **#179** [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md): owner check.
-- **Bug issues** #124, #140, #155, #180, #183 to #186: fixed; owner checks on Windows: alerts, MCP tools, tails, slices, large plug-ins (#150).
+- **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
+- **Bug issues** #124, #140, #155, #180, #183 to #186: fixed; owner checks: alerts, MCP tools, tails, slices, large plug-ins (#150).
 - **#111** [readable values](../decisions/0075-readable-device-values.md), [presets](../decisions/0076-device-presets.md), [files](../decisions/0077-preset-files.md): two vendors.
 - **#128** plug-in folders: owner check.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.

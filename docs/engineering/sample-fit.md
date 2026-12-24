@@ -9,7 +9,7 @@
 | MCP | `kj_analyze_fit` (`region_id`, optional `milli_bpm` and `tracks`), then `kj_audio_job` with kind analysis; read `fit` |
 | Headless | `kj-headless fit PROJECT REGION_ID [--base TRACK,...] [--bpm BPM]` |
 
-Without tracks, the base is everything that sounds under the item. With tracks, only those are heard, even when muted by another solo. The item is judged even when it is muted. `milliBpm` assumes a tempo of the recording for this comparison; 0 uses the [confirmed one](sample-analysis.md#confirming-the-tempo).
+Without tracks, the base is everything that sounds under the item, whatever is soloed. With tracks, only those are heard, even when muted by another solo. The item is judged even when it is muted. `milliBpm` assumes a tempo of the recording for this comparison; 0 uses the [confirmed one](sample-analysis.md#confirming-the-tempo).
 
 | Field | Meaning |
 | --- | --- |
