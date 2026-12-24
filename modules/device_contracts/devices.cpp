@@ -246,9 +246,9 @@ void check_operations(const InstrumentProvider& provider) {
 
 // ADR-067: what a running device offers besides its saved parameters.
 void check_live_surface(const InstrumentProvider& provider) {
-    if (provider.listening.size() > device_max_listening || provider.readings.size() > device_max_readings ||
+    if (provider.listening.size() > device_max_listening || provider.readings.size() > device_max_readings || provider.signals.size() > device_max_signals ||
         (!provider.listening.empty() && !provider.in_place_changes) ||
-        ((provider.in_place_changes || provider.timed_parameters || !provider.readings.empty()) && !provider.create_processor))
+        ((provider.in_place_changes || provider.timed_parameters || !provider.readings.empty() || !provider.signals.empty()) && !provider.create_processor))
         throw Error(ErrorCode::invalid, "Invalid running device capabilities");
     std::unordered_set<std::string_view> ids;
     for (const auto& parameter : provider.parameters) {
@@ -267,6 +267,11 @@ void check_live_surface(const InstrumentProvider& provider) {
             !std::isfinite(reading.maximum) || !(reading.minimum < reading.maximum) ||
             (!reading.description.empty() && !valid_name(reading.description)))
             throw Error(ErrorCode::invalid, "Invalid reading descriptor");
+    ids.clear();
+    for (const auto& signal : provider.signals)
+        if (!valid_device_id(signal.id) || !ids.insert(signal.id).second || !valid_name(signal.label) ||
+            (!signal.description.empty() && !valid_name(signal.description)))
+            throw Error(ErrorCode::invalid, "Invalid signal descriptor");
 }
 
 // An estimate of the memory and JSON text that one descriptor takes, counting escaping.
@@ -498,7 +503,13 @@ const ParameterDescriptor& DeviceCatalog::effect_parameter(const DeviceState& st
 int DeviceCatalog::effective_automation(const DeviceState& state, std::string_view parameter, int value) const {
     const auto* provider = processor_effect(state.type);
     return provider && provider->schema != state.schema && provider->migrate_automation
-        ? provider->migrate_automation(state.schema, parameter, value) : value;
+        ? provider->migrate_automation(state, parameter, value) : value;
+}
+
+std::string_view DeviceCatalog::effective_parameter(const DeviceState& state, std::string_view parameter) const {
+    const auto* provider = processor_effect(state.type);
+    return provider && provider->schema != state.schema && provider->migrate_parameter
+        ? provider->migrate_parameter(state, parameter) : parameter;
 }
 
 std::vector<const InstrumentProvider*> DeviceCatalog::instruments() const {

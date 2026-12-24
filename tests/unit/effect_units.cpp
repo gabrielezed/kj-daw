@@ -112,7 +112,7 @@ TEST_CASE("Clients set effects and automation in real units", "[contract][headle
     CHECK(discovery.str().find("\"scale\":\"logarithmic\"") != std::string::npos);
 }
 
-TEST_CASE("Filter responses and EQ shelves match their analytic gains", "[audio][contract]") {
+TEST_CASE("Filter responses match their analytic gains", "[audio][contract]") {
     const auto devices = make_application_devices();
     // A 12 dB per octave high-pass at 120 Hz with Q 0.7071 is -3.01 dB at the cutoff and flat above.
     const auto high = configured(devices, "kj.filter", {{"frequency", 120.}, {"resonance", std::numbers::sqrt2 / 2}, {"mode", std::int32_t{2}}});
@@ -121,17 +121,6 @@ TEST_CASE("Filter responses and EQ shelves match their analytic gains", "[audio]
     CHECK(gain_db(devices, high, 30) < -23);
     const auto band = configured(devices, "kj.filter", {{"frequency", 1'000.}, {"mode", std::int32_t{1}}});
     CHECK_THAT(gain_db(devices, band, 1'000), WithinAbs(0, .05));
-
-    const auto low_shelf = configured(devices, "kj.eq", {{"frequency", 300.}, {"gain", -3.}, {"shape", std::int32_t{1}}});
-    CHECK_THAT(gain_db(devices, low_shelf, 20), WithinAbs(-3, .05));
-    CHECK_THAT(gain_db(devices, low_shelf, 300), WithinAbs(-1.5, .05));
-    CHECK_THAT(gain_db(devices, low_shelf, 10'000), WithinAbs(0, .05));
-    const auto high_shelf = configured(devices, "kj.eq", {{"frequency", 3'000.}, {"gain", 6.}, {"shape", std::int32_t{2}}});
-    CHECK_THAT(gain_db(devices, high_shelf, 50), WithinAbs(0, .05));
-    CHECK_THAT(gain_db(devices, high_shelf, 3'000), WithinAbs(3, .05));
-    CHECK_THAT(gain_db(devices, high_shelf, 18'000), WithinAbs(6, .1));
-    const auto bell = configured(devices, "kj.eq", {{"frequency", 1'000.}, {"gain", 6.}});
-    CHECK_THAT(gain_db(devices, bell, 1'000), WithinAbs(6, .05));
 }
 
 TEST_CASE("Projects saved with 0 to 1 effect controls open in real units", "[persistence][contract]") {

@@ -72,6 +72,7 @@
 | [ADR-069](0069-allow-all-in-this-session.md) | Allow All in This Session: one answer for every later request of a connected client | Proposed, implemented, #179 |
 | [ADR-070](0070-audible-effect-tails.md) | Exports follow audible effect tails for up to 60 seconds and report a cut | Proposed, implemented, #186 |
 | [ADR-071](0071-tools-listed-before-approval.md) | `kj-mcp` lists every tool before approval from a description shipped with it | Proposed, implemented, #155 |
+| [ADR-072](0072-signals-of-running-effects.md) | Signals and spectra of running effects, compared channels, gestures over several parameters, renamed parameters | Proposed, implemented, MIX-006 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

@@ -249,8 +249,8 @@ TEST_CASE("ROUTE-002 keys are validated, saved, undone, compared and combined", 
     CHECK_THROWS_AS(apply(set(song.kick.value, back, song.bass.value, 0)), Error);
     song.edit(SetOutput{song.bass, {group}});
     CHECK_THROWS_AS(apply(set(song.bass.value, slot, group, 1)), Error);
-    const SlotId equalizer{song.edit(AddInsert{0, "kj.eq", 0})};
-    CHECK_THROWS_AS(apply(set(0, equalizer, song.kick.value, 0)), Error);
+    const SlotId filter{song.edit(AddInsert{0, "kj.filter", 0})};
+    CHECK_THROWS_AS(apply(set(0, filter, song.kick.value, 0)), Error);
 
     song.session.undo(song.session.snapshot().revision);
     const auto combined = combine_projects(*before, *before, *keyed, {}, devices);

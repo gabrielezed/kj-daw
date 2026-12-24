@@ -41,9 +41,9 @@ template<const auto& parameters> DeviceState migrate_positions(const DeviceState
     return state;
 }
 
-template<const auto& parameters> int migrate_position(unsigned schema, std::string_view id, int value) {
+template<const auto& parameters> int migrate_position(const DeviceState& written, std::string_view id, int value) {
     const auto* parameter = find_quantity<parameters>(id);
-    if (schema != 1 || !parameter) return value;
+    if (written.schema != 1 || !parameter) return value;
     return automation_encode(*parameter, scale_value(parameter->scale, parameter->minimum, parameter->maximum,
                                                      static_cast<double>(value) / automation_normalized));
 }
