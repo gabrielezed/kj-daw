@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #152: **Render to Audio** turns a track, a group or the master into audio without leaving the project, for resampling. Choose everything, the time selection, a section or the selected clips, before or after the effects, with or without the tail. The audio lands on a new track in the same place, or only in the library, and the original can be muted. It renders in the background, can be cancelled, and one Undo takes everything back. Also as `kj-headless render-to-audio` and `kj_render_to_audio` ([ADR-075](docs/decisions/0075-render-to-audio.md)).
+
 - #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
 
 - #140: the window title and the project header show the file name once a project is saved, with the full path in a tooltip. **File > Open Recent** lists the last ten projects and names the ones that are missing. File dialogs start beside the open project, or in the folder used last for projects, exports or imports.

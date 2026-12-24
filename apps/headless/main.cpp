@@ -2,12 +2,14 @@
 #include <kj/midi_file.hpp>
 #include <kj/persistence.hpp>
 #include <kj/analysis.hpp>
+#include <kj/channel_render.hpp>
 #include <kj/listening.hpp>
 #include <kj/audio_jobs.hpp>
 #include <kj/mix_graph.hpp>
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
 #include <kj/project_plan.hpp>
+#include <kj/rendered_audio.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
@@ -20,6 +22,7 @@
 #include <cmath>
 #include <csignal>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -62,6 +65,7 @@ constexpr auto usage =
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--overwrite | --keep-both] [--report [--loudness]]\n"
+    "kj-headless render-to-audio PROJECT TRACK|GROUP|master [--before-effects] [--range START_TICK END_TICK | --section NAME] [--items ITEM[,ITEM...]] [--cut-tail] [--rate HZ] [--name NAME] [--asset-only] [--mute-original] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] --table all|TRACK[,TRACK...] [--bars-per-section BARS] [--analyzers all|ID[,ID...]]\n"
@@ -105,6 +109,31 @@ BOOL WINAPI interrupt_export(DWORD event) {
 void interrupt_export(int) { export_interrupt.store(true, std::memory_order_relaxed); }
 #endif
 
+// The console handler only sets a flag. The watcher requests cooperative stop.
+std::jthread watch_interrupt(std::function<void()> cancel) {
+#ifdef _WIN32
+    if (!SetConsoleCtrlHandler(interrupt_export, TRUE))
+        throw kj::Error(kj::ErrorCode::io, "Cannot register export cancellation");
+#else
+    if (std::signal(SIGINT, interrupt_export) == SIG_ERR)
+        throw kj::Error(kj::ErrorCode::io, "Cannot register export cancellation");
+#endif
+    return std::jthread([cancel = std::move(cancel)](std::stop_token stop) {
+        while (!stop.stop_requested() && !export_interrupt)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (export_interrupt) cancel();
+    });
+}
+
+unsigned sample_rate(const std::string& value) {
+    unsigned rate{};
+    const auto* end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, rate);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || rate < kj::render_min_rate || rate > kj::render_max_rate)
+        throw kj::Error(kj::ErrorCode::invalid, "Sample rate must lie between 8000 and 192000 Hz");
+    return rate;
+}
+
 void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
     using namespace kj;
     RenderConfig config;
@@ -139,12 +168,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         } else if (option == "--section" && !section && args.size() - index >= 2) {
             section = args[++index];
         } else if (option == "--rate" && !set_rate && args.size() - index >= 2) {
-            const auto& value = args[++index];
-            const auto* end = value.data() + value.size();
-            const auto parsed = std::from_chars(value.data(), end, config.sample_rate);
-            if (parsed.ec != std::errc{} || parsed.ptr != end ||
-                config.sample_rate < render_min_rate || config.sample_rate > render_max_rate)
-                throw Error(ErrorCode::invalid, "Sample rate must lie between 8000 and 192000 Hz");
+            config.sample_rate = sample_rate(args[++index]);
             set_rate = true;
         } else {
             throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete render option: " + option);
@@ -167,19 +191,7 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     if (destination.exists() && !replace)
         throw Error(ErrorCode::conflict, "Output exists. Use --overwrite, --keep-both or choose a different name.");
     ExportControl control;
-    // The console handler only sets a flag. The watcher requests cooperative stop.
-#ifdef _WIN32
-    if (!SetConsoleCtrlHandler(interrupt_export, TRUE))
-        throw Error(ErrorCode::io, "Cannot register export cancellation");
-#else
-    if (std::signal(SIGINT, interrupt_export) == SIG_ERR)
-        throw Error(ErrorCode::io, "Cannot register export cancellation");
-#endif
-    const std::jthread watch([&control](std::stop_token stop) {
-        while (!stop.stop_requested() && !export_interrupt)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        if (export_interrupt) control.cancel();
-    });
+    const auto watch = watch_interrupt([&control] { control.cancel(); });
     const auto result = export_wave(project, config, devices, destination, replace, control, {}, {}, options);
     if (report) {
         const auto decibels = [](const std::optional<double>& value) {
@@ -225,6 +237,84 @@ std::uint64_t number(const std::string& value) {
     if (parsed.ec != std::errc{} || parsed.ptr != end)
         throw kj::Error(kj::ErrorCode::invalid, "Expected an unsigned decimal number");
     return result;
+}
+
+// RENDER-001 (ADR-075): a channel becomes an asset of the same project, in one saved edit.
+void render_to_audio(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
+    using namespace kj;
+    ChannelRenderRequest request;
+    RenderPlacement placement;
+    bool report{}, set_rate{}, set_name{};
+    std::optional<std::string> section;
+    request.channel = args[2] == "master" ? 0 : number(args[2]);
+    if (!request.channel && args[2] != "master")
+        throw Error(ErrorCode::invalid, "Expected a track ID, a group ID or master");
+    for (std::size_t index = 3; index < args.size(); ++index) {
+        const auto& option = args[index];
+        const auto left = args.size() - index;
+        if (option == "--before-effects" && !request.before_effects) request.before_effects = true;
+        else if (option == "--cut-tail" && request.tail) request.tail = false;
+        else if (option == "--asset-only" && placement.place) placement.place = false;
+        else if (option == "--mute-original" && !placement.mute_original) placement.mute_original = true;
+        else if (option == "--report" && !report) report = true;
+        else if (option == "--range" && !request.range && left >= 3) {
+            request.range = TickRange{tick(args[index + 1]), tick(args[index + 2])};
+            index += 2;
+        } else if (option == "--section" && !section && left >= 2) section = args[++index];
+        else if (option == "--items" && request.items.empty() && left >= 2) {
+            std::istringstream values(args[++index]);
+            for (std::string value; std::getline(values, value, ',');) request.items.push_back(number(value));
+            if (request.items.empty()) throw Error(ErrorCode::invalid, "--items needs at least one ID");
+        } else if (option == "--name" && !set_name && left >= 2) {
+            placement.name = args[++index];
+            if (placement.name.empty()) throw Error(ErrorCode::invalid, "Invalid audio asset name");
+            set_name = true;
+        } else if (option == "--rate" && !set_rate && left >= 2) {
+            request.sample_rate = sample_rate(args[++index]);
+            set_rate = true;
+        } else {
+            throw Error(ErrorCode::invalid, "Unknown, duplicate or incomplete render option: " + option);
+        }
+    }
+    if (section && request.range) throw Error(ErrorCode::invalid, "Choose --range or --section, not both");
+    ProjectStorage storage(path(args[1]));
+    auto current = storage.open();
+    if (!current.saved) throw Error(ErrorCode::missing, "The project does not exist");
+    if (current.candidate) throw Error(ErrorCode::conflict, "Resolve the interrupted project save first");
+    Session session(std::move(*current.saved), devices);
+    const auto project = session.snapshot().project;
+    if (section) request.range = section_range(*project, *section);
+    placement.channel = request.channel;
+    placement.before_effects = request.before_effects;
+    placement = checked_placement(*project, std::move(placement));
+
+    std::stop_source stop;
+    ChannelRender audio;
+    {
+        const auto watch = watch_interrupt([&stop] { stop.request_stop(); });
+        audio = render_channel(*project, request, devices, stop.get_token());
+    }
+    const auto content = AssetMedia::create(audio.sample_rate, audio.channels, audio.samples);
+    // From here the project is written, so an interrupt no longer applies.
+    if (export_interrupt) throw AudioCancelled();
+    const auto commands = placement_commands(*project, *project, placement, audio.ticks.start, content);
+    const auto edit = session.commit(0, commands);
+    storage.save(*edit.state.project);
+    const auto asset = edit.created_assets.front();
+    if (!report) {
+        std::cout << asset.value << '\n';
+        return;
+    }
+    const auto& media = content->metadata();
+    std::cout << std::setprecision(10) << "{\"assetId\":\"" << asset.value << "\",\"name\":" << json_quote(placement.name);
+    if (placement.place)
+        std::cout << ",\"trackId\":\"" << edit.created[0] << "\",\"regionId\":\"" << edit.created[1] << '"';
+    std::cout << ",\"startTick\":" << audio.ticks.start.value << ",\"endTick\":" << audio.ticks.end.value
+              << ",\"sampleRateHz\":" << media.rate << ",\"channels\":" << media.channels << ",\"frames\":" << media.frames
+              << ",\"tailFrames\":" << audio.tail_frames << ",\"tailTruncated\":" << (audio.tail_truncated ? "true" : "false")
+              << ",\"peakDbfs\":" << 20 * std::log10(audio.peak) << ",\"digest\":" << json_quote(media.digest)
+              << ",\"bytes\":" << media.bytes << ",\"originalMuted\":" << (placement.mute_original ? "true" : "false")
+              << ",\"revision\":\"" << edit.state.revision << "\"}\n";
 }
 
 unsigned milli_bpm(const std::string& value) {
@@ -707,6 +797,8 @@ int run(const std::vector<std::string>& args) {
         config.production_stereo = true;
         write_mix_benchmark(std::cout, benchmark_mix(project, config, devices));
         std::cout << '\n';
+    } else if (op == "render-to-audio" && size >= 3) {
+        render_to_audio(args, devices);
     } else if (op == "render" && size >= 3) {
         render_file(args, devices);
     } else {
@@ -748,7 +840,7 @@ int main(int argc, char** argv) {
         }
         return run(arguments);
     } catch (const kj::AudioCancelled&) {
-        std::cerr << "cancelled: Export cancelled\n";
+        std::cerr << "cancelled: Cancelled\n";
         return 130;
     } catch (const kj::Error& error) {
         std::cerr << kj::code_name(error.code) << ": " << error.what() << '\n';
