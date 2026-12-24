@@ -233,8 +233,21 @@ private:
     };
     struct Mixing { Smooth gain, wet, output, difference, key, input; };
 
+    // In silence every decaying value would become a denormal number, which processors compute many times slower.
+    void rest() noexcept {
+        const auto end = [](double& value) { if (std::abs(value) < 1e-30) value = 0; };
+        for (auto& channel : channels_) {
+            for (auto* value : {&channel.mean, &channel.slow, &channel.onset, &channel.reduction}) end(*value);
+            channel.low_cut.rest();
+            channel.high_cut.rest();
+        }
+        low_.rest();
+        for (auto* value : {&low_mean_, &crest_peak_, &crest_mean_, &memory_, &loud_in_, &loud_out_}) end(*value);
+    }
+
     // Sixteen frames of settings. `now` skips every transition.
     void update(bool now) noexcept {
+        rest();
         // Knobs and lanes arrive within about 5 ms, switches and choices at once.
         const auto share = 1 - dsp::keep(static_cast<double>(rate_) / tick_frames, .0015);
         for (std::size_t i = 0; i < count; ++i)

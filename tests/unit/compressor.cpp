@@ -406,3 +406,72 @@ TEST_CASE("Oversampling keeps the band and rejects images", "[audio][compressor]
             CHECK(db(image) < -90);
         }
 }
+
+// A plain sample loop, written from the published equations and docs/engineering/native-compressor.md without any code of
+// the device: Giannoulis, Massberg and Reiss, JAES 60 (2012), equation 4 and the smooth decoupled detector.
+TEST_CASE("Every compressor style equals an independent model", "[audio][compressor]") {
+    constexpr unsigned rate = 48'000;
+    constexpr double threshold = -26, ratio = 6, knee = 8, attack = 4, release = 90;
+    // Noise bursts of changing level over a tone, different in each channel.
+    std::minstd_rand random(172);
+    std::uniform_real_distribution<float> noise(-1, 1);
+    Input input;
+    for (std::size_t i = 0; i < rate; ++i) {
+        const auto beat = i % 9'600;
+        const auto burst = std::exp(-static_cast<float>(beat) / 1'500) * (i / 9'600 % 2 ? .8f : .3f);
+        const auto low = .15f * std::sin(static_cast<float>(i % rate) * .0144f);
+        input.left.push_back(low + burst * noise(random));
+        input.right.push_back(low + .6f * burst * noise(random));
+    }
+    for (const auto style : {clean, punch, glue, opto, variable_mu}) {
+        const auto result = run(settings({{"style", style}, {"threshold", threshold}, {"ratio", ratio}, {"knee", knee}, {"attack", attack},
+                                          {"release", release}, {"auto-release", false}}), rate, input);
+        const auto keep = [](double ms) { return std::exp(-1000 / (rate * ms)); };
+        const auto width = style == opto ? knee + 18 : knee;
+        std::array<double, 2> mean{};
+        double held = 0, first = 0, reduction = 0, light = 0, up = 0, down = 0, worst = 0, deepest = 0;
+        for (std::size_t i = 0; i < input.left.size(); ++i) {
+            if (i % 16 == 0) {
+                auto rise = attack, fall = release;
+                if (style == punch) rise /= 2.146;
+                if (style == glue) rise *= 1 + 2 * std::exp(-reduction / 2);
+                if (style == opto) {
+                    light += (reduction - light) * (1 - std::exp(-16. / (rate * 2.)));
+                    fall *= 1 + 4 * light / (light + 6);
+                }
+                if (style == variable_mu) fall *= 1 + 2 * std::exp(-reduction / 4);
+                up = keep(rise);
+                down = keep(fall);
+            }
+            const std::array<double, 2> x{input.left[i], input.right[i]};
+            auto level = std::max(std::abs(x[0]), std::abs(x[1]));
+            if (style == glue || style == opto) {
+                const auto slow = keep(style == glue ? 10 : 20);
+                for (std::size_t c = 0; c < 2; ++c) mean[c] = slow * mean[c] + (1 - slow) * x[c] * x[c];
+                level = std::sqrt(2 * std::max(mean[0], mean[1]));
+            }
+            const auto loud = db(std::max(level, 1e-9)), over = loud - threshold;
+            double wanted = 0;
+            if (style == variable_mu) {
+                // The loop itself: the reduction that answers the output it causes, found by bisection.
+                const auto above = over + knee / 2;
+                double low = 0, high = std::max(above, 0.);
+                for (int step = 0; step < 50; ++step) {
+                    const auto guess = (low + high) / 2, out = above - guess;
+                    (above > 0 && (ratio - 1) * out * out / (out + 6 + knee / 2) > guess ? low : high) = guess;
+                }
+                wanted = low;
+            } else if (2 * over > width) wanted = loud - (threshold + over / ratio);
+            else if (2 * over > -width) wanted = -(1 / ratio - 1) * (over + width / 2) * (over + width / 2) / (2 * width);
+            held = std::max(wanted, down * held + (1 - down) * wanted);
+            first = up * first + (1 - up) * held;
+            reduction = style == punch ? up * reduction + (1 - up) * first : first;
+            deepest = std::max(deepest, reduction);
+            const auto gain = std::pow(10, -reduction / 20);
+            worst = std::max({worst, std::abs(result.left[i] - x[0] * gain), std::abs(result.right[i] - x[1] * gain)});
+        }
+        INFO("style " << style << " deepest reduction " << deepest);
+        CHECK(deepest > 6);
+        CHECK(worst < 1e-6); // -120 dBFS
+    }
+}

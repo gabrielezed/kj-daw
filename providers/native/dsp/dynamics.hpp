@@ -72,6 +72,8 @@ private:
 class PassFilter {
 public:
     void clear() noexcept { a_ = b_ = 0; }
+    // Ends a decay before it reaches denormal numbers.
+    void rest() noexcept { if (std::abs(a_) + std::abs(b_) < 1e-30) clear(); }
     void tune(double rate, double frequency) noexcept {
         const auto g = std::tan(std::numbers::pi * std::min(.49, frequency / rate));
         g_ = g;

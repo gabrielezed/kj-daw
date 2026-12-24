@@ -41,4 +41,21 @@ Schemas 1 and 2 open with `threshold`, `ratio`, `attack`, `release` and `makeup`
 
 ## Evidence
 
-`tests/unit/compressor.cpp` checks the curve of every style within 0.1 dB, times within 5 % from 44.1 to 192 kHz, automatic release, exact pass-through, mix, distortion on 60 Hz, aliasing, key alignment, block independence, allocation and older schemas. Measured on the build, not by listening. The listening comparison with commercial compressors is open.
+`tests/unit/compressor.cpp` checks the curve of every style within 0.1 dB, times within 5 % from 44.1 to 192 kHz, automatic release, exact pass-through, mix, distortion on 60 Hz, aliasing, key alignment, block independence, allocation and older schemas. Every style must also equal an independent model, written from the published equations, within -120 dBFS.
+
+Measured by hand on December 24, 2026, x86-64 GCC at 48 kHz:
+
+- On a drum break and a full mix, every style equals the independent model with a residual of -132 dB or less.
+- FFmpeg `acompressor`, another implementation, rests on the same levels within 0.01 dB for hard-knee ratios of 2, 4 and 10.
+- 300 random settings at four sample rates: always finite, never louder than the input beyond 1 dB, the same output for every block size.
+- Harmonic distortion of a 60 Hz tone at -10 dBFS, attack 10 ms, release 100 ms, threshold -18 dBFS, ratio 4:
+
+| Style | Plain release | Automatic release |
+| --- | --- | --- |
+| Clean | -60 dB | -69 dB |
+| Punch | -66 dB | -75 dB |
+| Glue | -78 dB | -88 dB |
+| Opto | -94 dB | -104 dB |
+| Variable-Mu | -64 dB | -74 dB |
+
+These figures show that the device does what this page says, not that its style constants resemble a given hardware unit. The owner found no distortion or surprise in the examples and asked to trust the measurements more than that listening. A comparison with commercial compressors is open.
