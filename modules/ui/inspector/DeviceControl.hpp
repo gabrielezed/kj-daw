@@ -55,12 +55,14 @@ public:
     explicit LedToggle(Theme& appearance) : theme(appearance) { setWantsKeyboardFocus(true); }
 
     void paintButton(juce::Graphics& g, bool hover, bool) override {
-        const auto led = juce::Rectangle<float>(22.0f, 22.0f).withCentre({getWidth() / 2.0f, 26.0f});
+        const bool compact = getHeight() < 60; // Only the lamp, for a row or a heading.
+        const auto size = compact ? 14.0f : 22.0f;
+        const auto led = juce::Rectangle<float>(size, size).withCentre({getWidth() / 2.0f, compact ? getHeight() / 2.0f : 26.0f});
         g.setColour(theme.colors.backdrop);
         g.fillEllipse(led.expanded(2.5f));
         if (getToggleState()) {
             g.setColour(theme.colors.accent.withAlpha(0.22f));
-            g.fillEllipse(led.expanded(6.0f));
+            g.fillEllipse(led.expanded(compact ? 3.0f : 6.0f));
             g.setGradientFill(juce::ColourGradient(theme.colors.accent.brighter(0.6f), led.getCentreX() - 3, led.getCentreY() - 4,
                                                    theme.colors.accent.darker(0.3f), led.getRight(), led.getBottom(), true));
         } else {
@@ -71,12 +73,19 @@ public:
         g.fillEllipse(led);
         g.setColour(hasKeyboardFocus(false) ? theme.colors.focus : theme.colors.line);
         g.drawEllipse(led, 1.0f);
-        ui::text(g, getToggleState() ? "On" : "Off", {0, 44, getWidth(), 18}, theme.colors.muted, 11, false,
+        if (!compact) ui::text(g, getToggleState() ? "On" : "Off", {0, 44, getWidth(), 18}, theme.colors.muted, 11, false,
              juce::Justification::centred);
     }
 
 private:
     Theme& theme;
+};
+
+// How a panel wants a numeric parameter to look. The LED and the menu follow from the descriptor.
+enum class ControlLook {
+    standard, // A knob with its value below.
+    compact,  // A knob with its value to the right, for rows.
+    fader,    // A vertical console fader with its value below.
 };
 
 // One device parameter as a knob, LED switch or option list, driven only by its descriptor.
@@ -92,6 +101,7 @@ inline juce::String quantity_text(const ParameterDescriptor& descriptor, double 
         if (value >= 1000) return juce::String(value / 1000, 2) + " kHz";
         return juce::String(value, value < 100 ? 1 : 0) + " Hz";
     }
+    if (unit == "ms" && value >= 100) return value >= 1000 ? juce::String(value / 1000, 2) + " s" : juce::String(juce::roundToInt(value)) + " ms";
     const auto digits = descriptor.kind == ParameterKind::integer ? 0 : descriptor.step < 0.01 ? 2 : 1;
     // JUCE reads zero decimals as "as many as needed".
     const auto number = digits == 0 ? juce::String(juce::roundToInt(value)) : juce::String(value, digits);
@@ -127,7 +137,8 @@ public:
 // runs for every wheel, keyboard or text edit. `preview` receives each value of a drag, and null when it is abandoned.
 inline DeviceControl make_device_control(const ParameterDescriptor& descriptor, Theme& theme, int text_width,
                                          std::function<void()> begin, std::function<void(ParameterValue, bool)> write,
-                                         std::function<void(const ParameterValue*)> preview = {}) {
+                                         std::function<void(const ParameterValue*)> preview = {},
+                                         ControlLook look = ControlLook::standard) {
     if (descriptor.kind == ParameterKind::choice) {
         auto box = std::make_unique<juce::ComboBox>();
         auto* control = box.get();
@@ -193,7 +204,12 @@ inline DeviceControl make_device_control(const ParameterDescriptor& descriptor, 
             return quantity_from_text(descriptor, entry, control->getValue());
         };
     }
-    control->setTextBoxStyle(juce::Slider::TextBoxBelow, false, text_width, 18);
+    if (look == ControlLook::fader) {
+        control->setSliderStyle(juce::Slider::LinearVertical);
+        control->setComponentID(Theme::compact_fader);
+    }
+    if (look == ControlLook::compact) control->setTextBoxStyle(juce::Slider::TextBoxRight, false, 58, 18);
+    else control->setTextBoxStyle(juce::Slider::TextBoxBelow, false, text_width, 18);
     control->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     control->setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
     control->setDoubleClickReturnValue(true, std::visit([](auto value) { return double(value); }, descriptor.initial));

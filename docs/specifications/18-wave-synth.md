@@ -1,6 +1,6 @@
 # Wave Synth
 
-**Status: INST-003, implemented except the panel (G6) and the SIMD optimization (A3)** (section 14). The patches await owner listening. Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
+**Status: INST-003, implemented** (section 14). The owner accepted the patches on December 24, 2026; review of the panel is open. Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
 
 Working identity: type `kj.wave-synth`, name "Wave Synth". The name can change at any time. The type ID is saved in projects, so it is fixed when package G1 merges. Poly Synth (`kj.poly-synth`) stays unchanged and existing projects keep their sound.
 
@@ -173,7 +173,7 @@ process():
       retire finished voices
 ```
 
-- **Layouts differ on purpose.** Oscillators use SIMD across unison copies, because each copy reads memory on its own. Filters, envelopes and ramps use SIMD across voices, because a recursive filter cannot be vectorized over time.
+- **Layouts differ on purpose.** Oscillators compute four consecutive samples of one copy at a time and add all copies before they store, which keeps the operations and the bits of the scalar version for any unison count. Filters use SIMD across the channels of two voices, because a recursive filter cannot be vectorized over time.
 - **Dense active list.** Store hot state as arrays by field in aligned groups of four voices. Keep note number, token and allocation data in a separate cold array. Loop over active voices, never over capacity.
 - **Compile the patch.** When a parameter changes, build a small plan: enabled oscillators, kernel per oscillator (one or two taps, with or without phase modulation), filter variant, and only the matrix routes with a source and a non-zero amount. Inner loops contain no parameter branches.
 - **Choose kernels by function pointer or switch once per segment and voice**, from a fixed set of template instances. Do not multiply variants without a measured gain.
@@ -181,7 +181,7 @@ process():
 
 ### 7.3 Instruction sets
 
-Version 1 ships **one SSE2 implementation**, the x64 baseline on both compilers, behind a small four-lane wrapper so a NEON version can follow for macOS. Read each pair of adjacent samples with one 64-bit load, not with gather.
+Version 1 ships **one SSE2 implementation**, the x64 baseline on both compilers, in `kernels_sse2.hpp`, selected in `kernels_select.hpp`, so a NEON version can follow for macOS. Other processors run the scalar kernels. Read each pair of adjacent samples with one 64-bit load, not with gather.
 
 AVX2 saved about 25 % in the oscillator kernel alone, and gather varied by a factor of two between compilers. Add an AVX2 path only if it saves at least 25 % of the **whole** heavy patch (B3). If it is added: detect it once in `activate()`, put it in its own source file with internal linkage only, and include no shared inline code there, or the linker may select an AVX2 copy of a common function and crash older machines.
 
@@ -375,9 +375,9 @@ public:
 | **H3 + H5** Continuity | Claude | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes | Done by [ADR-065](../decisions/0065-instruments-edited-in-place.md) |
 | **H4a** Automation model | Gemini | Target type, format migration, commands, reads, diff, combination, arrangement lanes | H2 | Old projects open unchanged; lanes survive every workflow | Done by [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) |
 | **H4b** Automation delivery | Claude | Resolved indices, 32-frame points, fallback for other processors. | H4a, A2 | A cutoff sweep is identical for every block size | Done by [ADR-066](../decisions/0066-instrument-automation-points.md) |
-| **G5** Patches, H6 | Claude | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening | Implemented, listening open |
-| **A3** Optimization | Gemini | SSE2 replacement of `kernels.hpp`, profile B0 to B6 on Linux and MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Pending |
-| **G6** Panel | Gemini | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % | Pending |
+| **G5** Patches, H6 | Claude | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening | Done, accepted December 24, 2026 |
+| **A3** Optimization | Claude | SSE2 replacement of `kernels.hpp`, profile B0 to B6 on Linux and MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Done, budgets met with GCC and MSVC ([measurements](../engineering/native-wave-synth.md#cpu-cost)) |
+| **G6** Panel | Claude | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % | Implemented ([ADR-068](../decisions/0068-dedicated-device-panels.md)), owner review open |
 
 First day: A1 for Astra; G1, then G2, for Gemini. A1 touches only new files, the test list and `modules/audio/playback.cpp`, which PR #110 does not change. H2 and H3 wait because #110 changes the device contract, the instrument editor and the workspace.
 
@@ -390,5 +390,4 @@ Rules for both agents: one package per pull request; an optimization needs a bef
 | Prototype costs come from a virtual machine and from GCC and Clang | A1 repeats them on MSVC before A2 starts |
 | Phase modulation and drive can alias | Measure in A2. Consider 2× oversampling only if listening shows a problem |
 | H3 changes behavior shared with VST3 instruments | Limit token mapping to providers that opt in; run the isolation tests |
-| Three unison-1 oscillators waste SIMD lanes | A3 may pack them into one group if B1 and B2 improve by 15 % |
 | 110 parameters make discovery long for agents | G1 measures the response; discovery of one device type may be needed ([#75](https://github.com/gabrielezed/kj-daw/issues/75)) |

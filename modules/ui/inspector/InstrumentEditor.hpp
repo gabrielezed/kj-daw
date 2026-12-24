@@ -5,6 +5,7 @@
 #include "../transport/DeviceHosting.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "DeviceControl.hpp"
+#include "DevicePanel.hpp"
 #include "SourceAnalysis.hpp"
 
 #include <kj/fit.hpp>
@@ -160,6 +161,7 @@ public:
         for (auto& field : fields) {
             if (const auto* value = device_value(effective, field->descriptor.id)) field->update(*value);
         }
+        if (panel && provider) panel->show(effective);
         resized();
         repaint();
     }
@@ -171,9 +173,19 @@ public:
     }
 
     // The tallest the editor may grow; set by the host before showing it.
-    int max_height{340};
+    int max_height{340}, max_width{editor_width};
+    // Dedicated panels, registered at the composition root.
+    const DevicePanels* panels{};
 
     void fit() {
+        if (panel) {
+            const auto bar = scroll.getScrollBarThickness() + 2;
+            const auto width = std::min(panel->getWidth() + 24, max_width), height = panel->getHeight() + chrome_height;
+            const bool narrow = width < panel->getWidth() + 24;
+            const auto shown = std::min(height + (narrow ? bar : 0), max_height);
+            setSize(shown < height && !narrow ? std::min(width + bar, max_width) : width, shown);
+            return;
+        }
         // Wide enough for every panel on one row, up to the editor width; waveforms take the full width.
         std::vector<juce::String> groups;
         int natural = 0;
@@ -206,6 +218,13 @@ public:
         editor_status.setBounds(original.getBounds());
         bounds.removeFromBottom(4);
         scroll.setBounds(bounds);
+        scroll.setScrollBarsShown(true, panel != nullptr);
+        if (panel) {
+            rows.panels.clear();
+            rows.setSize(panel->getWidth(), panel->getHeight());
+            panel->setTopLeftPosition(0, 0);
+            return;
+        }
         auto width = bounds.getWidth();
         if (layout(width, false) > bounds.getHeight()) width -= scroll.getScrollBarThickness() + 2;
         rows.setSize(width, layout(width, true));
@@ -234,6 +253,7 @@ public:
     }
 
 private:
+    static constexpr int editor_width = 780;
     std::optional<HostingRecord> fault;
     RestartSwitch restart_button;
     EditorSwitch editor_status;
@@ -303,8 +323,7 @@ private:
         std::function<void(std::vector<DeviceParameter>)> run;
     };
     static constexpr int offer_width = 190;
-    static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8,
-                         editor_width = 780, chrome_height = 124;
+    static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8, chrome_height = 124;
     // Instruments and offers use IDs 1..N in list order; the audio-only choice sits outside that range.
     static constexpr int audio_only_item = 1 << 20;
     int item_count{};
@@ -322,6 +341,7 @@ private:
     std::vector<std::unique_ptr<Field>> fields;
     std::vector<std::unique_ptr<BindingField>> bindings;
     std::vector<std::unique_ptr<Offer>> offers; // Of a provider without a sample panel, which shows its own.
+    std::unique_ptr<DevicePanel> panel; // Shows the controls of `fields`, so it goes before them.
     std::shared_ptr<const Project> bound_project;
 
     // Places binding rows, waveforms and grouped control panels; returns the content height.
@@ -409,6 +429,7 @@ private:
 
     void rebuild(const InstrumentProvider* provider) {
         abandon_drag();
+        panel.reset();
         fields.clear();
         bindings.clear();
         offers.clear();
@@ -469,6 +490,23 @@ private:
                 };
                 addAndMakeVisible(*offer.control);
             }
+        if (panels) {
+            panel = panels->make({theme, *provider, [this](std::string_view parameter, ControlLook look) -> juce::Component& {
+                const auto found = std::ranges::find(showing->parameters, parameter, &ParameterDescriptor::id);
+                jassert(found != showing->parameters.end());
+                return *add_field(*found, showing->id, look).control;
+            }, [this](std::vector<DeviceInvocation> calls) {
+                std::vector<Command> commands;
+                for (const auto& call : calls)
+                    commands.push_back(InvokeDeviceOperation{track, std::string(call.operation), encode_operation_arguments(call.arguments)});
+                commit(commands, state.view.revision);
+            }});
+            if (panel) {
+                rows.addAndMakeVisible(*panel);
+                panel->sendLookAndFeelChange();
+                return;
+            }
+        }
         if (!provider->sparse_parameters)
             for (const auto& descriptor : provider->parameters) add_field(descriptor, provider->id);
     }
@@ -486,7 +524,7 @@ private:
         }
     }
 
-    void add_field(const ParameterDescriptor& descriptor, std::string_view type_id) {
+    Field& add_field(const ParameterDescriptor& descriptor, std::string_view type_id, std::optional<ControlLook> look = {}) {
         auto& field = *fields.emplace_back(std::make_unique<Field>(descriptor));
         const auto label = juce::String(std::string(descriptor.label));
         field.label.setText(label, juce::dontSendNotification);
@@ -518,17 +556,21 @@ private:
                 if (!value) {
                     abandon_drag();
                     refresh();
-                } else if (field.gesture && field.gesture->generation == state.generation && hear)
+                } else if (field.gesture && field.gesture->generation == state.generation && hear) {
                     hear(field.gesture->target, field.descriptor.id, value);
-            });
+                    if (panel) panel->hear(field.descriptor.id, *value);
+                }
+            }, look.value_or(ControlLook::standard));
         field.control = std::move(made.component);
         field.update = [&field, update = std::move(made.update)](const ParameterValue& value) {
             if (!field.gesture) update(value);
         };
         field.control->setTitle(label);
+        if (look) return field; // The panel places and labels it.
         rows.addAndMakeVisible(field.label);
         rows.addAndMakeVisible(*field.control);
         field.control->sendLookAndFeelChange();
+        return field;
     }
 
     void apply(Command command) {

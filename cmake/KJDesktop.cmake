@@ -43,9 +43,11 @@ target_include_directories(kj-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gener
 target_compile_definitions(kj-desktop PRIVATE KJ_BUILD_CONFIGURATION="$<CONFIG>" KJ_VERSION="${KJ_PRODUCT_VERSION}")
 target_compile_features(kj-desktop PRIVATE cxx_std_20)
 target_compile_definitions(kj-desktop PRIVATE JUCE_ASIO=${KJ_JUCE_ASIO} JUCE_JACK=${KJ_JUCE_JACK} JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
-target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
+target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui" "${PROJECT_SOURCE_DIR}/providers/native")
 set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
+    "${PROJECT_SOURCE_DIR}/apps/desktop/panels.cpp"
+    "${PROJECT_SOURCE_DIR}/providers/native/wave_synth/panel/wave_panel.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementSections.cpp"

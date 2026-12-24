@@ -30,7 +30,7 @@ The workspace verification implementation lives in `tests/desktop` and is compil
 
 1. Add a module under `providers/` and link its target to `kj_device_contracts`. Declare a stable qualified type ID, schema version, parameter IDs and descriptor table in the module.
 2. Implement preparation, an offset-aware bounded block processor, and any needed validation or state migration. Add provider tests for defaults, invalid states, peak levels, release and excerpt equivalence.
-3. Register the static descriptor in `apps/composition/devices.cpp` and link its target to `kj_application_devices`. Extend a test composition separately for a test-only device.
+3. Register the static descriptor in `apps/composition/devices.cpp` and link its target to `kj_application_devices`. Extend a test composition separately for a test-only device. A [dedicated desktop panel](../decisions/0068-dedicated-device-panels.md) is optional and registered in `apps/desktop/panels.cpp`.
 4. Run CTest labels `architecture`, `contract`, `persistence`, `audio` and `desktop`, then the scoped SDK client. The generic project, commands, format writer, API, audio host, transport, editor, mixer and MCP adapter require no provider-specific changes.
 
 The third-provider proof adds `tests/providers/test_provider.hpp`, `tests/providers/test_provider.cpp`, `tests/providers/provider_tests.cpp`, `tests/providers/desktop.cpp` and `tests/mcp/provider_workflow.py`. Registration and execution use `tests/CMakeLists.txt`, `cmake/KJDesktop.cmake` and `.github/workflows/ci.yml`. The test catalog includes a boolean, a continuous amplitude and a sparse choice with values 7, 32 and −4. The normal application catalog ships only the explicitly composed production providers.

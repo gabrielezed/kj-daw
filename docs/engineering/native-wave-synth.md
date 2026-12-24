@@ -52,6 +52,28 @@ The mod wheel changes the character of every patch. Basses and all leads but Bri
 - Note and parameter edits do not stop other sounding notes. A knob is heard while it moves and makes one commit on release ([ADR-065](../decisions/0065-instruments-edited-in-place.md)). `amp-release`, edited waves and a loaded patch with other waves start a new instance, which ends the sounding notes.
 - Lanes drive every continuous parameter except the releases, with one point every 32 frames, so the result does not depend on the audio block ([ADR-066](../decisions/0066-instrument-automation-points.md)).
 
-## Current limits
+## Desktop panel
 
-- The dedicated desktop panel (G6) and SSE2 optimization (A3) remain open.
+The instrument window shows a [dedicated panel](../decisions/0068-dedicated-device-panels.md) with every parameter. Its source is `providers/native/wave_synth/panel/`.
+
+- The screens show the waveform, the routes of the phase modulation, the filter response, the envelopes and the LFOs. They follow a knob while it moves.
+- The outer yellow arc of a knob is the range that the matrix can move it to; for the cutoff it includes the **Env 2** knob. Aftertouch and mod wheel count at full travel.
+- A control without effect is dimmed and keeps its value.
+- **DRAW** appears on an oscillator with the User wave and opens the eight user waves, which all oscillators share. Draw with the mouse, or choose a place with the left and right arrows and move it with up and down (Shift for small steps). **HARMONICS** shows the same wave as 128 levels. One stroke is one undo step.
+
+## CPU cost
+
+`kj-wave-synth-bench` in GCC 13 release builds on one core of a shared cloud Xeon, 48 kHz, 256 frames, December 24, 2026. The budget is the one of [section 12.1](../specifications/18-wave-synth.md#121-cpu-budgets), scaled by the Poly Synth reference of the same run (0.245 %).
+
+| Fixture | Before | After | Budget |
+| --- | --- | --- | --- |
+| B1: 1 note, 1 saw | 0.067 % | 0.050 % | 0.107 % |
+| B2: 16 notes, 2 × 4 | 1.97 % | 1.19 % | 1.28 % |
+| B3: 16 notes, 3 × 8, 8 routes | 4.08 % | 2.34 % | 3.20 % |
+| B4: B3 with 32 notes | 8.14 % | 4.65 % | 6.39 % |
+| B5: B3 with phase modulation | 4.51 % | 2.70 % | 4.26 % |
+| B6: B3 releasing | 1.61 % | 0.93 % | Below B3 |
+
+The MSVC release build in CI also meets every budget. On its slower runner, where Poly Synth costs 0.574 %, B2 costs 1.91 % (budget 2.99 %), B3 3.80 % (7.49 %), B4 7.57 % (14.97 %) and B5 4.13 % (9.98 %). Each run of the Windows package job prints the table.
+
+The gains come from SSE2 oscillators and drive, filters that run two stereo voices at once, and control values that are kept while their inputs stay the same. None of them changes a sample: `tests/unit/wave_synth_kernels.cpp` compares each kernel with the scalar reference bit by bit, and the renders of the showcase and of all 16 patches are byte-identical before and after. Voices of a fully mono patch still filter one by one. The `wave-synth-cost` test fails when B3 costs over 12.5 times the Poly Synth reference (9.7 when written).
