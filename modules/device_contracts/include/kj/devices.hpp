@@ -353,7 +353,7 @@ private:
     std::atomic<std::uint64_t> claimed_{}, written_{};
 };
 
-// ADR-070: a stereo sound inside a running device that analyzers can follow, such as its input before processing.
+// ADR-072: a stereo sound inside a running device that analyzers can follow, such as its input before processing.
 struct SignalDescriptor { std::string_view id, label, description{}; };
 inline constexpr std::size_t device_max_signals = 4;
 
@@ -463,7 +463,7 @@ struct RetainedProcessor {
     virtual bool disconnected() const noexcept { return false; }
     // Any thread, for the lifetime of the processor. Null when the provider declares no readings.
     virtual const ReadingFeed* readings() const noexcept { return nullptr; }
-    // The same for its signals (ADR-070).
+    // The same for its signals (ADR-072).
     virtual const SignalFeed* signals() const noexcept { return nullptr; }
     virtual void deactivate() noexcept = 0;
     virtual DeviceState capture() const = 0; // Quiescent owner only.
@@ -552,9 +552,9 @@ struct InstrumentProvider {
     std::span<const ParameterDescriptor> listening{};
     // ADR-067: what RetainedProcessor::readings() publishes, in this order.
     std::span<const ReadingDescriptor> readings{};
-    // ADR-070: what RetainedProcessor::signals() publishes, in this order.
+    // ADR-072: what RetainedProcessor::signals() publishes, in this order.
     std::span<const SignalDescriptor> signals{};
-    // ADR-070: the identifier that a parameter of an older state has now, for its automation lanes, or the same one. Required
+    // ADR-072: the identifier that a parameter of an older state has now, for its automation lanes, or the same one. Required
     // when a migration renames an automatable parameter. `migrate_automation` still receives the old one.
     std::string_view (*migrate_parameter)(const DeviceState& written, std::string_view parameter){};
 };

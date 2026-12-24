@@ -1142,7 +1142,7 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
             stream << ']';
         }
         if (!provider.signals.empty()) {
-            // Runtime observation reports the third-octave levels of each signal, from 20 Hz to 20 kHz (ADR-070).
+            // Runtime observation reports the third-octave levels of each signal, from 20 Hz to 20 kHz (ADR-072).
             stream << ",\"signals\":[";
             for (std::size_t i = 0; i < provider.signals.size(); ++i) {
                 const auto& signal = provider.signals[i];

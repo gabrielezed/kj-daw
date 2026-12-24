@@ -65,7 +65,7 @@ Limits:
 
 ## Readings, signals and listening
 
-Readings: `b1-movement` to `b16-movement` (decibels that a range adds now), `input` and `output`. Signals: `input`, `output` and `key`, from which the panel draws spectra and `transport.meters` returns third-octave levels ([ADR-070](../decisions/0070-signals-of-running-effects.md)). Listening controls, never saved or exported: `solo` (one band's region), `difference` and `equal-loudness`.
+Readings: `b1-movement` to `b16-movement` (decibels that a range adds now), `input` and `output`. Signals: `input`, `output` and `key`, from which the panel draws spectra and `transport.meters` returns third-octave levels ([ADR-072](../decisions/0072-signals-of-running-effects.md)). Listening controls, never saved or exported: `solo` (one band's region), `difference` and `equal-loudness`.
 
 ## Desktop panel
 

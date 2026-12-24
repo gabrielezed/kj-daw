@@ -175,7 +175,7 @@ public:
         return current && current->schedule ? std::span<const std::shared_ptr<ProcessorLane>>(current->schedule->effect_lanes)
                                             : std::span<const std::shared_ptr<ProcessorLane>>{};
     }
-    // ADR-070: the third-octave levels of each signal of a running effect over its last frames, about a sixth of a second at 48 kHz.
+    // ADR-072: the third-octave levels of each signal of a running effect over its last frames, about a sixth of a second at 48 kHz.
     // Empty while the effect does not run or has no signals.
     std::vector<std::array<float, third_octave_count>> spectra(const ProcessorLane& lane) const {
         std::vector<std::array<float, third_octave_count>> found;

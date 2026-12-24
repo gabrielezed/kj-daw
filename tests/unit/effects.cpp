@@ -244,7 +244,7 @@ TEST_CASE("Processor inserts keep validated state, persist and process tracks an
     mix_stereo(plan, mix, 16, left, right, *scratch, {}, {}, tap.get());
     CHECK(tap->read(tap_left, tap_right) == 0);
 
-    // ADR-070: it can also watch one channel after its fader.
+    // ADR-072: it can also watch one channel after its fader.
     for (const auto channel : {reopened.tracks[0].id.value, reopened.groups[0].id.value}) {
         tap->channel.store(channel);
         mix_stereo(plan, mix, 0, left, right, *scratch, {}, {}, tap.get());

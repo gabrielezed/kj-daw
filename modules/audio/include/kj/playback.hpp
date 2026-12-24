@@ -204,7 +204,7 @@ struct AudioTap {
 // What an open effect editor hears besides the readings and signals of its effect.
 struct EffectTap : AudioTap { // The input of one processor insert.
     std::atomic<std::uint64_t> slot{}; // Slot IDs are unique within a project. Zero disables the tap.
-    // ADR-070: another channel after its fader, to compare. Zero disables it.
+    // ADR-072: another channel after its fader, to compare. Zero disables it.
     std::atomic<std::uint64_t> channel{};
     AudioTap other;
 };
