@@ -78,6 +78,7 @@ struct ResetDeviceParameters { TrackId track; };
 struct SetTrackGain { TrackId track; int gain; };
 struct SetTrackPan { TrackId track; int pan; };
 struct SetTrackMute { TrackId track; bool mute; };
+// Listening state (ADR-073): a batch of only these keeps the revision and adds no undo step.
 struct SetTrackSolo { TrackId track; bool solo; };
 struct AddGroup { std::string name; };
 struct RemoveGroup { GroupId group; };
@@ -238,6 +239,7 @@ inline constexpr std::size_t max_bulk_notes = 8192;
 // Undo depth. Beyond history_floor entries, older ones also yield to the estimated memory budget.
 inline constexpr std::size_t history_capacity = 128, history_floor = 32;
 inline constexpr std::size_t history_budget_bytes = 256 * 1024 * 1024;
+inline constexpr std::size_t past_capacity = 64; // Earlier revisions that `past` can still answer for.
 inline constexpr std::size_t max_step_name_bytes = 64;
 
 struct Snapshot {
@@ -251,6 +253,7 @@ struct EditResult {
     std::vector<SourceId> created_sources{};
     std::vector<std::uint64_t> created_timing{};
     std::vector<AudioAssetId> created_assets{};
+    bool solo_changed{}; // The edit moved a Solo switch, which alone does not change the revision.
 };
 
 // Undo and redo entries, oldest first. The last undo entry is the state before the current one.
@@ -302,6 +305,8 @@ public:
                      std::size_t creation_limit = std::numeric_limits<std::size_t>::max());
     Snapshot undo(Revision base);
     Snapshot redo(Revision base);
+    // The project as it was at a revision of this session, or null when it is no longer held (ADR-073).
+    std::shared_ptr<const Project> past(Revision revision) const;
     SessionHistory history() const;
     // Installs saved undo and redo entries, for example after reopening a project. Invalid entries are rejected.
     void restore_history(const SessionHistory& history);
@@ -316,6 +321,8 @@ private:
         std::size_t bytes{};
     };
     using Steps = std::deque<Entry>;
+    // Makes a newer revision current. The one it replaces stays readable.
+    void advance(const Snapshot& next);
     static void remember(Steps& steps, std::shared_ptr<const Project> project, std::string name = {});
     Snapshot restore(Revision base, Steps& source, Steps& destination);
 
@@ -324,6 +331,7 @@ private:
     mutable std::mutex mutex_;
     Snapshot state_;
     Steps undo_, redo_;
+    Steps past_; // Consecutive earlier revisions, the last one just before the current. Mostly shared with undo.
     // The open named step: it accepts commits only while its last revision is current.
     std::uint64_t open_owner_{};
     Revision open_revision_{};

@@ -4,12 +4,12 @@ Replace entries when they finish. Keep owner projects, listening archives and bu
 
 ## In flight
 
-- **PLUGIN-002** in [#110](https://github.com/gabrielezed/kj-daw/pull/110), merged. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. First use starts audio hosts in series. Check samplers above 768 MiB.
+- **PLUGIN-002** in [#110](https://github.com/gabrielezed/kj-daw/pull/110), merged. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. Check samplers above 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY. API-010 to API-012 done, API-008 VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md) implemented. Next: owner listening, recorded voices.
 - **AUTO-002 and MIDI-004** instrument automation and MIDI controls ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)) implemented. Next: owner listening, then MIDI files in live and MCP.
-- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented. Next: use in a real agent session.
+- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented. Next: real agent session.
 - **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: owner listening, then lengths that follow the tempo.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
@@ -20,9 +20,10 @@ Replace entries when they finish. Keep owner projects, listening archives and bu
 
 - SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
-- **#179** [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md): owner check.
-- **Bug issues** #124, #140, #155, #180, #183 to #186: fixed. Next: owner checks on Windows: alerts, MCP tools, tails, slices, large plug-ins (#150).
+- **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
+- **Bug issues** #124, #140, #155, #180, #183 to #186: fixed. Next: Windows owner checks: alerts, MCP tools, tails, slices, large plug-ins (#150).
 - **ROUTE-003** [several sends](../decisions/0076-several-sends-per-track.md) (#153): owner check, then automation.
+- **UX-008** Settings (#171, #128): owner check.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **MIX-008** [Distortion](../engineering/native-distortion.md) (#192): listening, CPU at 8x.
 - **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): implemented. Next: owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
