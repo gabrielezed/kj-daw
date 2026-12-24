@@ -1070,6 +1070,33 @@ bool Workspace::verify_production(const juce::File& folder) {
                 const auto edited = state.view.project->tracks[0].regions.front();
                 require(edited.muted && edited.reversed && edited.gain == -600, "Item properties did not apply");
                 {
+                    // #124: a gain drag is heard, commits once at the end, and Escape takes it back.
+                    auto& gain = arrangement.item_panel->gain();
+                    const auto stored = [&] { return state.view.project->tracks[0].regions.front().gain; };
+                    const auto real = std::exchange(arrangement.item_sound.level, nullptr);
+                    std::vector<std::optional<int>> heard;
+                    arrangement.item_sound.level = [&](const Command* change) {
+                        heard.push_back(change ? std::optional{std::get<SetRegionProperties>(*change).gain} : std::nullopt);
+                    };
+                    const auto before = state.view.revision;
+                    gain.onDragStart();
+                    gain.setValue(-9.0, juce::sendNotificationSync);
+                    gain.setValue(-12.0, juce::sendNotificationSync);
+                    require(state.view.revision == before && heard == std::vector<std::optional<int>>{-900, -1200}, "A gain drag is not heard");
+                    gain.onDragEnd();
+                    require(state.view.revision != before && stored() == -1200 && !heard.back(), "A gain drag did not commit");
+                    dispatch(undo);
+                    require(stored() == -600, "A gain drag took more than one step");
+                    arrangement.item_panel->load();
+                    const auto after = state.view.revision;
+                    gain.onDragStart();
+                    gain.setValue(0.0, juce::sendNotificationSync);
+                    require(gain.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !heard.back(), "Escape kept the previewed gain");
+                    gain.onDragEnd();
+                    require(state.view.revision == after && stored() == -600 && gain.getValue() == -6.0, "Escape changed the item");
+                    arrangement.item_sound.level = real;
+                }
+                {
                     // CHOP-001: pitch and length are independent, Tape links them, and Fit to bars ends on a bar.
                     auto& panel = *arrangement.item_panel;
                     const auto now = [&] { return state.view.project->tracks[0].regions.front(); };

@@ -12,7 +12,8 @@ namespace kj::ui {
 
 // AUDIO-002 item properties (F2): gain, mute, reverse, pitch, length, colour and fades of one audio region, the tempo
 // of its recording and advice about how it fits what plays under it (ADR-063).
-// Each change is one transaction; a knob drag commits once when released.
+// Each change is one transaction; a knob drag commits once when released. The gain is heard while it moves, and Escape
+// takes it back.
 class ItemProperties final : public juce::Component, private juce::Timer {
     WorkspaceState& state;
     Theme& theme;
@@ -26,16 +27,16 @@ public:
     ItemProperties(WorkspaceState& workspace, Theme& appearance, AudioRegionId id, ItemSound& output)
         : state(workspace), theme(appearance), region(id), sound(output) {
         setTitle("Item properties");
-        const auto knob = [this](const ParameterDescriptor& descriptor, auto apply) {
+        const auto knob = [this](const ParameterDescriptor& descriptor, auto apply, std::function<void(const ParameterValue*)> hear = {}) {
             auto control = make_device_control(descriptor, theme, 76, [] {}, [apply](const ParameterValue& value, bool) {
                 apply(std::get<double>(value));
-            });
+            }, std::move(hear));
             control.component->setTitle(juce::String(std::string(descriptor.label)));
             static_cast<juce::Slider&>(*control.component).setTooltip(juce::String(std::string(descriptor.description)));
             addAndMakeVisible(*control.component);
             return control;
         };
-        gain_knob = knob(gain_descriptor, [this](double value) { apply_gain(value); });
+        gain_knob = knob(gain_descriptor, [this](double value) { apply_gain(value); }, [this](const ParameterValue* value) { hear_gain(value); });
         pitch_knob = knob(pitch_descriptor, [this](double value) { apply_pitch(value); });
         length_knob = knob(length_descriptor, [this](double value) { apply_length(value); });
         tape.setTitle("Tape: pitch and length move together");
@@ -120,6 +121,7 @@ public:
         for (auto* field : {&fade_in, &fade_out}) field->onFocusLost = nullptr;
         listener.stop();
         advice.close();
+        if (sound.level) sound.level(nullptr);
         if (sound.stop && sound.playing && sound.playing()) sound.stop();
     }
 
@@ -336,8 +338,22 @@ private:
     void apply_gain(double decibels) {
         const auto* item = find_region(*state.view.project, region);
         if (!item) return;
-        const auto value = decibels <= -60.0 ? silent_gain : static_cast<int>(std::lround(decibels * 100.0));
-        properties(value, item->muted, item->reversed, item->colour);
+        properties(centi_decibels(decibels), item->muted, item->reversed, item->colour);
+        // The preview holds until the committed gain plays. A rejected commit returns to the stored one.
+        if (sound.level) sound.level(nullptr);
+    }
+    void hear_gain(const ParameterValue* value) {
+        const auto* item = find_region(*state.view.project, region);
+        if (value && item && sound.level) {
+            const Command change = SetRegionProperties{region, centi_decibels(std::get<double>(*value)), item->muted, item->reversed, item->colour};
+            sound.level(&change);
+        } else if (!value) {
+            if (sound.level) sound.level(nullptr);
+            load();
+        }
+    }
+    static int centi_decibels(double decibels) {
+        return decibels <= -60.0 ? silent_gain : static_cast<int>(std::lround(decibels * 100.0));
     }
     void time_pitch(std::uint32_t stretch, int cents) {
         const auto* item = find_region(*state.view.project, region);

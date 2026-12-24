@@ -545,7 +545,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             transport.seek(tick);
             timerCallback();
         },
-        &transport.domain()};
+        &transport.domain(), mixer.preview};
     patterns.placement_tick = [this] {
         return Tick{arrangement.snapped(transport.position().value)};
     };
