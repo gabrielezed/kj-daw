@@ -50,6 +50,7 @@ public:
         std::string label;
         std::uint32_t pid{};
         bool exporting{};           // WAV export, otherwise Save As.
+        std::size_t files{};        // Of an export of separate tracks, whose path is a new folder. Zero for one file.
         std::filesystem::path path; // Proposed destination. Free when the request arrived.
         std::string content;        // Section or tick range, sample format and tail of an export.
     };
@@ -61,6 +62,9 @@ public:
         // Starts an export of an immutable snapshot, or returns null while another export runs.
         std::function<std::shared_ptr<WaveExportTask>(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace,
                                                        const WaveExportOptions&)> export_wave;
+        // The same for separate tracks in a new folder.
+        std::function<std::shared_ptr<WaveExportTask>(const std::filesystem::path&, std::shared_ptr<const Project>, RenderConfig,
+                                                       const TrackExportOptions&)> export_tracks;
         // Starts a render of a channel into the project (ADR-075), or returns null while another render or export runs.
         std::function<std::shared_ptr<AudioRenderTask>(std::shared_ptr<const Project>, ChannelRenderRequest, RenderPlacement)> render_audio;
         std::function<bool()> exporting = [] { return false; };

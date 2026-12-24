@@ -10,6 +10,7 @@
 #include <kj/output_name.hpp>
 #include <kj/persistence.hpp>
 #include <kj/project_plan.hpp>
+#include <kj/track_export.hpp>
 #include <kj/wave_export.hpp>
 #include <juce_core/juce_core.h>
 
@@ -40,7 +41,7 @@ enum Method {
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
     timing_position, device_describe, device_query, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
-    project_save, project_save_as, export_wav, files_status, files_cancel,
+    project_save, project_save_as, export_wav, export_tracks, files_status, files_cancel,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
@@ -133,6 +134,8 @@ inline constexpr struct MethodInfo {
     {"project.save-as", "project.save", "baseRevision \"name\""},
     // ADR-061: the choices of the Render window, in this order and each optional.
     {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo]"},
+    // ADR-074: separate files of tracks and groups in one new folder.
+    {"export.tracks", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] before|after|both [trackOrGroupId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim]"},
     {"files.status", "authorized", "requestId"},
     {"files.cancel", "authorized", "requestId"},
     {"runtime.discover", "authorized", ""},
@@ -301,7 +304,7 @@ inline juce::Array<var> method_fields(Method method) {
         return {base, files};
     }
     case project_save: return {base};
-    case project_save_as: case export_wav: {
+    case project_save_as: case export_wav: case export_tracks: {
         auto name = field("name", "string");
         name.getDynamicObject()->setProperty("maxUtf8Bytes", int(max_output_name_bytes));
         if (method == project_save_as) return {base, name};
@@ -310,9 +313,18 @@ inline juce::Array<var> method_fields(Method method) {
         for (auto* option : {&samples, &tail}) option->getDynamicObject()->setProperty("optional", true);
         silence.getDynamicObject()->setProperty("minimum", wave_silence_min_db);
         silence.getDynamicObject()->setProperty("maximum", wave_silence_max_db);
-        return {base, name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
-            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
-            samples, field("dither", "flag", true), tail, silence, field("solo", "flag", true)};
+        juce::Array<var> fields{base, name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
+            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true)};
+        if (method == export_tracks) {
+            auto capture = choices("effects", {"before", "after", "both"});
+            capture.getDynamicObject()->setProperty("default", "after");
+            auto channels = field("channels", "ids", true);
+            channels.getDynamicObject()->setProperty("maxItems", int(track_export_max_files));
+            fields.addArray({capture, channels});
+        }
+        fields.addArray({samples, field("dither", "flag", true), tail, silence});
+        if (method == export_wav) fields.add(field("solo", "flag", true));
+        return fields;
     }
     case files_status: case files_cancel: return {field("requestId", "digest")};
     case assets_import_status: case assets_import_cancel: return {field("importId", "digest")};
