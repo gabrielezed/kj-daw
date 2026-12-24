@@ -241,8 +241,8 @@ async def run(args):
             back = await tool("undo", base=recalled["revision"])
             assert abs(await level_now(back["revision"]) - 0.6) < 0.001
             # ADR-077: the file that other hosts read, out of the library and back.
-            async def followed(name, **kwargs):
-                reply = await client.call_tool("kj_" + name, {"session": session, **kwargs})
+            async def followed(tool_name, /, **kwargs):
+                reply = await client.call_tool("kj_" + tool_name, {"session": session, **kwargs})
                 with anyio.fail_after(30):
                     while not reply.is_error and reply.structured_content["state"] == "running":
                         await anyio.sleep(0.05)
