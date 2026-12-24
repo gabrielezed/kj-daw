@@ -10,7 +10,7 @@ add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp
 target_sources(kj-tests PRIVATE unit/device_reuse.cpp)
 target_sources(kj-tests PRIVATE unit/history_steps.cpp)
 target_sources(kj-tests PRIVATE unit/sampler_stereo.cpp)
-target_sources(kj-tests PRIVATE unit/argument_errors.cpp)
+target_sources(kj-tests PRIVATE unit/argument_errors.cpp unit/discovery_ranges.cpp)
 target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
 target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/request_notifications.cpp)

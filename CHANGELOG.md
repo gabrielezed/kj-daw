@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #185: discovery publishes the real limits of item pitch (cents, both ways) and of the sidechain `pre` switch and `source` (0 removes the key). A test compares every published range with what the operation accepts.
+
 - #180: menus no longer show garbled characters instead of an ellipsis, and errors that quote accented names or paths read correctly. A test fails when a label or an error text skips the conversion.
 
 - MIX-004 (#172): a new Compressor replaces the old one. Five styles (Clean, Punch, Glue, Opto, Variable-Mu), knee, range, hold, look-ahead, automatic release and makeup, parallel mix, mid or side only, key filters and oversampling. Its knobs are heard while they move, an edit no longer resets it, and automation moves every 32 frames ([ADR-067](docs/decisions/0067-effects-edited-in-place.md)). Older projects open with their values and may sound slightly different. Its panel draws the level, the reduction and the curve while the music plays. The windows of all native effects now use the knobs and colors of KJ.
