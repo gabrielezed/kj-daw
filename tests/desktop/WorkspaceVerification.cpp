@@ -1,5 +1,6 @@
 #include "workspace/Workspace.hpp"
 
+#include <utility>
 #include <iostream>
 #include <future>
 #include <sstream>
@@ -516,7 +517,13 @@ void Workspace::verify_sample_analysis(const juce::File& folder, std::function<v
             require(item().pitch == 0 && advice.apply.isEnabled(), "Undo did not take the advice back");
             state.commit({SetTrackMute{state.view.project->tracks[state.view.project->tracks.size() - 2].id, true}});
             require(!advice.answer(), "Advice about another base stayed");
+            // At exit JUCE deletes an open box after the workspace, so a closed panel must not call back.
+            panel->close();
+            bool called = false;
+            const auto playing = std::exchange(arrangement.item_sound.playing, [&called] { return called = true, false; });
             arrangement.item_panel.deleteAndZero();
+            arrangement.item_sound.playing = playing;
+            require(!called, "A closed item panel still used the workspace");
             require(folder.getChildFile("sample-analysis.txt").replaceWithText(
                 "PASS: analysis, proposed cuts edited and applied, applied cut moved, key matched, undo, item key change and pitch, "
                 "tempo halved, tapped, marked and confirmed, advice shown, applied and undone.\n"),

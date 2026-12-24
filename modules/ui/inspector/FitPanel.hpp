@@ -129,6 +129,7 @@ public:
         }
         refresh();
     }
+    void close() { listener.stop(); }
     void show_playing() {
         if (trying && !(sound.playing && sound.playing())) trying = false;
         attempt.setToggleState(trying, juce::dontSendNotification);

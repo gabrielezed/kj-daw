@@ -569,6 +569,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
 }
 
 Workspace::~Workspace() {
+    if (arrangement.item_panel) arrangement.item_panel->close();
     plugin_job.request_stop();
     if (open_job.joinable()) open_job.join();
     if (plugin_job.joinable()) plugin_job.join();

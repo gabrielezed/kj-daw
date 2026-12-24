@@ -17,6 +17,7 @@ class ItemProperties final : public juce::Component, private juce::Timer {
     Theme& theme;
     AudioRegionId region;
     ItemSound& sound;
+    bool closed{};
 
 public:
     static constexpr std::array<std::uint32_t, 9> colours{0, 0xd9534f, 0xe59a50, 0xd8c34a, 0x5cb85c, 0x1eb69e, 0x438ede, 0xab80df, 0x8a8f94};
@@ -107,7 +108,17 @@ public:
         setSize(900, 700);
         startTimerHz(8);
     }
-    ~ItemProperties() override {
+    ~ItemProperties() override { close(); }
+
+    // Leaves the workspace alone from here on. The box that holds this panel can outlive the workspace, because JUCE
+    // deletes open boxes when the application ends.
+    void close() {
+        if (closed) return;
+        closed = true;
+        stopTimer();
+        for (auto* field : {&fade_in, &fade_out}) field->onFocusLost = nullptr;
+        listener.stop();
+        advice.close();
         if (sound.stop && sound.playing && sound.playing()) sound.stop();
     }
 

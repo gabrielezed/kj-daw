@@ -52,6 +52,11 @@ public:
         running = 0;
         if (changed) changed();
     }
+    // Waits for the work to end, for when what it reads is about to go away.
+    void stop() {
+        cancel();
+        worker = {};
+    }
     void clear() {
         result.reset();
         cancel();
