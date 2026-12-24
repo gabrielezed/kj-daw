@@ -36,7 +36,7 @@ See `tests/fixtures/wave-synth-showcase.kj` for a four-track arrangement (Bass, 
 
 ## Factory patches
 
-`devices.invoke TRACK "load-patch" "patch=i:N"` replaces all parameters and waves in one undo step. In the desktop, **Load Patch** in the instrument editor does the same. Automation lanes of the track stay and keep driving their parameters. The names are the choices of the operation in discovery. A typical phrase of each measures −22 LUFS within 1 LU, and six notes at velocity 100 stay below −3 dBTP.
+`devices.invoke TRACK "load-patch" "patch=i:N"` replaces all parameters and waves in one undo step. In the desktop, the **Load Patch** menu beside the instrument name does the same and shows the name of the patch until it is edited. Automation lanes of the track stay and keep driving their parameters. The names are the choices of the operation in discovery. A typical phrase of each measures −22 LUFS within 1 LU, and six notes at velocity 100 stay below −3 dBTP.
 
 | N | Bass | N | Lead | N | Pad | N | Keys and plucks |
 | --- | --- | --- | --- | --- | --- | --- | --- |

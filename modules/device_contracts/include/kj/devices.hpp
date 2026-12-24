@@ -386,6 +386,7 @@ struct DeviceOperation {
     DeviceState (*mutate)(const DeviceOperationContext&){};
     std::vector<DeviceParameter> (*query)(const DeviceOperationContext&){};
     // Optional presentation hint: generic editors offer this mutation as a button, with a selector for each argument.
+    // An instrument without a sample panel shows it in its heading: a button, or a menu when it has one argument.
     // Only for mutations whose arguments are all choices.
     bool offered{};
 };

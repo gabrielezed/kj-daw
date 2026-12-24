@@ -103,6 +103,35 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         cutoff->onDragEnd();
         ready();
         require(value() == 20'000.0 && std::abs(play(60) - open) < open * 0.05f, "A rejected knob drag was still heard");
+        require(transport.schedule_count() == schedules && transport.domain().peak() == 1, "A knob drag restarted the instrument");
+
+        // The menu of an offered operation applies a choice in one undo step and names the sound until it is edited.
+        auto* patches = control<juce::ComboBox>(instrument_editor, "Load Patch");
+        require(patches && patches->getNumItems() == 16 && patches->getSelectedId() == 0 && !patches->getBounds().isEmpty(),
+                "The instrument has no patch menu");
+        const auto plain = state.view.project->tracks.front().instrument;
+        const auto first = state.view.revision;
+        patches->setSelectedId(10, juce::sendNotificationSync);
+        const auto parameters = state.devices.find(type)->parameters.size();
+        require(state.view.revision == first + 1 && state.view.project->tracks.front().instrument.parameters.size() == parameters &&
+                patches->getSelectedId() == 10, "Choosing a patch did not load it in one step");
+        const auto shot = instrument_editor.createComponentSnapshot(instrument_editor.getLocalBounds(), true, 1.5f);
+        const auto file = folder.getChildFile("instrument-patch.png");
+        file.deleteFile();
+        juce::FileOutputStream stream(file);
+        require(stream.openedOk() && juce::PNGImageFormat().writeImageToStream(shot, stream), "Cannot capture the instrument");
+        state.commit({SetDeviceParameter{track, "tune", 5.0}});
+        instrument_editor.refresh(); // The verification window is not on screen, so changes do not refresh it.
+        require(patches->getSelectedId() == 0, "An edited patch still showed its name");
+        dispatch(undo);
+        instrument_editor.refresh();
+        require(patches->getSelectedId() == 10, "Undo did not show the patch name again");
+        dispatch(undo);
+        instrument_editor.refresh();
+        require(state.view.project->tracks.front().instrument == plain && patches->getSelectedId() == 0, "Undo did not restore the sound");
+        ready();
+        play(60);
+        const auto settled = transport.schedule_count();
 
         // Closing the panel during a drag commits nothing.
         const auto before = state.view.revision;
@@ -111,7 +140,7 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         close_properties();
         timerCallback();
         require(state.view.revision == before && std::abs(play(60) - open) < open * 0.05f, "Closing the panel kept an uncommitted value");
-        require(transport.schedule_count() == schedules && transport.domain().peak() == 1, "A knob drag restarted the instrument");
+        require(transport.schedule_count() == settled, "A knob drag restarted the instrument");
         transport.stop();
         std::cout << "PASS live instrument knobs\n";
         return true;
