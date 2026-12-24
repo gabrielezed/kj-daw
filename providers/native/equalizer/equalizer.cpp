@@ -543,18 +543,18 @@ private:
         const std::array<std::span<float>, 2> io{left, right};
         const std::array<std::span<const float>, 2> key_io{key_left, key_right};
         const auto clean = [](float sample) { return std::isfinite(sample) ? std::clamp(static_cast<double>(sample), -loudest, loudest) : 0.; };
-        std::array<Pair, tick_frames> in, keys{};
+        std::array<Pair, tick_frames> in{}, key_in{};
         std::array<std::array<float, tick_frames>, 6> shown{};
         for (std::size_t i = 0; i < frames; ++i)
             for (std::size_t c = 0; c < 2; ++c) {
                 in[i][c] = clean(io[c][i]); // One broken sample must not silence the track for good.
-                if (!key_left.empty()) keys[i][c] = clean(key_io[c][i]);
-                shown[4 + c][i] = late_key_[c].push(static_cast<float>(keys[i][c]));
+                if (!key_left.empty()) key_in[i][c] = clean(key_io[c][i]);
+                shown[4 + c][i] = late_key_[c].push(static_cast<float>(key_in[i][c]));
             }
         for (std::size_t b = 0; b < band_count; ++b) {
             if (!moves_[b]) continue;
             const auto& band = settings_[b];
-            const auto& source = band.external && !key_left.empty() ? keys : in;
+            const auto& source = band.external && !key_left.empty() ? key_in : in;
             for (std::size_t i = 0; i < frames; ++i) movements_[b].hear(lanes_of(band.placement), take(band.placement, source[i][0], source[i][1]));
         }
 
