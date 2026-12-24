@@ -415,7 +415,7 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         std::vector<Command> setting_up;
         const auto put = [&](const char* id, ParameterValue value) { setting_up.push_back(SetInsertParameter{track.value, multiband, id, value}); };
         put("b2-on", false);
-        state.commit(setting_up);
+        state.commit(setting_up, state.view.revision);
         setting_up.clear();
         const std::array<std::array<double, 5>, 3> regions{{{40, 130, -34, -6, 1.5}, {130, 1'400, -36, -4, -1}, {1'400, 9'000, -44, -5, 2}}};
         for (std::size_t b = 0; b < regions.size(); ++b) {
@@ -429,7 +429,7 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
             add("output", regions[b][4]);
         }
         put("b2-below-range", 5.0);
-        state.commit(setting_up);
+        state.commit(setting_up, state.view.revision);
         refresh_fx();
         ready();
         control<juce::Button>(fourth, "Show band 2")->onClick();
