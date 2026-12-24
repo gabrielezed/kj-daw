@@ -1,4 +1,4 @@
-# ADR-070 | Signals of running effects, compared channels and renamed parameters
+# ADR-072 | Signals of running effects, compared channels and renamed parameters
 
 Status: proposed, implemented for MIX-006 (#174). Owner review is open.
 

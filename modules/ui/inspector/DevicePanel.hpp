@@ -15,7 +15,7 @@ struct DevicePanelHost {
     std::function<juce::Component&(std::string_view parameter, ControlLook)> control;
     // Runs operations of the device in one commit and undo step.
     std::function<void(std::vector<DeviceInvocation>)> invoke;
-    // For gestures that move several parameters, such as a point on a curve (ADR-070). `preview` plays values that are not
+    // For gestures that move several parameters, such as a point on a curve (ADR-072). `preview` plays values that are not
     // committed, and an empty list takes them back. `write` commits all values in one undo step.
     using Changes = std::vector<std::pair<std::string, ParameterValue>>;
     std::function<void(const Changes&)> preview{};
@@ -42,7 +42,7 @@ public:
     // What a running effect measured since the last call, oldest first, one entry every 10 ms in the order of its reading
     // descriptors. Called while the panel is open and new entries exist.
     virtual void measured(std::span<const ReadingFeed::Values>) {}
-    // New frames of a signal of the running effect, in the order of its signal descriptors (ADR-070). The channel that the panel
+    // New frames of a signal of the running effect, in the order of its signal descriptors (ADR-072). The channel that the panel
     // watches comes after them.
     virtual void heard(std::size_t signal, std::span<const float> left, std::span<const float> right, unsigned rate) {
         juce::ignoreUnused(signal, left, right, rate);

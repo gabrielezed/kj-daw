@@ -1601,7 +1601,7 @@ juce::var LiveSession::dispatch(Request& r) {
             auto entry = object({{"channelId", number(lane->owner)}, {"slotId", number(lane->slot.value)},
                                  {"type", juce::String(insert->type)}, {"readings", named}});
             if (!spectra.empty()) {
-                // ADR-070: third-octave levels in dBFS from 20 Hz to 20 kHz.
+                // ADR-072: third-octave levels in dBFS from 20 Hz to 20 kHz.
                 auto shown = object({});
                 for (std::size_t i = 0; i < std::min(spectra.size(), provider->signals.size()); ++i) {
                     juce::Array<var> levels;

@@ -8,7 +8,7 @@
 
 namespace kj {
 
-// Frequencies and levels of the newest frames of a stereo sound (ADR-070), for analyzers and readings. Not for the audio thread.
+// Frequencies and levels of the newest frames of a stereo sound (ADR-072), for analyzers and readings. Not for the audio thread.
 class Spectrum {
 public:
     explicit Spectrum(unsigned rate, unsigned order = 13);
