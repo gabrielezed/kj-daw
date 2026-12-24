@@ -1,6 +1,6 @@
 # Handoff
 
-Replace entries when they finish. Keep owner projects, listening archives and identified builds. Every push uploads a `KJ-windows-x64-release` CI artifact for owner testing.
+Replace entries when they finish. Keep owner projects, listening archives and builds. Every push uploads a `KJ-windows-x64-release` CI artifact for owner testing.
 
 ## In flight
 
@@ -23,7 +23,7 @@ Replace entries when they finish. Keep owner projects, listening archives and id
 - **#179** [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md): owner check.
 - **Bug issues** #124, #140, #155, #180, #183 to #186: fixed. Next: owner checks on Windows: alerts, MCP tools, tails, slices, large plug-ins (#150).
 - **MIX-005 to MIX-007** [Limiter](../engineering/native-limiter.md) (#173), [EQ](../engineering/native-equalizer.md) (#174), [Multiband](../engineering/native-multiband.md) (#175): listening.
-- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): all packages implemented; the owner accepted the 16 patches. Next: owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
+- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): implemented; the owner accepted the 16 patches. Next: owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
 - Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)).
 
 ## Owner checks still open
