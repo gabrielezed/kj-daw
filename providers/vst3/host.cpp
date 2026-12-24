@@ -839,7 +839,19 @@ void Host::start_library(std::function<void(juce::String, bool)> status, std::fu
 
 void Host::rescan() { if (impl->library) impl->library->refresh(true); }
 
-void Host::add_folder() { if (impl->library) impl->library->add_folder(); }
+std::vector<SearchedFolder> Host::folders() const {
+    return impl->library ? impl->library->folders() : std::vector<SearchedFolder>{};
+}
+
+void Host::add_folder(const juce::File& folder) { if (impl->library) impl->library->add_folder(folder); }
+
+void Host::change_folder(const juce::String& path, const juce::File& to) {
+    if (impl->library) impl->library->change_folder(path, to);
+}
+
+void Host::remove_folder(const juce::String& path) { if (impl->library) impl->library->remove_folder(path); }
+
+juce::String Host::progress() const { return impl->library ? impl->library->scan_progress() : juce::String(); }
 
 juce::String Host::report() const {
     return impl->library ? impl->library->report() : juce::String("Plug-in scanning has not started.");

@@ -11,6 +11,15 @@ struct ScanEntry {
     std::string type, fingerprint;
 };
 
+// A folder searched for plug-ins and what the last search found there.
+struct SearchedFolder {
+    enum class State { waiting, found, missing, incomplete };
+    juce::String path, problem;
+    bool standard{}; // An installed location, which the musician cannot remove.
+    State state{};
+    int plugins{};
+};
+
 int processor_child(const juce::StringArray&) noexcept;
 juce::String scan_child(const juce::File& bundle);
 int write_scan_child_response(const juce::File& bundle) noexcept;
@@ -25,7 +34,13 @@ public:
     // Status text goes to `status`; `offers_changed` runs on the message thread when a scan completes.
     void start_library(std::function<void(juce::String, bool)> status, std::function<void()> offers_changed);
     void rescan();
-    void add_folder();
+    // The installed locations, then the musician's folders. An edit is saved at once and searches again; it throws
+    // when the folder cannot be listed or the list cannot be saved. Nothing on disk is touched by removing a folder.
+    std::vector<SearchedFolder> folders() const;
+    void add_folder(const juce::File&);
+    void change_folder(const juce::String& path, const juce::File& to);
+    void remove_folder(const juce::String& path);
+    juce::String progress() const; // Empty while no scan runs.
     juce::String report() const;
     // Discovered classes, loaded or not.
     std::vector<ScanEntry> offers() const;
