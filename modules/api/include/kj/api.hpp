@@ -105,4 +105,9 @@ void write_asset_page(std::ostream&, const Snapshot&, AudioAssetId after, std::s
 // Writes the live-transaction receipt shape (revision, changed and created IDs) for CLI apply and preview --report.
 void write_edit_receipt(std::ostream&, Revision base, const EditResult&, bool preview = false, const BatchNames* = nullptr);
 
+// ADR-076: presets of the user's library, all or those of one device type.
+// `otherBuild` marks a preset that another build of the loaded device saved.
+void write_preset(std::ostream&, const PresetInfo&, const DeviceCatalog&);
+void write_preset_page(std::ostream&, std::span<const PresetInfo>, const DeviceCatalog&, std::string_view type, std::uint64_t offset, std::size_t limit);
+
 } // namespace kj

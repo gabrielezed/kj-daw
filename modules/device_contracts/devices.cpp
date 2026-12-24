@@ -460,6 +460,27 @@ DeviceCatalog::DeviceCatalog(const DeviceCatalog& other) {
     processor_effects_ = other.processor_effects_;
     owned_effects_ = other.owned_effects_;
     historical_ = other.historical_;
+    presets_ = other.presets_;
+}
+
+bool valid_preset_id(std::string_view id) noexcept {
+    return id.size() == 64 && std::ranges::all_of(id, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+void DeviceCatalog::use_presets(std::shared_ptr<const DevicePresets> presets) {
+    std::unique_lock lock(mutex_);
+    presets_ = std::move(presets);
+}
+
+DevicePreset DeviceCatalog::preset(std::string_view id) const {
+    std::shared_ptr<const DevicePresets> presets;
+    {
+        std::shared_lock lock(mutex_);
+        presets = presets_;
+    }
+    if (!valid_preset_id(id)) throw Error(ErrorCode::invalid, "Invalid preset ID");
+    if (!presets) throw Error(ErrorCode::missing, "No preset library is available");
+    return presets->find(id);
 }
 
 namespace {

@@ -22,7 +22,7 @@ Older profiles stay for older clients. New clients use the widest.
 | `discover-devices` | 46 | 1 |
 | `discover-assets` | 51 | 3 |
 | `discover-patterns` | 66 | 7 |
-| `discover-routing` | 118 | 9 |
+| `discover-routing` | 120 | 9 |
 
 ## Operations in `discover-routing`
 
@@ -30,9 +30,9 @@ Older profiles stay for older clients. New clients use the widest.
 - **audio-regions**: add, add-take, glue, move, remove, remove-take, select-take, set-fades, set-group, set-properties, set-speed, set-take-gain, set-time-pitch, split, trim
 - **automation**: add-points, remove-range, repeat-range, replace-range, set
 - **clips**: add, duplicate, duplicate-linked, make-unique, move, place-source, rebind-source, remove, rename, resize, split
-- **devices**: assign-instrument, bind-audio, invoke, remove-instrument, reset-parameters, set-parameter
+- **devices**: apply-preset, assign-instrument, bind-audio, invoke, remove-instrument, reset-parameters, set-parameter
 - **groups**: add, remove, set-gain
-- **inserts**: add, bypass, invoke, move, remove, set, set-key, set-parameter
+- **inserts**: add, apply-preset, bypass, invoke, move, remove, set, set-key, set-parameter
 - **markers**: add, move, remove, rename, resize
 - **master**: set-gain
 - **meter**: add-point, edit-point, move-point, remove-point
@@ -77,6 +77,10 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS`
 - `kj-headless device-values PROJECT CHANNEL SLOT [FILTER]`
 - `kj-headless device-value-for-text PROJECT CHANNEL SLOT PARAMETER TEXT`
+- `kj-headless list-presets [DEVICE_TYPE]`
+- `kj-headless save-preset PROJECT CHANNEL SLOT NAME`
+- `kj-headless rename-preset PRESET_ID NAME`
+- `kj-headless remove-preset PRESET_ID`
 - `kj-headless import-audio PROJECT WAV NAME [--report]`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
 - `kj-headless import-midi PROJECT MIDI OUTPUT [--report]`
@@ -92,8 +96,8 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 
 ## MCP tools
 
-33 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_asset`, `kj_analyze_audio`, `kj_analyze_fit`, `kj_analyze_tracks`, `kj_assets_import`, `kj_assets_import_files`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_export_wav`, `kj_files_cancel`, `kj_files_status`, `kj_history`, `kj_list_sessions`, `kj_preview_transaction`, `kj_project_apply`, `kj_project_plan`, `kj_project_save`, `kj_project_save_as`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_resolve_write`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
+36 tools for the full desktop method table via `services/mcp-worker`. Approval and discovery determine the available subset: `kj_analyze_asset`, `kj_analyze_audio`, `kj_analyze_fit`, `kj_analyze_tracks`, `kj_assets_import`, `kj_assets_import_files`, `kj_audio_discover`, `kj_audio_job`, `kj_commit_transaction`, `kj_connect`, `kj_device_status`, `kj_disconnect`, `kj_discover_operations`, `kj_export_wav`, `kj_files_cancel`, `kj_files_status`, `kj_history`, `kj_list_sessions`, `kj_presets_remove`, `kj_presets_rename`, `kj_presets_save`, `kj_preview_transaction`, `kj_project_apply`, `kj_project_plan`, `kj_project_save`, `kj_project_save_as`, `kj_query`, `kj_redo`, `kj_render_audio`, `kj_resolve_write`, `kj_runtime_discover`, `kj_session_status`, `kj_transport_control`, `kj_transport_latency`, `kj_transport_status`, `kj_undo`.
 
 ## Desktop actions
 
-The desktop constructs 104 command types; 100 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.
+The desktop constructs 106 command types; 102 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.

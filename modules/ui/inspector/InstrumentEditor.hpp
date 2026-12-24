@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../components/TimeGrid.hpp"
+#include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
 #include "../core/Text.hpp"
 #include "../transport/DeviceHosting.hpp"
@@ -29,6 +30,7 @@ public:
         addAndMakeVisible(scroll);
         addAndMakeVisible(reset);
         addAndMakeVisible(preview);
+        addAndMakeVisible(presets);
         scroll.setViewedComponent(&rows, false);
         scroll.setScrollBarsShown(true, false);
         type.setTitle("Instrument type");
@@ -50,6 +52,9 @@ public:
             apply(AssignInstrument{track, std::move(chosen)});
         };
         reset.onClick = [this] { apply(ResetDeviceParameters{track}); };
+        presets.target = [this] { return std::optional(PresetButton::Target{track.value, {}}); };
+        presets.apply = [this](Command command) { apply(std::move(command)); };
+        presets.report = [this](const juce::String& text) { if (report) report(text); };
         preview.onClick = [this] { if (audition) audition(track); };
     }
 
@@ -155,6 +160,7 @@ public:
         }
         for (auto& offer : offers) offer->show(effective);
         preview.setEnabled(playable);
+        presets.setEnabled(provider != nullptr);
         reset.setVisible(provider && !provider->sparse_parameters && !provider->parameters.empty());
         original_available = provider && has_original && has_original(provider);
         editor_status.update(state.editors(), track.value, 0);
@@ -214,6 +220,7 @@ public:
         bounds.removeFromTop(6);
         auto footer = bounds.removeFromBottom(28);
         preview.setBounds(footer.removeFromRight(92));
+        presets.setBounds(footer.removeFromRight(92).withTrimmedRight(6));
         reset.setBounds(footer.removeFromLeft(reset.isVisible() ? 112 : 0));
         original.setBounds(footer.removeFromLeft(140));
         editor_status.setBounds(original.getBounds());
@@ -334,6 +341,7 @@ private:
     juce::String title;
     juce::ComboBox type;
     juce::TextButton reset{"Reset Defaults"}, preview{"Audition"};
+    PresetButton presets{state, theme};
     ControlPanels rows{theme};
     juce::Viewport scroll;
     const InstrumentProvider* showing{};

@@ -168,6 +168,19 @@ struct Definition {
         validate_preset(state.opaque.view().subspan(digest_length), scan.type);
     }
 
+    // The digest names the binary that wrote the state. A preset may come from another version of the same class: the
+    // container still has to fit, and the plug-in itself decides whether it restores the content.
+    DeviceState adopt(const DeviceState& state) const {
+        if (state.opaque.size() <= digest_length) throw Error(ErrorCode::format, "The preset holds no plug-in state");
+        std::vector<std::uint8_t> opaque(binary->digest.begin(), binary->digest.end());
+        const auto content = state.opaque.view().subspan(digest_length);
+        opaque.insert(opaque.end(), content.begin(), content.end());
+        auto adopted = state;
+        adopted.opaque = std::move(opaque);
+        validate(adopted);
+        return adopted;
+    }
+
     DeviceState capture(juce::AudioPluginInstance& plugin) const {
         const auto saved = preset(plugin);
         DeviceState state{scan.type, 1};
@@ -909,6 +922,7 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolat
     provider.parameters = definition->descriptors;
     provider.post_note_seconds = device_max_tail_seconds;
     provider.validate = [definition](const DeviceState& state) { definition->validate(state); };
+    provider.adopt = [definition](const DeviceState& state) { return definition->adopt(state); };
     if (isolated) {
         provider.create_processor = [definition, validate = provider.validate](const DeviceState& state, ProcessorSetup setup) {
             return isolation::remote_processor(definition->scan, state, setup, definition->descriptors, validate);

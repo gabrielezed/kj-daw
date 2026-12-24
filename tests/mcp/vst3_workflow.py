@@ -152,7 +152,7 @@ async def run(args):
                 await anyio.sleep(0.02)
         async with Client(parameters(), mode="legacy", read_timeout_seconds=8) as client:
             scopes = ["project.read", "project.write", "transport.read", "transport.control",
-                      "audio.render", "audio.analyze"]
+                      "audio.render", "audio.analyze", "presets.manage"]
             session = (await invoke(client, "connect", endpoint=endpoint, scopes=scopes))["session"]
             with anyio.fail_after(5):
                 while (await invoke(client, "session_status"))["state"] != "authorized":
@@ -224,6 +224,31 @@ async def run(args):
             found = await tool("query", text="0.4", **wanted)
             assert abs(found["value"] - 0.4) < 0.001 and found["argument"].startswith("f:0."), found
             await tool("query", text="7 dB", error="invalid", **wanted)
+            # ADR-076: a preset holds the whole plug-in state and applies as one undoable edit.
+            async def level_now(revision):
+                return (await tool("query", kind="device_values", base=revision, channel=track, filter="level"))["items"][0]["value"]
+
+            quiet = await tool("presets_save", base=assigned["revision"], channel=track, slot="0", name="Quiet")
+            assert quiet["deviceType"] == instrument["id"] and quiet["deviceLoaded"] and not quiet["otherBuild"], quiet
+            assert quiet["opaqueBytes"] > 64, quiet
+            await tool("presets_save", base=assigned["revision"], channel=track, slot="0", name="Quiet", error="conflict")
+            louder = await tool("commit_transaction", base=assigned["revision"], operations=[
+                op("devices.set-parameter", track=track, parameter=level, value="f:0.6")])
+            recall = [op("devices.apply-preset", track=track, preset=quiet["id"])]
+            await tool("preview_transaction", base=louder["revision"], operations=recall)
+            recalled = await tool("commit_transaction", base=louder["revision"], operations=recall)
+            assert abs(await level_now(recalled["revision"]) - 0.2) < 0.001
+            back = await tool("undo", base=recalled["revision"])
+            assert abs(await level_now(back["revision"]) - 0.6) < 0.001
+            again = await tool("redo", base=back["revision"])
+            assert abs(await level_now(again["revision"]) - 0.2) < 0.001
+            renamed = await tool("presets_rename", preset=quiet["id"], name="Quieter")
+            listed = await tool("query", kind="presets", base=again["revision"], type=instrument["id"])
+            assert [(p["id"], p["name"]) for p in listed["items"]] == [(renamed["id"], "Quieter")], listed
+            await tool("presets_remove", preset=quiet["id"])
+            await tool("commit_transaction", base=again["revision"], operations=recall, error="missing")
+            assert not (await tool("query", kind="presets", base=again["revision"]))["items"]
+            assigned = again
             macros = [p["id"] for p in instrument["parameters"] if p["label"].startswith("Macro ")]
             for offset in range(0, 511, 64):
                 assigned = await tool("commit_transaction", base=assigned["revision"], operations=[

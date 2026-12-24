@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #111: save the sound of any instrument or effect as a named preset and recall it in every project, from the new **Presets** button, MCP or the CLI. Applying one is a single undoable edit, and a preset survives a plug-in update ([ADR-076](docs/decisions/0076-device-presets.md)).
 - #111: agents can read what a VST3 shows for its current values, such as "2.40 kHz" or "-6.0 dB", also when they come from a preset, and set a parameter by its text ("120 Hz") without opening the plug-in. Native devices answer the same reads ([ADR-075](docs/decisions/0075-readable-device-values.md)).
 
 - #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.

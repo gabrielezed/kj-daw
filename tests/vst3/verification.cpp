@@ -430,6 +430,21 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
             require(preset.text == "50.0", "The preset value is wrong");
             report("Inspected values and texts passed.");
         }
+        // ADR-076: a preset from another version of the plug-in is adopted. A project state is not.
+        {
+            const auto original = slot.state.opaque.view();
+            std::vector<std::uint8_t> bytes(original.begin(), original.end());
+            bytes.front() = bytes.front() == '0' ? '1' : '0';
+            auto other = slot.state;
+            other.opaque = bytes;
+            rejects([&] { provider->validate(other); }, ErrorCode::conflict, "Accepted a project state of another binary");
+            require(provider->adopt(other) == slot.state, "Did not adopt a preset of another binary");
+            bytes.resize(100);
+            other.opaque = bytes;
+            bool refused{};
+            try { provider->adopt(other); } catch (const Error&) { refused = true; }
+            require(refused, "Adopted a truncated preset");
+        }
 
         const auto path = std::filesystem::path(directory.getChildFile("effect.kj").getFullPathName().toWideCharPointer());
         ProjectStorage(path).save(*state.project);

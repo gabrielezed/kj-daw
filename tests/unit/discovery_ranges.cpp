@@ -82,6 +82,15 @@ std::vector<std::string> words(const std::string& line) {
     return result;
 }
 
+// Digits "a" name an instrument preset and "b" an effect preset.
+struct SamplePresets final : DevicePresets {
+    DevicePreset find(std::string_view id) const override {
+        const auto devices = make_application_devices();
+        if (id.front() == 'a') return {std::string(id), "Sound", false, devices.defaults("kj.sampler")};
+        return {std::string(id), "Effect", true, devices.effect_defaults("kj.compressor")};
+    }
+};
+
 // No built-in effect declares a mutation, or one scalar control over the whole published range.
 DeviceCatalog catalog_with_operation() {
     static constexpr DeviceOperation operations[]{{"keep", "Keep", "Changes nothing", DeviceOperationKind::mutation, {}, {}, {}, false,
@@ -95,6 +104,7 @@ DeviceCatalog catalog_with_operation() {
     static const EffectProvider scalar{"test.scalar", "Scalar", "Value", std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), 0,
         [](int) noexcept { return StereoKernel{1, [](float, std::span<float>, std::span<float>) noexcept {}}; }};
     catalog.register_effect(scalar);
+    catalog.use_presets(std::make_shared<SamplePresets>());
     return catalog;
 }
 
@@ -220,6 +230,8 @@ const std::map<std::string, std::string> samples{
     {"devices.set-parameter", "{track} \"level\" \"f:-3\""},
     {"devices.invoke", "{track} \"clear-markers\" \"none\""},
     {"devices.reset-parameters", "{track}"},
+    {"devices.apply-preset", "{track} " + std::string(64, 'a')},
+    {"inserts.apply-preset", "{track} {compressor} " + std::string(64, 'b')},
     {"devices.bind-audio", "{track} \"sample\" {asset}"},
     {"assets.rename", "{asset} \"New\""},
     {"assets.set-tempo", "{asset} 100000 0 4"},

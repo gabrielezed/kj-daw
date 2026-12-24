@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/persistence.hpp>
+#include <kj/preset_library.hpp>
 #include <kj/media_services.hpp>
 #include <kj/session.hpp>
 
@@ -358,6 +359,7 @@ public:
     const MeterIndex& pattern_meter() const { return *local_meter; }
 
     const DeviceCatalog& devices;
+    PresetLibrary presets{default_preset_folder()}; // The folder that the catalog of the application reads.
     DeviceOffers offers;
     Snapshot view{};
     Selection selection;

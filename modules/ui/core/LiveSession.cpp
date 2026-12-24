@@ -137,6 +137,8 @@ unsigned parse_scopes(std::string_view fields) {
         throw Error(ErrorCode::invalid, "Asset import requires project.write and project.read");
     if ((scopes & (scope_for("project.save") | scope_for("audio.export"))) && !(scopes & project_read))
         throw Error(ErrorCode::invalid, "Save and audio export require project.read");
+    if ((scopes & scope_for("presets.manage")) && !(scopes & project_read))
+        throw Error(ErrorCode::invalid, "Presets require project.read");
     return scopes;
 }
 
@@ -337,7 +339,7 @@ struct LiveSession::Request {
     std::uint64_t slot{}, instance_generation{};
     std::optional<std::uint64_t> channel_filter;
     std::optional<std::string> step;
-    std::string device_operation, device_arguments, device_filter, device_text;
+    std::string device_operation, device_arguments, device_filter, device_text, preset;
     std::vector<Command> commands;
     struct ImportFile { std::string path, name; };
     static ImportFile read_import_file(Record& record) {
@@ -549,6 +551,22 @@ struct LiveSession::Request {
             if (std::max({name_arg.size(), device_text.size(), device_filter.size()}) > max_version_name_bytes)
                 throw Error(ErrorCode::limit, "Device value fields are too long");
         }
+        if (method == presets_list) {
+            base = header.integer<Revision>();
+            offset = header.integer<std::size_t>();
+            count = header.integer<std::size_t>();
+            if (header.more()) device_filter = header.name();
+        }
+        if (method == preset_save) {
+            base = header.integer<Revision>();
+            parent = header.integer<std::uint64_t>();
+            slot = header.integer<std::uint64_t>();
+            name_arg = header.name();
+        }
+        if (method == preset_rename || method == preset_remove) {
+            preset = header.word();
+            if (method == preset_rename) name_arg = header.name();
+        }
         if (method == timing_position) {
             base = header.integer<Revision>();
             position = {header.integer<std::int64_t>()};
@@ -706,7 +724,8 @@ juce::String LiveSession::Pairing::scope_description() const {
         "Render temporary audio in memory", "Read signal measurements of temporary audio",
         "Read historical music and variants", "Save durable checkpoints", "Create, rename and remove variant references",
         "Replace working music and reset undo, transport and connections",
-        "Import local audio files", "Save the project to its own file or to a new one", "Export WAV files"};
+        "Import local audio files", "Save the project to its own file or to a new one", "Export WAV files",
+        "Save, rename and remove presets of your library"};
     static_assert(labels.size() == scope_names.size());
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
@@ -1539,7 +1558,7 @@ juce::var LiveSession::dispatch(Request& r) {
             {"sourceId", number(state.selection.editing(project).source ? state.selection.editing(project).source->id.value : 0)},
             {"truncated", state.selection.notes.size() > page_limit || state.selection.clips.size() > page_limit}}));
     }
-    if (((r.method >= tracks && r.method <= device_match) || r.method == transport_meters) &&
+    if (((r.method >= tracks && r.method <= presets_list) || r.method == preset_save || r.method == transport_meters) &&
         r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
     if (r.method == asset_list) {
@@ -1673,6 +1692,25 @@ juce::var LiveSession::dispatch(Request& r) {
                                    throw missing_scope("audio.analyze", grant.scopes, "This device query reads audio and requires audio.analyze");
                            });
         auto result = juce::JSON::parse(juce::String(data.str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
+    if (r.method == presets_list || (r.method >= preset_save && r.method <= preset_remove)) {
+        std::ostringstream data;
+        if (r.method == presets_list) {
+            if (r.count == 0 || r.count > page_limit) throw Error(ErrorCode::limit, "Preset pages hold between 1 and 128 items");
+            write_preset_page(data, state.presets.list(), state.devices, r.device_filter, r.offset, r.count);
+        } else if (r.method == preset_save) {
+            const auto device = find_device(project, state.devices, r.parent, r.slot);
+            write_preset(data, state.presets.save(r.name_arg, r.slot != 0, device.effective, device.provider->fingerprint), state.devices);
+        } else if (r.method == preset_rename) {
+            write_preset(data, state.presets.rename(r.preset, r.name_arg), state.devices);
+        } else {
+            const auto removed = state.presets.info(r.preset);
+            state.presets.remove(r.preset);
+            write_preset(data, removed, state.devices);
+        }
+        auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
         return reply(result);
     }

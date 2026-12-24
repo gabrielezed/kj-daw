@@ -582,6 +582,9 @@ struct InstrumentProvider {
     // ADR-075: set when the parameter descriptors do not say what the values mean, as with hosted plug-ins. The state is an
     // effective one. Without it, clients read the values and units of the descriptors.
     std::function<std::unique_ptr<DeviceInspector>(const DeviceState&)> create_inspector{};
+    // ADR-076: makes a preset that another build of the same device wrote usable with this one, or throws. Projects never
+    // use it: they keep asking for the exact build. Unset when states do not depend on the build.
+    std::function<DeviceState(const DeviceState&)> adopt{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,
@@ -622,6 +625,31 @@ struct EffectProvider {
     StereoKernel checked_kernel(int value) const;
 };
 
+// ADR-076: a named device state in the user's library, for every project. `state` names no project audio.
+struct DevicePreset {
+    std::string id, name;
+    bool effect{};
+    DeviceState state{};
+    std::string build{}; // InstrumentProvider::fingerprint when the preset was saved.
+};
+struct PresetInfo {
+    std::string id, name, type; // The device type the preset belongs to.
+    bool effect{};
+    unsigned schema{};
+    std::int64_t created{}; // Milliseconds since the Unix epoch, UTC.
+    std::size_t parameters{}, opaque_bytes{};
+    std::string build{}; // InstrumentProvider::fingerprint when the preset was saved, empty for native devices.
+    bool operator==(const PresetInfo&) const = default;
+};
+
+bool valid_preset_id(std::string_view) noexcept; // 64 lowercase hexadecimal digits.
+
+class DevicePresets {
+public:
+    virtual ~DevicePresets() = default;
+    virtual DevicePreset find(std::string_view id) const = 0; // Throws `missing` when the library has no such preset.
+};
+
 class DeviceCatalog {
 public:
     DeviceCatalog() = default;
@@ -659,6 +687,9 @@ public:
     DeviceState effective(const DeviceState&, Check = Check::complete) const;
     const ParameterDescriptor& parameter(const DeviceState&, std::string_view id) const;
     const AudioBindingDescriptor& audio_binding(const DeviceState&, std::string_view id) const;
+    // Where edits look up presets. Without a library every preset is missing.
+    void use_presets(std::shared_ptr<const DevicePresets>);
+    DevicePreset preset(std::string_view id) const;
     const HistoricalInstrument& historical() const noexcept { return historical_; }
     std::string_view default_type() const noexcept { return default_; }
 
@@ -671,6 +702,7 @@ private:
     std::vector<std::shared_ptr<const InstrumentProvider>> owned_effects_;
     std::string default_;
     HistoricalInstrument historical_;
+    std::shared_ptr<const DevicePresets> presets_;
 };
 
 inline const DeviceCatalog empty_device_catalog;

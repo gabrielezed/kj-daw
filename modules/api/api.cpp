@@ -263,6 +263,8 @@ constexpr std::array operations{
         "devices.invoke", "track:trackId operation:string arguments:string"),
     operation<[](Record& r) { return ResetDeviceParameters{entity<TrackId>(r)}; }>(
         "devices.reset-parameters", "track:trackId"),
+    operation<[](Record& r) { return ApplyDevicePreset{entity<TrackId>(r), r.word()}; }>(
+        "devices.apply-preset", "track:trackId preset:digest"),
     operation<[](Record& r) { return RenameAudioAsset{entity<AudioAssetId>(r), r.name()}; }>(
         "assets.rename", "asset:audioAssetId name:string"),
     operation<[](Record& r) {
@@ -349,6 +351,8 @@ constexpr std::array operations{
     operation<[](Record& r) {
         return parameter_value(r, SetInsertParameter{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), {}});
     }>("inserts.set-parameter", "channel:channelId slot:slotId parameter:string value:string"),
+    operation<[](Record& r) { return ApplyInsertPreset{r.integer<std::uint64_t>(), entity<SlotId>(r), r.word()}; }>(
+        "inserts.apply-preset", "channel:channelId slot:slotId preset:digest"),
     // API-010 (ADR-036): provider-declared mutations, named by the operation IDs discovery lists per device type.
     operation<[](Record& r) {
         return InvokeInsertOperation{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), r.name()};
@@ -487,6 +491,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"example\":\"0,480,60,100;480,480,64,90\"";
         } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
+        } else if (type == "digest") {
+            out << ",\"pattern\":\"^[0-9a-f]{64}$\",\"query\":\"presets.list\"";
         } else if (type == "string") {
             out << ",\"maxUtf8Bytes\":"
                 << (key == "arguments" ? 160 : operation_name.starts_with("devices.") || operation_name.starts_with("inserts.") ? 96 : 160);
@@ -791,7 +797,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
                          op.name == "tracks.set-audio" || op.name == "tracks.move" || op.name == "clips.split" ||
-                         op.name == "devices.remove-instrument" ||
+                         op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
                          op.name.starts_with("automation.") || op.name.starts_with("markers."))) continue;
@@ -1398,6 +1404,31 @@ void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, 
         stream << '}';
     }
     stream << '}';
+}
+
+void write_preset(std::ostream& out, const PresetInfo& preset, const DeviceCatalog& devices) {
+    const auto* provider = preset.effect ? devices.processor_effect(preset.type) : devices.find(preset.type);
+    out << "{\"id\":\"" << preset.id << "\",\"name\":" << json_quote(preset.name) << ",\"deviceType\":" << json_quote(preset.type)
+        << ",\"kind\":\"" << (preset.effect ? "effect" : "instrument") << "\",\"schema\":" << preset.schema
+        << ",\"createdUnixMs\":" << preset.created << ",\"parameters\":" << preset.parameters
+        << ",\"opaqueBytes\":" << preset.opaque_bytes
+        << ",\"deviceLoaded\":" << (provider ? "true" : "false")
+        << ",\"otherBuild\":" << (provider && provider->fingerprint != preset.build ? "true" : "false") << '}';
+}
+
+void write_preset_page(std::ostream& out, std::span<const PresetInfo> presets, const DeviceCatalog& devices, std::string_view type, std::uint64_t offset, std::size_t limit) {
+    std::uint64_t total{}, written{};
+    out << "{\"items\":[";
+    for (const auto& preset : presets) {
+        if (!type.empty() && preset.type != type) continue;
+        if (total++ < offset || written == limit) continue;
+        if (written++) out << ',';
+        write_preset(out, preset, devices);
+    }
+    out << "],\"total\":" << total << ",\"offset\":" << offset << ",\"nextOffset\":";
+    if (written && offset + written < total) out << offset + written;
+    else out << "null";
+    out << '}';
 }
 
 } // namespace kj

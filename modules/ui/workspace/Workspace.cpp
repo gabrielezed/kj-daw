@@ -407,12 +407,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             std::visit([&]<class T>(const T& change) {
                 if constexpr (std::is_same_v<T, RemoveTrack> || std::is_same_v<T, AssignInstrument> ||
                               std::is_same_v<T, SetDeviceParameter> || std::is_same_v<T, CheckpointDeviceState> ||
-                              std::is_same_v<T, InvokeDeviceOperation> || std::is_same_v<T, ResetDeviceParameters> || std::is_same_v<T, BindDeviceAudio>)
+                              std::is_same_v<T, InvokeDeviceOperation> || std::is_same_v<T, ApplyDevicePreset> || std::is_same_v<T, ResetDeviceParameters> || std::is_same_v<T, BindDeviceAudio>)
                     instrument |= change.track == edited_track;
                 if constexpr (std::is_same_v<T, RemoveTrack>) effect |= change.track.value == fx_owner;
                 if constexpr (std::is_same_v<T, RemoveGroup>) effect |= change.group.value == fx_owner;
                 if constexpr (std::is_same_v<T, RemoveInsert> || std::is_same_v<T, SetInsertParameter> ||
-                              std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, CheckpointInsertState>)
+                              std::is_same_v<T, InvokeInsertOperation> || std::is_same_v<T, ApplyInsertPreset> || std::is_same_v<T, CheckpointInsertState>)
                     effect |= change.channel == fx_owner && change.slot == fx_slot;
             }, command);
         }

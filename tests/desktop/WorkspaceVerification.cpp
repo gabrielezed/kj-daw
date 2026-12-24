@@ -1434,6 +1434,8 @@ bool Workspace::verify_production(const juce::File& folder) {
             require(fx_window->getPeer() &&
                     !(fx_window->getPeer()->getStyleFlags() & juce::ComponentPeer::windowAppearsOnTaskbar),
                     "The FX chain window has its own taskbar entry");
+            require(control<juce::TextButton>(fx_chain, "Presets") && control<juce::TextButton>(instrument_editor, "Presets"),
+                    "A device has no preset menu");
             require(image(fx_chain, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
             fx_window.reset();
             {
