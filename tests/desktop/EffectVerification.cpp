@@ -363,6 +363,10 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         transport.seek({});
         play(30);
         const auto plain = play(100);
+        // A new insert has one band. The next one goes into the free space that is clicked.
+        control<juce::Button>(fourth, "Remove band")->onClick();
+        ready();
+        require(now("b1-on") == 0, "Remove did not switch off the first band");
         edits = state.view.revision;
         click(point(150, 5));
         require(state.view.revision == edits + 1 && now("b1-on") == 1 && std::abs(now("b1-low") - 75) < 3 && std::abs(now("b1-high") - 300) < 6,
