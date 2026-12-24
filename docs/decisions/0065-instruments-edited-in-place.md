@@ -1,4 +1,4 @@
-# ADR-064 | Instruments edited in place
+# ADR-065 | Instruments edited in place
 
 Status: proposed, implemented for INST-003 (H3, H5, H6). Owner listening is open.
 

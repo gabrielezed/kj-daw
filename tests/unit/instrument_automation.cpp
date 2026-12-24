@@ -1,4 +1,4 @@
-// ADR-065: automation of retained instruments arrives as points on a fixed grid of arrangement frames.
+// ADR-066: automation of retained instruments arrives as points on a fixed grid of arrangement frames.
 #include <kj/composition.hpp>
 #include <kj/playback.hpp>
 #include <kj/session.hpp>
