@@ -376,7 +376,7 @@ public:
 | **H4a** Automation model | Gemini | Target type, format migration, commands, reads, diff, combination, arrangement lanes | H2 | Old projects open unchanged; lanes survive every workflow | Done by [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) |
 | **H4b** Automation delivery | Claude | Resolved indices, 32-frame points, fallback for other processors. | H4a, A2 | A cutoff sweep is identical for every block size | Done by [ADR-066](../decisions/0066-instrument-automation-points.md) |
 | **G5** Patches, H6 | Claude | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening | Done, accepted December 24, 2026 |
-| **A3** Optimization | Claude | SSE2 replacement of `kernels.hpp`, profile B0 to B6 on Linux and MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Done on Linux ([measurements](../engineering/native-wave-synth.md#cpu-cost)); the CI package job reports MSVC |
+| **A3** Optimization | Claude | SSE2 replacement of `kernels.hpp`, profile B0 to B6 on Linux and MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Done, budgets met with GCC and MSVC ([measurements](../engineering/native-wave-synth.md#cpu-cost)) |
 | **G6** Panel | Claude | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % | Implemented ([ADR-068](../decisions/0068-dedicated-device-panels.md)), owner review open |
 
 First day: A1 for Astra; G1, then G2, for Gemini. A1 touches only new files, the test list and `modules/audio/playback.cpp`, which PR #110 does not change. H2 and H3 wait because #110 changes the device contract, the instrument editor and the workspace.

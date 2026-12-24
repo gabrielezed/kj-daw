@@ -74,4 +74,6 @@ The instrument window shows a [dedicated panel](../decisions/0068-dedicated-devi
 | B5: B3 with phase modulation | 4.51 % | 2.70 % | 4.26 % |
 | B6: B3 releasing | 1.61 % | 0.93 % | Below B3 |
 
+The MSVC release build in CI also meets every budget. On its slower runner, where Poly Synth costs 0.574 %, B2 costs 1.91 % (budget 2.99 %), B3 3.80 % (7.49 %), B4 7.57 % (14.97 %) and B5 4.13 % (9.98 %). Each run of the Windows package job prints the table.
+
 The gains come from SSE2 oscillators and drive, filters that run two stereo voices at once, and control values that are kept while their inputs stay the same. None of them changes a sample: `tests/unit/wave_synth_kernels.cpp` compares each kernel with the scalar reference bit by bit, and the renders of the showcase and of all 16 patches are byte-identical before and after. Voices of a fully mono patch still filter one by one. The `wave-synth-cost` test fails when B3 costs over 12.5 times the Poly Synth reference (9.7 when written).
