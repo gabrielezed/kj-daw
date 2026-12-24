@@ -15,6 +15,7 @@
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
 #include <kj/output_name.hpp>
+#include <kj/track_export.hpp>
 #include <kj/wave_export.hpp>
 
 #include <array>
@@ -72,6 +73,7 @@ constexpr auto usage =
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo] [--overwrite | --keep-both] [--report [--loudness]]\n"
+    "kj-headless render PROJECT FOLDER --stereo --tracks all|ID[,ID...] [--effects before|after|both] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--report]\n"
     "kj-headless render-to-audio PROJECT TRACK|GROUP|master [--before-effects] [--range START_TICK END_TICK | --section NAME] [--items ITEM[,ITEM...]] [--cut-tail] [--rate HZ] [--name NAME] [--asset-only] [--mute-original] [--report]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo]\n"
     "kj-headless analyze PROJECT [START_TICK END_TICK | --section NAME] [--stereo] --analyzers all|ID[,ID...] [--bars] [--events] [--compare PROJECT_B | --stems TRACK[,TRACK...]]\n"
@@ -116,6 +118,15 @@ BOOL WINAPI interrupt_export(DWORD event) {
 void interrupt_export(int) { export_interrupt.store(true, std::memory_order_relaxed); }
 #endif
 
+std::uint64_t number(const std::string& value) {
+    std::uint64_t result{};
+    const auto* end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, result);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
+        throw kj::Error(kj::ErrorCode::invalid, "Expected an unsigned decimal number");
+    return result;
+}
+
 // The console handler only sets a flag. The watcher requests cooperative stop.
 std::jthread watch_interrupt(std::function<void()> cancel) {
 #ifdef _WIN32
@@ -130,6 +141,45 @@ std::jthread watch_interrupt(std::function<void()> cancel) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (export_interrupt) cancel();
     });
+}
+
+std::string decibels(const std::optional<double>& value) {
+    std::ostringstream text;
+    if (value) text << std::fixed << std::setprecision(2) << *value;
+    else text << "null";
+    return text.str();
+}
+
+void write_track_report(const kj::TrackExportResult& result) {
+    using namespace kj;
+    const auto& wave = result.options.wave;
+    const auto truth = [](bool value) { return value ? "true" : "false"; };
+    const auto kind = [](bool group) { return group ? "group" : "track"; };
+    std::cout << std::setprecision(15) << "{\"renderer\":\"native-stereo\",\"rendererVersion\":1,\"sampleRate\":" << result.sample_rate
+              << ",\"channels\":2,\"frames\":" << result.frames
+              << ",\"durationSeconds\":" << static_cast<double>(result.frames) / result.sample_rate
+              << ",\"startFrame\":" << result.start_frame << ",\"format\":\"" << wave_samples_name(wave.samples)
+              << "\",\"dither\":" << truth(wave.dither) << ",\"tail\":\"" << wave_tail_name(wave.tail)
+              << "\",\"trimmedFrames\":" << result.trimmed_frames << ",\"effectTailFrames\":" << result.effect_tail_frames
+              << ",\"effectTailTruncated\":" << truth(result.effect_tail_truncated)
+              << ",\"clippedSamples\":" << result.clipped_samples() << ",\"addsUpToMix\":" << truth(result.plan.adds_up_to_mix)
+              << ",\"folderName\":" << json_quote(utf8(result.folder.filename())) << ",\"files\":[";
+    const char* separator = "";
+    for (const auto& file : result.plan.files) {
+        std::cout << separator << "{\"fileName\":" << json_quote(file.file_name) << ",\"channelId\":\"" << file.channel << "\",\"kind\":\""
+                  << kind(file.group) << "\",\"effects\":\"" << (file.before ? "before" : "after") << "\",\"peakDbfs\":"
+                  << decibels(file.peak > 0 ? std::optional{20 * std::log10(file.peak)} : std::nullopt) << ",\"clippedSamples\":"
+                  << (wave.samples == WaveSamples::float32 ? 0 : file.over_range) << '}';
+        separator = ",";
+    }
+    std::cout << "],\"skipped\":[";
+    separator = "";
+    for (const auto& skip : result.plan.skipped) {
+        std::cout << separator << "{\"channelId\":\"" << skip.channel << "\",\"kind\":\"" << kind(skip.group) << "\",\"reason\":\""
+                  << skip.reason << "\"}";
+        separator = ",";
+    }
+    std::cout << "]}\n";
 }
 
 unsigned sample_rate(const std::string& value) {
@@ -147,9 +197,25 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     WaveExportOptions options;
     bool replace{}, keep_both{}, report{}, set_rate{}, set_format{}, set_tail{}, set_silence{};
     std::optional<std::string> section;
+    std::optional<TrackExportOptions> tracks;
+    bool set_effects{};
     for (std::size_t index = 3; index < args.size(); ++index) {
         const auto& option = args[index];
-        if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
+        if (option == "--tracks" && !tracks && args.size() - index >= 2) {
+            tracks.emplace();
+            const auto& list = args[++index];
+            std::istringstream ids(list);
+            if (list != "all") for (std::string id; std::getline(ids, id, ',');) tracks->channels.push_back(number(id));
+            if (list != "all" && tracks->channels.empty()) throw Error(ErrorCode::invalid, "Expected all or track and group IDs");
+        } else if (option == "--effects" && !set_effects && tracks && args.size() - index >= 2) {
+            const auto& effects = args[++index];
+            if (effects != "before" && effects != "after" && effects != "both")
+                throw Error(ErrorCode::invalid, "--effects must be before, after or both");
+            tracks->before = effects != "after";
+            tracks->after = effects != "before";
+            set_effects = true;
+        }
+        else if (option == "--stereo" && !config.production_stereo) config.production_stereo = true;
         else if (option == "--overwrite" && !replace && !keep_both) replace = true;
         else if (option == "--keep-both" && !replace && !keep_both) keep_both = true;
         else if (option == "--report" && !report) report = true;
@@ -187,10 +253,22 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
         throw Error(ErrorCode::invalid, "--silence-db requires --tail trim");
     if (options.measure && !report) throw Error(ErrorCode::invalid, "--loudness requires --report");
     validate_wave_options(options, config.production_stereo);
+    if (tracks && !config.production_stereo) throw Error(ErrorCode::invalid, "--tracks requires --stereo");
+    if (tracks && replace) throw Error(ErrorCode::invalid, "--tracks writes a new folder. Use --keep-both instead of --overwrite");
+    if (tracks && options.measure) throw Error(ErrorCode::invalid, "--loudness measures one file, not separate tracks");
     const auto input = path(args[1]);
     const auto project = load_project(input);
     if (section) config.range = section_range(project, *section);
     auto output = std::filesystem::absolute(path(args[2]));
+    if (tracks) {
+        tracks->wave = options;
+        if (keep_both) output = available_folder(output.parent_path(), utf8(output.filename()));
+        ExportControl control;
+        const auto watch = watch_interrupt([&control] { control.cancel(); });
+        const auto result = export_tracks(project, config, devices, output, control, *tracks);
+        if (report) write_track_report(result);
+        return;
+    }
     if (keep_both) {
         if (!output.has_extension()) throw Error(ErrorCode::invalid, "--keep-both requires a file name with an extension");
         output = available_output(output.parent_path(), utf8(output.filename()));
@@ -202,12 +280,6 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
     const auto watch = watch_interrupt([&control] { control.cancel(); });
     const auto result = export_wave(project, config, devices, destination, replace, control, {}, {}, options);
     if (report) {
-        const auto decibels = [](const std::optional<double>& value) {
-            std::ostringstream text;
-            if (value) text << std::fixed << std::setprecision(2) << *value;
-            else text << "null";
-            return text.str();
-        };
         const auto peak = std::max(result.left_peak, result.right_peak);
         std::cout << std::setprecision(15)
                   << "{\"renderer\":\"" << (config.production_stereo ? "native-stereo" : "reference-sine")
@@ -236,15 +308,6 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
                       << ",\"integratedLufs\":" << decibels(result.loudness_lufs);
         std::cout << ",\"fileName\":" << json_quote(utf8(destination.path().filename())) << "}\n";
     }
-}
-
-std::uint64_t number(const std::string& value) {
-    std::uint64_t result{};
-    const auto* end = value.data() + value.size();
-    const auto parsed = std::from_chars(value.data(), end, result);
-    if (parsed.ec != std::errc{} || parsed.ptr != end)
-        throw kj::Error(kj::ErrorCode::invalid, "Expected an unsigned decimal number");
-    return result;
 }
 
 // RENDER-001 (ADR-075): a channel becomes an asset of the same project, in one saved edit.

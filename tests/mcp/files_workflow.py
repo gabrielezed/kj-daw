@@ -177,6 +177,17 @@ async def run(args):
             assert second["peakDbfs"] <= second["truePeakDbtp"] + 0.01 and second["integratedLufs"] < 0, second
             with wave.open(str(outputs / "Drop A 2.wav"), "rb") as audio:
                 assert (audio.getnchannels(), audio.getsampwidth()) == (2, 3) and audio.getnframes() == int(second["frameCount"])
+            # ADR-074: separate tracks in a new folder, with one answer for the whole set.
+            await tool("export_tracks", base=base, name="../Stems", error="invalid")
+            await tool("export_tracks", base=base, name="Stems", channels=[999999], error="missing")
+            stems = await exported(await confirmed("allow-tracks", "export_tracks", base=base, name="Stems", effects="both", tail="cut"))
+            assert stems["fileName"] == "Stems" and isinstance(stems["addsUpToMix"], bool), stems
+            assert sorted(item["fileName"] for item in stems["files"]) == sorted(
+                path.name for path in (outputs / "Stems").iterdir()), stems
+            assert {item["effects"] for item in stems["files"]} == {"before", "after"}, stems
+            for item in stems["files"]:
+                with wave.open(str(outputs / "Stems" / item["fileName"]), "rb") as audio:
+                    assert audio.getnframes() == int(stems["frameCount"]), item
             # ADR-069: Allow All from one confirmation. Later requests of this client complete without another answer.
             assert (await tool_status(client))["confirmationRequired"] is True
             await exported(await confirmed("allow-all-export", "export_wav", base=base, name="Drop A", section="Drop A"))

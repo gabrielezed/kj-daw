@@ -27,6 +27,17 @@ These options need `--stereo`. The live `export.wav` method and `kj_export_wav` 
 
 The CLI accepts integer rates from 8,000 to 192,000 Hz. The default profile without `--stereo` is the historical mono reference, with its original signal and 120-second and 60-million-note-frame limits. A successful export is silent on stdout by default. `--report` emits one JSON object with renderer identity/version, sample rate, channels, start frame, frame count, duration, scheduled work, over-range counts, format, tail, trimmed frames, peak, clamped samples, effect tail frames, whether an effect was cut while it still sounded, and available memory accounting. Errors go to stderr. Ctrl+C requests cancellation and cancellation exits with status 130.
 
+### Separate tracks
+
+Set **Source** to **Separate tracks** to write tracks and groups to their own files, before effects, after effects or both. The list beside the options shows every track and group: click one to switch its lamp. **Suggested** chooses all tracks and the groups fed only by sends. The files go to a new folder with the chosen name.
+
+```powershell
+kj-headless render song.kj stems --stereo --tracks all --effects both --format pcm24 --report
+kj-headless render song.kj stems --stereo --tracks 3,5 --effects before --keep-both
+```
+
+`--tracks` takes `all` or track and group IDs, `--effects` takes `before`, `after` (default) or `both`. Range, rate, format, dither and tail work as for a mix. `--overwrite` and `--loudness` do not apply. The report lists the files, the skipped channels and whether the files add up to the mix. [ADR-074](../decisions/0074-separate-track-files.md)
+
 ## Timing and storage
 
 The stereo profile is `native-stereo`, version 1. Its frame endpoints use the admitted [exact integrated tempo map](timing-maps.md#numerical-contract). Meter supplies timeline context without changing frame positions. Full output starts at frame zero and ends at the greater of the last placement endpoint and the last prepared sounding endpoint. That includes provider release and one-shot tails and preserves arrangement gaps. The default empty arrangement has zero frames.

@@ -1208,8 +1208,8 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             peak.left = std::max(peak.left, std::abs(a[j]));
             peak.right = std::max(peak.right, std::abs(b[j]));
         }
-        if (watched && group.id.value == watched) tap->other.write(a, b);
         capture(work.outputs, mix.routes.size() + index, a, b);
+        if (watched && group.id.value == watched) tap->other.write(a, b);
         if (group.output_line != no_delay_line) lines[group.output_line].process(a, b);
         for (std::size_t j = 0; j < left.size(); ++j) {
             left[j] += a[j];

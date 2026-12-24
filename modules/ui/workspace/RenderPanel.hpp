@@ -6,6 +6,7 @@
 #include "../inspector/DeviceControl.hpp"
 
 #include <functional>
+#include <map>
 #include <optional>
 
 namespace kj::ui {
@@ -14,6 +15,13 @@ namespace kj::ui {
 struct RenderSettings {
     enum class Range { whole, selection, section };
     enum class Existing { ask, replace, number };
+    enum class Source { mix, tracks };
+    enum class Effects { before, after, both };
+    Source source{Source::mix};
+    Effects effects{Effects::after};
+    // Tracks and groups switched on or off by hand, in the project with this title. The others follow the default.
+    std::map<std::uint64_t, bool> chosen;
+    juce::String chosen_in;
     Range range{Range::whole};
     std::string section;
     unsigned sample_rate{48'000};
@@ -35,6 +43,8 @@ struct RenderSettings {
             options = stored;
         } catch (const Error&) {} // Settings of another version keep their defaults.
         existing = static_cast<Existing>(std::clamp(store.getIntValue("renderExisting", 0), 0, 2));
+        source = static_cast<Source>(std::clamp(store.getIntValue("renderSource", 0), 0, 1));
+        effects = static_cast<Effects>(std::clamp(store.getIntValue("renderEffects", 1), 0, 2));
         const auto path = store.getValue("renderFolder");
         if (juce::File::isAbsolutePath(path) && juce::File(path).isDirectory()) folder = juce::File(path);
     }
@@ -46,6 +56,8 @@ struct RenderSettings {
         store.setValue("renderTail", text(wave_tail_name(options.tail)));
         store.setValue("renderSilenceDb", options.silence_db);
         store.setValue("renderExisting", static_cast<int>(existing));
+        store.setValue("renderSource", static_cast<int>(source));
+        store.setValue("renderEffects", static_cast<int>(effects));
         store.setValue("renderFolder", folder.getFullPathName());
     }
     static constexpr std::array rates{44'100, 48'000, 88'200, 96'000};
@@ -55,12 +67,12 @@ struct RenderSettings {
 // export and shows its estimate, progress and measurements. The workspace starts and cancels the work.
 class RenderPanel final : public juce::Component {
 public:
-    static constexpr int panel_width = 660, panel_height = 548;
+    static constexpr int panel_width = 660, panel_height = 630, tracks_width = 290;
 
     RenderPanel(Theme& appearance, RenderSettings initial)
         : settings(std::move(initial)), theme(appearance), back(appearance),
           solo(appearance, "SOLO ONLY", "Renders only what Solo leaves audible. Otherwise Solo is for listening and the file holds every track"),
-          dither(appearance), display(*this) {
+          dither(appearance), tracks(*this), display(*this) {
         setTitle("Render");
         addAndMakeVisible(back);
         const auto choose = [this](Bank& bank, std::initializer_list<std::pair<const char*, const char*>> items,
@@ -74,6 +86,13 @@ public:
                 back.addAndMakeVisible(button);
             }
         };
+        choose(source, {{"MASTER MIX", "One file with everything you hear, through the master"},
+                        {"SEPARATE TRACKS", "One or two files per track in a new folder, all with the same start and length"}},
+               [this](int index) { settings.source = static_cast<RenderSettings::Source>(index); });
+        choose(effects, {{"BEFORE FX", "The instrument or audio items alone, before inserts, volume and pan"},
+                         {"AFTER FX", "After the track's inserts, volume, pan and automation, before its group and the master"},
+                         {"BOTH", "Two files per track"}},
+               [this](int index) { settings.effects = static_cast<RenderSettings::Effects>(index); });
         choose(range, {{"WHOLE PROJECT", "From the start to the end of the arrangement"},
                        {"TIME SELECTION", "The time selected on the arrangement ruler"},
                        {"SECTION", "A named section of the arrangement"}},
@@ -145,6 +164,18 @@ public:
         reveal.setTooltip("Show the rendered file in its folder");
         reveal.onClick = [this] { if (task && show_file) show_file(task->path); };
         progress.setTitle("Render progress");
+        for (auto* button : {&all, &none, &suggested}) {
+            tracks.addAndMakeVisible(button);
+            button->onClick = [this, button] {
+                settings.chosen.clear();
+                if (button != &suggested) for (const auto& row : tracks.rows) settings.chosen[row.id] = button == &all;
+                changed();
+            };
+        }
+        all.setTooltip("Choose every track and group");
+        none.setTooltip("Choose nothing");
+        suggested.setTooltip("Every track, and the groups that only receive sends, such as a shared reverb. These add up to the mix when no other group and no master effect changes the sound");
+        addChildComponent(tracks);
         for (auto* child : std::initializer_list<juce::Component*>{&sections, &solo, &dither, &dither_label, &existing_label, &threshold, &name, &folder, &browse})
             back.addAndMakeVisible(child);
         addAndMakeVisible(display);
@@ -163,6 +194,10 @@ public:
         selection = time;
         home = project_folder;
         title = current_title;
+        if (settings.chosen_in != title) {
+            settings.chosen.clear();
+            settings.chosen_in = title;
+        }
         section_names.clear();
         sections.clear(juce::dontSendNotification);
         for (const auto& marker : project->markers) {
@@ -220,6 +255,17 @@ public:
     juce::File destination_folder() const { return settings.folder == juce::File{} ? home : settings.folder; }
     juce::String summary() const { return display.message; }
     juce::String file_name() const { return name.getText().trim(); }
+    bool separate() const { return settings.source == RenderSettings::Source::tracks; }
+
+    // Throws when no track is chosen: an export without a list would take the default ones.
+    TrackExportOptions track_options() const {
+        TrackExportOptions options{settings.options, settings.effects != RenderSettings::Effects::after,
+                                   settings.effects != RenderSettings::Effects::before};
+        for (const auto& row : tracks.rows) if (row.chosen && row.available) options.channels.push_back(row.id);
+        options.wave.solo = false; // The list chooses the tracks.
+        if (options.channels.empty()) throw Error(ErrorCode::invalid, "Choose at least one track with sound");
+        return options;
+    }
 
     // Throws when the chosen range does not exist in the project.
     std::optional<TickRange> ticks() const {
@@ -240,11 +286,17 @@ public:
         start.setColour(juce::TextButton::textColourOffId, theme.colors.well);
         progress.setColour(juce::ProgressBar::foregroundColourId, theme.colors.accent);
         progress.setColour(juce::ProgressBar::backgroundColourId, theme.colors.backdrop);
+        tracks.apply_theme();
+        // Boxes and fields copy their colours from the look and feel, and the panel can change theme while it is open.
+        sendLookAndFeelChange();
+        name.applyColourToAllText(theme.colors.ink);
         repaint();
     }
 
     void resized() override {
         auto area = getLocalBounds().reduced(12);
+        if (separate()) tracks.setBounds(area.removeFromRight(tracks_width - gap));
+        if (separate()) area.removeFromRight(gap);
         auto footer = area.removeFromBottom(34);
         start.setBounds(footer.removeFromRight(130));
         footer.removeFromRight(10);
@@ -268,9 +320,13 @@ public:
             }
             return bounds;
         };
-        auto source = panel(inner.removeFromTop(74), "Range");
-        solo.setBounds(source.removeFromRight(92));
-        sections.setBounds(row(source, range, 122).withTrimmedLeft(4).withTrimmedRight(8));
+        auto from = panel(inner.removeFromTop(74), "Source");
+        from = row(from, source, 142);
+        row(from.removeFromRight(3 * 100 + 8), effects, 100);
+        inner.removeFromTop(gap);
+        auto extent = panel(inner.removeFromTop(74), "Range");
+        solo.setBounds(extent.removeFromRight(92));
+        sections.setBounds(row(extent, range, 122).withTrimmedLeft(4).withTrimmedRight(8));
         inner.removeFromTop(gap);
 
         auto middle = inner.removeFromTop(132);
@@ -313,6 +369,105 @@ private:
     using Bank = std::vector<std::unique_ptr<LampButton>>;
     static constexpr int gap = 8;
     static constexpr std::array tails{WaveTail::trim, WaveTail::full, WaveTail::cut};
+
+    // The tracks and groups of the project, each with a lamp that puts it in the export.
+    class Tracks final : public juce::Component, private juce::ListBoxModel {
+    public:
+        struct Row { std::uint64_t id; juce::String name, note; bool available, chosen; };
+
+        explicit Tracks(RenderPanel& panel) : host(panel), back(panel.theme) {
+            setTitle("Tracks to render");
+            addAndMakeVisible(back);
+            addAndMakeVisible(list);
+            list.setTitle("Tracks and groups");
+            list.setRowHeight(24);
+            list.setModel(this);
+        }
+        ~Tracks() override { list.setModel(nullptr); }
+
+        void refresh() {
+            const auto& project = *host.project;
+            const auto suggested = default_export_channels(project);
+            std::map<std::uint64_t, std::string_view> silent;
+            for (const auto& item : silent_channels(project)) silent[item.channel] = item.reason;
+            rows.clear();
+            const auto add = [&](std::uint64_t id, const std::string& name, bool group) {
+                const auto by_hand = host.settings.chosen.find(id);
+                const auto why = silent.find(id);
+                const bool only_before = group && host.settings.effects == RenderSettings::Effects::before;
+                rows.push_back({id, juce::String::fromUTF8(name.c_str()),
+                                why != silent.end() ? juce::String(std::string(why->second)) : only_before ? "after FX only" : group ? "group" : "",
+                                why == silent.end() && !only_before,
+                                by_hand != host.settings.chosen.end() ? by_hand->second : std::ranges::find(suggested, id) != suggested.end()});
+            };
+            for (const auto& track : project.tracks) add(track.id.value, track.name, false);
+            for (const auto& group : project.groups) add(group.id.value, group.name, true);
+            list.updateContent();
+            list.repaint();
+        }
+        void apply_theme() {
+            list.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+            repaint();
+        }
+        void resized() override {
+            back.setBounds(getLocalBounds());
+            back.panels = {{getLocalBounds(), "Tracks"}};
+            auto area = getLocalBounds().withTrimmedTop(ControlPanels::header).reduced(10, 9);
+            auto buttons = area.removeFromBottom(26);
+            const auto width = (buttons.getWidth() - 12) / 3;
+            for (auto* button : {&host.suggested, &host.all, &host.none}) {
+                button->setBounds(buttons.removeFromLeft(width));
+                buttons.removeFromLeft(6);
+            }
+            area.removeFromBottom(8);
+            list.setBounds(area);
+        }
+        std::vector<Row> rows;
+
+    private:
+        int getNumRows() override { return static_cast<int>(rows.size()); }
+        void paintListBoxItem(int index, juce::Graphics& g, int width, int height, bool selected) override {
+            if (index < 0 || index >= getNumRows()) return;
+            const auto& row = rows[static_cast<std::size_t>(index)];
+            const auto& p = host.theme.colors;
+            if (selected && list.hasKeyboardFocus(true)) {
+                g.setColour(p.focus.withAlpha(0.2f));
+                g.fillRoundedRectangle(0, 1, static_cast<float>(width), static_cast<float>(height) - 2, 3);
+            }
+            const bool lit = row.chosen && row.available;
+            const auto lamp = juce::Rectangle<float>(9, 9).withCentre({12, static_cast<float>(height) / 2});
+            if (lit) {
+                g.setColour(p.accent.withAlpha(0.3f));
+                g.fillEllipse(lamp.expanded(3));
+            }
+            g.setColour(lit ? p.accent.brighter(0.3f) : p.backdrop);
+            g.fillEllipse(lamp);
+            g.setColour(p.line);
+            g.drawEllipse(lamp, 1);
+            const auto faint = p.muted.withAlpha(0.6f);
+            auto area = juce::Rectangle<int>(width, height).withTrimmedLeft(26).withTrimmedRight(6);
+            text(g, juce::String(index + 1).paddedLeft('0', 2), area.removeFromLeft(26), row.available ? p.muted : faint, 11);
+            if (row.note.isNotEmpty()) text(g, row.note, area.removeFromRight(82), row.available ? p.muted : faint, 11, false, juce::Justification::centredRight);
+            text(g, row.name, area, row.available ? p.ink : faint, 13);
+        }
+        juce::String getNameForRow(int index) override {
+            if (index < 0 || index >= getNumRows()) return {};
+            const auto& row = rows[static_cast<std::size_t>(index)];
+            return row.name + (row.note.isNotEmpty() ? ", " + row.note : juce::String()) + (row.chosen && row.available ? ", chosen" : ", not chosen");
+        }
+        void listBoxItemClicked(int index, const juce::MouseEvent&) override { toggle(index); }
+        void returnKeyPressed(int index) override { toggle(index); }
+        void toggle(int index) {
+            if (index < 0 || index >= getNumRows() || !rows[static_cast<std::size_t>(index)].available) return;
+            const auto& row = rows[static_cast<std::size_t>(index)];
+            host.settings.chosen[row.id] = !row.chosen;
+            host.changed();
+        }
+
+        RenderPanel& host;
+        ControlPanels back;
+        juce::ListBox list;
+    };
 
     // Readouts of the next render and of the last one, like the display of a hardware recorder.
     class Display final : public juce::Component {
@@ -364,6 +519,7 @@ private:
     juce::String proposed_name() const {
         auto text = title;
         if (settings.range == RenderSettings::Range::section) text += " - " + juce::String::fromUTF8(settings.section.c_str());
+        if (separate()) text += " - Tracks";
         text = text.replaceCharacters("<>:\"/\\|?*", "---------").trim();
         while (text.startsWithChar('.')) text = text.substring(1).trim();
         while (text.endsWithChar('.')) text = text.dropLastCharacters(1).trim();
@@ -392,12 +548,22 @@ private:
             for (std::size_t i = 0; i < bank.size(); ++i) bank[i]->setToggleState(i == chosen, juce::dontSendNotification);
         };
         const auto& options = settings.options;
+        light(source, static_cast<std::size_t>(settings.source));
+        light(effects, static_cast<std::size_t>(settings.effects));
+        for (auto& button : effects) button->setVisible(separate());
         light(range, static_cast<std::size_t>(settings.range));
         light(samples, static_cast<std::size_t>(options.samples));
         light(rate, static_cast<std::size_t>(std::ranges::find(RenderSettings::rates, static_cast<int>(settings.sample_rate)) -
                                              RenderSettings::rates.begin()));
         light(tail, static_cast<std::size_t>(std::ranges::find(tails, options.tail) - tails.begin()));
-        light(existing, static_cast<std::size_t>(settings.existing));
+        // A folder of tracks never joins or replaces another one, so it always gets a free name.
+        light(existing, static_cast<std::size_t>(separate() ? RenderSettings::Existing::number : settings.existing));
+        for (auto& button : existing) button->setEnabled(!separate());
+        existing_label.setText(separate() ? "If the folder exists" : "If the file exists", juce::dontSendNotification);
+        name.setTitle(separate() ? "Folder name" : "File name");
+        if (separate()) tracks.refresh();
+        tracks.setVisible(separate());
+        if (const auto width = panel_width + (separate() ? tracks_width : 0); getWidth() && getWidth() != width) setSize(width, panel_height);
         range[1]->setEnabled(selection.has_value());
         range[2]->setEnabled(!section_names.empty());
         sections.setEnabled(!section_names.empty());
@@ -412,8 +578,8 @@ private:
         threshold.setAlpha(threshold.isEnabled() ? 1.0f : 0.4f);
         dither.setAlpha(dither.isEnabled() ? 1.0f : 0.4f);
         const auto soloed = track_list(&TrackMix::solo), muted = track_list(&TrackMix::mute);
-        solo.setEnabled(soloed.isNotEmpty());
-        solo.setToggleState(options.solo && soloed.isNotEmpty(), juce::dontSendNotification);
+        solo.setEnabled(soloed.isNotEmpty() && !separate());
+        solo.setToggleState(options.solo && soloed.isNotEmpty() && !separate(), juce::dontSendNotification);
         // The proposal follows the range until the musician types a name.
         if (name.getText() == proposal) {
             proposal = proposed_name();
@@ -435,20 +601,42 @@ private:
                                 {"FORMAT", juce::String(options.samples == WaveSamples::pcm16 ? "16-bit" :
                                     options.samples == WaveSamples::pcm24 ? "24-bit" : "32-bit float") + " WAV"},
                                 {"SOURCE", "Master mix"}};
-            display.attention = ready && (soloed.isNotEmpty() || muted.isNotEmpty());
-            display.message = !ready ? juce::String("The arrangement is empty") :
-                soloed.isNotEmpty() && options.solo ? "Solo applies. The file will hold only: " + soloed :
-                muted.isNotEmpty() ? "Muted, so not in the file: " + muted :
-                soloed.isNotEmpty() ? juce::String("Solo is for listening. The file will hold every track") : juce::String("Ready to render");
+            if (ready && separate()) {
+                const auto chosen_tracks = track_options();
+                const auto plan = plan_track_export(*project, chosen_tracks);
+                const auto files = plan.files.size();
+                display.expected[1].value = about + juce::String(static_cast<double>(estimate.bytes * files) / 1e6, 1) + " MB";
+                display.expected[3].value = juce::String(static_cast<int>(files)) + (files == 1 ? " file" : " files");
+                display.attention = muted.isNotEmpty();
+                display.message = muted.isNotEmpty() ? "Muted, so without a file: " + muted :
+                    !chosen_tracks.after ? juce::String("Ready to render") :
+                    plan.adds_up_to_mix ? juce::String("Ready to render. Together the files after effects give the mix") :
+                                          juce::String("Ready to render. The files after effects do not add up to the mix");
+            } else {
+                display.attention = ready && (soloed.isNotEmpty() || muted.isNotEmpty());
+                display.message = !ready ? juce::String("The arrangement is empty") :
+                    soloed.isNotEmpty() && options.solo ? "Solo applies. The file will hold only: " + soloed :
+                    muted.isNotEmpty() ? "Muted, so not in the file: " + muted :
+                    soloed.isNotEmpty() ? juce::String("Solo is for listening. The file will hold every track") : juce::String("Ready to render");
+            }
         } catch (const std::exception& e) {
-            display.expected = {{"LENGTH", "-"}, {"FILE SIZE", "-"}, {"FORMAT", "-"}, {"SOURCE", "Master mix"}};
+            display.expected = {{"LENGTH", "-"}, {"FILE SIZE", "-"}, {"FORMAT", "-"}, {"SOURCE", separate() ? "No files" : "Master mix"}};
+            ready = false;
             display.message = error_text(e);
             display.error = true;
         }
 
         display.measured = {{"PEAK", "-"}, {"TRUE PEAK", "-"}, {"LOUDNESS", "-"}, {"CLIPPING", "-"}};
         const bool complete = task && task->state == WaveExportTask::State::completed;
-        if (complete) {
+        if (complete && task->tracks) {
+            const auto& result = *task->tracks;
+            const auto loudest = std::ranges::max(result.plan.files, {}, &TrackExportFile::peak);
+            const auto clipped = result.clipped_samples();
+            display.measured = {{"FILES", juce::String(static_cast<int>(result.plan.files.size()))},
+                {"HIGHEST PEAK", loudest.peak > 0 ? juce::String(20 * std::log10(loudest.peak), 1) + " dBFS" : juce::String("Silent"), loudest.peak > 1},
+                {"CLIPPING", clipped ? juce::String(static_cast<juce::int64>(clipped)) + " samples" : juce::String("None"), clipped > 0},
+                {"TOGETHER", !result.options.after ? "-" : result.plan.adds_up_to_mix ? "Equal the mix" : "Not the mix"}};
+        } else if (complete) {
             const auto& result = task->result;
             const auto level = [](std::optional<double> value, const char* unit) {
                 return value ? juce::String(*value, 1) + unit : juce::String("Silent");
@@ -467,7 +655,15 @@ private:
             display.attention = display.error = false;
         } else if (task && announced) {
             const auto file = juce::String::fromUTF8(output_name.c_str());
-            if (complete) {
+            if (complete && task->tracks) {
+                const auto& result = *task->tracks;
+                display.message = "Rendered " + juce::String(static_cast<int>(result.plan.files.size())) + " files in " + file + ", " +
+                    clock(static_cast<double>(result.frames) / result.sample_rate) + " each" +
+                    (result.clipped_samples() ? ". 32-bit float avoids the clipping" :
+                     result.effect_tail_truncated ? ". An effect still sounded at the end, so its tail is cut" : "");
+                display.attention = result.clipped_samples() > 0 || result.effect_tail_truncated;
+                display.error = false;
+            } else if (complete) {
                 const auto& result = task->result;
                 display.message = "Rendered " + file + ", " + clock(static_cast<double>(result.frames) / result.sample_rate) +
                     (result.trimmed_frames >= result.sample_rate / 10
@@ -478,7 +674,7 @@ private:
             } else {
                 display.error = task->state == WaveExportTask::State::failed;
                 display.attention = !display.error;
-                display.message = display.error ? juce::String(task->error) : juce::String("Cancelled. No file was written");
+                display.message = display.error ? juce::String(task->error) : juce::String("Cancelled. Nothing was written");
             }
         }
         start.setButtonText(active() ? "Cancel" : "Render");
@@ -493,7 +689,7 @@ private:
 
     Theme& theme;
     ControlPanels back;
-    Bank range, samples, rate, tail, existing;
+    Bank source, effects, range, samples, rate, tail, existing;
     juce::ComboBox sections;
     std::vector<std::string> section_names;
     LampButton solo;
@@ -504,6 +700,8 @@ private:
     juce::TextButton browse{"Choose Folder..."}, start{"Render"}, reveal{"Show in Folder"};
     double fraction{-1.0};
     juce::ProgressBar progress{fraction};
+    juce::TextButton suggested{"Suggested"}, all{"All"}, none{"None"};
+    Tracks tracks;
     Display display;
     juce::TooltipWindow tips{this};
     std::shared_ptr<const Project> project;
