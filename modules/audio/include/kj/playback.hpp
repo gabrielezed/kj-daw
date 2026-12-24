@@ -386,9 +386,12 @@ struct MixScratch {
     std::array<ProcessorParameter, device_max_parameters * (playback_block / parameter_point_frames + 1)> parameters;
     using Bus = StereoBlock;
     std::array<Bus, max_groups> buses;
-    // Offline measurement: when set, receives every channel and then every group after its fader, numbered
-    // as in KeyFeed::source and before delay compensation. Live playback leaves it empty.
-    std::span<StereoBlock> outputs{};
+    // Offline capture: when set, they receive every channel and then every group, numbered as in KeyFeed::source, and
+    // the master in an optional last entry. Both are read before delay compensation. Live playback leaves them empty.
+    std::span<StereoBlock> outputs{}; // After inserts, automation, fader and pan.
+    // Before all of those, whether or not a mute, a solo or the fader silences the channel. A mono channel has two equal
+    // sides. A group or the master holds the sum that arrives at it. Trails the arrangement by the delay of that sum.
+    std::span<StereoBlock> sources{};
 };
 
 // A level control being dragged. It replaces one committed mixer value until the gesture commits.

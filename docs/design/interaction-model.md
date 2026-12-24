@@ -66,3 +66,7 @@ Production shows one browser at a time. Click the selected tab again to close it
 ## Whole audio files
 
 Drop files over the arrangement to place them at the snapped horizontal position. Elsewhere use the playhead. File → Import Audio as Tracks uses the playhead too. Each file gets a new named track and one undo removes the batch. For a library asset choose Assets → New Track at Playhead. Right-click the header for Remove Audio from Track. Check [formats and memory limits](../engineering/audio-assets.md).
+
+## Render to Audio
+
+Track → Render to Audio, or the context menu of a track, clip or audio item, opens one window with the source, range, capture point, tail, result and original. From a clip or item it starts with the selected ones. Editing continues while it renders. Progress and Cancel are in the window and above the transport. The new track is selected at the end, and one Undo removes it, its audio and the mute.

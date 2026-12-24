@@ -178,7 +178,9 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     const auto budget = retain_pcm ? render_frame_budget(config, plan.timing) :
                                      std::uint64_t{config.sample_rate} * wave_export_max_seconds;
     const auto ticks = config.range.value_or(TickRange{{}, plan.length});
-    require_render_extent(ticks, until ? playback_extent(project) : plan.length);
+    require_render_extent(ticks, config.extent.value_or(until ? playback_extent(project) : plan.length));
+    // Effects keep sounding between the last material of a partial project and the end of the range.
+    if (config.extent) plan.frames = std::max(plan.frames, plan.timing.frame(ticks.end).value);
     const auto start = plan.timing.frame(ticks.start).value;
     const auto end = tail ? plan.frames : plan.timing.frame(ticks.end).value;
     if (config.range && plan.timing.frame(ticks.end).value == start)
@@ -268,6 +270,7 @@ void process_production_mix(const ProductionRender& render, std::size_t block_fr
         throw Error(ErrorCode::invalid, "Invalid production block length");
     MixScratch scratch;
     scratch.outputs = observer.outputs;
+    scratch.sources = observer.sources;
     std::array<float, playback_block> left{}, right{};
     const auto retained = !render.plan.processors.empty() || !render.plan.effect_lanes.empty();
     // Mix output at frame F presents the arrangement at F - D. Consume [warm_start, end + D),

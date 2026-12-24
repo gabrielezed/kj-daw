@@ -385,6 +385,8 @@ struct LiveSession::Request {
     AudioAssetId asset;
     std::optional<SamplePage> phrases;
     FitRequest fit;
+    ChannelRenderRequest bounce;
+    RenderPlacement placement;
     std::optional<std::string> section; // Named range, resolved against the project that is rendered.
     std::string audio_id, checkpoint, action, token, name_arg, destination;
     std::vector<std::string> take;
@@ -657,6 +659,33 @@ struct LiveSession::Request {
             if (fit.milli_bpm && (fit.milli_bpm < min_tempo || fit.milli_bpm > max_tempo))
                 throw Error(ErrorCode::invalid, "Tempo must lie between 10 and 999 BPM, or be 0 for the confirmed one");
             if (header.more()) fit.base = read_tracks(header, listening_table_max_rows);
+        } else if (method == bounce_submit) {
+            base = header.integer<Revision>();
+            placement.channel = bounce.channel = header.integer<std::uint64_t>();
+            placement.name = header.name();
+            bounce.sample_rate = header.integer<unsigned>();
+            read_tick_range(header);
+            bounce.range = render_config.range;
+            auto option = header.more() ? header.word() : std::string{};
+            if (!option.empty() && option.front() >= '0' && option.front() <= '9') {
+                Record list(option);
+                for (const auto item : read_tracks(list, max_bounce_items)) bounce.items.push_back(item.value);
+                option = header.more() ? header.word() : std::string{};
+            }
+            const auto flag = [&](std::string_view name) {
+                if (option != name) return false;
+                option = header.more() ? header.word() : std::string{};
+                return true;
+            };
+            placement.before_effects = bounce.before_effects = flag("beforeEffects");
+            bounce.tail = !flag("cutTail");
+            placement.place = !flag("assetOnly");
+            placement.mute_original = flag("muteOriginal");
+            if (!option.empty())
+                throw Error(ErrorCode::format, "Expected item IDs, beforeEffects, cutTail, assetOnly and muteOriginal, in this order");
+        } else if (method == bounce_status || method == bounce_cancel) {
+            audio_id = header.word();
+            if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid audio job ID");
         } else if (method == analysis_submit || (method >= render_status && method <= render_release) ||
                    (method >= analysis_status && method <= analysis_release)) {
             audio_id = header.word();
@@ -815,6 +844,8 @@ void LiveSession::drop_requests_for(const std::string& owner) {
     if (import_request && same_ticket(import_request->owner, owner)) import_request.reset();
     if (file_request && same_ticket(file_request->owner, owner)) file_request.reset();
     if (running_export && same_ticket(running_export->owner, owner)) cancel_export();
+    // The workspace owns the render. A finished one ignores the stop.
+    std::erase_if(bounces, [&](const Bounce& job) { return same_ticket(job.owner, owner) && (job.task->stop.request_stop(), true); });
     for (auto* outcomes : {&import_outcomes, &file_outcomes})
         std::erase_if(*outcomes, [&](const RequestOutcome& item) { return same_ticket(item.owner, owner); });
 }
@@ -825,6 +856,8 @@ void LiveSession::drop_requests() {
     file_request.reset();
     cancel_export();
     file_outcomes.clear();
+    for (const auto& job : bounces) job.task->stop.request_stop();
+    bounces.clear();
 }
 
 var LiveSession::refusal(const Request& r, const Error& error) const {
@@ -2073,7 +2106,75 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     return reply(result);
 }
 
+juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {
+    const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
+    const auto& owner = grant.client.ticket;
+    using State = AudioRenderTask::State;
+    const auto describe = [](const Bounce& job) {
+        const auto& task = *job.task;
+        constexpr std::array states{"running", "completed", "cancelled", "failed"};
+        auto result = object({{"jobId", juce::String(job.id)}, {"kind", "bounce"}, {"state", states[static_cast<std::size_t>(task.state)]},
+            {"baseRevision", number(job.base)}, {"channelId", number(task.placement.channel)}, {"name", utf8(task.placement.name)}});
+        auto& out = *result.getDynamicObject();
+        if (task.state == State::running) {
+            out.setProperty("completedFrames", number(task.completed.load(std::memory_order_relaxed)));
+            out.setProperty("totalFrames", number(task.total.load(std::memory_order_relaxed)));
+        }
+        if (task.state == State::failed)
+            out.setProperty("error", object({{"code", juce::String(task.error_code)}, {"message", utf8(task.error)}}));
+        if (task.state != State::completed) return result;
+        out.setProperty("revision", number(task.revision));
+        out.setProperty("assetId", number(task.asset.value));
+        out.setProperty("trackId", task.track ? number(task.track) : var{});
+        out.setProperty("regionId", task.region ? number(task.region) : var{});
+        out.setProperty("originalMuted", task.placement.mute_original);
+        out.setProperty("startTick", tick_value(task.audio.ticks.start));
+        out.setProperty("endTick", tick_value(task.audio.ticks.end));
+        out.setProperty("format", object({{"sampleRateHz", int(task.media.rate)}, {"channels", int(task.media.channels)}, {"samples", "float32"}}));
+        out.setProperty("frameCount", number(task.media.frames));
+        out.setProperty("tailFrames", number(task.audio.tail_frames));
+        out.setProperty("tailTruncated", task.audio.tail_truncated);
+        out.setProperty("peakDbfs", std::round(2000 * std::log10(task.audio.peak)) / 100);
+        out.setProperty("digest", juce::String(task.media.digest));
+        return result;
+    };
+    if (r.method == bounce_submit) {
+        if (!(grant.scopes & project_write))
+            throw missing_scope("project.write", grant.scopes, "Rendering into the project also requires project.write");
+        if (r.id == grant.last_audio && r.raw == grant.audio_request && !grant.audio_response.isVoid()) return grant.audio_response;
+        if (r.id <= grant.last_audio) throw LiveError{"duplicate_request", "Audio submission ID was already used"};
+        grant.audio_request = r.raw;
+        grant.audio_response = var{};
+        grant.last_audio = r.id;
+        try {
+            state.require_synchronized();
+            if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+            if (r.section) r.bounce.range = section_range(*state.view.project, *r.section);
+            auto task = file_actions.render_audio(state.view.project, r.bounce, r.placement);
+            if (!task) grant.audio_response = failure(r.id, "busy", "Another render or export is running");
+            else {
+                bounces.push_back({platform::LocalPipe::random_id(), owner, r.base, std::move(task)});
+                if (bounces.size() > 16) bounces.pop_front();
+                grant.audio_response = reply(describe(bounces.back()));
+            }
+        } catch (const Error& error) {
+            grant.audio_response = failure(r.id, error, r.commands);
+        }
+        return grant.audio_response;
+    }
+    if (r.method == bounce_list) {
+        juce::Array<var> jobs;
+        for (const auto& job : bounces) if (same_ticket(job.owner, owner)) jobs.add(describe(job));
+        return reply(object({{"jobs", jobs}}));
+    }
+    const auto job = std::ranges::find_if(bounces, [&](const Bounce& each) { return each.id == r.audio_id && same_ticket(each.owner, owner); });
+    if (job == bounces.end()) throw Error(ErrorCode::missing, "Unknown audio job");
+    if (r.method == bounce_cancel) job->task->stop.request_stop();
+    return reply(describe(*job));
+}
+
 juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
+    if (r.method >= bounce_submit) return dispatch_bounce(r, grant);
     const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
     if (r.method == audio_discover)
         return reply(object({{"audioVersion", 1}, {"methods", methods_for(grant.scopes, audio_discover)},

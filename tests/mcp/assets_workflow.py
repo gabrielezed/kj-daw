@@ -261,6 +261,52 @@ async def glue_items(client, tool, base, asset):
     return redone["revision"]
 
 
+async def render_to_audio(tool, base, track):
+    """RENDER-001: a track becomes an audio item of the project in one edit, without a confirmation."""
+    before = await pages(tool, "routing", base)
+    assets = await pages(tool, "assets", base)
+
+    async def job(action, **more):
+        return await tool("audio_job", kind="bounce", action=action, **more)
+
+    async def settled(job_id):
+        with anyio.fail_after(10):
+            while (state := await job("status", job_id=job_id))["state"] == "running":
+                await anyio.sleep(0.01)
+        return state
+
+    ticks = {"start": 0, "end": 1920}
+    await tool("render_to_audio", base=base, channel="999999", error="missing")
+    await tool("render_to_audio", base=str(int(base) - 1), channel=track, error="conflict")
+    await tool("render_to_audio", base=base, channel="0", mute_original=True, error="invalid")
+    receipt = await tool("render_to_audio", base=base, channel=track, tick_range=ticks, cut_tail=True, mute_original=True, name="Print")
+    assert receipt["kind"] == "bounce" and receipt["state"] == "running", receipt
+    done = await settled(receipt["jobId"])
+    assert done["state"] == "completed" and done["startTick"] == 0 and done["endTick"] == 1920, done
+    assert done["tailFrames"] == "0" and done["peakDbfs"] < 12 and done["originalMuted"], done
+    assert [row["jobId"] for row in (await job("list"))["jobs"]] == [receipt["jobId"]]
+    revision = done["revision"]
+    rows = {row["id"]: row for row in await pages(tool, "routing", revision)}
+    item = rows[done["trackId"]]["regions"][0]
+    assert item["id"] == done["regionId"] and item["asset"] == done["assetId"] and item["start"] == 0, item
+    assert item["frames"] == done["frameCount"] and rows[done["trackId"]]["name"] == "Print", item
+    created = next(row for row in await pages(tool, "assets", revision) if row["id"] == done["assetId"])
+    assert created["availability"] == "available" and created["name"] == "Print", created
+    undone = await tool("undo", base=revision)
+    assert await pages(tool, "routing", undone["revision"]) == before
+    assert await pages(tool, "assets", undone["revision"]) == assets
+    # Whatever the cancel interrupts, a job that did not complete left the project alone.
+    receipt = await tool("render_to_audio", base=undone["revision"], channel=track, sample_rate_hz=192000, asset_only=True)
+    await job("cancel", job_id=receipt["jobId"])
+    done = await settled(receipt["jobId"])
+    if done["state"] == "completed":
+        assert done["trackId"] is None, done
+        return (await tool("undo", base=done["revision"]))["revision"]
+    assert done["state"] == "cancelled", done
+    assert await pages(tool, "assets", undone["revision"]) == assets
+    return undone["revision"]
+
+
 async def routing_entities(tool, base, track):
     """API-012: give the project one of every persistent entity before the field coverage check."""
     made = await tool("commit_transaction", base=base, operations=[
@@ -342,7 +388,7 @@ async def run(args):
             status = await invoke(client, "session_status")
             assert status["state"] == "authorized", status
 
-            async def tool(name, **kwargs):
+            async def tool(name, /, **kwargs):
                 return await invoke(client, name, session=session, **kwargs)
 
             async def finished(kind, job_id):
@@ -459,6 +505,7 @@ async def run(args):
             current = await tempo_and_fit(tool, finished, current, sampler["track"], assets[1])
             current = await routing_entities(tool, current, sampler["track"])
             current = await described_project(tool, current)
+            current = await render_to_audio(tool, current, sampler["track"])
             current = await glue_items(client, tool, current, assets[1])
             await step(directory, "assets-glued", app)
             # API-012: every field the desktop saved at this revision is readable through MCP.
