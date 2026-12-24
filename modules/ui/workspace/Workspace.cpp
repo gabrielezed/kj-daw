@@ -282,9 +282,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         return run_wave_export(std::move(destination), std::move(project), config, replace, options);
     };
     live.file_actions.exporting = [this] { return export_busy; };
-    live.file_actions.folder = [] {
-        return file_path(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
-    };
+    live.file_actions.folder = [this] { return file_path(recent.start(RecentFiles::Kind::projects, state.path)); };
 #endif
     export_status.setTitle("Export status");
     export_progress.setTitle("Export progress");
@@ -910,10 +908,17 @@ void Workspace::refresh() {
 }
 
 void Workspace::update_title() {
-    project_title.setText(juce::String(state.view.project->name) + (state.dirty() ? "  *" : ""), juce::dontSendNotification);
-    if (title_changed) title_changed(juce::String(state.view.project->name) + (state.dirty() ? " *" : "") + " | KJ");
+    const auto name = juce::String(state.display_name());
+    project_title.setText(name + (state.dirty() ? "  *" : ""), juce::dontSendNotification);
+    if (title_changed) title_changed(name + (state.dirty() ? " *" : "") + " | KJ");
+    // Every way to open or save a project ends here, the ones of agents included.
+    if (titled != state.path || project_title.getTooltip().isEmpty()) {
+        titled = state.path;
+        project_title.setTooltip(titled.empty() ? juce::String("Not saved yet") : juce_path(titled).getFullPathName());
+        if (!titled.empty()) recent.add(juce_path(titled));
+    }
     auto text = message.isNotEmpty() ? message
-        : juce::String(state.view.project->name) +
+        : name +
             (state.dirty() ? "  /  Unsaved changes" : state.read_only() ? "  /  Read-only file" : "  /  Project");
 #ifdef _WIN32
     if (live_status.isNotEmpty()) text = live_status + "  /  " + text;
@@ -1062,6 +1067,14 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     if (index == 0) {
         m.addItem(new_project, "New Project    Ctrl+N");
         m.addItem(open_project, "Open Project...    Ctrl+O");
+        juce::PopupMenu projects;
+        for (int i = 0; i < recent.projects().size(); ++i) {
+            const juce::File file(recent.projects()[i]);
+            projects.addItem(recent_project + i, file.getFileNameWithoutExtension() + "    " + file.getParentDirectory().getFullPathName());
+        }
+        projects.addSeparator();
+        projects.addItem(clear_recent, "Clear List");
+        m.addSubMenu("Open Recent", projects, !recent.projects().isEmpty());
         m.addItem(recover_project, "Recover Project...");
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
@@ -1308,6 +1321,10 @@ void Workspace::dispatch(int action) {
                 state.replace(Project{"Untitled", 120'000, 1, {}});
                 report({}, false);
             });
+        } else if (action >= recent_project && action < recent_project + RecentFiles::limit) {
+            open_recent(action - recent_project);
+        } else if (action == clear_recent) {
+            recent.clear();
         } else if (action == open_project || action == recover_project) {
             request_close([this, recovering = action == recover_project] {
                 const auto opened_from = state.view.revision;
@@ -1316,7 +1333,7 @@ void Workspace::dispatch(int action) {
                                              : juce::FileBrowserComponent::canSelectFiles;
                 file_dialog(juce::FileBrowserComponent::openMode | mode,
                             recovering ? "Select the project's .kj-recovery folder" : "Open KJ project",
-                            recovering ? "*" : "*.kj", {}, [this, opened_from, generation, recovering](auto file) {
+                            recovering ? "*" : "*.kj", recent.start(RecentFiles::Kind::projects, state.path), [this, opened_from, generation, recovering](auto file) {
                     if (recovering) {
                         const juce::String suffix = ".kj-recovery";
                         auto name = file.getFileName();
@@ -1357,7 +1374,7 @@ void Workspace::dispatch(int action) {
         else if (action == render_window) show_render();
         else if (action == export_reference_wave && !export_busy) {
             file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                        "Export reference mono PCM16 WAV / 48 kHz", "*.wav", {},
+                        "Export reference mono PCM16 WAV / 48 kHz", "*.wav", recent.start(RecentFiles::Kind::exports, state.path),
                         [this](const auto& f) { export_to(output_file(f, "wav"), false); });
         } else if (action == undo || action == redo) {
             if (!synchronize_device(false)) return;
@@ -1631,14 +1648,14 @@ void Workspace::update_notifications() {
     const auto audio = live.pending_import();
     const bool background = !isShowing() || !juce::Process::isForegroundProcess();
     if (access) notifications.connection(access->ticket, background, juce::String(access->label).toWideCharPointer(),
-                                          juce::String(state.view.project->name).toWideCharPointer());
+                                          juce::String(state.display_name()).toWideCharPointer());
     else notifications.connection({}, background);
     if (audio) notifications.audio_import(audio->id, background, juce::String(audio->label).toWideCharPointer(),
                                           audio->files.size());
     else notifications.audio_import({}, background);
     const auto file = live.pending_file();
     if (file) notifications.file(file->id, background, juce::String(file->label).toWideCharPointer(), file->exporting,
-                                 juce::String(state.view.project->name).toWideCharPointer());
+                                 juce::String(state.display_name()).toWideCharPointer());
     else notifications.file({}, background);
     if (const auto refusal = notifications.refresh()) report(juce::String(*refusal));
 
@@ -1684,7 +1701,7 @@ void Workspace::review_connection() {
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     auto dialog = std::make_unique<juce::AlertWindow>("Allow local session access?",
         juce::String(request->label) + " (local process " + juce::String(request->pid) +
-            ") requests access to " + juce::String(state.view.project->name) +
+            ") requests access to " + juce::String(state.display_name()) +
             (request->scopes ? ". The client supplied its name.\n\n" + request->scope_description()
                              : ". The client supplied its name. Edit access includes reading and undoing project changes."),
         juce::MessageBoxIconType::WarningIcon, this);
@@ -1721,7 +1738,7 @@ void Workspace::review_import() {
     const auto count = juce::String(files.size());
     auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to import " +
         (files.size() == 1 ? juce::String("a local audio file") : count + " local audio files") + " into " +
-        juce::String(state.view.project->name) + ".";
+        juce::String(state.display_name()) + ".";
     juce::String list;
     if (files.size() == 1) {
         const auto& file = files.front();
@@ -1758,7 +1775,7 @@ void Workspace::review_file() {
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto file = juce_path(request->path);
     auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to " +
-        (request->exporting ? "export audio from " : "save a new project file from ") + juce::String(state.view.project->name) +
+        (request->exporting ? "export audio from " : "save a new project file from ") + juce::String(state.display_name()) +
         ".\n\nFile: " + file.getFileName() + "\nFolder: " + file.getParentDirectory().getFullPathName();
     if (request->exporting) message += "\nContent: " + juce::String::fromUTF8(request->content.c_str());
     else message += "\n\nThe new file becomes the open project.";
@@ -1816,7 +1833,7 @@ void Workspace::request_close(std::function<void()> continuation) {
     juce::AlertWindow::showAsync(juce::MessageBoxOptions()
         .withIconType(juce::MessageBoxIconType::WarningIcon)
         .withTitle("Save changes?")
-        .withMessage("Save your changes to " + juce::String(state.view.project->name) + " before closing it.")
+        .withMessage("Save your changes to " + juce::String(state.display_name()) + " before closing it.")
         .withButton("Save").withButton("Discard").withButton("Cancel").withAssociatedComponent(this),
         [guard, continuation = std::move(continuation)](int button) {
             if (!guard) return;
@@ -1842,7 +1859,7 @@ void Workspace::request_replace(std::function<void()> continuation) {
     juce::AlertWindow::showAsync(juce::MessageBoxOptions()
         .withIconType(juce::MessageBoxIconType::QuestionIcon)
         .withTitle("Start a new project?")
-        .withMessage("Close " + juce::String(project.name) + " and start an empty project.")
+        .withMessage("Close " + juce::String(state.display_name()) + " and start an empty project.")
         .withButton("New Project").withButton("Cancel").withAssociatedComponent(this),
         [guard, continuation = std::move(continuation)](int button) {
             if (guard && button == 1) continuation();
@@ -1963,6 +1980,23 @@ void Workspace::request_app_close(std::function<void()> continuation) {
     });
 }
 
+void Workspace::open_recent(int index) {
+    const auto path = recent.projects()[index];
+    if (path.isEmpty()) return;
+    const juce::File file(path);
+    if (!file.existsAsFile()) {
+        const auto guard = juce::Component::SafePointer<Workspace>(this);
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+            .withTitle("Project not found")
+            .withMessage(file.getFileName() + " is no longer in " + file.getParentDirectory().getFullPathName() +
+                         ".\n\nIt may have been moved, renamed or deleted, or its drive is not connected.")
+            .withButton("Remove from List").withButton("Keep").withAssociatedComponent(this),
+            [guard, path](int button) { if (guard && button == 1) guard->recent.remove(path); });
+        return;
+    }
+    request_close([this, file] { open(file); });
+}
+
 void Workspace::file_dialog(int file_flags, juce::String title, juce::String wildcard, juce::File location,
                             std::function<void(const juce::File&)> continuation) {
     if (chooser) return;
@@ -1998,7 +2032,8 @@ void Workspace::save_action(bool choose, std::function<void()> continuation) {
     }
     const auto generation = state.generation;
     file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
-                juce::FileBrowserComponent::warnAboutOverwriting, "Save KJ project", "*.kj", juce_path(state.path),
+                juce::FileBrowserComponent::warnAboutOverwriting, "Save KJ project", "*.kj",
+                state.path.empty() ? recent.start(RecentFiles::Kind::projects, {}) : juce_path(state.path),
                 [this, generation, continuation = std::move(continuation)](const auto& f) {
         if (state.generation != generation) {
             report("Save cancelled because the open project changed.");
@@ -2052,7 +2087,7 @@ void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_sa
             try {
                 if (button == 3) {
                     guard->file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                        "Save recovered version as a new project", "*.kj", {},
+                        "Save recovered version as a new project", "*.kj", juce_path(owner->path()).getParentDirectory(),
                         [guard, owner, generation, revision](const auto& file) {
                             if (!guard || guard->state.generation != generation || guard->state.view.revision != revision)
                                 return;
@@ -2074,6 +2109,7 @@ void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_sa
 void Workspace::export_to(const juce::File& file, bool stereo) {
     if (export_busy) return;
     auto destination = select_wave_destination(file_path(file), state.path);
+    recent.use_folder(RecentFiles::Kind::exports, file.getParentDirectory());
     if (!destination.exists()) {
         start_wave_export(std::move(destination), stereo, false);
         return;
@@ -2657,7 +2693,7 @@ void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop) {
     const int file_flags = Browser::openMode | Browser::canSelectFiles |
         (restore.value ? 0 : Browser::canSelectMultipleItems);
     chooser = std::make_unique<juce::FileChooser>(restore.value ? "Locate the original audio file" : "Import Audio",
-        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), audio_import::filter);
+        recent.start(RecentFiles::Kind::imports, state.path), audio_import::filter);
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto generation = state.generation;
     const auto base = state.view.revision;
@@ -2668,6 +2704,7 @@ void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop) {
             if (!guard) return;
             guard->chooser.reset();
             if (files.isEmpty()) return;
+            guard->recent.use_folder(RecentFiles::Kind::imports, files.getReference(0).getParentDirectory());
             try { guard->import_assets(std::move(files), restore, generation, base, drop); }
             catch (const std::exception& e) { guard->report(error_text(e)); }
         });
@@ -2890,9 +2927,8 @@ void Workspace::show_render() {
 
 void Workspace::refresh_render() {
     if (!render_panel) return;
-    const auto documents = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
-    render_panel->show(state.view.project, arrangement.time_selection,
-                       state.path.empty() ? documents : juce_path(state.path).getParentDirectory());
+    render_panel->show(state.view.project, juce::String(state.display_name()), arrangement.time_selection,
+                       recent.start(RecentFiles::Kind::exports, state.path));
     render_panel->tick(export_busy);
 }
 
@@ -2907,6 +2943,7 @@ void Workspace::start_render() {
     const auto path = chosen.existing == RenderSettings::Existing::number ? available_output(folder, file_name)
         : folder / std::filesystem::path(std::u8string(file_name.begin(), file_name.end()));
     const auto destination = select_wave_destination(path, state.path);
+    recent.use_folder(RecentFiles::Kind::exports, juce_path(folder));
     const auto begin = [this, destination, config = RenderConfig{chosen.sample_rate, range, true, &transport.domain()},
                         options = chosen.options, project = state.view.project](bool replace) {
         if (const auto task = run_wave_export(destination, project, config, replace, options); task && render_panel)

@@ -1461,7 +1461,7 @@ juce::var LiveSession::dispatch(Request& r) {
     }
     if (r.method == describe) {
         return reply(with_hosting(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
-            {"projectName", juce::String(project.name)}, {"revision", number(snapshot.revision)},
+            {"projectName", utf8(state.display_name())}, {"storedName", utf8(project.name)}, {"revision", number(snapshot.revision)},
             {"milliBpm", int(project.initial_tempo())}, {"initialMilliBpm", int(project.initial_tempo())},
             {"variableTempo", project.tempos.size() > 1}, {"trackCount", int(project.tracks.size())},
             {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},

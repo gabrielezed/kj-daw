@@ -13,6 +13,7 @@
 #include "AssetLibrary.hpp"
 #include "RenderPanel.hpp"
 #include "Versions.hpp"
+#include "../core/RecentFiles.hpp"
 #include "../core/Splash.hpp"
 #include "../core/WaveExportTask.hpp"
 #ifdef _WIN32
@@ -35,7 +36,9 @@ enum Action {
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
-    typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications
+    typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
+    clear_recent,
+    recent_project = 2000 // And the ones after it, one per entry of the list.
 };
 
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::MenuBarModel, private juce::Timer {
@@ -65,6 +68,7 @@ public:
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     void verify_export_close(Project, WaveDestination);
     bool capture(const juce::File& folder);
+    void verify_project_files(const juce::File& run);
     bool verify(const juce::File& folder);
     bool verify_production(const juce::File& folder);
     bool verify_channel_rack(const juce::File& folder);
@@ -174,6 +178,8 @@ private:
         juce::ListBox list{"Track instruments", this};
     };
     juce::PropertiesFile* preferences;
+    RecentFiles recent{preferences};
+    std::filesystem::path titled; // The project file that the title and the recent list already show.
     Theme theme;
     WorkspaceState state;
     Transport transport;
@@ -388,6 +394,7 @@ private:
     void dispatch(int action);
     void refresh();
     void update_title();
+    void open_recent(int index);
     void report(juce::String text, bool error = true);
     void show_recovery(std::shared_ptr<ProjectStorage>, bool has_saved);
     void show_read_only(const std::filesystem::path&, Project, juce::String reason);

@@ -1559,6 +1559,49 @@ bool Workspace::verify_production(const juce::File& folder) {
     }
 }
 
+// #140: the title follows the file, and projects and folders are remembered across starts.
+void Workspace::verify_project_files(const juce::File& run) {
+    const auto settings = run.getChildFile("files.settings"), songs = run.getChildFile("Songs"), file = songs.getChildFile("Song.kj");
+    require(songs.createDirectory().wasOk(), "Cannot create the project folder");
+    using Kind = RecentFiles::Kind;
+    juce::String shown;
+    {
+        juce::PropertiesFile prefs(settings, juce::PropertiesFile::Options{});
+        Workspace host(state.devices, &prefs, true);
+        host.title_changed = [&](juce::String title) { shown = std::move(title); };
+        host.refresh();
+        require(shown == "Untitled | KJ" && host.project_title.getText() == "Untitled" && host.recent.projects().isEmpty(),
+                "A new project is not untitled");
+        host.save_project_to(file_path(file), {});
+        require(shown == "Song | KJ" && host.project_title.getText() == "Song" &&
+                    host.project_title.getTooltip() == file.getFullPathName(), "Saving did not show the file name");
+        host.dispatch(add_track);
+        require(shown == "Song * | KJ", "The unsaved mark is missing");
+        host.dispatch(save);
+        require(!host.chooser && !host.state.dirty(), "A second save asked for a destination");
+        host.save_project_to(file_path(songs.getChildFile("Other.kj")), {});
+        require(host.recent.projects().size() == 2 && host.recent.projects()[1] == file.getFullPathName(), "The recent order is wrong");
+        host.scripted_replace = 1;
+        host.dispatch(new_project);
+        require(shown == "Untitled | KJ" && host.recent.start(Kind::projects, host.state.path) == songs,
+                "A new project forgot the last folder");
+    }
+    juce::PropertiesFile prefs(settings, juce::PropertiesFile::Options{});
+    Workspace host(state.devices, &prefs, true);
+    host.title_changed = [&](juce::String title) { shown = std::move(title); };
+    require(host.recent.projects().size() == 2 && host.recent.start(Kind::projects, {}) == songs, "A restart lost the recent projects");
+    require(host.load(file) && shown == "Song | KJ" && host.recent.projects()[0] == file.getFullPathName(), "Reopening lost the name");
+    require(host.recent.start(Kind::imports, host.state.path) == songs, "An import does not start beside the project");
+
+    const auto open = host.state.view.project;
+    require(songs.getChildFile("Other.kj").deleteFile(), "Cannot remove the other project");
+    host.dispatch(recent_project + 1);
+    require(host.state.view.project == open && host.recent.projects().size() == 2, "A missing project changed the open one");
+    juce::ModalComponentManager::getInstance()->cancelAllModalComponents();
+    host.dispatch(clear_recent);
+    require(host.recent.projects().isEmpty() && prefs.getValue("recentProjects").isEmpty(), "The recent list was not cleared");
+}
+
 bool Workspace::verify(const juce::File& folder) {
     try {
         const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
@@ -1583,6 +1626,7 @@ bool Workspace::verify(const juce::File& folder) {
             require(!startup->dark && !startup->rack_window.isVisible() && !startup->patterns.isVisible(),
                     "An explicit light theme or closed startup panes were lost");
         }
+        verify_project_files(run);
         dispatch(pattern_library);
         show_channel_rack();
         require(rack_window.isVisible() && patterns.isVisible(), "Cannot open pattern tools");

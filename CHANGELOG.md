@@ -4,6 +4,8 @@
 
 - #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
 
+- #140: the window title and the project header show the file name once a project is saved, with the full path in a tooltip. **File > Open Recent** lists the last ten projects and names the ones that are missing. File dialogs start beside the open project, or in the folder used last for projects, exports or imports.
+
 - #155: MCP clients see every KJ tool from the start, also those that read the tool list only once. Before approval, or without the needed scope, a tool explains what to do next and changes nothing ([ADR-071](docs/decisions/0071-tools-listed-before-approval.md)).
 
 - #184: Windows notifications also announce Save As and export requests, and a request seen in front alerts if you leave KJ before answering. One icon stays in the notification area instead of a new one for each alert. The Session menu says whether Windows accepted, held back or refused the last alert.

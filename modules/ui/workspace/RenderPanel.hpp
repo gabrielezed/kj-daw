@@ -152,11 +152,13 @@ public:
     }
 
     // The project and time selection the next render would use.
-    void show(std::shared_ptr<const Project> current, std::optional<std::pair<Tick, Tick>> time, const juce::File& project_folder) {
-        if (current == project && time == selection && project_folder == home) return;
+    void show(std::shared_ptr<const Project> current, const juce::String& current_title,
+              std::optional<std::pair<Tick, Tick>> time, const juce::File& project_folder) {
+        if (current == project && current_title == title && time == selection && project_folder == home) return;
         project = std::move(current);
         selection = time;
         home = project_folder;
+        title = current_title;
         section_names.clear();
         sections.clear(juce::dontSendNotification);
         for (const auto& marker : project->markers) {
@@ -355,7 +357,7 @@ private:
 
     // A name every supported platform can store, from the project and the chosen section.
     juce::String proposed_name() const {
-        auto text = juce::String::fromUTF8(project->name.c_str());
+        auto text = title;
         if (settings.range == RenderSettings::Range::section) text += " - " + juce::String::fromUTF8(settings.section.c_str());
         text = text.replaceCharacters("<>:\"/\\|?*", "---------").trim();
         while (text.startsWithChar('.')) text = text.substring(1).trim();
@@ -498,6 +500,7 @@ private:
     std::shared_ptr<const Project> project;
     std::optional<std::pair<Tick, Tick>> selection;
     juce::File home;
+    juce::String title; // Names the proposed file.
     std::shared_ptr<WaveExportTask> task;
     std::string output_name;
     juce::String proposal;

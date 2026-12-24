@@ -26,7 +26,7 @@ Hello advertises the discovery extension versions before consent. Hello and the 
 | --- | --- | --- |
 | `session.hello` | — | Public. Returns `protocol`, `apiVersion`, `session` and `endpoint`. |
 | `session.request` | Quoted client label | Public with the discovered session ID. Returns a random `ticket` and `approvalSeconds`, the time the musician has to answer. |
-| `session.describe` | — | Read. Returns session/API identity, `projectName`, `revision`, `milliBpm`, `trackCount`, `markerCount`, `dirty`, `fileName` (null when never saved), `saveAsRequired` (true when `project.save` has no file to write), `canUndo`, `canRedo`, `undoStep` and `redoStep` (names of the next steps, empty when unnamed) and `permissions`. |
+| `session.describe` | — | Read. Returns session/API identity, `projectName` (the name KJ shows: the file name once saved), `storedName` (the name inside the project), `revision`, `milliBpm`, `trackCount`, `markerCount`, `dirty`, `fileName` (null when never saved), `saveAsRequired` (true when `project.save` has no file to write), `canUndo`, `canRedo`, `undoStep` and `redoStep` (names of the next steps, empty when unnamed) and `permissions`. |
 | `api.discover` | — | Read. Returns the 29-operation legacy command schema plus `live` method, permission and limit descriptors. `live.timingVersion: 1` advertises the timing extension. |
 | `api.discover-timing` | — | Read. Returns the 37-operation command schema including the eight timing operations and their typed point IDs. |
 | `api.discover-production` | — | Read. Returns 44 operations and typed instrument parameter descriptors. Negotiated by `live.productionVersion` equal to 1. |
