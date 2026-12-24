@@ -168,7 +168,7 @@ TEST_CASE("Wave Synth user wave operations fit in 160 bytes and pass public draw
     }
 
     // 2. End-to-end public draw in one batch (32 commands), exact readback, render, single-step undo, save & reopen.
-    const fs::path dir = fs::temp_directory_path() / "kj-wave-synth-user-waves-e2e";
+    const fs::path dir = fs::temp_directory_path() / ("kj-wave-synth-user-waves-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     fs::remove_all(dir, ec);
     REQUIRE(fs::create_directory(dir));
