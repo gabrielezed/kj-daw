@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 
 #include <array>
 
@@ -172,7 +173,7 @@ private:
     }
 
     template<class Action> void perform(Action action) {
-        try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
+        try { action(); } catch (const std::exception& e) { if (report) report(error_text(e)); }
     }
 };
 

@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 #include "ItemProperties.hpp"
 #include <kj/playback.hpp>
 #include <map>
@@ -1797,7 +1798,7 @@ public:
 
 private:
     template<class Action> void perform(Action action) {
-        try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
+        try { action(); } catch (const std::exception& e) { if (report) report(error_text(e)); }
     }
 
     void region_menu(AudioRegionId region, juce::Point<int> anchor) {

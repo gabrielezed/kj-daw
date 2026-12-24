@@ -118,6 +118,9 @@ void verify_level_preview() {
     drag(SetTrackPan{track, 500}, base * 0.5f, "Pan");
     drag(SetSend{track, send, -600}, base * (1 + half), "Send");
     drag(SetMasterGain{silent_gain}, 0, "Silent master");
+    const auto item = state.project->tracks[0].regions.at(0).id;
+    drag(SetRegionProperties{item, -600, false, false, 0}, base * half, "Item gain");
+    drag(SetRegionProperties{item, silent_gain, false, false, 0}, 0, "Silent item");
 
     // The committed value takes over from the preview without a jump back.
     const Command edit = SetMasterGain{-600};
@@ -130,6 +133,29 @@ void verify_level_preview() {
         transport.verify_callback(left, right);
         require(std::ranges::all_of(left, [&](float v) { return near(v, base * half); }), "Committing a drag moved the level");
     }
+    const auto play_through = [&](std::initializer_list<Command> edits, const Command& moved, float expected, const std::string& name) {
+        transport.preview_level(moved);
+        settle();
+        state = session.commit(state.revision, std::vector<Command>(edits)).state;
+        transport.update(state.project);
+        transport.end_level_preview();
+        for (int i = 0; i < 4; ++i) settle();
+        require(near(settle().first, expected), name);
+    };
+    const Command quieter = SetRegionProperties{item, -600, false, false, 0};
+    play_through({quieter}, quieter, base * half * half, "The committed item gain is not heard");
+    // The gain of the take stays in the preview, and a muted item stays silent.
+    const Command unity = SetRegionProperties{item, 0, false, false, 0}, muted = SetRegionProperties{item, 0, true, false, 0};
+    play_through({SetTakeGain{item, -600}, unity}, quieter, base * half * half, "The take gain is lost");
+    transport.preview_level(quieter);
+    require(near(settle().first, base * half * half * half), "The item preview ignored the take gain");
+    transport.end_level_preview();
+    settle();
+    play_through({muted}, SetRegionProperties{item, silent_gain, false, false, 0}, 0, "A muted item is heard");
+    transport.preview_level(unity);
+    require(settle().first == 0.0f, "Dragging the gain of a muted item made it audible");
+    transport.end_level_preview();
+    play_through({SetTakeGain{item, 0}, unity}, unity, base * half, "The item did not return");
     transport.stop();
 
     // Auditions play through the master fader and follow the volume automation only on request.

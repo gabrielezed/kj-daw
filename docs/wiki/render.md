@@ -22,6 +22,6 @@ The [arrangement extent](../engineering/timing-maps.md) includes clips and whole
 
 Production stereo includes [prepared routes](../../modules/audio/playback.cpp), including the optional parallel send. Unavailable inserts pass through. Reference mono cannot verify their contribution.
 
-[Effect preparation](../../modules/audio/processor_track.hpp) sums serial insert tails along each track, group and master path and takes the longest path, capped at ten seconds in total. Unknown tails consume the cap and are reported as truncated. Reported effect delay is compensated. Renders drain D extra frames and report `compensationFrames`.
+[Effect preparation](../../modules/audio/processor_track.hpp) sums serial insert tails along each track, group and master path and takes the longest path, capped at ten seconds in total. Unknown tails consume the cap and are reported as truncated. A WAV export then follows the audible tail up to 60 seconds ([ADR-070](../decisions/0070-audible-effect-tails.md)). Reported effect delay is compensated. Renders drain D extra frames and report `compensationFrames`.
 
 Check the source identity too. A historical render carries its immutable checkpoint ID alongside the current base revision. A hypothetical edit also carries a candidate ID. [Historical jobs](../specifications/08-version-control.md#live-musical-history-v1) leave current music untouched.

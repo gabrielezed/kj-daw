@@ -180,8 +180,8 @@ struct Session {
             submit(action);
         } catch (const std::exception& e) {
             if (ended) return;
-            if (!child || !child->window || child->link.busy()) fault(e.what());
-            else report(e.what());
+            if (!child || !child->window || child->link.busy()) fault(juce::String::fromUTF8(e.what()));
+            else report(juce::String::fromUTF8(e.what()));
         }
     }
 };

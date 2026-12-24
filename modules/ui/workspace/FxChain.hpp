@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 #include "../components/RestartSwitch.hpp"
 #include "../transport/DeviceHosting.hpp"
 
@@ -312,7 +313,7 @@ private:
                 if (choice >= 1000 && static_cast<std::size_t>(choice - 1000) < plugins.size()) {
                     const auto& type = plugins[static_cast<std::size_t>(choice - 1000)].first;
                     try { guard->state.offers.ensure(guard->state.devices, type); }
-                    catch (const std::exception& e) { if (guard->report) guard->report(e.what()); return; }
+                    catch (const std::exception& e) { if (guard->report) guard->report(error_text(e)); return; }
                     if (!guard) return;
                     guard->active = guard->count;
                     guard->submit(AddInsert{guard->owner, type, 0});

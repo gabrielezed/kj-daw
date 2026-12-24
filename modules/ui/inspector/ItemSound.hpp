@@ -2,6 +2,7 @@
 
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
+#include <kj/session.hpp>
 
 #include <functional>
 #include <memory>
@@ -20,6 +21,7 @@ struct ItemSound {
     std::function<void()> stop{};
     std::function<void(Tick)> go{}; // Moves the playhead
     ProcessorDomain* domain{};
+    std::function<void(const Command*)> level{}; // The gain of an item while it is dragged, or null when that ends
 };
 
 } // namespace kj::ui

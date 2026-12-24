@@ -67,7 +67,8 @@ void AtomicFile::check_destination() const {
 void AtomicFile::shorten(std::uint64_t bytes) {
     if (sealed_ || bytes > expected_bytes_) throw Error(ErrorCode::io, "Cannot shorten the staged file");
     stream_.close();
-    if (!stream_ || fs::file_size(payload_) != expected_bytes_)
+    // A writer that announced its longest size may stop earlier.
+    if (!stream_ || fs::file_size(payload_) < bytes || fs::file_size(payload_) > expected_bytes_)
         throw Error(ErrorCode::io, "Staged WAV write is incomplete");
     fs::resize_file(payload_, bytes);
     expected_bytes_ = bytes;

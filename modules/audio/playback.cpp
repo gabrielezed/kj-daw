@@ -253,7 +253,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             const auto offset = prepared ? 0 : region.offset;
             plan.regions.push_back({media->content, begin, end, static_cast<std::uint16_t>(channel), offset, played_frames(region),
                                     region.fade_in, region.fade_out, region.muted ? 0.0f : linear_gain(region.gain) * linear_gain(region.take_gain),
-                                    region.reversed, std::move(prepared)});
+                                    region.reversed, std::move(prepared), region.id, linear_gain(region.take_gain), region.muted});
             plan.frames = std::max(plan.frames, end);
         }
         if (missing) plan.unavailable.push_back(track.id);
@@ -808,6 +808,10 @@ float master_level(const MixPlan& mix, const LevelPreview& preview) noexcept {
     return preview.target == LevelPreview::Target::master ? linear_gain(preview.value) : mix.master;
 }
 
+float item_level(const PreparedRegion& item, const LevelPreview& preview) noexcept {
+    return preview.target == LevelPreview::Target::item && !item.muted ? linear_gain(preview.value) * item.take_gain : item.gain;
+}
+
 void EffectTap::write(std::span<const float> l, std::span<const float> r) noexcept {
     const auto start = head.load(std::memory_order_relaxed);
     if (capacity - (start - tail.load(std::memory_order_acquire)) < l.size()) return;
@@ -1043,7 +1047,8 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             if (!plugin && !wide) std::ranges::copy(mono, other.begin());
             for (; region < last_region; ++region) {
                 const auto& item = plan.regions[region];
-                if (item.gain == 0.0f) continue;
+                const bool moves = region == ramp.item.index;
+                if (item.gain == 0.0f && !moves) continue;
                 const auto& meta = item.content->metadata();
                 const auto samples = item.prepared ? std::span<const float>(*item.prepared) : item.content->samples();
                 const auto stop = item.offset + item.frames;
@@ -1059,7 +1064,8 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                         return std::lerp(samples[source * meta.channels + side], samples[next * meta.channels + side], fraction);
                     };
                     // AUDIO-002 equal-power fades, so overlapping fades crossfade at constant power.
-                    auto level = item.gain;
+                    auto level = !moves ? item.gain : !smoothing ? ramp.item.target
+                        : std::lerp(ramp.item.from, ramp.item.target, position(static_cast<std::size_t>(frame - first)));
                     const auto from_start = at, to_end = item.frames - at;
                     if (from_start < item.fade_in)
                         level *= std::sin(std::numbers::pi_v<float> * 0.5f * (static_cast<float>(from_start) + fraction) /

@@ -40,7 +40,7 @@ end
 
 def reads():
     return {
-        "status": {"projectName": 'Song "A"'},
+        "status": {"storedName": 'Song "A"'},
         "assets": [{"id": "1", "name": "Kick", "digest": "abc", "mediaType": "audio/wav", "bytes": 100,
                     "sampleRateHz": 24000, "channels": 1, "frames": 40,
                     "tempo": {"milliBpm": 92308, "firstBeatFrame": 5, "beatsPerBar": 4}}],
