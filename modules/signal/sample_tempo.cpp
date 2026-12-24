@@ -1,11 +1,13 @@
 #include "sample_music.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cstring>
 #include <limits>
 #include <numbers>
 #include <numeric>
+#include <utility>
 
 // ADR-063: tempo from classical signal processing. The curve of attacks follows SuperFlux (Böck and Widmer, 2013), the
 // choice of beat adds pulse trains (Percival and Tzanetakis, 2014) and the length of loops (Font and Serra, 2016), and a

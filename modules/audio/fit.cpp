@@ -4,9 +4,13 @@
 #include "production_render.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
+#include <locale>
+#include <map>
 #include <ostream>
 #include <sstream>
+#include <utility>
 
 namespace kj {
 
