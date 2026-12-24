@@ -170,4 +170,14 @@ std::string LocalPipe::random_id() {
     return result;
 }
 
+std::shared_ptr<const ProcessWatch> ProcessWatch::open(std::uint32_t pid) {
+    const auto process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!process) return {};
+    return std::shared_ptr<const ProcessWatch>(new ProcessWatch(process));
+}
+
+ProcessWatch::~ProcessWatch() { CloseHandle(handle); }
+
+bool ProcessWatch::running() const { return WaitForSingleObject(handle, 0) == WAIT_TIMEOUT; }
+
 } // namespace kj::platform

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #179: when an agent connects, imports audio, saves a new file or exports, KJ now offers **Allow All in This Session** beside the plain choice. It stops the repeated questions for that client, and the 30-minute limit, until the project closes, the client disconnects or exits, or you choose **Revoke All Access**. Given on the connection, it also grants every permission ([ADR-069](docs/decisions/0069-allow-all-in-this-session.md)).
+
 - INST-003 (#112, G6): Wave Synth has its own panel, with screens for the waveforms, filter, envelopes and LFOs, arcs that show the reach of the modulation, and a drawing area for the user waves as points or harmonics, where one stroke is one undo step. Other devices can register a dedicated panel in the same way ([ADR-068](docs/decisions/0068-dedicated-device-panels.md)).
 - INST-003 (#112, A3): Wave Synth uses about 40 % less CPU on heavy patches, with exactly the same sound.
 - INST-003 (#112): Wave Synth is comfortable to edit while the music plays. Adding, moving or deleting a note no longer cuts the other sounding notes, and a knob is heard while it moves, with one undo step on release and Escape to go back ([ADR-065](docs/decisions/0065-instruments-edited-in-place.md)). Automation moves every 32 frames whatever the audio block size, so playback and export agree ([ADR-066](docs/decisions/0066-instrument-automation-points.md)). **Load Patch** (`load-patch`) offers 16 sounds at matched loudness: basses, leads, pads, keys and plucks. Up to 64 tracks can use Wave Synth or VST3 instruments, up from 16. Saved projects sound the same.

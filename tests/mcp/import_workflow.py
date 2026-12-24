@@ -248,6 +248,27 @@ async def run(args):
 
             await first_loop(importer, tool, session, rev, assets_after["items"][0]["id"])
 
+            # ADR-069: Allow All on a connection that names no permission grants them all and asks nothing more.
+            assert (await call(importer, "session_status"))["confirmationRequired"] is True
+            await call(writer, "disconnect")
+            await call(writer, "connect", endpoint=endpoint)
+            await step(directory, "allow-all-connection", app)
+            trusted = await call(writer, "session_status", refresh=True)
+            assert trusted["confirmationRequired"] is False, trusted
+            assert {"project.write", "assets.import", "project.save", "audio.export", "history.restore",
+                    "transport.control"} <= set(trusted["permissions"]), trusted
+            base = trusted["revision"]
+            one = await call(writer, "assets_import", session=session, base=base, path=str(tone_wav), name="Unasked")
+            assert one["state"] == "completed", one
+            several = await call(writer, "assets_import_files", session=session, base=one["revision"], files=kit)
+            assert len(several["assets"]) == len(kit), several
+            # The checks that need no musician still apply.
+            await call(writer, "assets_import", error="format", session=session, base=several["revision"],
+                       path=str(not_audio), name="NotAudio")
+            rev = (await call(writer, "undo", session=session, base=several["revision"]))["revision"]
+            rev = (await call(writer, "undo", session=session, base=rev))["revision"]
+            assert (await call(writer, "query", session=session, kind="assets", base=rev))["total"] == 1
+
             # Save and reopen preserves and verifies the imported asset.
             await step(directory, "save-reopen", app)
             await step(directory, "done", app)

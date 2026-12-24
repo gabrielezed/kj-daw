@@ -25,6 +25,7 @@ public:
         std::string ticket, label;
         std::uint32_t pid;
         unsigned scopes{};
+        std::shared_ptr<const platform::ProcessWatch> process{}; // The client that asked, if it can be observed.
         juce::String scope_description() const;
     };
 
@@ -79,6 +80,9 @@ public:
     // dialog may replace a file only when the musician confirmed that. Throws when the save or export cannot start.
     void decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen = {}, bool replace = false);
     std::optional<FileRequest> pending_file() const;
+    // ADR-069: "Allow All in This Session" on the pending connection, import, save or export with this ticket or ID.
+    // Answers it and stops asking about later requests of that client. A connection also receives every permission.
+    void allow_all(const std::string& request);
     juce::String status() const;
     juce::StringArray connections() const;
     bool enabled() const { return bool(pipe); }
@@ -121,6 +125,7 @@ private:
         std::string audio_request;
         juce::var audio_response;
         std::uint64_t serial{}; // Owns this grant's named undo steps.
+        bool allow_all{};       // No confirmations, and no time limit while the client process runs (ADR-069).
     };
     struct LostGrant { std::string ticket; const char* reason; };
 
@@ -156,6 +161,8 @@ private:
     void record_outcome(std::deque<RequestOutcome>& outcomes, RequestOutcome outcome);
     // Decodes one approved file per call so clients can keep polling, then commits all of them as one revision.
     void advance_import();
+    // Carries out a save or export that needs no confirmation.
+    void advance_file();
     void drop_requests_for(const std::string& owner);
     void drop_requests();
     void cancel_export();

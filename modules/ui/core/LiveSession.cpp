@@ -139,6 +139,7 @@ enum Method {
 constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
     "audio.render", "audio.analyze", "history.read", "history.checkpoint", "history.manage", "history.restore",
     "assets.import", "project.save", "audio.export"};
+constexpr unsigned every_scope = (1u << scope_names.size()) - 1u;
 constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u, audio_render_scope = 32u;
 
 unsigned scope_for(std::string_view name) {
@@ -1038,9 +1039,7 @@ juce::String LiveSession::Pairing::scope_description() const {
         "Render temporary audio in memory", "Read signal measurements of temporary audio",
         "Read historical music and variants", "Save durable checkpoints", "Create, rename and remove variant references",
         "Replace working music and reset undo, transport and connections",
-        "Request import of local audio files with per-file confirmation",
-        "Save the project to its own file, and request Save As with confirmation",
-        "Request WAV export with per-file confirmation"};
+        "Import local audio files", "Save the project to its own file or to a new one", "Export WAV files"};
     static_assert(labels.size() == scope_names.size());
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
@@ -1070,6 +1069,7 @@ struct LiveSession::PendingFile {
     std::shared_ptr<const Project> project; // An export writes the revision the client observed.
     RenderConfig config;
     WaveExportOptions options;
+    bool approved{}; // The client may act without a confirmation.
 };
 
 std::uint64_t LiveSession::ImportRequest::bytes() const {
@@ -1171,7 +1171,8 @@ void LiveSession::synchronize() {
         file_request.reset();
     }
     std::erase_if(grants, [this, now](const Grant& grant) {
-        if (grant.expires > now) return false;
+        const bool watched = grant.allow_all && grant.client.process;
+        if (watched ? grant.client.process->running() : grant.expires > now) return false;
         transport.revoke_intent(grant.client.ticket);
         audio.discard(grant.client.ticket);
         drop_requests_for(grant.client.ticket);
@@ -1193,7 +1194,7 @@ std::optional<LiveSession::ImportRequest> LiveSession::pending_import() const {
 }
 
 std::optional<LiveSession::FileRequest> LiveSession::pending_file() const {
-    if (state.generation != generation || !file_request || grant_now() >= file_deadline) return {};
+    if (state.generation != generation || !file_request || file_request->approved || grant_now() >= file_deadline) return {};
     return file_request->info;
 }
 
@@ -1213,6 +1214,24 @@ void LiveSession::decide(const std::string& ticket, bool allow, bool write) {
     const auto scopes = client.scopes ? client.scopes : (project_read | (write ? project_write : 0u));
     if (allow) grants.push_back({std::move(client), grant_now() + 30min, scopes, 0, {}, {}, 0, {}, {}, 0, {}, {}, ++grant_serial});
     else remember_loss(client.ticket, "denied");
+}
+
+void LiveSession::allow_all(const std::string& request) {
+    synchronize();
+    if (pairing && pairing->ticket == request) {
+        pairing->scopes = every_scope;
+        decide(request, true, true);
+        grants.back().allow_all = true;
+        return;
+    }
+    const bool importing = import_request && !import_request->approved && import_request->info.id == request;
+    const bool filing = file_request && file_request->info.id == request;
+    if (!importing && !filing) throw Error(ErrorCode::missing, "The request expired");
+    const auto& owner = importing ? import_request->owner : file_request->owner;
+    for (auto& grant : grants)
+        if (same_ticket(grant.client.ticket, owner)) grant.allow_all = true;
+    if (importing) decide_import(request, true);
+    else decide_file(request, true);
 }
 
 void LiveSession::decide_import(const std::string& id, bool allow) {
@@ -1282,6 +1301,13 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
         fail("failed", "internal", error.what());
         throw;
     }
+}
+
+void LiveSession::advance_file() {
+    if (!file_request || !file_request->approved) return;
+    const auto id = file_request->info.id;
+    // The outcome is already recorded for the client.
+    try { decide_file(id, true); } catch (const std::exception&) {}
 }
 
 void LiveSession::advance_export() {
@@ -1389,7 +1415,8 @@ juce::String LiveSession::status() const {
             juce::String(import_request->info.files.size());
     if (grants.empty()) return "Local access: waiting for a client";
     return "Local access: " + juce::String(grants.size()) +
-        (grants.size() == 1 ? " authorized client" : " authorized clients");
+        (grants.size() == 1 ? " authorized client" : " authorized clients") +
+        (std::ranges::any_of(grants, &Grant::allow_all) ? ", Allow All is on" : "");
 }
 
 juce::StringArray LiveSession::connections() const {
@@ -1397,7 +1424,7 @@ juce::StringArray LiveSession::connections() const {
     for (const auto& grant : grants) {
         auto client = grant.client;
         client.scopes = grant.scopes;
-        clients.add(juce::String(client.label) + " (" + client.scope_description().replace("\n", ", ") + ")");
+        clients.add(juce::String(client.label) + (grant.allow_all ? " - Allow All" : "") + " (" + client.scope_description().replace("\n", ", ") + ")");
     }
     return clients;
 }
@@ -1457,6 +1484,7 @@ void LiveSession::tick() {
     }
     if (state.opening) return;
     advance_import();
+    advance_file();
     advance_export();
 }
 
@@ -1625,7 +1653,7 @@ juce::var LiveSession::dispatch(Request& r) {
     if (r.session != session_id) throw LiveError{"session", "The requested session is no longer open"};
     if (r.method == request_access || r.method == request_scopes) {
         if (pairing || grants.size() >= 4) throw LiveError{"busy", "No pairing slot is available"};
-        pairing = Pairing{platform::LocalPipe::random_id(), r.label, r.pid, r.scopes};
+        pairing = Pairing{platform::LocalPipe::random_id(), r.label, r.pid, r.scopes, platform::ProcessWatch::open(r.pid)};
         pairing_deadline = grant_now() + approval_window;
         return reply(object({{"ticket", juce::String(pairing->ticket)}, {"approvalSeconds", approval_seconds}}));
     }
@@ -1669,6 +1697,7 @@ juce::var LiveSession::dispatch(Request& r) {
         request->owner = grant.client.ticket;
         request->base = r.base;
         request->batch = batch;
+        request->approved = grant.allow_all;
         for (const auto& file : r.import_files) {
             try {
                 auto staged = StagedAudioImport::inspect(
@@ -1757,7 +1786,7 @@ juce::var LiveSession::dispatch(Request& r) {
     };
     if (r.method == permissions)
         return reply(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
-            {"runtimeVersion", 1}, {"permissions", scope_list(grant.scopes)}}));
+            {"runtimeVersion", 1}, {"permissions", scope_list(grant.scopes)}, {"confirmationRequired", !grant.allow_all}}));
     if (r.method == runtime_discover)
         return reply(object({{"runtimeVersion", 1}, {"methods", methods_for(grant.scopes, runtime_discover, audio_discover)}}));
     if (r.method == transport_status) return reply(runtime_status(transport, state, session_id));
@@ -1824,7 +1853,7 @@ juce::var LiveSession::dispatch(Request& r) {
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
             {"undoStep", juce::String::fromUTF8(state.step_name(false).c_str())},
             {"redoStep", juce::String::fromUTF8(state.step_name(true).c_str())},
-            {"permissions", scope_list(grant.scopes)}})));
+            {"permissions", scope_list(grant.scopes)}, {"confirmationRequired", !grant.allow_all}})));
     }
     if (r.method >= discover && r.method <= discover_routing) {
         constexpr std::array profiles{Discovery::legacy, Discovery::timing, Discovery::production, Discovery::devices,
@@ -2295,6 +2324,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     request->info.path = available_output(folder, output_file_name(r.name_arg, request->info.exporting ? ".wav" : ".kj"));
     auto result = file_receipt("pending", request->info.id, request->info.path, r.base);
     result.getDynamicObject()->setProperty("approvalSeconds", static_cast<int>(std::chrono::seconds(approval_window).count()));
+    request->approved = grant.allow_all;
     file_request = std::move(request);
     file_deadline = grant_now() + approval_window;
     return reply(result);

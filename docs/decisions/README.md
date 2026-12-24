@@ -68,6 +68,7 @@
 | [ADR-065](0065-instruments-edited-in-place.md) | Live parameter changes, knob previews and held notes across edits; 64 retained instrument tracks | Proposed, implemented, INST-003 |
 | [ADR-066](0066-instrument-automation-points.md) | Automation of retained instruments as points every 32 frames | Proposed, implemented, INST-003 |
 | [ADR-068](0068-dedicated-device-panels.md) | Dedicated device panels, registered at the desktop composition root | Proposed, implemented, INST-003 |
+| [ADR-069](0069-allow-all-in-this-session.md) | Allow All in This Session: one answer for every later request of a connected client | Proposed, implemented, #179 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 
