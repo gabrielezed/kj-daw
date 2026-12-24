@@ -199,6 +199,47 @@ private:
     SettingsSwitch typing, previews;
 };
 
+// PERSIST-002: how often KJ keeps a recovery copy of unsaved work.
+class SavingSettings final : public SettingsSection {
+public:
+    struct Link {
+        std::function<int()> minutes; // Zero is off.
+        std::function<void(int)> set_minutes;
+        std::function<void()> restore;
+    };
+
+    SavingSettings(Theme& appearance, Link owner) : SettingsSection(appearance, "Saving"), link(std::move(owner)) {
+        fill(intervals, {{"OFF", "Keeps no recovery copies"}, {"1 MIN", "One minute after a change"}, {"2 MIN", "Two minutes after a change"},
+                         {"5 MIN", "Five minutes after a change"}, {"10 MIN", "Ten minutes after a change"}},
+             [this](int index) { link.set_minutes(choices[static_cast<std::size_t>(index)]); });
+        entries = {{"Autosave", "recovery crash copy interval minutes backup unsaved", controls(intervals)}};
+        preferred_height = 134;
+        sync();
+    }
+    void sync() override { light(intervals, static_cast<int>(std::ranges::find(choices, link.minutes()) - choices.begin())); }
+    void restore() override { link.restore(); }
+    void resized() override {
+        back.setBounds(getLocalBounds());
+        back.panels.clear();
+        auto inner = panel(getLocalBounds().removeFromTop(134), "Autosave");
+        row(inner.removeFromTop(29), intervals, 84);
+        note = inner.withTrimmedTop(6);
+    }
+    void paintOverChildren(juce::Graphics& g) override {
+        auto lines = note;
+        for (const auto* line : {"Keeps a recovery copy of unsaved work, so a crash costs a few minutes at most.",
+                                 "Your project file changes only when you save. KJ offers the copy at the next start.",
+                                 "Changes still open in a plug-in's own window are not in the copy."})
+            text(g, line, lines.removeFromTop(18), theme.colors.muted, 12);
+    }
+
+private:
+    static constexpr std::array choices{0, 1, 2, 5, 10};
+    Link link;
+    Bank intervals;
+    juce::Rectangle<int> note;
+};
+
 // The sections on the left, the open one on the right, and a search that lists single settings by name.
 class SettingsPanel final : public juce::Component, private juce::ListBoxModel {
 public:

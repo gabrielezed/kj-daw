@@ -4,6 +4,8 @@
 
 Project publication follows the [recovery state machine](../engineering/project-recovery.md). It requires exclusive writer ownership, a checked on-disk base and a flushed, re-read candidate before same-volume publication. Recovery uses persisted content identity and explicit owner choices when the published file and candidate coexist. Read-only clients can read the published snapshot. CLI apply requires a separate destination and refuses to replace a project it cannot validate.
 
+Unsaved work is protected by [recovery copies](../decisions/0081-autosave.md) outside the project. They never replace a project file, and only the musician decides what happens to them.
+
 **Format evolution.** Historical decoders map to the validated canonical model. [Project format and migration](../engineering/project-formats.md) defines the representations, allocator compatibility and the safe desktop and headless routes.
 
 **Assets.** Keep verified immutable originals keyed by SHA-256 with a separately versioned manifest describing logical names and source metadata. Publish objects before the referencing document and retain manifest metadata when an object is unavailable. See the [portable storage and import contract](../engineering/audio-assets.md).

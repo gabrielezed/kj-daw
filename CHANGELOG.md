@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- #196: KJ keeps a recovery copy of unsaved work two minutes after a change, also for a project that was never saved. After a crash the next start lists what can be recovered: open it, save it as a new file, delete it or decide later. Your project file changes only when you save. **Settings > Saving** sets the interval or turns it off, and **File > Recover Unsaved Work** opens the list. Also `kj-headless list-autosaves`, `recover-autosave` and `discard-autosave` ([ADR-081](docs/decisions/0081-autosave.md)).
 - #111: import a `.vstpreset` file into your presets, or export a preset as one that other hosts read, from the **Presets** button. Agents can ask for the same through MCP, and you confirm each file ([ADR-080](docs/decisions/0080-preset-files.md)).
 - #111: save the sound of any instrument or effect as a named preset and recall it in every project, from the new **Presets** button, MCP or the CLI. Applying one is a single undoable edit, and a preset survives a plug-in update ([ADR-079](docs/decisions/0079-device-presets.md)).
 - #111: agents can read what a VST3 shows for its current values, such as "2.40 kHz" or "-6.0 dB", also when they come from a preset, and set a parameter by its text ("120 Hz") without opening the plug-in. Native devices answer the same reads ([ADR-078](docs/decisions/0078-readable-device-values.md)).

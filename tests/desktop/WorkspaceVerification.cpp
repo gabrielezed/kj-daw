@@ -1755,7 +1755,7 @@ void Workspace::verify_settings(const juce::File& run) {
 
         auto* search = control<juce::TextEditor>(panel, "Search settings");
         auto* rows = control<juce::ListBox>(panel, "Settings sections");
-        require(search && rows && rows->getListBoxModel()->getNumRows() == 3, "The sections or the search are missing");
+        require(search && rows && rows->getListBoxModel()->getNumRows() == 4, "The sections or the search are missing");
         const auto type = [&](const char* words) {
             search->setText(words, false);
             search->onTextChange();
@@ -1767,7 +1767,7 @@ void Workspace::verify_settings(const juce::File& run) {
         require(panel.current().getName() == "Editing" && !host->transport.attempted_open(), "Search did not open its section");
         require(image(panel, run.getChildFile("settings-search.png"), 2.0f), "Cannot capture the search");
         require(type("nothing like this") == 0, "Search found a missing setting");
-        require(type("") == 3, "Clearing the search lost the sections");
+        require(type("") == 4, "Clearing the search lost the sections");
         // The least window still reaches every control.
         panel.setSize(SettingsPanel::least_width, SettingsPanel::least_height);
         auto* view = panel.current().findParentComponentOfClass<juce::Viewport>();
@@ -1778,6 +1778,10 @@ void Workspace::verify_settings(const juce::File& run) {
         panel.show("Editing");
         for (const auto* name : {"1/4", "Typing keyboard to piano", "Previews follow automation"}) click(*host, name);
         require(image(panel, run.getChildFile("settings-editing.png"), 2.0f), "Cannot capture Editing");
+        panel.show("Saving");
+        require(lit(*host, "2 MIN") && host->autosave_minutes == 2, "Autosave does not start at two minutes");
+        click(*host, "5 MIN");
+        require(image(panel, run.getChildFile("settings-saving.png"), 2.0f), "Cannot capture Saving");
         require(host->state.view.project == project && !host->state.dirty() && !host->state.history_available(false),
                 "A setting changed the project");
     }
@@ -1785,7 +1789,8 @@ void Workspace::verify_settings(const juce::File& run) {
         juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
         const auto host = start(prefs);
         require(!host->dark && host->dock_mixer && host->layout_choice.getSelectedId() == 2 && host->snap.getSelectedId() == 3 &&
-                    !host->roll.typing_keyboard && host->transport.auditions_follow_automation(), "A restart lost the settings");
+                    !host->roll.typing_keyboard && host->transport.auditions_follow_automation() && host->autosave_minutes == 5,
+                "A restart lost the settings");
         for (const auto* key : {"darkTheme", "typingKeyboard", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
         prefs.setValue("snapRestore", 99);
     }

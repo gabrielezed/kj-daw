@@ -62,6 +62,9 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless inspect PROJECT | validate PROJECT`
 - `kj-headless recover PROJECT status|publish|keep-saved`
 - `kj-headless recover PROJECT copy NEW_OUTPUT`
+- `kj-headless list-autosaves`
+- `kj-headless recover-autosave AUTOSAVE_ID NEW_OUTPUT`
+- `kj-headless discard-autosave AUTOSAVE_ID`
 - `kj-headless migrate PROJECT NEW_OUTPUT`
 - `kj-headless versions PROJECT | checkpoint PROJECT NAME`
 - `kj-headless diff PROJECT_A PROJECT_B`

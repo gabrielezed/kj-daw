@@ -65,7 +65,7 @@ kj_module(api modules/api/api.cpp modules/api/legacy_device_api.cpp modules/api/
 kj_module(signal modules/signal/sample_signal.cpp modules/signal/sample_notes.cpp modules/signal/sample_key.cpp modules/signal/sample_music.cpp modules/signal/sample_attacks.cpp modules/signal/sample_tempo.cpp modules/signal/sample_scales.cpp modules/signal/sample_fit.cpp modules/signal/sample_analysis.cpp modules/signal/spectrum.cpp)
 kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name.cpp modules/platform/project_file.cpp)
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp)
-kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp modules/persistence/preset_library.cpp)
+kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp modules/persistence/preset_library.cpp modules/persistence/autosave.cpp)
 kj_module(audio modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/wave_export.cpp modules/audio/track_export.cpp
     modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/channel_render.cpp modules/audio/fit.cpp modules/audio/listening.cpp modules/audio/listening_table.cpp modules/audio/stretch.cpp modules/audio/mix_graph.cpp providers/analysis/transients.cpp providers/analysis/onsets.cpp)
 target_link_libraries(kj_device_contracts PUBLIC kj_foundation)

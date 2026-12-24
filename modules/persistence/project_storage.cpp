@@ -1,3 +1,5 @@
+#include "storage_files.hpp"
+
 #include <kj/persistence.hpp>
 
 #include <kj/asset_media.hpp>
@@ -21,10 +23,35 @@ void storage_checkpoint(std::string_view);
 static void storage_checkpoint(std::string_view) noexcept {}
 #endif
 
+fs::path asset_directory(fs::path project) {
+    project += ".kj-assets";
+    return project;
+}
+
+void resolve_assets(Project& project, std::span<const fs::path> folders) {
+    std::map<std::string_view, std::pair<std::shared_ptr<const AudioAssetContent>, AssetAvailability>> results;
+    for (auto& asset : project.assets) {
+        const auto [entry, first] = results.try_emplace(asset.metadata.digest, nullptr, AssetAvailability::missing);
+        auto& [content, issue] = entry->second;
+        for (const auto& folder : folders) {
+            if (!first || content) break;
+            try {
+                content = AssetMedia::load(folder / asset.metadata.digest, asset.metadata);
+                issue = AssetAvailability::available;
+            } catch (const Error& error) {
+                // A damaged object in one folder says more than its absence from another.
+                if (error.code != ErrorCode::missing)
+                    issue = error.code == ErrorCode::limit ? AssetAvailability::resource_limit : AssetAvailability::corrupt;
+            }
+        }
+        asset.content = content;
+        asset.issue = issue;
+    }
+}
+
 namespace {
 
-constexpr auto project_bytes = (2 * max_entities + 2 * max_timing_points + max_audio_assets + 4)
-    * (max_record_bytes + 1);
+constexpr auto project_bytes = max_project_bytes;
 constexpr std::size_t journal_bytes = 512;
 
 [[noreturn]] void inconsistent() {
@@ -125,29 +152,9 @@ std::string get_record(const fs::path& file) {
     return bytes;
 }
 
-fs::path asset_directory(fs::path project) {
-    project += ".kj-assets";
-    return project;
-}
-
 void resolve_assets(Project& project, const fs::path& target) {
-    const auto directory = asset_directory(target);
-    std::map<std::string_view, std::pair<std::shared_ptr<const AudioAssetContent>, AssetAvailability>> results;
-    for (auto& asset : project.assets) {
-        const auto [entry, first] = results.try_emplace(asset.metadata.digest);
-        auto& [content, issue] = entry->second;
-        if (first) {
-            try {
-                content = AssetMedia::load(directory / asset.metadata.digest, asset.metadata);
-                issue = AssetAvailability::available;
-            } catch (const Error& error) {
-                issue = error.code == ErrorCode::missing ? AssetAvailability::missing :
-                        error.code == ErrorCode::limit ? AssetAvailability::resource_limit : AssetAvailability::corrupt;
-            }
-        }
-        asset.content = content;
-        asset.issue = issue;
-    }
+    const std::array folders{asset_directory(target)};
+    kj::resolve_assets(project, folders);
 }
 
 void verify_object(const fs::path& path, const AudioAssetMetadata& media) try {

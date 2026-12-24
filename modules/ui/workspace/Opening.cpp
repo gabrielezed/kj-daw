@@ -119,6 +119,57 @@ void Workspace::opened(Document document) {
         .withTitle("Could not open " + name).withMessage(error).withButton("Close").withAssociatedComponent(this), nullptr);
 }
 
+// PERSIST-002: unsaved work and the project file it belongs to.
+struct Workspace::RecoveredDocument {
+    std::optional<AutosaveSession> session;
+    std::optional<AutosaveSession::Recovered> content;
+    std::optional<Document> file;
+    juce::String error;
+};
+
+void Workspace::open_unsaved_work(const AutosaveInfo& copy) {
+    if (state.opening || !autosaver) return;
+    request_close([this, copy] {
+        if (state.opening) return;
+        reading_document = true;
+        begin_opening({"Recovering " + RecoveryPanel::label(copy)});
+        const auto guard = juce::Component::SafePointer<Workspace>(this);
+        open_job = std::jthread([guard, copy, folder = autosaver->folder(),
+                                 owner = state.refers_to(copy.source.project) ? state.writer() : nullptr] {
+            const auto result = std::make_shared<RecoveredDocument>();
+            try {
+                result->session = AutosaveSession::open(folder, copy.id);
+                result->content = result->session->load();
+                const auto& source = result->content->info.source;
+                if (!source.project.empty() && source.writable) result->file = read_document(source.project, owner);
+            } catch (const std::exception& e) { result->error = error_text(e); }
+            juce::MessageManager::callAsync([guard, result] { if (guard) guard->recovered(std::move(*result)); });
+        });
+    });
+}
+
+// The recovered work opens as unsaved changes to its file. Without a file that KJ can write, it opens as a new project.
+void Workspace::recovered(RecoveredDocument document) {
+    reading_document = false;
+    if (close_after_export) return;
+    try {
+        if (document.error.isNotEmpty()) throw Error(ErrorCode::io, document.error.toStdString());
+        auto& file = document.file;
+        const bool attached = file && file->error.isEmpty() && !file->asks() && file->content.saved;
+        if (attached) state.replace(std::move(*file->content.saved), file->owner->path(), file->owner, file->migrate);
+        else state.replace(Project{"Untitled", 120'000, 1, {}});
+        state.restore_version(std::move(document.content->project));
+        autosaver->adopt(std::move(*document.session), state);
+        report("Recovered unsaved work from " + RecoveryPanel::when(document.content->info) +
+               (attached ? "  /  Save to keep it" : "  /  Save As to keep it"), false);
+        load_project_plugins(true);
+    } catch (const std::exception& e) {
+        end_opening();
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+            .withTitle("Could not recover this work").withMessage(error_text(e)).withButton("Close").withAssociatedComponent(this), nullptr);
+    }
+}
+
 void Workspace::begin_opening(const LoadStep& step) {
     state.opening = true;
     show_step(step);
