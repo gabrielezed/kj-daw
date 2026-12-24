@@ -75,18 +75,24 @@ void Engine::prepare(unsigned rate, std::span<const WaveTables> waves) {
     wave_count_ = std::min(waves.size(), max_wave_slots);
     for (std::size_t i = 0; i < wave_count_; ++i) waves_[i] = waves[i];
     user_wave_count_ = wave_count_ > 3u ? (wave_count_ - 3u) : 0u;
-    compile_patch(patch_, compiled_);
+    recompile();
     smooth_output_gain_.snap(patch_.output_gain);
     smooth_cutoff_hz_.snap(patch_.filter.cutoff_hz);
     for (std::size_t i = 0; i < osc_count; ++i) smooth_osc_pan_[i].snap(patch_.osc[i].pan);
     reset();
 }
 
+void Engine::recompile() noexcept {
+    compile_patch(patch_, compiled_);
+    ++patch_version_;
+    shared_lfo_memo_.fill({});
+}
+
 void Engine::set_patch(const Patch& patch) noexcept {
     const bool mode_or_voices_changed =
         (patch.play_mode != patch_.play_mode) || (patch.voices != patch_.voices);
     patch_ = patch;
-    compile_patch(patch_, compiled_);
+    recompile();
     smooth_output_gain_.snap(patch_.output_gain);
     smooth_cutoff_hz_.snap(patch_.filter.cutoff_hz);
     for (std::size_t i = 0; i < osc_count; ++i) smooth_osc_pan_[i].snap(patch_.osc[i].pan);
@@ -142,7 +148,7 @@ void Engine::set_patch_live(const Patch& next, std::uint32_t ramp_frames) noexce
     }
 
     patch_ = next;
-    compile_patch(patch_, compiled_);
+    recompile();
 
     if (mode_or_voices_changed) {
         const auto actions = allocator_.configure(patch_.play_mode, patch_.voices);
@@ -384,6 +390,17 @@ void Engine::apply_actions(const VoiceActionList& actions, std::uint64_t abs_fra
     if (list_dirty) rebuild_active_list();
 }
 
+float Engine::shared_lfo_value(std::size_t index, std::uint64_t abs_frame) noexcept {
+    SharedLfoMemo& memo = shared_lfo_memo_[index];
+    if (!memo.valid || memo.frame != abs_frame) {
+        const LfoPatch& lfo = patch_.lfo[index];
+        const bool stateless = !compiled_.has_lfo_rate_mod[index] && !lfo.sync;
+        memo = {true, abs_frame, stateless ? Lfo::evaluate_shared_stateless(abs_frame, 0, lfo, rate_, index)
+                                           : shared_lfo_[index].value(lfo, rate_)};
+    }
+    return memo.value;
+}
+
 void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_t span_frames,
                                    unsigned milli_bpm, bool snap_filter) noexcept {
     const std::size_t span = span_frames > 0u ? span_frames : control_tick_frames;
@@ -408,11 +425,7 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
         for (std::size_t li = 0; li < lfo_count; ++li) {
             const LfoPatch& lp = patch_.lfo[li];
             if (lp.scope == LfoScope::shared) {
-                if (!compiled_.has_lfo_rate_mod[li] && !lp.sync) {
-                    lfo_val[li] = Lfo::evaluate_shared_stateless(abs_frame, 0, lp, rate_, li);
-                } else {
-                    lfo_val[li] = shared_lfo_[li].value(lp, rate_);
-                }
+                lfo_val[li] = shared_lfo_value(li, abs_frame);
             } else {
                 const std::uint64_t delta = v.lfo[li].age_frames - v.lfo_last_adv_age[li];
                 if (compiled_.has_lfo_rate_mod[li]) {
@@ -458,6 +471,17 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
     const float bend_st = ctrl_bend_.value() * static_cast<float>(patch_.bend_range);
     const float base_pitch_st = v.current_pitch_st + patch_.tune_ct * 0.01f + bend_st + all_pitch_mod;
 
+    const auto pitch_hz = [&v](std::size_t source, float note) {
+        auto& memo = v.memo.pitch[source];
+        if (memo.note != note) memo = {note, midi_note_to_hz(note)};
+        return memo.hz;
+    };
+    const auto table_level = [&v](std::size_t source, double hz) {
+        auto& memo = v.memo.level[source];
+        if (memo.hz != hz) memo = {hz, choose_table_level(hz)};
+        return memo.index;
+    };
+
     ControlFrame& cf = v.ctrl;
     const bool any_pan_smoothing =
         smooth_osc_pan_[0].active() || smooth_osc_pan_[1].active() || smooth_osc_pan_[2].active();
@@ -480,7 +504,7 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
 
         const float osc_pitch_mod = std::clamp(
             mod[static_cast<std::size_t>(ModTarget::osc1_pitch) + oi] * 24.0f, -24.0f, 24.0f);
-        const float osc_center_hz = midi_note_to_hz(
+        const float osc_center_hz = pitch_hz(oi,
             base_pitch_st + static_cast<float>(op.coarse) + op.fine * 0.01f + osc_pitch_mod);
 
         const bool use_mod_detune = compiled_.has_detune_mod && co.unison > 1 && detune_mod_ct != 0.0f;
@@ -491,8 +515,11 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
         const float eff_level = use_mod_level ? std::clamp(op.level + level_mod, 0.0f, 1.0f) : op.level;
         const bool use_smooth_pan = smooth_osc_pan_[oi].active();
 
-        float max_hz = 20.0f;
-        for (int c = 0; c < co.unison; ++c) {
+        auto& copies = v.memo.copies[oi];
+        const bool plain = !use_mod_detune && !use_mod_level && !use_smooth_pan;
+        const bool same = plain && copies.patch == patch_version_ && copies.centre_hz == osc_center_hz;
+        float max_hz = same ? copies.max_hz : 20.0f;
+        for (int c = 0; c < (same ? 0 : co.unison); ++c) {
             const auto uc = static_cast<std::size_t>(c);
             const float ratio = use_mod_detune
                 ? std::exp2(co.copy_pos[uc] * eff_detune_ct * (0.5f / 1200.0f))
@@ -515,6 +542,7 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
             }
             if (hz > max_hz) max_hz = hz;
         }
+        copies = {plain ? patch_version_ : 0u, osc_center_hz, max_hz};
         osc_max_hz[oi] = max_hz;
 
         // Include phase modulation bandwidth in table level selection (section 6.1).
@@ -529,7 +557,7 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
                 effective_hz += 2.0 * std::numbers::pi * static_cast<double>(cf.pm_3_1) * static_cast<double>(osc_max_hz[2]);
         }
 
-        const std::uint32_t new_lvl = choose_table_level(effective_hz);
+        const std::uint32_t new_lvl = table_level(oi, effective_hz);
         cf.osc_level_idx[oi] = new_lvl;
         if (!v.level_idx_initialized) {
             v.prev_osc_level_idx[oi] = new_lvl;
@@ -551,10 +579,10 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
 
     // Sub oscillator
     if (compiled_.has_sub) {
-        const float sub_hz = midi_note_to_hz(base_pitch_st + static_cast<float>(patch_.sub.octave * 12));
+        const float sub_hz = pitch_hz(osc_count, base_pitch_st + static_cast<float>(patch_.sub.octave * 12));
         cf.sub_inc = static_cast<std::uint32_t>(static_cast<std::int64_t>(
             static_cast<double>(sub_hz) * hz_to_inc + 0.5));
-        cf.sub_level_idx = choose_table_level(static_cast<double>(sub_hz));
+        cf.sub_level_idx = table_level(osc_count, static_cast<double>(sub_hz));
         cf.sub_gain = patch_.sub.level * inv_sqrt2;
     } else {
         cf.sub_gain = 0.0f;
@@ -576,11 +604,15 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
             ? resonance_to_q(std::clamp(patch_.filter.resonance + res_mod, 0.0f, 1.0f))
             : compiled_.filter_q;
 
-        if (compiled_.filter_type == FilterType::low_24) {
-            cf.svf1_target = compute_svf_coeffs(FilterType::low_12, fc, 0.54f, rate_);
-            cf.svf2_target = compute_svf_coeffs(FilterType::low_12, fc, q, rate_);
-        } else {
-            cf.svf1_target = compute_svf_coeffs(compiled_.filter_type, fc, q, rate_);
+        auto& last = v.memo.filter;
+        if (last.patch != patch_version_ || last.cutoff_hz != fc || last.q != q) {
+            if (compiled_.filter_type == FilterType::low_24) {
+                cf.svf1_target = compute_svf_coeffs(FilterType::low_12, fc, 0.54f, rate_);
+                cf.svf2_target = compute_svf_coeffs(FilterType::low_12, fc, q, rate_);
+            } else {
+                cf.svf1_target = compute_svf_coeffs(compiled_.filter_type, fc, q, rate_);
+            }
+            last = {patch_version_, fc, q};
         }
 
         if (snap_filter || !v.filter_initialized) {
@@ -707,10 +739,8 @@ void Engine::render_oscillator(const CompiledOsc& co, WaveShape wave, std::uint3
     }
 }
 
-void Engine::render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp,
-                               kernels::SvfState& svf1_l, kernels::SvfState& svf1_r,
-                               kernels::SvfState& svf2_l, kernels::SvfState& svf2_r,
-                               bool advance_voice_state, float* buf_l, float* buf_r, std::size_t n) noexcept {
+void Engine::render_sources(Voice& v, const Patch& p, const CompiledPatch& cp, bool advance_voice_state,
+                            float* buf_l, float* buf_r, float* sub_direct_buf, std::size_t n) noexcept {
     for (std::size_t i = 0; i < n; ++i) { buf_l[i] = 0.0f; buf_r[i] = 0.0f; }
 
     const ControlFrame& cf = v.ctrl;
@@ -791,7 +821,6 @@ void Engine::render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp
     }
 
     // Sub oscillator
-    alignas(32) std::array<float, control_tick_frames> sub_direct_buf{};
     if (cp.has_sub) {
         std::uint32_t ph = v.sub_phase;
         const std::uint32_t inc = cf.sub_inc;
@@ -846,8 +875,13 @@ void Engine::render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp
         }
     }
 
-    // Drive + Filter
-    const bool use_mono = cf.mono_voice && cp.all_sources_mono;
+}
+
+void Engine::filter_voice(Voice& v, const Patch& p, const CompiledPatch& cp,
+                          kernels::SvfState& svf1_l, kernels::SvfState& svf1_r,
+                          kernels::SvfState& svf2_l, kernels::SvfState& svf2_r,
+                          bool advance_voice_state, float* buf_l, float* buf_r, std::size_t n) noexcept {
+    const bool use_mono = v.ctrl.mono_voice && cp.all_sources_mono;
     if (advance_voice_state) {
         if (use_mono) {
             if (cp.has_drive) kernels::apply_drive_channel(buf_l, n, cp.drive_gain);
@@ -886,43 +920,10 @@ void Engine::render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp
             kernels::svf_12_stereo(buf_l, buf_r, n, svf1_l, svf1_r, c1, zero_step);
         }
     }
-
-    if (cp.has_sub && cp.sub_direct) {
-        for (std::size_t i = 0; i < n; ++i) {
-            buf_l[i] += sub_direct_buf[i];
-            buf_r[i] += sub_direct_buf[i];
-        }
-    }
 }
 
-void Engine::render_voice_segment(Voice& v, float* out_l, float* out_r, std::size_t n) noexcept {
-    alignas(32) std::array<float, control_tick_frames> buf_l{};
-    alignas(32) std::array<float, control_tick_frames> buf_r{};
-
-    if (patch_xfade_remaining_ > 0u) {
-        alignas(32) std::array<float, control_tick_frames> old_l{};
-        alignas(32) std::array<float, control_tick_frames> old_r{};
-        render_voice_core(v, xfade_old_patch_, xfade_old_compiled_,
-                          v.xfade_svf1_l, v.xfade_svf1_r, v.xfade_svf2_l, v.xfade_svf2_r,
-                          false, old_l.data(), old_r.data(), n);
-        render_voice_core(v, patch_, compiled_,
-                          v.svf1_l, v.svf1_r, v.svf2_l, v.svf2_r,
-                          true, buf_l.data(), buf_r.data(), n);
-        const float inv = 1.0f / static_cast<float>(patch_xfade_frames);
-        const std::uint32_t done_before = patch_xfade_frames - patch_xfade_remaining_;
-        for (std::size_t i = 0; i < n; ++i) {
-            const float alpha = std::min(1.0f, static_cast<float>(done_before + i) * inv);
-            const float inv_a = 1.0f - alpha;
-            buf_l[i] = old_l[i] * inv_a + buf_l[i] * alpha;
-            buf_r[i] = old_r[i] * inv_a + buf_r[i] * alpha;
-        }
-    } else {
-        render_voice_core(v, patch_, compiled_,
-                          v.svf1_l, v.svf1_r, v.svf2_l, v.svf2_r,
-                          true, buf_l.data(), buf_r.data(), n);
-    }
-
-    kernels::amp_ramp_mix_add(buf_l.data(), buf_r.data(), out_l, out_r, n,
+void Engine::finish_voice(Voice& v, VoiceBuffers& audio, float* out_l, float* out_r, std::size_t n) noexcept {
+    kernels::amp_ramp_mix_add(audio.left.data(), audio.right.data(), out_l, out_r, n,
                               v.amp_cur, v.amp_step,
                               v.pan_l_cur, v.pan_l_step, v.pan_r_cur, v.pan_r_step,
                               v.fading, v.fade_gain, v.fade_step);
@@ -939,11 +940,68 @@ void Engine::render_voice_segment(Voice& v, float* out_l, float* out_r, std::siz
     }
 }
 
+void Engine::render_voice_segment(Voice& v, float* out_l, float* out_r, std::size_t n) noexcept {
+    VoiceBuffers audio;
+    const auto render = [&](const Patch& p, const CompiledPatch& cp, kernels::SvfState& svf1_l, kernels::SvfState& svf1_r,
+                            kernels::SvfState& svf2_l, kernels::SvfState& svf2_r, bool advance_voice_state, VoiceBuffers& to) {
+        render_sources(v, p, cp, advance_voice_state, to.left.data(), to.right.data(), to.sub_direct.data(), n);
+        filter_voice(v, p, cp, svf1_l, svf1_r, svf2_l, svf2_r, advance_voice_state, to.left.data(), to.right.data(), n);
+        add_direct_sub(cp, to, n);
+    };
+
+    if (patch_xfade_remaining_ > 0u) {
+        VoiceBuffers old;
+        render(xfade_old_patch_, xfade_old_compiled_, v.xfade_svf1_l, v.xfade_svf1_r, v.xfade_svf2_l, v.xfade_svf2_r, false, old);
+        render(patch_, compiled_, v.svf1_l, v.svf1_r, v.svf2_l, v.svf2_r, true, audio);
+        const float inv = 1.0f / static_cast<float>(patch_xfade_frames);
+        const std::uint32_t done_before = patch_xfade_frames - patch_xfade_remaining_;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float alpha = std::min(1.0f, static_cast<float>(done_before + i) * inv);
+            const float inv_a = 1.0f - alpha;
+            audio.left[i] = old.left[i] * inv_a + audio.left[i] * alpha;
+            audio.right[i] = old.right[i] * inv_a + audio.right[i] * alpha;
+        }
+    } else {
+        render(patch_, compiled_, v.svf1_l, v.svf1_r, v.svf2_l, v.svf2_r, true, audio);
+    }
+    finish_voice(v, audio, out_l, out_r, n);
+}
+
+// The same result as one voice after the other, with both filters in one pass.
+void Engine::render_two_voices(Voice& a, Voice& b, float* out_l, float* out_r, std::size_t n) noexcept {
+    std::array<VoiceBuffers, 2> audio;
+    const auto prepare = [&](Voice& v, VoiceBuffers& to) {
+        render_sources(v, patch_, compiled_, true, to.left.data(), to.right.data(), to.sub_direct.data(), n);
+        if (compiled_.has_drive) {
+            kernels::apply_drive_channel(to.left.data(), n, compiled_.drive_gain);
+            kernels::apply_drive_channel(to.right.data(), n, compiled_.drive_gain);
+        }
+        return kernels::VoiceFilter{to.left.data(), to.right.data(), {v.svf1_l, v.svf1_r, v.svf1_cur, v.svf1_step},
+                                    {v.svf2_l, v.svf2_r, v.svf2_cur, v.svf2_step}};
+    };
+    const auto first = prepare(a, audio[0]), second = prepare(b, audio[1]);
+    if (compiled_.filter_type == FilterType::low_24) kernels::svf_low24_two_voices(first, second, n);
+    else kernels::svf_12_two_voices(first, second, n);
+    add_direct_sub(compiled_, audio[0], n);
+    add_direct_sub(compiled_, audio[1], n);
+    finish_voice(a, audio[0], out_l, out_r, n);
+    finish_voice(b, audio[1], out_l, out_r, n);
+}
+
+void Engine::add_direct_sub(const CompiledPatch& cp, VoiceBuffers& audio, std::size_t n) noexcept {
+    if (!cp.has_sub || !cp.sub_direct) return;
+    for (std::size_t i = 0; i < n; ++i) {
+        audio.left[i] += audio.sub_direct[i];
+        audio.right[i] += audio.sub_direct[i];
+    }
+}
+
 void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent> events,
                      std::span<float> left, std::span<float> right, std::size_t event_base) noexcept {
     const std::size_t total_frames = left.size();
     std::ranges::fill(left, 0.0f);
     std::ranges::fill(right, 0.0f);
+    shared_lfo_memo_.fill({}); // The patch or the place may have changed since the last block.
 
     const bool discontinuous = !shared_lfo_anchored_ || ctx.frame != expected_next_frame_;
     if (discontinuous) {
@@ -1047,8 +1105,14 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
         if (active_count_ > 0u && seg_len > 0u) {
             float* out_l = left.data() + pos;
             float* out_r = right.data() + pos;
+            const bool pairs = patch_xfade_remaining_ == 0u && compiled_.filter_type != FilterType::off;
+            const auto stereo = [&](std::size_t k) { return !(voices_[active_list_[k]].ctrl.mono_voice && compiled_.all_sources_mono); };
             for (std::size_t k = 0; k < active_count_; ++k) {
-                render_voice_segment(voices_[active_list_[k]], out_l, out_r, seg_len);
+                Voice& v = voices_[active_list_[k]];
+                if (pairs && k + 1u < active_count_ && stereo(k) && stereo(k + 1u))
+                    render_two_voices(v, voices_[active_list_[++k]], out_l, out_r, seg_len);
+                else
+                    render_voice_segment(v, out_l, out_r, seg_len);
             }
             const auto seg_u32 = static_cast<std::uint32_t>(seg_len);
             allocator_.advance_fades(seg_u32);

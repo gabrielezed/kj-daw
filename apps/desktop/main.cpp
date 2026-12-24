@@ -1,5 +1,6 @@
 #include "workspace/Workspace.hpp"
 #include "core/FloatingWindow.hpp"
+#include "panels.hpp"
 #include <kj/composition.hpp>
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
 int verify_compensation();
@@ -209,6 +210,7 @@ public:
                                  args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui" ||
                                  args[0] == "--verify-instrument-ui")) {
             auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui");
+            isolated->set_device_panels(panels);
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
             if (args[0] == "--verify-native") {
                 setApplicationReturnValue(isolated->verify_native(directory));
@@ -247,6 +249,7 @@ public:
         options.osxLibrarySubFolder = "Application Support";
         properties.setStorageParameters(options);
         window = std::make_unique<Window>(devices, properties.getUserSettings());
+        window->workspace().set_device_panels(panels);
 #ifdef KJ_VST3_HOST
         external = std::make_unique<kj::vst3::Host>(devices, [this](std::string_view type) { window->workspace().refresh_devices(type); });
         kj::ui::Workspace::PluginHost plugins;
@@ -316,6 +319,7 @@ private:
     std::unique_ptr<kj::ui::Workspace> async_verification;
 #endif
     kj::DeviceCatalog devices = kj::make_application_devices();
+    kj::ui::DevicePanels panels = kj::make_application_panels();
 #ifdef KJ_VST3_HOST
     std::unique_ptr<kj::vst3::Host> external;
 #endif

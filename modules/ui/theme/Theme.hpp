@@ -147,6 +147,14 @@ public:
             g.setColour(colors.accent);
             g.strokePath(value, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
+        // The range that modulation reaches, on an arc of its own outside the value.
+        if (const auto& low = slider.getProperties()[modulation_low], &high = slider.getProperties()[modulation_high]; !low.isVoid() && !high.isVoid()) {
+            juce::Path reach;
+            reach.addCentredArc(centre.x, centre.y, radius + 1.5f, radius + 1.5f, 0, start + static_cast<float>(low) * (end - start),
+                                start + static_cast<float>(high) * (end - start), true);
+            g.setColour(colors.focus);
+            g.strokePath(reach, juce::PathStrokeType(1.6f));
+        }
         const auto face = juce::Rectangle<float>(radius * 1.3f, radius * 1.3f).withCentre(centre);
         g.setGradientFill(juce::ColourGradient(colors.panel.interpolatedWith(colors.ink, 0.22f), 0, face.getY(),
                                                colors.panel.interpolatedWith(colors.ink, 0.06f), 0, face.getBottom(), false));
@@ -168,6 +176,28 @@ public:
     }
     void drawLinearSlider(juce::Graphics& g, int x, int y, int w, int h, float pos, float low, float high,
                           juce::Slider::SliderStyle style, juce::Slider& slider) override {
+        if (style == juce::Slider::LinearVertical && slider.getComponentID() == compact_fader) {
+            const auto well = juce::Rectangle<int>(x + w / 2 - 3, y, 6, h).toFloat();
+            g.setColour(colors.backdrop);
+            g.fillRoundedRectangle(well, 2.0f);
+            g.setColour(colors.accent.withAlpha(0.45f));
+            g.fillRoundedRectangle(well.withTop(pos), 2.0f);
+            for (int tick = 0; tick <= 4; ++tick) {
+                g.setColour(colors.line);
+                const auto line = static_cast<float>(y) + static_cast<float>(tick * (h - 1)) / 4.0f;
+                g.drawHorizontalLine(juce::roundToInt(line), well.getX() - 6, well.getX() - 2);
+                g.drawHorizontalLine(juce::roundToInt(line), well.getRight() + 2, well.getRight() + 6);
+            }
+            const auto cap = juce::Rectangle<float>(20, 11).withCentre({well.getCentreX(), pos});
+            g.setGradientFill(juce::ColourGradient(colors.panel.interpolatedWith(colors.ink, 0.42f), 0, cap.getY(),
+                                                   colors.panel.interpolatedWith(colors.ink, 0.18f), 0, cap.getBottom(), false));
+            g.fillRoundedRectangle(cap, 2.0f);
+            g.setColour(slider.hasKeyboardFocus(false) ? colors.focus : colors.line);
+            g.drawRoundedRectangle(cap, 2.0f, 1.0f);
+            g.setColour(colors.accent);
+            g.fillRect(cap.withSizeKeepingCentre(16, 1.5f));
+            return;
+        }
         if (style != juce::Slider::LinearVertical || !slider.getTitle().endsWith(" gain")) {
             LookAndFeel_V4::drawLinearSlider(g, x, y, w, h, pos, low, high, style, slider);
             return;
@@ -196,6 +226,8 @@ public:
         g.setColour(colors.muted);
         g.strokePath(outline, juce::PathStrokeType(1.0f));
     }
+    // Slider properties, positions from 0 to 1 along the knob, and the component ID of a small fader.
+    static constexpr const char *modulation_low = "modulationLow", *modulation_high = "modulationHigh", *compact_fader = "compact-fader";
     Palette colors;
 };
 

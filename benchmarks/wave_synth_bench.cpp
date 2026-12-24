@@ -191,7 +191,9 @@ BenchResult run_poly_synth_reference() {
 
 } // namespace
 
-int main() {
+// Prints the budgets table of the specification. With `--check LIMIT` it only fails when B3 costs more than LIMIT times
+// the Poly Synth reference, which does not depend on the speed of the machine.
+int main(int argc, char** argv) {
     ScopedFtzDaz guard;
     const auto& ws = native::wave_synth();
     DeviceCatalog catalog{{&ws}, ws.id};
@@ -244,6 +246,17 @@ int main() {
     set_param(b5_state, "pm-3-1", 30.0);
     set_param(b5_state, "pm-2-1", 35.0);
 
+    if (argc == 3 && std::string(argv[1]) == "--check") {
+        const double limit = std::stod(argv[2]);
+        double reference = 1e30, heavy = 1e30;
+        for (int i = 0; i < 5; ++i) {
+            reference = std::min(reference, run_poly_synth_reference().us_per_block);
+            heavy = std::min(heavy, run_wave_synth_fixture(catalog, b3_state, 16).us_per_block);
+        }
+        std::cout << "B3 costs " << heavy / reference << " times Poly Synth, limit " << limit << "\n";
+        return heavy / reference <= limit ? 0 : 1;
+    }
+
     const auto poly = run_poly_synth_reference();
     const auto b0 = run_wave_synth_fixture(catalog, b0_state, 0);
     const auto b1 = run_wave_synth_fixture(catalog, b1_state, 1);
@@ -254,7 +267,7 @@ int main() {
     const auto b6 = run_wave_synth_fixture(catalog, b3_state, 16, true);
 
     std::cout << std::fixed << std::setprecision(3);
-    std::cout << "Wave Synth scalar benchmark (48 kHz, 256-frame blocks = 5333.3 us real time)\n";
+    std::cout << "Wave Synth benchmark (48 kHz, 256-frame blocks = 5333.3 us real time)\n";
     std::cout << "Fixture             | Core %  | us/256  | p99.9/64 (us) | max/64 (us)\n";
     std::cout << "--------------------+---------+---------+---------------+------------\n";
     auto row = [](const char* name, const BenchResult& r) {

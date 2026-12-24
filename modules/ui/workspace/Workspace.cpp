@@ -2564,6 +2564,7 @@ void Workspace::show_instrument(TrackId track) {
     roll.cancel();
     transport.cancel_audition();
     instrument_editor.max_height = getHeight() - menu.getBottom() - 48;
+    instrument_editor.max_width = std::max(780, getWidth() - 48);
     instrument_editor.show(track);
     instrument_editor.refresh_host(transport.hosting(*state.view.project));
     instrument_editor.fit();

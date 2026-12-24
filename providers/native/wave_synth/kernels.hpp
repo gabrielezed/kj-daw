@@ -5,11 +5,34 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 
 namespace kj::native::wave_synth_detail::kernels {
 
-// Plain scalar per-sample kernels over flat arrays.
-// Designed so a future SIMD implementation can replace these functions without touching Engine.
+struct SvfState {
+    float ic1eq{0.0f};
+    float ic2eq{0.0f};
+};
+
+struct SvfCoeffs {
+    float a1{0.0f}, a2{0.0f}, a3{0.0f};
+    float m0{0.0f}, m1{0.0f}, m2{0.0f};
+};
+
+// One filter stage of a stereo voice, and the audio of a voice with its two stages. Low 12 uses only the first.
+struct StageView {
+    SvfState &left, &right;
+    SvfCoeffs& coeffs;
+    const SvfCoeffs& step;
+};
+struct VoiceFilter {
+    float *left, *right;
+    StageView first, second;
+};
+
+// Plain scalar per-sample kernels over flat arrays: the reference for every other implementation, and the one that runs
+// where none exists. Engine calls the names in `kernels`, chosen in kernels_select.hpp.
+namespace scalar {
 
 inline void osc_one_tap_add(const TableLevel& level, std::uint32_t* phases, const std::uint32_t* incs,
                             const float* gain_l, const float* gain_r, int copies, float mono_norm,
@@ -263,16 +286,6 @@ inline void apply_drive_channel(float* buf, std::size_t n, float gain) noexcept 
     }
 }
 
-struct SvfState {
-    float ic1eq{0.0f};
-    float ic2eq{0.0f};
-};
-
-struct SvfCoeffs {
-    float a1{0.0f}, a2{0.0f}, a3{0.0f};
-    float m0{0.0f}, m1{0.0f}, m2{0.0f};
-};
-
 inline void svf_12_channel(float* buf, std::size_t n, SvfState& st,
                            SvfCoeffs& c, const SvfCoeffs& step) noexcept {
     float ic1 = st.ic1eq;
@@ -413,6 +426,17 @@ inline void svf_low24_stereo(float* left, float* right, std::size_t n,
     c2.a1 = a1_2; c2.a2 = a2_2; c2.a3 = a3_2;
 }
 
+inline void svf_12_two_voices(const VoiceFilter& a, const VoiceFilter& b, std::size_t n) noexcept {
+    for (const auto* v : {&a, &b})
+        svf_12_stereo(v->left, v->right, n, v->first.left, v->first.right, v->first.coeffs, v->first.step);
+}
+
+inline void svf_low24_two_voices(const VoiceFilter& a, const VoiceFilter& b, std::size_t n) noexcept {
+    for (const auto* v : {&a, &b})
+        svf_low24_stereo(v->left, v->right, n, v->first.left, v->second.left, v->first.right, v->second.right,
+                         v->first.coeffs, v->first.step, v->second.coeffs, v->second.step);
+}
+
 inline void amp_ramp_mix_add(const float* in_l, const float* in_r, float* out_l, float* out_r,
                              std::size_t n, float& amp, float amp_step,
                              float& pan_l, float pan_l_step, float& pan_r, float pan_r_step,
@@ -446,4 +470,5 @@ inline void amp_ramp_mix_add(const float* in_l, const float* in_r, float* out_l,
     pan_r = pr;
 }
 
+} // namespace scalar
 } // namespace kj::native::wave_synth_detail::kernels
