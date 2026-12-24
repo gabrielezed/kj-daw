@@ -65,6 +65,8 @@
 | [ADR-062](0062-sample-analysis.md) | Notes, likely keys, phrases and tempo of an audio asset, and their use in the Sampler | Proposed, implemented, #154 |
 | [ADR-063](0063-confirmed-tempo-and-fit-advice.md) | Confirmed tempo of a recording, musical positions and scales, advice on whether an item fits its base | Proposed, implemented, ANALYSIS-003 |
 | [ADR-064](0064-windows-request-notifications.md) | Windows notifications for pending connection and import requests | Proposed, #131 |
+| [ADR-065](0065-instruments-edited-in-place.md) | Live parameter changes, knob previews and held notes across edits; 64 retained instrument tracks | Proposed, implemented, INST-003 |
+| [ADR-066](0066-instrument-automation-points.md) | Automation of retained instruments as points every 32 frames | Proposed, implemented, INST-003 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

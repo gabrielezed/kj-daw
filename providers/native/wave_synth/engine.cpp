@@ -97,7 +97,7 @@ void Engine::set_patch(const Patch& patch) noexcept {
     }
 }
 
-void Engine::set_patch_live(const Patch& next) noexcept {
+void Engine::set_patch_live(const Patch& next, std::uint32_t ramp_frames) noexcept {
     if (active_count_ == 0u) {
         set_patch(next);
         return;
@@ -133,12 +133,12 @@ void Engine::set_patch_live(const Patch& next) noexcept {
         }
     }
 
-    const std::uint32_t smooth_5ms = std::max<std::uint32_t>(
+    const std::uint32_t smooth = ramp_frames > 0u ? ramp_frames : std::max<std::uint32_t>(
         16u, static_cast<std::uint32_t>(std::llround(0.005 * static_cast<double>(rate_))));
-    if (next.output_gain != prev.output_gain) smooth_output_gain_.ramp_to(next.output_gain, smooth_5ms);
-    if (next.filter.cutoff_hz != prev.filter.cutoff_hz) smooth_cutoff_hz_.ramp_to(next.filter.cutoff_hz, smooth_5ms);
+    if (next.output_gain != prev.output_gain) smooth_output_gain_.ramp_to(next.output_gain, smooth);
+    if (next.filter.cutoff_hz != prev.filter.cutoff_hz) smooth_cutoff_hz_.ramp_to(next.filter.cutoff_hz, smooth);
     for (std::size_t i = 0; i < osc_count; ++i) {
-        if (next.osc[i].pan != prev.osc[i].pan) smooth_osc_pan_[i].ramp_to(next.osc[i].pan, smooth_5ms);
+        if (next.osc[i].pan != prev.osc[i].pan) smooth_osc_pan_[i].ramp_to(next.osc[i].pan, smooth);
     }
 
     patch_ = next;
@@ -166,6 +166,7 @@ void Engine::reset() noexcept {
     smooth_output_gain_.snap(patch_.output_gain);
     smooth_cutoff_hz_.snap(patch_.filter.cutoff_hz);
     for (std::size_t i = 0; i < osc_count; ++i) smooth_osc_pan_[i].snap(patch_.osc[i].pan);
+    reset_controls();
 }
 
 void Engine::compile_patch(const Patch& src, CompiledPatch& cp) const noexcept {
@@ -429,7 +430,7 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
             }
         }
 
-        const std::array<float, 8> src{
+        const std::array<float, 10> src{
             0.0f,                                        // Off
             env2_end,                                    // Env 2 [0, 1]
             env3_end,                                    // Env 3 [0, 1]
@@ -438,6 +439,8 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
             static_cast<float>(v.velocity) / 127.0f,     // Velocity [0, 1]
             (v.current_pitch_st - 60.0f) / 60.0f,        // Key = (pitch - 60) / 60
             v.note_random,                               // Random [-1, 1]
+            ctrl_mod_wheel_.value(),                     // Mod Wheel [0, 1]
+            ctrl_pressure_.value(),                      // Pressure [0, 1]
         };
 
         for (std::size_t r = 0; r < compiled_.route_count; ++r) {
@@ -452,11 +455,12 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
     }
 
     const float all_pitch_mod = std::clamp(mod[static_cast<std::size_t>(ModTarget::all_pitch)] * 24.0f, -24.0f, 24.0f);
-    const float base_pitch_st = v.current_pitch_st + patch_.tune_ct * 0.01f + all_pitch_mod;
+    const float bend_st = ctrl_bend_.value() * static_cast<float>(patch_.bend_range);
+    const float base_pitch_st = v.current_pitch_st + patch_.tune_ct * 0.01f + bend_st + all_pitch_mod;
 
     ControlFrame& cf = v.ctrl;
     const bool any_pan_smoothing =
-        smooth_osc_pan_[0].remaining > 0u || smooth_osc_pan_[1].remaining > 0u || smooth_osc_pan_[2].remaining > 0u;
+        smooth_osc_pan_[0].active() || smooth_osc_pan_[1].active() || smooth_osc_pan_[2].active();
     cf.mono_voice = compiled_.all_sources_mono && !any_pan_smoothing;
 
     // Phase modulation depths (cycles peak in [0, 2])
@@ -485,7 +489,7 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
         const float level_mod = mod[static_cast<std::size_t>(ModTarget::osc1_level) + oi];
         const bool use_mod_level = compiled_.has_osc_level_mod[oi] && level_mod != 0.0f;
         const float eff_level = use_mod_level ? std::clamp(op.level + level_mod, 0.0f, 1.0f) : op.level;
-        const bool use_smooth_pan = smooth_osc_pan_[oi].remaining > 0u;
+        const bool use_smooth_pan = smooth_osc_pan_[oi].active();
 
         float max_hz = 20.0f;
         for (int c = 0; c < co.unison; ++c) {
@@ -497,7 +501,7 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
             cf.osc_inc[oi][uc] = static_cast<std::uint32_t>(static_cast<std::int64_t>(
                 static_cast<double>(hz) * hz_to_inc + 0.5));
             if (use_smooth_pan) {
-                const float copy_pan = std::clamp(smooth_osc_pan_[oi].current + co.copy_pos[uc] * op.spread, -1.0f, 1.0f);
+                const float copy_pan = std::clamp(smooth_osc_pan_[oi].value() + co.copy_pos[uc] * op.spread, -1.0f, 1.0f);
                 float pl = 0.0f, pr = 0.0f;
                 constant_power_pan(copy_pan, pl, pr);
                 cf.osc_gain_l[oi][uc] = eff_level * co.unison_norm * pl;
@@ -565,7 +569,7 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
         const float key_st = patch_.filter.key_track * (v.current_pitch_st - 60.0f);
         const float env_st = patch_.filter.env_st * env2_end;
         const float mod_st = std::clamp(mod[static_cast<std::size_t>(ModTarget::filter_cutoff)] * 60.0f, -60.0f, 60.0f);
-        const float base_fc = smooth_cutoff_hz_.current;
+        const float base_fc = smooth_cutoff_hz_.value();
         const float fc = base_fc * std::exp2((key_st + env_st + mod_st) * (1.0f / 12.0f));
         const float res_mod = mod[static_cast<std::size_t>(ModTarget::filter_resonance)];
         const float q = (compiled_.has_res_mod && res_mod != 0.0f)
@@ -604,16 +608,15 @@ void Engine::compute_voice_control(Voice& v, std::uint64_t abs_frame, std::size_
         }
     }
 
-    // Amplitude ramp (envelope * velocity * master output_gain * amp matrix mod)
+    // Amplitude ramp (envelope * velocity * master output_gain * CC7 * CC11 * amp matrix mod)
     const float amp_mod = compiled_.has_amp_mod
         ? std::clamp(1.0f + mod[static_cast<std::size_t>(ModTarget::amplitude)], 0.0f, 2.0f)
         : 1.0f;
-    const float gain_start = smooth_output_gain_.current;
-    const float gain_end = smooth_output_gain_.remaining > 0u
-        ? (smooth_output_gain_.remaining <= span
-               ? smooth_output_gain_.target
-               : smooth_output_gain_.current + smooth_output_gain_.step * static_cast<float>(span))
-        : smooth_output_gain_.current;
+    const float ctrl_gain_start = ctrl_volume_.value() * ctrl_expression_.value();
+    const float ctrl_gain_end = ctrl_volume_.value_after(static_cast<std::uint32_t>(span)) *
+                                ctrl_expression_.value_after(static_cast<std::uint32_t>(span));
+    const float gain_start = smooth_output_gain_.value() * ctrl_gain_start;
+    const float gain_end = smooth_output_gain_.value_after(static_cast<std::uint32_t>(span)) * ctrl_gain_end;
 
     const float a0 = (snap_filter ? (amp_start * v.velocity_gain * gain_start * amp_mod) : v.amp_cur);
     const float a1 = amp_end * v.velocity_gain * gain_end * amp_mod;
@@ -714,7 +717,7 @@ void Engine::render_voice_core(Voice& v, const Patch& p, const CompiledPatch& cp
     // Zeroed because oscillator 1 sums both, also when only one modulates it: 0 times stale NaN bits is NaN.
     alignas(32) std::array<float, control_tick_frames> osc3_mono{};
     alignas(32) std::array<float, control_tick_frames> osc2_mono{};
-    alignas(32) std::array<std::uint32_t, control_tick_frames> pm_offsets;
+    alignas(32) std::array<std::uint32_t, control_tick_frames> pm_offsets{};
     constexpr double cycles_to_u32 = 4294967296.0;
 
     const bool need_osc3_mono = cp.has_pm && (cf.pm_3_2 > 0.0f || cf.pm_3_1 > 0.0f) && cp.osc[2].enabled;
@@ -937,7 +940,7 @@ void Engine::render_voice_segment(Voice& v, float* out_l, float* out_r, std::siz
 }
 
 void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent> events,
-                     std::span<float> left, std::span<float> right) noexcept {
+                     std::span<float> left, std::span<float> right, std::size_t event_base) noexcept {
     const std::size_t total_frames = left.size();
     std::ranges::fill(left, 0.0f);
     std::ranges::fill(right, 0.0f);
@@ -964,6 +967,7 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
                 }
             }
         }
+        advance_controls(total_frames);
         return;
     }
     if (wave_count_ < 3u) return;
@@ -977,10 +981,33 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
             control_tick_frames - static_cast<std::size_t>(abs_frame % control_tick_frames);
 
         // Apply all events scheduled at `pos`.
-        while (ev_idx < events.size() && events[ev_idx].offset <= pos) {
+        while (ev_idx < events.size() && events[ev_idx].offset <= event_base + pos) {
             const ProcessorEvent& ev = events[ev_idx++];
-            // Pitch bend and controllers are not matrix sources yet; they must not reach the note logic.
-            if (ev.kind != ProcessorEventKind::note) continue;
+            if (ev.kind == ProcessorEventKind::pitch_bend) {
+                const int signed_bend = std::clamp(static_cast<int>(ev.velocity) - 8192, -8192, 8191);
+                const float norm = static_cast<float>(static_cast<double>(signed_bend) / 8192.0);
+                ctrl_bend_.ramp_to(norm, control_ramp_frames);
+                continue;
+            }
+            if (ev.kind == ProcessorEventKind::pressure) {
+                const float norm = static_cast<float>(std::min(ev.velocity, 127u)) / 127.0f;
+                ctrl_pressure_.ramp_to(norm, control_ramp_frames);
+                continue;
+            }
+            if (ev.kind == ProcessorEventKind::controller) {
+                const float norm = static_cast<float>(std::min(ev.velocity, 127u)) / 127.0f;
+                if (ev.pitch == 1u) {
+                    ctrl_mod_wheel_.ramp_to(norm, control_ramp_frames);
+                } else if (ev.pitch == 7u) {
+                    ctrl_volume_.ramp_to(norm * norm, control_ramp_frames);
+                } else if (ev.pitch == 11u) {
+                    ctrl_expression_.ramp_to(norm * norm, control_ramp_frames);
+                } else if (ev.pitch == 64u) {
+                    const auto actions = allocator_.set_sustain(ev.velocity >= 64u);
+                    apply_actions(actions, abs_frame, ctx.milli_bpm, rem_in_tick);
+                }
+                continue;
+            }
             if (ev.on) {
                 for (std::size_t k = 0; k < active_count_; ++k) {
                     const std::uint32_t s = active_list_[k];
@@ -1002,8 +1029,8 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
 
         // Next boundary: end of block, next 16-frame tick, next event, or exact end of steal/patch crossfades.
         std::size_t seg_end = std::min(total_frames, pos + rem_in_tick);
-        if (ev_idx < events.size() && events[ev_idx].offset < seg_end)
-            seg_end = events[ev_idx].offset;
+        if (ev_idx < events.size() && events[ev_idx].offset < event_base + seg_end)
+            seg_end = events[ev_idx].offset - event_base;
         if (patch_xfade_remaining_ > 0u) {
             const std::size_t xfade_end = pos + static_cast<std::size_t>(patch_xfade_remaining_);
             if (xfade_end < seg_end) seg_end = xfade_end;
@@ -1028,6 +1055,7 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
             smooth_output_gain_.advance(seg_u32);
             smooth_cutoff_hz_.advance(seg_u32);
             for (std::size_t i = 0; i < osc_count; ++i) smooth_osc_pan_[i].advance(seg_u32);
+            advance_controls(seg_len);
             if (patch_xfade_remaining_ > 0u) {
                 patch_xfade_remaining_ = seg_u32 >= patch_xfade_remaining_ ? 0u : (patch_xfade_remaining_ - seg_u32);
             }
@@ -1058,6 +1086,7 @@ void Engine::process(const ProcessorContext& ctx, std::span<const ProcessorEvent
             }
             if (retired) rebuild_active_list();
         } else if (seg_len > 0u) {
+            advance_controls(seg_len);
             const bool at_tick_end = ((abs_frame + seg_len) % control_tick_frames) == 0u;
             if (at_tick_end) {
                 for (std::size_t li = 0; li < lfo_count; ++li) {

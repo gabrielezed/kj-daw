@@ -3,6 +3,7 @@
 #include "engine.hpp"
 #include "patch.hpp"
 #include "tables.hpp"
+#include "user_waves.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace kj::native {
 namespace {
@@ -120,10 +122,38 @@ public:
     void process(ProcessorContext ctx, std::span<const ProcessorEvent> events,
                  std::span<float> left, std::span<float> right) noexcept override {
         drain_live_parameters();
-        engine_.process(ctx, events, left, right);
+        const auto points = ctx.parameters;
+        if (points.empty()) {
+            engine_.process(ctx, events, left, right);
+            return;
+        }
+        // Splitting a block does not change the engine's output, so each group of points starts a part of its own.
+        const std::uint64_t first = ctx.frame;
+        std::size_t begin = 0, point = 0, event = 0;
+        while (begin < left.size()) {
+            bool changed = false;
+            for (; point < points.size() && points[point].offset <= begin; ++point) changed |= apply_point(points[point]);
+            if (changed) engine_.set_patch_live(patch_, static_cast<std::uint32_t>(parameter_point_frames));
+            const auto end = point < points.size() ? std::min<std::size_t>(points[point].offset, left.size()) : left.size();
+            auto last = event;
+            while (last < events.size() && events[last].offset < end) ++last;
+            ctx.frame = first + begin;
+            engine_.process(ctx, events.subspan(event, last - event), left.subspan(begin, end - begin),
+                            right.subspan(begin, end - begin), begin);
+            event = last;
+            begin = end;
+        }
     }
 
 private:
+    bool apply_point(const ProcessorParameter& point) noexcept {
+        const auto desc = parameter_descriptors();
+        if (point.index >= parameter_count || point.index == amp_release_index_ || desc[point.index].kind != ParameterKind::continuous ||
+            !std::isfinite(point.value)) return false;
+        apply_parameter(patch_, point.index, std::clamp(point.value, desc[point.index].minimum, desc[point.index].maximum));
+        return true;
+    }
+
     void drain_live_parameters() noexcept {
         if ((dirty_mask_[0].load(std::memory_order_relaxed) |
              dirty_mask_[1].load(std::memory_order_relaxed)) == 0u) {
@@ -153,15 +183,28 @@ private:
     void ensure_prepared() {
         if (prepared_) return;
         factory_waves_ = factory_waves_for_rate(rate_);
-        // Slots 0..2: factory Sine, Triangle, Saw; slots 3..4: default User waves (Sine, Saw) until Task 6.
-        const std::array<WaveTables, 5> wave_tables{
-            factory_waves_->sine->tables,
-            factory_waves_->triangle->tables,
-            factory_waves_->saw->tables,
-            factory_waves_->sine->tables,
-            factory_waves_->saw->tables,
-        };
-        engine_.prepare(rate_, wave_tables);
+        std::array<WaveTables, max_wave_slots> wave_tables{};
+        wave_tables[0] = factory_waves_->sine->tables;
+        wave_tables[1] = factory_waves_->triangle->tables;
+        wave_tables[2] = factory_waves_->saw->tables;
+        std::size_t total_waves = 3u;
+        user_waves_.clear();
+        if (state_.opaque.empty()) {
+            // Empty opaque state keeps the built-in Sine and Saw user waves.
+            wave_tables[3] = factory_waves_->sine->tables;
+            wave_tables[4] = factory_waves_->saw->tables;
+            total_waves = 5u;
+        } else {
+            const auto bank = decode_user_waves(state_.opaque);
+            user_waves_.reserve(bank.count);
+            for (std::size_t i = 0; i < bank.count; ++i) {
+                auto built = build_user_wave_tables(rate_, bank.waves[i]);
+                wave_tables[3u + i] = built->tables;
+                user_waves_.push_back(std::move(built));
+            }
+            total_waves = 3u + bank.count;
+        }
+        engine_.prepare(rate_, std::span<const WaveTables>(wave_tables.data(), total_waves));
         engine_.set_patch(patch_);
         prepared_ = true;
     }
@@ -175,6 +218,7 @@ private:
     static_assert(std::atomic<double>::is_always_lock_free);
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     std::shared_ptr<const FactoryWaveBank> factory_waves_;
+    std::vector<std::shared_ptr<const OwnedWave>> user_waves_;
     Engine engine_;
     bool prepared_{false};
 };
@@ -196,6 +240,22 @@ const InstrumentProvider& wave_synth() {
         [](const DeviceState& state, ProcessorSetup setup) {
             return std::make_unique<WaveSynthProcessor>(state, setup);
         },
+        {},
+        false,
+        {},
+        {},
+        {},
+        {},
+        user_wave_operations(),
+        false,
+        1,
+        nullptr,
+        false,
+        false,
+        {},
+        nullptr,
+        true,
+        true,
     };
     return provider;
 }

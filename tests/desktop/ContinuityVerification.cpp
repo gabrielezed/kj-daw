@@ -1,0 +1,316 @@
+// ADR-065: editing an instrument in place while the transport plays it. Runs the real transport without an audio device.
+#include "transport/Transport.hpp"
+#include <kj/composition.hpp>
+#include <kj/session.hpp>
+
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <random>
+#include <thread>
+
+namespace {
+using namespace kj;
+
+struct Failure { std::string what; };
+void require(bool condition, const std::string& what) { if (!condition) throw Failure{what}; }
+
+constexpr unsigned rate = 48'000;
+constexpr std::size_t block = 200; // Eight ticks at 120 BPM, so an edit can fall exactly on a tick.
+constexpr TrackId track{1};
+constexpr ClipId clip{2};
+constexpr std::string_view instrument = "kj.wave-synth";
+
+struct Live {
+    const DeviceCatalog& catalog;
+    Session session;
+    Snapshot state;
+    ui::Transport transport;
+    std::array<float, block> left{}, right{};
+    std::vector<float> stream;
+
+    Live(const DeviceCatalog& devices, std::vector<Command> setup)
+        : catalog(devices),
+          session(Project{"Continuity", 120'000, 4, {{{1}, "Synth", {{{2}, "Part", {}, {9'600}, {1}}}}}, {{{1}, "Part", {9'600}, {}}}, 2}, devices),
+          transport(devices) {
+        setup.insert(setup.begin(), AssignInstrument{track, std::string(instrument)});
+        state = session.commit(0, setup).state;
+        transport.verify_device(rate, block);
+        settle();
+        require(transport.start_playback() == TransportError::none, "Playback did not start");
+    }
+    ~Live() {
+        transport.begin_shutdown();
+        for (int i = 0; i < 2'000 && !transport.drained(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    void settle() {
+        for (int i = 0; i < 5'000; ++i) {
+            transport.update(state.project);
+            if (transport.plan_ready()) return;
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        throw Failure{"The plan was not prepared: " + transport.error().toStdString()};
+    }
+    void run(int blocks) {
+        for (int i = 0; i < blocks; ++i) {
+            transport.verify_callback(left, right);
+            stream.insert(stream.end(), left.begin(), left.end());
+        }
+    }
+    void edit(std::vector<Command> commands) {
+        state = session.commit(state.revision, commands).state;
+        settle();
+    }
+    void undo() {
+        state = session.undo(state.revision);
+        settle();
+    }
+    const std::vector<Note>& notes() const { return state.project->sources.front().notes; }
+};
+
+NoteData note(std::int64_t start, std::int64_t length, unsigned pitch) { return {{start}, {length}, pitch, 100}; }
+
+using Setup = std::vector<Command>;
+using Script = std::function<void(Live&)>;
+std::vector<float> play(const DeviceCatalog& catalog, const Setup& setup, int blocks, int at = 0, const Script& script = {}) {
+    Live live(catalog, setup);
+    live.run(at);
+    if (script) script(live);
+    live.run(blocks - at);
+    return std::move(live.stream);
+}
+void same(const std::vector<float>& a, const std::vector<float>& b, const std::string& what) {
+    const auto [x, y] = std::ranges::mismatch(a, b);
+    require(x == a.end() && y == b.end(), what + " (first difference at frame " + std::to_string(x - a.begin()) + ", " +
+            std::to_string(x == a.end() ? 0 : *x) + " and " + std::to_string(y == b.end() ? 0 : *y) + ")");
+}
+float steepest(std::span<const float> samples) {
+    float result = 0;
+    for (std::size_t i = 1; i < samples.size(); ++i) result = std::max(result, std::abs(samples[i] - samples[i - 1]));
+    return result;
+}
+
+// Every controller, LFO and envelope that can carry state across a schedule.
+Setup lively() {
+    return {SetDeviceParameter{track, "filter-type", std::int32_t{1}}, SetDeviceParameter{track, "filter-cutoff", 900.0},
+            SetSourceControl{{1}, control_pitch_bend, {{{0}, 0}, {{4'000}, 3'000}}}, SetSourceControl{{1}, 1, {{{0}, 0}, {{4'000}, 127}}}};
+}
+Setup with(Setup setup, std::initializer_list<NoteData> notes) {
+    for (const auto& data : notes) setup.push_back(AddNote{clip, data});
+    return setup;
+}
+
+void verify_note_edits(const DeviceCatalog& catalog) {
+    constexpr int blocks = 240, at = 100; // The edit falls at tick 800.
+    const auto held = note(0, 1'600, 48), passing = note(400, 900, 55);
+    const auto alone = play(catalog, with(lively(), {held}), blocks);
+    require(std::ranges::any_of(alone, [](float v) { return std::abs(v) > 0.01f; }), "The held note is silent");
+
+    same(alone, play(catalog, with(lively(), {held}), blocks, at, [](Live& live) { live.edit({AddNote{clip, note(6'000, 200, 72)}}); }),
+         "Adding a later note changed a held one");
+    same(play(catalog, with(lively(), {held, note(1'000, 300, 67)}), blocks),
+         play(catalog, with(lively(), {held}), blocks, at, [](Live& live) { live.edit({AddNote{clip, note(1'000, 300, 67)}}); }),
+         "A note added ahead of the playhead does not sound as if it had always been there");
+    same(alone, play(catalog, with(lively(), {held, note(6'000, 200, 72)}), blocks, at, [](Live& live) {
+        const auto& last = live.notes().back();
+        live.edit({EditNote{last.id, note(7'000, 100, 60)}});
+        live.edit({RemoveNote{live.notes().back().id}});
+    }), "Moving or deleting a later note changed a held one");
+    same(play(catalog, with(lively(), {held, note(400, 400, 55)}), blocks),
+         play(catalog, with(lively(), {held, passing}), blocks, at, [](Live& live) { live.edit({RemoveNote{live.notes().back().id}}); }),
+         "Deleting a sounding note did not end it like its own note-off");
+    same(play(catalog, with(lively(), {held, note(400, 500, 55)}), blocks),
+         play(catalog, with(lively(), {held, passing}), blocks, at, [](Live& live) {
+             live.edit({EditNote{live.notes().back().id, note(400, 500, 55)}});
+         }), "Shortening a sounding note did not move its end");
+
+    // A seek is still a restart: the held note does not come back.
+    const auto sought = play(catalog, with(lively(), {held}), blocks, at, [](Live& live) { live.transport.seek({840}); });
+    require(std::ranges::all_of(std::span(sought).subspan(at * block + block), [](float v) { return v == 0.0f; }), "A seek kept a held note");
+}
+
+void verify_parameter_edits(const DeviceCatalog& catalog) {
+    const Setup setup = with({SetDeviceParameter{track, "filter-type", std::int32_t{1}}, SetDeviceParameter{track, "filter-cutoff", 800.0}},
+                             {note(0, 4'000, 48)});
+    Live live(catalog, setup);
+    live.run(100);
+    const auto calm = steepest(std::span(live.stream).subspan(50 * block));
+    const auto schedules = live.transport.schedule_count();
+    const auto level = [&](std::size_t blocks) {
+        float sum = 0;
+        for (const auto sample : std::span(live.stream).last(blocks * block)) sum += sample * sample;
+        return std::sqrt(sum / static_cast<float>(blocks * block));
+    };
+    const auto before = level(20);
+    const auto unedited = play(catalog, setup, 200);
+
+    live.edit({SetDeviceParameter{track, "filter-cutoff", 300.0}});
+    live.run(30);
+    const auto darker = level(20);
+    require(darker < before * 0.9f, "A cutoff edit was not heard");
+    live.undo();
+    live.run(70);
+    require(std::abs(level(20) - before) < before * 0.02f, "Undo did not bring the sound back");
+    require(live.transport.schedule_count() == schedules, "A parameter edit prepared a new schedule");
+    require(live.transport.domain().peak() == 1, "A parameter edit started another instrument");
+    require(steepest(std::span(live.stream).subspan(50 * block)) < calm * 1.5f, "A cutoff edit clicked");
+    // The oscillators never restarted, so the phase still matches a run without edits.
+    float difference = 0;
+    for (std::size_t i = 195 * block; i < 200 * block; ++i) difference = std::max(difference, std::abs(live.stream[i] - unedited[i]));
+    require(difference < 1e-3f, "A parameter edit moved the phase of a held note");
+
+    // A preview is heard at once, returns when it is cancelled, and is not a revision.
+    require(live.transport.deliver(track, *live.state.project, "filter-cutoff", 300.0), "The preview was refused");
+    live.run(30);
+    require(live.transport.parameter_preview() && std::abs(level(20) - darker) < darker * 0.02f, "The preview was not heard");
+    live.transport.deliver(track, *live.state.project, {}, false);
+    live.run(30);
+    require(!live.transport.parameter_preview() && std::abs(level(20) - before) < before * 0.02f, "A cancelled preview left its value behind");
+    // The value that a preview leaves behind is the one that commits.
+    live.transport.deliver(track, *live.state.project, "filter-cutoff", 450.0);
+    live.transport.deliver(track, *live.state.project, "filter-cutoff", 300.0);
+    live.edit({SetDeviceParameter{track, "filter-cutoff", 300.0}});
+    live.run(30);
+    require(std::abs(level(20) - darker) < darker * 0.02f && !live.transport.parameter_preview(), "Committing a preview changed its value");
+    require(live.transport.schedule_count() == schedules && live.transport.domain().peak() == 1, "A preview restarted the instrument");
+
+    // The reported tail cannot change in place, so this value needs a new instrument.
+    require(!live.transport.deliver(track, *live.state.project, "amp-release", 900.0), "The release was previewed");
+    live.edit({SetDeviceParameter{track, "amp-release", 900.0}, SetDeviceParameter{track, "filter-cutoff", 500.0}});
+    require(live.transport.schedule_count() == schedules + 1 && live.transport.domain().peak() == 2, "A new release kept the old instrument");
+    live.run(1);
+}
+
+void verify_random_edits(const DeviceCatalog& catalog) {
+    Live live(catalog, with({}, {note(0, 2'000, 40), note(100, 3'000, 47)}));
+    std::minstd_rand random(64);
+    const auto pick = [&](int low, int high) { return std::uniform_int_distribution(low, high)(random); };
+    const auto began = std::chrono::steady_clock::now();
+    for (int step = 0; step < 1'000; ++step) {
+        const auto& notes = live.notes();
+        const auto data = note(pick(0, 1'000) * 8, pick(1, 150) * 8, static_cast<unsigned>(pick(36, 84)));
+        const auto chosen = notes.empty() ? NoteId{} : notes[static_cast<std::size_t>(pick(0, static_cast<int>(notes.size()) - 1))].id;
+        switch (notes.size() < 4 ? 0 : notes.size() > 40 ? 2 : pick(0, 4)) {
+        case 0: live.edit({AddNote{clip, data}}); break;
+        case 1: live.edit({EditNote{chosen, data}}); break;
+        case 2: live.edit({RemoveNote{chosen}}); break;
+        case 3: live.edit({SetDeviceParameter{track, "filter-cutoff", static_cast<double>(pick(200, 8'000))}}); break;
+        default: live.undo(); break;
+        }
+        live.run(pick(0, 2));
+        if (live.transport.position().value > 8'800) live.transport.seek({pick(0, 800)});
+    }
+    require(live.transport.domain().peak() == 1, "Random edits started another instrument");
+    std::vector<Command> clear;
+    for (const auto& item : live.notes()) clear.push_back(RemoveNote{item.id});
+    clear.push_back(AddNote{clip, note(9'500, 10, 60)});
+    live.transport.seek({4'000});
+    live.run(20);
+    live.edit(clear);
+    live.stream.clear();
+    live.run(300);
+    require(std::ranges::all_of(std::span(live.stream).last(50 * block), [](float v) { return v == 0.0f; }), "A note stayed on after random edits");
+    require(live.transport.domain().outstanding() == 1, "Random edits leaked an instrument");
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+    std::cout << "1,000 random edits took " << took << " ms\n";
+}
+
+// Edits from the message thread while another thread renders, as in the application. No block may be lost.
+void verify_concurrent_edits(const DeviceCatalog& catalog) {
+    const auto setup = with({SetDeviceParameter{track, "filter-type", std::int32_t{0}}}, {note(0, 9'000, 48)});
+    Live live(catalog, setup);
+    live.run(20);
+    live.stream.clear();
+    std::atomic<bool> done{};
+    int edits = 0;
+    {
+        std::jthread audio([&] {
+            for (int i = 0; i < 900; ++i) {
+                live.transport.verify_callback(live.left, live.right);
+                live.stream.insert(live.stream.end(), live.left.begin(), live.left.end());
+                std::this_thread::sleep_for(std::chrono::microseconds(300));
+            }
+            done = true;
+        });
+        while (!done) {
+            live.edit({AddNote{clip, note(9'200 + edits % 40, 8, 60)}});
+            live.edit({SetTrackGain{track, 0}, SetDeviceParameter{track, "lfo1-rate", 1.0 + edits % 7}});
+            live.edit({RemoveNote{live.notes().back().id}});
+            ++edits;
+        }
+    }
+    const auto reference = play(catalog, setup, 920);
+    same(std::vector(reference.begin() + 20 * block, reference.end()), live.stream, "An edit during a callback was heard");
+    require(edits > 20, "Too few edits overlapped the callback");
+    std::cout << edits * 3 << " edits overlapped 900 callbacks\n";
+}
+
+// The largest project: 64 instruments with an insert each, replaced as a whole.
+void verify_capacity(const DeviceCatalog& catalog) {
+    std::vector<Command> setup;
+    for (std::uint64_t i = 0; i < playback_max_processor_tracks; ++i) setup.push_back(AddTrack{"Synth"});
+    Session session(Project{"Capacity", 120'000, 4, {}}, catalog);
+    auto state = session.commit(0, setup).state;
+    const auto fill = [&](TrackId id, const std::string& effect) {
+        state = session.commit(state.revision, std::array<Command, 3>{AssignInstrument{id, std::string(instrument)},
+            AddClip{id, "Part", {}, {960}}, AddInsert{id.value, effect, 0}}).state;
+        const auto& owner = *std::ranges::find(state.project->tracks, id, &Track::id);
+        state = session.commit(state.revision, std::array<Command, 1>{AddNote{owner.clips.front().id, note(id.value % 60 * 8, 8, 60)}}).state;
+    };
+    const auto effects = catalog.processor_effects();
+    require(!effects.empty(), "No native effect to test with");
+    std::vector<TrackId> ids;
+    for (const auto& item : state.project->tracks) ids.push_back(item.id);
+    for (const auto id : ids) fill(id, std::string(effects.front()->id));
+
+    ui::Transport transport(catalog);
+    std::array<float, block> left{}, right{};
+    const auto settle = [&] {
+        for (int i = 0; i < 20'000; ++i) {
+            transport.update(state.project);
+            if (transport.plan_ready()) return;
+            require(!transport.playback_failed(), "64 instrument tracks were refused: " + transport.error().toStdString());
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+        throw Failure{"64 instrument tracks were not prepared"};
+    };
+    transport.verify_device(rate, block);
+    settle();
+    require(transport.start_playback() == TransportError::none, "64 instrument tracks did not play");
+    transport.verify_callback(left, right);
+    std::vector<Command> releases;
+    for (const auto id : ids) releases.push_back(SetDeviceParameter{id, "amp-release", 700.0});
+    state = session.commit(state.revision, releases).state;
+    settle();
+    transport.verify_callback(left, right);
+    const auto peak = transport.domain().peak();
+    std::cout << "64 instruments and 64 inserts, all instruments replaced: peak " << peak << " of " << ProcessorDomain::capacity << " devices\n";
+    require(peak <= ProcessorDomain::capacity / 3 * 2, "A replacement needs more than two graphs");
+    transport.begin_shutdown();
+    for (int i = 0; i < 5'000 && !transport.drained(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    require(transport.domain().outstanding() == 0, "Instruments were not released");
+}
+} // namespace
+
+int verify_continuity() {
+    const auto catalog = make_application_devices();
+    int failed = 0;
+    const auto check = [&](const char* name, auto verify) {
+        try {
+            verify(catalog);
+            std::cout << "PASS " << name << '\n';
+        } catch (const Failure& failure) {
+            std::cerr << "FAIL " << name << ": " << failure.what << '\n';
+            ++failed;
+        } catch (const std::exception& error) {
+            std::cerr << "FAIL " << name << ": " << error.what() << '\n';
+            ++failed;
+        }
+    };
+    check("note edits", verify_note_edits);
+    check("parameter edits", verify_parameter_edits);
+    check("random edits", verify_random_edits);
+    check("concurrent edits", verify_concurrent_edits);
+    check("capacity", verify_capacity);
+    return failed;
+}

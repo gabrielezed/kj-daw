@@ -151,6 +151,7 @@ public:
                 if (field->analysis) field->analysis->show(asset ? asset->content : nullptr, effective, asset ? sample_context(*asset) : SampleContext{});
             }
         }
+        for (auto& offer : offers) offer->show(effective);
         preview.setEnabled(playable);
         reset.setVisible(provider && !provider->sparse_parameters && !provider->parameters.empty());
         original_available = provider && has_original && has_original(provider);
@@ -191,7 +192,12 @@ public:
     void resized() override {
         auto bounds = getLocalBounds().reduced(12);
         restart_button.setBounds(bounds.removeFromTop(30).removeFromRight(108).withHeight(25));
-        type.setBounds(bounds.removeFromTop(28));
+        auto heading = bounds.removeFromTop(28);
+        for (auto offer = offers.rbegin(); offer != offers.rend(); ++offer) {
+            (*offer)->control->setBounds(heading.removeFromRight(offer_width));
+            heading.removeFromRight(gap);
+        }
+        type.setBounds(heading);
         bounds.removeFromTop(6);
         auto footer = bounds.removeFromBottom(28);
         preview.setBounds(footer.removeFromRight(92));
@@ -217,6 +223,15 @@ public:
     std::function<void(TrackId)> audition;
     std::function<void(const HostingRecord&)> restart;
     std::function<void(const juce::String&)> report;
+    // Plays a value of an instrument that is edited in place while its knob moves. Null returns to the committed value.
+    std::function<void(TrackId, std::string_view, const ParameterValue*)> hear;
+
+    // A drag that ends without its mouse release, because the window closed, commits nothing.
+    void abandon_drag() {
+        bool abandoned = false;
+        for (auto& field : fields) abandoned |= std::exchange(field->gesture, std::nullopt).has_value();
+        if (abandoned && hear) hear(track, {}, nullptr);
+    }
 
 private:
     std::optional<HostingRecord> fault;
@@ -244,6 +259,50 @@ private:
         std::unique_ptr<SourceAnalysis> analysis;
         std::optional<Gesture> gesture;
     };
+    // An operation that the provider offers to generic editors. One choice is a menu that runs it at once and shows the
+    // choice that the current state equals. An operation without arguments is a button.
+    struct Offer {
+        explicit Offer(const DeviceOperation& declared) : operation(declared) {
+            const auto label = juce::String(std::string(operation.label));
+            if (operation.arguments.empty()) {
+                auto button = std::make_unique<juce::TextButton>(label);
+                button->onClick = [this] { run({}); };
+                control = std::move(button);
+            } else {
+                auto box = std::make_unique<juce::ComboBox>();
+                menu = box.get();
+                for (const auto& choice : operation.arguments.front().choices)
+                    menu->addItem(juce::String(std::string(choice.label)), menu->getNumItems() + 1);
+                menu->setTextWhenNothingSelected(label);
+                menu->onChange = [this] {
+                    if (const auto item = menu->getSelectedItemIndex(); item >= 0) run(arguments(static_cast<std::size_t>(item)));
+                };
+                control = std::move(box);
+            }
+            control->setTitle(label);
+            if (auto* tip = dynamic_cast<juce::SettableTooltipClient*>(control.get())) tip->setTooltip(juce::String(std::string(operation.description)));
+        }
+        std::vector<DeviceParameter> arguments(std::size_t choice) const {
+            const auto& argument = operation.arguments.front();
+            return {{std::string(argument.id), argument.choices[choice].value}};
+        }
+        void show(const DeviceState& state) {
+            if (!menu || state == shown) return;
+            shown = state;
+            int match = 0;
+            for (std::size_t i = 0; i < operation.arguments.front().choices.size() && !match; ++i) {
+                const auto chosen = arguments(i);
+                if (operation.mutate({state, {}, chosen}) == state) match = static_cast<int>(i) + 1;
+            }
+            menu->setSelectedId(match, juce::dontSendNotification);
+        }
+        const DeviceOperation& operation;
+        std::unique_ptr<juce::Component> control;
+        juce::ComboBox* menu{};
+        DeviceState shown;
+        std::function<void(std::vector<DeviceParameter>)> run;
+    };
+    static constexpr int offer_width = 190;
     static constexpr int row_height = 30, marker_height = 176, cell_width = 76, cell_height = 98, gap = 8,
                          editor_width = 780, chrome_height = 124;
     // Instruments and offers use IDs 1..N in list order; the audio-only choice sits outside that range.
@@ -262,6 +321,7 @@ private:
     std::vector<DeviceOffer> offered;
     std::vector<std::unique_ptr<Field>> fields;
     std::vector<std::unique_ptr<BindingField>> bindings;
+    std::vector<std::unique_ptr<Offer>> offers; // Of a provider without a sample panel, which shows its own.
     std::shared_ptr<const Project> bound_project;
 
     // Places binding rows, waveforms and grouped control panels; returns the content height.
@@ -348,8 +408,10 @@ private:
     }
 
     void rebuild(const InstrumentProvider* provider) {
+        abandon_drag();
         fields.clear();
         bindings.clear();
+        offers.clear();
         bound_project.reset();
         showing = provider;
         scroll.setViewPosition(0, 0);
@@ -397,6 +459,16 @@ private:
                 rows.addAndMakeVisible(*field.analysis);
             }
         }
+        if (!has_markers())
+            for (const auto& operation : provider->operations) {
+                if (!operation.offered || operation.reads_audio || operation.arguments.size() > 1) continue;
+                auto& offer = *offers.emplace_back(std::make_unique<Offer>(operation));
+                offer.run = [this, id = std::string(operation.id)](std::vector<DeviceParameter> arguments) {
+                    abandon_drag();
+                    apply(InvokeDeviceOperation{track, id, encode_operation_arguments(arguments)});
+                };
+                addAndMakeVisible(*offer.control);
+            }
         if (!provider->sparse_parameters)
             for (const auto& descriptor : provider->parameters) add_field(descriptor, provider->id);
     }
@@ -434,9 +506,20 @@ private:
         };
         auto made = make_device_control(descriptor, theme, cell_width - 8,
             [this, &field] { field.gesture = Gesture{track, state.view.revision, state.generation}; },
-            [&field, write](ParameterValue value, bool dragged) {
+            [this, &field, write](ParameterValue value, bool dragged) {
                 if (!dragged) { if (!field.gesture) write(value); return; }
-                if (const auto gesture = std::exchange(field.gesture, std::nullopt)) write(value, gesture);
+                if (const auto gesture = std::exchange(field.gesture, std::nullopt)) {
+                    write(value, gesture);
+                    // After a commit there is nothing to take back. A rejected one returns to the saved value.
+                    if (showing->in_place_changes && hear) hear(gesture->target, {}, nullptr);
+                }
+            },
+            !showing->in_place_changes ? std::function<void(const ParameterValue*)>{} : [this, &field](const ParameterValue* value) {
+                if (!value) {
+                    abandon_drag();
+                    refresh();
+                } else if (field.gesture && field.gesture->generation == state.generation && hear)
+                    hear(field.gesture->target, field.descriptor.id, value);
             });
         field.control = std::move(made.component);
         field.update = [&field, update = std::move(made.update)](const ParameterValue& value) {
