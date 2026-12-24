@@ -25,10 +25,12 @@ struct ProductionLevels {
 ProductionRender prepare_production_render(const Project&, const RenderConfig&, const DeviceCatalog&,
                                            bool retain_pcm, std::stop_token);
 
-// Receives every channel and group after its fader for the mix frames that start at `first`, warm-up included.
+// Receives every channel and group for the mix frames that start at `first`, warm-up included: after its fader in
+// `outputs` and before its inserts in `sources`, as MixScratch describes them.
 struct ChannelObserver {
     std::span<StereoBlock> outputs{};
     std::function<void(std::uint64_t first, std::size_t frames)> block{};
+    std::span<StereoBlock> sources{};
 };
 // Asked at `end` and after each later block: whether the sound still has to be followed, up to `ring_end`.
 using StillRinging = std::function<bool()>;

@@ -973,10 +973,16 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         return static_cast<float>(std::min<std::size_t>(ramp.elapsed + sample, ramp.duration)) /
                static_cast<float>(ramp.duration);
     };
-    for (auto& output : work.outputs) {
-        std::ranges::fill(output.left, 0.0f);
-        std::ranges::fill(output.right, 0.0f);
-    }
+    for (const auto captured : {work.outputs, work.sources})
+        for (auto& signal : captured) {
+            std::ranges::fill(signal.left, 0.0f);
+            std::ranges::fill(signal.right, 0.0f);
+        }
+    const auto capture = [](std::span<StereoBlock> into, std::size_t node, std::span<const float> a, std::span<const float> b) {
+        if (node >= into.size()) return;
+        std::ranges::copy(a, into[node].left.begin());
+        std::ranges::copy(b, into[node].right.begin());
+    };
     // Hands a channel's signal to the effects that listen to it. `level` is its fader at a sample.
     const auto feed_keys = [&](std::size_t node, std::span<const float> a, std::span<const float> b, const auto& level) {
         for (auto& key : mix.keys) {
@@ -1026,7 +1032,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         const bool wide = !plugin && std::ranges::binary_search(plan.stereo_channels, channel);
         const bool stereo = plugin || audio || wide;
         const bool delayed = route.output_line != no_delay_line || route.send_line != no_delay_line;
-        if (!stereo && !delayed && !route.tapped && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) return;
+        if (!stereo && !delayed && !route.tapped && work.sources.empty() && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) return;
         auto mono = std::span(work.mono).first(left.size());
         std::ranges::fill(mono, 0.0f);
         auto other = stereo ? std::span(work.right).first(left.size()) : mono;
@@ -1084,6 +1090,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             other = std::span(work.right).first(left.size());
             std::ranges::copy(mono, other.begin());
         }
+        capture(work.sources, channel, mono, other);
         if constexpr (Profiled) record(profile->track_node[channel], track_t0, true);
         for (std::size_t stage_idx = 0; stage_idx < route.chain.size(); ++stage_idx) {
             const auto stage_t0 = now();
@@ -1173,6 +1180,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         const auto& group = mix.groups[index];
         auto a = std::span(work.buses[index].left).first(left.size());
         auto b = std::span(work.buses[index].right).first(right.size());
+        capture(work.sources, mix.routes.size() + index, a, b);
         for (std::size_t stage_idx = 0; stage_idx < group.chain.size(); ++stage_idx) {
             const auto stage_t0 = now();
             apply(group.chain[stage_idx], a, b);
@@ -1201,10 +1209,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             peak.right = std::max(peak.right, std::abs(b[j]));
         }
         if (watched && group.id.value == watched) tap->other.write(a, b);
-        if (mix.routes.size() + index < work.outputs.size()) {
-            std::ranges::copy(a, work.outputs[mix.routes.size() + index].left.begin());
-            std::ranges::copy(b, work.outputs[mix.routes.size() + index].right.begin());
-        }
+        capture(work.outputs, mix.routes.size() + index, a, b);
         if (group.output_line != no_delay_line) lines[group.output_line].process(a, b);
         for (std::size_t j = 0; j < left.size(); ++j) {
             left[j] += a[j];
@@ -1227,6 +1232,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             else if (std::ranges::binary_search(active, static_cast<std::uint16_t>(node))) play_track(static_cast<std::uint16_t>(node));
         }
     }
+    capture(work.sources, mix.routes.size() + mix.groups.size(), left, right);
     for (std::size_t stage_idx = 0; stage_idx < mix.master_chain.size(); ++stage_idx) {
         const auto stage_t0 = now();
         apply(mix.master_chain[stage_idx], left, right);
@@ -1242,6 +1248,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         left[i] *= gain;
         right[i] *= gain;
     }
+    capture(work.outputs, mix.routes.size() + mix.groups.size(), left, right);
     if (!timing_valid) {
         // ADR-031: a processor whose latency changed misaligns every compensated edge. Suppress the block.
         std::ranges::fill(left, 0.0f);

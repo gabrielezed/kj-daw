@@ -16,7 +16,6 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr std::size_t wave_buffer_bytes = 64 * 1024;
-constexpr std::uint64_t export_asset_bytes = 256 * 1024 * 1024;
 
 unsigned sample_bytes(WaveSamples samples) {
     return samples == WaveSamples::pcm16 ? 2 : samples == WaveSamples::pcm24 ? 3 : 4;
@@ -202,7 +201,7 @@ AssetBytes check_asset_budget(const Project& project, std::stop_token stop) {
             bytes.decoded += asset.content->samples().size_bytes();
             bytes.encoded += asset.content->encoded().size_bytes();
         }
-        if (bytes.decoded + bytes.encoded > export_asset_bytes)
+        if (bytes.decoded + bytes.encoded > project_audio_bytes)
             throw Error(ErrorCode::limit, "Export exceeds the 256 MiB project audio resource limit");
     }
     return bytes;

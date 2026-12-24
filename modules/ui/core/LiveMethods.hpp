@@ -23,7 +23,7 @@
 namespace kj::ui::live_methods {
 using juce::var;
 inline constexpr int page_limit = 128;
-inline constexpr std::size_t batch_limit = 64;
+inline constexpr std::size_t batch_limit = 64, max_bounce_items = 128;
 
 inline var object(std::initializer_list<std::pair<const char*, var>> fields) {
     const juce::DynamicObject::Ptr output(new juce::DynamicObject());
@@ -44,7 +44,8 @@ enum Method {
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
-    analysis_submit, analysis_tracks, analysis_asset, analysis_fit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
+    analysis_submit, analysis_tracks, analysis_asset, analysis_fit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release,
+    bounce_submit, bounce_list, bounce_status, bounce_cancel
 };
 
 inline constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
@@ -161,10 +162,15 @@ inline constexpr struct MethodInfo {
     {"analysis.status", "audio.analyze", "jobId"},
     {"analysis.result", "audio.analyze", "jobId"},
     {"analysis.cancel", "audio.analyze", "jobId"},
-    {"analysis.release", "audio.analyze", "jobId"}
+    {"analysis.release", "audio.analyze", "jobId"},
+    // RENDER-001 (ADR-075): a channel becomes an asset of this project. Also needs project.write.
+    {"bounce.submit", "audio.render", "baseRevision channelId \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [itemId,...] [beforeEffects] [cutTail] [assetOnly] [muteOriginal]"},
+    {"bounce.list", "audio.render", ""},
+    {"bounce.status", "audio.render", "jobId"},
+    {"bounce.cancel", "audio.render", "jobId"}
 };
 
-static_assert(std::size(methods) == analysis_release + 1);
+static_assert(std::size(methods) == bounce_cancel + 1);
 
 // Descriptors follow header order. Keep the legacy parameter strings for older clients.
 inline var field(const char* name, const char* type, bool optional = false) {
@@ -208,6 +214,7 @@ inline var field(const char* name, const char* type, bool optional = false) {
         out.setProperty("choices", scope_list(~0u));
     }
     if (key == "stems") out.setProperty("maxItems", int(listening_max_stems));
+    if (key == "items") out.setProperty("maxItems", int(max_bounce_items));
     if (key == "tracks") out.setProperty("maxItems", int(listening_table_max_rows));
     if (key == "barsPerSection") {
         bounds(0, 1000);
@@ -349,6 +356,16 @@ inline juce::Array<var> method_fields(Method method) {
         tempo.getDynamicObject()->setProperty("maximum", int(max_tempo));
         return {base, field("regionId", "id"), tempo, field("tracks", "ids", true)};
     }
+    case bounce_submit: {
+        // An empty name follows the name of the channel.
+        auto name = field("name", "string");
+        name.getDynamicObject()->setProperty("default", "");
+        return {base, field("channelId", "id"), name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
+            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
+            field("items", "ids", true), field("beforeEffects", "flag", true), field("cutTail", "flag", true),
+            field("assetOnly", "flag", true), field("muteOriginal", "flag", true)};
+    }
+    case bounce_status: case bounce_cancel: return {field("jobId", "digest")};
     default:
         if ((method >= render_status && method <= render_release) || (method >= analysis_status && method <= analysis_release))
             return {field("jobId", "digest")};
@@ -367,7 +384,7 @@ inline var methods_for(unsigned scopes, std::size_t first, std::size_t end = std
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
         if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
         if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
-        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset || index == analysis_fit) entry.getDynamicObject()->setProperty("sequence", "audio");
+        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset || index == analysis_fit || index == bounce_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
             entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
                 {"minimum", 0}, {"maximum", tick_value({max_tick})}}));
