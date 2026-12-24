@@ -63,7 +63,9 @@ target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio
     juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats
 )
 if(WIN32)
-    target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
+    target_sources(kj-desktop PRIVATE
+        "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
+        "${PROJECT_SOURCE_DIR}/modules/ui/core/WindowsNotifier.cpp")
     if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|amd64|x86_64")
         add_library(kj_vst3_adapter OBJECT
             "${PROJECT_SOURCE_DIR}/providers/vst3/host.cpp"
@@ -200,7 +202,8 @@ if(BUILD_TESTING)
             "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Opening.cpp"
             "${PROJECT_SOURCE_DIR}/modules/ui/workspace/Workspace.cpp"
             "${PROJECT_SOURCE_DIR}/tests/providers/desktop.cpp"
-            "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp")
+            "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
+            "${PROJECT_SOURCE_DIR}/modules/ui/core/WindowsNotifier.cpp")
         target_include_directories(kj-provider-test-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
         target_compile_definitions(kj-provider-test-desktop PRIVATE JUCE_ASIO=${KJ_JUCE_ASIO} JUCE_JACK=${KJ_JUCE_JACK} JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
         target_link_libraries(kj-provider-test-desktop PRIVATE kj_api kj_platform kj_persistence kj_media kj_audio
