@@ -122,10 +122,38 @@ public:
     void process(ProcessorContext ctx, std::span<const ProcessorEvent> events,
                  std::span<float> left, std::span<float> right) noexcept override {
         drain_live_parameters();
-        engine_.process(ctx, events, left, right);
+        const auto points = ctx.parameters;
+        if (points.empty()) {
+            engine_.process(ctx, events, left, right);
+            return;
+        }
+        // Splitting a block does not change the engine's output, so each group of points starts a part of its own.
+        const std::uint64_t first = ctx.frame;
+        std::size_t begin = 0, point = 0, event = 0;
+        while (begin < left.size()) {
+            bool changed = false;
+            for (; point < points.size() && points[point].offset <= begin; ++point) changed |= apply_point(points[point]);
+            if (changed) engine_.set_patch_live(patch_, static_cast<std::uint32_t>(parameter_point_frames));
+            const auto end = point < points.size() ? std::min<std::size_t>(points[point].offset, left.size()) : left.size();
+            auto last = event;
+            while (last < events.size() && events[last].offset < end) ++last;
+            ctx.frame = first + begin;
+            engine_.process(ctx, events.subspan(event, last - event), left.subspan(begin, end - begin),
+                            right.subspan(begin, end - begin), begin);
+            event = last;
+            begin = end;
+        }
     }
 
 private:
+    bool apply_point(const ProcessorParameter& point) noexcept {
+        const auto desc = parameter_descriptors();
+        if (point.index >= parameter_count || point.index == amp_release_index_ || desc[point.index].kind != ParameterKind::continuous ||
+            !std::isfinite(point.value)) return false;
+        apply_parameter(patch_, point.index, std::clamp(point.value, desc[point.index].minimum, desc[point.index].maximum));
+        return true;
+    }
+
     void drain_live_parameters() noexcept {
         if ((dirty_mask_[0].load(std::memory_order_relaxed) |
              dirty_mask_[1].load(std::memory_order_relaxed)) == 0u) {
@@ -226,6 +254,7 @@ const InstrumentProvider& wave_synth() {
         false,
         {},
         nullptr,
+        true,
         true,
     };
     return provider;

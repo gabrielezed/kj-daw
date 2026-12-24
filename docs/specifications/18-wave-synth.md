@@ -1,6 +1,6 @@
 # Wave Synth
 
-**Status: INST-003, round 1 + G4 user waves + MIDI controls implemented** (work packages A1, G1 to G4, A2 and MIDI controls in section 14). Live continuity, live knobs, exact automation, patches, optimization and the panel remain open. Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
+**Status: INST-003, implemented except the panel (G6) and the SIMD optimization (A3)** (section 14). The patches await owner listening. Owner direction of December 22, 2026: a general-purpose polyphonic synthesizer, not an emulation, with three oscillators, at least 16 notes, custom waveforms and an extremely CPU-efficient implementation.
 
 Working identity: type `kj.wave-synth`, name "Wave Synth". The name can change at any time. The type ID is saved in projects, so it is fixed when package G1 merges. Poly Synth (`kj.poly-synth`) stays unchanged and existing projects keep their sound.
 
@@ -31,7 +31,7 @@ Consequences to design for:
 
 ## 3. Host gaps
 
-These limits are in the host, not in the synth. Without H2, H3 and H4 the instrument would work but feel broken.
+These limits are in the host, not in the synth. Without H2, H3 and H4 the instrument would work but feel broken. All are resolved: H3, H5 and H6 by [ADR-064](../decisions/0064-instruments-edited-in-place.md), H4 by [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) and [ADR-065](../decisions/0065-instrument-automation-points.md). The table keeps the findings.
 
 | ID | Finding | Evidence | Required change |
 | --- | --- | --- | --- |
@@ -372,10 +372,10 @@ public:
 | **G4** User waves | Gemini | Opaque state (`KJWS` v1), 1–8 waves (256 points or 128 harmonics), section 10 operations (`wave-set-points`, `wave-set-harmonics`, `wave-set-phases`, `wave-copy`, `wave-set-count`, `wave-points`, `wave-harmonics`), table rebuild in `prepare()`, fuzz & aliasing tests | G2, owner listening | An agent can draw, read back, undo and render a wave | Done |
 | **MIDI controls** | Gemini | Pitch bend (`bend-range`), sustain pedal (CC 64 + host sustain release tail), volume (CC 7), expression (CC 11), mod wheel (CC 1) and pressure matrix sources, split-invariant ramping | A2 | Bend within 1 ct, 10,000 random note/pedal events, splitting & excerpt/export tail pass | Done |
 | **H2** Scales | Claude | Descriptor `scale`, knob taper, discovery and quantities: done by [ADR-053](../decisions/0053-device-parameters-in-real-units.md), with `quadratic` for detune and times | PR #110 merged | Cutoff knob and API agree at every point | Done |
-| **H3 + H5** Continuity | Gemini | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes | Pending |
+| **H3 + H5** Continuity | Claude | Section 9 continuity, in-place edits, 64 retained tracks | PR #110 merged | Editing a note or turning a knob while playing never cuts other notes | Done by [ADR-064](../decisions/0064-instruments-edited-in-place.md) |
 | **H4a** Automation model | Gemini | Target type, format migration, commands, reads, diff, combination, arrangement lanes | H2 | Old projects open unchanged; lanes survive every workflow | Done by [ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md) |
-| **H4b** Automation delivery | Gemini | Resolved indices, 32-frame points, fallback for other processors. Today lanes arrive once per host block | H4a, A2 | A cutoff sweep is identical for every block size | Pending |
-| **G5** Patches, H6 | Gemini | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening | Pending |
+| **H4b** Automation delivery | Claude | Resolved indices, 32-frame points, fallback for other processors. | H4a, A2 | A cutoff sweep is identical for every block size | Done by [ADR-065](../decisions/0065-instrument-automation-points.md) |
+| **G5** Patches, H6 | Claude | 16 patches, `load-patch`, live knob drags | A2, H3 | Owner listening | Implemented, listening open |
 | **A3** Optimization | Gemini | SSE2 replacement of `kernels.hpp`, profile B0 to B6 on Linux and MSVC | A2, G4 | Budgets met on MSVC, or the miss is explained with a profile | Pending |
 | **G6** Panel | Gemini | Section 13 | G5 accepted | Screenshots at 100, 150 and 200 % | Pending |
 

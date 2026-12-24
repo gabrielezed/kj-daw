@@ -30,14 +30,28 @@ High carrier/modulator frequencies with non-sinusoidal waveforms and high PM ind
 
 ## Programmatic workflow
 
-Assign the instrument with `devices.assign-instrument TRACK "kj.wave-synth"` and configure any subset of its 111 parameters with `devices.set-parameter` in physical units (Hz, ms, st, ct, %, dB, deg; percentage levels convert internally as `(percent / 100)²`). Edit custom user waves via `devices.invoke` (`wave-set-points`, `wave-set-harmonics`, `wave-set-phases`, `wave-copy`, `wave-set-count`) and inspect them via `devices.query` / `kj-headless device-query` (`wave-points`, `wave-harmonics`). Table building removes DC, normalizes peak amplitude, turns silent or constant waves into exact silence, and runs in `prepare()` only. Discovery (`discover-routing` / `kj_discover_operations`) publishes every parameter's description, group, choices, `activeWhen` conditions, `automatable` status, `scale` and provider operations. Preview, commit, candidate render, undo/redo and save/reopen work identically to other native instruments.
+Assign the instrument with `devices.assign-instrument TRACK "kj.wave-synth"` and configure any subset of its 111 parameters with `devices.set-parameter` in physical units (Hz, ms, st, ct, %, dB, deg; percentage levels convert internally as `(percent / 100)²`). Edit custom user waves via `devices.invoke` (`wave-set-points`, `wave-set-harmonics`, `wave-set-phases`, `wave-copy`, `wave-set-count`, `load-patch`) and inspect them via `devices.query` / `kj-headless device-query` (`wave-points`, `wave-harmonics`). Table building removes DC, normalizes peak amplitude, turns silent or constant waves into exact silence, and runs in `prepare()` only. Discovery (`discover-routing` / `kj_discover_operations`) publishes every parameter's description, group, choices, `activeWhen` conditions, `automatable` status, `scale` and provider operations. Preview, commit, candidate render, undo/redo and save/reopen work identically to other native instruments.
 
 See `tests/fixtures/wave-synth-showcase.kj` for a four-track arrangement (Bass, Pad, Pluck and Lead) built entirely through public operations.
 
+## Factory patches
+
+`devices.invoke TRACK "load-patch" "patch=i:N"` replaces all parameters and waves in one undo step. In the desktop, **Load Patch** in the instrument editor does the same. Automation lanes of the track stay and keep driving their parameters. The names are the choices of the operation in discovery. A typical phrase of each measures −22 LUFS within 1 LU, and six notes at velocity 100 stay below −3 dBTP.
+
+| N | Bass | N | Lead | N | Pad | N | Keys and plucks |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | Round Bass | 4 | Silk Lead | 8 | Warm Pad | 12 | Soft Keys |
+| 1 | Wide Bass | 5 | Bright Lead | 9 | Drift Pad | 13 | Drawbar Keys |
+| 2 | Rubber Bass | 6 | Reed Lead | 10 | Breath Pad | 14 | Short Pluck |
+| 3 | Talking Bass | 7 | Wire Lead | 11 | Glass Pad | 15 | Wooden Bars |
+
+The mod wheel changes the character of every patch. Basses and all leads but Bright Lead are Mono or Legato.
+
+## Editing and automation during playback
+
+- Note and parameter edits do not stop other sounding notes. A knob is heard while it moves and makes one commit on release ([ADR-064](../decisions/0064-instruments-edited-in-place.md)). `amp-release`, edited waves and a loaded patch with other waves start a new instance, which ends the sounding notes.
+- Lanes drive every continuous parameter except the releases, with one point every 32 frames, so the result does not depend on the audio block ([ADR-065](../decisions/0065-instrument-automation-points.md)).
+
 ## Current limits
 
-- Editing a note while playing restarts the retained instrument and cuts sounding notes (H3).
-- Turning a knob in the desktop generic editor is heard on release (H6).
-- Lanes drive every continuous parameter except the releases, once per host block (H4b).
-- At most 16 tracks can host retained instruments simultaneously (H5).
-- Factory patches (`load-patch`, G5), dedicated desktop panel (G6) and SSE2 optimization (A3) remain open.
+- The dedicated desktop panel (G6) and SSE2 optimization (A3) remain open.

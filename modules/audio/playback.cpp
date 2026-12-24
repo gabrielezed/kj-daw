@@ -87,14 +87,15 @@ bool keeps_automation(const MixPlan& mix, const Project& project, const Processo
         for (const auto& group : project.groups) if (group.id.value == owner) return &group.automation;
         return nullptr;
     };
-    return std::ranges::all_of(mix.parameters, [&](const ParameterAutomation& driven) {
+    const auto kept = [&](const ParameterAutomation& driven) {
         if (only && driven.lane != only) return true;
         const auto* lanes = automation(driven.lane->owner);
         return lanes && std::ranges::any_of(*lanes, [&](const Automation& lane) {
             return lane.slot == driven.lane->slot &&
                    (lane.slot.value ? std::string_view(lane.parameter) : instrument_parameter(lane)) == driven.parameter;
         });
-    });
+    };
+    return std::ranges::all_of(mix.parameters, kept) && std::ranges::all_of(mix.points, kept);
 }
 
 bool uses_processor_effects(const Project& project, const DeviceCatalog& devices) {
@@ -706,7 +707,8 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     }
     compensate(mix, pool);
     // Processor parameters follow the arrangement position their stage hears.
-    const auto drive = [&](ProcessorLane& device, std::string_view parameter, const Automation& lane, unsigned schema) -> ParameterAutomation& {
+    const auto drive = [&](std::vector<ParameterAutomation>& into, ProcessorLane& device, std::string_view parameter,
+                           const Automation& lane, unsigned schema) -> ParameterAutomation& {
         ParameterAutomation driven{&device, std::string(parameter), resolve_curve(plan, lane)};
         const auto range = std::ranges::find(device.automation_ranges, parameter, &ProcessorLane::AutomationRange::parameter);
         if (range == device.automation_ranges.end()) {
@@ -723,7 +725,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
                                                                            static_cast<double>(value) / automation_units));
             }
         }
-        return mix.parameters.emplace_back(std::move(driven));
+        return into.emplace_back(std::move(driven));
     };
     const auto parameters = [&](std::uint64_t owner, const std::vector<Automation>& lanes, const std::vector<Insert>& inserts,
                                 const std::vector<EffectStage>& stages) {
@@ -734,7 +736,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             });
             if (stage == stages.end()) continue; // Bypassed or unavailable.
             const auto insert = std::ranges::find(inserts, lane.slot, &Insert::id);
-            drive(*stage->lane, lane.parameter, lane, insert == inserts.end() ? stage->lane->schema : insert->state.schema)
+            drive(mix.parameters, *stage->lane, lane.parameter, lane, insert == inserts.end() ? stage->lane->schema : insert->state.schema)
                 .upstream = stage->upstream;
         }
     };
@@ -742,9 +744,16 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         // A running instrument plays ahead of the mix by its own latency.
         const auto track = std::ranges::find(project.tracks, plan.tracks[item.channel], &Track::id);
         if (track == project.tracks.end()) continue;
-        for (const auto& lane : track->automation)
-            if (const auto id = instrument_parameter(lane); !id.empty())
-                drive(*item.lane, id, lane, track->instrument.schema).ahead = item.lane->latency;
+        const auto& timed = item.lane->timed_parameters;
+        const auto first = mix.points.size();
+        for (const auto& lane : track->automation) {
+            const auto id = instrument_parameter(lane);
+            if (id.empty()) continue;
+            if (timed.empty()) drive(mix.parameters, *item.lane, id, lane, track->instrument.schema).ahead = item.lane->latency;
+            else if (const auto found = std::ranges::find(timed, id); found != timed.end())
+                drive(mix.points, *item.lane, id, lane, track->instrument.schema).index = static_cast<unsigned>(found - timed.begin());
+        }
+        std::ranges::sort(std::span(mix.points).subspan(first), {}, &ParameterAutomation::index);
     }
     for (std::size_t i = 0; i < mix.routes.size(); ++i) {
         const auto track = std::ranges::find(project.tracks, plan.tracks[i], &Track::id);
@@ -1015,7 +1024,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         if (plugin) {
             std::ranges::fill(other, 0.0f);
             const auto count = static_cast<std::size_t>(last - first);
-            if (!process_track(plan, *processor, first, mono.first(count), other.first(count), work))
+            if (!process_track(plan, *processor, mix.points, first, mono.first(count), other.first(count), work))
                 timing_valid = false;
         }
         if (audio) {

@@ -46,53 +46,17 @@ class Engine {
 public:
     void prepare(unsigned rate, std::span<const WaveTables> waves);
     void set_patch(const Patch& patch) noexcept;
-    void set_patch_live(const Patch& patch) noexcept;
+    // Level, cutoff and pan reach their new values after `ramp_frames`, or after 5 ms when it is zero.
+    void set_patch_live(const Patch& patch, std::uint32_t ramp_frames = 0) noexcept;
     void reset() noexcept;
+    // Event offsets count from `event_base` frames before the block.
     void process(const ProcessorContext& ctx, std::span<const ProcessorEvent> events,
-                 std::span<float> left, std::span<float> right) noexcept;
+                 std::span<float> left, std::span<float> right, std::size_t event_base = 0) noexcept;
 
     std::size_t active_voices() const noexcept { return active_count_; }
     static kernels::SvfCoeffs compute_svf_coeffs(FilterType type, float cutoff_hz, float q, unsigned rate) noexcept;
 
 private:
-    struct SmoothParam {
-        float current{0.0f};
-        float target{0.0f};
-        float step{0.0f};
-        std::uint32_t remaining{0};
-
-        void snap(float v) noexcept {
-            current = v;
-            target = v;
-            step = 0.0f;
-            remaining = 0;
-        }
-
-        void ramp_to(float next, std::uint32_t frames) noexcept {
-            target = next;
-            if (frames == 0u || current == next) {
-                current = next;
-                step = 0.0f;
-                remaining = 0;
-            } else {
-                step = (next - current) / static_cast<float>(frames);
-                remaining = frames;
-            }
-        }
-
-        void advance(std::uint32_t frames) noexcept {
-            if (remaining == 0u) return;
-            if (frames >= remaining) {
-                current = target;
-                step = 0.0f;
-                remaining = 0;
-            } else {
-                current += step * static_cast<float>(frames);
-                remaining -= frames;
-            }
-        }
-    };
-
     struct CompiledOsc {
         bool enabled{false};
         WaveShape wave{WaveShape::saw};
@@ -245,6 +209,8 @@ private:
             duration = 0;
         }
 
+        bool active() const noexcept { return duration > 0u; }
+
         float value() const noexcept {
             if (duration == 0u || elapsed >= duration) return target;
             const float t = static_cast<float>(elapsed) / static_cast<float>(duration);
@@ -297,9 +263,9 @@ private:
     }
 
     // 5 ms knob smoothing (section 9)
-    SmoothParam smooth_output_gain_{};
-    SmoothParam smooth_cutoff_hz_{};
-    std::array<SmoothParam, osc_count> smooth_osc_pan_{};
+    ControlRamp smooth_output_gain_{};
+    ControlRamp smooth_cutoff_hz_{};
+    std::array<ControlRamp, osc_count> smooth_osc_pan_{};
 
     // MIDI controls (pitch bend [-1..+1], volume/expression (v/127)^2, mod wheel [0..1], pressure [0..1])
     ControlRamp ctrl_bend_{0.0f, 0.0f, 0, 0};

@@ -66,8 +66,8 @@ struct StartupExit : Error {
     DWORD exit_code;
 };
 
-// Bound live children to the processor domain's capacity, so isolation admits every graph
-// that domain accepts. Reservations span construction, publication, overlap with retiring
+// Bound live children below the processor domain's capacity: a process costs far more than a
+// native device (ADR-064). Reservations span construction, publication, overlap with retiring
 // graphs, offline jobs and teardown. Each job caps its own commit. Before each launch the
 // system must also have one full job ceiling of commit left.
 class Reservation {

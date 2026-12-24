@@ -5,6 +5,7 @@
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
 #include <wave_synth/engine.hpp>
+#include <wave_synth/patches.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -599,6 +600,44 @@ TEST_CASE("Wave Synth phase modulation does not depend on what the stack held", 
     const auto clean_ctrl = render_ctrl(false);
     CHECK(std::ranges::any_of(clean_ctrl, [](float x) { return x != 0.0f; }));
     CHECK((clean_ctrl == render_ctrl(true)));
+
+    // Every factory patch, with automation points inside the blocks. Points that no lane can send change nothing.
+    const auto index_of = [&](std::string_view id) {
+        return static_cast<unsigned>(std::ranges::find(provider.parameters, id, &ParameterDescriptor::id) - provider.parameters.begin());
+    };
+    const std::array driven{index_of("osc1-pan"), index_of("pm-2-1"), index_of("filter-cutoff"), index_of("level")};
+    for (const auto& patch : factory_patches()) {
+        INFO("patch " << std::string(patch.name));
+        const auto patch_state = factory_patch_state(catalog.defaults(provider.id), patch);
+        const auto render_points = [&](bool dirty_stack, bool invalid) {
+            auto processor = provider.create_processor(patch_state, {48000, 256, 2, true});
+            processor->prepare({});
+            processor->activate();
+            std::vector<float> left(2048), right(2048);
+            for (std::size_t at = 0; at < left.size(); at += 64) {
+                std::vector<ProcessorEvent> events;
+                if (at == 0) events.push_back({0, 48, 110, 1, true});
+                if (at == 512) events.push_back({40, 55, 90, 2, true});
+                const auto step = static_cast<double>(at) / 2048;
+                std::vector<ProcessorParameter> points;
+                for (const unsigned offset : {0u, 32u}) {
+                    if (invalid) points.push_back({offset, 5000, 1.0});
+                    const std::array values{100 * step - 50, 40 * step, 300 + 4000 * step, -12 - 6 * step};
+                    for (std::size_t i = 0; i < driven.size(); ++i) points.push_back({offset, driven[i], values[i]});
+                    if (invalid) points.push_back({offset, index_of("filter-resonance"), std::numeric_limits<double>::quiet_NaN()});
+                    if (invalid) points.push_back({offset, index_of("amp-release"), 9000.0});
+                }
+                if (dirty_stack) dirty();
+                processor->process({at, Tick{0}, 120000, 4, 4, false, {}, nullptr, {}, {}, points}, events,
+                                   std::span(left).subspan(at, 64), std::span(right).subspan(at, 64));
+            }
+            return left;
+        };
+        const auto clean_points = render_points(false, false);
+        CHECK(std::ranges::any_of(clean_points, [](float x) { return x != 0.0f; }));
+        CHECK((clean_points == render_points(true, false)));
+        CHECK((clean_points == render_points(false, true)));
+    }
 }
 
 TEST_CASE("Wave Synth deliver() accepts all 110 parameters, rejects amp-release, smooths clicks and handles 2 writers",

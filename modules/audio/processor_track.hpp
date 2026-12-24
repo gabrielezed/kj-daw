@@ -39,6 +39,8 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     lane->schema = provider.schema;
     lane->migrate_automation = provider.migrate_automation;
     lane->in_place = provider.in_place_changes;
+    if (provider.timed_parameters)
+        for (const auto& parameter : provider.parameters) lane->timed_parameters.emplace_back(parameter.id);
     for (const auto& parameter : provider.parameters)
         if (parameter.scale != ParameterScale::normalized)
             lane->automation_ranges.push_back({std::string(parameter.id), parameter.scale, parameter.minimum, parameter.maximum});
@@ -378,7 +380,28 @@ std::size_t carry_notes(ProcessorLane& lane, const ProcessorTrack& track, std::u
     return ended;
 }
 
-bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::uint64_t first,
+// Writes the points of the lanes that fall into a part of a block (ADR-065). `start` adds one at its first frame, for a
+// device that begins there. A value that the device already has is left out.
+std::size_t automation_points(std::span<const ParameterAutomation> lanes, std::uint64_t frame, std::size_t count, bool start,
+                              std::span<ProcessorParameter> points) noexcept {
+    std::size_t written = 0;
+    const auto write = [&](std::uint64_t at, bool always) {
+        for (const auto& lane : lanes) {
+            const auto position = std::clamp(lane.curve.at(at), 0.0f, 1.0f);
+            if ((position == lane.delivered && !always) || written == points.size()) continue;
+            lane.delivered = position;
+            points[written++] = {static_cast<unsigned>(at - frame), lane.index,
+                                 std::clamp(scale_value(lane.scale, lane.minimum, lane.maximum, position), lane.minimum, lane.maximum)};
+        }
+    };
+    if (start) write(frame, true);
+    for (auto at = (frame + parameter_point_frames - 1) / parameter_point_frames * parameter_point_frames; at < frame + count;
+         at += parameter_point_frames)
+        if (!start || at != frame) write(at, false);
+    return written;
+}
+
+bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::span<const ParameterAutomation> automation, std::uint64_t first,
                    std::span<float> left, std::span<float> right, MixScratch& work) noexcept {
     auto& lane = *track.lane;
     if (lane.block_muted || !lane.instance) {
@@ -387,6 +410,10 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
         return true;
     }
     const PlanClock clock(plan.timing);
+    // The lanes of one device lie next to each other.
+    const auto begin = std::ranges::find(automation, &lane, &ParameterAutomation::lane);
+    const auto lanes = std::span(begin, std::find_if(begin, automation.end(), [&](const auto& item) { return item.lane != &lane; }));
+    bool started = false;   // The next part is the first that the device plays from here.
     std::size_t chased = 0; // Events already at the front of the scratch list.
     const auto run = [&](std::uint64_t frame, std::span<float> l, std::span<float> r) {
         auto event = std::ranges::lower_bound(track.events, frame, {}, &ProcessorTrack::Event::frame);
@@ -403,9 +430,11 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
                 if (event->message.kind != ProcessorEventKind::note) lane.sent_controls.set(control_of(event->message));
                 work.events[n++].offset = static_cast<unsigned>(event->frame - frame);
             }
+            const auto points = automation_points(lanes, frame, count, std::exchange(started, false), work.parameters);
             const auto position = plan.timing.tick({frame});
             lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
-                                    musical.meter.denominator, plan.looping, work.deadline, &clock},
+                                    musical.meter.denominator, plan.looping, work.deadline, &clock, {}, {},
+                                    std::span<const ProcessorParameter>(work.parameters).first(points)},
                                    std::span(work.events).first(n), l.first(count), r.first(count));
             frame += count;
             l = l.subspan(count);
@@ -436,6 +465,7 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
         lane.primed_version = version;
         lane.instance->reset();
         lane.held_count = 0;
+        started = true;
         chase(first);
         if (lane.latency) {
             std::array<float, playback_block> discard_l{}, discard_r{};

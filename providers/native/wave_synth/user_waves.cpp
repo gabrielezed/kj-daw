@@ -1,3 +1,4 @@
+#include "patches.hpp"
 #include "user_waves.hpp"
 
 #include <algorithm>
@@ -434,7 +435,7 @@ std::vector<DeviceParameter> op_wave_harmonics(const DeviceOperationContext& ctx
     return results;
 }
 
-constexpr std::array operations{
+const std::array operations{
     DeviceOperation{
         "wave-set-points",
         "Set Wave Points",
@@ -518,6 +519,19 @@ constexpr std::array operations{
         false,
         nullptr,
         op_wave_harmonics,
+    },
+    DeviceOperation{
+        "load-patch",
+        "Load Patch",
+        "Replaces all parameters and user waves with a factory patch",
+        DeviceOperationKind::mutation,
+        load_patch_arguments(),
+        {},
+        {},
+        false,
+        load_patch,
+        nullptr,
+        true,
     },
 };
 

@@ -112,7 +112,8 @@ class DeviceHosting {
         return lane.monitor == binding.health && lane.owner == binding.owner && lane.slot == binding.slot;
     }
     static bool automated(const MixPlan& mix, const ProcessorLane* lane, std::string_view parameter) {
-        return std::ranges::any_of(mix.parameters, [&](const auto& driven) { return driven.lane == lane && driven.parameter == parameter; });
+        const auto drives = [&](const ParameterAutomation& driven) { return driven.lane == lane && driven.parameter == parameter; };
+        return std::ranges::any_of(mix.parameters, drives) || std::ranges::any_of(mix.points, drives);
     }
     Slot* editable(std::uint64_t track) {
         const auto found = std::ranges::find_if(slots, [&](const Slot& b) { return b.in_place && b.owner == track && !b.slot.value; });

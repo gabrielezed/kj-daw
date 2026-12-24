@@ -273,6 +273,13 @@ struct ProcessorEvent {
     bool on;
     ProcessorEventKind kind{};
 };
+// A value of an automation lane at a frame of the block (ADR-065). `index` is the position in the provider's parameters.
+struct ProcessorParameter {
+    unsigned offset, index;
+    double value;
+};
+// Lanes send a point at every multiple of this many frames of the arrangement, so results do not depend on host blocks.
+inline constexpr std::uint64_t parameter_point_frames = 32;
 // The project's tempo map in frames of the running configuration. Real-time safe.
 struct MusicalClock {
     virtual std::uint64_t frame(Tick) const noexcept = 0; // Frame of the tick, rounded down.
@@ -293,6 +300,8 @@ struct ProcessorContext {
     // The signal that drives the detector of a `key_input` effect, aligned with its input and of equal
     // length. Empty when the effect listens to itself.
     std::span<const float> key_left{}, key_right{};
+    // Only for instruments with `timed_parameters`: ordered by offset, then index. Apply a point before the events at its offset.
+    std::span<const ProcessorParameter> parameters{};
 };
 
 // The factory restores configuration. Only reset and process are real-time operations.
@@ -428,6 +437,9 @@ struct InstrumentProvider {
     // notes do not depend on ProcessorEvent::occurrence (ADR-064). The host then edits it in place: a parameter commit
     // goes to the running instance, and a new schedule at the same position keeps the notes that did not change.
     bool in_place_changes{};
+    // A retained instrument that reads automation from ProcessorContext::parameters (ADR-065). The host then sends the
+    // points of its lanes with the block instead of calling deliver() once per block.
+    bool timed_parameters{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,
