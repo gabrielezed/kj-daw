@@ -48,6 +48,7 @@ set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
     "${PROJECT_SOURCE_DIR}/apps/desktop/panels.cpp"
     "${PROJECT_SOURCE_DIR}/providers/native/compressor/panel/compressor_panel.cpp"
+    "${PROJECT_SOURCE_DIR}/providers/native/equalizer/panel/equalizer_panel.cpp"
     "${PROJECT_SOURCE_DIR}/providers/native/limiter/panel/limiter_panel.cpp"
     "${PROJECT_SOURCE_DIR}/providers/native/wave_synth/panel/wave_panel.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"

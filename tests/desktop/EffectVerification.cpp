@@ -184,6 +184,145 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         }
         theme.apply(dark);
         close_fx_editor();
+
+        // MIX-006 (#174): the equalizer panel. Its curve is a second way to the same parameters.
+        state.commit({RemoveInsert{track.value, limiter}, AddInsert{track.value, "kj.eq", 0}, AddTrack{"Bass"}});
+        const auto eq = find_insert(track.value, state.view.project->tracks.front().inserts.back().id)->id;
+        ready();
+        show_fx_editor(track.value, eq);
+        require(fx_controls != nullptr, "The equalizer editor did not open");
+        auto& third = *fx_controls;
+        require(control<juce::Component>(third, "EQ panel") != nullptr, "The equalizer has no dedicated panel");
+        const auto setting = [&](std::string_view parameter) {
+            return std::visit([](auto item) { return static_cast<double>(item); },
+                              *device_value(state.devices.effective_effect(find_insert(track.value, eq)->state), parameter));
+        };
+        const auto check_visible = [&](const juce::String& prefix) {
+            for (const auto& parameter : state.devices.processor_effect("kj.eq")->parameters) {
+                const auto name = juce::String(std::string(parameter.label));
+                if (name.startsWith("Band ") != prefix.isNotEmpty() || !name.startsWith(prefix)) continue;
+                auto* found = control<juce::Component>(third, name);
+                require(found && found->isVisible() && found->getWidth() >= 24 && found->getHeight() >= 20 &&
+                            third.getLocalBounds().contains(third.getLocalArea(found->getParentComponent(), found->getBounds())),
+                        "An equalizer parameter has no control: " + std::string(parameter.id));
+            }
+        };
+        check_visible({});
+        for (int band = 1; band <= 16; ++band) {
+            auto* tab = control<juce::Button>(third, "Band " + juce::String(band));
+            require(tab != nullptr, "A band has no tab");
+            tab->onClick();
+            check_visible("Band " + juce::String(band) + " ");
+        }
+        auto* curve = control<juce::Component>(third, "Equalizer curve");
+        require(curve != nullptr, "The equalizer has no curve");
+        const auto mouse = [&](juce::Point<float> at, juce::Point<float> from, juce::ModifierKeys keys, bool moved) {
+            const auto time = juce::Time::getCurrentTime();
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at, keys, 0, 0, 0, 0, 0, curve, curve, time, from, time, 1, moved);
+        };
+        const auto left_button = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
+        // The screen spans 10 Hz to 30 kHz, and 12 dB in both directions.
+        const auto spot = [&](double frequency, double gain) {
+            const auto half = static_cast<float>(curve->getHeight() - 24) / 2;
+            return juce::Point<float>(static_cast<float>(std::log(frequency / 10) / std::log(3'000.) * curve->getWidth()), half - static_cast<float>(gain / 12) * (half - 10));
+        };
+        const auto drag = [&](juce::Point<float> from, juce::Point<float> to, juce::ModifierKeys keys, const std::function<void()>& between = {}) {
+            curve->mouseDown(mouse(from, from, keys, false));
+            curve->mouseDrag(mouse(from + (to - from) / 2, from, keys, true));
+            curve->mouseDrag(mouse(to, from, keys, true));
+            if (between) between();
+            curve->mouseUp(mouse(to, from, keys, true));
+            ready();
+        };
+        transport.seek({});
+        play(30);
+        const auto flat = play(100);
+        auto edits = state.view.revision;
+        curve->mouseDoubleClick(mouse(spot(1'000, 6), spot(1'000, 6), left_button, false));
+        ready();
+        require(state.view.revision == edits + 1 && setting("b1-on") == 1 && setting("b1-shape") == 0 && std::abs(setting("b1-frequency") - 1'000) < 20 &&
+                    std::abs(setting("b1-gain") - 6) < 0.1, "A double-click did not add one band");
+        curve->mouseDoubleClick(mouse(spot(15, 3), spot(15, 3), left_button, false));
+        curve->mouseDoubleClick(mouse(spot(14'000, -3), spot(14'000, -3), left_button, false));
+        ready();
+        require(setting("b2-shape") == 3 && setting("b3-shape") == 2, "The ends of the curve did not suggest a cut and a shelf");
+
+        // A point moves two parameters. The movement is heard, its release is one revision and one undo step.
+        edits = state.view.revision;
+        drag(spot(1'000, 6), spot(200, 11), left_button, [&] {
+            auto* knob = control<DeviceKnob>(third, "Band 1 Frequency");
+            require(knob && std::abs(knob->getValue() - 200) < 8, "The knob does not follow the point");
+            play(10);
+            require(play(100) > flat * 1.3f && state.view.revision == edits, "A moving point was not heard before its release");
+        });
+        require(state.view.revision == edits + 1 && std::abs(setting("b1-frequency") - 200) < 8 && std::abs(setting("b1-gain") - 11) < 0.2, "A moved point did not commit once");
+        dispatch(undo);
+        refresh_fx();
+        ready();
+        require(std::abs(setting("b1-frequency") - 1'000) < 20 && std::abs(setting("b1-gain") - 6) < 0.1, "Undo did not take back the whole movement");
+        const juce::ModifierKeys with_alt(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier);
+        drag(spot(1'000, 6), spot(1'000, -3), with_alt);
+        require(std::abs(setting("b1-range") + 9) < 0.1 && std::abs(setting("b1-gain") - 6) < 0.1, "An Alt-drag did not set the range");
+        // Several bands move together, in one step. Escape takes a movement back.
+        const juce::ModifierKeys with_shift(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier);
+        const auto shelf = setting("b3-gain");
+        curve->mouseDown(mouse(spot(14'000, -3), spot(14'000, -3), with_shift, false));
+        curve->mouseUp(mouse(spot(14'000, -3), spot(14'000, -3), with_shift, false));
+        edits = state.view.revision;
+        drag(spot(1'000, 6), spot(1'000, 4), left_button);
+        require(state.view.revision == edits + 1 && std::abs(setting("b1-gain") - 4) < 0.1 && std::abs(setting("b3-gain") - shelf + 2) < 0.1, "Two bands did not move together");
+        drag(spot(1'000, 4), spot(3'000, 8), left_button, [&] { curve->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)); });
+        require(state.view.revision == edits + 1 && std::abs(setting("b1-gain") - 4) < 0.1, "Escape did not take back a movement");
+        juce::MouseWheelDetails turn{0, 0.5f, false, false, false};
+        curve->mouseWheelMove(mouse(spot(1'000, 4), spot(1'000, 4), {}, false), turn);
+        curve->mouseWheelMove(mouse(spot(1'000, 4), spot(1'000, 4), {}, false), turn);
+        require(state.view.revision == edits + 1, "A turn of the wheel committed too early");
+        for (int i = 0; i < 40 && state.view.revision == edits + 1; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            juce::Timer::callPendingTimersSynchronously();
+        }
+        ready();
+        require(state.view.revision == edits + 2 && setting("b1-q") > 2, "The wheel did not change Q in one step");
+
+        // Listening to one band changes no project. The key and the compared channel reach the screen.
+        auto* alone = control<LampButton>(third, "Solo band");
+        require(alone != nullptr, "The solo lamp is missing");
+        alone->onClick();
+        require(alone->getToggleState() && state.view.revision == edits + 2 && transport.listening(track.value, eq).size() == 1, "Solo is not a listening control");
+        alone->onClick();
+        require(transport.listening(track.value, eq).empty(), "Solo did not end");
+        auto* compare = control<juce::ComboBox>(third, "Compare with a channel");
+        require(compare && compare->getNumItems() == 2 && compare->getItemText(1) == "Bass", "The other channel is not offered");
+        compare->setSelectedItemIndex(1, juce::sendNotificationSync);
+        require(transport.effect_tap().channel.load() == state.view.project->tracks.back().id.value, "The other channel is not watched");
+
+        // A picture of a real setting.
+        state.commit({SetInsertParameter{track.value, eq, "b1-threshold", -50.0}, SetInsertParameter{track.value, eq, "b4-on", true},
+                      SetInsertParameter{track.value, eq, "b4-frequency", 260.0}, SetInsertParameter{track.value, eq, "b4-gain", -5.0},
+                      SetInsertParameter{track.value, eq, "b4-q", 2.0}, SetInsertParameter{track.value, eq, "b5-on", true},
+                      SetInsertParameter{track.value, eq, "b5-frequency", 4'500.0}, SetInsertParameter{track.value, eq, "b5-gain", 5.0},
+                      SetInsertParameter{track.value, eq, "b5-placement", std::int32_t{4}}});
+        refresh_fx();
+        ready();
+        control<juce::Button>(third, "Band 1")->onClick();
+        transport.seek({});
+        for (int i = 0; i < 40; ++i) {
+            play(4);
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            juce::Timer::callPendingTimersSynchronously();
+        }
+        for (const bool darker : {false, true}) {
+            theme.apply(darker);
+            third.sendLookAndFeelChange();
+            capture(darker ? "eq-dark" : "eq-light", 2, third);
+        }
+        theme.apply(dark);
+        edits = state.view.revision;
+        control<juce::Button>(third, "Remove band")->onClick();
+        ready();
+        require(state.view.revision == edits + 1 && setting("b1-on") == 0 && setting("b1-gain") == 0, "Remove did not reset the band");
+        close_fx_editor();
+        require(transport.effect_tap().channel.load() == 0, "Closing the editor kept the other channel");
         transport.stop();
         std::cout << "PASS live effect panel\n";
         return true;

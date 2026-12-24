@@ -12,21 +12,43 @@ class EffectEditor final : public juce::Component {
 public:
     using Write = std::function<void(StepBank::Changes)>;
 
+    // What only an editor with a running effect can offer to its panel.
+    struct Links {
+        std::function<void(std::vector<DeviceInvocation>)> invoke;
+        std::function<void(std::string_view, const ParameterValue&)> listen;
+        std::function<std::vector<DeviceParameter>()> listening;
+        std::function<std::vector<DevicePanelHost::Channel>()> channels;
+        std::function<void(std::uint64_t)> watch;
+    };
+
     // `write_key` commits `inserts.set-key` for an effect with a key input.
     // An effect with a dedicated panel shows that instead of the generic controls.
     EffectEditor(Theme& appearance, const InstrumentProvider& source, Write writer, std::function<void(InsertKey)> write_key,
-                 const DevicePanels* dedicated = nullptr, std::function<void(std::string_view, const ParameterValue&)> listen = {},
-                 std::function<std::vector<DeviceParameter>()> listening = {})
+                 const DevicePanels* dedicated = nullptr, Links links = {})
         : theme(appearance), provider(source), write(std::move(writer)), panels(appearance) {
         setTitle(juce::String(std::string(provider.name)) + " controls");
         addAndMakeVisible(panels);
         if (provider.key_input) key = std::make_unique<KeyPanel>(theme, std::move(write_key));
         if (dedicated)
-            panel = dedicated->make({theme, provider, [this](std::string_view parameter, ControlLook look) -> juce::Component& {
-                const auto found = std::ranges::find(provider.parameters, parameter, &ParameterDescriptor::id);
-                jassert(found != provider.parameters.end());
-                return *add_field(*found, look).control.component;
-            }, {}, key.get(), std::move(listen), std::move(listening)});
+            panel = dedicated->make({
+                .theme = theme,
+                .provider = provider,
+                .control = [this](std::string_view parameter, ControlLook look) -> juce::Component& {
+                    const auto found = std::ranges::find(provider.parameters, parameter, &ParameterDescriptor::id);
+                    jassert(found != provider.parameters.end());
+                    return *add_field(*found, look).control.component;
+                },
+                .invoke = std::move(links.invoke),
+                .preview = [this](const StepBank::Changes& changes) { preview(changes); },
+                .write = [this](StepBank::Changes changes) {
+                    write(std::move(changes));
+                    if (hear) hear({}, nullptr);
+                },
+                .key = key.get(),
+                .listen = std::move(links.listen),
+                .listening = std::move(links.listening),
+                .channels = std::move(links.channels),
+                .watch = std::move(links.watch)});
         if (panel) {
             panels.addAndMakeVisible(*panel);
             resize();
@@ -75,6 +97,9 @@ public:
     }
 
     void measured(std::span<const ReadingFeed::Values> entries) { if (panel) panel->measured(entries); }
+    void heard(std::size_t signal, std::span<const float> left, std::span<const float> right, unsigned rate) {
+        if (panel) panel->heard(signal, left, right, rate);
+    }
 
     void resized() override {
         panels.setBounds(getLocalBounds().reduced(10));
@@ -146,6 +171,11 @@ private:
         if (auto* tip = dynamic_cast<juce::SettableTooltipClient*>(field.control.component.get()))
             tip->setTooltip(juce::String(std::string(descriptor.description)));
         return field;
+    }
+    void preview(const StepBank::Changes& changes) {
+        if (!provider.in_place_changes || !hear) return;
+        if (changes.empty()) hear({}, nullptr);
+        for (const auto& [id, value] : changes) hear(id, &value);
     }
     using Bank = std::pair<juce::String, std::unique_ptr<StepBank>>;
     // A pattern that shows more or fewer steps changes the size of the panel.

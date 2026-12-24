@@ -243,6 +243,19 @@ TEST_CASE("Processor inserts keep validated state, persist and process tracks an
     tap->slot.store(0);
     mix_stereo(plan, mix, 16, left, right, *scratch, {}, {}, tap.get());
     CHECK(tap->read(tap_left, tap_right) == 0);
+
+    // ADR-070: it can also watch one channel after its fader.
+    for (const auto channel : {reopened.tracks[0].id.value, reopened.groups[0].id.value}) {
+        tap->channel.store(channel);
+        mix_stereo(plan, mix, 0, left, right, *scratch, {}, {}, tap.get());
+        REQUIRE(tap->other.read(tap_left, tap_right) == left.size());
+        CHECK(tap_left[3] == 0.0f);
+        CHECK(tap_right[3] > 0.01f);
+    }
+    CHECK(std::abs(tap_right[3] - right[3]) < 1e-6f); // The group is all that the master plays.
+    tap->channel.store(0);
+    mix_stereo(plan, mix, 0, left, right, *scratch, {}, {}, tap.get());
+    CHECK(tap->other.read(tap_left, tap_right) == 0);
 }
 
 TEST_CASE("The master bus keeps its own insert chain at channel zero", "[contract][audio][persistence]") {

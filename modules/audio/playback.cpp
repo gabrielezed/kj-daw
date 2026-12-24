@@ -809,7 +809,7 @@ float master_level(const MixPlan& mix, const LevelPreview& preview) noexcept {
     return preview.target == LevelPreview::Target::master ? linear_gain(preview.value) : mix.master;
 }
 
-void EffectTap::write(std::span<const float> l, std::span<const float> r) noexcept {
+void AudioTap::write(std::span<const float> l, std::span<const float> r) noexcept {
     const auto start = head.load(std::memory_order_relaxed);
     if (capacity - (start - tail.load(std::memory_order_acquire)) < l.size()) return;
     for (std::size_t i = 0; i < l.size(); ++i) {
@@ -819,7 +819,7 @@ void EffectTap::write(std::span<const float> l, std::span<const float> r) noexce
     head.store(start + l.size(), std::memory_order_release);
 }
 
-std::size_t EffectTap::read(std::span<float> l, std::span<float> r) noexcept {
+std::size_t AudioTap::read(std::span<float> l, std::span<float> r) noexcept {
     const auto start = tail.load(std::memory_order_relaxed);
     const auto count = std::min({head.load(std::memory_order_acquire) - start, l.size(), r.size()});
     for (std::size_t i = 0; i < count; ++i) {
@@ -943,6 +943,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
     std::sort(work.active.begin(), work.active.begin() + channels);
     channels = static_cast<std::size_t>(std::unique(work.active.begin(), work.active.begin() + channels) - work.active.begin());
     const auto monitored = tap ? tap->slot.load(std::memory_order_relaxed) : 0;
+    const auto watched = tap ? tap->channel.load(std::memory_order_relaxed) : 0;
     for (auto& key : mix.keys) {
         std::ranges::fill(key.audio.left, 0.0f);
         std::ranges::fill(key.audio.right, 0.0f);
@@ -1093,6 +1094,16 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 return StereoLevel{level.left * lane.left, level.right * lane.right};
             });
         }
+        if (watched && plan.tracks[channel].value == watched) {
+            // The edges are free here: they are only filled below.
+            auto shown_left = std::span(work.edge_left).first(mono.size()), shown_right = std::span(work.edge_right).first(mono.size());
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                const auto fader = fader_at(j);
+                shown_left[j] = mono[j] * fader.left;
+                shown_right[j] = other[j] * fader.right;
+            }
+            tap->other.write(shown_left, shown_right);
+        }
         if (channel < work.outputs.size())
             for (std::size_t j = 0; j < mono.size(); ++j) {
                 const auto fader = fader_at(j);
@@ -1183,6 +1194,7 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
             peak.left = std::max(peak.left, std::abs(a[j]));
             peak.right = std::max(peak.right, std::abs(b[j]));
         }
+        if (watched && group.id.value == watched) tap->other.write(a, b);
         if (mix.routes.size() + index < work.outputs.size()) {
             std::ranges::copy(a, work.outputs[mix.routes.size() + index].left.begin());
             std::ranges::copy(b, work.outputs[mix.routes.size() + index].right.begin());

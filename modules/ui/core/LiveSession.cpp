@@ -1944,14 +1944,26 @@ juce::var LiveSession::dispatch(Request& r) {
         juce::Array<var> measured;
         for (const auto& lane : r.offset ? std::span<const std::shared_ptr<ProcessorLane>>{} : transport.effect_lanes()) {
             const auto values = Transport::recent_readings(*lane);
-            const auto* insert = values ? DeviceHosting::find_insert(project, lane->owner, lane->slot) : nullptr;
+            const auto spectra = transport.spectra(*lane);
+            const auto* insert = values || !spectra.empty() ? DeviceHosting::find_insert(project, lane->owner, lane->slot) : nullptr;
             const auto* provider = insert ? state.devices.processor_effect(insert->type) : nullptr;
             if (!provider) continue;
             auto named = object({});
-            for (std::size_t i = 0; i < provider->readings.size(); ++i)
+            for (std::size_t i = 0; values && i < provider->readings.size(); ++i)
                 named.getDynamicObject()->setProperty(juce::Identifier(juce::String(std::string(provider->readings[i].id))), (*values)[i]);
-            measured.add(object({{"channelId", number(lane->owner)}, {"slotId", number(lane->slot.value)},
-                                 {"type", juce::String(insert->type)}, {"readings", named}}));
+            auto entry = object({{"channelId", number(lane->owner)}, {"slotId", number(lane->slot.value)},
+                                 {"type", juce::String(insert->type)}, {"readings", named}});
+            if (!spectra.empty()) {
+                // ADR-070: third-octave levels in dBFS from 20 Hz to 20 kHz.
+                auto shown = object({});
+                for (std::size_t i = 0; i < std::min(spectra.size(), provider->signals.size()); ++i) {
+                    juce::Array<var> levels;
+                    for (const auto level : spectra[i]) levels.add(std::round(level * 10) / 10.0);
+                    shown.getDynamicObject()->setProperty(juce::Identifier(juce::String(std::string(provider->signals[i].id))), levels);
+                }
+                entry.getDynamicObject()->setProperty("spectra", shown);
+            }
+            measured.add(entry);
         }
         if (!r.offset) result.getDynamicObject()->setProperty("effects", measured);
         result.getDynamicObject()->setProperty("generation", number(transport.observation().generation));

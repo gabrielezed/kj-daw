@@ -4,10 +4,12 @@
 #include <kj/render.hpp>
 #include "DeviceHosting.hpp"
 #include <kj/session.hpp>
+#include <kj/spectrum.hpp>
 #include <kj/transport_state.hpp>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <memory>
 #include <numbers>
@@ -171,6 +173,23 @@ public:
     std::span<const std::shared_ptr<ProcessorLane>> effect_lanes() const {
         return current && current->schedule ? std::span<const std::shared_ptr<ProcessorLane>>(current->schedule->effect_lanes)
                                             : std::span<const std::shared_ptr<ProcessorLane>>{};
+    }
+    // ADR-070: the third-octave levels of each signal of a running effect over its last frames, about a sixth of a second at 48 kHz.
+    // Empty while the effect does not run or has no signals.
+    std::vector<std::array<float, third_octave_count>> spectra(const ProcessorLane& lane) const {
+        std::vector<std::array<float, third_octave_count>> found;
+        const auto* sounds = lane.instance ? lane.instance->signals() : nullptr;
+        if (!sounds) return found;
+        // Half of the ring, so the audio thread does not overtake the copy.
+        Spectrum spectrum(sounds->rate(), static_cast<unsigned>(std::bit_width(sounds->depth())) - 2);
+        std::vector<float> left(spectrum.frames()), right(spectrum.frames());
+        for (std::size_t signal = 0; signal < sounds->signals(); ++signal) {
+            const auto written = sounds->written();
+            if (written < left.size() || !sounds->read(signal, written - left.size(), left, right)) return {};
+            spectrum.measure(left, right);
+            found.push_back(third_octaves(spectrum));
+        }
+        return found;
     }
     // The largest values of the last tenth of a second. Empty while the effect does not run or measures nothing.
     static std::optional<ReadingFeed::Values> recent_readings(const ProcessorLane& lane) {
