@@ -21,6 +21,7 @@ Edit > Settings (Ctrl+,) opens one window for the preferences of this computer. 
 | Section | Settings |
 | --- | --- |
 | Audio | System, device, channels, rate and buffer, also from Audio > Audio Settings. Choices wait for Apply, because opening a device stops playback. If the device does not open, KJ returns to the previous one and shows the reason. The defaults follow the system's default device. |
+| Plug-ins | Folders searched for VST3 plug-ins, with their state, rescan and scan report, also from Track > Plug-ins. It has no defaults to restore. |
 | Appearance | Theme and workspace layout. Its defaults are the dark theme and the panels of the first start. |
 | Editing | Snap, typing keyboard and previews that follow automation. |
 
@@ -60,6 +61,6 @@ The mixer bank starts with the Master strip, which has its own FX chain. Track s
 
 KJ keeps one entry on the taskbar and in Alt+Tab, like REAPER. FX chains, plug-in editors, Render and Settings float over the main window: they stay above it, minimise with it and have no taskbar or Alt+Tab entry. Original plug-in windows follow the main window independently. An unresponsive window can remain visible until explicitly discarded. The instrument panel and FX row each show an editor LED separate from audio Restart. Click it to focus, reopen after failure or confirm discard when unresponsive. Alerts and dialogs remain attached, and menus and pop-ups are temporary. The Channel Rack stays inside the workspace.
 
-Plug-ins need no approval ([ADR-030](../decisions/0030-automatic-plugin-discovery.md)). KJ scans for them at startup and lists them in Add FX, Track Instrument and the Channel Rack; a plug-in loads when first chosen or when an opened project uses it. Track > Plug-ins offers Rescan Plug-ins, Add Plug-in Folder and Scan Report. Progress and results appear in the status bar.
+Plug-ins need no approval ([ADR-030](../decisions/0030-automatic-plugin-discovery.md)). KJ scans for them at startup and lists them in Add FX, Track Instrument and the Channel Rack; a plug-in loads when first chosen or when an opened project uses it. Track > Plug-ins offers Plug-in Folders, Rescan Plug-ins and Scan Report. Plug-in Folders lists the standard locations and the added folders, each with a lamp, its plug-in count or its problem. Added folders can be changed and removed. Progress and results appear in the status bar.
 
 A borderless splash opens first, centered on the display, with the KJ mark, the version, the current step and an LED progress row. It has no minimum time. It closes when the main window can be used, or earlier when KJ has to ask about recovery or read-only access or report an error. Child processes, scans, verification modes and `--build-info` never show it. Reading a project and starting its plug-ins run on workers. File > Open shows the same steps in a modal panel over the workspace. Until the project is ready, editing, playback and live requests wait. A plug-in that a later scan finds loads in the background. The status bar names plug-ins that failed, and the tracks and channels whose plug-ins were not found.

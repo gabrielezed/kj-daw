@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- #171: **Edit > Settings** (Ctrl+,) gathers audio, appearance and editing preferences in one window, with a search and defaults for each section. Audio choices now wait for **Apply**, and a device that does not open brings the previous one back. "Default channels" is stereo again after a mono output. A damaged value in the settings file no longer changes the others.
+- #171: **Edit > Settings** (Ctrl+,) gathers audio, plug-in, appearance and editing preferences in one window, with a search and defaults for each section. Audio choices now wait for **Apply**, and a device that does not open brings the previous one back. "Default channels" is stereo again after a mono output. A damaged value in the settings file no longer changes the others.
+
+- #128: **Track > Plug-ins > Plug-in Folders** opens the Plug-ins section of Settings, which lists every folder searched for VST3 plug-ins, with how many it holds. Added folders can be changed or removed, and no file on the disk is touched. A missing or oversized folder is named and no longer stops the others. The list survives a lost scan cache, and folders added before are kept ([reference](docs/engineering/vst3-instruments.md#plug-in-folders)).
 
 - #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
 

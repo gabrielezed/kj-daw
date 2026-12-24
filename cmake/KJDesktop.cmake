@@ -118,6 +118,11 @@ if(WIN32)
                 "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
                 "${CMAKE_BINARY_DIR}/vst3-verification")
             set_tests_properties(vst3-effect-workflow PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 65)
+            add_test(NAME vst3-folders-workflow COMMAND kj-desktop --verify-vst3-folders
+                "${CMAKE_BINARY_DIR}/kj-vst3-abi-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Instrument.vst3"
+                "${CMAKE_BINARY_DIR}/kj-vst3-effect-fixture_artefacts/$<CONFIG>/VST3/KJ ABI Effect.vst3"
+                "${CMAKE_BINARY_DIR}/vst3-verification")
+            set_tests_properties(vst3-folders-workflow PROPERTIES LABELS "desktop;integration;vst3" TIMEOUT 120)
             target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/vst3/isolation_probe.cpp")
             target_sources(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/tests/vst3/editor_probe.cpp")
             add_test(NAME vst3-editor-isolation COMMAND kj-desktop --verify-isolation

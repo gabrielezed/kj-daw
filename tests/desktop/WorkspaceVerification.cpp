@@ -1,5 +1,6 @@
 #include "workspace/Workspace.hpp"
 #include "workspace/AudioSettings.hpp"
+#include "workspace/PluginSettings.hpp"
 
 #include <utility>
 #include <iostream>
@@ -2483,6 +2484,51 @@ bool Workspace::verify(const juce::File& folder) {
             require(image(*render_panel, run.getChildFile("render-muted.png"), 2.0f), "Cannot capture the muted warning");
             render_panel = nullptr;
             render_view.reset();
+        }
+        {
+            // #128: the plug-in folders are listed with their state and edited through the host.
+            using State = PluginFolder::State;
+            const auto user = plugin_host;
+            std::vector<PluginFolder> folders{{"C:\\Program Files\\Common Files\\VST3", {}, true, State::found, 41},
+                {"C:\\Users\\Musician\\AppData\\Local\\Programs\\Common\\VST3", "Not found", true, State::missing, 0},
+                {"D:\\Plug-ins\\Synths", {}, false, State::found, 12},
+                {"E:\\Studio disk\\VST3", "Not found. It may be renamed, moved or on a disconnected drive", false, State::missing, 0},
+                {"D:\\Archive", "Only partly searched: over 65,536 files. Choose a smaller folder", false, State::incomplete, 7}};
+            PluginHost fake;
+            fake.rescan = fake.show_report = [] {};
+            fake.folders.list = [&folders] { return folders; };
+            fake.folders.add = [](const juce::File&) { throw Error(ErrorCode::conflict, "KJ already searches this folder"); };
+            fake.folders.remove = [&folders](const juce::String& path) {
+                std::erase_if(folders, [&](const auto& item) { return item.path == path; });
+            };
+            set_plugin_host(std::move(fake));
+            dispatch(plugin_folders);
+            require(settings_panel && settings_panel->current().getName() == "Plug-ins", "Plug-in Folders did not open its section");
+            auto* folders_panel = &dynamic_cast<PluginSettings&>(settings_panel->current()).folders;
+            require(!control<juce::Button>(*settings_panel, "Restore Defaults")->isVisible(), "The folder list offers defaults");
+            require(control<juce::Button>(*folders_panel, "Remove " + folders[2].path) &&
+                    !control<juce::Button>(*folders_panel, "Remove " + folders[0].path), "Only added folders can be removed");
+            const bool was_dark = dark;
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*settings_panel,
+                              run.getChildFile(shade ? "plugin-folders-dark.png" : "plugin-folders-light.png"), 2.0f),
+                        "Cannot capture Plug-in Folders");
+            }
+            dark = was_dark;
+            change_theme();
+            const auto status_text = [folders_panel] { return control<juce::Component>(*folders_panel, "Plug-in folder status")->getDescription(); };
+            require(status_text() == "2 folders need attention", "Folders with problems were not counted");
+            folders_panel->add(run);
+            require(status_text().contains("already"), "A refused folder gave no reason");
+            const auto removed = folders[3].path;
+            folders_panel->remove(removed);
+            require(folders.size() == 4 && !control<juce::Button>(*folders_panel, "Remove " + removed) &&
+                    status_text() == "1 folder needs attention", "Removing a folder did not update the list");
+            settings_panel = nullptr;
+            settings_window.reset();
+            set_plugin_host(user);
         }
         folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants, settings window with staged audio choices and damaged settings files. Artifacts: " + run.getFileName());
         return true;

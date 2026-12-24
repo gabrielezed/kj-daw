@@ -1,6 +1,7 @@
 #include "Workspace.hpp"
 #include "AudioImport.hpp"
 #include "AudioSettings.hpp"
+#include "PluginSettings.hpp"
 #include "../core/FloatingWindow.hpp"
 #include "../core/Paths.hpp"
 #include "../core/Preferences.hpp"
@@ -1035,8 +1036,8 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(add_child, "Add Subtrack...    Ctrl+Shift+T", state.selection.track.value != 0);
         if (plugin_host.rescan) {
             juce::PopupMenu plugins;
+            plugins.addItem(plugin_folders, "Plug-in Folders...");
             plugins.addItem(rescan_plugins, "Rescan Plug-ins");
-            plugins.addItem(add_plugin_folder, "Add Plug-in Folder...");
             plugins.addItem(plugin_report, "Scan Report...");
             m.addSubMenu("Plug-ins", plugins);
         }
@@ -1230,7 +1231,7 @@ void Workspace::dispatch(int action) {
                 .withMessage(build_details()).withButton("Close").withAssociatedComponent(this), [](int) {});
         }
         else if (action == rescan_plugins) rescan_project_plugins();
-        else if (action == add_plugin_folder && plugin_host.add_folder) plugin_host.add_folder();
+        else if (action == plugin_folders && plugin_host.folders.list) show_settings("Plug-ins");
         else if (action == plugin_report && plugin_host.show_report) plugin_host.show_report();
         else if (action == split_items) split_at_playhead();
         else if (action == save || action == save_as) save_action(action == save_as);
@@ -2965,6 +2966,12 @@ void Workspace::show_settings(const juce::String& section) {
     };
     std::vector<std::unique_ptr<SettingsSection>> pages;
     pages.push_back(std::make_unique<AudioSettings>(theme, transport, [this] { remember_audio_device(); }));
+    if (plugin_host.folders.list) {
+        auto page = std::make_unique<PluginSettings>(theme, plugin_host.folders);
+        page->folders.rescan = [this] { rescan_project_plugins(); };
+        page->folders.show_report = plugin_host.show_report;
+        pages.push_back(std::move(page));
+    }
     pages.push_back(std::make_unique<AppearanceSettings>(theme, AppearanceSettings::Link{
         [this] { return dark; }, [this] { return layout_choice.getSelectedId(); },
         [this](bool value) { set_dark(value); },

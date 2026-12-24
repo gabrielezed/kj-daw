@@ -202,7 +202,7 @@ private:
 // The sections on the left, the open one on the right, and a search that lists single settings by name.
 class SettingsPanel final : public juce::Component, private juce::ListBoxModel {
 public:
-    static constexpr int panel_width = 800, panel_height = 470, least_width = 780, least_height = 260;
+    static constexpr int panel_width = 800, panel_height = 490, least_width = 780, least_height = 260;
 
     SettingsPanel(Theme& appearance, std::vector<std::unique_ptr<SettingsSection>> pages)
         : theme(appearance), sections(std::move(pages)) {

@@ -11,6 +11,7 @@
 #include "Mixer.hpp"
 #include "FxChain.hpp"
 #include "AssetLibrary.hpp"
+#include "PluginFolders.hpp"
 #include "RenderPanel.hpp"
 #include "SettingsPanel.hpp"
 #include "Versions.hpp"
@@ -33,7 +34,7 @@ enum Action {
     pattern_library, duplicate_linked, make_unique,
     conductor_view, tempo_at_playhead, meter_at_playhead, instrument_view,
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
-    mixer_dock, layout_producer, layout_engineer, go_start, go_end, add_plugin_folder, plugin_report,
+    mixer_dock, layout_producer, layout_engineer, go_start, go_end, plugin_folders, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
@@ -99,7 +100,8 @@ public:
     // offered plug-ins load when first chosen or when the open project needs them.
     struct PluginHost {
         DeviceOffers offers;
-        std::function<void()> rescan, add_folder, show_report;
+        PluginFolderHost folders;
+        std::function<void()> rescan, show_report;
     };
     void set_plugin_host(PluginHost);
     // Dedicated device panels. They must outlive the workspace.
