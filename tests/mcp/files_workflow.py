@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+import subprocess
+import sys
 import tempfile
 import wave
 from contextlib import AsyncExitStack
@@ -153,6 +155,29 @@ async def run(args):
             assert second["peakDbfs"] <= second["truePeakDbtp"] + 0.01 and second["integratedLufs"] < 0, second
             with wave.open(str(outputs / "Drop A 2.wav"), "rb") as audio:
                 assert (audio.getnchannels(), audio.getsampwidth()) == (2, 3) and audio.getnframes() == int(second["frameCount"])
+            # ADR-069: Allow All from one confirmation. Later requests of this client complete without another answer.
+            assert (await tool_status(client))["confirmationRequired"] is True
+            await exported(await confirmed("allow-all-export", "export_wav", base=base, name="Drop A", section="Drop A"))
+            assert (await tool_status(client))["confirmationRequired"] is False
+            fourth = await exported(await tool("export_wav", base=base, name="Drop A", section="Drop A"))
+            assert fourth["fileName"] == "Drop A 4.wav", fourth
+            unasked = await tool("project_save_as", base=base, name="Glass")
+            assert unasked["state"] == "completed" and unasked["fileName"] == "Glass 2.kj", unasked
+            assert (outputs / "Glass.kj").read_bytes() == kept, "An unasked save replaced a file"
+            await tool("project_save_as", base="999", name="Glass", error="conflict")
+            await tool("project_save_as", base=base, name="../Glass", error="invalid")
+            # The permissions stay those granted at connection.
+            assert "transport.control" not in (await tool_status(client))["permissions"]
+            await step(directory, "outlive-grant", app)
+            assert (await tool_status(client))["state"] == "authorized"
+            exited_request(endpoint)
+            await step(directory, "exited-client", app)
+            # Revoke All Access ends it, and a new connection asks again.
+            await step(directory, "ask-again", app)
+            assert (await tool_status(client))["state"] == "revoked"
+            await invoke(client, "connect", endpoint=endpoint, scopes=["project.read", "project.save", "audio.export"])
+            await step(directory, "pair-again", app)
+            assert (await tool_status(client))["confirmationRequired"] is True
             # A cancellation in KJ reaches the agent through the request itself or through its status.
             cancelled = asyncio.create_task(client.call_tool("kj_export_wav", {
                 "session": session, "base": base, "name": "Cancelled", "sample_rate_hz": 96000}))
@@ -162,12 +187,38 @@ async def run(args):
                 assert reply.structured_content["error"]["code"] == "cancelled", reply
             else:
                 await exported(reply.structured_content, error="cancelled")
-            assert sorted(path.name for path in outputs.glob("*.wav")) == ["Drop A 2.wav", "Drop A.wav"]
+            assert sorted(path.name for path in outputs.glob("*.wav")) == [
+                "Drop A 2.wav", "Drop A 3.wav", "Drop A 4.wav", "Drop A.wav"]
 
             await step(directory, "reopen", app)
             await step(directory, "done", app)
         assert app.wait(timeout=5) == 0
     print(f"PASS: confirmed save, export and named sections through MCP ({directory})")
+
+
+def exited_request(endpoint):
+    """Ask for access from a process that exits before the musician answers."""
+    script = '''
+import json, struct, sys, time
+def connect():
+    for attempt in range(200):
+        try:
+            return open("\\\\\\\\.\\\\pipe\\\\" + sys.argv[1], "r+b", buffering=0)
+        except OSError:  # The single pipe instance is busy between two requests.
+            time.sleep(0.05)
+    raise SystemExit("The KJ endpoint stayed busy")
+def ask(*words):
+    with connect() as pipe:
+        frame = " ".join(("KJ-LIVE", "1", "1") + words).encode()
+        pipe.write(struct.pack("<I", len(frame)) + frame)
+        size, body = struct.unpack("<I", pipe.read(4))[0], b""
+        while len(body) < size:
+            body += pipe.read(size - len(body))
+        pipe.write(b"\\0")
+    return json.loads(body)["result"]
+ask("session.request", ask("session.hello", "-", "-")["session"], "-", '"Exited client"')
+'''
+    subprocess.run([sys.executable, "-I", "-c", script, endpoint], check=True, timeout=20)
 
 
 async def tool_status(client):

@@ -27,4 +27,21 @@ private:
     std::unique_ptr<Server> server;
 };
 
+// Follows one local process. The open handle keeps Windows from giving its PID to another process.
+class ProcessWatch {
+public:
+    // Null when the process is gone or cannot be observed.
+    static std::shared_ptr<const ProcessWatch> open(std::uint32_t pid);
+    ~ProcessWatch();
+
+    ProcessWatch(const ProcessWatch&) = delete;
+    ProcessWatch& operator=(const ProcessWatch&) = delete;
+
+    bool running() const;
+
+private:
+    explicit ProcessWatch(void* process) : handle(process) {}
+    void* handle;
+};
+
 } // namespace kj::platform

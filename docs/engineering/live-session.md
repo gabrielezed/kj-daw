@@ -13,7 +13,7 @@ $endpoint = Get-KjLiveEndpoint | Select-Object -First 1   # Choose the intended 
 $kj = Request-KjLiveAccess -Endpoint $endpoint -Label 'Velocity study'
 ```
 
-In KJ choose **Session → Review Connection Request → Read and Edit**. Use **Read Only** if you only want queries. Verify that the name and PID are the ones you expected. Run this in the same shell after approval:
+In KJ choose **Session → Review Connection Request → Read and Edit**. Use **Read Only** if you only want queries. **Allow All in This Session** also grants every permission and stops later confirmations, until the project closes or this shell exits. Verify that the name and PID are the ones you expected. Run this in the same shell after approval:
 
 ```powershell
 $description = (Invoke-KjLive @kj -Method session.describe).result
