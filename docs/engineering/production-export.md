@@ -17,14 +17,14 @@ kj-headless render song.kj song.wav --stereo --format pcm24 --dither --tail trim
 | --- | --- |
 | `--format` | `pcm16` (default), `pcm24` or `float32`. Float files keep samples above full scale. |
 | `--dither` | Triangular dither with a fixed seed, for integer formats. Equal settings give equal files. |
-| `--tail` | `auto` (default) keeps the tail of the whole arrangement and cuts a range at its end. `full` lets what sounds at the end finish. `trim` ends the file 250 ms after the last sample above the threshold, also when that lies before the end of the range. `cut` ends at the range or arrangement end. |
+| `--tail` | `auto` (default) keeps the tail of the whole arrangement and cuts a range at its end. `full` lets what sounds at the end finish. `trim` ends the file 250 ms after the last sample above the threshold, also when that lies before the end of the range. `cut` ends at the range or arrangement end. Effects that ring for more than ten seconds are followed until they fade, up to 60 seconds ([ADR-070](../decisions/0070-audible-effect-tails.md)). |
 | `--silence-db` | Trim threshold from -96 to -48 dBFS, -80 by default. |
 | `--loudness` | Adds true peak and integrated loudness to `--report`. |
 | `--keep-both` | Writes `song 2.wav` when `song.wav` exists. |
 
 These options need `--stereo`. The live `export.wav` method and `kj_export_wav` take the same values. [ADR-061](../decisions/0061-render-options.md)
 
-The CLI accepts integer rates from 8,000 to 192,000 Hz. The default profile without `--stereo` is the historical mono reference, with its original signal and 120-second and 60-million-note-frame limits. A successful export is silent on stdout by default. `--report` emits one JSON object with renderer identity/version, sample rate, channels, start frame, frame count, duration, scheduled work, over-range counts, format, tail, trimmed frames, peak, clamped samples and available memory accounting. Errors go to stderr. Ctrl+C requests cancellation and cancellation exits with status 130.
+The CLI accepts integer rates from 8,000 to 192,000 Hz. The default profile without `--stereo` is the historical mono reference, with its original signal and 120-second and 60-million-note-frame limits. A successful export is silent on stdout by default. `--report` emits one JSON object with renderer identity/version, sample rate, channels, start frame, frame count, duration, scheduled work, over-range counts, format, tail, trimmed frames, peak, clamped samples, effect tail frames, whether an effect was cut while it still sounded, and available memory accounting. Errors go to stderr. Ctrl+C requests cancellation and cancellation exits with status 130.
 
 ## Timing and storage
 
@@ -32,7 +32,7 @@ The stereo profile is `native-stereo`, version 1. Its frame endpoints use the ad
 
 The CLI range is `[startTick,endTick)`, within the arrangement extent and at least one frame long after independently flooring each endpoint. An intersecting occurrence contributes at its original note-relative offset, including a tail that began in an earlier placement. With the default tail, audio after the exclusive endpoint is clipped. With `full` or `trim`, no note or audio item starts after it, held ones are released there, and automation after it still applies.
 
-The writer computes a complete header from the exact frame count before beginning data writes: 44 bytes for PCM, 58 for float. Trimming shortens the staging file and rewrites the header before validation. Left and right samples are little endian and interleaved. The writer streams through a 64 KiB output buffer and verifies the final staging length and header bytes before replacement. Stereo float scratch, interleaved PCM block and mixer scratch occupy 149 KiB on the [retained foundation MSVC x64 build](../verification/windows-retained-processors.md), independently of duration.
+The writer computes a complete header from the exact frame count before beginning data writes: 44 bytes for PCM, 58 for float. Trimming, or a tail that fades before the longest length, shortens the staging file and rewrites the header before validation. Left and right samples are little endian and interleaved. The writer streams through a 64 KiB output buffer and verifies the final staging length and header bytes before replacement. Stereo float scratch, interleaved PCM block and mixer scratch occupy 149 KiB on the [retained foundation MSVC x64 build](../verification/windows-retained-processors.md), independently of duration.
 
 | Budget | Local stereo production export |
 | --- | --- |

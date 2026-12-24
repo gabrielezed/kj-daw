@@ -1,4 +1,5 @@
 #include "LiveSession.hpp"
+#include "LiveMethods.hpp"
 #include "../transport/Transport.hpp"
 #include "../workspace/AudioImport.hpp"
 
@@ -19,28 +20,18 @@
 namespace kj::ui {
 namespace {
 using juce::var;
+using namespace live_methods;
 using namespace std::chrono_literals;
 constexpr unsigned protocol = 1;
-constexpr int page_limit = 128;
 // ADR-060: what device types may take of a 2 MiB reply. Discovery also holds operations and methods, and a track
 // page holds its tracks.
 constexpr std::size_t discovery_device_budget = 1536 * 1024;
 constexpr std::size_t page_device_budget = 1024 * 1024;
-constexpr std::size_t batch_limit = 64;
 constexpr std::size_t creation_limit = 8192;
 
 struct LiveError { const char* code; std::string message; const char* reason{}; var details{}; };
 
-var object(std::initializer_list<std::pair<const char*, var>> fields) {
-    const juce::DynamicObject::Ptr output(new juce::DynamicObject());
-    for (const auto& [key, value] : fields) output->setProperty(key, value);
-    return var(output.get());
-}
-
 var utf8(const std::string& text) { return juce::String::fromUTF8(text.data(), static_cast<int>(text.size())); }
-
-var number(std::uint64_t value) { return juce::String(std::to_string(value)); }
-var tick_value(Tick value) { return static_cast<juce::int64>(value.value); }
 
 bool opaque_id(std::string_view value) {
     return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string_view::npos;
@@ -123,30 +114,6 @@ var page(Revision revision, const Items& items, std::size_t offset, std::size_t 
         {"total", int(items.size())}, {"nextOffset", offset + count < items.size() ? var(int(offset + count)) : var{}}});
 }
 
-enum Method {
-    hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
-    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list,
-    production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, device_describe, device_query, selection, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
-    assets_import, assets_import_files, assets_import_status, assets_import_cancel,
-    project_save, project_save_as, export_wav, files_status, files_cancel,
-    runtime_discover, transport_status, device_status,
-    transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
-    audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
-    analysis_submit, analysis_tracks, analysis_asset, analysis_fit, analysis_list, analysis_status, analysis_result, analysis_cancel, analysis_release
-};
-
-constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
-    "audio.render", "audio.analyze", "history.read", "history.checkpoint", "history.manage", "history.restore",
-    "assets.import", "project.save", "audio.export"};
-constexpr unsigned every_scope = (1u << scope_names.size()) - 1u;
-constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u, audio_render_scope = 32u;
-
-unsigned scope_for(std::string_view name) {
-    const auto found = std::ranges::find(scope_names, name);
-    return found == scope_names.end() ? 0u : (1u << (found - scope_names.begin()));
-}
-
 unsigned parse_scopes(std::string_view fields) {
     unsigned scopes{};
     for (;;) {
@@ -173,326 +140,11 @@ unsigned parse_scopes(std::string_view fields) {
     return scopes;
 }
 
-var scope_list(unsigned scopes) {
-    juce::Array<var> values;
-    for (const auto* name : scope_names)
-        if (scopes & scope_for(name)) values.add(var(name));
-    return values;
-}
-
 // A permission error names the missing scope in its message and, additively, in details.required with the
 // scopes the grant holds in details.granted, so an agent can request everything it needs in one approval.
 LiveError missing_scope(const char* scope, unsigned granted, std::string message = {}) {
     if (message.empty()) message = std::string("The required permission was not granted: ") + scope;
     return {"permission", std::move(message), nullptr, object({{"required", scope}, {"granted", scope_list(granted)}})};
-}
-
-constexpr struct MethodInfo {
-    const char* name;
-    const char* permission;
-    const char* parameters;
-    const char* query_kind{};
-} methods[] = {
-    {"session.hello", "public", ""},
-    {"session.request", "public", "\"client label\""},
-    {"session.request-scopes", "public", "\"client label\" scope,scope"},
-    {"session.permissions", "authorized", ""},
-    {"session.describe", "project.read", ""},
-    {"api.discover", "project.read", ""},
-    {"api.discover-timing", "project.read", ""},
-    {"api.discover-production", "project.read", ""},
-    {"api.discover-devices", "project.read", ""},
-    {"api.discover-assets", "project.read", ""},
-    {"api.discover-patterns", "project.read", ""},
-    {"api.discover-routing", "project.read", ""},
-    {"session.disconnect", "authorized", ""},
-    {"tracks.list", "project.read", "revision offset limit", "tracks"},
-    {"clips.list", "project.read", "revision trackId offset limit", "clips"},
-    {"midi.notes.list", "project.read", "revision clipId offset limit", "notes"},
-    {"sources.list", "project.read", "revision offset limit", "sources"},
-    {"sources.notes.list", "project.read", "revision sourceId offset limit", "source_notes"},
-    {"sources.controls.list", "project.read", "revision sourceId offset limit", "source_controls"},
-    {"tempo.list", "project.read", "revision offset limit", "tempos"},
-    {"meter.list", "project.read", "revision offset limit", "meters"},
-    {"markers.list", "project.read", "revision offset limit", "markers"},
-    {"production.tracks", "project.read", "revision offset limit", "production"},
-    {"devices.tracks", "project.read", "revision offset limit", "devices"},
-    {"assets.list", "project.read", "revision offset limit", "assets"},
-    {"resources.tracks", "project.read", "revision offset limit", "resources"},
-    {"routing.list", "project.read", "revision offset limit", "routing"},
-    {"patterns.list", "project.read", "revision offset limit", "patterns"},
-    {"pattern-lanes.list", "project.read", "revision patternId offset limit", "pattern_lanes"},
-    {"pattern-placements.list", "project.read", "revision offset limit", "pattern_placements"},
-    {"clips.list-ordinary", "project.read", "revision trackId offset limit", "ordinary_clips"},
-    {"plugins.list", "project.read", "revision offset limit", "plugins"},
-    {"automation.list", "project.read", "revision offset limit [channelId]", "automation"},
-    {"timing.position", "project.read", "revision tick sampleRateHz", "timing"},
-    // ADR-060: one loaded device type, with a page of its parameters.
-    {"devices.describe", "project.read", "revision \"type\" offset limit [\"filter\"]", "device_type"},
-    // API-011: a provider-declared query (ADR-036); slot 0 addresses the track instrument. Operations that
-    // read audio also require audio.analyze.
-    {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
-    {"ui.selection.get", "project.read", "", "selection"},
-    // ADR-059: the operations that reach a described project, and one edit that applies them.
-    {"project.plan", "project.write", "baseRevision + KJ-PLAN document"},
-    {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
-    {"transaction.commit", "project.write", "baseRevision [\"step\"] + KJ-EDIT batch"},
-    {"project.apply", "project.write", "baseRevision [\"step\"] + KJ-PLAN document"},
-    {"history.undo", "project.write", "baseRevision"},
-    {"history.redo", "project.write", "baseRevision"},
-    {"history.discover", "project.read", ""},
-    {"history.invoke", "history.read", "action baseRevision [token] [fields]"},
-    {"history.snapshot", "history.read", "query checkpoint baseRevision [parent] offset limit"},
-    {"assets.import", "assets.import", "baseRevision \"path\" \"name\""},
-    {"assets.import-files", "assets.import", "baseRevision + KJ-IMPORT batch of \"path\" \"name\""},
-    {"assets.import-status", "assets.import", "importId"},
-    {"assets.import-cancel", "assets.import", "importId"},
-    // ADR-051: the client proposes a file name. KJ picks the folder and asks the musician.
-    {"project.save", "project.save", "baseRevision"},
-    {"project.save-as", "project.save", "baseRevision \"name\""},
-    // ADR-061: the choices of the Render window, in this order and each optional.
-    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim]"},
-    {"files.status", "authorized", "requestId"},
-    {"files.cancel", "authorized", "requestId"},
-    {"runtime.discover", "authorized", ""},
-    {"transport.status", "transport.read", ""},
-    {"device.status", "device.read", ""},
-    {"transport.play", "transport.control", ""},
-    {"transport.pause", "transport.control", ""},
-    {"transport.stop", "transport.control", ""},
-    {"transport.seek", "transport.control", "positionTicks"},
-    {"transport.loop-pattern", "transport.control", "patternId"},
-    {"transport.restart-effect", "transport.control", "channelId slotId \"type\" generation"},
-    {"transport.restart-instrument", "transport.control", "channelId \"type\" generation"},
-    {"transport.meters", "transport.read", "revision offset limit", "meters_live"},
-    {"transport.latency", "transport.read", ""},
-    {"audio.discover", "authorized", ""},
-    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo] baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] [checkpointId] [+ KJ-EDIT batch for candidate]"},
-    {"render.list", "audio.render", ""},
-    {"render.status", "audio.render", "jobId"},
-    {"render.describe", "audio.render", "jobId"},
-    {"render.cancel", "audio.render", "jobId"},
-    {"render.release", "audio.render", "jobId"},
-    {"analysis.submit", "audio.analyze", "renderId waveformBins full|frames|section [startFrame endFrame | \"section\"] [analyzers all|ID,... [bars] [events] [compare renderId|stems trackId,...]]"},
-    {"analysis.tracks", "audio.analyze", "baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] barsPerSection all|ID,... [trackId,...]"},
-    {"analysis.asset", "audio.analyze", "baseRevision assetId full|frames [startFrame endFrame] [summary [phraseOffset]]"},
-    {"analysis.fit", "audio.analyze", "baseRevision regionId milliBpm|0 [trackId,...]"},
-    {"analysis.list", "audio.analyze", ""},
-    {"analysis.status", "audio.analyze", "jobId"},
-    {"analysis.result", "audio.analyze", "jobId"},
-    {"analysis.cancel", "audio.analyze", "jobId"},
-    {"analysis.release", "audio.analyze", "jobId"}
-};
-
-static_assert(std::size(methods) == analysis_release + 1);
-
-// Descriptors follow header order. Keep the legacy parameter strings for older clients.
-var field(const char* name, const char* type, bool optional = false) {
-    auto result = object({{"name", name}, {"type", type}, {"optional", optional}});
-    auto& out = *result.getDynamicObject();
-    const std::string_view kind(type), key(name);
-    auto bounds = [&](var low, var high) {
-        out.setProperty("minimum", low);
-        out.setProperty("maximum", high);
-    };
-    if (kind == "revision") bounds("0", "18446744073709551615");
-    if (kind == "id") bounds(key == "channelId" || key == "slotId" ? "0" : "1", number(max_entity_id));
-    if (kind == "offset") bounds(0, "18446744073709551615");
-    if (kind == "limit") bounds(1, page_limit);
-    if (kind == "tick") bounds(0, tick_value({max_tick}));
-    if (kind == "digest") out.setProperty("pattern", "^[0-9a-f]{64}$");
-    if (kind == "target") out.setProperty("pattern", "^(working|[0-9a-f]{64})$");
-    if (kind == "keys") {
-        out.setProperty("maxItems", int(combine_max_take));
-        out.setProperty("itemPattern", "^[A-Za-z0-9:/._-]{1,256}$");
-    }
-    if (kind == "string")
-        out.setProperty("maxUtf8Bytes", key == "label" || key == "step" ? 64 : key == "operation" ? 96 :
-            key == "arguments" ? 160 : key == "path" ? 512 : int(max_version_name_bytes));
-    if (kind == "batch") {
-        out.setProperty("follows", "KJ-EDIT 1");
-        out.setProperty("minItems", 1);
-        out.setProperty("maxItems", int(batch_limit));
-    }
-    if (kind == "document") {
-        out.setProperty("follows", "KJ-PLAN 1");
-        out.setProperty("maxUtf8Bytes", int(max_plan_document_bytes));
-    }
-    if (key == "sampleRateHz") bounds(int(render_min_rate), int(render_max_rate));
-    if (key == "waveformBins") bounds(0, int(max_waveform_bins));
-    if (key == "startFrame" || key == "endFrame") bounds(0, int(render_max_seconds * render_max_rate));
-    if (kind == "csv" || kind == "ids") out.setProperty("minItems", 1);
-    if (key == "analyzers") out.setProperty("maxItems", int(listening_max_analyzers));
-    if (key == "scopes") {
-        out.setProperty("maxItems", int(scope_names.size()));
-        out.setProperty("choices", scope_list(~0u));
-    }
-    if (key == "stems") out.setProperty("maxItems", int(listening_max_stems));
-    if (key == "tracks") out.setProperty("maxItems", int(listening_table_max_rows));
-    if (key == "barsPerSection") {
-        bounds(0, 1000);
-        out.setProperty("default", 0);
-    }
-    if (key == "offset" || key == "waveformBins") out.setProperty("default", 0);
-    if (key == "limit") out.setProperty("default", page_limit);
-    if (key == "sampleRateHz") out.setProperty("default", 48000);
-    if (key == "slotId") out.setProperty("default", "0");
-    return result;
-}
-
-// ADR-059: an operation may name what it creates for the ID fields of later ones.
-var named_batch(bool optional = false) {
-    auto result = field("operations", "batch", optional);
-    result.getDynamicObject()->setProperty("namePattern", "^\\$[A-Za-z0-9_-]{1,32}$");
-    return result;
-}
-
-var choices(const char* name, juce::Array<var> values) {
-    auto result = field(name, "enum");
-    result.getDynamicObject()->setProperty("enum", values);
-    return result;
-}
-
-juce::Array<var> history_fields(const HistoryOperation& op) {
-    juce::Array<var> fields;
-    std::istringstream input(op.fields);
-    for (std::string pair; input >> pair;) {
-        const auto colon = pair.find(':');
-        fields.add(field(pair.substr(0, colon).c_str(), pair.substr(colon + 1).c_str()));
-    }
-    return fields;
-}
-
-juce::Array<var> method_fields(Method method) {
-    const auto base = field("baseRevision", "revision");
-    const auto revision = field("revision", "revision");
-    const auto offset = field("offset", "offset"), limit = field("limit", "limit");
-    if ((method >= tracks && method <= automation_list) || method == transport_meters) {
-        const char* parent = method == clips || method == ordinary_clips ? "trackId" : method == notes ? "clipId" :
-            method == source_notes || method == source_controls ? "sourceId" : method == lanes_list ? "patternId" : nullptr;
-        if (parent) return {revision, field(parent, "id"), offset, limit};
-        // #98: an optional trailing channel (track, group or 0 for the master) narrows the automation page.
-        if (method == automation_list) return {revision, offset, limit, field("channelId", "id", true)};
-        return {revision, offset, limit};
-    }
-    switch (method) {
-    case request_access: return {field("label", "string")};
-    case request_scopes: return {field("label", "string"), field("scopes", "csv")};
-    case timing_position: return {revision, field("tick", "tick"), field("sampleRateHz", "integer")};
-    case device_describe: return {revision, field("type", "string"), offset, limit, field("filter", "string", true)};
-    case device_query: return {revision, field("channelId", "id"), field("slotId", "id"),
-        field("operation", "string"), field("arguments", "string")};
-    case plan_document: return {base, field("description", "document")};
-    case apply_document: return {base, field("step", "string", true), field("description", "document")};
-    case preview: return {base, named_batch()};
-    // #77: consecutive commits that repeat one step name form one named undo step.
-    case commit: return {base, field("step", "string", true), named_batch()};
-    case undo: case redo: return {base};
-    case history_invoke: {
-        juce::Array<var> actions, variants;
-        for (const auto& op : history_operations) {
-            actions.add(var(op.name));
-            variants.add(object({{"name", op.name}, {"fields", history_fields(op)},
-                {"requiresToken", std::string_view(op.name) != "context"}, {"mutation", op.mutation}}));
-        }
-        auto args = field("fields", "object", true);
-        args.getDynamicObject()->setProperty("variants", variants);
-        return {choices("action", actions), base, field("token", "digest", true), args};
-    }
-    case history_snapshot: {
-        juce::Array<var> pages;
-        for (int i = tracks; i <= automation_list; ++i)
-            if (i != plugins_list) pages.add(var(methods[i].name));
-        return {choices("query", pages), field("checkpoint", "digest"), base, field("parent", "id", true), offset, limit};
-    }
-    case assets_import: return {base, field("path", "string"), field("name", "string")};
-    // One confirmation covers every listed file.
-    case assets_import_files: {
-        auto files = field("files", "batch");
-        files.getDynamicObject()->setProperty("follows", "KJ-IMPORT 1");
-        return {base, files};
-    }
-    case project_save: return {base};
-    case project_save_as: case export_wav: {
-        auto name = field("name", "string");
-        name.getDynamicObject()->setProperty("maxUtf8Bytes", int(max_output_name_bytes));
-        if (method == project_save_as) return {base, name};
-        auto samples = choices("sampleFormat", {"pcm16", "pcm24", "float32"}), tail = choices("tail", {"auto", "full", "trim", "cut"});
-        auto silence = field("silenceDb", "integer", true);
-        for (auto* option : {&samples, &tail}) option->getDynamicObject()->setProperty("optional", true);
-        silence.getDynamicObject()->setProperty("minimum", wave_silence_min_db);
-        silence.getDynamicObject()->setProperty("maximum", wave_silence_max_db);
-        return {base, name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
-            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
-            samples, field("dither", "flag", true), tail, silence};
-    }
-    case files_status: case files_cancel: return {field("requestId", "digest")};
-    case assets_import_status: case assets_import_cancel: return {field("importId", "digest")};
-    case transport_restart_instrument: return {field("channelId", "id"), field("type", "string"), field("generation", "id")};
-    case transport_restart_effect: return {field("channelId", "id"), field("slotId", "id"),
-        field("type", "string"), field("generation", "id")};
-    case transport_seek: return {field("positionTicks", "tick")};
-    case transport_pattern_loop: return {field("patternId", "id")};
-    case render_submit: return {
-        choices("source", {"revision", "candidate", "revision-stereo", "candidate-stereo",
-            "checkpoint-revision", "checkpoint-candidate", "checkpoint-revision-stereo", "checkpoint-candidate-stereo"}),
-        base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
-        field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true), field("checkpointId", "digest", true),
-        named_batch(true)};
-    case analysis_submit: return {field("renderId", "digest"), field("waveformBins", "integer"),
-        choices("range", {"full", "frames", "section"}), field("startFrame", "integer", true), field("endFrame", "integer", true),
-        field("section", "string", true),
-        field("analyzers", "csv", true), field("bars", "flag", true), field("events", "flag", true), field("compareRenderId", "digest", true),
-        field("stems", "ids", true)};
-    case analysis_tracks: {
-        auto analyzers = field("analyzers", "csv");
-        analyzers.getDynamicObject()->setProperty("default", juce::Array<var>{"loudness", "bands"});
-        return {base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
-            field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
-            field("barsPerSection", "integer"), analyzers, field("tracks", "ids", true)};
-    }
-    case analysis_asset: {
-        // Frames of the asset itself, which can be longer than a render.
-        const auto frame = [](const char* name) {
-            auto result = field(name, "integer", true);
-            result.getDynamicObject()->setProperty("maximum", static_cast<juce::int64>(max_audio_asset_samples));
-            return result;
-        };
-        return {base, field("assetId", "id"), choices("range", {"full", "frames"}), frame("startFrame"), frame("endFrame"),
-            field("summary", "flag", true), field("phraseOffset", "integer", true)};
-    }
-    case analysis_fit: {
-        auto tempo = field("milliBpm", "integer");
-        tempo.getDynamicObject()->setProperty("default", 0);
-        tempo.getDynamicObject()->setProperty("minimum", 0);
-        tempo.getDynamicObject()->setProperty("maximum", int(max_tempo));
-        return {base, field("regionId", "id"), tempo, field("tracks", "ids", true)};
-    }
-    default:
-        if ((method >= render_status && method <= render_release) || (method >= analysis_status && method <= analysis_release))
-            return {field("jobId", "digest")};
-        return {};
-    }
-}
-
-var methods_for(unsigned scopes, std::size_t first, std::size_t end = std::size(methods), bool routing = false) {
-    juce::Array<var> live_methods;
-    for (const auto& method : std::span(methods).subspan(first, end - first)) {
-        const auto bit = scope_for(method.permission);
-        const auto index = static_cast<Method>(&method - methods);
-        if ((index == transport_restart_effect || index == transport_restart_instrument) && !routing) continue;
-        auto entry = object({{"name", method.name}, {"permission", method.permission},
-            {"parameters", method.parameters}, {"fields", method_fields(index)}, {"granted", !bit || (scopes & bit) != 0}});
-        if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
-        if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
-        if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
-        if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset || index == analysis_fit) entry.getDynamicObject()->setProperty("sequence", "audio");
-        if (std::string_view(method.name) == "transport.seek")
-            entry.getDynamicObject()->setProperty("position", object({{"type", "integer"}, {"unit", "project-tick"},
-                {"minimum", 0}, {"maximum", tick_value({max_tick})}}));
-        live_methods.add(entry);
-    }
-    return live_methods;
 }
 
 // Make extension compatibility decidable before a request for musician consent.
@@ -1512,12 +1164,7 @@ void require_media(const Project& project) {
 
 juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
     if (r.method == history_discover) {
-        juce::Array<var> operations;
-        for (const auto& op : history_operations)
-            operations.add(object({{"name", op.name}, {"permission", op.permission}, {"mutation", op.mutation},
-                {"granted", (scopes & scope_for(op.permission)) != 0}, {"fields", op.fields},
-                {"fieldSchema", history_fields(op)}, {"requiresToken", std::string_view(op.name) != "context"}}));
-        return object({{"historyVersion", 1}, {"operations", operations}, {"pageLimit", page_limit},
+        return object({{"historyVersion", 1}, {"operations", history_catalog(scopes)}, {"pageLimit", page_limit},
             {"nameBytes", int(max_version_name_bytes)}, {"maxVariants", int(max_variants)},
             {"maxCheckpoints", int(max_checkpoints)}, {"snapshotQueries", true}, {"checkpointRender", true},
             {"errors", juce::Array<var>{"permission", "writer_required", "checkpoint_required", "conflict", "busy",
@@ -1842,7 +1489,7 @@ juce::var LiveSession::dispatch(Request& r) {
     }
     if (r.method == describe) {
         return reply(with_hosting(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
-            {"projectName", juce::String(project.name)}, {"revision", number(snapshot.revision)},
+            {"projectName", utf8(state.display_name())}, {"storedName", utf8(project.name)}, {"revision", number(snapshot.revision)},
             {"milliBpm", int(project.initial_tempo())}, {"initialMilliBpm", int(project.initial_tempo())},
             {"variableTempo", project.tempos.size() > 1}, {"trackCount", int(project.tracks.size())},
             {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},
@@ -2360,7 +2007,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
     const auto reply = [&r](var result) { return success(r.id, std::move(result)); };
     if (r.method == audio_discover)
         return reply(object({{"audioVersion", 1}, {"methods", methods_for(grant.scopes, audio_discover)},
-            {"renderProfiles", juce::Array<var>{"reference-mono", "production-stereo"}},
+            {"renderProfiles", render_profiles()},
             {"limits", object({{"workers", 1}, {"activeJobs", int(AudioJobs::active_limit)},
                 {"entries", int(AudioJobs::entry_limit)}, {"resultSeconds", int(AudioJobs::lifetime.count() * 60)},
                 {"pcmBytes", number(AudioJobs::pcm_limit)}, {"maxSeconds", int(render_max_seconds)},

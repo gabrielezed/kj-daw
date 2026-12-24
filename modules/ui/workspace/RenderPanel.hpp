@@ -2,6 +2,7 @@
 
 #include "../components/LampButton.hpp"
 #include "../core/WaveExportTask.hpp"
+#include "../core/Text.hpp"
 #include "../inspector/DeviceControl.hpp"
 
 #include <functional>
@@ -86,8 +87,8 @@ public:
                [this](int index) {
                    settings.sample_rate = static_cast<unsigned>(RenderSettings::rates[static_cast<std::size_t>(index)]);
                });
-        choose(tail, {{"STOP WHEN SILENT", "Lets reverbs and echoes fade, then ends the file shortly after the sound falls below the threshold"},
-                      {"FULL TAIL", "Keeps everything the effects declare, up to 10 seconds, even when it is silent"},
+        choose(tail, {{"STOP WHEN SILENT", "Lets reverbs and echoes fade for up to 60 seconds, then ends the file shortly after the sound falls below the threshold"},
+                      {"FULL TAIL", "Follows reverbs and echoes until they fade, up to 60 seconds, and keeps at least the length the effects declare"},
                       {"CUT AT THE END", "Exact length of the range, for loops"}},
                [this](int index) { settings.options.tail = tails[static_cast<std::size_t>(index)]; });
         choose(existing, {{"ASK", "Asks before it replaces a file"}, {"REPLACE", "Replaces the file when the render is complete"},
@@ -151,11 +152,13 @@ public:
     }
 
     // The project and time selection the next render would use.
-    void show(std::shared_ptr<const Project> current, std::optional<std::pair<Tick, Tick>> time, const juce::File& project_folder) {
-        if (current == project && time == selection && project_folder == home) return;
+    void show(std::shared_ptr<const Project> current, const juce::String& current_title,
+              std::optional<std::pair<Tick, Tick>> time, const juce::File& project_folder) {
+        if (current == project && current_title == title && time == selection && project_folder == home) return;
         project = std::move(current);
         selection = time;
         home = project_folder;
+        title = current_title;
         section_names.clear();
         sections.clear(juce::dontSendNotification);
         for (const auto& marker : project->markers) {
@@ -354,7 +357,7 @@ private:
 
     // A name every supported platform can store, from the project and the chosen section.
     juce::String proposed_name() const {
-        auto text = juce::String::fromUTF8(project->name.c_str());
+        auto text = title;
         if (settings.range == RenderSettings::Range::section) text += " - " + juce::String::fromUTF8(settings.section.c_str());
         text = text.replaceCharacters("<>:\"/\\|?*", "---------").trim();
         while (text.startsWithChar('.')) text = text.substring(1).trim();
@@ -431,7 +434,7 @@ private:
                 muted.isNotEmpty() ? "Muted, so not in the file: " + muted : juce::String("Ready to render");
         } catch (const std::exception& e) {
             display.expected = {{"LENGTH", "-"}, {"FILE SIZE", "-"}, {"FORMAT", "-"}, {"SOURCE", "Master mix"}};
-            display.message = e.what();
+            display.message = error_text(e);
             display.error = true;
         }
 
@@ -460,8 +463,9 @@ private:
                 const auto& result = task->result;
                 display.message = "Rendered " + file + ", " + clock(static_cast<double>(result.frames) / result.sample_rate) +
                     (result.trimmed_frames >= result.sample_rate / 10
-                        ? ", " + clock(static_cast<double>(result.trimmed_frames) / result.sample_rate) + " of silence removed" : juce::String());
-                display.attention = result.clipped_samples() > 0;
+                        ? ", " + clock(static_cast<double>(result.trimmed_frames) / result.sample_rate) + " of silence removed" : juce::String()) +
+                    (result.effect_tail_truncated ? ". An effect still sounded at the end, so its tail is cut" : "");
+                display.attention = result.clipped_samples() > 0 || result.effect_tail_truncated;
                 display.error = false;
             } else {
                 display.error = task->state == WaveExportTask::State::failed;
@@ -496,6 +500,7 @@ private:
     std::shared_ptr<const Project> project;
     std::optional<std::pair<Tick, Tick>> selection;
     juce::File home;
+    juce::String title; // Names the proposed file.
     std::shared_ptr<WaveExportTask> task;
     std::string output_name;
     juce::String proposal;

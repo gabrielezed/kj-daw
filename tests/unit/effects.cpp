@@ -249,8 +249,7 @@ TEST_CASE("Processor inserts keep validated state, persist and process tracks an
         tap->channel.store(channel);
         mix_stereo(plan, mix, 0, left, right, *scratch, {}, {}, tap.get());
         REQUIRE(tap->other.read(tap_left, tap_right) == left.size());
-        CHECK(tap_left[3] == 0.0f);
-        CHECK(tap_right[3] > 0.01f);
+        CHECK(std::max(tap_left[3], tap_right[3]) == 0.125f * (channel == reopened.tracks[0].id.value ? 1.0f : 0.5f));
     }
     CHECK(std::abs(tap_right[3] - right[3]) < 1e-6f); // The group is all that the master plays.
     tap->channel.store(0);

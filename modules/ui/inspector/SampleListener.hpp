@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SourceMarkers.hpp"
+#include "../core/Text.hpp"
 
 #include <kj/sample_analysis.hpp>
 
@@ -35,7 +36,7 @@ public:
             } catch (const AudioCancelled&) {
                 return;
             } catch (const std::exception& failure) {
-                error = failure.what();
+                error = error_text(failure);
             }
             juce::MessageManager::callAsync([self, done, error, id] {
                 if (!self || self->running != id) return;

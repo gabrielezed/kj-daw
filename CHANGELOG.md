@@ -2,9 +2,27 @@
 
 ## Unreleased
 
+- #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
+
+- #140: the window title and the project header show the file name once a project is saved, with the full path in a tooltip. **File > Open Recent** lists the last ten projects and names the ones that are missing. File dialogs start beside the open project, or in the folder used last for projects, exports or imports.
+
+- #155: MCP clients see every KJ tool from the start, also those that read the tool list only once. Before approval, or without the needed scope, a tool explains what to do next and changes nothing ([ADR-071](docs/decisions/0071-tools-listed-before-approval.md)).
+
+- #184: Windows notifications also announce Save As and export requests, and a request seen in front alerts if you leave KJ before answering. One icon stays in the notification area instead of a new one for each alert. The Session menu says whether Windows accepted, held back or refused the last alert.
+
+- #186: a WAV export follows long reverbs and echoes until they fade, up to 60 seconds instead of ten. If an effect still sounds at that point, the Render window, `--report` and `kj_files_status` say so. Projects with shorter tails export the same file ([ADR-070](docs/decisions/0070-audible-effect-tails.md)).
+
+- #183: **Detect Slices** in the Sampler finds the hits of a drum loop, also quiet ones under a louder sound, and cuts just before them. It has a Sensitivity, keeps the strongest hits when there are more than 63, and `count-attacks` tells how many it finds before anything changes. Slices already saved stay as they are.
+
+- #185: discovery publishes the real limits of item pitch (cents, both ways) and of the sidechain `pre` switch and `source` (0 removes the key). A test compares every published range with what the operation accepts.
+
+- #180: menus no longer show garbled characters instead of an ellipsis, and errors that quote accented names or paths read correctly. A test fails when a label or an error text skips the conversion.
+
 - #179: when an agent connects, imports audio, saves a new file or exports, KJ now offers **Allow All in This Session** beside the plain choice. It stops the repeated questions for that client, and the 30-minute limit, until the project closes, the client disconnects or exits, or you choose **Revoke All Access**. Given on the connection, it also grants every permission ([ADR-069](docs/decisions/0069-allow-all-in-this-session.md)).
 
 - MIX-007 (#175): Multiband Dynamics (`kj.multiband`), a new effect that controls loudness by frequency region. Up to six bands sit anywhere in the spectrum, and what lies outside them stays untouched. Each band can press down or lift what is loud, and lift or lower what is quiet, so it tames a booming bass, opens a drum loop or makes a mix denser. The bass stays clean at fast settings, and there is no latency unless you turn on look-ahead. Its panel shows the spectrum with the bands on it: click to add one, drag its edges and gain, and hear one band, its key or only the difference ([reference](docs/engineering/native-multiband.md)).
+- MIX-006 (#174): a new EQ replaces the old one. Sixteen bands with bells, shelves, cuts, notch and tilt that stay true up to 20 kHz, each on stereo, left, right, mid or side. A band can also move by itself while its region is loud, or while a key track plays. Linear phase with three resolutions. The panel shows the spectrum before and after, with another track over it if you like: double-click adds a band, drag moves it, the wheel changes Q. Agents get the same bands, the curve and live third-octave levels ([ADR-070](docs/decisions/0070-signals-of-running-effects.md)). Older projects open with their band and automation, and high frequencies may sound slightly different ([reference](docs/engineering/native-equalizer.md)).
+
 - MIX-005 (#173): a new Limiter replaces the old one. It pushes the sound with Gain and holds a true-peak ceiling at every setting. Three styles (Transparent, Balanced, Loud), automatic release that leaves bass notes clean, look-ahead, link and 4x to 16x oversampling. Its panel shows what the ceiling cuts while the music plays, and you can hear only the difference or compare at equal loudness. Older projects open with their ceiling and release and may sound slightly different ([reference](docs/engineering/native-limiter.md)).
 - MIX-004 (#172): a new Compressor replaces the old one. Five styles (Clean, Punch, Glue, Opto, Variable-Mu), knee, range, hold, look-ahead, automatic release and makeup, parallel mix, mid or side only, key filters and oversampling. Its knobs are heard while they move, an edit no longer resets it, and automation moves every 32 frames ([ADR-067](docs/decisions/0067-effects-edited-in-place.md)). Older projects open with their values and may sound slightly different. Its panel draws the level, the reduction and the curve while the music plays. The windows of all native effects now use the knobs and colors of KJ.
 

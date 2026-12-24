@@ -34,8 +34,8 @@ void ChannelRack::pattern_menu() {
     const auto project_generation = state.generation;
     const auto& placements = state.view.project->pattern_placements;
     juce::PopupMenu menu;
-    menu.addItem(1, "Rename…");
-    menu.addItem(2, "Set Length…");
+    menu.addItem(1, "Rename...");
+    menu.addItem(2, "Set Length...");
     menu.addItem(3, "Duplicate Pattern");
     menu.addItem(4, "Remove Unused Pattern",
                  std::ranges::find(placements, id, &PatternPlacement::pattern) == placements.end());
@@ -86,8 +86,8 @@ void ChannelRack::lane_menu() {
     const auto base = state.view.revision;
     const auto project_generation = state.generation;
     juce::PopupMenu menu;
-    menu.addItem(1, "Rename Lane…");
-    menu.addItem(2, "Bind to Track…");
+    menu.addItem(1, "Rename Lane...");
+    menu.addItem(2, "Bind to Track...");
     menu.addItem(3, "Move Lane Up", row > 0);
     menu.addItem(4, "Move Lane Down", row + 1 < pattern->lanes.size());
     menu.addItem(5, "Remove Lane");

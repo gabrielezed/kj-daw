@@ -444,6 +444,9 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                               operation_name.starts_with("midi.") ? "clip-tick" : "project-tick";
             out << ",\"unit\":\"" << unit << "\",\"minimum\":" << (key == "offset" ? -max_tick : key == "start" || operation_name.starts_with("markers.") ? 0 : 1)
                 << ",\"maximum\":" << max_tick;
+        } else if (operation_name.starts_with("audio-regions.") && key == "pitch") {
+            // Items move in cents; the notes below in semitones.
+            out << ",\"unit\":\"cents\",\"minimum\":" << -max_region_pitch << ",\"maximum\":" << max_region_pitch << ",\"default\":0";
         } else if (key == "pitch" || key == "velocity" || key == "semitones") {
             out << ",\"unit\":\"" << (key == "velocity" ? "midi-velocity" : "semitone")
                 << "\",\"minimum\":" << (key == "velocity" ? 1 : key == "semitones" ? -127 : 0) << ",\"maximum\":127";
@@ -505,12 +508,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else if (operation_name.starts_with("audio-regions.") && key == "stretch") {
             out << ",\"unit\":\"millionths of the source length\",\"minimum\":" << min_stretch << ",\"maximum\":" << max_stretch
                 << ",\"default\":" << unit_stretch;
-        } else if (operation_name.starts_with("audio-regions.") && key == "pitch") {
-            out << ",\"unit\":\"cents\",\"minimum\":" << -max_region_pitch << ",\"maximum\":" << max_region_pitch << ",\"default\":0";
         } else if (key == "colour") {
             out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
         } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
-                   key == "select" || key == "others" || key == "ramp") {
+                   key == "select" || key == "others" || key == "ramp" || key == "pre") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
         } else if ((operation_name == "pattern-lanes.reorder" || operation_name == "tracks.move") && key == "position") {
             out << ",\"minimum\":0,\"maximum\":" << max_entities - 1;
@@ -521,7 +522,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
                                      key == "destination" || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
-                                     (operation_name == "pattern-lanes.add" && key == "source");
+                                     ((operation_name == "pattern-lanes.add" || operation_name == "inserts.set-key") && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
         }

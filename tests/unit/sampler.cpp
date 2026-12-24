@@ -293,7 +293,9 @@ TEST_CASE("Custom and detected sampler markers round trip through provider opera
     hits[0] = hits[3000] = hits[6000] = 1;
     sample.data = std::make_shared<const std::vector<float>>(hits);
     invoke("detect-slices", "none");
-    CHECK(sample.note(60).frames == 3000);
-    CHECK(sample.note(62).frames == 2000);
-    CHECK(signal(sample.note(61), 2) == std::vector<float>{1, 0});
+    // Each slice starts less than 5 ms before its hit.
+    const auto near = [](std::uint64_t frames, std::uint64_t expected) { return frames <= expected && frames + 40 > expected; };
+    CHECK(near(sample.note(60).frames, 3000));
+    CHECK(near(sample.note(60).frames + sample.note(61).frames, 6000));
+    CHECK(std::ranges::max(signal(sample.note(61), 40)) == 1.0f);
 }

@@ -36,7 +36,11 @@ async def check():
         async with Client(parameters(), mode=mode) as client:
             listing = await client.list_tools()
             assert client.protocol_version.startswith("202")
-            assert {tool.name for tool in listing.tools} == BOOTSTRAP
+            # A client that never lists again must still find every tool (ADR-071).
+            assert {tool.name for tool in listing.tools} == BOOTSTRAP | BOUND
+            early = await client.call_tool("kj_undo", {"session": "0" * 64, "base": "0"})
+            assert early.is_error and early.structured_content["error"]["code"] == "session"
+            assert "kj_connect" in early.structured_content["error"]["message"]
             assert (await client.call_tool("kj_session_status")).structured_content == {"state": "disconnected"}
             invalid = await client.call_tool("kj_connect", {"endpoint": "remote", "ticket": "sensitive-marker"})
             assert invalid.is_error and invalid.structured_content["error"]["code"] == "arguments"

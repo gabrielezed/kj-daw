@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 #include "ItemSound.hpp"
 #include "SampleListener.hpp"
 
@@ -344,7 +345,7 @@ private:
             const auto* item = find_region(*version, region);
             trying = sound.play_version(version, {item->start, region_end(*version, *item)});
         } catch (const std::exception& error) {
-            if (report) report(error.what());
+            if (report) report(error_text(error));
         }
         show_playing();
     }
@@ -359,7 +360,7 @@ private:
                 if (holds(track.regions, region, &AudioRegion::id)) commands.push_back(MoveAudioRegion{region, track.id, change.start});
         if (commands.empty()) return;
         try { state.commit(commands, state.view.revision); }
-        catch (const std::exception& error) { if (report) report(error.what()); }
+        catch (const std::exception& error) { if (report) report(error_text(error)); }
         follow();
     }
 };
