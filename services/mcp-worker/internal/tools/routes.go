@@ -49,9 +49,13 @@ func (c *catalog) definitions() map[string]*definition {
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_tracks"] = d
 		case name == "analysis.asset":
-			d := &definition{description: "Analyze an audio asset as recorded, or a frame_range of it, for musical use: the notes of one voice or instrument, scored key candidates and key sections, phrases, proposed cuts, and tempo candidates with a first beat (" + get(m, "permission") + "). Candidates are estimates, never a certainty: read ambiguous and compare the scores. Chords and full mixes list no notes (texture unclear). Poll kj_audio_job with kind analysis; the result holds sample", props: obj{}}
+			d := &definition{description: "Analyze an audio asset as recorded, or a frame_range of it, for musical use: the notes of one voice or instrument, scored key candidates and key sections, phrases, proposed cuts, every scale that holds the notes, and tempo candidates with a first beat (" + get(m, "permission") + "). Candidates are estimates, never a certainty: read ambiguous and compare the scores. Once assets.set-tempo confirmed the tempo, phrases and cuts carry bar and beat. summary returns the phrases with their main notes per bar instead of every note, 128 at a time from phrase_offset. Chords and full mixes list no notes (texture unclear). Poll kj_audio_job with kind analysis; the result holds sample", props: obj{}}
 			d.run = d.ranged(c, m)
 			defs["kj_analyze_asset"] = d
+		case name == "analysis.fit":
+			d := &definition{description: "Ask whether an audio item sits well over what plays under it, or over chosen tracks (" + get(m, "permission") + "). Compares tempo, tuning, scale, semitone clashes and roughness for the 13 transpositions from -6 to +6 semitones and explains its answer. Advice only: nothing changes until you set the stretch, pitch and start of a proposal. milli_bpm assumes a tempo of the recording that nobody confirmed yet; 0 uses the confirmed one. Poll kj_audio_job with kind analysis; the result holds fit", props: obj{}}
+			d.run = d.ranged(c, m)
+			defs["kj_analyze_fit"] = d
 		case m["sequence"] == "runtime":
 			controls[suffix] = m
 		case name == "render.submit" || name == "analysis.submit":

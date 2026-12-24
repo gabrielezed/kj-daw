@@ -63,7 +63,8 @@
 | [ADR-060](0060-device-description-budgets.md) | Separate budgets for loading plug-ins and describing them | Accepted, #150 |
 | [ADR-061](0061-render-options.md) | Render window, WAV sample formats, dither, tail and export measurements | Proposed, implemented, #148 |
 | [ADR-062](0062-sample-analysis.md) | Notes, likely keys, phrases and tempo of an audio asset, and their use in the Sampler | Proposed, implemented, #154 |
-| [ADR-063](0063-windows-request-notifications.md) | Windows notifications for pending connection and import requests | Proposed, #131 |
+| [ADR-063](0063-confirmed-tempo-and-fit-advice.md) | Confirmed tempo of a recording, musical positions and scales, advice on whether an item fits its base | Proposed, implemented, ANALYSIS-003 |
+| [ADR-064](0064-windows-request-notifications.md) | Windows notifications for pending connection and import requests | Proposed, #131 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

@@ -78,7 +78,7 @@ Queued cancellation discards inputs without starting work. Running cancellation 
 
 ## Musical analysis of a sample
 
-`analysis.asset` reads the notes, likely keys, phrases, cuts and tempo of an audio asset as recorded, without a render. See [sample analysis](sample-analysis.md).
+`analysis.asset` reads the notes, likely keys, scales, phrases, cuts and tempo of an audio asset as recorded, without a render. See [sample analysis](sample-analysis.md). `analysis.fit` compares an audio item with what plays under it. See [sample fit](sample-fit.md).
 
 ## Live methods
 
@@ -90,7 +90,8 @@ Queued cancellation discards inputs without starting work. Running cancellation 
 | `render.submit` | `revision\|candidate baseRevision sampleRateHz full\|ticks [startTick endTick]` |
 | `analysis.submit` | `renderId waveformBins full\|frames [startFrame endFrame] [analyzers all\|ID,... [bars] [events] [compare renderId\|stems trackId,...]]` |
 | `analysis.tracks` | `baseRevision sampleRateHz full\|ticks\|section [startTick endTick \| "section"] barsPerSection all\|ID,... [trackId,...]` |
-| `analysis.asset` | `baseRevision assetId full\|frames [startFrame endFrame]` |
+| `analysis.asset` | `baseRevision assetId full\|frames [startFrame endFrame] [summary [phraseOffset]]` |
+| `analysis.fit` | `baseRevision regionId milliBpm\|0 [trackId,...]` |
 | `render.list`, `analysis.list` | — |
 | `render.status`, `analysis.status` | `jobId` |
 | `render.describe`, `analysis.result` | `jobId` |

@@ -51,7 +51,8 @@ constexpr auto usage =
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
     "kj-headless item-levels PROJECT\n"
-    "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME]\n"
+    "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]\n"
+    "kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]\n"
     "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
@@ -222,6 +223,15 @@ std::uint64_t number(const std::string& value) {
     if (parsed.ec != std::errc{} || parsed.ptr != end)
         throw kj::Error(kj::ErrorCode::invalid, "Expected an unsigned decimal number");
     return result;
+}
+
+unsigned milli_bpm(const std::string& value) {
+    double bpm{};
+    const auto* end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, bpm);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !(bpm * 1000 >= kj::min_tempo && bpm * 1000 <= kj::max_tempo))
+        throw kj::Error(kj::ErrorCode::invalid, "Expected a tempo in BPM");
+    return static_cast<unsigned>(std::lround(bpm * 1000));
 }
 
 void write_analysis(const kj::ReferenceSignal& signal) {
@@ -427,12 +437,36 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 2 && op == "item-levels") {
         write_project_item_levels(std::cout, load_project(path(args[1])));
         std::cout << '\n';
-    } else if (op == "analyze-asset" && (size == 3 || size == 5)) {
-        const auto content = available_asset(load_project(path(args[1])), {number(args[2])});
+    } else if (op == "analyze-asset" && size >= 3 && size <= 8) {
+        const auto summary = std::ranges::find(args, "--summary");
+        const auto given = static_cast<std::size_t>(summary - args.begin()), page = args.size() - given;
+        if ((given != 3 && given != 5) || (page != 0 && page != 1 && page != 3))
+            throw Error(ErrorCode::format, "Usage: analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]");
+        std::optional<SamplePage> phrases;
+        if (page) phrases = page == 3 ? SamplePage{number(summary[1]), number(summary[2])} : SamplePage{0, sample_phrase_page};
+        if (phrases && (phrases->limit == 0 || phrases->limit > sample_phrase_page))
+            throw Error(ErrorCode::limit, "Pages contain between 1 and " + std::to_string(sample_phrase_page) + " phrases");
+        const auto project = load_project(path(args[1]));
+        const auto content = available_asset(project, {number(args[2])});
         const auto& media = content->metadata();
-        const auto range = size == 5 ? FrameRange{number(args[3]), number(args[4])} : FrameRange{0, media.frames};
+        const auto range = given == 5 ? FrameRange{number(args[3]), number(args[4])} : FrameRange{0, media.frames};
         std::cout << std::setprecision(10);
-        write_sample_analysis(std::cout, analyze_sample({content->samples(), media.rate, media.channels, range}));
+        write_sample_analysis(std::cout, analyze_sample({content->samples(), media.rate, media.channels, range},
+                                                        sample_context(*find_asset(project, {number(args[2])}))), phrases);
+        std::cout << '\n';
+    } else if (op == "fit" && size >= 3 && size % 2 == 1 && size <= 7) {
+        FitRequest request{{number(args[2])}};
+        for (std::size_t i = 3; i < args.size(); i += 2) {
+            if (args[i] == "--base") {
+                std::istringstream list(args[i + 1]);
+                for (std::string id; std::getline(list, id, ',');) request.base.push_back({number(id)});
+            } else if (args[i] == "--bpm") {
+                request.milli_bpm = milli_bpm(args[i + 1]);
+            } else throw Error(ErrorCode::format, "Unknown fit option");
+        }
+        const auto project = load_project(path(args[1]));
+        std::cout << std::setprecision(10);
+        write_fit(std::cout, project, fit_item(project, request, devices));
         std::cout << '\n';
     } else if ((size == 5 && op == "device-query") || (size == 6 && op == "insert-query")) {
         const bool insert = op == "insert-query";

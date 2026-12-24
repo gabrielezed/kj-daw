@@ -85,11 +85,13 @@ def compare(text, reads):
             check(where + " master gain", int(fields[4]), channels[("master", "0")]["gain"])
         elif record == "assets" and arity(fields, 3, record):
             check(where + " count", int(fields[2]), len(assets))
-        elif record == "audio-asset" and arity(fields, 8, record):
+        elif record == "audio-asset" and (len(fields) == 11 or arity(fields, 8, record)):
             row = assets.get(fields[0], {})
             for key, value in zip(("name", "digest", "mediaType", "bytes", "sampleRateHz", "channels", "frames"),
-                                  (fields[1], fields[2], fields[3], *map(int, fields[4:]))):
+                                  (fields[1], fields[2], fields[3], *map(int, fields[4:8]))):
                 check(f"{where} {key}", value, row.get(key))
+            tempo = dict(zip(("milliBpm", "firstBeatFrame", "beatsPerBar"), map(int, fields[8:]))) or None
+            check(where + " tempo", tempo, row.get("tempo", "absent"))
         elif record == "tempo" and (len(fields) == 4 or arity(fields, 3, record)):
             row = tempos.get(fields[0], {})
             check(where + " start", int(fields[1]), row.get("start"))

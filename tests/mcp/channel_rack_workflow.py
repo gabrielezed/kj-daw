@@ -64,8 +64,8 @@ async def run(args):
                 return result["channelMeasurements"]
 
             discovered = await tool("discover_operations", patterns=True)
-            assert len(discovered["operations"]) == 64
-            assert len((await tool("discover_operations", assets=True))["operations"]) == 49
+            assert len(discovered["operations"]) == 66
+            assert len((await tool("discover_operations", assets=True))["operations"]) == 51
             base = initial["revision"]
             tracks = await page("resources", base)
             percussion, melody = tracks[0], tracks[-1]

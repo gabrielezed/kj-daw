@@ -50,6 +50,19 @@ public:
         repaint();
     }
 
+    // Beats in fractions of the source: the first beat of a bar, the length of a beat, and beats per bar. 0 hides them.
+    void show_beats(double first, double beat, unsigned per_bar) {
+        grid = {first, beat, per_bar};
+        repaint();
+    }
+
+    // A strip under the waveform with the stretches that clash, in fractions of the source. A click tells which one.
+    void show_clashes(std::vector<std::pair<double, double>> next, bool shown) {
+        clashes = std::move(next);
+        strip = shown ? 12 : 0;
+        repaint();
+    }
+
     // Without markers, the part that plays: the view opens on it and dims the rest.
     void show_part(double first, double last) {
         if (part == std::pair{first, last}) return;
@@ -76,9 +89,10 @@ public:
     }
 
     void paint(juce::Graphics& g) override {
-        const auto area = getLocalBounds().toFloat();
+        const auto area = getLocalBounds().withTrimmedBottom(strip).toFloat();
         g.setColour(theme.colors.well);
         g.fillRect(area);
+        paint_beats(g, area);
         g.setColour(theme.colors.line);
         g.drawRect(area, 1.0f);
         const auto wave = area.reduced(2, 26);
@@ -164,10 +178,11 @@ public:
             const bool left = x > static_cast<float>(getWidth()) - 116;
             const auto lane = static_cast<int>(i / 2) * 12;
             const juce::Rectangle<int> box(left ? static_cast<int>(x) - 113 : static_cast<int>(x) + 3,
-                                           top ? lane : getHeight() - 13 - lane, 110, 13);
+                                           top ? lane : getHeight() - strip - 13 - lane, 110, 13);
             text(g, label, box, active ? theme.colors.focus : theme.colors.muted, 10.5f, false,
                  left ? juce::Justification::centredRight : juce::Justification::centredLeft);
         }
+        paint_clashes(g);
         if (view_last - view_first < 1)
             text(g, juce::String(1 / (view_last - view_first), 1) + "x", getLocalBounds().reduced(4, 0).removeFromTop(13),
                  theme.colors.muted, 10.5f, false, juce::Justification::centredRight);
@@ -183,6 +198,12 @@ public:
 
     void mouseDown(const juce::MouseEvent& event) override {
         moved = false;
+        if (strip && event.position.y >= static_cast<float>(getHeight() - strip)) {
+            const auto at = fraction_at(event.position.x), reach = 4 * (view_last - view_first) / std::max(1, getWidth());
+            const auto found = std::ranges::find_if(clashes, [&](const auto& clash) { return at >= clash.first - reach && at <= clash.second + reach; });
+            if (found != clashes.end() && on_clash) on_clash(static_cast<std::size_t>(found - clashes.begin()));
+            return;
+        }
         if (event.mods.isAltDown() && on_divisions && content) {
             if (on_drag_start && !proposed) on_drag_start();
             divisions.insert(std::ranges::upper_bound(divisions, fraction_at(event.position.x)), fraction_at(event.position.x));
@@ -205,6 +226,7 @@ public:
         }
         auto& marker = markers[static_cast<std::size_t>(dragged)];
         marker.value = quantize(*marker.descriptor, fraction_at(event.position.x));
+        if (on_move) on_move(*marker.descriptor, marker.value);
         repaint();
     }
 
@@ -251,6 +273,8 @@ public:
 
     std::function<void()> on_drag_start;
     std::function<void(const ParameterDescriptor&, double)> on_commit;
+    std::function<void(const ParameterDescriptor&, double)> on_move; // While a marker is dragged
+    std::function<void(std::size_t)> on_clash;
     std::function<void(std::vector<double>)> on_divisions; // Unset when the provider has none.
 
 private:
@@ -264,6 +288,41 @@ private:
     std::vector<Section> sections;
     std::pair<double, double> part{0.0, 1.0};
     std::vector<double> divisions;
+    struct Beats {
+        double first{}, beat{};
+        unsigned per_bar{4};
+    };
+    Beats grid;
+    std::vector<std::pair<double, double>> clashes;
+    int strip{};
+
+    void paint_beats(juce::Graphics& g, juce::Rectangle<float> area) const {
+        if (!(grid.beat > 0)) return;
+        const auto apart = [&](double step) { return step / (view_last - view_first) * area.getWidth(); };
+        // Beats that would touch leave only their bars, then every second, fourth or eighth bar.
+        auto step = apart(grid.beat) >= 5 ? 1.0 : static_cast<double>(std::max(1u, grid.per_bar));
+        while (apart(grid.beat * step) < 5) step *= 2;
+        for (auto i = std::ceil((view_first - grid.first) / (grid.beat * step)) * step; grid.first + grid.beat * i <= view_last; i += step) {
+            const bool bar = std::fmod(i, grid.per_bar) == 0;
+            g.setColour(theme.colors.focus.withAlpha(bar ? 0.5f : 0.2f));
+            g.fillRect(juce::Rectangle<float>(x_of(grid.first + grid.beat * i), area.getY() + 14, 1, area.getHeight() - 28));
+        }
+    }
+
+    void paint_clashes(juce::Graphics& g) const {
+        if (!strip) return;
+        const auto lane = getLocalBounds().removeFromBottom(strip - 2).toFloat();
+        g.setColour(theme.colors.well);
+        g.fillRect(lane);
+        g.setColour(theme.colors.line);
+        g.drawRect(lane, 1);
+        for (const auto& [from, to] : clashes) {
+            const auto left = std::max(lane.getX(), x_of(from)), right = std::min(lane.getRight(), x_of(to));
+            if (right < left) continue;
+            g.setColour(theme.colors.danger);
+            g.fillRect(juce::Rectangle<float>(left, lane.getY() + 1, std::max(3.0f, right - left), lane.getHeight() - 2));
+        }
+    }
 
     std::optional<std::size_t> dragged_division() const {
         const auto index = static_cast<std::size_t>(std::max(dragged, 0));

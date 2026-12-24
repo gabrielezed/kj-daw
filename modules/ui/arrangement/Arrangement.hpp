@@ -1633,12 +1633,13 @@ public:
     // Opens the F2 item properties next to a point in this component.
     void item_properties(AudioRegionId region, juce::Point<int> anchor) {
         if (!find_region(*state.view.project, region)) return;
-        auto panel = std::make_unique<ItemProperties>(state, theme, region);
+        auto panel = std::make_unique<ItemProperties>(state, theme, region, item_sound);
         panel->report = report;
         item_panel = panel.get();
         auto& box = juce::CallOutBox::launchAsynchronously(std::move(panel), {anchor.x, anchor.y, 1, 1}, this);
         box.setTitle("Item Properties");
     }
+    ItemSound item_sound; // Set by the workspace. Outlives the panel.
     juce::Component::SafePointer<ItemProperties> item_panel;
 
     // Joins neighbouring regions of one asset whose source windows continue each other, as split left them.

@@ -1,4 +1,4 @@
-# ADR-063 | Windows request notifications
+# ADR-064 | Windows request notifications
 
 Status: proposed for [#131](https://github.com/gabrielezed/kj-daw/issues/131).
 

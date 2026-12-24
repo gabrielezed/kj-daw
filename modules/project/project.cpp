@@ -45,6 +45,16 @@ const AudioAsset* find_asset(const Project& project, AudioAssetId id) {
     return found == project.assets.end() || found->id != id ? nullptr : &*found;
 }
 
+const AudioRegion* find_region(const Project& project, AudioRegionId id, const Track** owner) {
+    for (const auto& track : project.tracks)
+        for (const auto& region : track.regions)
+            if (region.id == id) {
+                if (owner) *owner = &track;
+                return &region;
+            }
+    return nullptr;
+}
+
 AudioLevels measure_levels(const AudioAssetContent& content, std::uint64_t offset, std::uint64_t frames) {
     AudioLevels levels;
     double energy = 0;
@@ -253,6 +263,11 @@ void validate(const Project& project) {
         prior_asset = asset.id;
         require(valid_name(asset.name), "Invalid audio asset name");
         validate_audio_asset_metadata(asset.metadata);
+        if (asset.tempo)
+            require(asset.tempo->milli_bpm >= min_tempo && asset.tempo->milli_bpm <= max_tempo &&
+                        asset.tempo->first_beat < asset.metadata.frames && asset.tempo->beats_per_bar >= 1 &&
+                        asset.tempo->beats_per_bar <= max_beats_per_bar,
+                    "Asset tempo needs a valid BPM, a first beat inside the audio and 1 to 32 beats per bar");
         const auto [entry, added] = contents.emplace(asset.metadata.digest, &asset.metadata);
         require(added || *entry->second == asset.metadata, "Conflicting metadata for the same asset content");
         require(!asset.content || asset.content->metadata() == asset.metadata,

@@ -33,7 +33,11 @@ void validate(const DeviceState& state) {
 }
 
 const InstrumentProvider& reference_sine() {
-    static const InstrumentProvider provider{"kj.reference-sine", "Reference Sine", 1, {}, prepare_instrument, validate};
+    static const InstrumentProvider provider = [] {
+        InstrumentProvider result{"kj.reference-sine", "Reference Sine", 1, {}, prepare_instrument, validate};
+        result.written_pitch = [](const DeviceState&) { return true; };
+        return result;
+    }();
     return provider;
 }
 

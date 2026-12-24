@@ -49,16 +49,6 @@ inline ClipView locate(const Project& project, ClipId id) {
     return {};
 }
 
-inline const AudioRegion* find_region(const Project& project, AudioRegionId id, const Track** owner = nullptr) {
-    for (const auto& track : project.tracks)
-        for (const auto& region : track.regions)
-            if (region.id == id) {
-                if (owner) *owner = &track;
-                return &region;
-            }
-    return nullptr;
-}
-
 struct Selection {
     TrackId track;
     ClipId clip;

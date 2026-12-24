@@ -4,6 +4,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -67,19 +68,30 @@ private:
 
 enum class AssetAvailability { available, missing, corrupt, resource_limit };
 
+// The tempo that a musician confirmed for a recording (ADR-063). Beats fall at `first_beat + n * 60 / BPM`, also before
+// it, and every `beats_per_bar`th one from there starts a bar.
+struct AssetTempo {
+    unsigned milli_bpm;
+    std::uint64_t first_beat{}; // Frame of the asset, the start of bar 1
+    unsigned beats_per_bar{4};
+    bool operator==(const AssetTempo&) const = default;
+};
+inline constexpr unsigned max_beats_per_bar = 32;
+
 struct AudioAsset {
     AudioAssetId id;
     std::string name;
     AudioAssetMetadata metadata;
     std::shared_ptr<const AudioAssetContent> content{};
     AssetAvailability issue{AssetAvailability::missing};
+    std::optional<AssetTempo> tempo{};
 
     AssetAvailability availability() const noexcept {
         return content ? AssetAvailability::available : issue;
     }
 
     bool operator==(const AudioAsset& other) const {
-        return id == other.id && name == other.name && metadata == other.metadata;
+        return id == other.id && name == other.name && metadata == other.metadata && tempo == other.tempo;
     }
 };
 

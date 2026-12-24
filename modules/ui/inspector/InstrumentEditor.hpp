@@ -7,6 +7,8 @@
 #include "DeviceControl.hpp"
 #include "SourceAnalysis.hpp"
 
+#include <kj/fit.hpp>
+
 #include <numeric>
 
 namespace kj::ui {
@@ -146,7 +148,7 @@ public:
                         if (const auto* value = device_value(effective, descriptor.id))
                             markers.push_back({&descriptor, std::visit([](auto item) { return double(item); }, *value)});
                 field->markers->show(asset ? asset->content : nullptr, std::move(markers));
-                if (field->analysis) field->analysis->show(asset ? asset->content : nullptr, effective);
+                if (field->analysis) field->analysis->show(asset ? asset->content : nullptr, effective, asset ? sample_context(*asset) : SampleContext{});
             }
         }
         preview.setEnabled(playable);

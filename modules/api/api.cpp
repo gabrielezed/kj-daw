@@ -265,6 +265,11 @@ constexpr std::array operations{
         "devices.reset-parameters", "track:trackId"),
     operation<[](Record& r) { return RenameAudioAsset{entity<AudioAssetId>(r), r.name()}; }>(
         "assets.rename", "asset:audioAssetId name:string"),
+    operation<[](Record& r) {
+        return SetAssetTempo{entity<AudioAssetId>(r), {r.integer<unsigned>(), r.integer<std::uint64_t>(), r.integer<unsigned>()}};
+    }>("assets.set-tempo", "asset:audioAssetId milliBpm:u32 firstBeat:u32 beatsPerBar:u32"),
+    operation<[](Record& r) { return ClearAssetTempo{entity<AudioAssetId>(r)}; }>(
+        "assets.clear-tempo", "asset:audioAssetId"),
     operation<[](Record& r) { return RemoveAudioAsset{entity<AudioAssetId>(r)}; }>(
         "assets.remove", "asset:audioAssetId"),
     operation<[](Record& r) { return BindDeviceAudio{entity<TrackId>(r), r.name(), entity<AudioAssetId>(r)}; }>(
@@ -444,6 +449,10 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << "\",\"minimum\":" << (key == "velocity" ? 1 : key == "semitones" ? -127 : 0) << ",\"maximum\":127";
         } else if (key == "milliBpm") {
             out << ",\"unit\":\"milli-BPM\",\"minimum\":" << min_tempo << ",\"maximum\":" << max_tempo;
+        } else if (key == "firstBeat") {
+            out << ",\"unit\":\"asset-frame\",\"minimum\":0,\"maximum\":" << max_audio_asset_samples - 1;
+        } else if (key == "beatsPerBar") {
+            out << ",\"minimum\":1,\"maximum\":" << max_beats_per_bar;
         } else if (key == "numerator" || key == "denominator") {
             out << ",\"minimum\":1,\"maximum\":32";
         } else if (key == "fadeIn" || key == "fadeOut") {
@@ -902,6 +911,11 @@ void write_audio_asset(std::ostream& out, const AudioAsset& asset) {
         << ",\"frames\":" << media.frames << ",\"availability\":"
         << std::quoted(statuses[static_cast<std::size_t>(asset.availability())]) << ",\"levels\":";
     if (asset.content) write_levels(out, measure_levels(*asset.content, 0, media.frames));
+    else out << "null";
+    out << ",\"tempo\":";
+    if (asset.tempo)
+        out << "{\"milliBpm\":" << asset.tempo->milli_bpm << ",\"firstBeatFrame\":" << asset.tempo->first_beat
+            << ",\"beatsPerBar\":" << asset.tempo->beats_per_bar << '}';
     else out << "null";
     out << '}';
 }
