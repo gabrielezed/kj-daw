@@ -3,6 +3,7 @@
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
 #include "DeviceHosting.hpp"
+#include "../core/Text.hpp"
 #include <kj/session.hpp>
 #include <kj/transport_state.hpp>
 #include <juce_audio_devices/juce_audio_devices.h>
@@ -467,7 +468,7 @@ public:
         } catch (const std::exception& e) {
             pause();
             publish({});
-            last_error = e.what();
+            last_error = error_text(e);
             plan_failed = true;
         }
         prepared = std::move(project);
@@ -582,7 +583,7 @@ public:
             return true;
         } catch (const std::exception& e) {
             cancel_audition();
-            last_error = e.what();
+            last_error = error_text(e);
             return false;
         }
     }
@@ -601,7 +602,7 @@ public:
             return true;
         } catch (const std::exception& e) {
             cancel_audition();
-            last_error = e.what();
+            last_error = error_text(e);
             return false;
         }
     }
@@ -822,7 +823,7 @@ private:
             if (!preview_job && queued_preview && epoch == preview_epoch)
                 preview_job = std::make_unique<Preparation>(std::move(queued_preview), PatternId{}, device_rate.load(),
                                                             devices, processors, epoch);
-        } catch (const std::exception& e) { last_error = e.what(); }
+        } catch (const std::exception& e) { last_error = error_text(e); }
     }
     // One word, so the audio thread never sees half a preview. The schedule scopes the positions.
     static_assert(playback_max_tracks <= 0x10000 && max_groups <= 0x10000);

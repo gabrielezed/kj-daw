@@ -188,13 +188,13 @@ private:
                 try { module.entries = scan_isolated(file, stop); }
                 catch (const std::exception& error) {
                     check();
-                    module.error = juce::String(error.what()).substring(0, 256);
+                    module.error = juce::String::fromUTF8(error.what()).substring(0, 256);
                 }
                 result.modules.emplace(module.path, std::move(module));
             }
         } catch (const std::exception& error) {
             result.cancelled = stop.stop_requested();
-            result.error = error.what();
+            result.error = juce::String::fromUTF8(error.what());
             // A partial search keeps what it did not reach.
             for (const auto& [path, module] : known) result.modules.emplace(path, module);
         }

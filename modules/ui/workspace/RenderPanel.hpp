@@ -2,6 +2,7 @@
 
 #include "../components/LampButton.hpp"
 #include "../core/WaveExportTask.hpp"
+#include "../core/Text.hpp"
 #include "../inspector/DeviceControl.hpp"
 
 #include <functional>
@@ -431,7 +432,7 @@ private:
                 muted.isNotEmpty() ? "Muted, so not in the file: " + muted : juce::String("Ready to render");
         } catch (const std::exception& e) {
             display.expected = {{"LENGTH", "-"}, {"FILE SIZE", "-"}, {"FORMAT", "-"}, {"SOURCE", "Master mix"}};
-            display.message = e.what();
+            display.message = error_text(e);
             display.error = true;
         }
 

@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 #include "ControlLaneEditor.hpp"
 #include <map>
 #include <optional>
@@ -376,7 +377,7 @@ public:
                 state.commit(commands, d.base);
             }
         } catch (const std::exception& e) {
-            if (report) report(e.what());
+            if (report) report(error_text(e));
         }
         cancel();
     }
@@ -624,7 +625,7 @@ private:
             state.commit(commands, state.view.revision);
             return true;
         } catch (const std::exception& e) {
-            if (report) report(e.what());
+            if (report) report(error_text(e));
             return false;
         }
     }
@@ -649,7 +650,7 @@ private:
     static juce::Point<int> in_grid(const juce::MouseEvent& e) { return e.getPosition().translated(-keyboard_width, 0); }
 
     template<class Action> void guarded(Action&& action) {
-        try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
+        try { action(); } catch (const std::exception& e) { if (report) report(error_text(e)); }
     }
 
     // The strip's name opens its menu. The LED is lit while the source holds controls.
@@ -812,7 +813,7 @@ private:
                 std::vector<Command> commands;
                 for (const auto id : saved) commands.emplace_back(RemoveNote{id});
                 guard->state.commit(commands, revision);
-            } catch (const std::exception& e) { if (guard->report) guard->report(e.what()); }
+            } catch (const std::exception& e) { if (guard->report) guard->report(error_text(e)); }
         });
     }
 };

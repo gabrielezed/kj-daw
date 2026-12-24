@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 #include "../components/LampButton.hpp"
 #include "../inspector/FitPanel.hpp"
 #include "../inspector/TempoPanel.hpp"
@@ -323,7 +324,7 @@ private:
         try {
             state.commit(std::span(&command, 1), state.view.revision);
         } catch (const std::exception& e) {
-            if (report) report(e.what());
+            if (report) report(error_text(e));
         }
         load();
     }

@@ -82,6 +82,9 @@ set_tests_properties(headless-workflow PROPERTIES LABELS "integration;audio;cont
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME desktop-text-encoding COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/ui_text.py" "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(desktop-text-encoding PROPERTIES LABELS "unit")
     add_test(NAME routing-workflow COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/generate_routing.py" "$<TARGET_FILE:kj-headless>")
     set_tests_properties(routing-workflow PROPERTIES LABELS "audio;integration")
