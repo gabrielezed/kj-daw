@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #186: a WAV export follows long reverbs and echoes until they fade, up to 60 seconds instead of ten. If an effect still sounds at that point, the Render window, `--report` and `kj_files_status` say so. Projects with shorter tails export the same file ([ADR-070](docs/decisions/0070-audible-effect-tails.md)).
+
 - #183: **Detect Slices** in the Sampler finds the hits of a drum loop, also quiet ones under a louder sound, and cuts just before them. It has a Sensitivity, keeps the strongest hits when there are more than 63, and `count-attacks` tells how many it finds before anything changes. Slices already saved stay as they are.
 
 - #185: discovery publishes the real limits of item pitch (cents, both ways) and of the sidechain `pre` switch and `source` (0 removes the key). A test compares every published range with what the operation accepts.

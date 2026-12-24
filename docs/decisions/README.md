@@ -69,6 +69,7 @@
 | [ADR-066](0066-instrument-automation-points.md) | Automation of retained instruments as points every 32 frames | Proposed, implemented, INST-003 |
 | [ADR-067](0067-effects-edited-in-place.md) | Effects edited in place, automation points for effects, live readings, listening controls | Proposed, implemented, MIX-004 |
 | [ADR-068](0068-dedicated-device-panels.md) | Dedicated device panels, registered at the desktop composition root | Proposed, implemented, INST-003 |
+| [ADR-070](0070-audible-effect-tails.md) | Exports follow audible effect tails for up to 60 seconds and report a cut | Proposed, implemented, #186 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

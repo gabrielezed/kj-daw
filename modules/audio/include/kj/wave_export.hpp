@@ -29,6 +29,9 @@ enum class WaveTail { automatic, full, trim, cut };
 
 inline constexpr int wave_silence_min_db = -96, wave_silence_max_db = -48, wave_silence_default_db = -80;
 inline constexpr unsigned wave_trim_hold_ms = 250; // Kept after the last sample above the threshold.
+// ADR-070: where effects may ring for longer than playback_effect_tail_seconds, the file follows the sound itself until it
+// stays silent for wave_ring_silence_seconds, which spans the gap between slow echoes.
+inline constexpr unsigned wave_tail_max_seconds = 60, wave_ring_silence_seconds = 5;
 
 // Everything but the default sample format and tail requires the production profile.
 struct WaveExportOptions {
@@ -64,7 +67,7 @@ struct WaveExportResult {
     std::uint64_t decoded_asset_bytes{}, encoded_asset_bytes{};
     std::uint64_t compensation_frames{};
     std::uint64_t effect_tail_frames{};
-    bool effect_tail_truncated{};
+    bool effect_tail_truncated{}; // The effects were still audible where the longest tail ends.
     WaveExportOptions options{};
     std::uint64_t trimmed_frames{};             // Silence removed from the end by WaveTail::trim.
     double left_peak{}, right_peak{};           // Largest absolute sample before clamping and dither. 1 is full scale.

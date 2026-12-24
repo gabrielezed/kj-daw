@@ -24,6 +24,7 @@ inline constexpr std::size_t playback_block = 256;
 inline constexpr std::size_t playback_max_effect_lanes = 64;
 inline constexpr std::size_t playback_max_processor_tracks = 64;
 // Reported effect tails beyond this bound do not extend the arrangement.
+// A WAV export follows an audible tail further (ADR-070).
 inline constexpr unsigned playback_effect_tail_seconds = 10;
 // Plug-in delay compensation bounds (ADR-031). The total path delay and the summed length of
 // all compensation delay lines in one mix are rejected above these limits.

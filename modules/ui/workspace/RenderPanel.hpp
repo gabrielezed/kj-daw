@@ -87,8 +87,8 @@ public:
                [this](int index) {
                    settings.sample_rate = static_cast<unsigned>(RenderSettings::rates[static_cast<std::size_t>(index)]);
                });
-        choose(tail, {{"STOP WHEN SILENT", "Lets reverbs and echoes fade, then ends the file shortly after the sound falls below the threshold"},
-                      {"FULL TAIL", "Keeps everything the effects declare, up to 10 seconds, even when it is silent"},
+        choose(tail, {{"STOP WHEN SILENT", "Lets reverbs and echoes fade for up to 60 seconds, then ends the file shortly after the sound falls below the threshold"},
+                      {"FULL TAIL", "Follows reverbs and echoes until they fade, up to 60 seconds, and keeps at least the length the effects declare"},
                       {"CUT AT THE END", "Exact length of the range, for loops"}},
                [this](int index) { settings.options.tail = tails[static_cast<std::size_t>(index)]; });
         choose(existing, {{"ASK", "Asks before it replaces a file"}, {"REPLACE", "Replaces the file when the render is complete"},
@@ -461,8 +461,9 @@ private:
                 const auto& result = task->result;
                 display.message = "Rendered " + file + ", " + clock(static_cast<double>(result.frames) / result.sample_rate) +
                     (result.trimmed_frames >= result.sample_rate / 10
-                        ? ", " + clock(static_cast<double>(result.trimmed_frames) / result.sample_rate) + " of silence removed" : juce::String());
-                display.attention = result.clipped_samples() > 0;
+                        ? ", " + clock(static_cast<double>(result.trimmed_frames) / result.sample_rate) + " of silence removed" : juce::String()) +
+                    (result.effect_tail_truncated ? ". An effect still sounded at the end, so its tail is cut" : "");
+                display.attention = result.clipped_samples() > 0 || result.effect_tail_truncated;
                 display.error = false;
             } else {
                 display.error = task->state == WaveExportTask::State::failed;
