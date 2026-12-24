@@ -17,7 +17,7 @@ if(KJ_CLANG_TIDY)
     find_program(KJ_CLANG_TIDY_EXE clang-tidy REQUIRED)
 endif()
 
-set(KJ_NATIVE_PROVIDERS reference_sine poly_synth sampler drive mix compressor limiter equalizer distortion step_gate wave_synth)
+set(KJ_NATIVE_PROVIDERS reference_sine poly_synth sampler drive mix compressor limiter equalizer distortion step_gate wave_synth multiband)
 list(JOIN KJ_NATIVE_PROVIDERS "|" KJ_PROVIDER_PATTERN)
 
 function(kj_configure target)
@@ -94,9 +94,10 @@ target_link_libraries(kj_sampler PRIVATE kj_signal)
 target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp providers/native/wave_synth/tables.cpp
     providers/native/wave_synth/control.cpp providers/native/wave_synth/engine.cpp providers/native/wave_synth/user_waves.cpp
     providers/native/wave_synth/patches.cpp)
+target_sources(kj_multiband PRIVATE providers/native/multiband/engine.cpp)
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
-target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_compressor kj_limiter kj_equalizer kj_distortion kj_step_gate kj_wave_synth)
+target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_compressor kj_limiter kj_equalizer kj_distortion kj_step_gate kj_wave_synth kj_multiband)
 kj_configure(kj_application_devices)
 add_library(kj_media_services STATIC apps/composition/media_services.cpp)
 target_include_directories(kj_media_services PUBLIC apps/composition/include)
