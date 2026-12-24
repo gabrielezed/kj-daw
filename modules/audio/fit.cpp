@@ -326,6 +326,12 @@ FitReport fit_item(const Project& project, const FitRequest& request, const Devi
     return report;
 }
 
+MusicalPosition fit_position(const MeterIndex& meter, Tick tick) {
+    const auto place = meter.position(tick);
+    const auto left = place.meter.beat_ticks() - place.beat_tick;
+    return left <= place.meter.beat_ticks() / 8 ? meter.position({tick.value + left}) : place;
+}
+
 Project fit_preview(const Project& project, AudioRegionId id, const FitReport::Change& change, std::span<const TrackId> base) {
     auto result = project;
     Track* owner{};
@@ -368,7 +374,7 @@ std::vector<std::pair<std::string_view, std::string>> fit_reasons(const Project&
     const auto& now = notes.shifts[fit_reach];
     if (!notes.clashes.empty() && notes.answer != FitAnswer::fits) {
         const auto worst = std::ranges::max_element(notes.clashes, {}, [](const auto& c) { return c.strength * std::min(2.0, c.end - c.start); });
-        const auto place = MeterIndex(project.meters).position(report.clash_ticks[2 * static_cast<std::size_t>(worst - notes.clashes.begin())]);
+        const auto place = fit_position(MeterIndex(project.meters), report.clash_ticks[2 * static_cast<std::size_t>(worst - notes.clashes.begin())]);
         const auto track = std::ranges::find(project.tracks, TrackId{worst->track}, &Track::id);
         result.emplace_back("clashes", decimal(now.clashes, 0) + "% of the notes lie a semitone from the base. The clearest: " + note_text(worst->sample) +
                             " over " + note_text(worst->base) + (track == project.tracks.end() ? "" : " of " + track->name) + " at bar " +
@@ -443,7 +449,7 @@ void write_fit(std::ostream& out, const Project& project, const FitReport& repor
     for (std::size_t i = 0; i < notes.clashes.size(); ++i) {
         const auto& clash = notes.clashes[i];
         const auto start = report.clash_ticks[2 * i];
-        const auto place = meter.position(start);
+        const auto place = fit_position(meter, start);
         out << std::exchange(comma, ",") << "{\"startTick\":" << start.value << ",\"endTick\":" << report.clash_ticks[2 * i + 1].value << ",\"bar\":" << place.bar
             << ",\"beat\":" << rounded(static_cast<double>(place.beat) + static_cast<double>(place.beat_tick) / static_cast<double>(place.meter.beat_ticks()), 100)
             << ",\"sampleNote\":" << clash.sample << ",\"baseNote\":" << clash.base << ",\"text\":\"" << note_text(clash.sample) << " over "

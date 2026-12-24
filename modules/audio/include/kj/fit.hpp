@@ -61,6 +61,8 @@ inline constexpr unsigned fit_max_seconds = sample_analysis_max_seconds;
 FitReport fit_item(const Project&, const FitRequest&, const DeviceCatalog&, class ProcessorDomain* = nullptr, std::stop_token = {});
 // The project with the item changed and everything else as it is, to hear the advice before applying it.
 Project fit_preview(const Project&, AudioRegionId, const FitReport::Change&, std::span<const TrackId> base);
+// The bar and beat of a clash. Singers and attacks lead the beat a little, so just before a beat counts as on it.
+MusicalPosition fit_position(const MeterIndex&, Tick);
 // Why the answer is what it is, in one sentence each, the most important first.
 std::vector<std::pair<std::string_view, std::string>> fit_reasons(const Project&, const FitReport&);
 // The JSON object documented in docs/engineering/sample-fit.md.

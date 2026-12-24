@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kj/frame_range.hpp>
 #include <kj/project.hpp>
 #include <kj/processor_domain.hpp>
 #include <kj/render_limits.hpp>
@@ -377,7 +378,12 @@ PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample
                                       std::stop_token = {}, ProcessorDomain* = nullptr, std::span<const ProcessorBinding> = {});
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
                               const Project* = nullptr);
-PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate);
+// The recording as it is, or a part of it, on request with a click on each beat of a tempo (ADR-063).
+struct AssetAudition {
+    std::optional<FrameRange> part{};
+    std::optional<AssetTempo> clicks{};
+};
+PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate, const AssetAudition& = {});
 bool same_audio_bindings(const Project&, const Project&) noexcept;
 // True when both projects request the same retained effect processors, so prepared lanes can be reused.
 bool same_effect_lanes(const Project&, const Project&);

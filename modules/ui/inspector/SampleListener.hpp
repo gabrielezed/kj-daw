@@ -12,11 +12,12 @@ namespace kj::ui {
 // Analyzes recorded audio away from the message thread (ADR-062). Belongs to one editor and stops with it.
 class SampleListener final {
 public:
-    void analyze(std::shared_ptr<const AudioAssetContent> content, FrameRange range) {
+    // `context` holds the confirmed tempo and what the file says about it.
+    void analyze(std::shared_ptr<const AudioAssetContent> content, FrameRange range, SampleContext context = {}) {
         auto found = std::make_shared<std::optional<SampleAnalysis>>();
-        run([content = std::move(content), range, found](std::stop_token stop) {
+        run([content = std::move(content), range, found, context = std::move(context)](std::stop_token stop) {
             const auto& media = content->metadata();
-            *found = analyze_sample({content->samples(), media.rate, media.channels, range}, stop);
+            *found = analyze_sample({content->samples(), media.rate, media.channels, range}, context, stop);
         }, [this, found](const juce::String& error) {
             result = std::move(*found);
             if (!result && report) report(error);
@@ -111,7 +112,11 @@ inline juce::String describe_analysis(const SampleAnalysis& heard, double shift 
     } else {
         parts.add("Likely " + name(0) + ", then " + name(1));
     }
-    if (heard.tempos.empty()) {
+    if (heard.grid) {
+        parts.add(juce::String(heard.grid->bpm * speed, 1) + " BPM, confirmed");
+    } else if (heard.pulse) {
+        parts.add("tempo moves from " + juce::String(heard.pulse->slowest * speed, 0) + " to " + juce::String(heard.pulse->fastest * speed, 0) + " BPM");
+    } else if (heard.tempos.empty()) {
         parts.add("no clear tempo");
     } else {
         const auto& tempo = heard.tempos.front();
