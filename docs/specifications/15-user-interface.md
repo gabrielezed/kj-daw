@@ -14,6 +14,18 @@ Accept isolated screenshots at 1,280 × 800 and 1,920 × 1,080, testing 100%, 15
 
 File > Render opens the render window: range, format, tail and file panels, the expected length and size, a warning for muted and soloed tracks, and the measurements of the result. It asks before replacing a file unless the musician chose otherwise. A non-modal progress row reads from the active export worker and provides a keyboard-reachable Cancel button. Workspace edits and transport remain available during rendering. [Desktop export contract](../engineering/production-export.md)
 
+## Settings
+
+Edit > Settings (Ctrl+,) opens one window for the preferences of this computer. They are never stored in a project and have no undo. Sections are listed on the left. The search lists single settings by name, and Enter opens the section and focuses the control. **Restore Defaults** changes only the open section.
+
+| Section | Settings |
+| --- | --- |
+| Audio | System, device, channels, rate and buffer, also from Audio > Audio Settings. Choices wait for Apply, because opening a device stops playback. If the device does not open, KJ returns to the previous one and shows the reason. The defaults follow the system's default device. |
+| Appearance | Theme and workspace layout. Its defaults are the dark theme and the panels of the first start. |
+| Editing | Snap, typing keyboard and previews that follow automation. |
+
+Other settings apply at once. The menus and the toolbar stay, and the window reads the same values from their owner, so the two cannot differ. A damaged value in the settings file gives its default and leaves the others alone. A section appears only when its settings work. Agents have no access to these settings. A new section derives from `SettingsSection` in `modules/ui/workspace/SettingsPanel.hpp`.
+
 ## Live request notifications
 
 On Windows, Session > System Notifications is checked by default and remembered per user. When KJ is minimised or another application is in front, a new connection, audio import, Save As or export request triggers one notification. A request first seen in the foreground notifies if KJ goes to the background before the answer. Changing focus never repeats it. The Session menu shows what Windows did with the last one: accepted, held back with the reason Windows reports, or refused. Turning the switch off withdraws current notifications.
@@ -46,7 +58,7 @@ A plain click in the lanes, on a clip or on a region places the play cursor ther
 
 The mixer bank starts with the Master strip, which has its own FX chain. Track strips show pan as a knob reading C, L n or R n; double-click centres it. Faders, pan knobs, the send level and the gain of an audio item in Item Properties are heard while they are dragged and commit one transaction on release; Escape cancels the drag. Volume automation is a stage in series before the fader, on tracks, groups and the master. An A light marks an automated channel and opens its lanes; an arrow beside the fader shows the volume lane at the playhead. Note and sample previews play through the master fader and, with Edit > Previews Follow Automation (off by default, a workspace preference), through the volume automation of their track, its group and the master at the playhead. An open plug-in editor receives the live input of its slot, so its meters follow playback.
 
-KJ keeps one entry on the taskbar and in Alt+Tab, like REAPER. FX chains, plug-in editors and Audio Settings float over the main window: they stay above it, minimise with it and have no taskbar or Alt+Tab entry. Original plug-in windows follow the main window independently. An unresponsive window can remain visible until explicitly discarded. The instrument panel and FX row each show an editor LED separate from audio Restart. Click it to focus, reopen after failure or confirm discard when unresponsive. Alerts and dialogs remain attached, and menus and pop-ups are temporary. The Channel Rack stays inside the workspace.
+KJ keeps one entry on the taskbar and in Alt+Tab, like REAPER. FX chains, plug-in editors, Render and Settings float over the main window: they stay above it, minimise with it and have no taskbar or Alt+Tab entry. Original plug-in windows follow the main window independently. An unresponsive window can remain visible until explicitly discarded. The instrument panel and FX row each show an editor LED separate from audio Restart. Click it to focus, reopen after failure or confirm discard when unresponsive. Alerts and dialogs remain attached, and menus and pop-ups are temporary. The Channel Rack stays inside the workspace.
 
 Plug-ins need no approval ([ADR-030](../decisions/0030-automatic-plugin-discovery.md)). KJ scans for them at startup and lists them in Add FX, Track Instrument and the Channel Rack; a plug-in loads when first chosen or when an opened project uses it. Track > Plug-ins offers Rescan Plug-ins, Add Plug-in Folder and Scan Report. Progress and results appear in the status bar.
 

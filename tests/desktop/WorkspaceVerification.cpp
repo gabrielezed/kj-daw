@@ -1,4 +1,5 @@
 #include "workspace/Workspace.hpp"
+#include "workspace/AudioSettings.hpp"
 
 #include <utility>
 #include <iostream>
@@ -1602,6 +1603,241 @@ void Workspace::verify_project_files(const juce::File& run) {
     require(host.recent.projects().isEmpty() && prefs.getValue("recentProjects").isEmpty(), "The recent list was not cleared");
 }
 
+namespace {
+// An audio system without hardware. The device called Broken never opens.
+class FakeDevice final : public juce::AudioIODevice {
+public:
+    FakeDevice(const juce::String& name, const juce::String& type) : AudioIODevice(name, type) {}
+    juce::StringArray getOutputChannelNames() override { return {"Left", "Right", "Phones L", "Phones R"}; }
+    juce::StringArray getInputChannelNames() override { return {}; }
+    juce::Array<double> getAvailableSampleRates() override { return {44'100.0, 48'000.0, 96'000.0}; }
+    juce::Array<int> getAvailableBufferSizes() override { return {128, 256, 512}; }
+    int getDefaultBufferSize() override { return 256; }
+    juce::String open(const juce::BigInteger&, const juce::BigInteger& outputs, double rate, int size) override {
+        if (getName() == "Broken") return "The device is in use";
+        active = outputs;
+        frequency = rate;
+        block = size;
+        opened = true;
+        return {};
+    }
+    void close() override { opened = false; }
+    bool isOpen() override { return opened; }
+    void start(juce::AudioIODeviceCallback* target) override { callback = target; if (callback) callback->audioDeviceAboutToStart(this); }
+    void stop() override { if (auto* old = std::exchange(callback, nullptr)) old->audioDeviceStopped(); }
+    bool isPlaying() override { return callback != nullptr; }
+    juce::String getLastError() override { return {}; }
+    int getCurrentBufferSizeSamples() override { return block; }
+    double getCurrentSampleRate() override { return frequency; }
+    int getCurrentBitDepth() override { return 24; }
+    juce::BigInteger getActiveOutputChannels() const override { return active; }
+    juce::BigInteger getActiveInputChannels() const override { return {}; }
+    int getOutputLatencyInSamples() override { return 0; }
+    int getInputLatencyInSamples() override { return 0; }
+
+private:
+    juce::BigInteger active;
+    juce::AudioIODeviceCallback* callback{};
+    double frequency{48'000};
+    int block{256};
+    bool opened{};
+};
+
+class FakeSystem final : public juce::AudioIODeviceType {
+public:
+    FakeSystem(const juce::String& name, juce::StringArray outputs) : AudioIODeviceType(name), devices(std::move(outputs)) {}
+    void scanForDevices() override {}
+    juce::StringArray getDeviceNames(bool input) const override { return input ? juce::StringArray{} : devices; }
+    int getDefaultDeviceIndex(bool) const override { return 0; }
+    int getIndexOfDevice(juce::AudioIODevice* device, bool) const override { return device ? devices.indexOf(device->getName()) : -1; }
+    bool hasSeparateInputsAndOutputs() const override { return true; }
+    juce::AudioIODevice* createDevice(const juce::String& output, const juce::String&) override {
+        return devices.contains(output) ? new FakeDevice(output, getTypeName()) : nullptr;
+    }
+
+private:
+    juce::StringArray devices;
+};
+} // namespace
+
+// #171: the Settings window, the menus and the toolbar show one value, which survives a restart.
+void Workspace::verify_settings(const juce::File& run) {
+    const auto file = run.getChildFile("window.settings");
+    const auto start = [&](juce::PropertiesFile& prefs) {
+        auto host = std::make_unique<Workspace>(state.devices, &prefs, true);
+        host->setSize(1280, 800);
+        return host;
+    };
+    const auto click = [](Workspace& host, const char* name) {
+        auto* button = control<juce::Button>(*host.settings_panel, name);
+        require(button && button->isEnabled(), "A setting is missing or disabled");
+        button->setToggleState(!button->getToggleState(), juce::sendNotificationSync);
+    };
+    const auto lit = [](Workspace& host, const char* name) {
+        auto* button = control<juce::Button>(*host.settings_panel, name);
+        return button && button->getToggleState();
+    };
+    {
+        juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
+        const auto host = start(prefs);
+        const auto project = host->state.view.project;
+        host->settings_section = "Appearance"; // Keeps this test away from real audio devices.
+        require(host->keyPressed(juce::KeyPress(',', juce::ModifierKeys::ctrlModifier, ',')) && host->settings_panel,
+                "Ctrl+comma did not open Settings");
+        auto& panel = *host->settings_panel;
+        require(!host->transport.attempted_open(), "Settings opened the audio device for another section");
+        require(lit(*host, "DARK") && !lit(*host, "PRODUCER") && !lit(*host, "SOUND ENGINEER"), "Appearance shows wrong values");
+        require(image(panel, run.getChildFile("settings-appearance.png"), 2.0f), "Cannot capture Appearance");
+        click(*host, "LIGHT");
+        require(!host->dark && lit(*host, "LIGHT") && !lit(*host, "DARK"), "The light theme was not applied");
+        host->dispatch(dark_theme);
+        panel.sync();
+        require(host->dark && lit(*host, "DARK"), "The window missed a theme change in the menu");
+        click(*host, "SOUND ENGINEER");
+        require(host->dock_mixer && host->show_assets && host->layout_choice.getSelectedId() == 2, "The layout was not applied");
+        host->dispatch(layout_producer);
+        panel.sync();
+        require(lit(*host, "PRODUCER") && !lit(*host, "SOUND ENGINEER"), "The window missed a layout change in the menu");
+
+        panel.show("Editing");
+        require(host->settings_section == "Editing" && lit(*host, "1/16") && lit(*host, "Typing keyboard to piano") &&
+                    !lit(*host, "Previews follow automation"), "Editing shows wrong values");
+        for (const auto* name : {"1/8T", "Typing keyboard to piano", "Previews follow automation"}) click(*host, name);
+        require(host->snap.getSelectedId() == 7 && host->arrangement.snap == ticks_per_quarter / 3 && !host->roll.typing_keyboard &&
+                    !host->keys_button.getToggleState() && host->transport.auditions_follow_automation(), "Editing was not applied");
+        host->dispatch(toggle_snap);
+        panel.sync();
+        require(lit(*host, "OFF") && !lit(*host, "1/8T"), "The window missed a snap change");
+        host->dispatch(toggle_snap);
+        host->dispatch(preview_automation);
+        panel.sync();
+        require(lit(*host, "1/8T") && !lit(*host, "Previews follow automation"), "The window missed an editing change");
+        host->dispatch(preview_automation);
+
+        // Restoring one section leaves the others unchanged.
+        click(*host, "Restore Defaults");
+        require(host->snap.getSelectedId() == 1 && host->roll.typing_keyboard && !host->transport.auditions_follow_automation() &&
+                    host->layout_choice.getSelectedId() == 1 && host->show_rack, "Restoring Editing went wrong");
+        host->dispatch(dark_theme);
+        click(*host, "BAR");
+        panel.show("Appearance");
+        click(*host, "Restore Defaults");
+        require(host->dark && !host->show_rack && !host->show_patterns && host->layout_choice.getSelectedId() == 0 &&
+                    host->snap.getSelectedId() == 4, "Restoring Appearance went wrong");
+
+        auto* search = control<juce::TextEditor>(panel, "Search settings");
+        auto* rows = control<juce::ListBox>(panel, "Settings sections");
+        require(search && rows && rows->getListBoxModel()->getNumRows() == 3, "The sections or the search are missing");
+        const auto type = [&](const char* words) {
+            search->setText(words, false);
+            search->onTextChange();
+            return rows->getListBoxModel()->getNumRows();
+        };
+        require(type("latency") == 1 && rows->getListBoxModel()->getNameForRow(0) == "Buffer size, Audio", "Search missed the buffer size");
+        require(type("follow autom") == 1, "Search missed the previews");
+        search->onReturnKey();
+        require(panel.current().getName() == "Editing" && !host->transport.attempted_open(), "Search did not open its section");
+        require(image(panel, run.getChildFile("settings-search.png"), 2.0f), "Cannot capture the search");
+        require(type("nothing like this") == 0, "Search found a missing setting");
+        require(type("") == 3, "Clearing the search lost the sections");
+        // The least window still reaches every control.
+        panel.setSize(SettingsPanel::least_width, SettingsPanel::least_height);
+        auto* view = panel.current().findParentComponentOfClass<juce::Viewport>();
+        require(view && panel.current().getHeight() > view->getHeight() && panel.current().getWidth() >= 540, "A small window does not scroll");
+        panel.setSize(SettingsPanel::panel_width, SettingsPanel::panel_height);
+        for (const auto* name : {"LIGHT", "SOUND ENGINEER"}) { panel.show("Appearance"); click(*host, name); }
+        require(image(panel, run.getChildFile("settings-light.png"), 2.0f), "Cannot capture the light theme");
+        panel.show("Editing");
+        for (const auto* name : {"1/4", "Typing keyboard to piano", "Previews follow automation"}) click(*host, name);
+        require(image(panel, run.getChildFile("settings-editing.png"), 2.0f), "Cannot capture Editing");
+        require(host->state.view.project == project && !host->state.dirty() && !host->state.history_available(false),
+                "A setting changed the project");
+    }
+    {
+        juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
+        const auto host = start(prefs);
+        require(!host->dark && host->dock_mixer && host->layout_choice.getSelectedId() == 2 && host->snap.getSelectedId() == 3 &&
+                    !host->roll.typing_keyboard && host->transport.auditions_follow_automation(), "A restart lost the settings");
+        for (const auto* key : {"darkTheme", "typingKeyboard", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
+        prefs.setValue("snapRestore", 99);
+    }
+    {
+        // The destructor above wrote its own values, so damage the file once more before the start.
+        juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
+        for (const auto* key : {"darkTheme", "typingKeyboard", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
+        prefs.setValue("snap", 99);
+        const auto host = start(prefs);
+        require(host->dark && host->roll.typing_keyboard && host->layout_choice.getSelectedId() == 0 &&
+                    host->browser_width == default_browser_width && host->snap.getSelectedId() == 1, "A damaged value did not fall back");
+        require(host->dock_mixer && host->transport.auditions_follow_automation(), "A damaged value changed a sound one");
+    }
+    require(file.replaceWithText("<PROPERTIES><VALUE name="), "Cannot damage the settings file");
+    juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
+    const auto host = start(prefs);
+    require(host->dark && host->snap.getSelectedId() == 1, "KJ did not start with a damaged settings file");
+}
+
+// Audio choices wait for Apply, and a device that fails leaves the previous one in use.
+void Workspace::verify_audio_settings(const juce::File& run) {
+    juce::PropertiesFile prefs(run.getChildFile("audio.settings"), juce::PropertiesFile::Options{});
+    const auto host = std::make_unique<Workspace>(state.devices, &prefs, true);
+    host->setSize(1280, 800);
+    auto& manager = host->transport.manager;
+    manager.addAudioDeviceType(std::make_unique<FakeSystem>("System A", juce::StringArray{"Speakers", "Interface", "Broken"}));
+    manager.addAudioDeviceType(std::make_unique<FakeSystem>("System B", juce::StringArray{"Speakers"}));
+    const auto device = [&] { auto* now = manager.getCurrentAudioDevice(); return now ? now->getTypeName() + "/" + now->getName() : juce::String(); };
+    host->dispatch(devices);
+    require(host->settings_panel && host->settings_panel->current().getName() == "Audio", "Audio Settings did not open its section");
+    auto& page = dynamic_cast<AudioSettings&>(host->settings_panel->current());
+    const auto pick = [&](const char* name, const char* value) {
+        auto* box = control<juce::ComboBox>(page, name);
+        require(box && box->isEnabled(), "An audio choice is missing or disabled");
+        for (int i = 0; i < box->getNumItems(); ++i)
+            if (box->getItemText(i) == value) return box->setSelectedItemIndex(i, juce::sendNotificationSync);
+        throw std::runtime_error("An audio value is missing");
+    };
+    const auto shown = [&](const char* name) { return control<juce::ComboBox>(page, name)->getText(); };
+    const auto press = [&](const char* name) {
+        auto* button = control<juce::Button>(*host->settings_panel, name);
+        require(button && button->isEnabled(), "An audio button is missing or disabled");
+        button->onClick();
+    };
+    require(device() == "System A/Speakers" && shown("Output device") == "Speakers" && !page.waiting(), "The default device is not shown");
+    pick("Sample rate", "96000");
+    pick("Buffer size", "512");
+    pick("Output channels", "Phones L + Phones R");
+    require(page.waiting() && manager.getCurrentAudioDevice()->getCurrentSampleRate() != 96'000, "A choice did not wait for Apply");
+    require(image(*host->settings_panel, run.getChildFile("settings-audio.png"), 2.0f), "Cannot capture Audio");
+    press("Apply");
+    const auto setup = manager.getAudioDeviceSetup();
+    require(!page.waiting() && setup.sampleRate == 96'000 && setup.bufferSize == 512 && setup.outputChannels.toString(2) == "1100" &&
+                shown("Output channels") == "Phones L + Phones R", "Apply did not use the choices");
+    pick("Output device", "Interface");
+    require(device() == "System A/Speakers", "A new device did not wait for Apply");
+    press("Revert");
+    require(shown("Output device") == "Speakers" && shown("Sample rate") == "96000" && !page.waiting(), "Revert kept a choice");
+    pick("Output device", "Broken");
+    press("Apply");
+    require(device() == "System A/Speakers" && manager.getAudioDeviceSetup().sampleRate == 96'000 && page.summary().contains("previous device"),
+            "A failed device did not leave the previous one");
+    require(image(*host->settings_panel, run.getChildFile("settings-audio-failed.png"), 2.0f), "Cannot capture the failure");
+    require(prefs.getValue("audioDevice").contains("Speakers"), "The working device was not remembered");
+    pick("Output channels", "Left (mono)");
+    press("Apply");
+    pick("Output channels", "Default channels");
+    press("Apply");
+    require(manager.getAudioDeviceSetup().outputChannels.toString(2) == "11", "Default channels stayed mono");
+    pick("Audio system", "System B");
+    require(device() == "System A/Speakers" && shown("Output device") == "Speakers", "A new system did not wait for Apply");
+    press("Apply");
+    require(device() == "System B/Speakers" && prefs.getValue("audioDevice").contains("System B"), "The new system was not used");
+    host->dispatch(dark_theme);
+    press("Restore Defaults");
+    require(device() == "System B/Speakers" && page.waiting(), "The defaults did not wait for Apply");
+    press("Apply");
+    require(device() == "System A/Speakers" && !prefs.containsKey("audioDevice") && !host->dark, "The default device was not restored");
+}
+
 bool Workspace::verify(const juce::File& folder) {
     try {
         const auto run = folder.getChildFile("run-" + juce::Uuid().toString());
@@ -1627,6 +1863,8 @@ bool Workspace::verify(const juce::File& folder) {
                     "An explicit light theme or closed startup panes were lost");
         }
         verify_project_files(run);
+        verify_settings(run);
+        verify_audio_settings(run);
         dispatch(pattern_library);
         show_channel_rack();
         require(rack_window.isVisible() && patterns.isVisible(), "Cannot open pattern tools");
@@ -2246,7 +2484,7 @@ bool Workspace::verify(const juce::File& folder) {
             render_panel = nullptr;
             render_view.reset();
         }
-        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants. Artifacts: " + run.getFileName());
+        folder.getChildFile("workflow.txt").replaceWithText("PASS: GUI and text API snapshot, ID and history parity; MIDI editing and arrangement gestures; guarded save/reopen and WAV; 8192-note workspace paint; keyboard, pattern controls, linked editing, Make Unique, undo/redo, independent duplication and themed pattern captures, arrangement copy, cut and paste, snap toggle, automation points, track heights and folders, checkpoints and variants, settings window with staged audio choices and damaged settings files. Artifacts: " + run.getFileName());
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Desktop workflow: " << e.what() << '\n';

@@ -24,6 +24,7 @@ Replace entries when they finish. Keep owner projects, listening archives and id
 - **Bug issues** #124, #140, #155, #180, #183 to #186: fixed. Next: owner checks on Windows: alerts, MCP tools, tails, slices, large plug-ins (#150).
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **MIX-008** [Distortion](../engineering/native-distortion.md) (#192): listening, CPU at 8x.
+- **UX-008** Settings (#171): owner check. Next: #128.
 - **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): implemented. Next: owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
 
 ## Owner checks still open

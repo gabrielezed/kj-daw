@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #171: **Edit > Settings** (Ctrl+,) gathers audio, appearance and editing preferences in one window, with a search and defaults for each section. Audio choices now wait for **Apply**, and a device that does not open brings the previous one back. "Default channels" is stereo again after a mono output. A damaged value in the settings file no longer changes the others.
+
 - #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
 
 - #140: the window title and the project header show the file name once a project is saved, with the full path in a tooltip. **File > Open Recent** lists the last ten projects and names the ones that are missing. File dialogs start beside the open project, or in the folder used last for projects, exports or imports.
