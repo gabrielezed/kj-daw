@@ -1,6 +1,6 @@
 # ADR-046 Authorized audio asset import
 
-Status: proposed (issue #71).
+Status: proposed (issue #71). [ADR-069](0069-allow-all-in-this-session.md) lets the musician waive the per-request confirmation for one connected client.
 
 ## Context
 

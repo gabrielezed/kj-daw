@@ -69,6 +69,7 @@
 | [ADR-066](0066-instrument-automation-points.md) | Automation of retained instruments as points every 32 frames | Proposed, implemented, INST-003 |
 | [ADR-067](0067-effects-edited-in-place.md) | Effects edited in place, automation points for effects, live readings, listening controls | Proposed, implemented, MIX-004 |
 | [ADR-068](0068-dedicated-device-panels.md) | Dedicated device panels, registered at the desktop composition root | Proposed, implemented, INST-003 |
+| [ADR-069](0069-allow-all-in-this-session.md) | Allow All in This Session: one answer for every later request of a connected client | Proposed, implemented, #179 |
 | [ADR-070](0070-audible-effect-tails.md) | Exports follow audible effect tails for up to 60 seconds and report a cut | Proposed, implemented, #186 |
 | [ADR-071](0071-tools-listed-before-approval.md) | `kj-mcp` lists every tool before approval from a description shipped with it | Proposed, implemented, #155 |
 

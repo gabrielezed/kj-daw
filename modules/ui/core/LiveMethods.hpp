@@ -50,6 +50,7 @@ enum Method {
 inline constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
     "audio.render", "audio.analyze", "history.read", "history.checkpoint", "history.manage", "history.restore",
     "assets.import", "project.save", "audio.export"};
+inline constexpr unsigned every_scope = (1u << scope_names.size()) - 1u;
 inline constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u, audio_render_scope = 32u;
 
 inline unsigned scope_for(std::string_view name) {

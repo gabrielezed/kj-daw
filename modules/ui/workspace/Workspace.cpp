@@ -1642,6 +1642,13 @@ void Workspace::stop_live() {
 }
 
 #ifdef _WIN32
+namespace {
+constexpr auto allow_all_label = "Allow All in This Session";
+constexpr int allow_all_button = 3;
+constexpr auto allow_all_note = "\n\nAllow All in This Session also stops KJ from asking about this client's later "
+                                "imports, saves and exports, until the project closes or the client disconnects.";
+} // namespace
+
 // A footer button while a request waits for the musician. It only opens the review dialog.
 void Workspace::update_notifications() {
     const auto access = live.pending();
@@ -1703,13 +1710,17 @@ void Workspace::review_connection() {
         juce::String(request->label) + " (local process " + juce::String(request->pid) +
             ") requests access to " + juce::String(state.display_name()) +
             (request->scopes ? ". The client supplied its name.\n\n" + request->scope_description()
-                             : ". The client supplied its name. Edit access includes reading and undoing project changes."),
+                             : ". The client supplied its name. Edit access includes reading and undoing project changes.") +
+            "\n\nAccess lasts 30 minutes, and KJ asks before every import, new project file and export."
+            "\n\nAllow All in This Session gives this client every permission, including saving, exporting and replacing the "
+            "working music with a saved version. KJ stops asking until the project closes or the client disconnects.",
         juce::MessageBoxIconType::WarningIcon, this);
-    if (request->scopes) dialog->addButton("Allow Requested Access", 1);
+    if (request->scopes) dialog->addButton("Allow", 1);
     else {
         dialog->addButton("Read Only", 1);
         dialog->addButton("Read and Edit", 2);
     }
+    dialog->addButton(allow_all_label, allow_all_button);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     prompted_ticket = request->ticket;
     connection_dialog = dialog.get();
@@ -1717,7 +1728,10 @@ void Workspace::review_connection() {
             if (!guard) return;
             const auto current = guard->live.pending();
             if (!current || current->ticket != ticket) return;
-            try { guard->live.decide(ticket, button == 1 || button == 2, button == 2); }
+            try {
+                if (button == allow_all_button) guard->live.allow_all(ticket);
+                else guard->live.decide(ticket, button == 1 || button == 2, button == 2);
+            }
             catch (const std::exception& error) { guard->report(error_text(error)); }
         }), true);
 }
@@ -1750,11 +1764,13 @@ void Workspace::review_import() {
             list += juce::String(i + 1) + ". " + text(files[i].name) + "  /  " + juce::String(files[i].format) + "  /  " +
                 size_text(files[i].bytes) + "\n" + text(files[i].path) + "\n";
     }
+    message += allow_all_note;
     auto dialog = std::make_unique<juce::AlertWindow>(
         files.size() == 1 ? juce::String("Allow audio file import?") : "Allow import of " + count + " audio files?", message,
         juce::MessageBoxIconType::WarningIcon, this);
     if (list.isNotEmpty()) dialog->addTextBlock(list); // Scrolls when the list is long.
     dialog->addButton("Allow", 1);
+    dialog->addButton(allow_all_label, allow_all_button);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     prompted_import_id = request->id;
     import_dialog = dialog.get();
@@ -1762,7 +1778,10 @@ void Workspace::review_import() {
             if (!guard) return;
             const auto current = guard->live.pending_import();
             if (!current || current->id != id) return;
-            try { guard->live.decide_import(id, button == 1); }
+            try {
+                if (button == allow_all_button) guard->live.allow_all(id);
+                else guard->live.decide_import(id, button == 1);
+            }
             catch (const std::exception& error) { guard->report(error_text(error)); }
         }), true);
 }
@@ -1779,9 +1798,11 @@ void Workspace::review_file() {
         ".\n\nFile: " + file.getFileName() + "\nFolder: " + file.getParentDirectory().getFullPathName();
     if (request->exporting) message += "\nContent: " + juce::String::fromUTF8(request->content.c_str());
     else message += "\n\nThe new file becomes the open project.";
+    message += allow_all_note;
     auto dialog = std::make_unique<juce::AlertWindow>(request->exporting ? "Allow WAV export?" : "Allow Save As?", message,
         juce::MessageBoxIconType::WarningIcon, this);
     dialog->addButton(request->exporting ? "Export" : "Save", 1);
+    dialog->addButton(allow_all_label, allow_all_button);
     dialog->addButton("Choose Location...", 2);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     prompted_file_id = request->id;
@@ -1791,7 +1812,10 @@ void Workspace::review_file() {
             const auto current = guard->live.pending_file();
             if (!current || current->id != request.id) return;
             if (button == 2) guard->choose_file(request);
-            else guard->decide_file(request.id, button == 1);
+            else if (button == allow_all_button) {
+                try { guard->live.allow_all(request.id); }
+                catch (const std::exception& error) { guard->report(error_text(error)); }
+            } else guard->decide_file(request.id, button == 1);
         }), true);
 }
 
