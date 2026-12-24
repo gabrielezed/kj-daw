@@ -266,12 +266,12 @@ async def render_to_audio(tool, base, track):
     before = await pages(tool, "routing", base)
     assets = await pages(tool, "assets", base)
 
-    async def job(action, job_id=None):
-        return await tool("audio_job", kind="bounce", action=action, job_id=job_id)
+    async def job(action, **more):
+        return await tool("audio_job", kind="bounce", action=action, **more)
 
     async def settled(job_id):
         with anyio.fail_after(10):
-            while (state := await job("status", job_id))["state"] == "running":
+            while (state := await job("status", job_id=job_id))["state"] == "running":
                 await anyio.sleep(0.01)
         return state
 
@@ -297,7 +297,7 @@ async def render_to_audio(tool, base, track):
     assert await pages(tool, "assets", undone["revision"]) == assets
     # Whatever the cancel interrupts, a job that did not complete left the project alone.
     receipt = await tool("render_to_audio", base=undone["revision"], channel=track, sample_rate_hz=192000, asset_only=True)
-    await job("cancel", receipt["jobId"])
+    await job("cancel", job_id=receipt["jobId"])
     done = await settled(receipt["jobId"])
     if done["state"] == "completed":
         assert done["trackId"] is None, done
@@ -388,7 +388,7 @@ async def run(args):
             status = await invoke(client, "session_status")
             assert status["state"] == "authorized", status
 
-            async def tool(name, **kwargs):
+            async def tool(name, /, **kwargs):
                 return await invoke(client, name, session=session, **kwargs)
 
             async def finished(kind, job_id):
