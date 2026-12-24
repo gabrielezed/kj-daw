@@ -347,14 +347,15 @@ int verify_external_vst3(const juce::File& bundle, juce::File directory) {
 
 namespace {
 vst3::ScanEntry cached_effect(const juce::File& bundle, const juce::File& directory) {
-    const auto cache = directory.getChildFile("fixture-library.xml");
     {
-        vst3::Library cold({}, {}, cache);
-        require(cold.scan_fixture(bundle) == 1, "Expected one cold scan");
+        vst3::Library cold({}, {}, directory, {bundle});
+        cold.refresh(false);
+        require(cold.finish() == 1, "Expected one cold scan");
         require(!cold.offers().empty(), "No effect discovered");
     }
-    vst3::Library warm({}, {}, cache);
-    require(warm.scan_fixture(bundle) == 0, "Restart did not reuse the scan");
+    vst3::Library warm({}, {}, directory, {bundle});
+    warm.refresh(false);
+    require(warm.finish() == 0, "Restart did not reuse the scan");
     const auto offers = warm.offers();
     require(offers.size() == 1 && !offers.front().description.isInstrument, "Expected one effect");
     return offers.front();
@@ -426,6 +427,121 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
         require(!committed && !editor.second.dirty() && !editor.second.differs(), "Monitoring live input changed the effect state");
         window.setVisible(false);
         report("PASS effect discovery, admission, chain parameters, persistence, render, editor attachment and live monitoring.");
+        return 0;
+    } catch (const std::exception& error) {
+        report("FAIL " + juce::String(error.what()));
+        return 1;
+    }
+}
+
+// #128: several folders, each searched, reported and stored on its own.
+int verify_vst3_folders(const juce::File& instrument, const juce::File& effect, juce::File directory) {
+    directory = directory.getNonexistentChildFile("vst3-folders-run", "");
+    if (directory.createDirectory().failed()) return 1;
+    const auto report = [&](juce::String line) { directory.getChildFile("result.txt").appendText(line + "\n"); };
+    try {
+        using State = vst3::SearchedFolder::State;
+        const auto settings = directory.getChildFile("settings"), standard = directory.getChildFile("Standard"),
+                   first = directory.getChildFile("First"), second = directory.getChildFile("Second"),
+                   away = directory.getChildFile("Away"), cache = settings.getChildFile("vst3-library-v2.xml"),
+                   list = settings.getChildFile("plugin-folders.xml");
+        require(instrument.copyDirectoryTo(first.getChildFile("Vendor").getChildFile(instrument.getFileName())) &&
+                effect.copyDirectoryTo(second.getChildFile(effect.getFileName())) && settings.createDirectory().wasOk(),
+                "Cannot copy the fixtures");
+        const auto open = [&](bool full = false) {
+            auto library = std::make_unique<vst3::Library>(nullptr, nullptr, settings, juce::Array<juce::File>{standard});
+            library->refresh(full);
+            return library;
+        };
+        const auto refused = [](const auto& edit) {
+            try { edit(); } catch (const Error&) { return true; }
+            return false;
+        };
+        const auto instruments = [](const vst3::Library& library) {
+            return std::ranges::count_if(library.offers(), [](const auto& entry) { return entry.description.isInstrument; });
+        };
+
+        // The folder of an earlier version is in the scan cache and moves to its own file.
+        juce::XmlElement old("kj-vst3-library");
+        old.createNewChildElement("folder")->setAttribute("path", first.getFullPathName());
+        require(cache.replaceWithText(old.toString(juce::XmlElement::TextFormat().withoutHeader())), "Cannot write the old cache");
+        {
+            auto library = open();
+            require(library->finish() == 1 && library->offers().size() == 1 && instruments(*library) == 1,
+                    "The folder of an earlier version was lost");
+            library->add_folder(second);
+            require(library->finish() == 1, "Adding a folder scanned an unchanged module again");
+            const auto folders = library->folders();
+            require(library->offers().size() == 2 && folders.size() == 3 && folders[0].standard &&
+                    folders[0].state == State::missing && folders[1].state == State::found && folders[1].plugins == 1 &&
+                    folders[2].state == State::found && folders[2].plugins == 1, "The two folders were not both searched");
+            require(refused([&] { library->add_folder(second); }) && refused([&] { library->add_folder(away); }) &&
+                    refused([&] { library->remove_folder(standard.getFullPathName()); }) &&
+                    refused([&] { library->change_folder(first.getFullPathName(), second); }) && library->folders().size() == 3,
+                    "A folder that is listed, missing or standard was accepted");
+        }
+        // A lost or damaged cache costs a new scan and no folder.
+        require(cache.replaceWithText("<kj-vst3-library"), "Cannot damage the cache");
+        {
+            auto library = open();
+            require(library->finish() == 2 && library->offers().size() == 2, "The folders were lost with the cache");
+        }
+        report("Migration, two folders, refused edits and a damaged cache passed.");
+
+        // A missing folder is named, does not stop the other one and needs no new scan when it returns.
+        require(first.moveFileTo(away), "Cannot move the folder away");
+        {
+            auto library = open();
+            require(library->finish() == 0 && library->offers().size() == 1 && instruments(*library) == 0 &&
+                    library->folders()[1].state == State::missing && library->report().contains(first.getFullPathName()),
+                    "A missing folder was not reported or stopped the other one");
+        }
+        require(away.moveFileTo(first), "Cannot bring the folder back");
+        {
+            auto library = open();
+            require(library->finish() == 0 && library->offers().size() == 2, "A returning folder was scanned again");
+        }
+        // So is a folder beyond a limit.
+        auto deep = first;
+        for (int i = 0; i <= 17; ++i) deep = deep.getChildFile("d");
+        require(deep.createDirectory().wasOk(), "Cannot create a deep folder");
+        {
+            auto library = open();
+            library->finish();
+            require(library->folders()[1].state == State::incomplete && library->folders()[1].problem.isNotEmpty() &&
+                    library->folders()[2].state == State::found && library->offers().size() == 2,
+                    "A folder over a limit was not reported or stopped the search");
+        }
+        report("Missing, returning and oversized folders passed.");
+
+        {
+            // Edits during a search are kept and searched after it.
+            auto library = open(true);
+            library->change_folder(second.getFullPathName(), first.getChildFile("Vendor"));
+            library->remove_folder(first.getFullPathName());
+            library->finish();
+            require(library->offers().size() == 1 && instruments(*library) == 1 && library->folders().size() == 2,
+                    "Edits during a search were lost");
+            library->remove_folder(first.getChildFile("Vendor").getFullPathName());
+            require(library->finish() == 0 && library->offers().empty(), "Removing a folder kept its plug-ins");
+            require(first.getChildFile("Vendor").getChildFile(instrument.getFileName()).exists() &&
+                    second.getChildFile(effect.getFileName()).exists(), "Removing a folder touched its files");
+        }
+        {
+            auto library = open();
+            library->finish();
+            require(library->folders().size() == 1, "A removed folder came back after a restart");
+            library->add_folder(second);
+            library->finish();
+        }
+        require(list.replaceWithText("<kj-plugin-folders"), "Cannot damage the folder list");
+        {
+            auto library = open();
+            library->finish();
+            require(library->folders().size() == 1 && library->report().contains("damaged") &&
+                    settings.getChildFile("plugin-folders.damaged.xml").existsAsFile(), "A damaged folder list was not reported");
+        }
+        report("PASS plug-in folders: migration, add, change, remove, restart, missing, oversized and damaged lists.");
         return 0;
     } catch (const std::exception& error) {
         report("FAIL " + juce::String(error.what()));
