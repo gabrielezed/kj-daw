@@ -152,7 +152,8 @@ TEST_CASE("Hostile scripts end in time", "[scripting]") {
         INFO(name);
         auto start = program(source);
         start.limits.script_ms = short_limit_ms;
-        start.limits.memory_bytes = 64 * 1024 * 1024; // Quick to fill, also with sanitizers.
+        // Quick to fill, also with sanitizers. The recursion cases need more to reach their own limit.
+        if (std::string_view(name).ends_with("allocation")) start.limits.memory_bytes = 32 * 1024 * 1024;
         const auto outcome = run(start);
         REQUIRE(outcome.failure);
         INFO(outcome.failure->message);
