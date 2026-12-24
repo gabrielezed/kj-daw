@@ -1,6 +1,6 @@
 # ADR-072 | Signals of running effects, compared channels and renamed parameters
 
-Status: proposed, implemented for MIX-006 (#174). Owner review is open.
+Status: proposed, implemented for MIX-006 (#174). The owner approved the EQ and its panel.
 
 **Context.** [ADR-067](0067-effects-edited-in-place.md) gave effects up to 16 readings and asked for a new look when the EQ needs spectra. The EQ shows the spectrum before and after its bands, of its key, and of another track. Its panel moves several bands in one gesture. Its 16 bands also need one reading each plus two levels, and its old parameters have new names. No generic code may name the EQ.
 

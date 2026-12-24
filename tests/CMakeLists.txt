@@ -30,7 +30,7 @@ endif()
 target_sources(kj-tests PRIVATE unit/wave_synth_mod.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_user_waves.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_midi_controls.cpp)
-target_sources(kj-tests PRIVATE unit/instrument_automation.cpp unit/effect_host.cpp unit/compressor.cpp unit/limiter.cpp unit/equalizer.cpp)
+target_sources(kj-tests PRIVATE unit/instrument_automation.cpp unit/effect_host.cpp unit/compressor.cpp unit/limiter.cpp unit/equalizer.cpp unit/distortion.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_patches.cpp)
 kj_configure(kj-tests)
 target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
