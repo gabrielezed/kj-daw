@@ -22,6 +22,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
 - **#179** [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md): owner check.
 - **#131** [Windows request notifications](../decisions/0064-windows-request-notifications.md): check minimised and in background.
+- **MIX-004** [Compressor](../engineering/native-compressor.md) (#172): merge, then #173.
 - **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): all packages implemented; the owner accepted the 16 patches. Next: owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
 - Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)).
 

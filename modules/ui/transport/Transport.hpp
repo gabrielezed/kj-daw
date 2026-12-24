@@ -137,7 +137,7 @@ public:
         if (id.empty()) { cancel_parameter_preview(); return false; }
         if (!plan_ready() || prepared.get() != &source || closing) return false;
         const auto& schedule = *current->schedule;
-        if (const auto heard = hosts.preview(track, schedule, current->mix, id, value)) {
+        if (const auto heard = hosts.preview(track.value, {}, schedule, current->mix, id, value)) {
             editing |= *heard;
             return *heard;
         }
@@ -152,6 +152,38 @@ public:
                 return false;
             }
         return false;
+    }
+
+    // ADR-067: plays a value of an effect that is edited in place before it commits. An empty ID takes the values back.
+    bool deliver(std::uint64_t channel, SlotId slot, const Project& source, std::string_view id, const ParameterValue& value) {
+        if (id.empty()) { cancel_parameter_preview(); return false; }
+        if (!slot.value || !plan_ready() || prepared.get() != &source || closing) return false;
+        const auto heard = hosts.preview(channel, slot, *current->schedule, current->mix, id, value).value_or(false);
+        editing |= heard;
+        return heard;
+    }
+    // ADR-067: a control for the listener. It changes no project, render or export.
+    bool listen(std::uint64_t channel, SlotId slot, const ParameterDescriptor& control, const ParameterValue& value) {
+        return hosts.listen(channel, slot, current ? current->schedule.get() : nullptr, control, value);
+    }
+    std::vector<DeviceParameter> listening(std::uint64_t channel, SlotId slot) const { return hosts.listening(channel, slot); }
+    // The running effects. Hold them only while their readings are copied.
+    std::span<const std::shared_ptr<ProcessorLane>> effect_lanes() const {
+        return current && current->schedule ? std::span<const std::shared_ptr<ProcessorLane>>(current->schedule->effect_lanes)
+                                            : std::span<const std::shared_ptr<ProcessorLane>>{};
+    }
+    // The largest values of the last tenth of a second. Empty while the effect does not run or measures nothing.
+    static std::optional<ReadingFeed::Values> recent_readings(const ProcessorLane& lane) {
+        const auto* feed = lane.instance ? lane.instance->readings() : nullptr;
+        std::optional<ReadingFeed::Values> result;
+        if (!feed) return result;
+        const auto end = feed->written();
+        for (auto entry = end - std::min<std::uint64_t>(end, 10); entry < end; ++entry)
+            if (const auto values = feed->read(entry)) {
+                if (!result) result = values;
+                else for (std::size_t i = 0; i < values->size(); ++i) (*result)[i] = std::max((*result)[i], (*values)[i]);
+            }
+        return result;
     }
 
     // Lets a level control be heard while it is dragged, before its one command commits. The audio
@@ -197,7 +229,7 @@ public:
     }
 
     void cancel_parameter_preview() {
-        // An instrument edited in place takes its committed values back and keeps playing.
+        // A device edited in place takes its committed values back and keeps playing.
         if (std::exchange(editing, false) && current && observed_project) hosts.settle(*observed_project, *current->schedule, current->mix, devices);
         if (!previewing) return;
         invalidate_schedule();
@@ -367,12 +399,15 @@ public:
                 std::ranges::equal(prepared->tracks, project->tracks, [&](const Track& a, const Track& b) {
                     // Automation of the instrument shapes prepared notes, so it belongs to the schedule.
                     return a.id == b.id && a.clips == b.clips &&
-                           hosts.settled(*project, b.id, *current->schedule).value_or(a.instrument == b.instrument) &&
+                           hosts.settled(*project, b.id.value, {}, *current->schedule).value_or(a.instrument == b.instrument) &&
                            a.regions == b.regions && same_instrument_automation(a, b, devices);
                 }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 prepared->sources == project->sources &&
                 prepared->patterns == project->patterns && prepared->pattern_placements == project->pattern_placements &&
-                same_audio_bindings(*prepared, *project) && same_effect_lanes(*prepared, *project) &&
+                same_audio_bindings(*prepared, *project) &&
+                same_effect_lanes(*prepared, *project, [&](std::uint64_t channel, SlotId slot) {
+                    return hosts.settled(*project, channel, slot, *current->schedule).value_or(false);
+                }) &&
                 keeps_automation(current->mix, *project) &&
                 prepared->groups.size() == project->groups.size();
             if (!reuse && previewing) cancel_parameter_preview();

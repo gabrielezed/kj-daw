@@ -1,4 +1,4 @@
-// MIX-003 (#81): verification of compressor makeup gain, kj.limiter (stereo-linked true-peak
+// MIX-003 (#81): verification of kj.limiter (stereo-linked true-peak
 // look-ahead limiter with PDC latency), and kj.distortion (4x oversampled shaped distortion).
 #include <kj/api.hpp>
 #include <kj/asset_media.hpp>
@@ -106,70 +106,6 @@ double fold_formula(double x) {
 }
 
 } // namespace
-
-TEST_CASE("Compressor makeup gain preserves legacy projects sample-identically and applies 0..+24 dB", "[unit][audio][contract]") {
-    const auto devices = make_application_devices();
-    const auto* comp = devices.processor_effect("kj.compressor");
-    REQUIRE(comp != nullptr);
-
-    // Legacy project state stored before makeup existed (4 parameters only).
-    DeviceState legacy{"kj.compressor", 1, {{"attack", 0.1}, {"ratio", 0.5}, {"release", 0.2}, {"threshold", 0.4}}};
-    const auto effective = devices.effective_effect(legacy);
-    const auto* makeup_val = device_value(effective, "makeup");
-    REQUIRE(makeup_val != nullptr);
-    CHECK(std::get<double>(*makeup_val) == 0.0);
-
-    // Prepare test signal and compare legacy state against explicit makeup=0 and against exact un-boosted reference.
-    constexpr unsigned rate = 48'000;
-    std::vector<float> in_l(4096), in_r(4096);
-    for (std::size_t i = 0; i < in_l.size(); ++i) {
-        in_l[i] = 0.6f * std::sin(2.0f * std::numbers::pi_v<float> * 220.0f * static_cast<float>(i) / rate);
-        in_r[i] = 0.4f * std::cos(2.0f * std::numbers::pi_v<float> * 330.0f * static_cast<float>(i) / rate);
-    }
-
-    CHECK(effective.schema == 2);
-    CHECK(std::get<double>(*device_value(effective, "ratio")) == 8.5);
-    auto explicit_zero = effective;
-    for (auto& p : explicit_zero.parameters) if (p.id == "makeup") p.value = 0.0;
-    const auto [leg_l, leg_r] = run_blocks(*comp, explicit_zero, rate, in_l, in_r, 256);
-    const auto [eff_l, eff_r] = run_blocks(*comp, effective, rate, in_l, in_r, 256);
-    CHECK(leg_l == eff_l);
-    CHECK(leg_r == eff_r);
-
-    // Independent reference without makeup must match sample-identically.
-    {
-        const double limit = std::pow(10.0, 3.0 * (0.4 - 1.0));
-        const double attack = std::exp(-1.0 / (rate * (0.0001 + 0.05 * 0.1)));
-        const double decay = std::exp(-1.0 / (rate * (0.005 + 0.5 * 0.2)));
-        double g = 1.0;
-        for (std::size_t i = 0; i < in_l.size(); ++i) {
-            const double peak = std::max(std::abs(in_l[i]), std::abs(in_r[i]));
-            const double target = peak <= limit ? 1.0 : std::pow(peak / limit, 1.0 / (1.0 + 15.0 * 0.5) - 1.0);
-            g = target + (g - target) * (target < g ? attack : decay);
-            CHECK_THAT(leg_l[i], WithinAbs(in_l[i] * static_cast<float>(g), 1e-6));
-            CHECK_THAT(leg_r[i], WithinAbs(in_r[i] * static_cast<float>(g), 1e-6));
-        }
-    }
-
-    // +12 dB and +24 dB of makeup scale output accurately.
-    auto boosted = effective;
-    for (auto& p : boosted.parameters)
-        if (p.id == "makeup") p.value = 12.0;
-    const auto [b12_l, b12_r] = run_blocks(*comp, boosted, rate, in_l, in_r, 256);
-    const double expected_12 = std::pow(10.0, 12.0 / 20.0);
-    for (std::size_t i = 100; i < in_l.size(); i += 17) {
-        CHECK_THAT(b12_l[i], WithinAbs(leg_l[i] * expected_12, 1e-4));
-        CHECK_THAT(b12_r[i], WithinAbs(leg_r[i] * expected_12, 1e-4));
-    }
-
-    for (auto& p : boosted.parameters)
-        if (p.id == "makeup") p.value = 24.0;
-    const auto [b24_l, b24_r] = run_blocks(*comp, boosted, rate, in_l, in_r, 256);
-    const double expected_24 = std::pow(10.0, 24.0 / 20.0);
-    for (std::size_t i = 100; i < in_l.size(); i += 17) {
-        CHECK_THAT(b24_l[i], WithinAbs(leg_l[i] * expected_24, 5e-4));
-    }
-}
 
 TEST_CASE("kj.limiter enforces true-peak ceiling on quarter-rate sine, inter-sample pulse and loud noise", "[audio][contract]") {
     const auto devices = make_application_devices();

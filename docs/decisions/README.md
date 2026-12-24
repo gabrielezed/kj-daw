@@ -67,6 +67,7 @@
 | [ADR-064](0064-windows-request-notifications.md) | Windows notifications for pending connection and import requests | Proposed, #131 |
 | [ADR-065](0065-instruments-edited-in-place.md) | Live parameter changes, knob previews and held notes across edits; 64 retained instrument tracks | Proposed, implemented, INST-003 |
 | [ADR-066](0066-instrument-automation-points.md) | Automation of retained instruments as points every 32 frames | Proposed, implemented, INST-003 |
+| [ADR-067](0067-effects-edited-in-place.md) | Effects edited in place, automation points for effects, live readings, listening controls | Proposed, implemented, MIX-004 |
 | [ADR-068](0068-dedicated-device-panels.md) | Dedicated device panels, registered at the desktop composition root | Proposed, implemented, INST-003 |
 | [ADR-069](0069-allow-all-in-this-session.md) | Allow All in This Session: one answer for every later request of a connected client | Proposed, implemented, #179 |
 

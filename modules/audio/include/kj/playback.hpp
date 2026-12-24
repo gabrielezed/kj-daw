@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -326,7 +327,7 @@ struct MixPlan {
     std::vector<std::uint16_t> compensated_channels{}; // Processed every block to advance their lines.
     AutomationCurve master_curve{}; // Centi-dB.
     std::vector<ParameterAutomation> parameters{}; // Delivered by name once per block.
-    std::vector<ParameterAutomation> points{};     // Sent with the block, grouped by processor and ordered by index.
+    std::vector<ParameterAutomation> points{};     // Sent with the block, one device after the other and ordered by index.
     mutable std::vector<KeyFeed> keys{};
     // Channels and then groups, numbered as in KeyFeed::source, each after the ones it hears.
     // Empty without keys: channels then run in order, followed by the groups.
@@ -399,7 +400,8 @@ struct AssetAudition {
 PreparedNote prepare_asset_audition(const AudioAsset&, unsigned rate, const AssetAudition& = {});
 bool same_audio_bindings(const Project&, const Project&) noexcept;
 // True when both projects request the same retained effect processors, so prepared lanes can be reused.
-bool same_effect_lanes(const Project&, const Project&);
+// `settled`, when set, tells whether the running effect of a slot already plays the values of the current project.
+bool same_effect_lanes(const Project&, const Project&, const std::function<bool(std::uint64_t, SlotId)>& settled = {});
 // False when an instrument automation change needs new prepared notes. Running processors read theirs from the mix.
 bool same_instrument_automation(const Track& earlier, const Track& current, const DeviceCatalog&);
 // True when the project still automates every parameter the mix drives, on one lane or on all of them.

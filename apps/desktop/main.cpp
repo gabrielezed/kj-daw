@@ -208,7 +208,7 @@ public:
         if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
                                  args[0] == "--verify-native" || args[0] == "--verify-production-device" ||
                                  args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui" ||
-                                 args[0] == "--verify-instrument-ui")) {
+                                 args[0] == "--verify-instrument-ui" || args[0] == "--verify-effect-ui")) {
             auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui");
             isolated->set_device_panels(panels);
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
@@ -228,6 +228,7 @@ public:
                 return;
             }
             const auto ok = args[0] == "--verify-instrument-ui" ? isolated->verify_instrument(directory) :
+                args[0] == "--verify-effect-ui" ? isolated->verify_effect_panel(directory) :
                 args[0] == "--verify-rack-ui" ? isolated->verify_channel_rack(directory) :
                 args[0] == "--capture" ? isolated->capture(directory) :
                 args[0] == "--verify-production-ui" ? isolated->verify_production(directory) : isolated->verify(directory);

@@ -244,6 +244,31 @@ void check_operations(const InstrumentProvider& provider) {
         throw Error(ErrorCode::invalid, "Invalid source divisions");
 }
 
+// ADR-067: what a running device offers besides its saved parameters.
+void check_live_surface(const InstrumentProvider& provider) {
+    if (provider.listening.size() > device_max_listening || provider.readings.size() > device_max_readings ||
+        (!provider.listening.empty() && !provider.in_place_changes) ||
+        ((provider.in_place_changes || provider.timed_parameters || !provider.readings.empty()) && !provider.create_processor))
+        throw Error(ErrorCode::invalid, "Invalid running device capabilities");
+    std::unordered_set<std::string_view> ids;
+    for (const auto& parameter : provider.parameters) {
+        ids.insert(parameter.id);
+        if (parameter.restarts && parameter.automatable)
+            throw Error(ErrorCode::invalid, "A parameter that needs a new instance cannot be automated");
+    }
+    for (const auto& control : provider.listening) {
+        if (!valid_field(control) || !ids.insert(control.id).second) throw Error(ErrorCode::invalid, "Invalid listening control");
+        validate_parameter(control, control.initial);
+    }
+    ids.clear();
+    for (const auto& reading : provider.readings)
+        if (!valid_device_id(reading.id) || !ids.insert(reading.id).second || !valid_name(reading.label) ||
+            (!reading.unit.empty() && !valid_name(reading.unit)) || !std::isfinite(reading.minimum) ||
+            !std::isfinite(reading.maximum) || !(reading.minimum < reading.maximum) ||
+            (!reading.description.empty() && !valid_name(reading.description)))
+            throw Error(ErrorCode::invalid, "Invalid reading descriptor");
+}
+
 // An estimate of the memory and JSON text that one descriptor takes, counting escaping.
 std::size_t descriptor_bytes(const ParameterDescriptor& field) {
     auto bytes = 320 + 2 * (field.id.size() + field.label.size() + field.unit.size() + field.binding.size() +
@@ -335,6 +360,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
             check_semantics(*instrument, parameter);
         }
         check_operations(*instrument);
+        check_live_surface(*instrument);
         for (const auto& binding : instrument->audio_bindings) {
             if (!valid_device_id(binding.id) || !valid_name(binding.label) || binding.max_channels == 0 ||
                 std::ranges::count(instrument->audio_bindings, binding.id, &AudioBindingDescriptor::id) != 1)

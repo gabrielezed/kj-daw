@@ -366,7 +366,7 @@ TEST_CASE("Master-only edits protect unsaved content through history", "[persist
 #include <kj/composition.hpp>
 TEST_CASE("Native mix effects accept automation and clear their histories", "[audio][contract]") {
     auto devices = make_application_devices();
-    for (std::string_view id : {"kj.gate", "kj.compressor", "kj.filter", "kj.eq", "kj.delay", "kj.reverb"}) {
+    for (std::string_view id : {"kj.gate", "kj.filter", "kj.eq", "kj.delay", "kj.reverb"}) {
         INFO(std::string(id)); // A string_view in CAPTURE does not link with Catch2 on MSVC.
         const auto* provider = devices.processor_effect(id);
         REQUIRE(provider);

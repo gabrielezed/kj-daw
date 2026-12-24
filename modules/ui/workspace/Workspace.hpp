@@ -69,6 +69,7 @@ public:
     bool verify_production(const juce::File& folder);
     bool verify_channel_rack(const juce::File& folder);
     bool verify_instrument(const juce::File& folder);
+    bool verify_effect_panel(const juce::File& folder);
     void verify_assets_ui(const juce::File&, std::function<void(bool)> done, int step = 0);
     void verify_sample_analysis(const juce::File&, std::function<void(bool)> done, int phase = 0, int waits = 0);
     void verify_opening(DeviceCatalog&, const juce::File&, std::function<void(bool)> done);
@@ -95,7 +96,7 @@ public:
     };
     void set_plugin_host(PluginHost);
     // Dedicated device panels. They must outlive the workspace.
-    void set_device_panels(const DevicePanels& panels) { instrument_editor.panels = &panels; }
+    void set_device_panels(const DevicePanels& panels) { instrument_editor.panels = device_panels = &panels; }
     // The host's offers changed: load the plug-ins the open project needs.
     void plugins_changed();
     void plugin_status(juce::String text, bool error) { report(std::move(text), error); }
@@ -246,6 +247,11 @@ private:
         const InstrumentProvider&, const DeviceState&, std::uint64_t channel, SlotId, std::uint64_t window_id);
     void show_fx_key();
     juce::Component::SafePointer<EffectEditor> fx_controls; // The open editor when KJ draws it.
+    const DevicePanels* device_panels{};
+    // The place in the readings of the effect whose editor is open. A new instance starts again.
+    std::weak_ptr<const ProcessorLane> fx_measured;
+    std::uint64_t fx_measured_entry{};
+    void show_fx_readings();
     void close_fx_editor();
     void refresh_fx();
     PluginHost plugin_host;
