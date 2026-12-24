@@ -4,6 +4,7 @@
 #include <kj/modulation.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -114,6 +115,9 @@ struct ParameterDescriptor {
     // descriptor order. Generic editors draw a bank as one row of faders. `label` names the single step.
     std::string_view bank{};
     ParameterResponse response{};
+    // ADR-067: a change needs a new instance, because it moves the latency or the memory of the device. Such a
+    // parameter cannot be automated and is not heard before it commits.
+    bool restarts{};
 };
 // A number with a unit, as a client writes it: "120hz", "-6db", "250ms", "4:1".
 struct ParameterQuantity { double number{}; std::string unit; };
@@ -300,8 +304,52 @@ struct ProcessorContext {
     // The signal that drives the detector of a `key_input` effect, aligned with its input and of equal
     // length. Empty when the effect listens to itself.
     std::span<const float> key_left{}, key_right{};
-    // Only for instruments with `timed_parameters`: ordered by offset, then index. Apply a point before the events at its offset.
+    // Only for devices with `timed_parameters`: ordered by offset, then index. Apply a point before the events at its offset.
     std::span<const ProcessorParameter> parameters{};
+};
+
+// ADR-067: a value that a running device measures. The host keeps the largest value of an interval, so a reading must be
+// one where the largest matters, such as a level or a gain reduction in positive decibels.
+struct ReadingDescriptor {
+    std::string_view id, label, unit;
+    double minimum, maximum;
+    std::string_view description{};
+};
+inline constexpr std::size_t device_max_readings = 16;
+inline constexpr std::size_t device_max_listening = 8;
+
+// The last measurements of a device, in the order of its reading descriptors. One audio thread writes without waiting.
+// Any thread can read. A reader that falls behind loses the oldest entries.
+class ReadingFeed {
+public:
+    static constexpr std::size_t depth = 256;
+    using Values = std::array<float, device_max_readings>;
+
+    void publish(std::span<const float> values) noexcept {
+        const auto entry = written_.load(std::memory_order_relaxed);
+        claimed_.store(entry + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        auto& slot = slots_[entry % depth];
+        for (std::size_t i = 0; i < std::min(values.size(), slot.size()); ++i) slot[i].store(values[i], std::memory_order_relaxed);
+        written_.store(entry + 1, std::memory_order_release);
+    }
+    // Entries written since the device started.
+    std::uint64_t written() const noexcept { return written_.load(std::memory_order_acquire); }
+    // Empty when the entry is not written yet or is already replaced.
+    std::optional<Values> read(std::uint64_t entry) const noexcept {
+        if (entry >= written()) return {};
+        Values values;
+        const auto& slot = slots_[entry % depth];
+        for (std::size_t i = 0; i < values.size(); ++i) values[i] = slot[i].load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (claimed_.load(std::memory_order_relaxed) > entry + depth) return {};
+        return values;
+    }
+
+private:
+    static_assert(std::atomic<float>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
+    std::array<std::array<std::atomic<float>, device_max_readings>, depth> slots_{};
+    std::atomic<std::uint64_t> claimed_{}, written_{};
 };
 
 // The factory restores configuration. Only reset and process are real-time operations.
@@ -362,6 +410,8 @@ struct RetainedProcessor {
     // concurrently, without touching DSP state or consuming a reply.
     virtual ProcessorHealth health() const noexcept { return {}; }
     virtual bool disconnected() const noexcept { return false; }
+    // Any thread, for the lifetime of the processor. Null when the provider declares no readings.
+    virtual const ReadingFeed* readings() const noexcept { return nullptr; }
     virtual void deactivate() noexcept = 0;
     virtual DeviceState capture() const = 0; // Quiescent owner only.
 };
@@ -433,13 +483,20 @@ struct InstrumentProvider {
     // True when each written note sounds at its written pitch with this state, so analysis can read the notes instead
     // of the audio (ADR-063). Leave it unset when transposition, samples or oscillator tuning can move the pitch.
     bool (*written_pitch)(const DeviceState&){};
-    // A retained instrument whose running instance takes parameter changes through deliver() from any thread and whose
-    // notes do not depend on ProcessorEvent::occurrence (ADR-065). The host then edits it in place: a parameter commit
-    // goes to the running instance, and a new schedule at the same position keeps the notes that did not change.
+    // A retained device whose running instance takes parameter changes through deliver() from any thread (ADR-065,
+    // ADR-067). The host then edits it in place: a parameter commit goes to the running instance. The notes of an
+    // instrument must not depend on ProcessorEvent::occurrence, because a new schedule at the same position keeps the
+    // notes that did not change.
     bool in_place_changes{};
-    // A retained instrument that reads automation from ProcessorContext::parameters (ADR-066). The host then sends the
-    // points of its lanes with the block instead of calling deliver() once per block.
+    // A retained device that reads automation from ProcessorContext::parameters (ADR-066, ADR-067). The host then sends
+    // the points of its lanes with the block instead of calling deliver() once per block. The result must not depend on
+    // how the host splits its blocks.
     bool timed_parameters{};
+    // ADR-067, effects edited in place only: switches and choices for the person who listens, such as hearing only what
+    // the effect changes. They reach the running instance through deliver(), and no project, render or export has them.
+    std::span<const ParameterDescriptor> listening{};
+    // ADR-067: what RetainedProcessor::readings() publishes, in this order.
+    std::span<const ReadingDescriptor> readings{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

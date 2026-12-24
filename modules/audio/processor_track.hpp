@@ -102,17 +102,46 @@ struct PlanClock final : MusicalClock {
     const TempoIndex& timing;
 };
 
+// Writes the points of the lanes that fall into a part of a block (ADR-066). `start` adds one at its first frame, for a
+// device that begins there. A value that the device already has is left out.
+std::size_t automation_points(std::span<const ParameterAutomation> lanes, std::uint64_t frame, std::size_t count, bool start,
+                              std::span<ProcessorParameter> points) noexcept {
+    std::size_t written = 0;
+    const auto write = [&](std::uint64_t at, bool always) {
+        for (const auto& lane : lanes) {
+            const auto position = std::clamp(lane.curve.at(at), 0.0f, 1.0f);
+            if ((position == lane.delivered && !always) || written == points.size()) continue;
+            lane.delivered = position;
+            points[written++] = {static_cast<unsigned>(at - frame), lane.index,
+                                 std::clamp(scale_value(lane.scale, lane.minimum, lane.maximum, position), lane.minimum, lane.maximum)};
+        }
+    };
+    if (start) write(frame, true);
+    for (auto at = (frame + parameter_point_frames - 1) / parameter_point_frames * parameter_point_frames; at < frame + count;
+         at += parameter_point_frames)
+        if (!start || at != frame) write(at, false);
+    return written;
+}
+
+// The points of one device lie next to each other.
+std::span<const ParameterAutomation> lanes_of(std::span<const ParameterAutomation> automation, const ProcessorLane& lane) noexcept {
+    const auto begin = std::ranges::find(automation, &lane, &ParameterAutomation::lane);
+    return {begin, std::find_if(begin, automation.end(), [&](const auto& item) { return item.lane != &lane; })};
+}
+
 // The stage hears the arrangement `upstream` frames behind the mix frame (ADR-031), so its
 // musical context is offset by that delay and split at tempo and meter boundaries.
-bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::uint64_t first, std::uint64_t upstream,
-                    std::span<float> left, std::span<float> right, std::chrono::steady_clock::time_point deadline,
+bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::span<const ParameterAutomation> automation,
+                    std::uint64_t first, std::uint64_t upstream, std::span<float> left, std::span<float> right, MixScratch& work,
                     std::span<const float> key_left = {}, std::span<const float> key_right = {}) noexcept {
     if (lane.block_muted || !lane.instance) {
         std::ranges::fill(left, 0.f);
         std::ranges::fill(right, 0.f);
         return true;
     }
-    if (first != lane.next) lane.instance->reset();
+    const auto lanes = lanes_of(automation, lane);
+    bool started = first != lane.next;
+    if (started) lane.instance->reset();
     lane.next = first + left.size();
     const PlanClock clock(plan.timing);
     for (auto mixed = first; !left.empty();) {
@@ -124,11 +153,15 @@ bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::uint64_t
         auto count = left.size();
         if (!arrived) count = std::min(count, static_cast<std::size_t>(upstream - mixed));
         else if (boundary != plan.boundaries.end()) count = std::min(count, static_cast<std::size_t>(boundary->frame - frame));
+        // Position zero holds until the signal arrives, so only its first value is due before that.
+        const auto points = arrived || started ? automation_points(lanes, frame, arrived ? count : 1, std::exchange(started, false),
+                                                                   work.parameters) : 0;
         const auto position = plan.timing.tick({frame});
         lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
-                                musical.meter.denominator, plan.looping, deadline, &clock,
+                                musical.meter.denominator, plan.looping, work.deadline, &clock,
                                 key_left.first(std::min(count, key_left.size())),
-                                key_right.first(std::min(count, key_right.size()))}, {}, left.first(count), right.first(count));
+                                key_right.first(std::min(count, key_right.size())),
+                                std::span<const ProcessorParameter>(work.parameters).first(points)}, {}, left.first(count), right.first(count));
         if (!key_left.empty()) {
             key_left = key_left.subspan(count);
             key_right = key_right.subspan(count);
@@ -380,27 +413,6 @@ std::size_t carry_notes(ProcessorLane& lane, const ProcessorTrack& track, std::u
     return ended;
 }
 
-// Writes the points of the lanes that fall into a part of a block (ADR-066). `start` adds one at its first frame, for a
-// device that begins there. A value that the device already has is left out.
-std::size_t automation_points(std::span<const ParameterAutomation> lanes, std::uint64_t frame, std::size_t count, bool start,
-                              std::span<ProcessorParameter> points) noexcept {
-    std::size_t written = 0;
-    const auto write = [&](std::uint64_t at, bool always) {
-        for (const auto& lane : lanes) {
-            const auto position = std::clamp(lane.curve.at(at), 0.0f, 1.0f);
-            if ((position == lane.delivered && !always) || written == points.size()) continue;
-            lane.delivered = position;
-            points[written++] = {static_cast<unsigned>(at - frame), lane.index,
-                                 std::clamp(scale_value(lane.scale, lane.minimum, lane.maximum, position), lane.minimum, lane.maximum)};
-        }
-    };
-    if (start) write(frame, true);
-    for (auto at = (frame + parameter_point_frames - 1) / parameter_point_frames * parameter_point_frames; at < frame + count;
-         at += parameter_point_frames)
-        if (!start || at != frame) write(at, false);
-    return written;
-}
-
 bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::span<const ParameterAutomation> automation, std::uint64_t first,
                    std::span<float> left, std::span<float> right, MixScratch& work) noexcept {
     auto& lane = *track.lane;
@@ -410,9 +422,7 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::s
         return true;
     }
     const PlanClock clock(plan.timing);
-    // The lanes of one device lie next to each other.
-    const auto begin = std::ranges::find(automation, &lane, &ParameterAutomation::lane);
-    const auto lanes = std::span(begin, std::find_if(begin, automation.end(), [&](const auto& item) { return item.lane != &lane; }));
+    const auto lanes = lanes_of(automation, lane);
     bool started = false;   // The next part is the first that the device plays from here.
     std::size_t chased = 0; // Events already at the front of the scratch list.
     const auto run = [&](std::uint64_t frame, std::span<float> l, std::span<float> r) {

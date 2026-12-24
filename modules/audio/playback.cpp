@@ -58,19 +58,23 @@ bool same_audio_bindings(const Project& earlier, const Project& current) noexcep
 
 namespace {
 template<class Owner>
-bool same_lanes(const std::vector<Owner>& a, const std::vector<Owner>& b) {
+bool same_lanes(const std::vector<Owner>& a, const std::vector<Owner>& b, const std::function<bool(std::uint64_t, SlotId)>& settled) {
     const auto active = [](const Insert& slot) { return !slot.bypass && !slot.state.type.empty(); };
     return std::ranges::equal(a, b, [&](const Owner& x, const Owner& y) {
         return x.id == y.id && std::ranges::equal(x.inserts | std::views::filter(active), y.inserts | std::views::filter(active),
-            [](const Insert& p, const Insert& q) { return p.id == q.id && p.state == q.state; });
+            [&](const Insert& p, const Insert& q) {
+                if (p.id != q.id || p.state.type != q.state.type) return false;
+                return p.state == q.state || (settled && settled(y.id.value, q.id));
+            });
     });
 }
 }
 
-bool same_effect_lanes(const Project& earlier, const Project& current) {
-    struct Master { std::uint64_t id{}; const std::vector<Insert>& inserts; };
-    return same_lanes(earlier.tracks, current.tracks) && same_lanes(earlier.groups, current.groups) &&
-           same_lanes(std::vector<Master>{{0, earlier.master_inserts}}, std::vector<Master>{{0, current.master_inserts}});
+bool same_effect_lanes(const Project& earlier, const Project& current, const std::function<bool(std::uint64_t, SlotId)>& settled) {
+    struct Master { TrackId id; // Zero is the master.
+                     const std::vector<Insert>& inserts; };
+    return same_lanes(earlier.tracks, current.tracks, settled) && same_lanes(earlier.groups, current.groups, settled) &&
+           same_lanes(std::vector<Master>{{{}, earlier.master_inserts}}, std::vector<Master>{{{}, current.master_inserts}}, settled);
 }
 
 bool same_instrument_automation(const Track& earlier, const Track& current, const DeviceCatalog& devices) {
@@ -729,6 +733,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     };
     const auto parameters = [&](std::uint64_t owner, const std::vector<Automation>& lanes, const std::vector<Insert>& inserts,
                                 const std::vector<EffectStage>& stages) {
+        const auto first = mix.points.size();
         for (const auto& lane : lanes) {
             if (lane.slot.value == 0) continue;
             const auto stage = std::ranges::find_if(stages, [&](const EffectStage& item) {
@@ -736,9 +741,15 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             });
             if (stage == stages.end()) continue; // Bypassed or unavailable.
             const auto insert = std::ranges::find(inserts, lane.slot, &Insert::id);
-            drive(mix.parameters, *stage->lane, lane.parameter, lane, insert == inserts.end() ? stage->lane->schema : insert->state.schema)
-                .upstream = stage->upstream;
+            const auto schema = insert == inserts.end() ? stage->lane->schema : insert->state.schema;
+            const auto& timed = stage->lane->timed_parameters;
+            if (timed.empty()) drive(mix.parameters, *stage->lane, lane.parameter, lane, schema).upstream = stage->upstream;
+            else if (const auto found = std::ranges::find(timed, lane.parameter); found != timed.end())
+                drive(mix.points, *stage->lane, lane.parameter, lane, schema).index = static_cast<unsigned>(found - timed.begin());
         }
+        std::ranges::sort(std::span(mix.points).subspan(first), {}, [](const ParameterAutomation& driven) {
+            return std::pair(driven.lane->slot.value, driven.index);
+        });
     };
     for (const auto& item : plan.processors) {
         // A running instrument plays ahead of the mix by its own latency.
@@ -946,7 +957,8 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 if (key.wait_line != no_delay_line) lines[key.wait_line].process(a, b);
             }
             if (monitored && stage.lane->slot.value == monitored) tap->write(a, b);
-            if (!process_effect(plan, *stage.lane, first, stage.upstream, a, b, work.deadline, key_left, key_right)) timing_valid = false;
+            if (!process_effect(plan, *stage.lane, mix.points, first, stage.upstream, a, b, work, key_left, key_right))
+                timing_valid = false;
         }
         else stage.kernel.process(stage.kernel.coefficient, a, b);
     };
