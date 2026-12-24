@@ -109,8 +109,24 @@ inline juce::String quantity_text(const ParameterDescriptor& descriptor, double 
     return number + " " + unit;
 }
 
+// A frequency as a musician writes it: "2k", or a note name such as "A4" (440 Hz) or "Bb2". Middle C is C4.
+inline std::optional<double> frequency_from_text(const juce::String& entry) {
+    const auto text = entry.removeCharacters(" ").replaceCharacter(',', '.').toLowerCase();
+    if (text.endsWithChar('k') && text.dropLastCharacters(1).containsOnly("0123456789.") && text.length() > 1)
+        return text.getDoubleValue() * 1000;
+    constexpr std::array steps{9, 11, 0, 2, 4, 5, 7}; // From A to G, above C.
+    if (text.isEmpty() || text[0] < 'a' || text[0] > 'g') return {};
+    const auto accidental = text[1] == '#' ? 1 : text[1] == 'b' ? -1 : 0;
+    const auto octave = text.substring(accidental ? 2 : 1);
+    if (octave.isEmpty() || octave.length() > 2 || !octave.containsOnly("-0123456789")) return {};
+    const auto note = steps[static_cast<std::size_t>(text[0] - 'a')] + accidental + 12 * (octave.getIntValue() + 1);
+    return 440 * std::pow(2., (note - 69) / 12.);
+}
+
 inline double quantity_from_text(const ParameterDescriptor& descriptor, const juce::String& entry, double fallback) {
     const auto text = entry.removeCharacters(" ").replaceCharacter(',', '.').toStdString();
+    if (descriptor.unit == "Hz")
+        if (const auto frequency = frequency_from_text(entry)) return *frequency;
     if (const auto quantity = decode_quantity(text)) {
         try { return std::visit([](auto item) { return static_cast<double>(item); }, resolve_quantity(descriptor, *quantity)); }
         catch (const Error&) { return fallback; }

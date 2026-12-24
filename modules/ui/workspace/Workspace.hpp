@@ -256,7 +256,7 @@ private:
     const DevicePanels* device_panels{};
     // The place in the readings of the effect whose editor is open. A new instance starts again.
     std::weak_ptr<const ProcessorLane> fx_measured;
-    std::uint64_t fx_measured_entry{};
+    std::uint64_t fx_measured_entry{}, fx_heard_frame{};
     void show_fx_readings();
     void close_fx_editor();
     void refresh_fx();
