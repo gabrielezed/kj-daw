@@ -2,10 +2,12 @@
 
 #include "components/LampButton.hpp"
 #include "inspector/KeyPanel.hpp"
+#include "panel/level_screens.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 namespace kj::native {
 namespace {
@@ -17,86 +19,7 @@ Measured measured_from(const ReadingFeed::Values& values) { return {values[0], v
 
 double number(const ParameterValue& value) { return std::visit([](auto item) { return static_cast<double>(item); }, value); }
 
-void well(juce::Graphics& g, const ui::Theme& theme, juce::Rectangle<float> area) {
-    g.setColour(theme.colors.well);
-    g.fillRoundedRectangle(area, 3.0f);
-}
-void rim(juce::Graphics& g, const ui::Theme& theme, juce::Rectangle<float> area) {
-    g.setColour(theme.colors.line);
-    g.drawRoundedRectangle(area.reduced(0.5f), 3.0f, 1.0f);
-}
-
-// The last seconds: input as an area, output as a line, and the reduction hanging from the top on the same scale.
-class History final : public juce::Component {
-public:
-    static constexpr float floor = -48;
-    explicit History(ui::Theme& appearance) : theme(appearance) { setInterceptsMouseClicks(false, false); }
-
-    void add(std::span<const ReadingFeed::Values> next) {
-        for (const auto& values : next) {
-            entries[end] = measured_from(values);
-            end = (end + 1) % entries.size();
-        }
-        repaint();
-    }
-    void show_threshold(float level) {
-        if (std::exchange(threshold, level) != level) repaint();
-    }
-    void paint(juce::Graphics& g) override {
-        const auto area = getLocalBounds().toFloat();
-        well(g, theme, area);
-        const auto y = [&](float level) { return juce::jlimit(1.0f, area.getBottom() - 1, area.getHeight() * level / floor); };
-        for (int level = -12; level > static_cast<int>(floor); level -= 12) {
-            g.setColour(theme.colors.grid);
-            g.drawHorizontalLine(juce::roundToInt(y(static_cast<float>(level))), 1, area.getRight() - 1);
-        }
-        juce::Path input, output, reduction;
-        const auto step = (area.getWidth() - 2) / static_cast<float>(entries.size() - 1);
-        input.startNewSubPath(1, area.getBottom() - 1);
-        reduction.startNewSubPath(1, 1);
-        for (std::size_t i = 0; i < entries.size(); ++i) {
-            const auto& entry = entries[(end + i) % entries.size()];
-            const auto x = 1 + step * static_cast<float>(i);
-            input.lineTo(x, y(entry.input));
-            reduction.lineTo(x, y(-std::max(entry.left, entry.right)));
-            if (i) output.lineTo(x, y(entry.output)); else output.startNewSubPath(x, y(entry.output));
-        }
-        input.lineTo(area.getRight() - 1, area.getBottom() - 1);
-        input.closeSubPath();
-        reduction.lineTo(area.getRight() - 1, 1);
-        reduction.closeSubPath();
-        g.setColour(theme.colors.muted.withAlpha(0.3f));
-        g.fillPath(input);
-        g.setColour(theme.colors.accent);
-        g.strokePath(output, juce::PathStrokeType(1.4f));
-        g.setColour(theme.colors.focus.withAlpha(0.22f));
-        g.fillPath(reduction);
-        g.setColour(theme.colors.focus);
-        g.strokePath(reduction, juce::PathStrokeType(1.4f));
-        if (threshold > floor) {
-            constexpr std::array dashes{5.0f, 4.0f};
-            g.setColour(theme.colors.ink.withAlpha(0.7f));
-            g.drawDashedLine({1, y(threshold), area.getRight() - 1, y(threshold)}, dashes.data(), 2);
-        }
-        for (int level = -12; level > static_cast<int>(floor); level -= 12)
-            ui::text(g, juce::String(level), {5, juce::roundToInt(y(static_cast<float>(level))) + 1, 30, 12}, theme.colors.ink.withAlpha(0.75f), 9);
-        int x = getWidth() - 186;
-        for (const auto& [name, colour, width] : {std::tuple{"Input", theme.colors.muted, 50}, {"Output", theme.colors.accent, 58},
-                                                  {"Reduction", theme.colors.focus, 74}}) {
-            g.setColour(colour);
-            g.fillEllipse(static_cast<float>(x), static_cast<float>(getHeight() - 14), 6, 6);
-            ui::text(g, name, {x + 10, getHeight() - 18, width - 8, 14}, theme.colors.muted, 10);
-            x += width;
-        }
-        rim(g, theme, area);
-    }
-
-private:
-    ui::Theme& theme;
-    std::array<Measured, 500> entries{}; // Five seconds
-    std::size_t end{};
-    float threshold{};
-};
+constexpr LevelScale scale{0, -48, 12};
 
 // Output level for each input level at rest, with the place of the sound on it.
 class CurveScreen final : public juce::Component {
@@ -146,68 +69,10 @@ private:
     int at{};
 };
 
-// Input and output levels, and the reduction of each channel from the top down. The number is the peak of the last second.
-class Meters final : public juce::Component {
-public:
-    explicit Meters(ui::Theme& appearance) : theme(appearance) { setInterceptsMouseClicks(false, false); }
-
-    void add(std::span<const ReadingFeed::Values> next) {
-        for (const auto& values : next) {
-            const auto now = measured_from(values);
-            const auto fall = [](float& shown, float level) { shown = std::max(level, shown - 0.4f); }; // 40 dB per second
-            fall(shown_.input, now.input);
-            fall(shown_.output, now.output);
-            fall(shown_.left, now.left);
-            fall(shown_.right, now.right);
-            recent[end] = now;
-            end = (end + 1) % recent.size();
-        }
-        repaint();
-    }
-    void paint(juce::Graphics& g) override {
-        constexpr int top = 16, foot = 18;
-        const auto column = getWidth() / 3;
-        const auto height = static_cast<float>(getHeight() - top - foot);
-        Measured peak;
-        for (const auto& entry : recent) {
-            peak.input = std::max(peak.input, entry.input);
-            peak.output = std::max(peak.output, entry.output);
-            peak.left = std::max({peak.left, entry.left, entry.right});
-        }
-        const auto bar = [&](juce::Rectangle<float> area, float share, bool down, juce::Colour colour) {
-            well(g, theme, area);
-            const auto length = juce::jlimit(0.0f, 1.0f, share) * area.getHeight();
-            g.setColour(colour);
-            g.fillRect(down ? area.withHeight(length) : area.withTop(area.getBottom() - length));
-            rim(g, theme, area);
-        };
-        const auto level = [&](int index, const char* name, float shown, float held) {
-            const auto x = index * column;
-            ui::text(g, name, {x, 0, column, 14}, theme.colors.muted, 10.5f, true, juce::Justification::centred);
-            bar({static_cast<float>(x + column / 2 - 8), top, 16, height}, 1 - shown / History::floor, false, shown > -0.05f ? theme.colors.danger : theme.colors.meter);
-            ui::text(g, held <= -99 ? "-inf" : juce::String(held, 1), {x, getHeight() - 15, column, 14},
-                     held > 0 ? theme.colors.danger : theme.colors.ink, 10.5f, false, juce::Justification::centred);
-        };
-        level(0, "IN", shown_.input, peak.input);
-        level(2, "OUT", shown_.output, peak.output);
-        ui::text(g, "GR", {column, 0, column, 14}, theme.colors.muted, 10.5f, true, juce::Justification::centred);
-        const auto centre = static_cast<float>(column + column / 2);
-        bar({centre - 13, top, 12, height}, shown_.left / 24, true, theme.colors.focus);
-        bar({centre + 1, top, 12, height}, shown_.right / 24, true, theme.colors.focus);
-        ui::text(g, juce::String(peak.left, 1), {column, getHeight() - 15, column, 14}, theme.colors.ink, 10.5f, false, juce::Justification::centred);
-    }
-
-private:
-    ui::Theme& theme;
-    Measured shown_;
-    std::array<Measured, 100> recent{};
-    std::size_t end{};
-};
-
 class CompressorPanel final : public ui::DevicePanel {
 public:
     explicit CompressorPanel(ui::DevicePanelHost owner)
-        : host(std::move(owner)), theme(host.theme), frames(theme), history(theme), curve(theme), meters(theme),
+        : host(std::move(owner)), theme(host.theme), frames(theme), history(theme, scale), curve(theme), meters(theme, scale),
           curve_query(*std::ranges::find(host.provider.operations, "static-curve", &DeviceOperation::id)),
           equal(theme, "EQUAL LOUDNESS", "Plays the result as loud as the input, for a fair comparison") {
         setTitle("Compressor panel");
@@ -281,8 +146,13 @@ public:
         update();
     }
     void measured(std::span<const ReadingFeed::Values> entries) override {
-        history.add(entries);
-        meters.add(entries);
+        std::vector<LevelEntry> levels;
+        for (const auto& values : entries) {
+            const auto now = measured_from(values);
+            levels.push_back({now.input, now.left, now.right, now.output});
+        }
+        history.add(levels);
+        meters.add(levels);
         float key = -100;
         for (const auto& values : entries) key = std::max(key, measured_from(values).key);
         key_level = std::max(key, key_level - 0.4f * static_cast<float>(entries.size()));
@@ -312,9 +182,9 @@ private:
     ui::DevicePanelHost host;
     ui::Theme& theme;
     ui::ControlPanels frames;
-    History history;
+    LevelHistory history;
     CurveScreen curve;
-    Meters meters;
+    LevelMeters meters;
     const DeviceOperation& curve_query;
     ui::LampButton equal;
     std::array<std::unique_ptr<ui::LampButton>, listens.size()> heard;
@@ -365,7 +235,7 @@ private:
         });
     }
     void update() {
-        if (const auto* level = device_value(state, "threshold")) history.show_threshold(static_cast<float>(number(*level)));
+        if (const auto* level = device_value(state, "threshold")) history.show_line(static_cast<float>(number(*level)));
         curve.show([&](float level) {
             const std::array arguments{DeviceParameter{"level", static_cast<double>(level)}};
             return static_cast<float>(number(curve_query.query({state, {}, arguments}).front().value));

@@ -9,24 +9,78 @@
 
 namespace kj::native::dsp {
 
+// The shape of a Kaiser window with about 100 and 113 dB of rejection.
+inline constexpr double kaiser_100 = 10.06, kaiser_113 = 11.49;
+// `edge` is the distance from the middle, 1 at the end of the window.
+inline double kaiser(double edge, double beta) {
+    const auto bessel = [](double x) {
+        double sum = 1, term = 1;
+        for (int i = 1; i < 60; ++i) sum += term *= (x / (2 * i)) * (x / (2 * i));
+        return sum;
+    };
+    return bessel(beta * std::sqrt(1 - edge * edge)) / bessel(beta);
+}
+
+// The sum of taps[i] * (before[-i] + after[i]). Four independent sums let compilers use vector instructions.
+template<std::size_t Count> float folded(const std::array<float, Count>& taps, const float* before, const float* after) noexcept {
+    std::array<float, 4> sums{};
+    constexpr auto whole = Count / 4 * 4;
+    for (std::size_t i = 0; i < whole; i += 4)
+        for (std::size_t lane = 0; lane < 4; ++lane) sums[lane] += taps[i + lane] * (*(before - i - lane) + after[i + lane]);
+    for (auto i = whole; i < Count; ++i) sums[i % 4] += taps[i] * (*(before - i) + after[i]);
+    return (sums[0] + sums[2]) + (sums[1] + sums[3]);
+}
+
+// The last `Length` samples, oldest first, without moving them on every push.
+template<std::size_t Length> struct History {
+    std::array<float, 2 * Length> values{};
+    std::size_t at{};
+    const float* push(float value) noexcept {
+        values[at] = values[at + Length] = value;
+        at = at + 1 == Length ? 0 : at + 1;
+        return values.data() + at;
+    }
+};
+
+// A linear-phase low-pass with 2 * Side + 1 taps, which delays by `Side` samples. `cutoff` is the middle of the transition
+// as a share of the sample rate.
+template<std::size_t Side> class LowPass {
+public:
+    static constexpr std::size_t delay = Side;
+    LowPass(double cutoff, double beta) {
+        std::array<double, Side> exact{};
+        double total = 2 * cutoff;
+        for (std::size_t i = 0; i < Side; ++i) {
+            const auto offset = static_cast<double>(i + 1);
+            exact[i] = std::sin(2 * std::numbers::pi * cutoff * offset) / (std::numbers::pi * offset) * kaiser(offset / static_cast<double>(Side + 1), beta);
+            total += 2 * exact[i];
+        }
+        middle_ = static_cast<float>(2 * cutoff / total);
+        for (std::size_t i = 0; i < Side; ++i) taps_[i] = static_cast<float>(exact[i] / total);
+    }
+    void clear() noexcept { past_ = {}; }
+    float push(float value) noexcept {
+        const auto* x = past_.push(value);
+        return middle_ * x[Side] + folded(taps_, x + Side - 1, x + Side + 1);
+    }
+
+private:
+    std::array<float, Side> taps_{};
+    float middle_{};
+    History<2 * Side + 1> past_{};
+};
+
 // A linear-phase half-band low-pass. Every second tap is zero except the middle one, so only `Side` distinct products remain.
 // The filter has 4 * Side - 1 taps and delays by 2 * Side - 1 samples at the high rate.
 template<std::size_t Side> struct HalfBand {
     std::array<float, Side> taps{}; // From the middle outwards: offsets 1, 3, 5 and so on.
 
-    // A Kaiser window of about 100 dB.
-    HalfBand() {
-        constexpr double beta = 10.06;
-        const auto bessel = [](double x) {
-            double sum = 1, term = 1;
-            for (int i = 1; i < 60; ++i) sum += term *= (x / (2 * i)) * (x / (2 * i));
-            return sum;
-        };
+    explicit HalfBand(double beta = kaiser_100) {
         double total = 0;
         std::array<double, Side> exact{};
         for (std::size_t i = 0; i < Side; ++i) {
-            const auto offset = static_cast<double>(2 * i + 1), edge = offset / static_cast<double>(2 * Side);
-            exact[i] = (i % 2 ? -1.0 : 1.0) / (std::numbers::pi * offset) * bessel(beta * std::sqrt(1 - edge * edge)) / bessel(beta);
+            const auto offset = static_cast<double>(2 * i + 1);
+            exact[i] = (i % 2 ? -1.0 : 1.0) / (std::numbers::pi * offset) * kaiser(offset / static_cast<double>(2 * Side), beta);
             total += 2 * exact[i];
         }
         // The odd taps sum to one half, so a constant passes unchanged on both phases.
@@ -46,9 +100,7 @@ public:
         for (std::size_t n = 0; n < input.size(); ++n) {
             const auto* x = up_.push(input[n]);
             // The newest sample is x[2 * Side - 1]. The even phase interpolates, the odd phase is the delayed input.
-            float sum = 0;
-            for (std::size_t i = 0; i < Side; ++i) sum += filter.taps[i] * (x[Side - 1 - i] + x[Side + i]);
-            output[2 * n] = 2 * sum;
+            output[2 * n] = 2 * folded(filter.taps, x + Side - 1, x + Side);
             output[2 * n + 1] = x[Side];
         }
     }
@@ -57,25 +109,12 @@ public:
         for (std::size_t n = 0; n < output.size(); ++n) {
             const auto* x = even_.push(input[2 * n]);
             const auto* middle = odd_.push(input[2 * n + 1]);
-            float sum = 0;
-            for (std::size_t i = 0; i < Side; ++i) sum += filter.taps[i] * (x[Side - 1 - i] + x[Side + i]);
-            output[n] = .5f * middle[Side - 1] + sum;
+            output[n] = .5f * middle[Side - 1] + folded(filter.taps, x + Side - 1, x + Side);
         }
     }
 
 private:
-    // The last 2 * Side samples, oldest first, without moving them on every push.
-    struct History {
-        static constexpr std::size_t length = 2 * Side;
-        std::array<float, 2 * length> values{};
-        std::size_t at{};
-        const float* push(float value) noexcept {
-            values[at] = values[at + length] = value;
-            at = at + 1 == length ? 0 : at + 1;
-            return values.data() + at;
-        }
-    };
-    History up_{}, even_{}, odd_{};
+    History<2 * Side> up_{}, even_{}, odd_{};
 };
 
 // Raises the rate of one channel by one, two or four with a whole number of frames of delay for the way up and down.
