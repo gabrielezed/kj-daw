@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #149: **File > Render** can write every track to its own file, before its effects, after them or both. All files start together and have the same length, in a new folder that appears only when the set is complete. Choose tracks and groups from a list. Also `render --tracks`, `export.tracks` and `kj_export_tracks` ([ADR-074](docs/decisions/0074-separate-track-files.md)).
+
 - #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
 
 - #140: the window title and the project header show the file name once a project is saved, with the full path in a tooltip. **File > Open Recent** lists the last ten projects and names the ones that are missing. File dialogs start beside the open project, or in the folder used last for projects, exports or imports.

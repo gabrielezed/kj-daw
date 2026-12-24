@@ -2198,7 +2198,7 @@ bool Workspace::verify(const juce::File& folder) {
                     render_view && render_panel, "Ctrl+Alt+R did not open Render");
             const auto click = [this](const char* name) {
                 auto* button = control<juce::Button>(*render_panel, name);
-                require(button && button->isEnabled(), "A Render control is missing or disabled");
+                require(button && button->isEnabled(), ("A Render control is missing or disabled: " + juce::String(name) + ". " + render_panel->summary()).toRawUTF8());
                 button->onClick();
             };
             require(image(*render_panel, run.getChildFile("render-ready.png"), 2.0f), "Cannot capture Render");
@@ -2249,13 +2249,13 @@ bool Workspace::verify(const juce::File& folder) {
             const auto single_width = render_panel->getWidth();
             for (const auto* name : {"SEPARATE TRACKS", "BOTH", "CUT AT THE END"}) click(name);
             require(render_panel->getWidth() > single_width, "Separate tracks did not open the track list");
-            control<juce::TextEditor>(*render_panel, "File name")->setText("Stems", juce::sendNotificationSync);
+            control<juce::TextEditor>(*render_panel, "Folder name")->setText("Stems", juce::sendNotificationSync);
             click("None");
             require(!control<juce::Button>(*render_panel, "Render")->isEnabled(), "Render stayed available without a track");
             click("Suggested");
             const auto plan = plan_track_export(*state.view.project, render_panel->track_options());
             require(plan.files.size() >= 2, "Both effects choices gave fewer than two files");
-            click("KEEP BOTH");
+            require(!control<juce::Button>(*render_panel, "REPLACE")->isEnabled(), "A folder of tracks could be replaced");
             for (int i = 0; i < 2; ++i) {
                 click("Render");
                 require(export_busy, ("The track render did not start: " + render_panel->summary()).toRawUTF8());
