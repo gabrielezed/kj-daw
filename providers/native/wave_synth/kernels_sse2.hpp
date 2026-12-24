@@ -12,6 +12,7 @@ namespace kj::native::wave_synth_detail::kernels::sse2 {
 // Four samples of a table with linear interpolation. The two neighbours of a sample are loaded together.
 struct Tap {
     const float* samples;
+    std::uint64_t padding{}; // The registers need 16-byte alignment, and MSVC warns about padding that is not written out.
     __m128i shift, mask;
     __m128 scale;
 
