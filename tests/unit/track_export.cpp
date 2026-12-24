@@ -186,6 +186,22 @@ TEST_CASE("Files after effects add up to the mix", "[unit][audio][export]") {
     }
 }
 
+TEST_CASE("Groups fed by several sends add up to the mix", "[unit][audio][export]") {
+    Song song;
+    const auto vocal = song.audio("Vocal", tone(6000, .3f));
+    const auto reverb = song.group("Reverb"), echo = song.group("Echo"), idle = song.group("Idle");
+    song.edit(SetTrackGain{vocal, -900});
+    song.edit(AddSend{vocal, reverb, -600, false});
+    song.edit(AddSend{vocal, echo, -300, true});
+    const SendId off{song.edit(AddSend{vocal, idle, 0, false})};
+    song.edit(SetSendEnabled{off, false});
+    song.edit(AddInsert{echo.value, "test.late", 0});
+    CHECK(default_export_channels(song.project()) == std::vector<std::uint64_t>{vocal.value, reverb.value, echo.value});
+    const auto result = song.write("Sends", {.wave = floating});
+    CHECK(result.plan.files.size() == 3);
+    CHECK(largest_difference(sum(song, result), song.mix()) < 1e-5);
+}
+
 TEST_CASE("A file before effects holds the source itself", "[unit][audio][export]") {
     Song song;
     const auto source = tone(8000, .4f);

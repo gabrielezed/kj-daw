@@ -129,7 +129,7 @@ TEST_CASE("Compensation delays every mix edge to the slowest path", "[unit][audi
     const auto mix = prepare_mix(*state.project, plan, true);
     REQUIRE(mix.routes.size() == 2);
     CHECK(mix.routes[0].chain_latency == 19);
-    CHECK(mix.routes[0].send_delay == 12);
+    CHECK(mix.routes[0].sends[0].delay == 12);
     CHECK(mix.routes[0].output_delay == 19);
     CHECK(mix.routes[1].output_delay == 0);
     CHECK(mix.groups[0].input_latency == 31);
@@ -205,7 +205,7 @@ TEST_CASE("Sends and groups null against their uncompensated sum", "[unit][audio
     const auto mix = prepare_mix(*state.project, plan, true);
     CHECK(mix.latency == 38);
     CHECK(mix.routes[0].output_delay == 7);
-    CHECK(mix.routes[0].send_delay == 0);
+    CHECK(mix.routes[0].sends[0].delay == 0);
     CHECK(mix.routes[1].output_delay == 31);
     CHECK(mix.groups[0].output_delay == 0);
     const auto left = render_left(*state.project, catalog, 13);

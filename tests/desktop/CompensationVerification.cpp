@@ -116,7 +116,7 @@ void verify_level_preview() {
     drag(SetGroupGain{bus, -600}, base * half, "Group");
     drag(SetTrackGain{track, -600}, base * half, "Track");
     drag(SetTrackPan{track, 500}, base * 0.5f, "Pan");
-    drag(SetSend{track, send, -600}, base * (1 + half), "Send");
+    drag(SetSendGain{state.project->tracks[0].sends.at(0).id, -600}, base * (1 + half), "Send");
     drag(SetMasterGain{silent_gain}, 0, "Silent master");
     const auto item = state.project->tracks[0].regions.at(0).id;
     drag(SetRegionProperties{item, -600, false, false, 0}, base * half, "Item gain");

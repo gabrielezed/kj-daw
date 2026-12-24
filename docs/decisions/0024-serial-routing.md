@@ -1,6 +1,6 @@
 # ADR-024 Bounded serial stereo routing
 
-Accepted engineering contract for ROUTE-001. [Graph](../specifications/10-processing-graph.md) and [ownership](0022-processor-lifecycle.md) govern execution. RT-001 evidence covers hazard publication, cancellation and retirement on tested endpoints only. No endurance or physical glitch claim follows.
+Accepted engineering contract for ROUTE-001. [ADR-076](0076-several-sends-per-track.md) replaces the single send per track with a list. [Graph](../specifications/10-processing-graph.md) and [ownership](0022-processor-lifecycle.md) govern execution. RT-001 evidence covers hazard publication, cancellation and retirement on tested endpoints only. No endurance or physical glitch claim follows.
 
 ## Representation and admission
 

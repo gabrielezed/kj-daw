@@ -20,7 +20,7 @@ Live transport, production feedback and streamed export converge on [mix_stereo]
 
 The [arrangement extent](../engineering/timing-maps.md) includes clips and whole patterns. Full production output includes prepared tails even beyond that final tick. A bounded analysis request can reject a song longer than 120 seconds even when [streaming to local WAV](../engineering/production-export.md) succeeds. Compare matching sample windows and channel order before diagnosing DSP drift. Keep publish and cancel results separate from measured peaks.
 
-Production stereo includes [prepared routes](../../modules/audio/playback.cpp), including the optional parallel send. Unavailable inserts pass through. Reference mono cannot verify their contribution.
+Production stereo includes [prepared routes](../../modules/audio/playback.cpp), including parallel sends. Unavailable inserts pass through. Reference mono cannot verify their contribution.
 
 [Effect preparation](../../modules/audio/processor_track.hpp) sums serial insert tails along each track, group and master path and takes the longest path, capped at ten seconds in total. Unknown tails consume the cap and are reported as truncated. A WAV export then follows the audible tail up to 60 seconds ([ADR-070](../decisions/0070-audible-effect-tails.md)). Reported effect delay is compensated. Renders drain D extra frames and report `compensationFrames`.
 

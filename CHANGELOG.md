@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #153: a track can feed up to eight groups at once, for example a reverb and a delay at different levels. Each send has a level knob, a switch and **PRE**, which takes the sound before the fader. The mixer strips show them all, and SENDS in the signal path adds, moves and removes them. Projects with one send open and sound as before ([ADR-076](docs/decisions/0076-several-sends-per-track.md)).
+
 - #149: **File > Render** can write every track to its own file, before its effects, after them or both. All files start together and have the same length, in a new folder that appears only when the set is complete. Choose tracks and groups from a list. Also `render --tracks`, `export.tracks` and `kj_export_tracks` ([ADR-074](docs/decisions/0074-separate-track-files.md)).
 
 - #152: **Render to Audio** turns a track, a group or the master into audio without leaving the project, for resampling. Choose everything, the time selection, a section or the selected clips, before or after the effects, with or without the tail. The audio lands on a new track in the same place, or only in the library, and the original can be muted. It renders in the background, can be cancelled, and one Undo takes everything back. Also as `kj-headless render-to-audio` and `kj_render_to_audio` ([ADR-075](docs/decisions/0075-render-to-audio.md)).

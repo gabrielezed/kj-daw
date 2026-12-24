@@ -44,5 +44,5 @@ Resampling is an ordinary step in many styles: play a part, turn it into audio, 
 
 - Placed after effects at 0 dB on the same routing, the new track sounds as the original did. Unit tests hold tracks, groups and the master within 0.00001 of full scale.
 - A group rendered after effects lands on a new track that goes straight to the master.
-- Sends from a rendered track are copied with their level.
+- Sends from a rendered track are copied with their level, tap and switch ([ADR-076](0076-several-sends-per-track.md)). The audio after effects already carries the fader, so a send before the fader takes the gain of the fader back. Its pan and volume automation stay in the audio and reach that send too.
 - Live clients and the musician share one render or export at a time. A second request gets `busy`.

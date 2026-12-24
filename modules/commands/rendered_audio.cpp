@@ -56,7 +56,15 @@ std::vector<Command> placement_commands(const Project& current, const Project& r
             const auto siblings = std::ranges::count(current.tracks.begin(), original, original->parent, &Track::parent);
             commands.emplace_back(MoveTrack{added, original->parent, static_cast<std::size_t>(siblings) + 1});
             if (original->output.value) commands.emplace_back(SetOutput{added, original->output});
-            if (original->send.value) commands.emplace_back(SetSend{added, original->send, original->send_gain});
+            // The audio already carries the fader, so a send that skipped it takes that gain back. IDs follow the track and its item.
+            SendId copy{current.next_id + 2};
+            for (const auto& send : original->sends) {
+                const auto carried = send.pre && !placement.before_effects ? original->mix.gain : 0;
+                const auto gain = send.gain < min_gain ? silent_gain : std::clamp(send.gain - carried, min_gain, max_gain);
+                commands.emplace_back(AddSend{added, send.destination, gain, send.pre});
+                if (!send.enabled) commands.emplace_back(SetSendEnabled{copy, false});
+                ++copy.value;
+            }
         }
     }
     if (!placement.mute_original) return commands;

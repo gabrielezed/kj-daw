@@ -43,6 +43,7 @@ using SourceId = Id<struct SourceTag>;
 using AudioAssetId = Id<struct AudioAssetTag>;
 using GroupId = Id<struct GroupTag>;
 using SlotId = Id<struct SlotTag>;
+using SendId = Id<struct SendTag>;
 using PatternId = Id<struct PatternTag>;
 using PatternLaneId = Id<struct PatternLaneTag>;
 using PatternPlacementId = Id<struct PatternPlacementTag>;

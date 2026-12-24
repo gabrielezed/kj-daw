@@ -51,7 +51,7 @@ file(COPY_FILE "${source}" "${WORK}/legacy.kj")
 file(SHA256 "${WORK}/legacy.kj" legacy_sha)
 run(unused migrate "${WORK}/legacy.kj" "${WORK}/migrated.kj")
 run(migrated inspect "${WORK}/migrated.kj")
-if(NOT migrated MATCHES "^KJ-PROJECT 23" OR NOT migrated MATCHES "source 1")
+if(NOT migrated MATCHES "^KJ-PROJECT 24" OR NOT migrated MATCHES "source 1")
     message(FATAL_ERROR "Format 1 migration did not produce source records")
 endif()
 # Format 17 has tempo ramps but no markers.
@@ -61,7 +61,7 @@ run(unused render "${FIXTURES}/lantern-crossing-v17.kj" "${WORK}/ramped-v17.wav"
 run(unused render "${WORK}/ramped-migrated.kj" "${WORK}/ramped-migrated.wav")
 file(SHA256 "${WORK}/ramped-v17.wav" ramped_v17_wave)
 file(SHA256 "${WORK}/ramped-migrated.wav" ramped_migrated_wave)
-if(NOT ramped_text MATCHES "^KJ-PROJECT 23" OR NOT ramped_text MATCHES "tempo 1 0 108000 1\n" OR ramped_text MATCHES "marker "
+if(NOT ramped_text MATCHES "^KJ-PROJECT 24" OR NOT ramped_text MATCHES "tempo 1 0 108000 1\n" OR ramped_text MATCHES "marker "
    OR NOT ramped_v17_wave STREQUAL ramped_migrated_wave)
     message(FATAL_ERROR "Format 17 migration changed the project or its reference audio")
 endif()
@@ -72,7 +72,7 @@ run(unused render "${FIXTURES}/lantern-crossing-v18.kj" "${WORK}/straight-v18.wa
 run(unused render "${WORK}/straight-migrated.kj" "${WORK}/straight-migrated.wav" --stereo)
 file(SHA256 "${WORK}/straight-v18.wav" straight_v18_wave)
 file(SHA256 "${WORK}/straight-migrated.wav" straight_migrated_wave)
-if(NOT straight_text MATCHES "^KJ-PROJECT 23" OR NOT straight_text MATCHES "point 0 -600\npoint 7680 0\npoint 26880 -900\n"
+if(NOT straight_text MATCHES "^KJ-PROJECT 24" OR NOT straight_text MATCHES "point 0 -600\npoint 7680 0\npoint 26880 -900\n"
    OR NOT straight_v18_wave STREQUAL straight_migrated_wave)
     message(FATAL_ERROR "Format 18 migration changed the automation or its audio")
 endif()
@@ -83,7 +83,7 @@ run(unused render "${FIXTURES}/lantern-crossing-v19.kj" "${WORK}/keyless-v19.wav
 run(unused render "${WORK}/keyless-migrated.kj" "${WORK}/keyless-migrated.wav" --stereo)
 file(SHA256 "${WORK}/keyless-v19.wav" keyless_v19_wave)
 file(SHA256 "${WORK}/keyless-migrated.wav" keyless_migrated_wave)
-if(NOT keyless_text MATCHES "^KJ-PROJECT 23" OR NOT keyless_text MATCHES "point 0 -600 40\n"
+if(NOT keyless_text MATCHES "^KJ-PROJECT 24" OR NOT keyless_text MATCHES "point 0 -600 40\n"
    OR NOT keyless_text MATCHES "insert [0-9]+ \"kj.compressor\" 0 0 1\n"
    OR NOT keyless_v19_wave STREQUAL keyless_migrated_wave)
     message(FATAL_ERROR "Format 19 migration changed an effect or its audio")
@@ -115,6 +115,18 @@ file(SHA256 "${WORK}/untimed-migrated.wav" untimed_migrated_wave)
 if(NOT untimed_v22_wave STREQUAL untimed_migrated_wave)
     message(FATAL_ERROR "Format 22 migration changed the audio")
 endif()
+# Format 23 has one unnamed send per track, with its level on the route.
+run(unused migrate "${FIXTURES}/lantern-crossing-v23.kj" "${WORK}/one-send-migrated.kj")
+run(sends_text inspect "${WORK}/one-send-migrated.kj")
+run(unused render "${FIXTURES}/lantern-crossing-v23.kj" "${WORK}/one-send-v23.wav" --stereo)
+run(unused render "${WORK}/one-send-migrated.kj" "${WORK}/one-send-migrated.wav" --stereo)
+file(SHA256 "${WORK}/one-send-v23.wav" one_send_v23_wave)
+file(SHA256 "${WORK}/one-send-migrated.wav" one_send_migrated_wave)
+if(NOT sends_text MATCHES "^KJ-PROJECT 24" OR NOT sends_text MATCHES "\nroute 79\nsend [0-9]+ 80 -600 0 1\n"
+   OR NOT sends_text MATCHES "\nsend [0-9]+ 80 -300 0 1\n" OR sends_text MATCHES "send [0-9]+ 0 "
+   OR NOT one_send_v23_wave STREQUAL one_send_migrated_wave)
+    message(FATAL_ERROR "Format 23 migration changed a send or the audio")
+endif()
 set(legacy_v16 "${FIXTURES}/lantern-crossing-v16.kj")
 file(SHA256 "${legacy_v16}" v16_before)
 run(unused migrate "${legacy_v16}" "${WORK}/lantern-crossing-migrated.kj")
@@ -124,7 +136,7 @@ run(unused render "${WORK}/lantern-crossing-migrated.kj" "${WORK}/lantern-migrat
 file(SHA256 "${WORK}/lantern-v16.wav" v16_wave)
 file(SHA256 "${WORK}/lantern-migrated.wav" migrated_wave)
 file(SHA256 "${legacy_v16}" v16_after)
-if(NOT migrated_text MATCHES "^KJ-PROJECT 23" OR NOT v16_wave STREQUAL migrated_wave OR NOT v16_before STREQUAL v16_after)
+if(NOT migrated_text MATCHES "^KJ-PROJECT 24" OR NOT v16_wave STREQUAL migrated_wave OR NOT v16_before STREQUAL v16_after)
     message(FATAL_ERROR "Format 16 migration changed reference audio or the original project")
 endif()
 run(unused render "${WORK}/legacy.kj" "${WORK}/legacy.wav")

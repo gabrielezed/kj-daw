@@ -89,7 +89,8 @@ TEST_CASE("AGENT-002 describes a mix and reaches it with one edit", "[plan]") {
     CHECK(kit.output == result.groups[0].id);
     CHECK(lead.instrument.type == "kj.poly-synth");
     CHECK(std::get<std::int32_t>(*device_value(lead.instrument, "level")) == 250);
-    CHECK(lead.send == result.groups[0].id);
+    REQUIRE(lead.sends.size() == 1);
+    CHECK(lead.sends[0].destination == result.groups[0].id);
     REQUIRE(lead.inserts.size() == 2);
     CHECK(lead.inserts[1].key == InsertKey{snare.id.value, true});
     CHECK(lead.automation.size() == 2);
