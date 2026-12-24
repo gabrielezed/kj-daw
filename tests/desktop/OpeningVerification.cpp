@@ -73,7 +73,7 @@ private:
                         std::this_thread::sleep_for(std::chrono::milliseconds(400));
                     },
                     [this, works] {
-                        if (!works) throw Error(ErrorCode::invalid, "Broken Synth: child did not start");
+                        if (!works) throw Error(ErrorCode::invalid, "Broken Synth: Citt\xc3\xa0 did not start");
                         auto provider = std::make_shared<InstrumentProvider>(*catalog.instruments().front());
                         provider->id = "test.slow";
                         catalog.admit(std::move(provider));
@@ -97,7 +97,8 @@ private:
                     steps.contains("Loading plug-ins 2 of 2  /  Broken Synth"), "The steps were not named");
             require(host.state.view.project->tracks[0].instrument.type == "test.slow" && catalog.find("test.slow"),
                     "The project was shown before its plug-in was ready");
-            require(host.warning && host.message.contains("Broken Synth"), "The failed plug-in was not named");
+            require(host.warning && host.message.contains(juce::String::fromUTF8("Broken Synth: Citt\xc3\xa0")),
+                    "The failed plug-in was not named, or its accented text is wrong");
             // The end of an unchanged scan names what is missing and does not repeat the failed load.
             host.plugins_changed();
             require(!host.plugins_loading && *attempts == 1, "A failed plug-in was loaded twice");

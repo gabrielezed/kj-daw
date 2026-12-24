@@ -282,9 +282,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         return run_wave_export(std::move(destination), std::move(project), config, replace, options);
     };
     live.file_actions.exporting = [this] { return export_busy; };
-    live.file_actions.folder = [] {
-        return file_path(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
-    };
+    live.file_actions.folder = [this] { return file_path(recent.start(RecentFiles::Kind::projects, state.path)); };
 #endif
     export_status.setTitle("Export status");
     export_progress.setTitle("Export progress");
@@ -447,12 +445,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         try {
             if (!transport.restart_device(state.view.project, record.channel, record.slot, record.type, record.generation))
                 report("The device has changed or is busy. Check its current status.");
-        } catch (const std::exception& e) { report(e.what()); }
+        } catch (const std::exception& e) { report(error_text(e)); }
     };
     instrument_editor.restart = fx_chain.restart;
     fx_chain.apply = [this](Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }
-        catch (const std::exception& e) { report(e.what()); }
+        catch (const std::exception& e) { report(error_text(e)); }
         refresh();
     };
     fx_chain.open_editor = [this](std::uint64_t channel, SlotId slot) { show_fx_editor(channel, slot); };
@@ -519,7 +517,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             commands.emplace_back(SetTrackAudio{id, asset.id, transport.position()});
             state.commit(commands, base);
             select_track(id);
-        } catch (const std::exception& e) { report(e.what()); }
+        } catch (const std::exception& e) { report(error_text(e)); }
     };
     assets.preview_audio = [this](const AudioAsset& asset) {
         audition_track.reset();
@@ -545,7 +543,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
             transport.seek(tick);
             timerCallback();
         },
-        &transport.domain()};
+        &transport.domain(), mixer.preview};
     patterns.placement_tick = [this] {
         return Tick{arrangement.snapped(transport.position().value)};
     };
@@ -821,7 +819,7 @@ void Workspace::refresh() {
                 editor_base = track->instrument;
             } catch (const std::exception& e) {
                 close_device_editor();
-                report(e.what());
+                report(error_text(e));
             }
         }
     }
@@ -910,10 +908,17 @@ void Workspace::refresh() {
 }
 
 void Workspace::update_title() {
-    project_title.setText(juce::String(state.view.project->name) + (state.dirty() ? "  *" : ""), juce::dontSendNotification);
-    if (title_changed) title_changed(juce::String(state.view.project->name) + (state.dirty() ? " *" : "") + " | KJ");
+    const auto name = juce::String(state.display_name());
+    project_title.setText(name + (state.dirty() ? "  *" : ""), juce::dontSendNotification);
+    if (title_changed) title_changed(name + (state.dirty() ? " *" : "") + " | KJ");
+    // Every way to open or save a project ends here, the ones of agents included.
+    if (titled != state.path || project_title.getTooltip().isEmpty()) {
+        titled = state.path;
+        project_title.setTooltip(titled.empty() ? juce::String("Not saved yet") : juce_path(titled).getFullPathName());
+        if (!titled.empty()) recent.add(juce_path(titled));
+    }
     auto text = message.isNotEmpty() ? message
-        : juce::String(state.view.project->name) +
+        : name +
             (state.dirty() ? "  /  Unsaved changes" : state.read_only() ? "  /  Read-only file" : "  /  Project");
 #ifdef _WIN32
     if (live_status.isNotEmpty()) text = live_status + "  /  " + text;
@@ -957,7 +962,7 @@ void Workspace::timerCallback() {
             const auto count = tap.read(l, r);
             if (!count) break;
             try { fx_session.monitor(std::span(l).first(count), std::span(r).first(count), transport.output_rate()); }
-            catch (const std::exception& e) { report(e.what()); fx_session.monitor = {}; break; }
+            catch (const std::exception& e) { report(error_text(e)); fx_session.monitor = {}; break; }
         }
     }
     if (!applying_device) service_editor(editor_session, false);
@@ -971,7 +976,6 @@ void Workspace::timerCallback() {
     update_notifications();
     if (isShowing() && !state.opening) {
         if (const auto request = live.pending_file(); request && request->id != prompted_file_id) {
-            prompted_file_id = request->id;
             review_file();
         }
     }
@@ -1043,7 +1047,7 @@ void Workspace::tempo_entered() {
         const auto milli = static_cast<unsigned>(std::lround(*result * 1000));
         if (base && milli != tempo_point.milli_bpm) {
             const std::array commands{Command{EditTempoPoint{tempo_point.id, milli}}};
-            try { state.commit(commands, *base); } catch (const std::exception& e) { report(e.what()); }
+            try { state.commit(commands, *base); } catch (const std::exception& e) { report(error_text(e)); }
         }
     }
     const auto bpm = state.elapsed().tempo_at(transport.position());
@@ -1063,6 +1067,14 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
     if (index == 0) {
         m.addItem(new_project, "New Project    Ctrl+N");
         m.addItem(open_project, "Open Project...    Ctrl+O");
+        juce::PopupMenu projects;
+        for (int i = 0; i < recent.projects().size(); ++i) {
+            const juce::File file(recent.projects()[i]);
+            projects.addItem(recent_project + i, file.getFileNameWithoutExtension() + "    " + file.getParentDirectory().getFullPathName());
+        }
+        projects.addSeparator();
+        projects.addItem(clear_recent, "Clear List");
+        m.addSubMenu("Open Recent", projects, !recent.projects().isEmpty());
         m.addItem(recover_project, "Recover Project...");
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
@@ -1128,9 +1140,9 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         layouts.addItem(layout_producer, "Producer", true, layout_choice.getSelectedId() == 1);
         layouts.addItem(layout_engineer, "Sound Engineer", true, layout_choice.getSelectedId() == 2);
         m.addSubMenu("Workspace Layout", layouts);
-        m.addItem(tempo_at_playhead, "Tempo at playhead…    Alt+T");
-        m.addItem(meter_at_playhead, "Meter at playhead…    Alt+M");
-        m.addItem(section_at_playhead, "Add section…    Alt+K");
+        m.addItem(tempo_at_playhead, "Tempo at playhead...    Alt+T");
+        m.addItem(meter_at_playhead, "Meter at playhead...    Alt+M");
+        m.addItem(section_at_playhead, "Add section...    Alt+K");
         m.addItem(inspector_view, "Inspector...    I");
         m.addSeparator();
         m.addItem(dark_theme, "Dark Theme", true, dark);
@@ -1167,6 +1179,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(live_revoke, "Revoke All Access", live.enabled());
         m.addItem(live_disable, "Disable Local Access", live.enabled());
         m.addItem(system_notifications, "System Notifications", true, notifications.is_enabled());
+        m.addItem(-1, juce::String(notifications.summary()), false);
         const auto connections = live.connections();
         if (!connections.isEmpty()) {
             m.addSeparator();
@@ -1308,6 +1321,10 @@ void Workspace::dispatch(int action) {
                 state.replace(Project{"Untitled", 120'000, 1, {}});
                 report({}, false);
             });
+        } else if (action >= recent_project && action < recent_project + RecentFiles::limit) {
+            open_recent(action - recent_project);
+        } else if (action == clear_recent) {
+            recent.clear();
         } else if (action == open_project || action == recover_project) {
             request_close([this, recovering = action == recover_project] {
                 const auto opened_from = state.view.revision;
@@ -1316,7 +1333,7 @@ void Workspace::dispatch(int action) {
                                              : juce::FileBrowserComponent::canSelectFiles;
                 file_dialog(juce::FileBrowserComponent::openMode | mode,
                             recovering ? "Select the project's .kj-recovery folder" : "Open KJ project",
-                            recovering ? "*" : "*.kj", {}, [this, opened_from, generation, recovering](auto file) {
+                            recovering ? "*" : "*.kj", recent.start(RecentFiles::Kind::projects, state.path), [this, opened_from, generation, recovering](auto file) {
                     if (recovering) {
                         const juce::String suffix = ".kj-recovery";
                         auto name = file.getFileName();
@@ -1357,7 +1374,7 @@ void Workspace::dispatch(int action) {
         else if (action == render_window) show_render();
         else if (action == export_reference_wave && !export_busy) {
             file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                        "Export reference mono PCM16 WAV / 48 kHz", "*.wav", {},
+                        "Export reference mono PCM16 WAV / 48 kHz", "*.wav", recent.start(RecentFiles::Kind::exports, state.path),
                         [this](const auto& f) { export_to(output_file(f, "wav"), false); });
         } else if (action == undo || action == redo) {
             if (!synchronize_device(false)) return;
@@ -1533,7 +1550,7 @@ void Workspace::dispatch(int action) {
             if (action == paste_notes) paste_items();
             else copy_items(action == cut_items);
         } else edit_selection(action);
-    } catch (const std::exception& e) { report(e.what()); }
+    } catch (const std::exception& e) { report(error_text(e)); }
 }
 
 void Workspace::select_track(TrackId id) {
@@ -1562,7 +1579,7 @@ void Workspace::name_track(TrackId parent, int y) {
             track_name.setVisible(false);
             select_track({id});
             arrangement.grabKeyboardFocus();
-        } catch (const std::exception& e) { report(e.what()); }
+        } catch (const std::exception& e) { report(error_text(e)); }
     };
     track_name.onEscapeKey = [this] { track_name.setVisible(false); arrangement.grabKeyboardFocus(); };
     track_name.onFocusLost = [this] { track_name.setVisible(false); };
@@ -1638,11 +1655,16 @@ void Workspace::update_notifications() {
     const auto audio = live.pending_import();
     const bool background = !isShowing() || !juce::Process::isForegroundProcess();
     if (access) notifications.connection(access->ticket, background, juce::String(access->label).toWideCharPointer(),
-                                          juce::String(state.view.project->name).toWideCharPointer());
+                                          juce::String(state.display_name()).toWideCharPointer());
     else notifications.connection({}, background);
     if (audio) notifications.audio_import(audio->id, background, juce::String(audio->label).toWideCharPointer(),
                                           audio->files.size());
     else notifications.audio_import({}, background);
+    const auto file = live.pending_file();
+    if (file) notifications.file(file->id, background, juce::String(file->label).toWideCharPointer(), file->exporting,
+                                 juce::String(state.display_name()).toWideCharPointer());
+    else notifications.file({}, background);
+    if (const auto refusal = notifications.refresh()) report(juce::String(*refusal));
 
     if (connection_dialog && (!access || access->ticket != prompted_ticket)) {
         connection_dialog->exitModalState(0);
@@ -1652,11 +1674,16 @@ void Workspace::update_notifications() {
         import_dialog->exitModalState(0);
         import_dialog = nullptr;
     }
+    if (file_review && (!file || file->id != prompted_file_id)) {
+        file_review->exitModalState(0);
+        file_review = nullptr;
+    }
     if (const auto click = notifications.clicked()) {
         activate_main_window();
         if (state.opening) return; // The footer and Session menu offer the request once the project is ready.
         if (*click == RequestNotifications::Review::connection) review_connection();
         if (*click == RequestNotifications::Review::audio_import) review_import();
+        if (*click == RequestNotifications::Review::file) review_file();
     } else if (isShowing() && !state.opening && audio && audio->id != prompted_import_id && !connection_dialog) {
         review_import();
     }
@@ -1681,7 +1708,7 @@ void Workspace::review_connection() {
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     auto dialog = std::make_unique<juce::AlertWindow>("Allow local session access?",
         juce::String(request->label) + " (local process " + juce::String(request->pid) +
-            ") requests access to " + juce::String(state.view.project->name) +
+            ") requests access to " + juce::String(state.display_name()) +
             (request->scopes ? ". The client supplied its name.\n\n" + request->scope_description()
                              : ". The client supplied its name. Edit access includes reading and undoing project changes.") +
             "\n\nAccess lasts 30 minutes, and KJ asks before every import, new project file and export."
@@ -1705,7 +1732,7 @@ void Workspace::review_connection() {
                 if (button == allow_all_button) guard->live.allow_all(ticket);
                 else guard->live.decide(ticket, button == 1 || button == 2, button == 2);
             }
-            catch (const std::exception& error) { guard->report(error.what()); }
+            catch (const std::exception& error) { guard->report(error_text(error)); }
         }), true);
 }
 
@@ -1725,7 +1752,7 @@ void Workspace::review_import() {
     const auto count = juce::String(files.size());
     auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to import " +
         (files.size() == 1 ? juce::String("a local audio file") : count + " local audio files") + " into " +
-        juce::String(state.view.project->name) + ".";
+        juce::String(state.display_name()) + ".";
     juce::String list;
     if (files.size() == 1) {
         const auto& file = files.front();
@@ -1755,7 +1782,7 @@ void Workspace::review_import() {
                 if (button == allow_all_button) guard->live.allow_all(id);
                 else guard->live.decide_import(id, button == 1);
             }
-            catch (const std::exception& error) { guard->report(error.what()); }
+            catch (const std::exception& error) { guard->report(error_text(error)); }
         }), true);
 }
 
@@ -1763,10 +1790,11 @@ void Workspace::review_import() {
 void Workspace::review_file() {
     const auto request = live.pending_file();
     if (!request) return;
+    if (file_review) { file_review->toFront(true); return; }
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto file = juce_path(request->path);
     auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to " +
-        (request->exporting ? "export audio from " : "save a new project file from ") + juce::String(state.view.project->name) +
+        (request->exporting ? "export audio from " : "save a new project file from ") + juce::String(state.display_name()) +
         ".\n\nFile: " + file.getFileName() + "\nFolder: " + file.getParentDirectory().getFullPathName();
     if (request->exporting) message += "\nContent: " + juce::String::fromUTF8(request->content.c_str());
     else message += "\n\nThe new file becomes the open project.";
@@ -1777,12 +1805,16 @@ void Workspace::review_file() {
     dialog->addButton(allow_all_label, allow_all_button);
     dialog->addButton("Choose Location...", 2);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    prompted_file_id = request->id;
+    file_review = dialog.get();
     dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, request = *request](int button) {
             if (!guard) return;
+            const auto current = guard->live.pending_file();
+            if (!current || current->id != request.id) return;
             if (button == 2) guard->choose_file(request);
             else if (button == allow_all_button) {
                 try { guard->live.allow_all(request.id); }
-                catch (const std::exception& error) { guard->report(error.what()); }
+                catch (const std::exception& error) { guard->report(error_text(error)); }
             } else guard->decide_file(request.id, button == 1);
         }), true);
 }
@@ -1802,7 +1834,7 @@ void Workspace::choose_file(const LiveSession::FileRequest& request) {
 
 void Workspace::decide_file(const std::string& id, bool allow, const std::filesystem::path& chosen, bool replace) {
     try { live.decide_file(id, allow, chosen, replace); }
-    catch (const std::exception& error) { report(error.what()); }
+    catch (const std::exception& error) { report(error_text(error)); }
 }
 #endif
 
@@ -1825,7 +1857,7 @@ void Workspace::request_close(std::function<void()> continuation) {
     juce::AlertWindow::showAsync(juce::MessageBoxOptions()
         .withIconType(juce::MessageBoxIconType::WarningIcon)
         .withTitle("Save changes?")
-        .withMessage("Save your changes to " + juce::String(state.view.project->name) + " before closing it.")
+        .withMessage("Save your changes to " + juce::String(state.display_name()) + " before closing it.")
         .withButton("Save").withButton("Discard").withButton("Cancel").withAssociatedComponent(this),
         [guard, continuation = std::move(continuation)](int button) {
             if (!guard) return;
@@ -1851,7 +1883,7 @@ void Workspace::request_replace(std::function<void()> continuation) {
     juce::AlertWindow::showAsync(juce::MessageBoxOptions()
         .withIconType(juce::MessageBoxIconType::QuestionIcon)
         .withTitle("Start a new project?")
-        .withMessage("Close " + juce::String(project.name) + " and start an empty project.")
+        .withMessage("Close " + juce::String(state.display_name()) + " and start an empty project.")
         .withButton("New Project").withButton("Cancel").withAssociatedComponent(this),
         [guard, continuation = std::move(continuation)](int button) {
             if (guard && button == 1) continuation();
@@ -1954,7 +1986,7 @@ void Workspace::edit_time_selection(int action) {
         state.publish();
         report(action == trim_time_selection ? "Trimmed items to the time selection" : "Deleted the time selection contents", false);
     } catch (const std::exception& e) {
-        report(e.what());
+        report(error_text(e));
     }
 }
 
@@ -1972,6 +2004,23 @@ void Workspace::request_app_close(std::function<void()> continuation) {
     });
 }
 
+void Workspace::open_recent(int index) {
+    const auto path = recent.projects()[index];
+    if (path.isEmpty()) return;
+    const juce::File file(path);
+    if (!file.existsAsFile()) {
+        const auto guard = juce::Component::SafePointer<Workspace>(this);
+        juce::AlertWindow::showAsync(juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+            .withTitle("Project not found")
+            .withMessage(file.getFileName() + " is no longer in " + file.getParentDirectory().getFullPathName() +
+                         ".\n\nIt may have been moved, renamed or deleted, or its drive is not connected.")
+            .withButton("Remove from List").withButton("Keep").withAssociatedComponent(this),
+            [guard, path](int button) { if (guard && button == 1) guard->recent.remove(path); });
+        return;
+    }
+    request_close([this, file] { open(file); });
+}
+
 void Workspace::file_dialog(int file_flags, juce::String title, juce::String wildcard, juce::File location,
                             std::function<void(const juce::File&)> continuation) {
     if (chooser) return;
@@ -1985,7 +2034,7 @@ void Workspace::file_dialog(int file_flags, juce::String title, juce::String wil
             if (!guard) return;
             guard->chooser.reset();
             if (file != juce::File{}) {
-                try { continuation(file); } catch (const std::exception& e) { guard->report(e.what()); }
+                try { continuation(file); } catch (const std::exception& e) { guard->report(error_text(e)); }
             }
         });
     });
@@ -1997,7 +2046,7 @@ void Workspace::save_project_to(const std::filesystem::path& destination, std::f
         state.save(destination);
         report("Saved  /  " + juce_path(destination).getFileName(), false);
         if (continuation) continuation();
-    } catch (const std::exception& e) { report(e.what()); }
+    } catch (const std::exception& e) { report(error_text(e)); }
 }
 
 void Workspace::save_action(bool choose, std::function<void()> continuation) {
@@ -2007,7 +2056,8 @@ void Workspace::save_action(bool choose, std::function<void()> continuation) {
     }
     const auto generation = state.generation;
     file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
-                juce::FileBrowserComponent::warnAboutOverwriting, "Save KJ project", "*.kj", juce_path(state.path),
+                juce::FileBrowserComponent::warnAboutOverwriting, "Save KJ project", "*.kj",
+                state.path.empty() ? recent.start(RecentFiles::Kind::projects, {}) : juce_path(state.path),
                 [this, generation, continuation = std::move(continuation)](const auto& f) {
         if (state.generation != generation) {
             report("Save cancelled because the open project changed.");
@@ -2061,7 +2111,7 @@ void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_sa
             try {
                 if (button == 3) {
                     guard->file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                        "Save recovered version as a new project", "*.kj", {},
+                        "Save recovered version as a new project", "*.kj", juce_path(owner->path()).getParentDirectory(),
                         [guard, owner, generation, revision](const auto& file) {
                             if (!guard || guard->state.generation != generation || guard->state.view.revision != revision)
                                 return;
@@ -2076,13 +2126,14 @@ void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_sa
                 const auto migrate = owner->open().saved_format < project_format_version;
                 guard->state.replace(std::move(project), owner->path(), owner, migrate);
                 guard->report(button == 1 ? "Recovered the newer version" : "Opened the last saved version", false);
-            } catch (const std::exception& e) { guard->report(e.what()); }
+            } catch (const std::exception& e) { guard->report(error_text(e)); }
         }), true);
 }
 
 void Workspace::export_to(const juce::File& file, bool stereo) {
     if (export_busy) return;
     auto destination = select_wave_destination(file_path(file), state.path);
+    recent.use_folder(RecentFiles::Kind::exports, file.getParentDirectory());
     if (!destination.exists()) {
         start_wave_export(std::move(destination), stereo, false);
         return;
@@ -2100,7 +2151,7 @@ void Workspace::confirm_replace(const WaveDestination& destination, std::functio
         [guard, proceed = std::move(proceed)](int button) {
             if (!guard || button != 1) return;
             try { proceed(); }
-            catch (const std::exception& error) { guard->report(error.what()); }
+            catch (const std::exception& error) { guard->report(error_text(error)); }
         });
 }
 
@@ -2322,7 +2373,7 @@ void Workspace::refresh_fx() {
             fx_base = slot->state;
         } catch (const std::exception& e) {
             close_fx_editor();
-            report(e.what());
+            report(error_text(e));
         }
     }
 }
@@ -2399,7 +2450,7 @@ EditorSession Workspace::descriptor_editor(
             try {
                 const juce::ScopedValueSetter flag(owner.applying_fx, true);
                 owner.state.commit(commands, owner.state.view.revision);
-            } catch (const std::exception& e) { owner.report(e.what()); }
+            } catch (const std::exception& e) { owner.report(error_text(e)); }
             // Shows the committed value again when the edit was refused.
             const auto* updated = owner.find_insert(channel, slot);
             if (!updated || !owner.fx_session.restore) return;
@@ -2421,7 +2472,7 @@ EditorSession Workspace::descriptor_editor(
                 const Command command{SetInsertKey{channel, slot, key}};
                 guard->state.commit(std::span(&command, 1), guard->state.view.revision);
             }
-            catch (const std::exception& e) { guard->report(e.what()); }
+            catch (const std::exception& e) { guard->report(error_text(e)); }
             guard->show_fx_key(); // The committed key again when the edit was refused.
         },
         device_panels,
@@ -2491,7 +2542,7 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
     }
     if (fx_session.checkpoint) {
         try { fx_session.checkpoint(); }
-        catch (const std::exception& e) { report(juce::String("Effect edits are pending: ") + e.what()); return; }
+        catch (const std::exception& e) { report("Effect edits are pending: " + error_text(e)); return; }
     }
     close_fx_editor();
     const auto* slot = find_insert(channel, slot_id);
@@ -2522,7 +2573,7 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
         show_fx_key();
         transport.effect_tap().clear();
         transport.effect_tap().slot.store(slot_id.value);
-    } catch (const std::exception& error) { report(error.what()); }
+    } catch (const std::exception& error) { report(error_text(error)); }
 }
 
 void Workspace::close_fx_editor() {
@@ -2567,7 +2618,7 @@ void Workspace::show_device_editor(TrackId target) {
         editor_generation = state.generation;
         editor_session = std::move(content);
         close_properties();
-    } catch (const std::exception& error) { report(error.what()); }
+    } catch (const std::exception& error) { report(error_text(error)); }
 }
 
 void Workspace::apply_device_checkpoint(DeviceState captured, std::optional<DeviceParameter> edit) {
@@ -2592,7 +2643,7 @@ bool Workspace::synchronize_editor(EditorSession& session, bool effect) {
         session.checkpoint();
         return true;
     } catch (const std::exception& error) {
-        report(juce::String(effect ? "Effect edits are pending: " : "Instrument edits are pending: ") + error.what());
+        report(juce::String(effect ? "Effect edits are pending: " : "Instrument edits are pending: ") + error_text(error));
         return false;
     }
 }
@@ -2714,7 +2765,7 @@ void Workspace::filesDropped(const juce::StringArray& files, int x, int y) {
     if (arrangement.isVisible() && arrangement.getBounds().contains(x, y) && offset >= 0)
         tick = Tick{arrangement.snapped(arrangement.timeline.tick(offset))};
     try { import_assets(std::move(inputs), {}, state.generation, state.view.revision, tick); }
-    catch (const std::exception& e) { report(e.what()); }
+    catch (const std::exception& e) { report(error_text(e)); }
 }
 
 void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop) {
@@ -2723,7 +2774,7 @@ void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop) {
     const int file_flags = Browser::openMode | Browser::canSelectFiles |
         (restore.value ? 0 : Browser::canSelectMultipleItems);
     chooser = std::make_unique<juce::FileChooser>(restore.value ? "Locate the original audio file" : "Import Audio",
-        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), audio_import::filter);
+        recent.start(RecentFiles::Kind::imports, state.path), audio_import::filter);
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto generation = state.generation;
     const auto base = state.view.revision;
@@ -2734,8 +2785,9 @@ void Workspace::choose_assets(AudioAssetId restore, std::optional<Tick> drop) {
             if (!guard) return;
             guard->chooser.reset();
             if (files.isEmpty()) return;
+            guard->recent.use_folder(RecentFiles::Kind::imports, files.getReference(0).getParentDirectory());
             try { guard->import_assets(std::move(files), restore, generation, base, drop); }
-            catch (const std::exception& e) { guard->report(e.what()); }
+            catch (const std::exception& e) { guard->report(error_text(e)); }
         });
     });
 }
@@ -2763,7 +2815,7 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
                 }
             }
         } catch (const std::exception& e) {
-            failure = importing + "  /  " + juce::String(e.what());
+            failure = importing + "  /  " + error_text(e);
         }
         juce::MessageManager::callAsync([guard, changes = std::move(changes), failure, restore, generation, base, drop]() mutable {
             if (!guard) return;
@@ -2799,7 +2851,7 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
                 guard->assets.select(restore.value ? restore : edit.created_assets.front());
                 guard->report(restore.value ? "Audio asset restored" :
                     "Imported " + juce::String(static_cast<int>(edit.created_assets.size())) + " audio asset(s)", false);
-            } catch (const std::exception& e) { guard->report(e.what()); }
+            } catch (const std::exception& e) { guard->report(error_text(e)); }
         });
     });
     asset_busy = true;
@@ -2820,7 +2872,7 @@ bool Workspace::version_action(const std::function<void(ProjectStorage&)>& actio
         action(*owner);
         ++state.history_epoch;
     } catch (const std::exception& e) {
-        report(e.what());
+        report(error_text(e));
         refresh_versions();
         return false;
     }
@@ -2844,7 +2896,7 @@ void Workspace::refresh_versions() {
         versions_panel->show(owner ? owner->versions() : VersionHistory{});
     } catch (const std::exception& e) {
         versions_panel->show({});
-        report(e.what());
+        report(error_text(e));
     }
 }
 
@@ -2941,7 +2993,7 @@ void Workspace::show_render() {
     };
     panel->render = [this] {
         try { start_render(); }
-        catch (const std::exception& error) { if (render_panel) render_panel->refuse(error.what()); }
+        catch (const std::exception& error) { if (render_panel) render_panel->refuse(error_text(error)); }
     };
     render_panel = panel;
     window->setContentOwned(panel, true);
@@ -2956,9 +3008,8 @@ void Workspace::show_render() {
 
 void Workspace::refresh_render() {
     if (!render_panel) return;
-    const auto documents = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
-    render_panel->show(state.view.project, arrangement.time_selection,
-                       state.path.empty() ? documents : juce_path(state.path).getParentDirectory());
+    render_panel->show(state.view.project, juce::String(state.display_name()), arrangement.time_selection,
+                       recent.start(RecentFiles::Kind::exports, state.path));
     render_panel->tick(export_busy);
 }
 
@@ -2973,6 +3024,7 @@ void Workspace::start_render() {
     const auto path = chosen.existing == RenderSettings::Existing::number ? available_output(folder, file_name)
         : folder / std::filesystem::path(std::u8string(file_name.begin(), file_name.end()));
     const auto destination = select_wave_destination(path, state.path);
+    recent.use_folder(RecentFiles::Kind::exports, juce_path(folder));
     const auto begin = [this, destination, config = RenderConfig{chosen.sample_rate, range, true, &transport.domain()},
                         options = chosen.options, project = state.view.project](bool replace) {
         if (const auto task = run_wave_export(destination, project, config, replace, options); task && render_panel)
@@ -3112,7 +3164,7 @@ bool Workspace::nudge(const juce::KeyPress& key) {
             (horizontal > 0 ? state.meter().next_bar(placed->start) : state.meter().previous_bar(placed->start)) :
             Tick{placed->start.value + horizontal * std::max<std::int64_t>(1, arrangement.snap)};
         try { state.commit({MovePatternPlacement{placed->id, start}}); }
-        catch (const std::exception& e) { report(e.what()); }
+        catch (const std::exception& e) { report(error_text(e)); }
         return true;
     }
     // Selected audio items move by the grid step, or by a bar with bar snapping.
@@ -3126,7 +3178,7 @@ bool Workspace::nudge(const juce::KeyPress& key) {
                     Tick{region.start.value + horizontal * std::max<std::int64_t>(1, arrangement.snap)};
                 moves.emplace_back(MoveAudioRegion{region.id, track.id, {std::clamp<std::int64_t>(target.value, 0, max_tick - 1)}});
             }
-        try { state.commit(moves, state.view.revision); } catch (const std::exception& e) { report(e.what()); }
+        try { state.commit(moves, state.view.revision); } catch (const std::exception& e) { report(error_text(e)); }
         return true;
     }
     const auto view = state.selection.editing(*state.view.project);
@@ -3148,7 +3200,7 @@ bool Workspace::nudge(const juce::KeyPress& key) {
             if (v.clip) commands.emplace_back(MoveClip{id, v.track->id, {v.clip->start.value + delta}});
         }
     }
-    try { state.commit(commands, state.view.revision); } catch (const std::exception& e) { report(e.what()); }
+    try { state.commit(commands, state.view.revision); } catch (const std::exception& e) { report(error_text(e)); }
     return !commands.empty();
 }
 
@@ -3268,7 +3320,7 @@ void Workspace::paste_items() {
             }
     next:;
     }
-    try { state.amend(properties); } catch (const std::exception& e) { report(e.what()); }
+    try { state.amend(properties); } catch (const std::exception& e) { report(error_text(e)); }
     state.selection.clip = state.selection.clips.empty() ? ClipId{} : *state.selection.clips.begin();
     state.publish();
 }
@@ -3312,7 +3364,7 @@ void Workspace::copy_time_selection(bool cut) {
                 if (region.start.value >= from.value && region_end(pieces, region).value <= to.value)
                     copied.regions.push_back({region, region.start.value - from.value, row});
             }
-    } catch (const std::exception& e) { report(e.what()); return; }
+    } catch (const std::exception& e) { report(error_text(e)); return; }
     if (copied.empty()) { report("No items in the time selection.", false); return; }
     if (cut && partial) {
         report("Cut can't split MIDI clips at the time selection edges. Select the audio items to cut.");
@@ -3346,7 +3398,7 @@ void Workspace::glue_selection() {
     std::vector<std::uint64_t> made;
     try {
         made = state.commit(batch, state.view.revision);
-    } catch (const std::exception& e) { report(e.what()); return; }
+    } catch (const std::exception& e) { report(error_text(e)); return; }
     state.selection.clips.clear();
     state.selection.regions.clear();
     for (const auto id : made) state.selection.regions.insert(AudioRegionId{id});

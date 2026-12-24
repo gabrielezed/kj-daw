@@ -266,3 +266,77 @@ TEST_CASE("Unusable export options fail before the destination changes", "[unit]
     CHECK(song.read("kept.wav").bytes == before);
     CHECK(std::distance(std::filesystem::directory_iterator(song.folder.path), {}) == 1);
 }
+// Holds a quiet tone for some seconds after the first sound, whatever tail it declares.
+struct Ringing final : RetainedProcessor {
+    std::uint64_t length, left_frames{};
+    std::int64_t declared;
+    Ringing(unsigned frames_per_second, double seconds, double tail)
+        : length(static_cast<std::uint64_t>(seconds * frames_per_second)),
+          declared(tail < 0 ? -1 : static_cast<std::int64_t>(tail * frames_per_second)) {}
+    ProcessorTiming activate() override { return {0, declared}; }
+    void reset() noexcept override { left_frames = 0; }
+    void process(ProcessorContext, std::span<const ProcessorEvent>, std::span<float> left, std::span<float> right) noexcept override {
+        for (std::size_t i = 0; i < left.size(); ++i) {
+            if (left[i] != 0) left_frames = length;
+            else if (left_frames) left[i] = right[i] = --left_frames % 2 ? .01f : -.01f;
+        }
+    }
+    void deactivate() noexcept override {}
+    DeviceState capture() const override { return {"test.ringing", 1}; }
+};
+struct RingingSong : Song {
+    RingingSong(double seconds, double tail) {
+        static double sounds, declares; // The factory takes no context.
+        sounds = seconds, declares = tail;
+        auto provider = std::make_shared<InstrumentProvider>();
+        provider->id = "test.ringing";
+        provider->name = "Ringing";
+        provider->schema = 1;
+        provider->create_processor = [](const DeviceState&, ProcessorSetup setup) { return std::make_unique<Ringing>(setup.rate, sounds, declares); };
+        devices.admit_effect(std::move(provider));
+        const auto track = audio(tone(8000, .5f));
+        edit(AddInsert{track.value, "test.ringing", 0});
+    }
+};
+
+TEST_CASE("An audible tail is exported past ten seconds", "[unit][audio][export]") {
+    for (const double declared : {-1., 20.}) {
+        RingingSong song(20, declared);
+        for (const auto tail : {WaveTail::automatic, WaveTail::full, WaveTail::trim}) {
+            const auto result = song.render("ring.wav", {.tail = tail});
+            const auto file = song.read("ring.wav");
+            REQUIRE(file.frames() == result.frames);
+            CHECK(file.little(40, 4) == result.frames * 4);
+            CHECK(result.frames >= 21 * rate);
+            CHECK(result.frames <= 21 * rate + rate * wave_trim_hold_ms / 1000);
+            CHECK(std::abs(file.sample(2 * (21 * rate - 8))) > 300);
+            CHECK_FALSE(result.effect_tail_truncated);
+            CHECK(result.trimmed_frames == 0);
+        }
+        CHECK(song.render("cut.wav", {.tail = WaveTail::cut}).frames == 8000);
+    }
+}
+
+TEST_CASE("An effect that never fades stops at the longest tail and says so", "[unit][audio][export]") {
+    RingingSong song(1000, -1);
+    for (const auto tail : {WaveTail::full, WaveTail::trim}) {
+        const auto result = song.render("endless.wav", {.tail = tail});
+        CHECK(result.frames == rate * (1 + wave_tail_max_seconds));
+        CHECK(result.effect_tail_truncated);
+        CHECK(result.effect_tail_frames == rate * wave_tail_max_seconds);
+    }
+    CHECK_FALSE(song.render("cut.wav", {.tail = WaveTail::cut}).effect_tail_truncated);
+}
+
+TEST_CASE("Silence after ten seconds of tail is not exported", "[unit][audio][export]") {
+    RingingSong quick(1, -1), exact(1, 10);
+    const auto result = quick.render("quick.wav", {.tail = WaveTail::full});
+    CHECK(result.frames == 11 * rate);
+    CHECK_FALSE(result.effect_tail_truncated);
+    CHECK(exact.render("quick.wav", {.tail = WaveTail::full}).frames == result.frames);
+    CHECK(quick.read("quick.wav").bytes == exact.read("quick.wav").bytes);
+    // Shorter tails do not look any further.
+    RingingSong brief(30, 2);
+    CHECK(brief.render("brief.wav", {.tail = WaveTail::full}).frames == 3 * rate);
+}
+

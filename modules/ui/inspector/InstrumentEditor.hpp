@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../components/RestartSwitch.hpp"
+#include "../core/Text.hpp"
 #include "../transport/DeviceHosting.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "DeviceControl.hpp"
@@ -45,7 +46,7 @@ public:
             auto chosen = id <= available.size() ? std::string(available[id - 1]->id) : offered[id - available.size() - 1].type;
             // A discovered plug-in loads on first use.
             try { state.offers.ensure(state.devices, chosen); }
-            catch (const std::exception& e) { if (report) report(e.what()); refresh(); return; }
+            catch (const std::exception& e) { if (report) report(error_text(e)); refresh(); return; }
             apply(AssignInstrument{track, std::move(chosen)});
         };
         reset.onClick = [this] { apply(ResetDeviceParameters{track}); };
@@ -580,7 +581,7 @@ private:
 
     void commit(std::span<const Command> commands, Revision base) {
         try { state.commit(commands, base); }
-        catch (const std::exception& e) { if (report) report(e.what()); }
+        catch (const std::exception& e) { if (report) report(error_text(e)); }
         refresh();
     }
 };

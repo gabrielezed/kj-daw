@@ -583,22 +583,26 @@ SampleView played_region(const DeviceOperationContext& context) {
     return {source.samples, source.rate, source.channels, {begin, end}};
 }
 
-DeviceState slice_phrases(const DeviceOperationContext& context) {
-    const auto source = played_region(context);
-    const auto [begin, end] = source.range;
-    auto found = detect_sample_phrases(source, std::get<std::int32_t>(context.arguments[0].value) / 1000.0).cuts;
-    if (found.empty()) throw Error(ErrorCode::invalid, "No pause of this length separates two phrases");
-    // With more phrases than slices, the shortest pauses stay inside a slice.
+// The boundaries of slices that start at these cuts. With more cuts than slices, the weakest stay inside a slice.
+Cuts slice_at(FrameRange region, std::vector<SampleCut> found) {
     if (found.size() >= most_slices) {
         std::ranges::stable_sort(found, std::ranges::greater{}, &SampleCut::strength);
         found.resize(most_slices - 1);
         std::ranges::sort(found, {}, &SampleCut::frame);
     }
+    const auto [begin, end] = region;
     Cuts cuts{0};
     for (const auto& cut : found)
         cuts.push_back(static_cast<std::uint32_t>(((cut.frame - begin) * scale + (end - begin) / 2) / (end - begin)));
     cuts.push_back(scale);
-    return marked(context.state, cuts);
+    return cuts;
+}
+
+DeviceState slice_phrases(const DeviceOperationContext& context) {
+    const auto source = played_region(context);
+    auto found = detect_sample_phrases(source, std::get<std::int32_t>(context.arguments[0].value) / 1000.0).cuts;
+    if (found.empty()) throw Error(ErrorCode::invalid, "No pause of this length separates two phrases");
+    return marked(context.state, slice_at(source.range, std::move(found)));
 }
 
 struct KeyMatch {
@@ -655,35 +659,44 @@ DeviceState match_key(const DeviceOperationContext& context) {
     return state;
 }
 
-DeviceState detect_slices(const DeviceOperationContext& context) {
+// The hits inside the played region that the sensitivity keeps, in order. The most sensitive setting keeps them all, and
+// a lower one keeps the strongest of the same hits. The first slice already starts at the region.
+std::vector<SampleCut> region_attacks(const DeviceOperationContext& context) {
     const auto source = played_region(context);
-    const auto [begin, end] = source.range;
-    const auto gap = std::max(1u, source.rate / 40);
-    const auto decay = std::exp(-25.0 / source.rate);
-    const auto threshold = std::get<double>(context.arguments[0].value);
-    Cuts cuts{0};
-    double envelope = 0;
-    auto last = begin;
-    for (auto i = begin; i + gap < end && cuts.size() < most_slices; ++i) {
-        double peak = 0;
-        for (unsigned c = 0; c < source.channels; ++c)
-            peak = std::max(peak, std::abs(static_cast<double>(source.interleaved[i * source.channels + c])));
-        if (i - last >= gap && peak >= threshold && peak > 2 * envelope) {
-            cuts.push_back(static_cast<std::uint32_t>(((i - begin) * scale + (end - begin) / 2) / (end - begin)));
-            last = i;
-        }
-        envelope = std::max(peak, envelope * decay);
-    }
-    if (cuts.size() == 1) throw Error(ErrorCode::invalid, "No distinct internal attacks found");
-    cuts.push_back(scale);
-    return marked(context.state, cuts);
+    const auto least = 100 - std::get<double>(context.arguments[0].value), quietest = std::get<double>(context.arguments[1].value);
+    auto found = detect_sample_attacks(source);
+    std::erase_if(found, [&](const SampleCut& cut) {
+        if (cut.strength < least || cut.frame < source.range.start + source.rate / 40) return true;
+        const auto last = std::min(source.range.end, cut.frame + source.rate / 20);
+        const auto sound = source.interleaved.subspan(cut.frame * source.channels, (last - cut.frame) * source.channels);
+        return std::ranges::none_of(sound, [&](float sample) { return std::abs(static_cast<double>(sample)) >= quietest; });
+    });
+    return found;
+}
+DeviceState detect_slices(const DeviceOperationContext& context) {
+    auto found = region_attacks(context);
+    if (found.empty()) throw Error(ErrorCode::invalid, "No distinct attacks were found inside the played region. Try a higher sensitivity");
+    return marked(context.state, slice_at(played_region(context).range, std::move(found)));
+}
+std::vector<DeviceParameter> count_attacks(const DeviceOperationContext& context) {
+    const auto found = region_attacks(context).size();
+    return {{"attacks", static_cast<std::int32_t>(found)},
+            {"slices", static_cast<std::int32_t>(std::min<std::size_t>(found + 1, most_slices))},
+            {"limited", found + 1 > most_slices}};
 }
 constexpr ParameterDescriptor marker{"index", "Boundary", "", ParameterKind::integer, 1, 63, 1, std::int32_t{1}};
 constexpr ParameterDescriptor position{"position", "Region Position", "%", ParameterKind::continuous, 0, 100, .0000001, 50.};
 constexpr std::array marker_args{marker};
 constexpr std::array edit_args{marker, position};
 constexpr std::array marker_results{position, ParameterDescriptor{"custom", "Custom Markers", "", ParameterKind::boolean, 0, 1, 1, false}};
-constexpr std::array detection_args{ParameterDescriptor{"threshold", "Minimum Peak", "", ParameterKind::continuous, .001, 1, .001, .1}};
+constexpr std::array detection_args{
+    ParameterDescriptor{"sensitivity", "Sensitivity", "%", ParameterKind::continuous, 0, 100, .1, 50., {}, {}, {},
+                        "How little a hit may stand out from the sound around it. More never finds fewer hits"},
+    ParameterDescriptor{"threshold", "Minimum Peak", "", ParameterKind::continuous, .001, 1, .001, .001, {}, {}, {},
+                        "Leaves out hits whose linear peak is lower"}};
+constexpr std::array attack_results{ParameterDescriptor{"attacks", "Hits Found", "", ParameterKind::integer, 0, 10000, 1, std::int32_t{0}},
+                                    ParameterDescriptor{"slices", "Slices", "", ParameterKind::integer, 1, 64, 1, std::int32_t{1}},
+                                    ParameterDescriptor{"limited", "Weakest Hits Left Out", "", ParameterKind::boolean, 0, 1, 1, false}};
 constexpr std::array place_args{position};
 constexpr std::array phrase_args{ParameterDescriptor{"pause", "Shortest Pause", "ms", ParameterKind::integer, 30, 2000, 1, std::int32_t{150}}};
 constexpr std::array tonics{ParameterChoice{0, "C"}, ParameterChoice{1, "C#"}, ParameterChoice{2, "D"}, ParameterChoice{3, "D#"},
@@ -722,8 +735,10 @@ constexpr std::array operations{
     DeviceOperation{"slice-phrases", "Slice Phrases",
                     "Starts a slice at each phrase, after a pause at least this long. Slices play on consecutive keys from Root Note",
                     DeviceOperationKind::mutation, phrase_args, {}, "Assigned region of at most 120 seconds with a pause", true, slice_phrases},
-    DeviceOperation{"detect-slices", "Detect Slices", "Sets up to 64 slices from peak rises at least 25 ms apart",
+    DeviceOperation{"detect-slices", "Detect Slices", "Starts a slice just before each drum hit or other attack. The strongest 63 win: Count Attacks tells whether some are left out",
                     DeviceOperationKind::mutation, detection_args, {}, "Assigned region of at most 120 seconds", true, detect_slices},
+    DeviceOperation{"count-attacks", "Count Attacks", "Counts the hits that Detect Slices finds with the same arguments",
+                    DeviceOperationKind::query, detection_args, attack_results, "Assigned region of at most 120 seconds", true, nullptr, count_attacks},
     DeviceOperation{"detect-root", "Detect Root", "Estimates the pitch of the played region as a note and cent offset",
                     DeviceOperationKind::query, {}, detected, needs_pitch, true, nullptr, detect_root_query},
     DeviceOperation{"match-root", "Match Root",

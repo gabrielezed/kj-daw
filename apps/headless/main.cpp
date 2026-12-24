@@ -208,7 +208,9 @@ void render_file(const std::vector<std::string>& args, const kj::DeviceCatalog& 
             std::cout << ",\"format\":\"" << wave_samples_name(options.samples) << "\",\"dither\":" << (options.dither ? "true" : "false")
                       << ",\"tail\":\"" << wave_tail_name(options.tail) << "\",\"trimmedFrames\":" << result.trimmed_frames
                       << ",\"peakDbfs\":" << decibels(peak > 0 ? std::optional{20 * std::log10(peak)} : std::nullopt)
-                      << ",\"clippedSamples\":" << result.clipped_samples();
+                      << ",\"clippedSamples\":" << result.clipped_samples()
+                      << ",\"effectTailFrames\":" << result.effect_tail_frames
+                      << ",\"effectTailTruncated\":" << (result.effect_tail_truncated ? "true" : "false");
         if (options.measure)
             std::cout << ",\"truePeakDbtp\":" << decibels(result.true_peak_dbtp)
                       << ",\"integratedLufs\":" << decibels(result.loudness_lufs);

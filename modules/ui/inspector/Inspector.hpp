@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 #include <charconv>
 
 namespace kj::ui {
@@ -164,7 +165,7 @@ private:
     void error(const juce::String& message) { if (report) report(message); }
 
     void dispatch(const Command& command) {
-        try { state.commit({command}); } catch (const std::exception& e) { error(e.what()); }
+        try { state.commit({command}); } catch (const std::exception& e) { error(error_text(e)); }
     }
 
     std::optional<Tick> parse_tick(const juce::String& value) {

@@ -24,6 +24,7 @@ inline constexpr std::size_t playback_block = 256;
 inline constexpr std::size_t playback_max_effect_lanes = 64;
 inline constexpr std::size_t playback_max_processor_tracks = 64;
 // Reported effect tails beyond this bound do not extend the arrangement.
+// A WAV export follows an audible tail further (ADR-070).
 inline constexpr unsigned playback_effect_tail_seconds = 10;
 // Plug-in delay compensation bounds (ADR-031). The total path delay and the summed length of
 // all compensation delay lines in one mix are rejected above these limits.
@@ -158,6 +159,9 @@ struct PreparedRegion {
     bool reversed{};
     // Audio prepared for a stretched or repitched region. The window then covers these samples instead of the asset's.
     std::shared_ptr<const std::vector<float>> prepared{};
+    AudioRegionId id{};
+    float take_gain{1.0f}; // Part of `gain`.
+    bool muted{};
 };
 
 struct PlaybackPlan {
@@ -371,9 +375,9 @@ struct MixScratch {
 
 // A level control being dragged. It replaces one committed mixer value until the gesture commits.
 struct LevelPreview {
-    enum class Target : std::uint8_t { none, track_gain, track_pan, send, group, master };
+    enum class Target : std::uint8_t { none, track_gain, track_pan, send, group, master, item };
     Target target{};
-    std::uint16_t index{}; // Track or group position in the mix.
+    std::uint16_t index{}; // Track or group position in the mix, or item position in the plan.
     int value{};           // Centi-dB, or permille for pan.
 };
 // Fader coefficients of the mix, without automation. Safe on the audio thread.
@@ -381,6 +385,13 @@ StereoLevel track_level(const MixPlan&, std::size_t track, const LevelPreview& =
 float send_level(const MixPlan&, std::size_t track, const LevelPreview& = {}) noexcept;
 float group_level(const MixPlan&, std::size_t group, const LevelPreview& = {}) noexcept;
 float master_level(const MixPlan&, const LevelPreview& = {}) noexcept;
+float item_level(const PreparedRegion&, const LevelPreview& = {}) noexcept;
+
+// The one audio item whose gain moves without a new plan.
+struct ItemRamp {
+    std::size_t index{~std::size_t{}};
+    float from{}, target{};
+};
 
 // Moves the fader coefficients from earlier values to the mix, or to the preview over it.
 // Empty send and group spans start at their targets.
@@ -390,6 +401,7 @@ struct MixRamp {
     unsigned elapsed{}, duration{};
     std::span<const float> sends_from{}, groups_from{};
     LevelPreview preview{};
+    ItemRamp item{};
 };
 
 // With `until`, notes and audio items end there at the latest and later ones are left out.

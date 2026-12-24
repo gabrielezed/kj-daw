@@ -249,11 +249,21 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
         if (work > work_limit)
             throw limit_error("noteFrames", std::to_string(work), std::to_string(work_limit));
     }
-    return {std::move(plan), std::move(mix), ticks, start, end, work, warm_start};
+    auto ring_end = end;
+    const auto cap = std::uint64_t{config.sample_rate} * playback_effect_tail_seconds;
+    if (tail && !retain_pcm && !plan.effect_lanes.empty() && plan.effect_tail >= cap) {
+        const auto lanes = plan.processors.size() + plan.effect_lanes.size();
+        ring_end += std::min({std::uint64_t{config.sample_rate} * (wave_tail_max_seconds - playback_effect_tail_seconds),
+                              budget - (end - start), (work_limit - work) / lanes});
+        work += (ring_end - end) * lanes;
+        plan.frames = std::max(plan.frames, ring_end); // The mix is silent after it.
+    }
+    return {std::move(plan), std::move(mix), ticks, start, end, work, warm_start, ring_end};
 }
 
 void process_production_mix(const ProductionRender& render, std::size_t block_frames, std::stop_token stop,
-    const std::function<void(std::span<const float>, std::span<const float>)>& consume, const ChannelObserver& observer) {
+    const std::function<void(std::span<const float>, std::span<const float>)>& consume, const ChannelObserver& observer,
+    const StillRinging& ringing) {
     if (block_frames == 0 || block_frames > playback_block)
         throw Error(ErrorCode::invalid, "Invalid production block length");
     MixScratch scratch;
@@ -265,9 +275,11 @@ void process_production_mix(const ProductionRender& render, std::size_t block_fr
     const auto delay = render.mix.latency;
     if (render.mix.compensation) render.mix.compensation->reset();
     const auto start = render.start + delay, end = render.end + delay;
-    for (auto block = retained ? render.warm_start : start; block < end;) {
+    const auto last = ringing ? render.ring_end + delay : end;
+    for (auto block = retained ? render.warm_start : start; block < last;) {
         check_audio_stop(stop);
-        const auto boundary = block < start ? start : end;
+        if (block >= end && !ringing()) break;
+        const auto boundary = block < start ? start : block < end ? end : last;
         const auto frames = static_cast<std::size_t>(std::min<std::uint64_t>(block_frames, boundary - block));
         if (!mix_stereo(render.plan, render.mix, block, std::span(left).first(frames), std::span(right).first(frames), scratch))
             throw Error(ErrorCode::conflict, "A plug-in changed its latency during the render. Render again to use the new delay");

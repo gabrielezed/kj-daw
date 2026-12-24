@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 
 namespace kj::ui {
 
@@ -523,7 +524,7 @@ private:
     void edit_text(juce::String title, juce::String label, juce::String initial,
                    std::function<void(const juce::String&)> submit);
     template<class Action> void perform(Action action) {
-        try { action(); } catch (const std::exception& e) { if (report) report(e.what()); }
+        try { action(); } catch (const std::exception& e) { if (report) report(error_text(e)); }
     }
 };
 

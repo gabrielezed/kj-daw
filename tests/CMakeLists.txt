@@ -9,8 +9,8 @@ add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp
     unit/sampler.cpp unit/patterns.cpp unit/editing.cpp unit/effects.cpp unit/compensation.cpp unit/automation.cpp unit/fades.cpp unit/history.cpp unit/items.cpp unit/coverage.cpp)
 target_sources(kj-tests PRIVATE unit/device_reuse.cpp)
 target_sources(kj-tests PRIVATE unit/history_steps.cpp)
-target_sources(kj-tests PRIVATE unit/sampler_stereo.cpp)
-target_sources(kj-tests PRIVATE unit/argument_errors.cpp)
+target_sources(kj-tests PRIVATE unit/sampler_stereo.cpp unit/sample_attacks.cpp)
+target_sources(kj-tests PRIVATE unit/argument_errors.cpp unit/discovery_ranges.cpp)
 target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
 target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/request_notifications.cpp)
@@ -82,6 +82,9 @@ set_tests_properties(headless-workflow PROPERTIES LABELS "integration;audio;cont
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME desktop-text-encoding COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/ui_text.py" "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(desktop-text-encoding PROPERTIES LABELS "unit")
     add_test(NAME routing-workflow COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/generate_routing.py" "$<TARGET_FILE:kj-headless>")
     set_tests_properties(routing-workflow PROPERTIES LABELS "audio;integration")

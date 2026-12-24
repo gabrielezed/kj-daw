@@ -105,11 +105,11 @@ void Arrangement::ruler_menu(const juce::MouseEvent& event) {
     const auto [tempo_start, tempo_id] = timing_target(true, pixel);
     const auto [meter_start, meter_id] = timing_target(false, pixel);
     juce::PopupMenu menu;
-    menu.addItem(1, tempo_id ? (tempo_start.value ? "Edit tempo change…" : "Edit initial tempo…") : "Insert tempo change here…");
+    menu.addItem(1, tempo_id ? (tempo_start.value ? "Edit tempo change..." : "Edit initial tempo...") : "Insert tempo change here...");
     if (tempo_id && tempo_start.value) menu.addItem(2, "Remove tempo change");
     menu.addSeparator();
-    menu.addItem(3, meter_id ? (meter_start.value ? "Edit time signature change…" : "Edit initial time signature…")
-                             : "Insert time signature change at this bar…");
+    menu.addItem(3, meter_id ? (meter_start.value ? "Edit time signature change..." : "Edit initial time signature...")
+                             : "Insert time signature change at this bar...");
     if (meter_id && meter_start.value) menu.addItem(4, "Remove time signature change");
     const auto base = state.view.revision;
     const auto generation = state.generation;
@@ -155,8 +155,8 @@ void Arrangement::timing_at_playhead(bool tempo) {
 
 void Arrangement::timing_menu(bool tempo, Tick start, std::uint64_t id, juce::Point<int> screen) {
     juce::PopupMenu menu;
-    menu.addItem(1, id == 0 ? (tempo ? "Add tempo point…" : "Add meter point…") :
-                            (start.value == 0 ? "Edit initial point…" : "Edit or move point…"));
+    menu.addItem(1, id == 0 ? (tempo ? "Add tempo point..." : "Add meter point...") :
+                            (start.value == 0 ? "Edit initial point..." : "Edit or move point..."));
     if (id != 0 && start.value != 0) menu.addItem(2, "Remove point");
     const auto base = state.view.revision;
     const auto generation = state.generation;
