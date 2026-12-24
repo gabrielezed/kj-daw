@@ -98,7 +98,11 @@ TEST_CASE("A copy follows the first unsaved change by one interval and changes n
 
 TEST_CASE("The project file stays untouched and a save removes the copies", "[persistence][autosave]") {
     Folder dir;
+#ifdef _WIN32 // Windows allows no quotation mark in a file name.
+    const auto file = dir.path / fs::path(u8"Citt\u00e0 'notte'.kj");
+#else
     const auto file = dir.path / fs::path(u8"Citt\u00e0 \"notte\".kj");
+#endif
     Desk desk(dir.root);
     desk.edit("Bass");
     desk.state.save(file);
@@ -263,12 +267,19 @@ TEST_CASE("A failure is reported once, keeps the last copy and is retried", "[pe
     desk.pass(2min);
     CHECK_FALSE(desk.saver.take_error());
     REQUIRE(std::distance(fs::directory_iterator(dir.root), {}) == 1);
+    const auto folder = fs::directory_iterator(dir.root)->path();
+#ifdef _WIN32 // The lock keeps the folder itself, so only the copies can go.
+    for (const auto& copy : copies(folder)) fs::remove(copy);
+#else
     fs::remove_all(dir.root); // Someone emptied the folder.
+#endif
+    CHECK((!fs::exists(folder) || copies(folder).empty()));
     desk.edit("Lead");
     desk.pass(0ms);
     desk.pass(2min);
     CHECK_FALSE(desk.saver.take_error());
-    CHECK(std::distance(fs::directory_iterator(dir.root), {}) == 1);
+    REQUIRE(std::distance(fs::directory_iterator(dir.root), {}) == 1);
+    CHECK(copies(fs::directory_iterator(dir.root)->path()).size() == 1);
 }
 
 TEST_CASE("Autosave off writes nothing, and a stopped copy is abandoned", "[persistence][autosave]") {
