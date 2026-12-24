@@ -971,7 +971,6 @@ void Workspace::timerCallback() {
     update_notifications();
     if (isShowing() && !state.opening) {
         if (const auto request = live.pending_file(); request && request->id != prompted_file_id) {
-            prompted_file_id = request->id;
             review_file();
         }
     }
@@ -1167,6 +1166,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         m.addItem(live_revoke, "Revoke All Access", live.enabled());
         m.addItem(live_disable, "Disable Local Access", live.enabled());
         m.addItem(system_notifications, "System Notifications", true, notifications.is_enabled());
+        m.addItem(-1, juce::String(notifications.summary()), false);
         const auto connections = live.connections();
         if (!connections.isEmpty()) {
             m.addSeparator();
@@ -1636,6 +1636,11 @@ void Workspace::update_notifications() {
     if (audio) notifications.audio_import(audio->id, background, juce::String(audio->label).toWideCharPointer(),
                                           audio->files.size());
     else notifications.audio_import({}, background);
+    const auto file = live.pending_file();
+    if (file) notifications.file(file->id, background, juce::String(file->label).toWideCharPointer(), file->exporting,
+                                 juce::String(state.view.project->name).toWideCharPointer());
+    else notifications.file({}, background);
+    if (const auto refusal = notifications.refresh()) report(juce::String(*refusal));
 
     if (connection_dialog && (!access || access->ticket != prompted_ticket)) {
         connection_dialog->exitModalState(0);
@@ -1645,11 +1650,16 @@ void Workspace::update_notifications() {
         import_dialog->exitModalState(0);
         import_dialog = nullptr;
     }
+    if (file_review && (!file || file->id != prompted_file_id)) {
+        file_review->exitModalState(0);
+        file_review = nullptr;
+    }
     if (const auto click = notifications.clicked()) {
         activate_main_window();
         if (state.opening) return; // The footer and Session menu offer the request once the project is ready.
         if (*click == RequestNotifications::Review::connection) review_connection();
         if (*click == RequestNotifications::Review::audio_import) review_import();
+        if (*click == RequestNotifications::Review::file) review_file();
     } else if (isShowing() && !state.opening && audio && audio->id != prompted_import_id && !connection_dialog) {
         review_import();
     }
@@ -1744,6 +1754,7 @@ void Workspace::review_import() {
 void Workspace::review_file() {
     const auto request = live.pending_file();
     if (!request) return;
+    if (file_review) { file_review->toFront(true); return; }
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto file = juce_path(request->path);
     auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to " +
@@ -1756,8 +1767,12 @@ void Workspace::review_file() {
     dialog->addButton(request->exporting ? "Export" : "Save", 1);
     dialog->addButton("Choose Location...", 2);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    prompted_file_id = request->id;
+    file_review = dialog.get();
     dialog.release()->enterModalState(true, juce::ModalCallbackFunction::create([guard, request = *request](int button) {
             if (!guard) return;
+            const auto current = guard->live.pending_file();
+            if (!current || current->id != request.id) return;
             if (button == 2) guard->choose_file(request);
             else guard->decide_file(request.id, button == 1);
         }), true);

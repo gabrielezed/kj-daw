@@ -182,7 +182,7 @@ private:
     juce::String live_status;
     std::unique_ptr<SystemNotifier> notifier = make_system_notifier();
     RequestNotifications notifications{*notifier};
-    juce::Component::SafePointer<juce::AlertWindow> connection_dialog, import_dialog;
+    juce::Component::SafePointer<juce::AlertWindow> connection_dialog, import_dialog, file_review;
     std::string prompted_ticket, prompted_import_id, prompted_file_id;
     void update_notifications();
     juce::TextButton live_request{"Review Connection"};

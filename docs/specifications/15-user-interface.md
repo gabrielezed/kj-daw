@@ -16,7 +16,7 @@ File > Render opens the render window: range, format, tail and file panels, the 
 
 ## Live request notifications
 
-On Windows, Session > System Notifications is checked by default and remembered per user. When KJ is minimised or another application is in front, a new connection or audio import request triggers one notification. A request first seen in the foreground stays in KJ. Changing focus never repeats it. Turning the switch off withdraws current notifications.
+On Windows, Session > System Notifications is checked by default and remembered per user. When KJ is minimised or another application is in front, a new connection, audio import, Save As or export request triggers one notification. A request first seen in the foreground notifies if KJ goes to the background before the answer. Changing focus never repeats it. The Session menu shows what Windows did with the last one: accepted, held back with the reason Windows reports, or refused. Turning the switch off withdraws current notifications.
 
 Clicking restores KJ and opens or focuses the matching review dialog. A late click, or one while a project is opening, only restores KJ. Only the dialog can grant access or approve files. The footer, Session menu and automatic import prompt remain available when notifications are disabled, suppressed or unavailable. See the [live protocol](../engineering/live-protocol.md).
 
