@@ -1296,9 +1296,11 @@ bool upgrade_effects(Project& project, const DeviceCatalog& devices) {
             try { next = devices.effective_effect(insert.state); }
             catch (const Error&) { continue; } // Stays as stored and reports its error where it is used.
             for (auto& lane : automation)
-                if (lane.slot == insert.id)
+                if (lane.slot == insert.id) {
                     for (auto& point : lane.points)
                         point.value = devices.effective_automation(insert.state, lane.parameter, point.value);
+                    lane.parameter = devices.effective_parameter(insert.state, lane.parameter);
+                }
             insert.state = std::move(next);
             changed = true;
         }

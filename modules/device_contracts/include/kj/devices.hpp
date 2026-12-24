@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -315,7 +316,7 @@ struct ReadingDescriptor {
     double minimum, maximum;
     std::string_view description{};
 };
-inline constexpr std::size_t device_max_readings = 16;
+inline constexpr std::size_t device_max_readings = 24;
 inline constexpr std::size_t device_max_listening = 8;
 
 // The last measurements of a device, one entry every 10 ms of audio, in the order of its reading descriptors. One audio thread writes without waiting.
@@ -349,6 +350,56 @@ public:
 private:
     static_assert(std::atomic<float>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free);
     std::array<std::array<std::atomic<float>, device_max_readings>, depth> slots_{};
+    std::atomic<std::uint64_t> claimed_{}, written_{};
+};
+
+// ADR-070: a stereo sound inside a running device that analyzers can follow, such as its input before processing.
+struct SignalDescriptor { std::string_view id, label, description{}; };
+inline constexpr std::size_t device_max_signals = 4;
+
+// The last quarter of a second or more of one or several stereo signals, frame by frame. One audio thread writes without
+// waiting. Any thread can read. A reader that falls behind loses the oldest frames.
+class SignalFeed {
+public:
+    // Only the constructor allocates.
+    SignalFeed(std::size_t signals, unsigned rate)
+        : signals_(signals), depth_(std::bit_ceil(static_cast<std::size_t>(rate) / 4)), rate_(rate), samples_(signals * 2 * depth_) {}
+    std::size_t signals() const noexcept { return signals_; }
+    std::size_t depth() const noexcept { return depth_; }
+    unsigned rate() const noexcept { return rate_; }
+
+    // Writer only. Appends equally long blocks of at most `depth()` frames: left and right of each signal in turn.
+    // An empty block is silence.
+    void publish(std::span<const std::span<const float>> channels, std::size_t frames) noexcept {
+        const auto first = written_.load(std::memory_order_relaxed);
+        claimed_.store(first + frames, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        for (std::size_t c = 0; c < std::min(channels.size(), signals_ * 2); ++c) {
+            auto* line = samples_.data() + c * depth_;
+            for (std::size_t i = 0; i < frames; ++i)
+                line[(first + i) & (depth_ - 1)].store(channels[c].empty() ? 0.f : channels[c][i], std::memory_order_relaxed);
+        }
+        written_.store(first + frames, std::memory_order_release);
+    }
+    // Frames written since the device started.
+    std::uint64_t written() const noexcept { return written_.load(std::memory_order_acquire); }
+    // Copies frames that start at `first`. False when some are not written yet or are already replaced.
+    bool read(std::size_t signal, std::uint64_t first, std::span<float> left, std::span<float> right) const noexcept {
+        if (signal >= signals_ || first + left.size() > written()) return false;
+        const auto* line = samples_.data() + signal * 2 * depth_;
+        for (std::size_t i = 0; i < left.size(); ++i) {
+            const auto at = (first + i) & (depth_ - 1);
+            left[i] = line[at].load(std::memory_order_relaxed);
+            right[i] = line[depth_ + at].load(std::memory_order_relaxed);
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        return claimed_.load(std::memory_order_relaxed) <= first + depth_;
+    }
+
+private:
+    std::size_t signals_, depth_;
+    unsigned rate_;
+    std::vector<std::atomic<float>> samples_;
     std::atomic<std::uint64_t> claimed_{}, written_{};
 };
 
@@ -412,6 +463,8 @@ struct RetainedProcessor {
     virtual bool disconnected() const noexcept { return false; }
     // Any thread, for the lifetime of the processor. Null when the provider declares no readings.
     virtual const ReadingFeed* readings() const noexcept { return nullptr; }
+    // The same for its signals (ADR-070).
+    virtual const SignalFeed* signals() const noexcept { return nullptr; }
     virtual void deactivate() noexcept = 0;
     virtual DeviceState capture() const = 0; // Quiescent owner only.
 };
@@ -474,8 +527,9 @@ struct InstrumentProvider {
     std::span<const DeviceOperation> operations{};
     bool isolated_processing{};
     unsigned outputs{1}; // Most channels a prepared note can play. Retained processors are stereo.
-    // Converts one automation value written against an older schema. Required when a migration changes units.
-    int (*migrate_automation)(unsigned schema, std::string_view parameter, int value){};
+    // Converts one automation value that belongs to `written`, a state of an older schema. Required when a migration changes
+    // the meaning of a value.
+    int (*migrate_automation)(const DeviceState& written, std::string_view parameter, int value){};
     bool key_input{}; // An effect whose detector can follow another channel through ProcessorContext.
     // An instrument whose prepared notes follow NoteRequest::modulation. The host then turns pitch bend, volume,
     // expression, the sustain pedal and automation of its pitch and level parameters into that signal (ADR-058).
@@ -498,6 +552,11 @@ struct InstrumentProvider {
     std::span<const ParameterDescriptor> listening{};
     // ADR-067: what RetainedProcessor::readings() publishes, in this order.
     std::span<const ReadingDescriptor> readings{};
+    // ADR-070: what RetainedProcessor::signals() publishes, in this order.
+    std::span<const SignalDescriptor> signals{};
+    // ADR-070: the identifier that a parameter of an older state has now, for its automation lanes, or the same one. Required
+    // when a migration renames an automatable parameter. `migrate_automation` still receives the old one.
+    std::string_view (*migrate_parameter)(const DeviceState& written, std::string_view parameter){};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,
@@ -557,6 +616,8 @@ public:
     const ParameterDescriptor& effect_parameter(const DeviceState&, std::string_view id) const;
     // An automation value written against `state`, in the units of the registered provider's schema.
     int effective_automation(const DeviceState& state, std::string_view parameter, int value) const;
+    // The identifier in the registered provider's schema of a parameter written against `state`.
+    std::string_view effective_parameter(const DeviceState& state, std::string_view parameter) const;
     DeviceCatalog(std::initializer_list<const InstrumentProvider*> instruments, std::string_view default_type,
                   HistoricalInstrument historical = {})
         : DeviceCatalog(std::span(instruments.begin(), instruments.size()), default_type, historical) {}
