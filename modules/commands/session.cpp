@@ -1368,10 +1368,18 @@ EditResult Session::prepare(std::span<const Command> commands, std::size_t creat
     std::ranges::sort(candidate->meters, {}, &MeterPoint::start);
     std::ranges::sort(candidate->markers, {}, [](const Marker& marker) { return std::pair{marker.start, marker.id}; });
     validate(*candidate);
-    if (*candidate == *state_.project && std::ranges::equal(candidate->assets, state_.project->assets,
-        {}, &AudioAsset::content, &AudioAsset::content)) return {state_, {}};
+    const bool solo_changed = std::ranges::any_of(candidate->tracks, [&](const Track& track) {
+        const auto before = std::ranges::find(state_.project->tracks, track.id, &Track::id);
+        return track.mix.solo != (before != state_.project->tracks.end() && before->mix.solo);
+    });
+    if (same_music(*candidate, *state_.project) && std::ranges::equal(candidate->assets, state_.project->assets,
+        {}, &AudioAsset::content, &AudioAsset::content)) {
+        if (!solo_changed) return {state_, {}};
+        // Only what the musician listens to changed: the music is still this revision.
+        return {{state_.revision, std::move(candidate)}, {}, {}, {}, {}, true};
+    }
     return {{state_.revision + 1, std::move(candidate)}, std::move(created),
-            std::move(created_sources), std::move(created_timing), std::move(created_assets)};
+            std::move(created_sources), std::move(created_timing), std::move(created_assets), solo_changed};
 }
 
 EditResult Session::preview(Revision base, std::span<const Command> commands, std::size_t creation_limit) const {
@@ -1384,11 +1392,27 @@ EditResult Session::commit(Revision base, std::span<const Command> commands, std
     const std::scoped_lock lock(mutex_);
     check_base(base);
     auto result = prepare(commands, creation_limit);
-    if (result.state.revision == state_.revision) return result;
+    if (result.state.revision == state_.revision) {
+        state_ = result.state; // At most Solo differs.
+        return result;
+    }
     remember(undo_, state_.project);
     redo_.clear();
-    state_ = result.state;
+    advance(result.state);
     return result;
+}
+
+void Session::advance(const Snapshot& next) {
+    remember(past_, state_.project);
+    if (past_.size() > past_capacity) past_.pop_front();
+    state_ = next;
+}
+
+std::shared_ptr<const Project> Session::past(Revision revision) const {
+    const std::scoped_lock lock(mutex_);
+    if (revision == state_.revision) return state_.project;
+    if (revision > state_.revision || state_.revision - revision > past_.size()) return nullptr;
+    return past_[past_.size() - static_cast<std::size_t>(state_.revision - revision)].project;
 }
 
 void Session::remember(Steps& steps, std::shared_ptr<const Project> project, std::string name) {
@@ -1409,12 +1433,15 @@ EditResult Session::commit(Revision base, std::span<const Command> commands, std
     const std::scoped_lock lock(mutex_);
     check_base(base);
     auto result = prepare(commands, creation_limit);
-    if (result.state.revision == state_.revision) return result;
+    if (result.state.revision == state_.revision) {
+        state_ = result.state; // At most Solo differs.
+        return result;
+    }
     const bool open = open_owner_ == step.owner && open_revision_ == state_.revision &&
                       !undo_.empty() && undo_.back().name == step.name;
     if (!open) remember(undo_, state_.project, step.name);
     redo_.clear();
-    state_ = result.state;
+    advance(result.state);
     open_owner_ = step.owner;
     open_revision_ = state_.revision;
     return result;
@@ -1430,10 +1457,13 @@ EditResult Session::amend(Revision base, std::span<const Command> commands, std:
     const std::scoped_lock lock(mutex_);
     check_base(base);
     auto result = prepare(commands, creation_limit);
-    if (result.state.revision == state_.revision) return result;
+    if (result.state.revision == state_.revision) {
+        state_ = result.state; // At most Solo differs.
+        return result;
+    }
     if (undo_.empty()) remember(undo_, state_.project);
     redo_.clear();
-    state_ = result.state;
+    advance(result.state);
     return result;
 }
 
@@ -1441,6 +1471,7 @@ Snapshot Session::restore(Revision base, Steps& source, Steps& destination) {
     check_base(base);
     if (source.empty()) throw Error(ErrorCode::history, "No history entry available");
     auto candidate = std::make_shared<Project>(*source.back().project);
+    carry_solo(*candidate, *state_.project);
     candidate->next_id = state_.project->next_id;
     candidate->next_source_id = state_.project->next_source_id;
     candidate->next_timing_id = state_.project->next_timing_id;
@@ -1448,7 +1479,7 @@ Snapshot Session::restore(Revision base, Steps& source, Steps& destination) {
     upgrade_effects(*candidate, devices_);
     remember(destination, state_.project, source.back().name);
     source.pop_back();
-    state_ = {state_.revision + 1, std::move(candidate)};
+    advance({state_.revision + 1, std::move(candidate)});
     return state_;
 }
 

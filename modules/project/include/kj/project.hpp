@@ -113,7 +113,8 @@ inline constexpr int pan_limit = 1000;
 
 struct TrackMix {
     int gain{}, pan{};
-    bool mute{}, solo{};
+    bool mute{};
+    bool solo{}; // Listening state, not music (ADR-073): no revision, no undo step, and exports ignore it by default.
     bool operator==(const TrackMix&) const = default;
 };
 
@@ -272,6 +273,12 @@ struct Project {
 inline constexpr std::size_t max_entities = 100'000;
 inline constexpr std::size_t max_project_device_bytes = 16 * 1024 * 1024;
 void validate(const Project& project);
+// Solo is stored with the track but is not part of the music (ADR-073).
+bool same_music(const Project&, const Project&); // Equal apart from Solo.
+bool any_solo(const Project&) noexcept;
+Project without_solo(Project);
+// Gives the tracks that both projects have the Solo of `from`.
+void carry_solo(Project& to, const Project& from);
 const AudioAsset* find_asset(const Project&, AudioAssetId);
 // The audio item with this ID and, when asked for, the track that holds it.
 const AudioRegion* find_region(const Project&, AudioRegionId, const Track** owner = nullptr);

@@ -891,13 +891,20 @@ bool Workspace::verify_production(const juce::File& folder) {
         master->setValue(-3, juce::sendNotificationSync);
         mute->setToggleState(true, juce::dontSendNotification);
         mute->onClick();
+        const auto listened = state.view.revision;
         solo->setToggleState(true, juce::dontSendNotification);
         solo->onClick();
+        require(state.view.revision == listened, "Solo made a project revision");
         const auto mix = state.view.project->tracks.front().mix;
         require(mix == TrackMix{-600, -1000, true, true} && state.view.project->master_gain == -300 && state.dirty(),
                 "Mixer controls did not publish the expected state");
+        // ADR-073: undo reaches the mute, and what the musician listens to stays.
         dispatch(undo);
-        dispatch(undo);
+        require(state.view.project->tracks.front().mix == TrackMix{-600, -1000, false, true} && solo->getToggleState(),
+                "Undo moved the Solo switch instead of the mute");
+        solo->setToggleState(false, juce::dontSendNotification);
+        solo->onClick();
+        require(!any_solo(*state.view.project), "Solo did not end");
         const auto expected = state.view.project;
         Session parity(*before, state.devices);
         std::istringstream edit("KJ-EDIT 1\ntracks.set-instrument " + std::to_string(track.value) + " 0\n" +
@@ -2464,6 +2471,23 @@ bool Workspace::verify(const juce::File& folder) {
             require(render_settings.sample_rate == 44'100 && render_settings.options.samples == WaveSamples::float32 &&
                     render_settings.folder == renders, "Render did not remember its settings");
             require(state.view.project == rendered, "Rendering changed the project");
+            {
+                // ADR-073: Solo reaches the file only on request.
+                auto* apply = control<juce::Button>(*render_panel, "Apply Solo");
+                require(apply && !apply->isEnabled(), "Apply Solo is available without a soloed track");
+                const auto listened = rendered->tracks.front().id;
+                state.commit({SetTrackSolo{listened, true}});
+                refresh_render();
+                require(apply->isEnabled() && !apply->getToggleState() && !render_panel->summary().contains("only"),
+                        "Solo changed the export without being asked");
+                click("Apply Solo");
+                require(render_settings.options.solo && render_panel->summary().contains("The file will hold only"),
+                        "The Render window does not say what Solo leaves out");
+                require(image(*render_panel, run.getChildFile("render-solo.png"), 2.0f), "Cannot capture Render with Solo");
+                click("Apply Solo");
+                state.commit({SetTrackSolo{listened, false}});
+                refresh_render();
+            }
             for (const auto* name : {"WHOLE PROJECT", "24-BIT", "48 kHz", "STOP WHEN SILENT"}) click(name);
             click("Render");
             wait();
