@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #155: MCP clients see every KJ tool from the start, also those that read the tool list only once. Before approval, or without the needed scope, a tool explains what to do next and changes nothing ([ADR-071](docs/decisions/0071-tools-listed-before-approval.md)).
+
 - #184: Windows notifications also announce Save As and export requests, and a request seen in front alerts if you leave KJ before answering. One icon stays in the notification area instead of a new one for each alert. The Session menu says whether Windows accepted, held back or refused the last alert.
 
 - #186: a WAV export follows long reverbs and echoes until they fade, up to 60 seconds instead of ten. If an effect still sounds at that point, the Render window, `--report` and `kj_files_status` say so. Projects with shorter tails export the same file ([ADR-070](docs/decisions/0070-audible-effect-tails.md)).

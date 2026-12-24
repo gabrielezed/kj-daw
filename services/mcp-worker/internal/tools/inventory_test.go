@@ -15,7 +15,7 @@ import (
 // the worker. Windows conformance compares the SDK list after real approval.
 // Only routing metadata is needed here, never a project, device or grant.
 func TestDesktopInventory(t *testing.T) {
-	source, err := os.ReadFile("../../../../modules/ui/core/LiveSession.cpp")
+	source, err := os.ReadFile("../../../../modules/ui/core/LiveMethods.hpp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +70,15 @@ func TestDesktopInventory(t *testing.T) {
 	for _, name := range []string{"transport.restart-effect", "transport.restart-instrument"} {
 		if action := c.methods[name]; action["sequence"] != "runtime" || defs["kj_transport_control"] == nil {
 			t.Fatalf("missing generation-checked runtime route %s", name)
+		}
+	}
+	shipped, e := shippedTools()
+	if e != nil || len(shipped) != len(defs) {
+		t.Fatalf("shipped.json is stale: %d tools instead of %d. Run KJ --write-live-tools (ADR-071)", len(shipped), len(defs))
+	}
+	for name, tool := range shipped {
+		if defs[name] == nil || len(tool.permissions) == 0 {
+			t.Fatalf("shipped.json is stale: %s. Run KJ --write-live-tools (ADR-071)", name)
 		}
 	}
 	if len(selectors) == 0 || defs["kj_query"] == nil || defs["kj_discover_operations"] == nil {

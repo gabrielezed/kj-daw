@@ -19,7 +19,7 @@ If no `kj_*` tool is available, the server is not registered. In Claude Code the
    - saving: add `project.save`; exporting a WAV file: add `audio.export` (the musician confirms each Save As and export in KJ)
    - playback: `transport.read`, and `transport.control` to play, pause, stop or seek
    - audio: `audio.render` and `audio.analyze` for temporary renders and measurements
-3. Tell the musician to click **Review Connection** in the KJ footer (or **Session → Review Connection Request**) and allow it. Poll `kj_session_status` until the state is `authorized`. Only the session tools exist before approval, so refresh the tool list afterwards (`refresh: true` reloads discovery). Do not resend the request while it is pending. It expires after `approvalSeconds` (five minutes); `kj_disconnect` withdraws it.
+3. Tell the musician to click **Review Connection** in the KJ footer (or **Session → Review Connection Request**) and allow it. Poll `kj_session_status` until the state is `authorized`. Before approval only the session tools work; the others are listed, change nothing and say what to do next. Request with `scopes` everything the task needs: a `permission` error names the missing scope. After approval `refresh: true` reloads discovery. Do not resend the request while it is pending. It expires after `approvalSeconds` (five minutes); `kj_disconnect` withdraws it.
 
 ## Read before you write
 

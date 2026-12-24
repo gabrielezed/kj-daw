@@ -14,7 +14,7 @@ Add a dedicated live permission scope `assets.import` and a live import operatio
 
 ### Scope and authorization
 
-- Add `assets.import` to the live scope table (`scope_names` in `modules/ui/core/LiveSession.cpp`).
+- Add `assets.import` to the live scope table (`scope_names` in `modules/ui/core/LiveMethods.hpp`).
 - `assets.import` requires `project.write` (which itself requires `project.read`). Requesting `assets.import` without `project.write` fails with `invalid`.
 - No existing scope and no legacy pairing (`session.request`) implies `assets.import`. The musician must grant it explicitly in the Session consent dialog.
 
