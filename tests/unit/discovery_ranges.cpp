@@ -4,6 +4,7 @@
 #include <kj/asset_media.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
+#include <kj/queries.hpp>
 #include <kj/value.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -450,7 +451,7 @@ TEST_CASE("Every operation reads typed fields like a text record and declares wh
         extra.emplace_back("nonsense", Value{true});
         const auto unknown = error_of([&] { static_cast<void>(read_command(operation.name, extra)); });
         REQUIRE(unknown.fault);
-        CHECK(unknown.fault->operation == operation.name);
+        CHECK(unknown.fault->operation == std::string(operation.name));
         CHECK(unknown.fault->field == "nonsense");
         for (std::size_t i = 0; i < fields.size(); ++i) {
             auto missing = fields;
@@ -461,8 +462,10 @@ TEST_CASE("Every operation reads typed fields like a text record and declares wh
                 if (&bad != &missing && fields[i].first == "arguments") continue; // A table of arguments is valid here.
                 const auto error = error_of([&] { static_cast<void>(read_command(operation.name, bad)); });
                 REQUIRE(error.fault);
-                CHECK(error.fault->operation == operation.name);
+                CHECK(error.fault->operation == std::string(operation.name));
                 CHECK(error.fault->field == fields[i].first);
+                CHECK_FALSE(error.fault->expected.empty());
+                CHECK(std::string_view(error.what()).ends_with(error.fault->expected));
             }
         }
     }
@@ -588,5 +591,80 @@ TEST_CASE("Typed fields accept what a script naturally writes", "[contract]") {
 
     const auto unknown = error_of([] { static_cast<void>(read_command("tracks.fly", {})); });
     CHECK(unknown.fault->operation == "tracks.fly");
+}
+
+TEST_CASE("Every project query answers with typed rows", "[contract][coverage]") {
+    Fixture fixture;
+    fixture.run("sources.set-control {source} \"cc1\" 0:64,120:70");
+    fixture.run("devices.bind-audio {track} \"sample\" {asset}");
+    fixture.run("inserts.set-key {track} {compressor} {other} 1");
+    const auto& project = *fixture.session.snapshot().project;
+    const auto number = [&](const char* name) { return Value{static_cast<std::uint64_t>(std::stoull(fixture.ids.at(name)))}; };
+    const auto read = [&](std::string_view kind, const ValueMap& fields = {}) { return read_project(kind, project, fixture.devices, fields); };
+    const auto text = [](const char* value) { return Value{std::string(value)}; };
+    const std::map<std::string_view, ValueMap> given{
+        {"clips", {{"track", number("track")}}}, {"ordinary_clips", {{"track", number("track")}}}, {"notes", {{"clip", number("clip")}}},
+        {"source_notes", {{"source", number("source")}}}, {"source_controls", {{"source", number("source")}}},
+        {"pattern_lanes", {{"pattern", number("pattern")}}}, {"timing", {{"tick", {std::int64_t{960}}}}}, {"device_type", {{"type", text("kj.sampler")}}},
+        {"device_operation", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}, {"operation", text("count-attacks")}, {"arguments", {ValueMap{}}}}},
+        {"device_values", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}}},
+        {"device_value_for_text", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}, {"parameter", text("level")}, {"text", text("-6 dB")}}},
+    };
+    for (const auto& query : project_queries()) {
+        INFO(query.kind);
+        const auto fields = given.contains(query.kind) ? given.at(query.kind) : ValueMap{};
+        if (query.kind == "clips") { // A client that does not know patterns must not miss their clips.
+            CHECK_THROWS_AS(read(query.kind, fields), Error);
+            continue;
+        }
+        const auto answer = read(query.kind, fields);
+        std::ostringstream json;
+        write_client_json(json, answer);
+        CHECK(json.str().size() > 2);
+        if (const auto* rows = std::get_if<ValueList>(&answer.data)) {
+            CHECK_FALSE(rows->empty());
+            for (const auto& row : *rows)
+                for (const auto& [name, value] : std::get<ValueMap>(row.data))
+                    if (name == "id" || name.ends_with("Id")) CHECK(std::holds_alternative<std::uint64_t>(value.data));
+        } else {
+            CHECK(std::holds_alternative<ValueMap>(answer.data));
+        }
+        auto unknown = fields;
+        unknown.emplace_back("nonsense", Value{true});
+        const auto error = error_of([&] { static_cast<void>(read(query.kind, unknown)); });
+        CHECK(error.fault->operation == std::string(query.kind));
+        CHECK(error.fault->field == "nonsense");
+        if (!fields.empty()) CHECK_THROWS_AS(read(query.kind), Error);
+    }
+    CHECK(read("notes", {{"parent", number("clip")}}) == read("notes", {{"clip", number("clip")}}));
+    CHECK(std::get<ValueList>(read("automation", {{"channel", {std::int64_t{0}}}}).data).empty());
+    CHECK_THROWS_AS(read("automation", {{"channel", {std::int64_t{99'999}}}}), Error);
+    CHECK_THROWS_AS(read("nothing"), Error);
+    const auto position = read("timing", {{"tick", {std::int64_t{960}}}});
+    CHECK(std::get<std::int64_t>(find_value(std::get<ValueMap>(find_value(std::get<ValueMap>(position.data), "musicalPosition")->data), "beat")->data) >= 1);
+
+    // What a query returns goes back into an operation as it is.
+    const std::array copy{read_command("sources.replace-notes", {{"source", number("spare")}, {"notes", read("source_notes", {{"source", number("source")}})}}),
+                          read_command("automation.set", {{"channel", number("other")}, {"slot", {std::int64_t{0}}}, {"parameter", text("gain")},
+                                       {"points", *find_value(std::get<ValueMap>(std::get<ValueList>(read("automation").data).front().data), "points")}})};
+    const auto result = fixture.session.preview(fixture.session.snapshot().revision, copy).state.project;
+    CHECK(find_source(*result, {std::get<std::uint64_t>(number("spare").data)})->notes.size() == project.sources.front().notes.size());
+    CHECK(result->tracks[1].automation.front().points == project.tracks.front().automation.front().points);
+}
+
+TEST_CASE("A device description for a script joins its pages", "[contract]") {
+    const auto devices = make_application_devices();
+    const Project project{"Pages", 120'000, 1, {}};
+    std::size_t most = 0;
+    std::vector<const InstrumentProvider*> providers;
+    for (const auto* provider : devices.instruments()) providers.push_back(provider);
+    for (const auto* provider : devices.processor_effects()) providers.push_back(provider);
+    for (const auto* provider : providers) {
+        INFO(provider->id);
+        const auto device = read_project("device_type", project, devices, {{"type", {std::string(provider->id)}}});
+        CHECK(std::get<ValueList>(find_value(std::get<ValueMap>(device.data), "parameters")->data).size() == provider->parameters.size());
+        most = std::max(most, provider->parameters.size());
+    }
+    CHECK(most > device_page_limit);
 }
 } // namespace

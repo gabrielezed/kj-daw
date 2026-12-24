@@ -1,6 +1,6 @@
 # Scripting runtime
 
-**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. The owner started development on December 24, 2026. Implemented: S1. No KJ client can run a script yet.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
+**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. The owner started development on December 24, 2026. Implemented: S1 and S2. No KJ client can run a script yet.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
 
 A client sends one Lua program. KJ runs it in an isolated process against a private candidate of the open project, then previews or commits the result as one undo step. The script uses the operations and queries that already exist. It is a real programming language, never a catalogue of genre generators or macros.
 
@@ -104,7 +104,7 @@ Commit replays the recorded commands through `Session::commit` on the control th
 | L4 | A batch holds at most 1,024 commands | `max_batch` | Make the limit a parameter of the caller. Wire batches keep their limit |
 | L5 | A VST3 type is loaded on the control thread at first use | `load_offered` in `modules/ui/core/LiveSession.cpp` | A run asks the control thread and waits. The wait does not count as script time |
 
-L1 to L3 help every client, not only scripts.
+L1 to L4 are closed by [ADR-082](../decisions/0082-shared-typed-operations-and-queries.md). L1 to L3 help every client, not only scripts.
 
 ## 7. Script API
 

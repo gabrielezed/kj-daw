@@ -10,6 +10,7 @@
 #include <kj/output_name.hpp>
 #include <kj/persistence.hpp>
 #include <kj/project_plan.hpp>
+#include <kj/value.hpp>
 #include <kj/track_export.hpp>
 #include <kj/wave_export.hpp>
 #include <juce_core/juce_core.h>
@@ -33,6 +34,29 @@ inline var object(std::initializer_list<std::pair<const char*, var>> fields) {
 }
 
 inline var number(std::uint64_t value) { return juce::String(std::to_string(value)); }
+// A value of the shared query module. Clients read IDs and exact counts as text.
+inline var client_value(const Value& value) {
+    struct {
+        var operator()(std::monostate) const { return {}; }
+        var operator()(bool item) const { return item; }
+        var operator()(std::int64_t item) const { return static_cast<juce::int64>(item); }
+        var operator()(std::uint64_t item) const { return number(item); }
+        var operator()(double item) const { return item; }
+        var operator()(const std::string& item) const { return juce::String::fromUTF8(item.data(), static_cast<int>(item.size())); }
+        var operator()(const ValueList& items) const {
+            juce::Array<var> list;
+            for (const auto& item : items) list.add(client_value(item));
+            return list;
+        }
+        var operator()(const ValueMap& fields) const {
+            auto* table = new juce::DynamicObject;
+            var result(table);
+            for (const auto& [name, item] : fields) table->setProperty(juce::Identifier(juce::String::fromUTF8(name.c_str())), client_value(item));
+            return result;
+        }
+    } convert;
+    return std::visit(convert, value.data);
+}
 inline var tick_value(Tick value) { return static_cast<juce::int64>(value.value); }
 
 enum Method {

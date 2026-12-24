@@ -81,6 +81,7 @@
 | [ADR-079](0079-device-presets.md) | Presets of any device in a library of the user | Proposed, implemented, #111 |
 | [ADR-080](0080-preset-files.md) | Preset files that other hosts read | Proposed, implemented, #111 |
 | [ADR-081](0081-lua-script-process.md) | Lua 5.5 in one process per run, frame protocol and time limits | Accepted, package S1 of #133 |
+| [ADR-082](0082-shared-typed-operations-and-queries.md) | Typed operation fields, `creates`, private candidates and one module for project reads | Implemented, package S2 of #133 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

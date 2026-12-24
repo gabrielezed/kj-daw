@@ -10,6 +10,7 @@
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
 #include <kj/project_plan.hpp>
+#include <kj/queries.hpp>
 #include <kj/rendered_audio.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
@@ -54,6 +55,7 @@ constexpr auto usage =
     "kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]\n"
     "kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT\n"
     "kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME\n"
+    "kj-headless query PROJECT KIND [NAME=VALUE...]\n"
     "kj-headless list-assets PROJECT [AFTER_ID LIMIT]\n"
     "kj-headless item-levels PROJECT\n"
     "kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]\n"
@@ -595,6 +597,19 @@ int run(const std::vector<std::string>& args) {
     } else if (size == 2 && op == "validate") {
         load_project(path(args[1]));
         std::cout << "valid\n";
+    } else if (op == "query" && size >= 3) {
+        ValueMap fields;
+        for (const auto& field : std::span(args).subspan(3)) {
+            const auto equals = field.find('=');
+            if (equals == std::string::npos) throw Error(ErrorCode::format, "Query fields are NAME=VALUE");
+            const auto text = field.substr(equals + 1);
+            std::int64_t whole{};
+            const auto parsed = std::from_chars(text.data(), text.data() + text.size(), whole);
+            const bool number = parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
+            fields.emplace_back(field.substr(0, equals), number ? Value{whole} : Value{text});
+        }
+        write_client_json(std::cout, read_project(args[2], load_project(path(args[1])), devices, fields));
+        std::cout << '\n';
     } else if (op == "list-assets" && (size == 2 || size == 4)) {
         const auto limit = size == 4 ? number(args[3]) : 100;
         if (limit > 100) throw Error(ErrorCode::limit, "Asset page limit is 100");

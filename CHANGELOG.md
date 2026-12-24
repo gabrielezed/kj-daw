@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #133: agents see in discovery which entity each operation creates, and `kj-headless query PROJECT KIND` answers every project query that the live session has, such as `query Song.kj notes clip=12`. Changing an instrument parameter and removing the instrument in the same batch now works ([ADR-082](docs/decisions/0082-shared-typed-operations-and-queries.md)).
+
 - #111: import a `.vstpreset` file into your presets, or export a preset as one that other hosts read, from the **Presets** button. Agents can ask for the same through MCP, and you confirm each file ([ADR-080](docs/decisions/0080-preset-files.md)).
 - #111: save the sound of any instrument or effect as a named preset and recall it in every project, from the new **Presets** button, MCP or the CLI. Applying one is a single undoable edit, and a preset survives a plug-in update ([ADR-079](docs/decisions/0079-device-presets.md)).
 - #111: agents can read what a VST3 shows for its current values, such as "2.40 kHz" or "-6.0 dB", also when they come from a preset, and set a parameter by its text ("120 Hz") without opening the plug-in. Native devices answer the same reads ([ADR-078](docs/decisions/0078-readable-device-values.md)).

@@ -71,6 +71,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless combine BASE OURS THEIRS [--take ENTITY[,ENTITY...]]`
 - `kj-headless restore-version PROJECT CHECKPOINT | open-version PROJECT CHECKPOINT NEW_OUTPUT`
 - `kj-headless variant PROJECT create NAME [CHECKPOINT] | select NAME | rename NAME NEW_NAME | remove NAME`
+- `kj-headless query PROJECT KIND [NAME=VALUE...]`
 - `kj-headless list-assets PROJECT [AFTER_ID LIMIT]`
 - `kj-headless item-levels PROJECT`
 - `kj-headless analyze-asset PROJECT ASSET_ID [START_FRAME END_FRAME] [--summary [OFFSET LIMIT]]`

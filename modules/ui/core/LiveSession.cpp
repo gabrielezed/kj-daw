@@ -11,6 +11,7 @@
 #include <kj/project_diff.hpp>
 #include <kj/combine.hpp>
 #include <kj/project_plan.hpp>
+#include <kj/queries.hpp>
 
 #include <array>
 #include <cctype>
@@ -85,13 +86,6 @@ std::string import_file_label(std::size_t index, const std::string& path) {
 }
 var import_file_details(std::size_t index, const std::string& path) {
     return object({{"file", static_cast<int>(index)}, {"path", utf8(path)}});
-}
-
-// API-009: the shared level read, so live, headless and Normalize Items report the same values.
-var item_levels(const Project& project, const AudioRegion& region) {
-    std::ostringstream data;
-    write_item_levels(data, project, region);
-    return juce::JSON::parse(juce::String(data.str()));
 }
 
 var serialize_ids(const auto& ids) {
@@ -1779,29 +1773,18 @@ juce::var LiveSession::dispatch(Request& r) {
     if (((r.method >= tracks && r.method <= presets_list) || r.method == preset_save || r.method == transport_meters) &&
         r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
-    if (r.method == asset_list) {
-        return reply(page(snapshot.revision, project.assets, r.offset, r.count, [](const AudioAsset& asset) {
-            std::ostringstream data;
-            write_audio_asset(data, asset);
-            return juce::JSON::parse(juce::String(data.str()));
-        }));
-    }
-    if (r.method == production_tracks || r.method == device_tracks || r.method == resource_tracks) {
-        const auto historical = r.method == production_tracks;
-        const auto include_audio = r.method == resource_tracks;
-        auto result = page(snapshot.revision, project.tracks, r.offset, r.count, [&](const Track& track) {
-            std::ostringstream data;
-            write_instrument_state(data, state.devices, track.instrument, historical, include_audio);
-            return object({{"id", number(track.id.value)}, {"name", juce::String(track.name)},
-                {"instrument", juce::JSON::parse(juce::String(data.str()))},
-                {"mixer", object({{"gain", track.mix.gain}, {"pan", track.mix.pan},
-                    {"mute", track.mix.mute}, {"solo", track.mix.solo}})}});
-        });
-        result.getDynamicObject()->setProperty("master", object({{"gain", project.master_gain}}));
-        std::ostringstream descriptors;
-        write_instrument_types(descriptors, state.devices, historical, include_audio, page_device_budget);
-        result.getDynamicObject()->setProperty("instrumentTypes", juce::JSON::parse(juce::String(descriptors.str())));
-        return reply(include_audio ? with_hosting(result) : result);
+    if (r.method >= tracks && r.method <= automation_list && r.method != plugins_list) {
+        const auto rows = project_rows(methods[r.method].query_kind, project, state.devices, r.parent, r.channel_filter);
+        auto result = page(snapshot.revision, rows, r.offset, r.count, client_value);
+        if (r.method == production_tracks || r.method == device_tracks || r.method == resource_tracks) {
+            const auto historical = r.method == production_tracks;
+            const auto include_audio = r.method == resource_tracks;
+            result.getDynamicObject()->setProperty("master", object({{"gain", project.master_gain}}));
+            std::ostringstream descriptors;
+            write_instrument_types(descriptors, state.devices, historical, include_audio, page_device_budget);
+            result.getDynamicObject()->setProperty("instrumentTypes", juce::JSON::parse(juce::String(descriptors.str())));
+        }
+        return reply(r.method == resource_tracks || r.method == routing_list ? with_hosting(result) : result);
     }
     if (r.method == transport_latency) {
         if (!(grant.scopes & project_read)) throw missing_scope("project.read", grant.scopes, "Mix edge addresses require project.read");
@@ -1872,32 +1855,11 @@ juce::var LiveSession::dispatch(Request& r) {
         result.getDynamicObject()->setProperty("generation", number(transport.observation().generation));
         return reply(result);
     }
-    if (r.method == tempos) {
-        return reply(page(snapshot.revision, project.tempos, r.offset, r.count, [](const TempoPoint& point) {
-            return object({{"id", number(point.id.value)}, {"start", tick_value(point.start)}, {"milliBpm", int(point.milli_bpm)},
-                           {"ramp", point.ramp}});
-        }));
-    }
-    if (r.method == meters) {
-        return reply(page(snapshot.revision, project.meters, r.offset, r.count, [](const MeterPoint& point) {
-            return object({{"id", number(point.id.value)}, {"start", tick_value(point.start)},
-                {"numerator", int(point.meter.numerator)}, {"denominator", int(point.meter.denominator)}});
-        }));
-    }
-    if (r.method == markers_list) {
-        return reply(page(snapshot.revision, project.markers, r.offset, r.count, [](const Marker& marker) {
-            return object({{"id", number(marker.id.value)}, {"name", utf8(marker.name)},
-                {"start", tick_value(marker.start)}, {"length", tick_value(marker.length)}});
-        }));
-    }
     if (r.method == timing_position) {
-        if (r.position.value < 0 || r.position.value > max_tick)
-            throw Error(ErrorCode::invalid, "Position tick out of range");
-        const TempoIndex index(project.tempos, r.sample_rate);
-        return reply(object({{"revision", number(snapshot.revision)}, {"tick", tick_value(r.position)},
-            {"milliBpm", int(index.tempo_at(r.position))}, {"elapsedMillis", number(state.elapsed().frame(r.position).value)},
-            {"sampleRateHz", int(r.sample_rate)}, {"sampleFrame", number(index.frame(r.position).value)},
-            {"musicalPosition", musical_location(state.meter().position(r.position))}}));
+        auto result = object({{"revision", number(snapshot.revision)}});
+        for (const auto& [name, value] : kj::timing_position(project, r.position, r.sample_rate))
+            result.getDynamicObject()->setProperty(juce::Identifier(juce::String(name)), client_value(value));
+        return reply(result);
     }
     if (r.method == device_describe) {
         std::ostringstream data;
@@ -1957,11 +1919,6 @@ juce::var LiveSession::dispatch(Request& r) {
         result.getDynamicObject()->setProperty("state", ready ? "ready" : "pending");
         return reply(result);
     }
-    if (r.method == tracks) {
-        return reply(page(snapshot.revision, project.tracks, r.offset, r.count, [](const Track& track) {
-            return object({{"id", number(track.id.value)}, {"name", juce::String(track.name)}});
-        }));
-    }
     if (r.method == plugins_list) {
         // Discovered plug-in classes, loaded or not. inserts.add and devices.assign-instrument load an
         // offered type on first use, as choosing it in the desktop does.
@@ -1971,191 +1928,6 @@ juce::var LiveSession::dispatch(Request& r) {
                 {"publisher", juce::String(offer.publisher)}, {"kind", offer.instrument ? "instrument" : "effect"},
                 {"loaded", DeviceOffers::loaded(state.devices, offer.type)}});
         })));
-    }
-    if (r.method == automation_list) {
-        // AUTO-001 lanes of every channel: tracks, then groups, then the master (channel 0).
-        struct Lane { std::uint64_t channel; const char* kind; const Automation* lane; };
-        std::vector<Lane> lanes;
-        for (const auto& track : project.tracks)
-            for (const auto& lane : track.automation) lanes.push_back({track.id.value, "track", &lane});
-        for (const auto& group : project.groups)
-            for (const auto& lane : group.automation) lanes.push_back({group.id.value, "group", &lane});
-        for (const auto& lane : project.master_automation) lanes.push_back({0, "master", &lane});
-        if (const auto channel = r.channel_filter) {
-            if (*channel && std::ranges::find(project.tracks, TrackId{*channel}, &Track::id) == project.tracks.end() &&
-                std::ranges::find(project.groups, GroupId{*channel}, &Group::id) == project.groups.end())
-                throw Error(ErrorCode::missing, "Automation channel does not exist");
-            std::erase_if(lanes, [&](const Lane& lane) { return lane.channel != *channel; });
-        }
-        const auto automation_unit = [&](const Lane& item) -> juce::String {
-            std::span<const ParameterDescriptor> parameters;
-            auto parameter = std::string_view(item.lane->parameter);
-            if (const auto driven = instrument_parameter(*item.lane); !driven.empty()) {
-                parameter = driven;
-                const auto track = std::ranges::find(project.tracks, TrackId{item.channel}, &Track::id);
-                const auto* provider = track == project.tracks.end() ? nullptr : state.devices.resolve(track->instrument);
-                if (provider) parameters = provider->parameters;
-            } else {
-                if (!item.lane->slot.value) return parameter == "pan" ? "permille" : "centi-dB";
-                const auto* inserts = &project.master_inserts;
-                for (const auto& track : project.tracks) if (track.id.value == item.channel) inserts = &track.inserts;
-                for (const auto& group : project.groups) if (group.id.value == item.channel) inserts = &group.inserts;
-                const auto slot = std::ranges::find(*inserts, item.lane->slot, &Insert::id);
-                const auto* provider = slot == inserts->end() ? nullptr : state.devices.processor_effect(slot->type);
-                if (provider) parameters = provider->parameters;
-            }
-            const auto found = std::ranges::find(parameters, parameter, &ParameterDescriptor::id);
-            if (found == parameters.end() || found->scale == ParameterScale::normalized) return "millionths";
-            return "thousandths" + (found->unit.empty() ? juce::String() : " of " + juce::String(std::string(found->unit)));
-        };
-        return reply(page(snapshot.revision, lanes, r.offset, r.count, [&](const Lane& item) {
-            juce::Array<var> points;
-            for (const auto& point : item.lane->points)
-                points.add(object({{"tick", number(static_cast<std::uint64_t>(point.at.value))}, {"value", point.value},
-                                   {"curve", point.curve}}));
-            return object({{"channelId", number(item.channel)}, {"channelKind", item.kind},
-                {"slotId", number(item.lane->slot.value)}, {"parameter", juce::String(item.lane->parameter)},
-                {"unit", automation_unit(item)},
-                {"points", points}});
-        }));
-    }
-    if (r.method == routing_list) {
-        const auto slots = [&](const std::vector<Insert>& chain) {
-            juce::Array<var> values;
-            for (const auto& slot : chain) {
-                const bool processor = !slot.state.type.empty();
-                const bool available = processor ? state.devices.processor_effect(slot.type) != nullptr
-                                                 : state.devices.effect(slot.type) != nullptr;
-                auto item = object({{"id", number(slot.id.value)}, {"type", juce::String(slot.type)},
-                    {"kind", processor ? "processor" : "kernel"}, {"value", slot.value}, {"bypass", slot.bypass},
-                    {"available", available}});
-                if (processor) {
-                    const auto* provider = state.devices.processor_effect(slot.type);
-                    if (slot.key.channel || (provider && provider->key_input))
-                        item.getDynamicObject()->setProperty("key", object({{"source", number(slot.key.channel)}, {"pre", slot.key.pre}}));
-                    std::ostringstream data;
-                    write_effect_state(data, slot.state);
-                    item.getDynamicObject()->setProperty("device", juce::JSON::parse(juce::String(data.str())));
-                }
-                values.add(item);
-            }
-            return values;
-        };
-        struct Channels {
-            const Project& source;
-            std::size_t size() const { return source.tracks.size() + source.groups.size() + 1; }
-            std::size_t operator[](std::size_t i) const { return i; }
-        };
-        return reply(with_hosting(page(snapshot.revision, Channels{project}, r.offset, r.count, [&](std::size_t index) {
-            if (index < project.tracks.size()) {
-                const auto& t = project.tracks[index];
-                juce::Array<var> regions;
-                for (const auto& region : t.regions) {
-                    // API-006: every persistent item property is readable, so agents can read before a write.
-                    // The active take is the region's own asset, offset and take gain; `takes` holds the alternates.
-                    juce::Array<var> takes;
-                    for (const auto& take : region.takes)
-                        takes.add(object({{"asset", number(take.asset.value)}, {"offsetFrames", number(take.offset)},
-                            {"gain", take.gain}}));
-                    regions.add(object({{"id", number(region.id.value)}, {"asset", number(region.asset.value)},
-                        {"start", tick_value(region.start)}, {"offsetFrames", number(region.offset)}, {"frames", number(region.frames)},
-                        {"fadeIn", static_cast<juce::int64>(region.fade_in)}, {"fadeOut", static_cast<juce::int64>(region.fade_out)},
-                        {"gain", region.gain}, {"muted", region.muted}, {"reversed", region.reversed},
-                        {"colour", static_cast<juce::int64>(region.colour)}, {"group", static_cast<juce::int64>(region.group)},
-                        {"takeGain", region.take_gain}, {"stretch", static_cast<juce::int64>(region.stretch)}, {"pitch", region.pitch},
-                        {"playedFrames", number(played_frames(region))}, {"take", static_cast<juce::int64>(region.take)}, {"takes", takes},
-                        {"levels", item_levels(project, region)}}));
-                }
-                juce::Array<var> sends;
-                for (const auto& send : t.sends)
-                    sends.add(object({{"id", number(send.id.value)}, {"destination", number(send.destination.value)},
-                        {"gain", send.gain}, {"pre", send.pre}, {"enabled", send.enabled}}));
-                const auto* lead = t.regions.empty() ? nullptr : &t.regions.front();
-                return object({{"kind", "track"}, {"id", number(t.id.value)}, {"name", juce::String(t.name)},
-                    {"parent", number(t.parent.value)}, {"audioAsset", number(lead ? lead->asset.value : 0)},
-                    {"audioStart", number(lead ? static_cast<std::uint64_t>(lead->start.value) : 0)}, {"regions", regions},
-                    {"output", number(t.output.value)},
-                    // Clients from before ADR-076 read one send.
-                    {"send", number(t.sends.empty() ? 0 : t.sends.front().destination.value)},
-                    {"sendGain", t.sends.empty() ? 0 : t.sends.front().gain}, {"sends", sends},
-                    {"inserts", slots(t.inserts)}});
-            }
-            if (index == project.tracks.size() + project.groups.size())
-                return object({{"kind", "master"}, {"id", "0"}, {"name", "Master"}, {"gain", project.master_gain},
-                    {"inserts", slots(project.master_inserts)}});
-            const auto& g = project.groups[index - project.tracks.size()];
-            return object({{"kind", "group"}, {"id", number(g.id.value)}, {"name", juce::String(g.name)},
-                {"gain", g.gain}, {"output", "0"}, {"inserts", slots(g.inserts)}});
-        })));
-    }
-    if (r.method == patterns_list) {
-        return reply(page(snapshot.revision, project.patterns, r.offset, r.count, [](const Pattern& pattern) {
-            return object({{"id", number(pattern.id.value)}, {"name", juce::String(pattern.name)},
-                           {"length", tick_value(pattern.length)}, {"laneCount", int(pattern.lanes.size())}});
-        }));
-    }
-    if (r.method == lanes_list) {
-        const auto* pattern = find_pattern(project, PatternId{r.parent});
-        if (!pattern) throw Error(ErrorCode::missing, "Pattern does not exist");
-        return reply(page(snapshot.revision, pattern->lanes, r.offset, r.count, [](const PatternLane& lane) {
-            return object({{"id", number(lane.id.value)}, {"name", juce::String(lane.name)},
-                           {"trackId", number(lane.track.value)}, {"sourceId", number(lane.source.value)}});
-        }));
-    }
-    if (r.method == placements_list) {
-        return reply(page(snapshot.revision, project.pattern_placements, r.offset, r.count,
-            [](const PatternPlacement& placement) {
-                return object({{"id", number(placement.id.value)}, {"patternId", number(placement.pattern.value)},
-                               {"start", tick_value(placement.start)}});
-            }));
-    }
-    if (r.method == clips || r.method == ordinary_clips) {
-        if (r.method == clips && !project.pattern_placements.empty())
-            throw Error(ErrorCode::version, "This arrangement requires pattern-placements.list and clips.list-ordinary");
-        const auto track = std::ranges::find(project.tracks, TrackId{r.parent}, &Track::id);
-        if (track == project.tracks.end()) throw Error(ErrorCode::missing, "Track does not exist");
-        return reply(page(snapshot.revision, track->clips, r.offset, r.count, [](const MidiClip& clip) {
-            return object({{"id", number(clip.id.value)}, {"name", juce::String(clip.name)},
-                           {"start", tick_value(clip.start)}, {"length", tick_value(clip.length)},
-                           {"sourceId", number(clip.source.value)}});
-        }));
-    }
-    if (r.method == sources) {
-        std::map<SourceId, std::size_t> uses;
-        if (stored) {
-            for (const auto& track : project.tracks)
-                for (const auto& clip : track.clips) ++uses[clip.source];
-            for (const auto& pattern : project.patterns)
-                for (const auto& lane : pattern.lanes) ++uses[lane.source];
-        }
-        return reply(page(snapshot.revision, project.sources, r.offset, r.count, [&](const MidiSource& source) {
-            juce::Array<var> controls;
-            for (const auto& lane : source.controls) controls.add(juce::String(control_name(lane.control)));
-            return object({{"id", number(source.id.value)}, {"name", juce::String(source.name)},
-                           {"length", tick_value(source.length)}, {"uses", int(stored ? uses[source.id] : state.uses(source.id))},
-                           {"noteCount", int(source.notes.size())}, {"controls", controls}});
-        }));
-    }
-    if (r.method == source_controls) {
-        // One row per point, so a page stays small however long a lane is.
-        const auto* source = find_source(project, SourceId{r.parent});
-        if (!source) throw Error(ErrorCode::missing, "MIDI source does not exist");
-        std::vector<std::pair<unsigned, AutomationPoint>> points;
-        for (const auto& lane : source->controls)
-            for (const auto& point : lane.points) points.emplace_back(lane.control, point);
-        return reply(page(snapshot.revision, points, r.offset, r.count, [](const auto& row) {
-            return object({{"control", juce::String(control_name(row.first))}, {"tick", tick_value(row.second.at)},
-                           {"value", row.second.value}, {"curve", row.second.curve}});
-        }));
-    }
-    if (r.method == notes || r.method == source_notes) {
-        const auto* source = r.method == notes ? locate(project, ClipId{r.parent}).source
-                                               : find_source(project, SourceId{r.parent});
-        if (!source) throw Error(ErrorCode::missing, "Clip or MIDI source does not exist");
-        return reply(page(snapshot.revision, source->notes, r.offset, r.count, [](const Note& note) {
-            return object({{"id", number(note.id.value)}, {"start", tick_value(note.data.start)},
-                {"duration", tick_value(note.data.duration)}, {"pitch", int(note.data.pitch)}, {"velocity", int(note.data.velocity)}});
-        }));
     }
     const auto try_batch = [&](std::span<const Command> commands) {
         load_offered(state, commands);
