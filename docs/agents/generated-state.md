@@ -51,7 +51,7 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 ## Device providers
 
 - Instruments: `kj.reference-sine` (0 parameters), `kj.poly-synth` (7 parameters), `kj.sampler` (24 parameters), `kj.wave-synth` (111 parameters)
-- Effects: `kj.drive` (1 parameter), `kj.gate` (2 parameters), `kj.compressor` (18 parameters), `kj.filter` (3 parameters), `kj.eq` (4 parameters), `kj.delay` (4 parameters), `kj.reverb` (3 parameters), `kj.limiter` (8 parameters), `kj.distortion` (4 parameters), `kj.step-gate` (69 parameters)
+- Effects: `kj.drive` (1 parameter), `kj.gate` (2 parameters), `kj.compressor` (18 parameters), `kj.filter` (3 parameters), `kj.eq` (164 parameters), `kj.delay` (4 parameters), `kj.reverb` (3 parameters), `kj.limiter` (8 parameters), `kj.distortion` (4 parameters), `kj.step-gate` (69 parameters)
 - Windows x64 desktop builds add VST3 instruments and effects discovered at run time.
 
 ## Headless commands
@@ -94,4 +94,4 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 
 ## Desktop actions
 
-The desktop constructs 103 command types; 99 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.
+The desktop constructs 104 command types; 100 map to registered operations. The [desktop action manifest](../engineering/desktop-actions.md) lists them per source file. Local commands, each a [justified exception](../specifications/05-universal-api.md#full-api-coverage-invariant): `AdmitAudioAsset`, `ReattachAudioAsset`, `CheckpointDeviceState`, `CheckpointInsertState`.
