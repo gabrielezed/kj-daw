@@ -2,6 +2,7 @@
 #include "core/FloatingWindow.hpp"
 #include "panels.hpp"
 #include <kj/composition.hpp>
+#include <kj/preset_library.hpp>
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
 int verify_compensation();
 int verify_live_tools(const juce::File& shipped, bool write);
@@ -346,7 +347,11 @@ private:
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     std::unique_ptr<kj::ui::Workspace> async_verification;
 #endif
-    kj::DeviceCatalog devices = kj::make_application_devices();
+    kj::DeviceCatalog devices = [] {
+        auto catalog = kj::make_application_devices();
+        catalog.use_presets(std::make_shared<kj::PresetLibrary>(kj::default_preset_folder()));
+        return catalog;
+    }();
     kj::ui::DevicePanels panels = kj::make_application_panels();
 #ifdef KJ_VST3_HOST
     std::unique_ptr<kj::vst3::Host> external;

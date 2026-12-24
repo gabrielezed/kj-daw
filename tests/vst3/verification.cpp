@@ -197,6 +197,12 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
             captured.parameters.clear();
             require(timing.latency == 0 && timing.tail == 0, "Fixture latency or tail unexpected");
         }
+        {
+            const auto shown = provider->create_inspector(captured)->read();
+            const auto& value = shown.at(static_cast<std::size_t>(level - provider->parameters.begin())).value;
+            require(shown.size() == provider->parameters.size() && std::abs(std::get<double>(value) - 0.5) < 0.001,
+                    "A value that only the preset holds was not read");
+        }
         state = session.commit(state.revision, std::array<Command, 1>{CheckpointDeviceState{track, captured}}).state;
         const auto project_file = path("checkpoint.kj");
         ProjectStorage(project_file).save(*state.project);
@@ -406,6 +412,60 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
         const auto quarter = peak(*state.project);
         require(std::abs(quarter * 4 - dry) <= 8, "The edited gain parameter did not reach processing");
         report("Dry peak " + juce::String(dry) + ", default gain " + juce::String(half) + ", edited gain " + juce::String(quarter) + ".");
+
+        // ADR-078: the plug-in's own words for its values, from an isolated child.
+        {
+            const auto index = static_cast<std::size_t>(gain - provider->parameters.begin());
+            const auto device = find_device(*state.project, catalog, track.value, slot.id.value);
+            require(static_cast<bool>(provider->create_inspector), "The effect cannot be inspected");
+            const auto inspector = provider->create_inspector(device.effective);
+            const auto shown = inspector->read().at(index);
+            require(std::abs(std::get<double>(shown.value) - 0.25) < 1e-6 && shown.text == "25.0" && shown.default_text == "50.0" && shown.unit == "%",
+                    "The inspected gain is wrong");
+            const auto found = inspector->match(index, "75 %");
+            require(std::abs(std::get<double>(found.value) - 0.75) < 0.001 && found.text == "75.0", "The text did not find its value");
+            rejects([&] { inspector->match(index, "200 %"); }, ErrorCode::invalid, "Accepted a text outside the range");
+            rejects([&] { inspector->match(index, "3 dB"); }, ErrorCode::invalid, "Accepted another unit");
+            require(inspector->read().at(index).text == "25.0", "A refused text ended the inspector");
+            const auto preset = provider->create_inspector(slot.state)->read().at(index);
+            require(preset.text == "50.0", "The preset value is wrong");
+            report("Inspected values and texts passed.");
+        }
+        // ADR-079: a preset from another version of the plug-in is adopted. A project state is not.
+        {
+            const auto original = slot.state.opaque.view();
+            std::vector<std::uint8_t> bytes(original.begin(), original.end());
+            bytes.front() = bytes.front() == '0' ? '1' : '0';
+            auto other = slot.state;
+            other.opaque = bytes;
+            rejects([&] { provider->validate(other); }, ErrorCode::conflict, "Accepted a project state of another binary");
+            require(provider->adopt(other) == slot.state, "Did not adopt a preset of another binary");
+            bytes.resize(100);
+            other.opaque = bytes;
+            bool refused{};
+            try { provider->adopt(other); } catch (const Error&) { refused = true; }
+            require(refused, "Adopted a truncated preset");
+        }
+        // ADR-080: a preset file carries the explicit values, and comes back through the plug-in itself.
+        {
+            const auto& files = *provider->preset_files;
+            const auto device = find_device(*state.project, catalog, track.value, slot.id.value);
+            const auto file = files.write(device.effective);
+            const auto back = files.read(file);
+            require(back.parameters.empty() && back.opaque != slot.state.opaque, "The file does not hold the edited values");
+            const auto index = static_cast<std::size_t>(gain - provider->parameters.begin());
+            require(provider->create_inspector(back)->read().at(index).text == "25.0", "The file lost the explicit gain");
+            const auto original = slot.state.opaque.view().subspan(64);
+            require(std::ranges::equal(files.write(slot.state), original), "A state without explicit values was rewritten");
+            auto wrong = file;
+            wrong[8] = wrong[8] == 'A' ? 'B' : 'A';
+            rejects([&] { files.check(wrong); }, ErrorCode::format, "Accepted the header of another plug-in");
+            rejects([&] { files.read(wrong); }, ErrorCode::format, "Accepted a preset file of another plug-in");
+            wrong = file;
+            wrong.resize(wrong.size() - 8);
+            rejects([&] { files.read(wrong); }, ErrorCode::format, "Accepted a truncated preset file");
+            report("Preset files passed.");
+        }
 
         const auto path = std::filesystem::path(directory.getChildFile("effect.kj").getFullPathName().toWideCharPointer());
         ProjectStorage(path).save(*state.project);

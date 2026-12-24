@@ -29,6 +29,8 @@ struct Shared {
     Changes changes[2];
     Preset captured;
     Description description;
+    Question question;
+    Answer answer;
     Request requests[2];
     Result results[2];
 };
@@ -113,7 +115,7 @@ struct Peer {
         : Peer(entry, state, ProcessorSetup{48000, frames_limit, 2, offline}, false, true, editor) {}
 
     Peer(const ScanEntry& entry, const DeviceState& state, ProcessorSetup setup, bool admission,
-         bool probe = false, bool editor = false, HANDLE presentation_mapping = nullptr) {
+         bool probe = false, bool editor = false, HANDLE presentation_mapping = nullptr, bool inspect = false) {
         check(setup.channels == 2 && state.type == entry.type && entry.fingerprint.size() == 64, "Invalid plug-in setup");
         const LockedBinary locked(juce::File(entry.description.fileOrIdentifier));
         check(entry.fingerprint == locked.digest, "Plug-in binary changed since discovery");
@@ -149,6 +151,7 @@ struct Peer {
         start.offline = setup.offline;
         start.uid = entry.description.uniqueId;
         start.admission = admission;
+        start.inspect = inspect;
         start.instrument = entry.description.isInstrument;
         start.editor = editor;
         check(state.type.size() == 37 && state.parameters.size() <= device_max_parameters && state.opaque.size() <= start.preset.size(), "state bound");

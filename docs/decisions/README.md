@@ -77,6 +77,9 @@
 | [ADR-074](0074-separate-track-files.md) | Separate files for tracks and groups, before and after effects, in one new folder | Proposed, implemented, #149 |
 | [ADR-075](0075-render-to-audio.md) | A track, group or master rendered into its own project as one edit | Proposed, implemented, #152 |
 | [ADR-076](0076-several-sends-per-track.md) | Up to eight sends per track, before or after the fader; format 24 | Proposed, implemented, #153 |
+| [ADR-078](0078-readable-device-values.md) | Current device values in the device's own words, and the value behind a text | Proposed, implemented, #111 |
+| [ADR-079](0079-device-presets.md) | Presets of any device in a library of the user | Proposed, implemented, #111 |
+| [ADR-080](0080-preset-files.md) | Preset files that other hosts read | Proposed, implemented, #111 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

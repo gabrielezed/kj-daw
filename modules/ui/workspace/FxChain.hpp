@@ -2,6 +2,7 @@
 
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
+#include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
 #include "../transport/DeviceHosting.hpp"
 
@@ -16,6 +17,7 @@ public:
     std::function<bool(std::string_view)> has_editor;
     std::function<void()> scan;
     std::function<void(const juce::String&)> report;
+    std::function<void(const juce::String&)> notify; // Good news, such as an exported preset.
     std::function<juce::String(std::uint64_t, SlotId)> timing;
 
     std::function<std::vector<HostingRecord>()> hosting;
@@ -67,7 +69,7 @@ public:
     FxChain(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
         setTitle("FX chain");
         setWantsKeyboardFocus(true);
-        for (auto* child : std::array<juce::Component*, 9>{&heading, &add, &remove, &up, &down, &bypass, &edit, &control, &value})
+        for (auto* child : std::array<juce::Component*, 10>{&heading, &add, &remove, &up, &down, &bypass, &edit, &presets, &control, &value})
             addAndMakeVisible(child);
         heading.setFont(font(15, true));
         add.setTooltip("Add an effect to the end of the chain");
@@ -106,6 +108,13 @@ public:
         down.onClick = [this] { move(1); };
         bypass.onClick = [this] { toggle_bypass(); };
         edit.onClick = [this] { open_selected(); };
+        presets.target = [this]() -> std::optional<PresetButton::Target> {
+            const auto* slot = current();
+            return slot ? std::optional(PresetButton::Target{owner, slot->id}) : std::nullopt;
+        };
+        presets.apply = [this](Command command) { submit(std::move(command)); };
+        presets.report = [this](const juce::String& text) { if (report) report(text); };
+        presets.done = [this](const juce::String& text) { if (notify) notify(text); };
         value.setSliderStyle(juce::Slider::LinearHorizontal);
         value.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
         value.onDragStart = [this] { gesture = base; };
@@ -166,6 +175,7 @@ public:
         down.setEnabled(slot && active + 1 < count);
         const auto* kernel = slot ? state.devices.effect(slot->type) : nullptr;
         edit.setEnabled(slot && !slot->state.type.empty() && has_editor && has_editor(slot->type));
+        presets.setEnabled(slot && !slot->state.type.empty() && state.devices.processor_effect(slot->type));
         value.setVisible(kernel != nullptr);
         if (kernel) {
             control.setText(juce::String(std::string(kernel->control)), juce::dontSendNotification);
@@ -192,8 +202,8 @@ public:
         heading.setBounds(area.removeFromTop(26));
         area.removeFromTop(10);
         auto toolbar = area.removeFromTop(28);
-        const auto width = toolbar.getWidth() / 6;
-        for (auto* button : {&add, &remove, &up, &down, &bypass, &edit}) button->setBounds(toolbar.removeFromLeft(width).reduced(2, 0));
+        const auto width = toolbar.getWidth() / 7;
+        for (auto* button : std::array<juce::TextButton*, 7>{&add, &remove, &up, &down, &bypass, &edit, &presets}) button->setBounds(toolbar.removeFromLeft(width).reduced(2, 0));
         area.removeFromTop(8);
         for (auto& row : rows) {
             auto line = area.removeFromTop(30).reduced(0, 2);
@@ -228,6 +238,7 @@ private:
     std::array<Row, max_chain> rows;
     juce::Label heading, control;
     juce::TextButton add{"+ Add FX"}, remove{"Remove"}, up{"Up"}, down{"Down"}, bypass{"Bypass"}, edit{"Edit"};
+    PresetButton presets{state, theme};
     juce::Slider value;
     std::optional<Revision> gesture;
     std::uint64_t owner{}, generation{};

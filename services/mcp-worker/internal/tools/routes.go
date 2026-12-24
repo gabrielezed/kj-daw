@@ -12,7 +12,11 @@ import (
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
 )
 
-var confirmationPollInterval = 100 * time.Millisecond
+var (
+	confirmationPollInterval = 100 * time.Millisecond
+	readPollInterval         = 50 * time.Millisecond
+	readPatience             = 30 * time.Second
+)
 
 type definition struct {
 	description string
@@ -44,6 +48,10 @@ func (c *catalog) definitions() map[string]*definition {
 			defs["kj_project_save_as"] = c.confirmedTool(m, "Request musician confirmation in KJ to save the project to a new file. Propose a file name without a folder. KJ shows the destination and never replaces an existing file without the musician", fileConfirmation)
 		case name == "export.wav":
 			defs["kj_export_wav"] = c.confirmedTool(m, "Request musician confirmation in KJ to export this revision as a WAV file. Propose a file name without a folder. sample_format is pcm16, pcm24 or float32. tail trim ends the file when the sound falls below silence_db, full keeps the effect tail until it fades, up to 60 seconds, and cut ends at the range. A completed export reports effectTailTruncated when an effect still sounded at that limit. Returns state running with a requestId once approved: follow it with kj_files_status until completed", fileConfirmation)
+		case name == "presets.export":
+			defs["kj_presets_export"] = c.confirmedTool(m, "Request musician confirmation in KJ to write a library preset to the preset file format of its plug-in, such as .vstpreset, which other hosts read. Propose a file name without a folder. Returns state running with a requestId once approved: follow it with kj_files_status until completed", fileConfirmation)
+		case name == "presets.import":
+			defs["kj_presets_import"] = c.confirmedTool(m, "Request musician confirmation in KJ to add a preset file of a plug-in, such as .vstpreset, to the preset library. Give the device type, the absolute path and a name for the preset. The project does not change: apply the preset in a transaction. Returns state running with a requestId once approved: follow it with kj_files_status until completed", fileConfirmation)
 		case name == "export.tracks":
 			defs["kj_export_tracks"] = c.confirmedTool(m, "Request one musician confirmation in KJ to export tracks and groups of this revision as separate WAV files of the same start and length, all or none, in one new folder. Propose a folder name without a path. effects before captures the instrument or audio items without inserts, volume and pan; after follows the inserts, volume, pan and automation of the channel; both writes two files per track. Groups have no before file. channels lists track and group IDs; without it every track that sounds is exported, with the groups fed only by sends. Muted channels are listed in skipped, and Solo is ignored. addsUpToMix tells whether the after files sum to the mix. The other options are those of kj_export_wav. Returns state running with a requestId once approved: follow it with kj_files_status until completed", fileConfirmation)
 		case name == "analysis.tracks":
@@ -104,7 +112,7 @@ func (c *catalog) definitions() map[string]*definition {
 		}
 	}
 	if len(queries) > 0 {
-		d := c.group(queries, "kind", "Query one revision. Supply parent for child pages. Follow nextOffset using the same base.")
+		d := c.group(queries, "kind", "Query one revision. Supply parent for child pages. Follow nextOffset using the same base. device_values reads what a device shows for its current values, by channel and slot (0 is the instrument). device_value_for_text turns a text such as 120 Hz into the argument that devices.set-parameter and inserts.set-parameter take.")
 		if c.methods["history.snapshot"] != nil {
 			d.props["checkpoint"] = str()
 		}
@@ -244,6 +252,9 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 			"only fields: "+strings.Join(allowedNames, ", "), fmt.Sprintf("unknown field %q", key))
 	}
 	out, e := c.client.Call(ctx, get(a, "session"), name, strings.Join(parts, " "), records, get(m, "sequence"))
+	if query && e == nil && get(out, "state") == "pending" {
+		out, e = c.repeat(ctx, get(a, "session"), name, strings.Join(parts, " "))
+	}
 	e = atSource(e, sources)
 	if e == nil && query && a["base"] != nil && (out["revision"] != a["base"] || out["checkpoint"] != a["checkpoint"]) {
 		return nil, live.Fail("response")
@@ -252,6 +263,26 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 		return nil, live.Fail("response")
 	}
 	return out, e
+}
+
+// repeat asks again for a read that KJ still prepares, such as the values of a plug-in that answers in its own process
+// (ADR-078). Each request is short, so the desktop never waits.
+func (c *catalog) repeat(ctx context.Context, session, name, fields string) (obj, live.Error) {
+	ctx, cancel := context.WithTimeout(ctx, readPatience)
+	defer cancel()
+	ticker := time.NewTicker(readPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, live.Fail("timeout")
+		case <-ticker.C:
+			out, e := c.client.Call(ctx, session, name, fields, nil, "")
+			if e != nil || get(out, "state") != "pending" {
+				return out, e
+			}
+		}
+	}
 }
 
 func (c *catalog) historyTool() *definition {

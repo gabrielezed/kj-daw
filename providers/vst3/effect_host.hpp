@@ -29,6 +29,22 @@ struct Description {
     Preset defaults;
     std::array<Field, device_max_descriptors> fields;
 };
+// ADR-078: a question for an inspection child. It reads every parameter, or finds the value that shows `text`.
+struct Question {
+    Header head;
+    U32 match, parameter;
+    Text text;
+};
+struct Display {
+    Value value;
+    Text text, initial, unit;
+};
+struct Answer {
+    Header head;
+    U32 count, refused;
+    std::array<char, 512> reason; // Why no value shows the text.
+    std::array<Display, device_max_descriptors> displays;
+};
 struct Override {
     Text id;
     Value value;
@@ -38,7 +54,8 @@ struct Changes {
     struct Change { Text id; double value; };
     std::array<Change, device_max_descriptors> entries;
 };
-inline std::string_view read_text(const Text& field) {
+template<std::size_t Size>
+std::string_view read_text(const std::array<char, Size>& field) {
     const auto end = std::ranges::find(field, '\0');
     if (end == field.end()) throw Error(ErrorCode::format, "Unterminated plug-in metadata");
     return {field.data(), static_cast<std::size_t>(end - field.begin())};
@@ -59,4 +76,6 @@ DeviceState read_preset(const Preset&, const std::string&, U64 sequence);
 std::unique_ptr<RetainedProcessor> remote_processor(const ScanEntry&, const DeviceState&, ProcessorSetup,
                                                    std::span<const ParameterDescriptor>,
                                                    std::function<void(const DeviceState&)>);
+std::unique_ptr<DeviceInspector> remote_inspector(const ScanEntry&, const DeviceState&, std::span<const ParameterDescriptor>,
+                                                  const std::function<void(const DeviceState&)>&);
 } // namespace kj::vst3::isolation

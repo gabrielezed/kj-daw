@@ -631,6 +631,25 @@ struct Apply {
             throw Error(ErrorCode::conflict, "The checkpoint belongs to a different device");
         current = devices.effective(cmd.state);
     }
+    DeviceState preset_state(std::string_view id, const DeviceState& current, bool effect) const {
+        auto preset = devices.preset(id);
+        if (preset.effect != effect || preset.state.type != current.type)
+            throw Error(ErrorCode::conflict, "The preset \"" + preset.name + "\" belongs to another device: " + preset.state.type);
+        preset.state.audio_bindings = current.audio_bindings;
+        const auto* provider = effect ? devices.processor_effect(current.type) : devices.find(current.type);
+        if (provider && provider->adopt) return provider->adopt(preset.state);
+        return std::move(preset.state);
+    }
+    void operator()(const ApplyDevicePreset& cmd) {
+        auto& instrument = get(project.tracks, cmd.track).instrument;
+        instrument = devices.effective(preset_state(cmd.preset, instrument, false), deferred);
+        defer(cmd.track);
+    }
+    void operator()(const ApplyInsertPreset& cmd) {
+        auto& slot = processor_slot(cmd.channel, cmd.slot);
+        slot.state = devices.effective_effect(preset_state(cmd.preset, slot.state, true), deferred);
+        defer(cmd.channel, cmd.slot);
+    }
     void operator()(const ResetDeviceParameters& cmd) {
         auto& instrument = get(project.tracks, cmd.track).instrument;
         const auto* provider = devices.resolve(instrument);

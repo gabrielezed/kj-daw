@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- #111: import a `.vstpreset` file into your presets, or export a preset as one that other hosts read, from the **Presets** button. Agents can ask for the same through MCP, and you confirm each file ([ADR-080](docs/decisions/0080-preset-files.md)).
+- #111: save the sound of any instrument or effect as a named preset and recall it in every project, from the new **Presets** button, MCP or the CLI. Applying one is a single undoable edit, and a preset survives a plug-in update ([ADR-079](docs/decisions/0079-device-presets.md)).
+- #111: agents can read what a VST3 shows for its current values, such as "2.40 kHz" or "-6.0 dB", also when they come from a preset, and set a parameter by its text ("120 Hz") without opening the plug-in. Native devices answer the same reads ([ADR-078](docs/decisions/0078-readable-device-values.md)).
 - #153: a track can feed up to eight groups at once, for example a reverb and a delay at different levels. Each send has a level knob, a switch and **PRE**, which takes the sound before the fader. The mixer strips show them all, and SENDS in the signal path adds, moves and removes them. Projects with one send open and sound as before ([ADR-076](docs/decisions/0076-several-sends-per-track.md)).
 
 - #149: **File > Render** can write every track to its own file, before its effects, after them or both. All files start together and have the same length, in a new folder that appears only when the set is complete. Choose tracks and groups from a list. Also `render --tracks`, `export.tracks` and `kj_export_tracks` ([ADR-074](docs/decisions/0074-separate-track-files.md)).

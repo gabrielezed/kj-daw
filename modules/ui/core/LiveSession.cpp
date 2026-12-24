@@ -138,6 +138,8 @@ unsigned parse_scopes(std::string_view fields) {
         throw Error(ErrorCode::invalid, "Asset import requires project.write and project.read");
     if ((scopes & (scope_for("project.save") | scope_for("audio.export"))) && !(scopes & project_read))
         throw Error(ErrorCode::invalid, "Save and audio export require project.read");
+    if ((scopes & scope_for("presets.manage")) && !(scopes & project_read))
+        throw Error(ErrorCode::invalid, "Presets require project.read");
     return scopes;
 }
 
@@ -363,7 +365,7 @@ struct LiveSession::Request {
     std::uint64_t slot{}, instance_generation{};
     std::optional<std::uint64_t> channel_filter;
     std::optional<std::string> step;
-    std::string device_operation, device_arguments, device_filter;
+    std::string device_operation, device_arguments, device_filter, device_text, preset;
     std::vector<Command> commands;
     struct ImportFile { std::string path, name; };
     static ImportFile read_import_file(Record& record) {
@@ -589,6 +591,45 @@ struct LiveSession::Request {
             if (device_operation.size() > 96 || device_arguments.size() > 160)
                 throw Error(ErrorCode::limit, "Device query fields are too long");
         }
+        if (method == device_values || method == device_match) {
+            base = header.integer<Revision>();
+            parent = header.integer<std::uint64_t>();
+            slot = header.integer<std::uint64_t>();
+            if (method == device_values) {
+                offset = header.integer<std::size_t>();
+                count = header.integer<std::size_t>();
+                if (header.more()) device_filter = header.name();
+            } else {
+                name_arg = header.name();
+                device_text = header.name();
+            }
+            if (std::max({name_arg.size(), device_text.size(), device_filter.size()}) > max_version_name_bytes)
+                throw Error(ErrorCode::limit, "Device value fields are too long");
+        }
+        if (method == presets_list) {
+            base = header.integer<Revision>();
+            offset = header.integer<std::size_t>();
+            count = header.integer<std::size_t>();
+            if (header.more()) device_filter = header.name();
+        }
+        if (method == preset_save) {
+            base = header.integer<Revision>();
+            parent = header.integer<std::uint64_t>();
+            slot = header.integer<std::uint64_t>();
+            name_arg = header.name();
+        }
+        if (method == preset_rename || method == preset_remove) {
+            preset = header.word();
+            if (method == preset_rename) name_arg = header.name();
+        }
+        if (method == preset_export) {
+            preset = header.word();
+            name_arg = header.name();
+        }
+        if (method == preset_import) {
+            device_filter = header.name();
+            import_files.push_back(read_import_file(header));
+        }
         if (method == changes) {
             base = header.integer<Revision>();
             offset = header.integer<std::size_t>();
@@ -778,7 +819,8 @@ juce::String LiveSession::Pairing::scope_description() const {
         "Render temporary audio in memory", "Read signal measurements of temporary audio",
         "Read historical music and variants", "Save durable checkpoints", "Create, rename and remove variant references",
         "Replace working music and reset undo, transport and connections",
-        "Import local audio files", "Save the project to its own file or to a new one", "Export WAV files"};
+        "Import local audio files", "Save the project to its own file or to a new one", "Export WAV files",
+        "Save, rename and remove presets of your library, and import or export preset files"};
     static_assert(labels.size() == scope_names.size());
     juce::StringArray requested_labels;
     for (std::size_t i = 0; i < labels.size(); ++i)
@@ -801,6 +843,18 @@ struct LiveSession::PendingImport {
     std::vector<std::shared_ptr<const AudioAssetContent>> contents;
 };
 
+namespace {
+struct FileWords { const char *denied_code, *denied, *timeout, *cancelled; };
+FileWords file_words(LiveSession::FileRequest::Kind kind) {
+    using Kind = LiveSession::FileRequest::Kind;
+    if (kind == Kind::save)
+        return {"save_denied", "The save was denied by the musician", "Save confirmation timed out", "The save was cancelled"};
+    if (kind == Kind::preset_import)
+        return {"import_denied", "The import was denied by the musician", "Import confirmation timed out", "The import was cancelled"};
+    return {"export_denied", "The export was denied by the musician", "Export confirmation timed out", "The export was cancelled"};
+}
+} // namespace
+
 struct LiveSession::PendingFile {
     FileRequest info;
     std::string owner;
@@ -808,6 +862,10 @@ struct LiveSession::PendingFile {
     std::shared_ptr<const Project> project; // An export writes the revision the client observed.
     RenderConfig config;
     TrackExportOptions options;
+    std::string preset; // The library preset to export.
+    const InstrumentProvider* provider{}; // Of a preset file. Registrations live as long as the catalog.
+    std::shared_ptr<LocalMediaFile> file; // Pinned until the import ends.
+    std::string name; // Of the imported preset.
     bool approved{}; // The client may act without a confirmation.
 };
 
@@ -861,6 +919,7 @@ void LiveSession::drop_requests_for(const std::string& owner) {
     if (import_request && same_ticket(import_request->owner, owner)) import_request.reset();
     if (file_request && same_ticket(file_request->owner, owner)) file_request.reset();
     if (running_export && same_ticket(running_export->owner, owner)) cancel_export();
+    if (running_preset && same_ticket(running_preset->owner, owner)) running_preset.reset();
     // The workspace owns the render. A finished one ignores the stop.
     std::erase_if(bounces, [&](const Bounce& job) { return same_ticket(job.owner, owner) && (job.task->stop.request_stop(), true); });
     for (auto* outcomes : {&import_outcomes, &file_outcomes})
@@ -872,6 +931,7 @@ void LiveSession::drop_requests() {
     import_outcomes.clear();
     file_request.reset();
     cancel_export();
+    running_preset.reset(); // Its worker ends without an effect.
     file_outcomes.clear();
     for (const auto& job : bounces) job.task->stop.request_stop();
     bounces.clear();
@@ -921,7 +981,7 @@ void LiveSession::synchronize() {
     }
     if (file_request && now >= file_deadline) {
         record_outcome(file_outcomes, {file_request->info.id, file_request->owner, "timeout", "timeout",
-            file_request->info.exporting ? "Export confirmation timed out" : "Save confirmation timed out", {}});
+            file_words(file_request->info.kind).timeout, {}});
         file_request.reset();
     }
     std::erase_if(grants, [this, now](const Grant& grant) {
@@ -1044,21 +1104,24 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
     synchronize();
     if (!file_request || file_request->info.id != id) throw Error(ErrorCode::missing, "The save or export request expired");
     const auto request = std::move(file_request);
-    const auto exporting = request->info.exporting;
+    const auto kind = request->info.kind;
     const auto fail = [&](const char* status, std::string code, std::string message) {
         record_outcome(file_outcomes, {id, request->owner, status, std::move(code), std::move(message), {}});
     };
     if (!allow) {
-        fail("denied", exporting ? "export_denied" : "save_denied",
-             exporting ? "The export was denied by the musician" : "The save was denied by the musician");
+        fail("denied", file_words(kind).denied_code, file_words(kind).denied);
         return;
     }
     try {
         const auto& path = chosen.empty() ? request->info.path : chosen;
         const bool overwrite = !chosen.empty() && replace;
-        if (exporting) {
+        if (kind == FileRequest::Kind::preset_export || kind == FileRequest::Kind::preset_import) {
+            run_preset(*request, path, overwrite);
+            return;
+        }
+        if (kind != FileRequest::Kind::save) {
             std::shared_ptr<WaveExportTask> task;
-            if (request->info.files) {
+            if (kind == FileRequest::Kind::tracks) {
                 task = file_actions.export_tracks(AtomicFolder::target(path), request->project, request->config, request->options);
             } else {
                 auto destination = select_wave_destination(path, state.path);
@@ -1086,6 +1149,48 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
         fail("failed", "internal", error.what());
         throw;
     }
+}
+
+// ADR-080: the plug-in answers on a worker thread. Only then does the library or the destination change, and only if the
+// request still stands.
+void LiveSession::run_preset(PendingFile& request, const std::filesystem::path& path, bool replace) {
+    if (state.preset_work.busy()) throw LiveError{"busy", "Another preset file is being read or written"};
+    struct Result { DeviceState state; std::vector<std::uint8_t> bytes; };
+    const auto result = std::make_shared<Result>();
+    const auto* provider = request.provider;
+    const bool importing = request.info.kind == FileRequest::Kind::preset_import;
+    std::function<void()> work;
+    if (importing) work = [result, provider, file = request.file] { result->state = read_preset_file(*provider, *file); };
+    else work = [result, provider, preset = state.presets.find(request.preset)] { result->bytes = encode_preset_file(*provider, preset); };
+    state.preset_work.start(std::move(work), [this, result, provider, importing, path, replace, id = request.info.id,
+                                              preset = request.preset, name = request.name](std::exception_ptr error) {
+        if (!running_preset || running_preset->id != id) return;
+        const auto owner = std::exchange(running_preset, {})->owner;
+        const auto fail = [&](std::string code, std::string message) {
+            record_outcome(file_outcomes, {id, owner, "failed", std::move(code), std::move(message), {}});
+        };
+        try {
+            if (error) std::rethrow_exception(error);
+            PresetInfo info;
+            if (importing) {
+                const bool effect = state.devices.processor_effect(provider->id) == provider;
+                info = state.presets.save(name, effect, result->state, provider->fingerprint);
+            } else {
+                info = state.presets.info(preset);
+                write_preset_file(path, result->bytes, replace);
+            }
+            std::ostringstream data;
+            write_preset(data, info, state.devices);
+            auto receipt = file_receipt("completed", id, path, state.view.revision);
+            receipt.getDynamicObject()->setProperty("preset", juce::JSON::parse(juce::String::fromUTF8(data.str().c_str())));
+            record_outcome(file_outcomes, {id, owner, "completed", {}, {}, std::move(receipt)});
+        } catch (const Error& failure) {
+            fail(std::string(code_name(failure.code)), failure.what());
+        } catch (const std::exception& failure) {
+            fail("internal", failure.what());
+        }
+    });
+    running_preset = RunningPreset{request.info.id, request.owner, path};
 }
 
 void LiveSession::advance_file() {
@@ -1197,8 +1302,12 @@ juce::String LiveSession::status() const {
     if (!pipe) return {};
     if (pending()) return "Local access: connection request awaiting review";
     if (pending_import()) return "Local access: audio import awaiting confirmation";
-    if (const auto request = pending_file())
-        return juce::String("Local access: ") + (request->exporting ? "export" : "save") + " awaiting confirmation";
+    if (const auto request = pending_file()) {
+        const auto kind = request->kind;
+        return juce::String("Local access: ") + (kind == FileRequest::Kind::save ? "save" :
+            kind == FileRequest::Kind::preset_import ? "preset import" : "export") + " awaiting confirmation";
+    }
+    if (running_preset) return "Local access: waiting for a plug-in to read or write a preset file";
     if (import_request && import_request->approved)
         return "Local access: importing audio " + juce::String(import_request->contents.size()) + " of " +
             juce::String(import_request->info.files.size());
@@ -1540,7 +1649,8 @@ juce::var LiveSession::dispatch(Request& r) {
         }
         return reply(object({{"cancelled", false}}));
     }
-    if (r.method >= project_save && r.method <= files_cancel) return dispatch_files(r, grant);
+    if ((r.method >= project_save && r.method <= files_cancel) || r.method == preset_export || r.method == preset_import)
+        return dispatch_files(r, grant);
     std::optional<Project> stored;
     if (!r.checkpoint.empty() && r.method != history_invoke) {
         if (r.base != snapshot.revision) throw Error(ErrorCode::conflict, "Working revision changed");
@@ -1666,7 +1776,7 @@ juce::var LiveSession::dispatch(Request& r) {
         if (r.count == 0 || r.count > page_limit) throw Error(ErrorCode::invalid, "Invalid page range");
         return reply(revision_changes(state, r.base, {r.offset, r.count, 32}));
     }
-    if (((r.method >= tracks && r.method <= device_query) || r.method == transport_meters) &&
+    if (((r.method >= tracks && r.method <= presets_list) || r.method == preset_save || r.method == transport_meters) &&
         r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
     if (r.method == asset_list) {
@@ -1805,6 +1915,46 @@ juce::var LiveSession::dispatch(Request& r) {
                            });
         auto result = juce::JSON::parse(juce::String(data.str()));
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
+    if (r.method == presets_list || (r.method >= preset_save && r.method <= preset_remove)) {
+        std::ostringstream data;
+        if (r.method == presets_list) {
+            if (r.count == 0 || r.count > page_limit) throw Error(ErrorCode::limit, "Preset pages hold between 1 and 128 items");
+            write_preset_page(data, state.presets.list(), state.devices, r.device_filter, r.offset, r.count);
+        } else if (r.method == preset_save) {
+            const auto device = find_device(project, state.devices, r.parent, r.slot);
+            write_preset(data, state.presets.save(r.name_arg, r.slot != 0, device.effective, device.provider->fingerprint), state.devices);
+        } else if (r.method == preset_rename) {
+            write_preset(data, state.presets.rename(r.preset, r.name_arg), state.devices);
+        } else {
+            const auto removed = state.presets.info(r.preset);
+            state.presets.remove(r.preset);
+            write_preset(data, removed, state.devices);
+        }
+        auto result = juce::JSON::parse(juce::String::fromUTF8(data.str().c_str()));
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
+    if (r.method == device_values || r.method == device_match) {
+        const auto device = find_device(project, state.devices, r.parent, r.slot);
+        const auto hosted = static_cast<bool>(device.provider->create_inspector);
+        const auto parameter = r.method == device_match ? device_parameter_index(*device.provider, r.name_arg) : 0;
+        std::ostringstream data;
+        bool ready = true;
+        if (r.method == device_values) {
+            const auto* shown = hosted ? reader.values(*device.provider, device.effective) : nullptr;
+            ready = !hosted || shown;
+            if (ready) write_device_values(data, device, shown ? std::span<const ParameterDisplay>(*shown) : std::span<const ParameterDisplay>{},
+                                           r.offset, r.count, r.device_filter);
+        } else {
+            const auto* found = hosted ? reader.match(*device.provider, device.effective, parameter, r.device_text) : nullptr;
+            ready = !hosted || found;
+            if (ready) write_device_match(data, device, parameter, r.device_text, found);
+        }
+        auto result = ready ? juce::JSON::parse(juce::String::fromUTF8(data.str().c_str())) : object({});
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        result.getDynamicObject()->setProperty("state", ready ? "ready" : "pending");
         return reply(result);
     }
     if (r.method == tracks) {
@@ -2083,6 +2233,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     const auto& owner = grant.client.ticket;
     const bool waiting = file_request && file_request->info.id == r.audio_id && same_ticket(file_request->owner, owner);
     const bool running = running_export && running_export->id == r.audio_id && same_ticket(running_export->owner, owner);
+    const bool converting = running_preset && running_preset->id == r.audio_id && same_ticket(running_preset->owner, owner);
     if (r.method == files_status) {
         if (waiting) return reply(file_receipt("pending", r.audio_id, file_request->info.path, file_request->base));
         if (running) {
@@ -2095,6 +2246,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
             out.setProperty("totalFrames", number(task.total.load(std::memory_order_relaxed)));
             return reply(result);
         }
+        if (converting) return reply(file_receipt("running", r.audio_id, running_preset->path, state.view.revision));
         const auto outcome = std::ranges::find_if(file_outcomes, [&](const RequestOutcome& item) {
             return item.id == r.audio_id && same_ticket(item.owner, owner);
         });
@@ -2105,12 +2257,52 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     if (r.method == files_cancel) {
         if (running) return reply(object({{"cancelled", running_export->task->control.cancel()}}));
         if (waiting) {
-            const bool exporting = file_request->info.exporting;
+            const auto* message = file_words(file_request->info.kind).cancelled;
             file_request.reset();
-            record_outcome(file_outcomes, {r.audio_id, owner, "cancelled", "cancelled",
-                exporting ? "The export was cancelled" : "The save was cancelled", {}});
+            record_outcome(file_outcomes, {r.audio_id, owner, "cancelled", "cancelled", message, {}});
         }
-        return reply(object({{"cancelled", waiting}}));
+        if (converting) {
+            running_preset.reset();
+            record_outcome(file_outcomes, {r.audio_id, owner, "cancelled", "cancelled", "The preset file was cancelled", {}});
+        }
+        return reply(object({{"cancelled", waiting || converting}}));
+    }
+
+    const auto ask = [&](std::unique_ptr<PendingFile> request) {
+        auto result = file_receipt("pending", request->info.id, request->info.path, state.view.revision);
+        result.getDynamicObject()->setProperty("approvalSeconds", static_cast<int>(std::chrono::seconds(approval_window).count()));
+        request->approved = grant.allow_all;
+        file_request = std::move(request);
+        file_deadline = grant_now() + approval_window;
+        return reply(result);
+    };
+    const auto folder = [&] { return state.path.empty() ? file_actions.folder() : state.path.parent_path(); };
+    using Kind = FileRequest::Kind;
+    if (r.method == preset_export || r.method == preset_import) {
+        if (import_request || file_request) throw LiveError{"busy", "Another confirmation is pending"};
+        if (running_preset || state.preset_work.busy()) throw LiveError{"busy", "Another preset file is being read or written"};
+        auto request = std::make_unique<PendingFile>();
+        const bool importing = r.method == preset_import;
+        request->info = {platform::LocalPipe::random_id(), grant.client.label, grant.client.pid,
+                         importing ? Kind::preset_import : Kind::preset_export, 0, {}, {}};
+        request->owner = owner;
+        if (importing) {
+            const auto& asked = r.import_files.front();
+            if (!valid_name(asked.name) || asked.name.size() > max_preset_name_bytes) throw Error(ErrorCode::invalid, "Invalid preset name");
+            request->provider = &preset_file_provider(state.devices, r.device_filter);
+            request->file = std::make_shared<LocalMediaFile>(open_preset_file(*request->provider,
+                std::filesystem::path(std::u8string(asked.path.begin(), asked.path.end()))));
+            request->info.path = request->file->path();
+            request->name = asked.name;
+        } else {
+            const auto preset = state.presets.info(r.preset);
+            request->provider = &preset_file_provider(state.devices, preset.type);
+            request->preset = r.preset;
+            request->name = preset.name;
+            request->info.path = available_output(folder(), output_file_name(r.name_arg, request->provider->preset_files->extension));
+        }
+        request->info.content = "\"" + request->name + "\" for " + std::string(request->provider->name);
+        return ask(std::move(request));
     }
 
     if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
@@ -2123,10 +2315,11 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     }
     if (import_request || file_request) throw LiveError{"busy", "Another confirmation is pending"};
     auto request = std::make_unique<PendingFile>();
-    request->info = {platform::LocalPipe::random_id(), grant.client.label, grant.client.pid, r.method != project_save_as, 0, {}, {}};
+    request->info = {platform::LocalPipe::random_id(), grant.client.label, grant.client.pid,
+                     r.method == project_save_as ? Kind::save : r.method == export_tracks ? Kind::tracks : Kind::wave, 0, {}, {}};
     request->owner = owner;
     request->base = r.base;
-    if (request->info.exporting) {
+    if (r.method != project_save_as) {
         if (file_actions.exporting()) throw LiveError{"busy", "Another export is running"};
         request->project = state.view.project;
         request->config = r.render_config;
@@ -2153,17 +2346,11 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
             request->info.content = describe_track_export(plan, request->options) + ". " + request->info.content;
         }
     }
-    const auto folder = state.path.empty() ? file_actions.folder() : state.path.parent_path();
-    if (request->info.files) {
-        request->info.path = available_folder(folder, output_file_name(r.name_arg, ""));
+    if (request->info.kind == Kind::tracks) {
+        request->info.path = available_folder(folder(), output_file_name(r.name_arg, ""));
         AtomicFolder::target(request->info.path); // Refuses a reserved name before the musician is asked.
-    } else request->info.path = available_output(folder, output_file_name(r.name_arg, request->info.exporting ? ".wav" : ".kj"));
-    auto result = file_receipt("pending", request->info.id, request->info.path, r.base);
-    result.getDynamicObject()->setProperty("approvalSeconds", static_cast<int>(std::chrono::seconds(approval_window).count()));
-    request->approved = grant.allow_all;
-    file_request = std::move(request);
-    file_deadline = grant_now() + approval_window;
-    return reply(result);
+    } else request->info.path = available_output(folder(), output_file_name(r.name_arg, r.method == export_wav ? ".wav" : ".kj"));
+    return ask(std::move(request));
 }
 
 juce::var LiveSession::dispatch_bounce(Request& r, Grant& grant) {

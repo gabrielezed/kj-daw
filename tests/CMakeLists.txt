@@ -10,7 +10,7 @@ add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp
 target_sources(kj-tests PRIVATE unit/device_reuse.cpp)
 target_sources(kj-tests PRIVATE unit/history_steps.cpp)
 target_sources(kj-tests PRIVATE unit/sampler_stereo.cpp unit/sample_attacks.cpp)
-target_sources(kj-tests PRIVATE unit/argument_errors.cpp unit/discovery_ranges.cpp)
+target_sources(kj-tests PRIVATE unit/argument_errors.cpp unit/discovery_ranges.cpp unit/device_values.cpp unit/device_reader.cpp unit/presets.cpp)
 target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
 target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/request_notifications.cpp)
@@ -123,7 +123,8 @@ if(WIN32)
     if(KJ_RECOVERY_PWSH)
         # Compile fault checkpoints into this process only. Shipping library entry points remain identical.
         add_executable(kj-storage-faults integration/storage_faults.cpp
-            ../modules/persistence/persistence.cpp ../modules/persistence/project_storage.cpp)
+            ../modules/persistence/persistence.cpp ../modules/persistence/project_storage.cpp
+            ../modules/persistence/preset_library.cpp)
         kj_configure(kj-storage-faults)
         target_compile_definitions(kj-storage-faults PRIVATE KJ_PERSISTENCE_TEST=1)
         target_include_directories(kj-storage-faults PRIVATE

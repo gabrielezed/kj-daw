@@ -1,5 +1,6 @@
 #include "editor_channel.hpp"
 #include "library.hpp"
+#include <kj/display_text.hpp>
 
 #include <charconv>
 #include <map>
@@ -18,10 +19,14 @@ std::uint64_t unsigned_le(std::span<const std::uint8_t> bytes) {
     return value;
 }
 
-void validate_preset(std::span<const std::uint8_t> data, std::string_view type) {
+void check_preset_header(std::span<const std::uint8_t> data, std::string_view type) {
     if (data.size() < 56 || std::memcmp(data.data(), "VST3", 4) != 0 ||
         juce::String::fromUTF8(reinterpret_cast<const char*>(data.data() + 8), 32).toLowerCase().toStdString() != type.substr(5))
         throw Error(ErrorCode::format, "VST3 preset header or class identity is invalid");
+}
+
+void validate_preset(std::span<const std::uint8_t> data, std::string_view type) {
+    check_preset_header(data, type);
     const auto table = unsigned_le(data.subspan(40, 8));
     if (table < 48 || table > data.size() - 8 || std::memcmp(data.data() + table, "List", 4) != 0)
         throw Error(ErrorCode::format, "VST3 preset chunk table is invalid");
@@ -167,6 +172,19 @@ struct Definition {
         validate_preset(state.opaque.view().subspan(digest_length), scan.type);
     }
 
+    // The digest names the binary that wrote the state. A preset may come from another version of the same class: the
+    // container still has to fit, and the plug-in itself decides whether it restores the content.
+    DeviceState adopt(const DeviceState& state) const {
+        if (state.opaque.size() <= digest_length) throw Error(ErrorCode::format, "The preset holds no plug-in state");
+        std::vector<std::uint8_t> opaque(binary->digest.begin(), binary->digest.end());
+        const auto content = state.opaque.view().subspan(digest_length);
+        opaque.insert(opaque.end(), content.begin(), content.end());
+        auto adopted = state;
+        adopted.opaque = std::move(opaque);
+        validate(adopted);
+        return adopted;
+    }
+
     DeviceState capture(juce::AudioPluginInstance& plugin) const {
         const auto saved = preset(plugin);
         DeviceState state{scan.type, 1};
@@ -184,6 +202,10 @@ struct Definition {
         const auto data = state.opaque.view().subspan(digest_length);
         if (!plugin.getVST3Client()->setPreset({data.data(), data.size()}))
             throw Error(ErrorCode::format, "The VST3 instrument rejected its saved preset");
+        apply_overrides(plugin, state);
+    }
+
+    void apply_overrides(juce::AudioPluginInstance& plugin, const DeviceState& state) const {
         if (state.parameters.empty()) return;
         std::size_t restored = 0;
         for (auto* parameter : plugin.getParameters()) {
@@ -325,6 +347,79 @@ private:
     int fixed_latency{};
     bool reset_pending{};
     bool effect{};
+};
+
+// Reads one state in the plug-in's own words. The instance never plays and is not captured.
+class Inspector final : public DeviceInspector {
+public:
+    Inspector(std::shared_ptr<const Definition> owner, const DeviceState& state)
+        : definition(std::move(owner)), plugin(create(definition->scan.description, {48'000, 256, 2, true})) {
+        plugin->setNonRealtime(true);
+        auto saved = state;
+        saved.parameters.clear();
+        definition->restore(*plugin, saved);
+        // setPreset leaves JUCE's copy of the parameter values as it was. Its own state calls read them again from the
+        // controller, so values that only the preset holds are right too.
+        juce::MemoryBlock current;
+        plugin->getStateInformation(current);
+        plugin->setStateInformation(current.getData(), static_cast<int>(current.getSize()));
+        definition->apply_overrides(*plugin, state);
+        plugin->prepareToPlay(48'000, 256);
+        juce::AudioBuffer<float> scratch(2, 1);
+        scratch.clear();
+        juce::MidiBuffer midi;
+        plugin->processBlock(scratch, midi);
+        for (auto* parameter : plugin->getParameters())
+            if (parameter->isAutomatable() && !parameter->isMetaParameter()) controls.emplace(parameter_id(*parameter), parameter);
+    }
+    ~Inspector() override { plugin->releaseResources(); }
+
+    std::vector<ParameterDisplay> read() override {
+        std::vector<ParameterDisplay> values;
+        values.reserve(definition->metadata.size());
+        for (const auto& field : definition->metadata) {
+            auto& control = find(field);
+            const auto current = control.getValue();
+            if (!std::isfinite(current)) throw Error(ErrorCode::format, "Invalid VST3 parameter value");
+            values.push_back({field.value(std::clamp(current, 0.f, 1.f)), text(control, current),
+                              text(control, control.getDefaultValue()), printable(control.getLabel())});
+        }
+        return values;
+    }
+
+    ParameterMatch match(std::size_t parameter, std::string_view wanted) override {
+        const auto& field = definition->metadata.at(parameter);
+        auto& control = find(field);
+        const auto found = match_display_text({[&](double at) { return text(control, static_cast<float>(at)); },
+            [&](const std::string& value) -> std::optional<double> {
+                const double at = control.getValueForText(juce::String::fromUTF8(value.c_str()));
+                return std::isfinite(at) ? std::optional(at) : std::nullopt;
+            }, printable(control.getLabel()), field.steps}, wanted);
+        return {field.value(static_cast<float>(found.position)), found.text};
+    }
+
+private:
+    juce::AudioProcessorParameter& find(const Parameter& field) const {
+        const auto control = controls.find(field.id);
+        if (control == controls.end()) throw Error(ErrorCode::format, "VST3 parameter metadata changed");
+        return *control->second;
+    }
+    // At most 40 characters, so that any text fits a protocol field.
+    static std::string printable(const juce::String& source) {
+        juce::String result;
+        for (auto at = source.getCharPointer(); !at.isEmpty();) {
+            const auto c = at.getAndAdvance();
+            result += c < 0x20 || (c >= 0x7f && c < 0xa0) ? juce::juce_wchar(' ') : c;
+        }
+        return result.trim().substring(0, 40).toStdString();
+    }
+    static std::string text(const juce::AudioProcessorParameter& control, float value) {
+        return printable(control.getText(value, 64));
+    }
+
+    std::shared_ptr<const Definition> definition;
+    std::unique_ptr<juce::AudioPluginInstance> plugin;
+    std::map<std::string, juce::AudioProcessorParameter*, std::less<>> controls;
 };
 
 namespace presentation = isolation::presentation;
@@ -812,6 +907,39 @@ std::string Host::admit(const ScanEntry& entry) {
 }
 
 namespace {
+// ADR-080: a .vstpreset file holds the bytes that follow the digest in a device state.
+DevicePresetFiles preset_files(std::shared_ptr<const Definition> definition,
+                               std::function<std::unique_ptr<RetainedProcessor>(const DeviceState&, ProcessorSetup)> make) {
+    constexpr ProcessorSetup offline{48'000, 256, 2, true};
+    DevicePresetFiles files{".vstpreset", device_max_opaque - digest_length};
+    files.check = [definition](std::span<const std::uint8_t> header) { check_preset_header(header, definition->scan.type); };
+    files.read = [definition, make, offline](std::span<const std::uint8_t> bytes) {
+        DeviceState state{definition->scan.type, 1};
+        std::vector<std::uint8_t> opaque(definition->binary->digest.begin(), definition->binary->digest.end());
+        opaque.insert(opaque.end(), bytes.begin(), bytes.end());
+        state.opaque = std::move(opaque);
+        validate_device_state(state);
+        definition->validate(state);
+        make(state, offline)->activate(); // The plug-in itself decides whether it takes the content.
+        return state;
+    };
+    files.write = [definition, make, offline](const DeviceState& state) {
+        auto saved = state;
+        if (!state.parameters.empty()) {
+            const auto instance = make(state, offline);
+            instance->activate();
+            // One silent block hands the explicit values to the component, which then saves them.
+            std::array<float, 32> left{}, right{};
+            instance->process({0, {0}, 120'000, 4, 4, false}, {}, left, right);
+            saved = instance->capture();
+        }
+        definition->validate(saved);
+        const auto content = saved.opaque.view().subspan(digest_length);
+        return std::vector<std::uint8_t>(content.begin(), content.end());
+    };
+    return files;
+}
+
 // Verifies the binary and reads the class description. Isolated classes are described by their own process, so
 // this may run on any thread for them. A local reference stays on the message thread.
 std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolated) {
@@ -843,9 +971,13 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolat
     provider.parameters = definition->descriptors;
     provider.post_note_seconds = device_max_tail_seconds;
     provider.validate = [definition](const DeviceState& state) { definition->validate(state); };
+    provider.adopt = [definition](const DeviceState& state) { return definition->adopt(state); };
     if (isolated) {
         provider.create_processor = [definition, validate = provider.validate](const DeviceState& state, ProcessorSetup setup) {
             return isolation::remote_processor(definition->scan, state, setup, definition->descriptors, validate);
+        };
+        provider.create_inspector = [definition, validate = provider.validate](const DeviceState& state) {
+            return isolation::remote_inspector(definition->scan, state, definition->descriptors, validate);
         };
         // Transport requests an owner clear at discontinuities. The owner only queues a flag.
         provider.affinity.clear = true;
@@ -854,8 +986,10 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolat
         provider.create_processor = [definition](const DeviceState& state, ProcessorSetup setup) {
             return std::make_unique<Processor>(definition, state, setup);
         };
+        provider.create_inspector = [definition](const DeviceState& state) { return std::make_unique<Inspector>(definition, state); };
         provider.affinity = {true, true, true, true, true, true};
     }
+    provider.preset_files = preset_files(definition, provider.create_processor);
     provider.sparse_parameters = true;
     provider.initial_state = [definition] { return definition->defaults; };
     return entry_owner;

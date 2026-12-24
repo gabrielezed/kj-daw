@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AudioRenderTask.hpp"
+#include "DeviceReader.hpp"
 #include "WaveExportTask.hpp"
 #include "WorkspaceState.hpp"
 #include <kj/audio_jobs.hpp>
@@ -44,15 +45,17 @@ public:
         std::uint64_t bytes() const;
     };
 
-    // A save or export that a client asked for (ADR-051). The client proposed a file name, KJ chose the folder.
+    // A save or export that a client asked for (ADR-051). The client proposed a file name, KJ chose the folder. A preset
+    // import (ADR-080) names an existing file instead.
     struct FileRequest {
+        enum class Kind { save, wave, tracks, preset_export, preset_import };
         std::string id;
         std::string label;
         std::uint32_t pid{};
-        bool exporting{};           // WAV export, otherwise Save As.
+        Kind kind{};
         std::size_t files{};        // Of an export of separate tracks, whose path is a new folder. Zero for one file.
-        std::filesystem::path path; // Proposed destination. Free when the request arrived.
-        std::string content;        // Section or tick range, sample format and tail of an export.
+        std::filesystem::path path; // Proposed destination, free when the request arrived, or the file to import.
+        std::string content;        // Section or tick range, sample format and tail of an export, or the preset and its device.
     };
 
     // Provided by the workspace. The gateway itself never writes a file.
@@ -109,6 +112,10 @@ private:
         Revision base{};
         std::shared_ptr<WaveExportTask> task;
     };
+    struct RunningPreset {
+        std::string id, owner;
+        std::filesystem::path path;
+    };
     struct Bounce {
         std::string id, owner;
         Revision base{};
@@ -154,6 +161,7 @@ private:
     std::unique_ptr<PendingFile> file_request;
     Clock::time_point file_deadline{};
     std::optional<RunningExport> running_export;
+    std::optional<RunningPreset> running_preset;
     std::deque<RequestOutcome> file_outcomes;
     std::deque<Bounce> bounces;
     std::vector<Grant> grants;
@@ -161,6 +169,7 @@ private:
     std::mutex mailbox_lock;
     std::shared_ptr<Exchange> mailbox;
     AudioJobs audio;
+    DeviceReader reader;
     // Destroy the pipe before the mailbox and job service it can access.
     std::unique_ptr<platform::LocalPipe> pipe;
 
@@ -181,6 +190,7 @@ private:
     // A refused base also says what changed after it, so the client can keep what is still true (ADR-073).
     juce::var refusal(const Request& request, const Error& error) const;
     void cancel_export();
+    void run_preset(PendingFile&, const std::filesystem::path&, bool replace);
     // Records the outcome of an export that the workspace finished.
     void advance_export();
     juce::var dispatch_files(const Request&, const Grant&);

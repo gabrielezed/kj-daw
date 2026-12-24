@@ -1461,6 +1461,8 @@ bool Workspace::verify_production(const juce::File& folder) {
             require(fx_window->getPeer() &&
                     !(fx_window->getPeer()->getStyleFlags() & juce::ComponentPeer::windowAppearsOnTaskbar),
                     "The FX chain window has its own taskbar entry");
+            require(control<juce::TextButton>(fx_chain, "Presets") && control<juce::TextButton>(instrument_editor, "Presets"),
+                    "A device has no preset menu");
             require(image(fx_chain, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
             fx_window.reset();
             {
@@ -3283,7 +3285,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             const auto request = [&](bool exporting, const wchar_t* name) {
                 require(wait([&] { return live.pending_file().has_value(); }, 10s), "Expected a pending save or export");
                 const auto pending = *live.pending_file();
-                require(pending.exporting == exporting && pending.path.filename() == name &&
+                require((pending.kind != LiveSession::FileRequest::Kind::save) == exporting && pending.path.filename() == name &&
                             std::filesystem::equivalent(pending.path.parent_path(), root) && pending.content.empty() != exporting,
                         "Unexpected destination or content in the confirmation");
                 return pending.id;
@@ -4277,11 +4279,14 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
                 timerCallback();
                 if (const auto pending = live.pending(); pending && pending->label == "KJ MCP adapter")
                     live.decide(pending->ticket, true, true);
+                // The client names what the musician refuses.
+                if (const auto file = live.pending_file()) live.decide_file(file->id, file->path.stem() != L"Refused");
                 if (condition()) return;
                 juce::Thread::sleep(5);
             }
             throw std::runtime_error("VST3 desktop test step timed out");
         };
+        live.file_actions.folder = [root = file_path(folder)] { return root; };
         const auto checkpoint = [&](const char* name, auto action) {
             wait([&] { return folder.getChildFile(juce::String(name) + ".request").existsAsFile(); });
             action();

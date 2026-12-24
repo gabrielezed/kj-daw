@@ -80,8 +80,8 @@ TEST_CASE("A request left unanswered alerts once when KJ goes to the background"
 TEST_CASE("Saves and exports alert without file names and open their own review", "[unit][notifications]") {
     FakeNotifier fake;
     RequestNotifications requests(fake);
-    requests.file("save", true, L"Codex", false, L"Song");
-    requests.file("export", true, L"Codex", true, L"Song");
+    requests.file("save", true, L"Codex", L" asks to save a new file of ", L"Song");
+    requests.file("export", true, L"Codex", L" asks to export audio from ", L"Song");
     REQUIRE(fake.shown.size() == 2);
     CHECK(fake.shown[0].second == L"Codex asks to save a new file of Song");
     CHECK(fake.shown[1].second == L"Codex asks to export audio from Song");

@@ -263,6 +263,8 @@ constexpr std::array operations{
         "devices.invoke", "track:trackId operation:string arguments:string"),
     operation<[](Record& r) { return ResetDeviceParameters{entity<TrackId>(r)}; }>(
         "devices.reset-parameters", "track:trackId"),
+    operation<[](Record& r) { return ApplyDevicePreset{entity<TrackId>(r), r.word()}; }>(
+        "devices.apply-preset", "track:trackId preset:digest"),
     operation<[](Record& r) { return RenameAudioAsset{entity<AudioAssetId>(r), r.name()}; }>(
         "assets.rename", "asset:audioAssetId name:string"),
     operation<[](Record& r) {
@@ -360,6 +362,8 @@ constexpr std::array operations{
     operation<[](Record& r) {
         return parameter_value(r, SetInsertParameter{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), {}});
     }>("inserts.set-parameter", "channel:channelId slot:slotId parameter:string value:string"),
+    operation<[](Record& r) { return ApplyInsertPreset{r.integer<std::uint64_t>(), entity<SlotId>(r), r.word()}; }>(
+        "inserts.apply-preset", "channel:channelId slot:slotId preset:digest"),
     // API-010 (ADR-036): provider-declared mutations, named by the operation IDs discovery lists per device type.
     operation<[](Record& r) {
         return InvokeInsertOperation{r.integer<std::uint64_t>(), entity<SlotId>(r), r.name(), r.name()};
@@ -498,6 +502,8 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"example\":\"0,480,60,100;480,480,64,90\"";
         } else if (type == "noteIds" || type == "audioRegionIds") {
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
+        } else if (type == "digest") {
+            out << ",\"pattern\":\"^[0-9a-f]{64}$\",\"query\":\"presets.list\"";
         } else if (type == "string") {
             out << ",\"maxUtf8Bytes\":"
                 << (key == "arguments" ? 160 : operation_name.starts_with("devices.") || operation_name.starts_with("inserts.") ? 96 : 160);
@@ -804,7 +810,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
                          op.name == "tracks.set-audio" || op.name == "tracks.move" || op.name == "clips.split" ||
-                         op.name == "devices.remove-instrument" ||
+                         op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
                          op.name.starts_with("automation.") || op.name.starts_with("markers."))) continue;
@@ -966,29 +972,37 @@ void write_value(std::ostream& stream, const ParameterValue& value) {
 }
 }
 
-void write_device_query(std::ostream& out, const Project& project, const DeviceCatalog& devices, std::uint64_t channel,
-                        std::uint64_t slot, std::string_view id, std::string_view encoded,
-                        const std::function<void(const DeviceOperation&)>& admit) {
+DeviceView find_device(const Project& project, const DeviceCatalog& devices, std::uint64_t channel, std::uint64_t slot) {
     const auto find = [](const auto& list, std::uint64_t value) -> const auto& {
         const auto at = std::ranges::find_if(list, [&](const auto& item) { return item.id.value == value; });
         if (at == list.end()) throw Error(ErrorCode::missing, "The device does not exist");
         return *at;
     };
-    DeviceState state;
-    const InstrumentProvider* provider = nullptr;
+    DeviceView view;
     if (slot == 0) {
-        state = devices.effective(find(project.tracks, channel).instrument);
-        provider = devices.resolve(state);
+        view.stored = find(project.tracks, channel).instrument;
+        view.effective = devices.effective(view.stored);
+        view.provider = devices.resolve(view.effective);
     } else {
         const auto& chain = channel == 0 ? project.master_inserts
             : std::ranges::any_of(project.groups, [&](const auto& group) { return group.id.value == channel; })
             ? find(project.groups, channel).inserts : find(project.tracks, channel).inserts;
         const auto& insert = find(chain, slot);
         if (insert.state.type.empty()) throw Error(ErrorCode::invalid, "This insert has no device parameters");
-        state = devices.effective_effect(insert.state);
-        provider = devices.processor_effect(state.type);
+        view.stored = insert.state;
+        view.effective = devices.effective_effect(view.stored);
+        view.provider = devices.processor_effect(view.effective.type);
     }
-    if (!provider) throw Error(ErrorCode::missing, "The device provider is unavailable");
+    if (!view.provider) throw Error(ErrorCode::missing, "The device provider is unavailable");
+    return view;
+}
+
+void write_device_query(std::ostream& out, const Project& project, const DeviceCatalog& devices, std::uint64_t channel,
+                        std::uint64_t slot, std::string_view id, std::string_view encoded,
+                        const std::function<void(const DeviceOperation&)>& admit) {
+    const auto device = find_device(project, devices, channel, slot);
+    const auto& state = device.effective;
+    const auto* provider = device.provider;
     const auto& operation = provider_operation(*provider, id);
     if (operation.kind != DeviceOperationKind::query)
         throw Error(ErrorCode::invalid, "Mutations run through devices.invoke or inserts.invoke");
@@ -1312,6 +1326,63 @@ void write_device_description(std::ostream& stream, const DeviceCatalog& devices
     stream << '}';
 }
 
+void write_device_values(std::ostream& stream, const DeviceView& device, std::span<const ParameterDisplay> displays,
+                         std::size_t offset, std::size_t limit, std::string_view filter) {
+    if (limit == 0 || limit > device_page_limit) throw Error(ErrorCode::invalid, "Invalid page range");
+    const auto& parameters = device.provider->parameters;
+    if (!displays.empty() && displays.size() != parameters.size())
+        throw Error(ErrorCode::format, "The device described other parameters");
+    std::vector<std::size_t> matching;
+    for (std::size_t i = 0; i < parameters.size(); ++i)
+        if (contains_text(parameters[i].id, filter) || contains_text(parameters[i].label, filter)) matching.push_back(i);
+    if (offset > matching.size()) throw Error(ErrorCode::invalid, "Invalid page range");
+    const auto end = offset + std::min(limit, matching.size() - offset);
+    stream << "{\"deviceType\":" << std::quoted(device.effective.type) << ",\"items\":[";
+    for (auto at = offset; at < end; ++at) {
+        const auto& parameter = parameters[matching[at]];
+        const auto* own = device_value(device.effective, parameter.id);
+        const bool stored = device_value(device.stored, parameter.id) != nullptr;
+        ParameterDisplay shown;
+        if (displays.empty()) {
+            shown.value = own ? *own : parameter.initial;
+            shown.text = parameter_text(parameter, shown.value);
+            shown.default_text = parameter_text(parameter, parameter.initial);
+            shown.unit = parameter.unit;
+        } else shown = displays[matching[at]];
+        stream << (at == offset ? "" : ",") << "{\"id\":" << std::quoted(parameter.id) << ",\"label\":" << std::quoted(parameter.label)
+               << ",\"value\":";
+        write_value(stream, shown.value);
+        stream << ",\"text\":" << std::quoted(shown.text) << ",\"unit\":" << std::quoted(shown.unit) << ",\"defaultText\":"
+               << std::quoted(shown.default_text) << ",\"source\":\""
+               << (stored ? "explicit" : device.provider->sparse_parameters ? "preset" : "default") << "\"}";
+    }
+    stream << "],\"total\":" << matching.size() << ",\"offset\":" << offset << ",\"nextOffset\":";
+    if (end < matching.size()) stream << end;
+    else stream << "null";
+    stream << '}';
+}
+
+std::size_t device_parameter_index(const InstrumentProvider& provider, std::string_view id) {
+    const auto found = std::ranges::find(provider.parameters, id, &ParameterDescriptor::id);
+    if (found == provider.parameters.end()) throw Error(ErrorCode::invalid, "The device has no parameter with this ID");
+    return static_cast<std::size_t>(found - provider.parameters.begin());
+}
+
+void write_device_match(std::ostream& stream, const DeviceView& device, std::size_t index, std::string_view text,
+                        const ParameterMatch* match) {
+    const auto& parameter = device.provider->parameters[index];
+    ParameterMatch found;
+    if (match) found = *match;
+    else {
+        found.value = parameter_from_text(parameter, text);
+        found.text = parameter_text(parameter, found.value);
+    }
+    validate_parameter(parameter, found.value);
+    stream << "{\"parameter\":" << std::quoted(parameter.id) << ",\"value\":";
+    write_value(stream, found.value);
+    stream << ",\"argument\":" << std::quoted(encode_parameter(found.value)) << ",\"text\":" << std::quoted(found.text) << '}';
+}
+
 void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, const DeviceState& original,
                             bool historical, bool include_audio) {
     const auto available = catalog.resolve(original) != nullptr;
@@ -1347,6 +1418,31 @@ void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, 
         stream << '}';
     }
     stream << '}';
+}
+
+void write_preset(std::ostream& out, const PresetInfo& preset, const DeviceCatalog& devices) {
+    const auto* provider = preset.effect ? devices.processor_effect(preset.type) : devices.find(preset.type);
+    out << "{\"id\":\"" << preset.id << "\",\"name\":" << json_quote(preset.name) << ",\"deviceType\":" << json_quote(preset.type)
+        << ",\"kind\":\"" << (preset.effect ? "effect" : "instrument") << "\",\"schema\":" << preset.schema
+        << ",\"createdUnixMs\":" << preset.created << ",\"parameters\":" << preset.parameters
+        << ",\"opaqueBytes\":" << preset.opaque_bytes
+        << ",\"deviceLoaded\":" << (provider ? "true" : "false")
+        << ",\"otherBuild\":" << (provider && provider->fingerprint != preset.build ? "true" : "false") << '}';
+}
+
+void write_preset_page(std::ostream& out, std::span<const PresetInfo> presets, const DeviceCatalog& devices, std::string_view type, std::uint64_t offset, std::size_t limit) {
+    std::uint64_t total{}, written{};
+    out << "{\"items\":[";
+    for (const auto& preset : presets) {
+        if (!type.empty() && preset.type != type) continue;
+        if (total++ < offset || written == limit) continue;
+        if (written++) out << ',';
+        write_preset(out, preset, devices);
+    }
+    out << "],\"total\":" << total << ",\"offset\":" << offset << ",\"nextOffset\":";
+    if (written && offset + written < total) out << offset + written;
+    else out << "null";
+    out << '}';
 }
 
 } // namespace kj

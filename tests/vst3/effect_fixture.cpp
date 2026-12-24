@@ -19,7 +19,10 @@ public:
                 hang = OpenEventW(SYNCHRONIZE, FALSE, (prefix + "Hang").toWideCharPointer());
             }
         }
-        addParameter(gain = new juce::AudioParameterFloat({"gain", 1}, "Gain", 0.0f, 1.0f, 0.5f));
+        // Shows percent but reads a typed text as the bare value, like plug-ins that never implemented the parser.
+        addParameter(gain = new juce::AudioParameterFloat({"gain", 1}, "Gain", {0.0f, 1.0f}, 0.5f,
+            juce::AudioParameterFloatAttributes().withLabel("%").withStringFromValueFunction(
+                [](float value, int) { return juce::String(value * 100.f, 1); })));
     }
 
     ~GainFixture() override {

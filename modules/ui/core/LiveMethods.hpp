@@ -39,9 +39,10 @@ enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, device_describe, device_query, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
+    timing_position, device_describe, device_query, device_values, device_match, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, export_tracks, files_status, files_cancel,
+    preset_save, preset_rename, preset_remove, preset_export, preset_import,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
@@ -51,7 +52,7 @@ enum Method {
 
 inline constexpr std::array scope_names{"project.read", "project.write", "transport.read", "transport.control", "device.read",
     "audio.render", "audio.analyze", "history.read", "history.checkpoint", "history.manage", "history.restore",
-    "assets.import", "project.save", "audio.export"};
+    "assets.import", "project.save", "audio.export", "presets.manage"};
 inline constexpr unsigned every_scope = (1u << scope_names.size()) - 1u;
 inline constexpr unsigned project_read = 1u, project_write = 2u, transport_read = 4u, transport_control = 8u, audio_render_scope = 32u;
 
@@ -112,6 +113,12 @@ inline constexpr struct MethodInfo {
     // API-011: a provider-declared query (ADR-036); slot 0 addresses the track instrument. Operations that
     // read audio also require audio.analyze.
     {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
+    // ADR-078: what a device shows for its current values, and the value behind a text. A plug-in answers in its own
+    // process, so the first reply can be {"state":"pending"}: ask again.
+    {"devices.values", "project.read", "revision channelId slotId offset limit [\"filter\"]", "device_values"},
+    {"devices.value-for-text", "project.read", "revision channelId slotId \"parameter\" \"text\"", "device_value_for_text"},
+    // ADR-079: the user's preset library. devices.apply-preset and inserts.apply-preset use its IDs in a transaction.
+    {"presets.list", "project.read", "revision offset limit [\"type\"]", "presets"},
     {"ui.selection.get", "project.read", "", "selection"},
     // ADR-073: which entities and fields changed after a revision that the client read.
     {"project.changes", "project.read", "since offset limit", "changes"},
@@ -138,6 +145,12 @@ inline constexpr struct MethodInfo {
     {"export.tracks", "audio.export", "baseRevision \"folder name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] before|after|both [trackOrGroupId,...] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim]"},
     {"files.status", "authorized", "requestId"},
     {"files.cancel", "authorized", "requestId"},
+    {"presets.save", "presets.manage", "baseRevision channelId slotId \"name\""},
+    {"presets.rename", "presets.manage", "preset \"name\""},
+    {"presets.remove", "presets.manage", "preset"},
+    // ADR-080: preset files that other hosts read too. The musician confirms each file. Follow it with files.status.
+    {"presets.export", "presets.manage", "preset \"name\""},
+    {"presets.import", "presets.manage", "\"type\" \"path\" \"name\""},
     {"runtime.discover", "authorized", ""},
     {"transport.status", "transport.read", ""},
     {"device.status", "device.read", ""},
@@ -273,6 +286,18 @@ inline juce::Array<var> method_fields(Method method) {
     case changes: return {field("since", "revision"), offset, limit};
     case device_query: return {revision, field("channelId", "id"), field("slotId", "id"),
         field("operation", "string"), field("arguments", "string")};
+    case device_values: return {revision, field("channelId", "id"), field("slotId", "id"), offset, limit, field("filter", "string", true)};
+    case device_match: return {revision, field("channelId", "id"), field("slotId", "id"), field("parameter", "string"), field("text", "string")};
+    case presets_list: return {revision, offset, limit, field("type", "string", true)};
+    case preset_save: return {base, field("channelId", "id"), field("slotId", "id"), field("name", "string")};
+    case preset_rename: return {field("preset", "digest"), field("name", "string")};
+    case preset_remove: return {field("preset", "digest")};
+    case preset_export: {
+        auto name = field("name", "string");
+        name.getDynamicObject()->setProperty("maxUtf8Bytes", int(max_output_name_bytes));
+        return {field("preset", "digest"), name};
+    }
+    case preset_import: return {field("type", "string"), field("path", "string"), field("name", "string")};
     case plan_document: return {base, field("description", "document")};
     case apply_document: return {base, field("step", "string", true), field("description", "document")};
     case preview: return {base, named_batch()};

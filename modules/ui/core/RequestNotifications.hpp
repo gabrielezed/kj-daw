@@ -65,12 +65,13 @@ public:
                 std::to_wstring(count) + (count == 1 ? L" audio file" : L" audio files"));
     }
 
-    // A Save As or an export. The proposed file name and folder stay in KJ.
-    void file(std::string_view id, bool background, std::wstring_view client = {}, bool exporting = false,
+    // A Save As, an export or a preset file. The proposed file name and folder stay in KJ.
+    void file(std::string_view id, bool background, std::wstring_view client = {},
+              std::wstring_view request = L" asks to save a new file of ",
               std::wstring_view project = {}) {
         if (update(files, id, background))
             notifier.show(files.id, notification_name(client, L"A client") +
-                (exporting ? L" asks to export audio from " : L" asks to save a new file of ") +
+                std::wstring(request) +
                 notification_name(project, L"this project"));
     }
 

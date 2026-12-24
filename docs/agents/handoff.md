@@ -1,6 +1,6 @@
 # Handoff
 
-Replace entries when they finish. Keep owner projects, listening archives and identified builds. Every push uploads a `KJ-windows-x64-release` CI artifact.
+Replace finished entries. Keep owner projects, listening archives and builds. Every push uploads a `KJ-windows-x64-release` CI artifact for owner testing.
 
 ## In flight
 
@@ -19,14 +19,15 @@ Replace entries when they finish. Keep owner projects, listening archives and id
 ## Next candidates
 
 - SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
-- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
+- **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
-- **Bug issues** #124, #140, #155, #180, #183 to #186: fixed. Next: Windows owner checks: alerts, MCP tools, tails, slices, large plug-ins (#150).
-- **ROUTE-003** [several sends](../decisions/0076-several-sends-per-track.md) (#153): owner check, then automation.
+- **Bug issues** #124, #140, #155, #180, #183 to #186: fixed; owner checks: alerts, MCP tools, tails, slices, large plug-ins (#150).
+- **#111** [readable values](../decisions/0078-readable-device-values.md), [presets](../decisions/0079-device-presets.md), [files](../decisions/0080-preset-files.md): vendors.
+- **ROUTE-003** [several sends](../decisions/0076-several-sends-per-track.md) (#153): owner check, automation.
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **MIX-008** [Distortion](../engineering/native-distortion.md) (#192): listening, CPU at 8x.
-- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): Next: owner reviews the [panel](../decisions/0068-dedicated-device-panels.md).
+- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
 
 ## Owner checks still open
 

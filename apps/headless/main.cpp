@@ -1,6 +1,7 @@
 #include <kj/api.hpp>
 #include <kj/midi_file.hpp>
 #include <kj/persistence.hpp>
+#include <kj/preset_library.hpp>
 #include <kj/analysis.hpp>
 #include <kj/channel_render.hpp>
 #include <kj/listening.hpp>
@@ -59,6 +60,12 @@ constexpr auto usage =
     "kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]\n"
     "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
+    "kj-headless device-values PROJECT CHANNEL SLOT [FILTER]\n"
+    "kj-headless device-value-for-text PROJECT CHANNEL SLOT PARAMETER TEXT\n"
+    "kj-headless list-presets [DEVICE_TYPE]\n"
+    "kj-headless save-preset PROJECT CHANNEL SLOT NAME\n"
+    "kj-headless rename-preset PRESET_ID NAME\n"
+    "kj-headless remove-preset PRESET_ID\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
@@ -563,13 +570,15 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
 
 int run(const std::vector<std::string>& args) {
     using namespace kj;
-    const auto devices = make_application_devices();
+    auto devices = make_application_devices();
     const auto size = args.size();
     if (size == 0 || (size == 1 && args[0] == "--help")) {
         std::cout << usage;
         return 0;
     }
     const auto& op = args[0];
+    const auto presets = std::make_shared<PresetLibrary>(default_preset_folder());
+    devices.use_presets(presets);
     if (size == 1 && op == "--version") {
         std::cout << "kj-headless " KJ_VERSION "\n";
     } else if (size == 1 && (op == "discover" || op == "discover-production" ||
@@ -632,6 +641,28 @@ int run(const std::vector<std::string>& args) {
         write_device_query(std::cout, load_project(path(args[1])), devices, number(args[2]), insert ? number(args[3]) : 0,
                            args[insert ? 4 : 3], args[insert ? 5 : 4]);
         std::cout << '\n';
+    } else if (op == "device-values" && (size == 4 || size == 5)) {
+        write_device_values(std::cout, find_device(load_project(path(args[1])), devices, number(args[2]), number(args[3])), {}, 0,
+                            device_page_limit, size == 5 ? args[4] : std::string{});
+        std::cout << '\n';
+    } else if (op == "device-value-for-text" && size == 6) {
+        const auto device = find_device(load_project(path(args[1])), devices, number(args[2]), number(args[3]));
+        write_device_match(std::cout, device, device_parameter_index(*device.provider, args[4]), args[5]);
+        std::cout << '\n';
+    } else if (op == "list-presets" && size <= 2) {
+        write_preset_page(std::cout, presets->list(), devices, size == 2 ? args[1] : std::string{}, 0, max_presets);
+        std::cout << '\n';
+    } else if (op == "save-preset" && size == 5) {
+        const auto slot = number(args[3]);
+        const auto device = find_device(load_project(path(args[1])), devices, number(args[2]), slot);
+        write_preset(std::cout, presets->save(args[4], slot != 0, device.effective, device.provider->fingerprint), devices);
+        std::cout << '\n';
+    } else if (op == "rename-preset" && size == 3) {
+        write_preset(std::cout, presets->rename(args[1], args[2]), devices);
+        std::cout << '\n';
+    } else if (op == "remove-preset" && size == 2) {
+        presets->remove(args[1]);
+        std::cout << "removed\n";
     } else if (op == "import-audio" && (size == 4 || (size == 5 && args[4] == "--report"))) {
         ProjectStorage project(path(args[1]));
         auto current = project.open();

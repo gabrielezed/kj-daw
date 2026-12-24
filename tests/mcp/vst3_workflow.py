@@ -40,7 +40,7 @@ async def recovery(args):
             base = baseline["revision"]
             assert baseline["dirty"] and baseline["canUndo"] and not baseline["canRedo"]
 
-            async def tool(name, **kwargs):
+            async def tool(name, /, **kwargs):
                 return await invoke(client, name, session=session, **kwargs)
 
             async def record(phase, instrument=False):
@@ -152,13 +152,13 @@ async def run(args):
                 await anyio.sleep(0.02)
         async with Client(parameters(), mode="legacy", read_timeout_seconds=8) as client:
             scopes = ["project.read", "project.write", "transport.read", "transport.control",
-                      "audio.render", "audio.analyze"]
+                      "audio.render", "audio.analyze", "presets.manage"]
             session = (await invoke(client, "connect", endpoint=endpoint, scopes=scopes))["session"]
             with anyio.fail_after(5):
                 while (await invoke(client, "session_status"))["state"] != "authorized":
                     await anyio.sleep(0.01)
 
-            async def tool(name, **kwargs):
+            async def tool(name, /, **kwargs):
                 return await invoke(client, name, session=session, **kwargs)
 
             async def step(name):
@@ -212,6 +212,84 @@ async def run(args):
                 op("devices.assign-instrument", track=track, type=instrument["id"]),
                 op("devices.set-parameter", track=track, parameter=level, value="f:0.2"),
             ])
+            # ADR-078: current values in the plug-in's words, and the argument behind a text.
+            values = await tool("query", kind="device_values", base=assigned["revision"], channel=track, filter="level")
+            assert values["state"] == "ready" and values["total"] == 1, values
+            shown = values["items"][0]
+            assert shown["source"] == "explicit" and abs(shown["value"] - 0.2) < 0.001 and abs(float(shown["text"]) - 0.2) < 0.001, shown
+            page = await tool("query", kind="device_values", base=assigned["revision"], channel=track)
+            assert page["total"] == 2048 and page["nextOffset"] == 128, page["total"]
+            assert {row["source"] for row in page["items"]} == {"explicit", "preset"}
+            wanted = dict(kind="device_value_for_text", base=assigned["revision"], channel=track, parameter=level)
+            found = await tool("query", text="0.4", **wanted)
+            assert abs(found["value"] - 0.4) < 0.001 and found["argument"].startswith("f:0."), found
+            await tool("query", text="7 dB", error="invalid", **wanted)
+            # ADR-079: a preset holds the whole plug-in state and applies as one undoable edit.
+            async def level_now(revision):
+                return (await tool("query", kind="device_values", base=revision, channel=track, filter="level"))["items"][0]["value"]
+
+            quiet = await tool("presets_save", base=assigned["revision"], channel=track, slot="0", name="Quiet")
+            assert quiet["deviceType"] == instrument["id"] and quiet["deviceLoaded"] and not quiet["otherBuild"], quiet
+            assert quiet["opaqueBytes"] > 64, quiet
+            await tool("presets_save", base=assigned["revision"], channel=track, slot="0", name="Quiet", error="conflict")
+            louder = await tool("commit_transaction", base=assigned["revision"], operations=[
+                op("devices.set-parameter", track=track, parameter=level, value="f:0.6")])
+            recall = [op("devices.apply-preset", track=track, preset=quiet["id"])]
+            await tool("preview_transaction", base=louder["revision"], operations=recall)
+            recalled = await tool("commit_transaction", base=louder["revision"], operations=recall)
+            assert abs(await level_now(recalled["revision"]) - 0.2) < 0.001
+            back = await tool("undo", base=recalled["revision"])
+            assert abs(await level_now(back["revision"]) - 0.6) < 0.001
+            # ADR-080: the file that other hosts read, out of the library and back.
+            async def followed(tool_name, /, **kwargs):
+                reply = await client.call_tool("kj_" + tool_name, {"session": session, **kwargs})
+                with anyio.fail_after(30):
+                    while not reply.is_error and reply.structured_content["state"] == "running":
+                        await anyio.sleep(0.05)
+                        reply = await client.call_tool("kj_files_status", {
+                            "session": session, "request_id": reply.structured_content["requestId"]})
+                return reply.structured_content
+
+            written = await followed("presets_export", preset=quiet["id"], name="Quiet")
+            assert written.get("state") == "completed", written
+            file = Path(written["path"])
+            content = file.read_bytes()
+            assert file.parent.samefile(directory) and file.name == "Quiet.vstpreset" and content[:4] == b"VST3", written
+            await tool("presets_export", preset=quiet["id"], name="Refused", error="export_denied")
+            assert not (directory / "Refused.vstpreset").exists()
+            taken = await followed("presets_export", preset=quiet["id"], name="Quiet")
+            assert taken["fileName"] == "Quiet 2.vstpreset", taken
+            result = await followed("presets_import", type=instrument["id"], path=str(file), name="From a file")
+            assert result.get("state") == "completed", result
+            imported = result["preset"]
+            assert imported["deviceType"] == instrument["id"] and imported["parameters"] == 0 and not imported["otherBuild"], imported
+            loaded = await tool("commit_transaction", base=back["revision"], operations=[
+                op("devices.apply-preset", track=track, preset=imported["id"])])
+            assert abs(await level_now(loaded["revision"]) - 0.2) < 0.001
+            back = await tool("undo", base=loaded["revision"])
+            assert abs(await level_now(back["revision"]) - 0.6) < 0.001
+            for name, data, error in (("class", content[:8] + b"0" * 32 + content[40:], "format"), ("empty", b"", "format"),
+                                      ("cut", content[:-8], "format"), ("large", content + bytes(256 * 1024), "limit")):
+                broken = file.with_name(f"{name}.vstpreset")
+                broken.write_bytes(data)
+                refused = await followed("presets_import", type=instrument["id"], path=str(broken), name=name)
+                assert refused.get("error", {}).get("code") == error, (name, refused)
+            await tool("presets_import", type=instrument["id"], path=str(directory / "bundle-path.txt"), name="Text", error="format")
+            assert (await client.call_tool("kj_session_status", {"refresh": True})).structured_content["revision"] == back["revision"]
+            assert len((await tool("query", kind="presets", base=back["revision"]))["items"]) == 2
+            await tool("presets_remove", preset=imported["id"])
+            again = await tool("redo", base=back["revision"])
+            assert abs(await level_now(again["revision"]) - 0.2) < 0.001
+            # The file holds its values inside the plug-in state. The library preset still has the explicit one.
+            again = await tool("commit_transaction", base=again["revision"], operations=recall)
+            assert abs(await level_now(again["revision"]) - 0.2) < 0.001
+            renamed = await tool("presets_rename", preset=quiet["id"], name="Quieter")
+            listed = await tool("query", kind="presets", base=again["revision"], type=instrument["id"])
+            assert [(p["id"], p["name"]) for p in listed["items"]] == [(renamed["id"], "Quieter")], listed
+            await tool("presets_remove", preset=quiet["id"])
+            await tool("commit_transaction", base=again["revision"], operations=recall, error="missing")
+            assert not (await tool("query", kind="presets", base=again["revision"]))["items"]
+            assigned = again
             macros = [p["id"] for p in instrument["parameters"] if p["label"].startswith("Macro ")]
             for offset in range(0, 511, 64):
                 assigned = await tool("commit_transaction", base=assigned["revision"], operations=[
@@ -299,6 +377,8 @@ async def run(args):
             assert int(saved_revision) == int(unrelated["revision"]) + 1
             saved_device = (await tool("query", kind="devices", base=saved_revision))["items"][0]["instrument"]
             assert not saved_device["parameters"], saved_device
+            preset = (await tool("query", kind="device_values", base=saved_revision, channel=track, filter="level"))["items"][0]
+            assert preset["source"] == "preset" and abs(preset["value"] - 0.75) < 0.001, preset
             saved = await measure(await tool("render_audio", base=saved_revision, profile="production-stereo"))
             assert abs(saved[0]["measurements"]["peakLinear"] - 0.75) < 0.001, saved
             (directory / "results.json").write_text(json.dumps(

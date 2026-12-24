@@ -126,6 +126,10 @@ std::optional<ParameterQuantity> decode_quantity(std::string_view); // Empty whe
 // The value of a quantity in the descriptor's unit. Accepts any letter case, kHz for Hz, s for ms and dB
 // for dBFS or dBTP; rejects other units and values out of range.
 ParameterValue resolve_quantity(const ParameterDescriptor&, const ParameterQuantity&);
+// A value in words for a provider that states its units: "120 Hz", "On" or the label of a choice.
+std::string parameter_text(const ParameterDescriptor&, const ParameterValue&);
+// The value that such a text means. A number may omit the unit.
+ParameterValue parameter_from_text(const ParameterDescriptor&, std::string_view);
 // Position 0 to 1 of a value within a range, and back. Values outside the range extrapolate.
 double scale_position(ParameterScale, double minimum, double maximum, double value) noexcept;
 double scale_value(ParameterScale, double minimum, double maximum, double position) noexcept;
@@ -469,6 +473,35 @@ struct RetainedProcessor {
     virtual DeviceState capture() const = 0; // Quiescent owner only.
 };
 
+// ADR-078: what a hosted device shows for one parameter of a state.
+struct ParameterDisplay {
+    ParameterValue value;
+    std::string text, default_text, unit; // Valid names, or empty when the device gives nothing usable.
+};
+struct ParameterMatch {
+    ParameterValue value;
+    std::string text; // What the device shows for that value.
+};
+// Reads one state of a device whose values only its own code can put in words. Every call can block for seconds, so
+// callers use a worker thread. A failure of the device throws, and the inspector is then of no further use, except
+// for `invalid`, which only refuses the text.
+struct DeviceInspector {
+    virtual ~DeviceInspector() = default;
+    virtual std::vector<ParameterDisplay> read() = 0; // In the order of the provider's parameters.
+    virtual ParameterMatch match(std::size_t parameter, std::string_view text) = 0;
+};
+
+// ADR-080: the preset files that a kind of plug-in shares with other hosts. `read` and `write` can start a process and run
+// on a worker thread. Both throw when the plug-in does not take the content.
+struct DevicePresetFiles {
+    static constexpr std::size_t header_bytes = 64;
+    std::string_view extension; // With its dot.
+    std::size_t max_bytes{};
+    std::function<void(std::span<const std::uint8_t>)> check{}; // Throws when the first bytes belong to another format or device.
+    std::function<DeviceState(std::span<const std::uint8_t>)> read{};
+    std::function<std::vector<std::uint8_t>(const DeviceState&)> write{}; // Explicit values become part of the content.
+};
+
 // API-010 (ADR-036): provider-defined operations, published in discovery and invoked generically.
 // A mutation returns a new state of the same device and runs inside a transaction; a query reads the
 // device state and its bound audio and returns typed results. Both are pure and bounded: no I/O,
@@ -557,6 +590,13 @@ struct InstrumentProvider {
     // ADR-072: the identifier that a parameter of an older state has now, for its automation lanes, or the same one. Required
     // when a migration renames an automatable parameter. `migrate_automation` still receives the old one.
     std::string_view (*migrate_parameter)(const DeviceState& written, std::string_view parameter){};
+    // ADR-078: set when the parameter descriptors do not say what the values mean, as with hosted plug-ins. The state is an
+    // effective one. Without it, clients read the values and units of the descriptors.
+    std::function<std::unique_ptr<DeviceInspector>(const DeviceState&)> create_inspector{};
+    // ADR-079: makes a preset that another build of the same device wrote usable with this one, or throws. Projects never
+    // use it: they keep asking for the exact build. Unset when states do not depend on the build.
+    std::function<DeviceState(const DeviceState&)> adopt{};
+    std::optional<DevicePresetFiles> preset_files{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,
@@ -597,6 +637,31 @@ struct EffectProvider {
     StereoKernel checked_kernel(int value) const;
 };
 
+// ADR-079: a named device state in the user's library, for every project. `state` names no project audio.
+struct DevicePreset {
+    std::string id, name;
+    bool effect{};
+    DeviceState state{};
+    std::string build{}; // InstrumentProvider::fingerprint when the preset was saved.
+};
+struct PresetInfo {
+    std::string id, name, type; // The device type the preset belongs to.
+    bool effect{};
+    unsigned schema{};
+    std::int64_t created{}; // Milliseconds since the Unix epoch, UTC.
+    std::size_t parameters{}, opaque_bytes{};
+    std::string build{}; // InstrumentProvider::fingerprint when the preset was saved, empty for native devices.
+    bool operator==(const PresetInfo&) const = default;
+};
+
+bool valid_preset_id(std::string_view) noexcept; // 64 lowercase hexadecimal digits.
+
+class DevicePresets {
+public:
+    virtual ~DevicePresets() = default;
+    virtual DevicePreset find(std::string_view id) const = 0; // Throws `missing` when the library has no such preset.
+};
+
 class DeviceCatalog {
 public:
     DeviceCatalog() = default;
@@ -634,6 +699,9 @@ public:
     DeviceState effective(const DeviceState&, Check = Check::complete) const;
     const ParameterDescriptor& parameter(const DeviceState&, std::string_view id) const;
     const AudioBindingDescriptor& audio_binding(const DeviceState&, std::string_view id) const;
+    // Where edits look up presets. Without a library every preset is missing.
+    void use_presets(std::shared_ptr<const DevicePresets>);
+    DevicePreset preset(std::string_view id) const;
     const HistoricalInstrument& historical() const noexcept { return historical_; }
     std::string_view default_type() const noexcept { return default_; }
 
@@ -646,6 +714,7 @@ private:
     std::vector<std::shared_ptr<const InstrumentProvider>> owned_effects_;
     std::string default_;
     HistoricalInstrument historical_;
+    std::shared_ptr<const DevicePresets> presets_;
 };
 
 inline const DeviceCatalog empty_device_catalog;
