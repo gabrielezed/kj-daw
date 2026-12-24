@@ -123,7 +123,7 @@ TEST_CASE("Values of a hosted effect come from its inspector and name their sour
     std::ostringstream page;
     write_device_values(page, device, displays, 0, 2, "BAND 1");
     // MSVC does not accept these raw strings inside a macro.
-    const std::string_view expected =
+    const std::string expected =
         R"({"deviceType":"test.hosted","items":[{"id":"p1","label":"Band 1 Frequency","value":0.25,"text":"120 \"Hz\"","unit":"Hz","defaultText":"1.00 kHz","source":"explicit"},)"
         R"({"id":"p2","label":"Band 1 Gain","value":0.75,"text":"+6.0","unit":"dB","defaultText":"0.0","source":"preset"}],"total":2,"offset":0,"nextOffset":null})";
     CHECK(page.str() == expected);
@@ -136,7 +136,7 @@ TEST_CASE("Values of a hosted effect come from its inspector and name their sour
     const ParameterMatch match{.125, "60 Hz"};
     std::ostringstream found;
     write_device_match(found, device, 0, "60 hz", &match);
-    const std::string_view matched = R"({"parameter":"p1","value":0.125,"argument":"f:0.125","text":"60 Hz"})";
+    const std::string matched = R"({"parameter":"p1","value":0.125,"argument":"f:0.125","text":"60 Hz"})";
     CHECK(found.str() == matched);
     const ParameterMatch outside{1.5, "?"};
     CHECK_THROWS_AS(write_device_match(found, device, 0, "x", &outside), Error);
