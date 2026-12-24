@@ -123,7 +123,8 @@ if(WIN32)
     if(KJ_RECOVERY_PWSH)
         # Compile fault checkpoints into this process only. Shipping library entry points remain identical.
         add_executable(kj-storage-faults integration/storage_faults.cpp
-            ../modules/persistence/persistence.cpp ../modules/persistence/project_storage.cpp)
+            ../modules/persistence/persistence.cpp ../modules/persistence/project_storage.cpp
+            ../modules/persistence/preset_library.cpp)
         kj_configure(kj-storage-faults)
         target_compile_definitions(kj-storage-faults PRIVATE KJ_PERSISTENCE_TEST=1)
         target_include_directories(kj-storage-faults PRIVATE
