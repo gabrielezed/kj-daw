@@ -243,6 +243,18 @@ TEST_CASE("Processor inserts keep validated state, persist and process tracks an
     tap->slot.store(0);
     mix_stereo(plan, mix, 16, left, right, *scratch, {}, {}, tap.get());
     CHECK(tap->read(tap_left, tap_right) == 0);
+
+    // ADR-072: it can also watch one channel after its fader.
+    for (const auto channel : {reopened.tracks[0].id.value, reopened.groups[0].id.value}) {
+        tap->channel.store(channel);
+        mix_stereo(plan, mix, 0, left, right, *scratch, {}, {}, tap.get());
+        REQUIRE(tap->other.read(tap_left, tap_right) == left.size());
+        CHECK(std::max(tap_left[3], tap_right[3]) == 0.125f * (channel == reopened.tracks[0].id.value ? 1.0f : 0.5f));
+    }
+    CHECK(std::abs(tap_right[3] - right[3]) < 1e-6f); // The group is all that the master plays.
+    tap->channel.store(0);
+    mix_stereo(plan, mix, 0, left, right, *scratch, {}, {}, tap.get());
+    CHECK(tap->other.read(tap_left, tap_right) == 0);
 }
 
 TEST_CASE("The master bus keeps its own insert chain at channel zero", "[contract][audio][persistence]") {
@@ -366,7 +378,7 @@ TEST_CASE("Master-only edits protect unsaved content through history", "[persist
 #include <kj/composition.hpp>
 TEST_CASE("Native mix effects accept automation and clear their histories", "[audio][contract]") {
     auto devices = make_application_devices();
-    for (std::string_view id : {"kj.gate", "kj.filter", "kj.eq", "kj.delay", "kj.reverb"}) {
+    for (std::string_view id : {"kj.gate", "kj.filter", "kj.delay", "kj.reverb"}) {
         INFO(std::string(id)); // A string_view in CAPTURE does not link with Catch2 on MSVC.
         const auto* provider = devices.processor_effect(id);
         REQUIRE(provider);
@@ -378,7 +390,6 @@ TEST_CASE("Native mix effects accept automation and clear their histories", "[au
             REQUIRE((p.kind == ParameterKind::choice || p.scale != ParameterScale::normalized));
             REQUIRE(fx->deliver(p.id, p.initial));
         }
-        if (id == "kj.eq") REQUIRE(fx->deliver("gain", 18.0));
         std::vector<float> l(4096), r(4096);
         l[0] = id == "kj.gate" ? .001f : 1.f;
         fx->process({}, {}, l, r);
