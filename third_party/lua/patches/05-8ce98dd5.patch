@@ -1,0 +1,64 @@
+Upstream: https://github.com/lua/lua/commit/8ce98dd536e4cdf964048ec809c354c90c6421a4
+Date: 2026-11-23
+Subject: 'callclosemethod' was pushing LUA_VEMPTY on the stack
+
+
+diff --git a/lfunc.c b/lfunc.c
+index 8c7fa22c..2478b2bd 100644
+--- a/lfunc.c
++++ b/lfunc.c
+@@ -108,7 +108,9 @@ static void callclosemethod (lua_State *L, TValue *obj, TValue *err, int yy) {
+   StkId top = L->top.p;
+   StkId func = top;
+   const TValue *tm = luaT_gettmbyobj(L, obj, TM_CLOSE);
+-  setobj2s(L, top++, tm);  /* will call metamethod... */
++  if (notm(tm))
++    tm = &G(L)->nilvalue;  /* (will raise a call error later) */
++  setobj2s(L, top++, tm);  /* prepare to call metamethod... */
+   setobj2s(L, top++, obj);  /* with 'self' as the 1st argument */
+   if (err != NULL)  /* if there was an error... */
+     setobj2s(L, top++, err);  /* then error object will be 2nd argument */
+@@ -126,7 +128,7 @@ static void callclosemethod (lua_State *L, TValue *obj, TValue *err, int yy) {
+ */
+ static void checkclosemth (lua_State *L, StkId level) {
+   const TValue *tm = luaT_gettmbyobj(L, s2v(level), TM_CLOSE);
+-  if (ttisnil(tm)) {  /* no metamethod? */
++  if (l_unlikely(notm(tm))) {  /* no metamethod? */
+     int idx = cast_int(level - L->ci->func.p);  /* variable index */
+     const char *vname = luaG_findlocal(L, L->ci, idx, NULL);
+     if (vname == NULL) vname = "?";
+diff --git a/ltm.c b/ltm.c
+index cfe90e30..3de2de6c 100644
+--- a/ltm.c
++++ b/ltm.c
+@@ -57,7 +57,7 @@ void luaT_init (lua_State *L) {
+ ** function to be used with macro "fasttm": optimized for absence of
+ ** tag methods
+ */
+-const TValue *luaT_gettm (Table *events, TMS event, TString *ename) {
++const TValue *luaT_gettm_ (Table *events, TMS event, TString *ename) {
+   const TValue *tm = luaH_Hgetshortstr(events, ename);
+   lua_assert(event <= TM_EQ);
+   if (notm(tm)) {  /* no tag method? */
+diff --git a/ltm.h b/ltm.h
+index afc7ad00..04ceb126 100644
+--- a/ltm.h
++++ b/ltm.h
+@@ -63,7 +63,7 @@ typedef enum {
+ #define checknoTM(mt,e)	((mt) == NULL || (mt)->flags & (1u<<(e)))
+ 
+ #define gfasttm(g,mt,e)  \
+-  (checknoTM(mt, e) ? NULL : luaT_gettm(mt, e, (g)->tmname[e]))
++  (checknoTM(mt, e) ? NULL : luaT_gettm_(mt, e, (g)->tmname[e]))
+ 
+ #define fasttm(l,mt,e)	gfasttm(G(l), mt, e)
+ 
+@@ -74,7 +74,7 @@ LUAI_DDEC(const char *const luaT_typenames_[LUA_TOTALTYPES];)
+ 
+ LUAI_FUNC const char *luaT_objtypename (lua_State *L, const TValue *o);
+ 
+-LUAI_FUNC const TValue *luaT_gettm (Table *events, TMS event, TString *ename);
++LUAI_FUNC const TValue *luaT_gettm_ (Table *events, TMS event, TString *ename);
+ LUAI_FUNC const TValue *luaT_gettmbyobj (lua_State *L, const TValue *o,
+                                                        TMS event);
+ LUAI_FUNC void luaT_init (lua_State *L);

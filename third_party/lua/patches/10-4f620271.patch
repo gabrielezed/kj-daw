@@ -1,0 +1,119 @@
+Upstream: https://github.com/lua/lua/commit/4f620271f62bd0ef7e296442ec8917c44b3f93e1
+Date: 2026-12-04
+Subject: Bug: Coroutine cannot close itself unrestrictedly
+
+
+diff --git a/lcorolib.c b/lcorolib.c
+index 976ac638..eb30bf4d 100644
+--- a/lcorolib.c
++++ b/lcorolib.c
+@@ -78,8 +78,7 @@ static int luaB_auxwrap (lua_State *L) {
+     int stat = lua_status(co);
+     if (stat != LUA_OK && stat != LUA_YIELD) {  /* error in the coroutine? */
+       stat = lua_closethread(co, L);  /* close its tbc variables */
+-      if (stat == LUA_OK)
+-        return 0;  /* nothing to return */
++      lua_assert(stat != LUA_OK);
+       lua_xmove(co, L, 1);  /* move error message to the caller */
+     }
+     if (stat != LUA_ERRMEM &&  /* not a memory error and ... */
+diff --git a/ldo.c b/ldo.c
+index 8fe77d20..90a43f45 100644
+--- a/ldo.c
++++ b/ldo.c
+@@ -78,18 +78,8 @@ typedef struct lua_longjmp {
+ /* C++ exceptions */
+ #define LUAI_THROW(L,c)		throw(c)
+ 
+-static void LUAI_TRY (lua_State *L, lua_longjmp *c, Pfunc f, void *ud) {
+-  try {
+-    f(L, ud);  /* call function protected */
+-  }
+-  catch (lua_longjmp *c1) { /* Lua error */
+-    if (c1 != c)  /* not the correct level? */
+-      throw;  /* rethrow to upper level */
+-  }
+-  catch (...) {  /* non-Lua exception */
+-    c->status = -1;  /* create some error code */
+-  }
+-}
++#define LUAI_TRY(L,c,f,ud) \
++    try { (f)(L, ud); } catch(...) { if ((c)->status == 0) (c)->status = -1; }
+ 
+ 
+ #elif defined(LUA_USE_POSIX)				/* }{ */
+@@ -147,16 +137,6 @@ l_noret luaD_throw (lua_State *L, TStatus errcode) {
+ }
+ 
+ 
+-l_noret luaD_throwbaselevel (lua_State *L, TStatus errcode) {
+-  if (L->errorJmp) {
+-    /* unroll error entries up to the first level */
+-    while (L->errorJmp->previous != NULL)
+-      L->errorJmp = L->errorJmp->previous;
+-  }
+-  luaD_throw(L, errcode);
+-}
+-
+-
+ TStatus luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud) {
+   l_uint32 oldnCcalls = L->nCcalls;
+   lua_longjmp lj;
+diff --git a/ldo.h b/ldo.h
+index 85a00e38..3dd22ea6 100644
+--- a/ldo.h
++++ b/ldo.h
+@@ -92,7 +92,6 @@ LUAI_FUNC int luaD_checkminstack (lua_State *L);
+ LUAI_FUNC void luaD_anchorobj (lua_State *L, Table *anchor, GCObject *obj);
+ 
+ LUAI_FUNC l_noret luaD_throw (lua_State *L, TStatus errcode);
+-LUAI_FUNC l_noret luaD_throwbaselevel (lua_State *L, TStatus errcode);
+ LUAI_FUNC TStatus luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud);
+ 
+ #endif
+diff --git a/lstate.c b/lstate.c
+index 722e860d..397d283c 100644
+--- a/lstate.c
++++ b/lstate.c
+@@ -326,31 +326,19 @@ TStatus luaE_resetthread (lua_State *L, TStatus status) {
+ }
+ 
+ 
+-/*
+-** Auxiliary function to call luaE_resetthread in protected mode.
+-** That function closes all tbc variables in protected mode, so the
+-** only possible "error" is when a tbc variable closes the thread being
+-** closed and therefore calls 'luaD_throwbaselevel'; in that case,
+-** control goes directly back to the first call to lua_closethread (not
+-** to the second), to properly return it.
+-*/
+-static void resetthread_aux (lua_State *L, void *ud) {
+-  TStatus status = *cast(TStatus*, ud);
+-  status = luaE_resetthread(L, status);
+-  if (status != LUA_OK)
+-    luaD_throw(L, status);
+-}
+-
+-
+ LUA_API int lua_closethread (lua_State *L, lua_State *from) {
+   TStatus status;
+   lua_lock(L);
+-  L->nCcalls = (from) ? getCcalls(from) : 0;
+-  status = luaD_rawrunprotected(L, resetthread_aux, &L->status);
+-  /* stack has error message iff there was an error */
+-  lua_assert(L->top.p == L->stack.p + (status == LUA_OK ? 1 : 2));
+-  if (L == from)  /* closing itself? */
+-    luaD_throwbaselevel(L, status);
++  if (L != from) {  /* closing another coroutine? */
++    L->nCcalls = (from) ? getCcalls(from) : 0;
++    status = luaE_resetthread(L, L->status);
++  }
++  else {  /* closing itself */
++    if (!yieldable(L))
++      luaG_runerror(L, "cannot close self when non-yieldable");
++    status = luaE_resetthread(L, L->status);
++    luaD_throw(L, status);  /* jump back to 'resume' */
++  }
+   lua_unlock(L);
+   return APIstatus(status);
+ }

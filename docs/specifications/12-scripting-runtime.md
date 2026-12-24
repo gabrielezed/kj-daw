@@ -1,6 +1,6 @@
 # Scripting runtime
 
-**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. Nothing here is implemented, and development has not been scheduled.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
+**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. The owner started development on December 24, 2026. Implemented: S1. No KJ client can run a script yet.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
 
 A client sends one Lua program. KJ runs it in an isolated process against a private candidate of the open project, then previews or commits the result as one undo step. The script uses the operations and queries that already exist. It is a real programming language, never a catalogue of genre generators or macros.
 
@@ -42,7 +42,7 @@ Raising the limits would fix two rows. A script fixes all five, and works in cli
 | D6 | **No new permission scope and no second approval.** A run has exactly the grant of its caller | A script can do nothing that the same client could not do call by call |
 | D7 | **One MCP tool**, `kj_run_script` | Small tool list. Details stay in discovery |
 
-S1 records D1 and D2 in a decision record that replaces the scripting part of [ADR-005](../decisions/0005-scripting-and-mcp.md). S4 records D6, because [ADR-008](../decisions/0008-authorized-local-session-access.md) says that a grant carries no script authority.
+[ADR-081](../decisions/0081-lua-script-process.md) records D1 and D2. S4 records D6, because [ADR-008](../decisions/0008-authorized-local-session-access.md) says that a grant carries no script authority.
 
 ## 4. Runtime choice
 
@@ -60,7 +60,7 @@ Speed does not decide: all three finish realistic work in milliseconds. Luau has
 
 Consequences of 5.5 for script authors: a loop variable is constant, so `for i = 1, 3 do i = i + 1 end` does not compile. The compiler message says so.
 
-Upstream lists [12 known bugs for 5.5.1](https://lua.org/bugs.html). At least three can corrupt memory. S1 carries the upstream fixes as separate patches, lists them in the third-party notices, and drops them when a release includes them. Pin version and SHA-256 as for Catch2. Lua is MIT licensed, which is compatible with AGPLv3. JavaScript and Python were not measured, because the owner settled the language.
+Upstream lists [12 known bugs for 5.5.1](https://lua.org/bugs.html). At least three can corrupt memory. S1 carries the upstream fixes that apply as separate patches, lists them in the third-party notices, and drops them when a release includes them. Pin version and SHA-256 as for Catch2. Lua is MIT licensed, which is compatible with AGPLv3. JavaScript and Python were not measured, because the owner settled the language.
 
 ## 5. Architecture
 
@@ -76,9 +76,9 @@ Upstream lists [12 known bugs for 5.5.1](https://lua.org/bugs.html). At least th
                             preview receipt | candidate render | Session::commit
 ```
 
-- A new `scripting` module holds `ScriptRun`, the frame codec and the binding tables. It depends on `api` and `commands`. Those modules never depend on scripting.
+- A new `scripting` module holds `ScriptRun` and the binding tables. It depends on `api` and `commands`. The frame codec is its own `script_protocol` module, because both ends use it. Those modules never depend on scripting.
 - A new `script-host` application builds `kj-script`: Lua, the frame codec and nothing else. It has no JUCE, no project code and no provider code. It ships beside `KJ.exe`, and KJ starts it by absolute path.
-- The audio callback is untouched. A run uses one KJ worker thread and one child process.
+- The audio callback is untouched. A run uses one KJ worker thread, one child process and a watchdog thread that sleeps until a deadline.
 - KJ treats the child as hostile. It checks frame size, types, ranges and call order again, and answers one call at a time. A malformed frame ends the run.
 
 ### 5.1 Candidate

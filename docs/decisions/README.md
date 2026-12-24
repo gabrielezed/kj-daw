@@ -6,7 +6,7 @@
 | [ADR-002](0002-model-time-and-identity.md) | Canonical model, time, IDs and module ownership | Baseline accepted |
 | [ADR-003](0003-commands-transactions-and-persistence.md) | Command architecture, transactions and persistence | Baseline accepted |
 | [ADR-004](0004-audio-and-plugin-boundaries.md) | Audio domain, scheduler and plugin hosting | Reference accepted; host proposal |
-| [ADR-005](0005-scripting-and-mcp.md) | Runtime isolation and MCP | Scripting proposal. MCP part superseded by ADR-045 |
+| [ADR-005](0005-scripting-and-mcp.md) | Runtime isolation and MCP | Superseded: scripting by ADR-081, MCP by ADR-045 |
 | [ADR-006](0006-agpl-licensing.md) | KJ license and JUCE open-source licensing option | Owner approved |
 | [ADR-007](0007-desktop-workspace-and-playback.md) | JUCE workspace, transaction routing and playback bridge | Implemented for MIDI |
 | [ADR-008](0008-authorized-local-session-access.md) | Same-session control, Windows IPC and scoped grants | Implemented for Windows |
@@ -80,6 +80,7 @@
 | [ADR-078](0078-readable-device-values.md) | Current device values in the device's own words, and the value behind a text | Proposed, implemented, #111 |
 | [ADR-079](0079-device-presets.md) | Presets of any device in a library of the user | Proposed, implemented, #111 |
 | [ADR-080](0080-preset-files.md) | Preset files that other hosts read | Proposed, implemented, #111 |
+| [ADR-081](0081-lua-script-process.md) | Lua 5.5 in one process per run, frame protocol and time limits | Accepted, package S1 of #133 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

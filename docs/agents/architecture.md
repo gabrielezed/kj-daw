@@ -11,12 +11,15 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | project | device_contracts | Canonical value model, ownership and structural invariants |
 | commands | project, Threads | Serialized edits, base revisions, snapshots and bounded history |
 | api | commands, compatibility | Descriptor-backed discovery and versioned text batch and legacy alias adapters |
-| platform | foundation, Windows security/I/O and Threads for desktop IPC | Native writer ownership, durability operations, staged replacement and local named pipe |
+| platform | foundation, Windows security/I/O and Threads for desktop IPC | Native writer ownership, durability operations, staged replacement, local named pipe and helper processes |
 | media | project, platform, Threads | Checked local byte input, optional desktop conversion, PCM and float WAV decoding, digest verification and shared immutable audio backing |
 | persistence | project, media, platform, compatibility | Versioned project state, managed asset publication, historical project decoders and recoverable publication |
 | audio | project, signal, platform, Threads | Occurrence scheduling, provider block dispatch, stereo mixer, signal analysis, offline worker and WAV sink |
 | reference_sine, poly_synth, sampler, wave_synth, drive, mix, equalizer, compressor, limiter, multiband, distortion | device_contracts; sampler also signal | Independent production instrument and effect descriptions, validation and processing |
 | application_devices | device_contracts, reference_sine, poly_synth, sampler, wave_synth, drive, mix, equalizer, compressor, limiter, multiband, distortion | Explicit static product catalog |
+| script_protocol | C++ standard library | Frame codec between KJ and `kj-script`, compiled into both |
+| scripting | script_protocol, foundation, platform, Threads | One script run: process, deadlines, checked calls and result |
+| kj-script (separate process) | pinned Lua, script_protocol sources | Lua state, library allowlist, memory and time limits. No KJ library |
 | headless | api, persistence, media, audio, application_devices | Process composition, arguments and exit status |
 | vst3_adapter (Windows x64 desktop only) | device_contracts, Windows API and pinned JUCE hosting and cryptography linked at composition | Scanner, local binary admission, stable ABI identities, opaque presets, original editor and retained VST3 processing |
 | desktop (optional) | api, persistence, media, audio, application_devices, JUCE GUI basics and audio devices, platform on Windows, vst3_adapter on Windows x64 | Native lifecycle, examples menu, workspace session host, authorization gateway and transport/device adapters |

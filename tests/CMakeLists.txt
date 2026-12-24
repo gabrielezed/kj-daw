@@ -32,6 +32,10 @@ target_sources(kj-tests PRIVATE unit/wave_synth_user_waves.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_midi_controls.cpp)
 target_sources(kj-tests PRIVATE unit/instrument_automation.cpp unit/effect_host.cpp unit/compressor.cpp unit/limiter.cpp unit/multiband.cpp unit/equalizer.cpp unit/distortion.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_patches.cpp)
+target_sources(kj-tests PRIVATE unit/script_frames.cpp unit/script_run.cpp)
+target_compile_definitions(kj-tests PRIVATE KJ_SCRIPT_PROGRAM="$<TARGET_FILE:kj-script>")
+target_link_libraries(kj-tests PRIVATE kj_scripting)
+add_dependencies(kj-tests kj-script)
 kj_configure(kj-tests)
 target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
     KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
@@ -51,6 +55,10 @@ foreach(tier unit audio)
         set_tests_properties(${tier}-${shard} PROPERTIES LABELS "${tier}" COST 50)
     endforeach()
 endforeach()
+
+# These cases start processes and measure deadlines, so nothing else may compete for the cores.
+add_test(NAME scripting COMMAND kj-tests "[scripting]")
+set_tests_properties(scripting PROPERTIES LABELS "scripting;contract" RUN_SERIAL ON TIMEOUT 180)
 
 add_library(kj_test_provider STATIC providers/test_provider.cpp providers/affine.cpp)
 target_include_directories(kj_test_provider PUBLIC providers)

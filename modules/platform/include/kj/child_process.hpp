@@ -1,0 +1,32 @@
+#pragma once
+
+#include <cstddef>
+#include <filesystem>
+#include <memory>
+#include <span>
+#include <string_view>
+
+namespace kj {
+
+// One helper program whose input and output are private pipes. It gets no arguments, an empty environment and no other
+// handle of this process. Its error output is discarded.
+class ChildProcess {
+public:
+    // The memory limit is enforced on Windows only, with a job object that also forbids further processes.
+    ChildProcess(const std::filesystem::path& program, std::size_t memory_limit);
+    ~ChildProcess(); // Kills a child that is still running.
+    ChildProcess(const ChildProcess&) = delete;
+    ChildProcess& operator=(const ChildProcess&) = delete;
+
+    // Both block until everything is transferred. They return false when the child has ended.
+    bool read(std::span<char>);
+    bool write(std::string_view);
+    // Safe from any thread and more than once. It releases a blocked read or write.
+    void kill() noexcept;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+} // namespace kj
