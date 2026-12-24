@@ -45,7 +45,7 @@ public:
     };
 
     // A save or export that a client asked for (ADR-051). The client proposed a file name, KJ chose the folder. A preset
-    // import (ADR-077) names an existing file instead.
+    // import (ADR-080) names an existing file instead.
     struct FileRequest {
         enum class Kind { save, wave, preset_export, preset_import };
         std::string id;

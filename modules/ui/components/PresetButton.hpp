@@ -9,7 +9,7 @@
 
 namespace kj::ui {
 
-// ADR-076: the presets of one device, from the user's library. Slot 0 is the track instrument. Applying one is a normal
+// ADR-079: the presets of one device, from the user's library. Slot 0 is the track instrument. Applying one is a normal
 // undoable edit. Saving, renaming and removing change only the library.
 class PresetButton final : public juce::TextButton {
 public:
@@ -41,7 +41,7 @@ public:
         return ApplyDevicePreset{TrackId{at.channel}, preset};
     }
 
-    // ADR-077: files that other hosts read too. The plug-in answers on a worker, so the result arrives later.
+    // ADR-080: files that other hosts read too. The plug-in answers on a worker, so the result arrives later.
     void import_file(const InstrumentProvider& provider, const std::filesystem::path& path) {
         const auto file = std::make_shared<LocalMediaFile>(open_preset_file(provider, path));
         const auto name = path.stem().u8string();

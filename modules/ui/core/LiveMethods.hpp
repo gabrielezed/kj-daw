@@ -111,11 +111,11 @@ inline constexpr struct MethodInfo {
     // API-011: a provider-declared query (ADR-036); slot 0 addresses the track instrument. Operations that
     // read audio also require audio.analyze.
     {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
-    // ADR-075: what a device shows for its current values, and the value behind a text. A plug-in answers in its own
+    // ADR-078: what a device shows for its current values, and the value behind a text. A plug-in answers in its own
     // process, so the first reply can be {"state":"pending"}: ask again.
     {"devices.values", "project.read", "revision channelId slotId offset limit [\"filter\"]", "device_values"},
     {"devices.value-for-text", "project.read", "revision channelId slotId \"parameter\" \"text\"", "device_value_for_text"},
-    // ADR-076: the user's preset library. devices.apply-preset and inserts.apply-preset use its IDs in a transaction.
+    // ADR-079: the user's preset library. devices.apply-preset and inserts.apply-preset use its IDs in a transaction.
     {"presets.list", "project.read", "revision offset limit [\"type\"]", "presets"},
     {"ui.selection.get", "project.read", "", "selection"},
     // ADR-073: which entities and fields changed after a revision that the client read.
@@ -144,7 +144,7 @@ inline constexpr struct MethodInfo {
     {"presets.save", "presets.manage", "baseRevision channelId slotId \"name\""},
     {"presets.rename", "presets.manage", "preset \"name\""},
     {"presets.remove", "presets.manage", "preset"},
-    // ADR-077: preset files that other hosts read too. The musician confirms each file. Follow it with files.status.
+    // ADR-080: preset files that other hosts read too. The musician confirms each file. Follow it with files.status.
     {"presets.export", "presets.manage", "preset \"name\""},
     {"presets.import", "presets.manage", "\"type\" \"path\" \"name\""},
     {"runtime.discover", "authorized", ""},

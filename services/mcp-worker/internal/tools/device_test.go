@@ -126,7 +126,7 @@ func TestDesktopDescribesOneDevice(t *testing.T) {
 	p.call("discover_operations", obj{"session": session, "device": "kj.none"}, "missing")
 }
 
-// ADR-075: KJ answers at once while a plug-in still prepares its values, and the worker asks again.
+// ADR-078: KJ answers at once while a plug-in still prepares its values, and the worker asks again.
 func TestValuesOfAPluginArriveAfterPolling(t *testing.T) {
 	p := start(t, "values")
 	p.authorize()

@@ -260,7 +260,7 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 }
 
 // repeat asks again for a read that KJ still prepares, such as the values of a plug-in that answers in its own process
-// (ADR-075). Each request is short, so the desktop never waits.
+// (ADR-078). Each request is short, so the desktop never waits.
 func (c *catalog) repeat(ctx context.Context, session, name, fields string) (obj, live.Error) {
 	ctx, cancel := context.WithTimeout(ctx, readPatience)
 	defer cancel()

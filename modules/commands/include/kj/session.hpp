@@ -66,7 +66,7 @@ struct AssignInstrument { TrackId track; std::string type; };
 // Leaves the track without an instrument (audio_only_type); assign-instrument restores one.
 struct RemoveInstrument { TrackId track; };
 struct CheckpointDeviceState { TrackId track; DeviceState state; };
-// ADR-076: replaces the device's state with a preset of the same device type, overrides included. Bound audio stays.
+// ADR-079: replaces the device's state with a preset of the same device type, overrides included. Bound audio stays.
 struct ApplyDevicePreset { TrackId track; std::string preset; };
 struct ApplyInsertPreset { std::uint64_t channel; SlotId slot; std::string preset; };
 // A quantity replaces `value` and resolves through the parameter's descriptor when the command applies (ADR-053).

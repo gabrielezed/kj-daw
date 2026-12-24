@@ -1,8 +1,8 @@
-# ADR-077 | Preset files that other hosts read
+# ADR-080 | Preset files that other hosts read
 
 Status: proposed, implemented for [#111](https://github.com/gabrielezed/kj-daw/issues/111), PRESET-001.
 
-**Context.** [ADR-076](0076-device-presets.md) gave every device presets in a library of the user. Sounds also arrive as `.vstpreset` files, and a KJ preset could not leave KJ. A client must not read or write files by itself ([security model](../specifications/16-security-model.md)).
+**Context.** [ADR-079](0079-device-presets.md) gave every device presets in a library of the user. Sounds also arrive as `.vstpreset` files, and a KJ preset could not leave KJ. A client must not read or write files by itself ([security model](../specifications/16-security-model.md)).
 
 **Decision.**
 
@@ -15,6 +15,6 @@ Status: proposed, implemented for [#111](https://github.com/gabrielezed/kj-daw/i
 
 **Consequences.** The device must be loaded, and an answer can take some seconds. Files over 256 KiB are refused with `limit`, like every device state. Vendor formats such as `.fxp` or private libraries stay out. The headless CLI hosts no plug-ins, so it has no import or export.
 
-**Reconsider** the size limit together with ADR-076.
+**Reconsider** the size limit together with ADR-079.
 
 **Evidence.** `tests/unit/presets.cpp`, `tests/vst3/verification.cpp` and `tests/mcp/vst3_workflow.py`. Files of commercial plug-ins remain an owner check.

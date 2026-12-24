@@ -14,7 +14,7 @@ Accept denial without project state change for wrong project, expired token, uns
 
 API-004 grants `audio.render` and `audio.analyze` independently through exact scoped consent. `project.read` accompanies rendering, and candidate validation additionally requires `project.write`. Job handles are session- and grant-bound. See the [audio ownership and lifecycle contract](../engineering/render-analysis.md).
 
-The `presets.manage` scope lets a client save, rename and remove presets in one fixed folder of the user, by name and ID. It never sends or receives plug-in state bytes, and removed files stay recoverable ([ADR-076](../decisions/0076-device-presets.md)). Importing or exporting a preset file needs the musician's confirmation for that file ([ADR-077](../decisions/0077-preset-files.md)).
+The `presets.manage` scope lets a client save, rename and remove presets in one fixed folder of the user, by name and ID. It never sends or receives plug-in state bytes, and removed files stay recoverable ([ADR-079](../decisions/0079-device-presets.md)). Importing or exporting a preset file needs the musician's confirmation for that file ([ADR-080](../decisions/0080-preset-files.md)).
 
 Desktop and CLI authorize their own exact local WAV destinations. Managed storage and project documents are protected at that boundary. A remote client can only propose a file name under the `project.save` or `audio.export` scope. KJ chooses the folder and the musician confirms each new file ([ADR-051](../decisions/0051-agent-save-and-export.md)). [Local publication contract](../engineering/production-export.md#destination-and-cancellation)
 

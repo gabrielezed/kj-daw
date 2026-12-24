@@ -1,4 +1,4 @@
-# ADR-076 | Device presets in a library of the user
+# ADR-079 | Device presets in a library of the user
 
 Status: proposed, implemented for [#111](https://github.com/gabrielezed/kj-daw/issues/111), PRESET-001.
 

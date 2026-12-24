@@ -10,7 +10,7 @@
 
 namespace kj::ui {
 
-// ADR-077: one import or export of a preset file at a time. A hosted device can take seconds to answer, so it answers on
+// ADR-080: one import or export of a preset file at a time. A hosted device can take seconds to answer, so it answers on
 // a worker thread. The message thread polls and finishes the work.
 class PresetWork {
 public:

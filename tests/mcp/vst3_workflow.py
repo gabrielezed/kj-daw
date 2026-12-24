@@ -212,7 +212,7 @@ async def run(args):
                 op("devices.assign-instrument", track=track, type=instrument["id"]),
                 op("devices.set-parameter", track=track, parameter=level, value="f:0.2"),
             ])
-            # ADR-075: current values in the plug-in's words, and the argument behind a text.
+            # ADR-078: current values in the plug-in's words, and the argument behind a text.
             values = await tool("query", kind="device_values", base=assigned["revision"], channel=track, filter="level")
             assert values["state"] == "ready" and values["total"] == 1, values
             shown = values["items"][0]
@@ -224,7 +224,7 @@ async def run(args):
             found = await tool("query", text="0.4", **wanted)
             assert abs(found["value"] - 0.4) < 0.001 and found["argument"].startswith("f:0."), found
             await tool("query", text="7 dB", error="invalid", **wanted)
-            # ADR-076: a preset holds the whole plug-in state and applies as one undoable edit.
+            # ADR-079: a preset holds the whole plug-in state and applies as one undoable edit.
             async def level_now(revision):
                 return (await tool("query", kind="device_values", base=revision, channel=track, filter="level"))["items"][0]["value"]
 
@@ -240,7 +240,7 @@ async def run(args):
             assert abs(await level_now(recalled["revision"]) - 0.2) < 0.001
             back = await tool("undo", base=recalled["revision"])
             assert abs(await level_now(back["revision"]) - 0.6) < 0.001
-            # ADR-077: the file that other hosts read, out of the library and back.
+            # ADR-080: the file that other hosts read, out of the library and back.
             async def followed(tool_name, /, **kwargs):
                 reply = await client.call_tool("kj_" + tool_name, {"session": session, **kwargs})
                 with anyio.fail_after(30):

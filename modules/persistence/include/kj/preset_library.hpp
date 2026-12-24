@@ -15,7 +15,7 @@ namespace kj {
 inline constexpr std::size_t max_presets = 4096;
 inline constexpr std::size_t max_preset_name_bytes = 160;
 
-// ADR-076: one file per preset in a folder of the user. Every call reads the folder, so the desktop and the headless
+// ADR-079: one file per preset in a folder of the user. Every call reads the folder, so the desktop and the headless
 // CLI can share it. IDs are random and survive renaming. Names are unique per device type.
 class PresetLibrary final : public DevicePresets {
 public:
@@ -40,7 +40,7 @@ private:
     mutable std::map<std::string, Known, std::less<>> known_;
 };
 
-// ADR-077: preset files that other hosts read too, for device types whose provider supports them.
+// ADR-080: preset files that other hosts read too, for device types whose provider supports them.
 // The loaded provider of a device type, or an error that says why it has no preset files.
 const InstrumentProvider& preset_file_provider(const DeviceCatalog&, std::string_view type);
 // Pins a file and checks its extension, size and first bytes. Nothing else is read before the musician agrees.

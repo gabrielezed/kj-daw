@@ -1070,7 +1070,7 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
     }
 }
 
-// ADR-077: the plug-in answers on a worker thread. Only then does the library or the destination change, and only if the
+// ADR-080: the plug-in answers on a worker thread. Only then does the library or the destination change, and only if the
 // request still stands.
 void LiveSession::run_preset(PendingFile& request, const std::filesystem::path& path, bool replace) {
     if (state.preset_work.busy()) throw LiveError{"busy", "Another preset file is being read or written"};

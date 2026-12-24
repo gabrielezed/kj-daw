@@ -207,7 +207,7 @@ if(NOT root_operation STREQUAL "detect-root" OR root_note LESS 0 OR root_note GR
    OR NOT samples_before STREQUAL samples_after)
     message(FATAL_ERROR "The Sampler root query failed or changed the project: ${root}")
 endif()
-# ADR-075: the current values of a device in words, and the value behind a text.
+# ADR-078: the current values of a device in words, and the value behind a text.
 run(values device-values "${samples}" 1 0 "attack")
 string(JSON attack_id GET "${values}" items 0 id)
 string(JSON attack_text GET "${values}" items 0 text)
@@ -216,7 +216,7 @@ string(JSON attack_argument GET "${attack_value}" argument)
 if(NOT attack_text MATCHES " ms$" OR NOT attack_argument STREQUAL "i:20")
     message(FATAL_ERROR "Unexpected device values: ${values} ${attack_value}")
 endif()
-# ADR-076: a preset saved from one project applies to another through a normal edit.
+# ADR-079: a preset saved from one project applies to another through a normal edit.
 set(ENV{KJ_PRESETS} "${WORK}/presets")
 run(saved_preset save-preset "${samples}" 1 0 "Soft start")
 string(JSON preset_id GET "${saved_preset}" id)

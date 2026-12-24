@@ -413,7 +413,7 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
         require(std::abs(quarter * 4 - dry) <= 8, "The edited gain parameter did not reach processing");
         report("Dry peak " + juce::String(dry) + ", default gain " + juce::String(half) + ", edited gain " + juce::String(quarter) + ".");
 
-        // ADR-075: the plug-in's own words for its values, from an isolated child.
+        // ADR-078: the plug-in's own words for its values, from an isolated child.
         {
             const auto index = static_cast<std::size_t>(gain - provider->parameters.begin());
             const auto device = find_device(*state.project, catalog, track.value, slot.id.value);
@@ -431,7 +431,7 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
             require(preset.text == "50.0", "The preset value is wrong");
             report("Inspected values and texts passed.");
         }
-        // ADR-076: a preset from another version of the plug-in is adopted. A project state is not.
+        // ADR-079: a preset from another version of the plug-in is adopted. A project state is not.
         {
             const auto original = slot.state.opaque.view();
             std::vector<std::uint8_t> bytes(original.begin(), original.end());
@@ -446,7 +446,7 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
             try { provider->adopt(other); } catch (const Error&) { refused = true; }
             require(refused, "Adopted a truncated preset");
         }
-        // ADR-077: a preset file carries the explicit values, and comes back through the plug-in itself.
+        // ADR-080: a preset file carries the explicit values, and comes back through the plug-in itself.
         {
             const auto& files = *provider->preset_files;
             const auto device = find_device(*state.project, catalog, track.value, slot.id.value);

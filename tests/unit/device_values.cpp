@@ -1,4 +1,4 @@
-// ADR-075 (#111): what a device shows for its values, and the value behind a text.
+// ADR-078 (#111): what a device shows for its values, and the value behind a text.
 #include <kj/api.hpp>
 #include <kj/composition.hpp>
 #include <kj/display_text.hpp>

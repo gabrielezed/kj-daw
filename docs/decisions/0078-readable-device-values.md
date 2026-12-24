@@ -1,4 +1,4 @@
-# ADR-075 | Device values in the device's own words
+# ADR-078 | Device values in the device's own words
 
 Status: proposed, implemented for the first step of [#111](https://github.com/gabrielezed/kj-daw/issues/111).
 

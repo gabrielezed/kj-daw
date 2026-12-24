@@ -473,7 +473,7 @@ struct RetainedProcessor {
     virtual DeviceState capture() const = 0; // Quiescent owner only.
 };
 
-// ADR-075: what a hosted device shows for one parameter of a state.
+// ADR-078: what a hosted device shows for one parameter of a state.
 struct ParameterDisplay {
     ParameterValue value;
     std::string text, default_text, unit; // Valid names, or empty when the device gives nothing usable.
@@ -491,7 +491,7 @@ struct DeviceInspector {
     virtual ParameterMatch match(std::size_t parameter, std::string_view text) = 0;
 };
 
-// ADR-077: the preset files that a kind of plug-in shares with other hosts. `read` and `write` can start a process and run
+// ADR-080: the preset files that a kind of plug-in shares with other hosts. `read` and `write` can start a process and run
 // on a worker thread. Both throw when the plug-in does not take the content.
 struct DevicePresetFiles {
     static constexpr std::size_t header_bytes = 64;
@@ -590,10 +590,10 @@ struct InstrumentProvider {
     // ADR-072: the identifier that a parameter of an older state has now, for its automation lanes, or the same one. Required
     // when a migration renames an automatable parameter. `migrate_automation` still receives the old one.
     std::string_view (*migrate_parameter)(const DeviceState& written, std::string_view parameter){};
-    // ADR-075: set when the parameter descriptors do not say what the values mean, as with hosted plug-ins. The state is an
+    // ADR-078: set when the parameter descriptors do not say what the values mean, as with hosted plug-ins. The state is an
     // effective one. Without it, clients read the values and units of the descriptors.
     std::function<std::unique_ptr<DeviceInspector>(const DeviceState&)> create_inspector{};
-    // ADR-076: makes a preset that another build of the same device wrote usable with this one, or throws. Projects never
+    // ADR-079: makes a preset that another build of the same device wrote usable with this one, or throws. Projects never
     // use it: they keep asking for the exact build. Unset when states do not depend on the build.
     std::function<DeviceState(const DeviceState&)> adopt{};
     std::optional<DevicePresetFiles> preset_files{};
@@ -637,7 +637,7 @@ struct EffectProvider {
     StereoKernel checked_kernel(int value) const;
 };
 
-// ADR-076: a named device state in the user's library, for every project. `state` names no project audio.
+// ADR-079: a named device state in the user's library, for every project. `state` names no project audio.
 struct DevicePreset {
     std::string id, name;
     bool effect{};

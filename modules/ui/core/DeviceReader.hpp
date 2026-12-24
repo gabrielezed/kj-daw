@@ -19,7 +19,7 @@
 
 namespace kj::ui {
 
-// ADR-075: asks hosted devices what their values mean, on one worker thread. The caller polls: a null answer means that
+// ADR-078: asks hosted devices what their values mean, on one worker thread. The caller polls: a null answer means that
 // the device is still working. Answers belong to an exact device state, so an edit asks again. Failures are thrown once
 // and then forgotten, so a later question starts a new device process.
 class DeviceReader {

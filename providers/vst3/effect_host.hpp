@@ -29,7 +29,7 @@ struct Description {
     Preset defaults;
     std::array<Field, device_max_descriptors> fields;
 };
-// ADR-075: a question for an inspection child. It reads every parameter, or finds the value that shows `text`.
+// ADR-078: a question for an inspection child. It reads every parameter, or finds the value that shows `text`.
 struct Question {
     Header head;
     U32 match, parameter;

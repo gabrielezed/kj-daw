@@ -1,4 +1,4 @@
-// ADR-075 (#111): the desktop asks devices about their values without waiting for them.
+// ADR-078 (#111): the desktop asks devices about their values without waiting for them.
 #include <core/DeviceReader.hpp>
 
 #include <catch2/catch_test_macros.hpp>

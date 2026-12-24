@@ -907,7 +907,7 @@ std::string Host::admit(const ScanEntry& entry) {
 }
 
 namespace {
-// ADR-077: a .vstpreset file holds the bytes that follow the digest in a device state.
+// ADR-080: a .vstpreset file holds the bytes that follow the digest in a device state.
 DevicePresetFiles preset_files(std::shared_ptr<const Definition> definition,
                                std::function<std::unique_ptr<RetainedProcessor>(const DeviceState&, ProcessorSetup)> make) {
     constexpr ProcessorSetup offline{48'000, 256, 2, true};
