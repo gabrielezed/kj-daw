@@ -24,7 +24,7 @@ target_sources(kj-tests PRIVATE unit/wave_synth_engine.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_mod.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_user_waves.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_midi_controls.cpp)
-target_sources(kj-tests PRIVATE unit/instrument_automation.cpp unit/effect_host.cpp)
+target_sources(kj-tests PRIVATE unit/instrument_automation.cpp unit/effect_host.cpp unit/compressor.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_patches.cpp)
 kj_configure(kj-tests)
 target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"

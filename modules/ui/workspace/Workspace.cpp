@@ -2346,6 +2346,15 @@ EditorSession Workspace::descriptor_editor(
             guard->show_fx_key(); // The committed key again when the edit was refused.
         });
     editor->show(device);
+    editor->hear = [guard, channel, slot](std::string_view parameter, const ParameterValue* value) {
+        if (!guard) return;
+        if (value) guard->transport.deliver(channel, slot, *guard->state.view.project, parameter, *value);
+        else guard->transport.cancel_parameter_preview();
+    };
+    editor->refresh = [guard, window_id, channel, slot] {
+        const auto* current = guard && guard->fx_editor_id == window_id ? guard->find_insert(channel, slot) : nullptr;
+        if (current && guard->fx_session.restore) guard->fx_session.restore(guard->state.devices.effective_effect(current->state));
+    };
     fx_controls = editor.get();
     EditorSession session;
     session.restore = [view = juce::Component::SafePointer<EffectEditor>(editor.get())](const DeviceState& next) {
@@ -2409,6 +2418,7 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
 }
 
 void Workspace::close_fx_editor() {
+    if (fx_controls) fx_controls->abandon_drag();
     ++fx_editor_id;
     transport.effect_tap().slot.store(0);
     transport.effect_tap().clear();

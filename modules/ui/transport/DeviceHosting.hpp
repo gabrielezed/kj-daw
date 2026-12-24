@@ -92,10 +92,8 @@ class DeviceHosting {
             const auto track = std::ranges::find(project.tracks, TrackId{channel}, &Track::id);
             return track == project.tracks.end() ? nullptr : &track->instrument;
         }
-        const auto* inserts = chain(project, channel);
-        if (!inserts) return nullptr;
-        const auto item = std::ranges::find(*inserts, slot, &Insert::id);
-        return item == inserts->end() || item->bypass ? nullptr : &item->state;
+        const auto* item = find_insert(project, channel, slot);
+        return !item || item->bypass ? nullptr : &item->state;
     }
 
     static std::shared_ptr<ProcessorLane> locate(const PlaybackPlan* plan, const ProcessorBinding& binding) {
@@ -126,6 +124,13 @@ class DeviceHosting {
     }
 
 public:
+    static const Insert* find_insert(const Project& project, std::uint64_t channel, SlotId slot) {
+        const auto* inserts = chain(project, channel);
+        if (!inserts) return nullptr;
+        const auto item = std::ranges::find(*inserts, slot, &Insert::id);
+        return item == inserts->end() ? nullptr : &*item;
+    }
+
     void cancel() {
         if (job) {
             job->worker.request_stop();

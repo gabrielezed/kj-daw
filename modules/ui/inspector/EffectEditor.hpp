@@ -36,8 +36,20 @@ public:
             field.label.setJustificationType(juce::Justification::centredTop);
             field.label.setFont(font(11.5f));
             field.label.setColour(juce::Label::textColourId, appearance.colors.muted);
-            field.control = make_device_control(descriptor, appearance, cell - 6, [] {},
-                [write, id = std::string(descriptor.id)](ParameterValue value, bool) { write({{id, value}}); });
+            const bool heard = provider.in_place_changes && !descriptor.restarts;
+            field.control = make_device_control(descriptor, appearance, cell - 6, [this] { ++drags; },
+                [this, write, heard, id = std::string(descriptor.id)](ParameterValue value, bool dragged) {
+                    if (dragged && !std::exchange(drags, 0)) return; // The drag was abandoned.
+                    write({{id, value}});
+                    // After a commit there is nothing to take back. A rejected one returns to the saved value.
+                    if (dragged && heard && hear) hear({}, nullptr);
+                },
+                !heard ? std::function<void(const ParameterValue*)>{} : [this, id = std::string(descriptor.id)](const ParameterValue* value) {
+                    if (!value) {
+                        abandon_drag();
+                        if (refresh) refresh();
+                    } else if (drags && hear) hear(id, value);
+                });
             field.control.component->setTitle(label);
             if (auto* tip = dynamic_cast<juce::SettableTooltipClient*>(field.control.component.get()))
                 tip->setTooltip(juce::String(std::string(descriptor.description)));
@@ -49,6 +61,15 @@ public:
             panels.addAndMakeVisible(*key);
         }
         resize();
+    }
+
+    // Plays a value of an effect that is edited in place while its knob moves. Null returns to the committed value.
+    std::function<void(std::string_view, const ParameterValue*)> hear;
+    std::function<void()> refresh; // Shows the committed values again.
+
+    // A drag that ends without its mouse release, because the window closed, commits nothing.
+    void abandon_drag() {
+        if (std::exchange(drags, 0) && hear) hear({}, nullptr);
     }
 
     void show_key(std::vector<KeyPanel::Source> sources, InsertKey value) {
@@ -112,6 +133,7 @@ private:
     static constexpr int cell = 84, bank_height = 118, key_gap = 8;
     static int span(const Field& field) { return field.descriptor.kind == ParameterKind::choice ? 130 : cell; }
     const InstrumentProvider& provider;
+    int drags{};
     ControlPanels panels;
     std::vector<std::unique_ptr<Field>> fields;
     std::vector<Bank> banks;

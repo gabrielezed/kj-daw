@@ -75,7 +75,7 @@ target_link_libraries(kj_persistence PUBLIC kj_project PRIVATE kj_media kj_platf
 target_include_directories(kj_audio SYSTEM PRIVATE third_party/signalsmith-stretch)
 target_link_libraries(kj_audio PUBLIC kj_project kj_signal PRIVATE kj_platform Threads::Threads)
 
-foreach(provider reference_sine poly_synth sampler drive mix limiter distortion step_gate wave_synth)
+foreach(provider reference_sine poly_synth sampler drive mix compressor limiter distortion step_gate wave_synth)
     add_library(kj_${provider} STATIC providers/native/${provider}/${provider}.cpp)
     target_include_directories(kj_${provider} PUBLIC providers/native/${provider}/include)
     target_link_libraries(kj_${provider} PUBLIC kj_device_contracts)
@@ -87,7 +87,7 @@ target_sources(kj_wave_synth PRIVATE providers/native/wave_synth/parameters.cpp 
     providers/native/wave_synth/patches.cpp)
 add_library(kj_application_devices STATIC apps/composition/devices.cpp)
 target_include_directories(kj_application_devices PUBLIC apps/composition/include)
-target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_limiter kj_distortion kj_step_gate kj_wave_synth)
+target_link_libraries(kj_application_devices PUBLIC kj_device_contracts PRIVATE kj_reference_sine kj_poly_synth kj_sampler kj_drive kj_mix kj_compressor kj_limiter kj_distortion kj_step_gate kj_wave_synth)
 kj_configure(kj_application_devices)
 add_library(kj_media_services STATIC apps/composition/media_services.cpp)
 target_include_directories(kj_media_services PUBLIC apps/composition/include)

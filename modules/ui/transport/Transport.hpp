@@ -167,12 +167,23 @@ public:
         return hosts.listen(channel, slot, current ? current->schedule.get() : nullptr, control, value);
     }
     std::vector<DeviceParameter> listening(std::uint64_t channel, SlotId slot) const { return hosts.listening(channel, slot); }
-    // The running effect of a slot. Hold it only while its readings are copied.
-    std::shared_ptr<const ProcessorLane> effect_lane(std::uint64_t channel, SlotId slot) const {
-        if (!current || !current->schedule) return {};
-        for (const auto& lane : current->schedule->effect_lanes)
-            if (lane->owner == channel && lane->slot == slot && lane->instance) return lane;
-        return {};
+    // The running effects. Hold them only while their readings are copied.
+    std::span<const std::shared_ptr<ProcessorLane>> effect_lanes() const {
+        return current && current->schedule ? std::span<const std::shared_ptr<ProcessorLane>>(current->schedule->effect_lanes)
+                                            : std::span<const std::shared_ptr<ProcessorLane>>{};
+    }
+    // The largest values of the last tenth of a second. Empty while the effect does not run or measures nothing.
+    static std::optional<ReadingFeed::Values> recent_readings(const ProcessorLane& lane) {
+        const auto* feed = lane.instance ? lane.instance->readings() : nullptr;
+        std::optional<ReadingFeed::Values> result;
+        if (!feed) return result;
+        const auto end = feed->written();
+        for (auto entry = end - std::min<std::uint64_t>(end, 10); entry < end; ++entry)
+            if (const auto values = feed->read(entry)) {
+                if (!result) result = values;
+                else for (std::size_t i = 0; i < values->size(); ++i) (*result)[i] = std::max((*result)[i], (*values)[i]);
+            }
+        return result;
     }
 
     // Lets a level control be heard while it is dragged, before its one command commits. The audio

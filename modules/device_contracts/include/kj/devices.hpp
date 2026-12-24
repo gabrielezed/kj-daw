@@ -318,7 +318,7 @@ struct ReadingDescriptor {
 inline constexpr std::size_t device_max_readings = 16;
 inline constexpr std::size_t device_max_listening = 8;
 
-// The last measurements of a device, in the order of its reading descriptors. One audio thread writes without waiting.
+// The last measurements of a device, one entry every 10 ms of audio, in the order of its reading descriptors. One audio thread writes without waiting.
 // Any thread can read. A reader that falls behind loses the oldest entries.
 class ReadingFeed {
 public:
