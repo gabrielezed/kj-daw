@@ -1,6 +1,6 @@
 # Handoff
 
-Replace entries when they finish. Keep owner projects, listening archives and identified builds. Every push uploads a `KJ-windows-x64-release` CI artifact for owner testing.
+Replace entries when they finish. Keep owner projects, listening archives and builds. Every push uploads a `KJ-windows-x64-release` CI artifact for owner testing.
 
 ## In flight
 

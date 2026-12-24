@@ -8,7 +8,7 @@
 #include <span>
 #include <vector>
 
-namespace kj::native::eq {
+namespace kj::native {
 
 // What the screen shows of one sound: the level of each column, rising fast and falling slowly.
 class Trace {
@@ -53,4 +53,4 @@ private:
     bool fresh{};
 };
 
-} // namespace kj::native::eq
+} // namespace kj::native
