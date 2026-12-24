@@ -53,6 +53,22 @@ KJ_TEST_NOINLINE void operator delete(void* ptr) noexcept { std::free(ptr); }
 KJ_TEST_NOINLINE void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
 #endif
 
+// For the allocation checks of other test files. Sanitizer builds count nothing.
+void begin_allocation_count() noexcept {
+#if !KJ_HAS_ASAN
+    g_alloc_count = 0;
+    g_count_allocs = true;
+#endif
+}
+std::size_t end_allocation_count() noexcept {
+#if !KJ_HAS_ASAN
+    g_count_allocs = false;
+    return g_alloc_count;
+#else
+    return 0;
+#endif
+}
+
 namespace {
 using namespace kj;
 using namespace kj::native::wave_synth_detail;

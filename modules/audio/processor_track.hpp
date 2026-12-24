@@ -38,6 +38,9 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     lane->slot = slot;
     lane->schema = provider.schema;
     lane->migrate_automation = provider.migrate_automation;
+    lane->in_place = provider.in_place_changes;
+    if (provider.timed_parameters)
+        for (const auto& parameter : provider.parameters) lane->timed_parameters.emplace_back(parameter.id);
     for (const auto& parameter : provider.parameters)
         if (parameter.scale != ParameterScale::normalized)
             lane->automation_ranges.push_back({std::string(parameter.id), parameter.scale, parameter.minimum, parameter.maximum});
@@ -169,7 +172,8 @@ void prepare_controls(ProcessorTrack& track, const TempoIndex& timing, std::span
                 throw RenderLimitError("controlEvents", std::to_string(total), std::to_string(max_control_events));
             values.push_back({frame, control_event(id, value)});
         };
-        for (const auto* item : ordered) {
+        for (std::size_t idx = 0; idx < ordered.size(); ++idx) {
+            const auto* item = ordered[idx];
             check_audio_stop(stop);
             const auto begin = timing.frame(item->start).value;
             if (begin >= end) break;
@@ -194,6 +198,13 @@ void prepare_controls(ProcessorTrack& track, const TempoIndex& timing, std::span
                 for (auto frame = curve.frames[i] + control_event_frames; frame < curve.frames[i + 1]; frame += control_event_frames)
                     step(frame);
             }
+            // Match NoteExpression::release for prepared notes: lift a held sustain pedal at the end of its source.
+            if (id == control_sustain && last >= 64) {
+                const auto item_end = timing.frame({item->start.value + item->source->length.value}).value;
+                const bool covered_by_next = idx + 1 < ordered.size() &&
+                    timing.frame(ordered[idx + 1]->start).value <= item_end;
+                if (!covered_by_next && item_end > begin && item_end < end) send(item_end, 0);
+            }
         }
         track.events.insert(track.events.end(), values.begin(), values.end());
     }
@@ -204,14 +215,18 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
                        std::size_t limit, bool looping, bool offline, std::stop_token stop, ProcessorDomain* domain,
                        std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames,
                        std::span<const ProcessorBinding> bindings, std::uint64_t last_frame) {
-    if (plan.processors.size() >= 16)
-        throw RenderLimitError("processorTracks", std::to_string(plan.processors.size() + 1), "16");
+    if (plan.processors.size() >= playback_max_processor_tracks)
+        throw RenderLimitError("processorTracks", std::to_string(plan.processors.size() + 1),
+                               std::to_string(playback_max_processor_tracks));
     if (plan.tracks.size() == playback_max_tracks)
         throw RenderLimitError("tracks", std::to_string(plan.tracks.size() + 1), std::to_string(playback_max_tracks));
     ProcessorTrack track;
     track.channel = static_cast<std::uint16_t>(plan.tracks.size());
     const auto frame = [&](Tick tick) { return plan.timing.frame(tick).value; };
+    std::uint64_t max_placement_end = 0;
     for (const auto& [source, start] : placements) {
+        const auto placement_end = std::min(frame({start.value + source->length.value}), last_frame);
+        max_placement_end = std::max(max_placement_end, placement_end);
         for (const auto& note : source->notes) {
             check_audio_stop(stop);
             const auto& data = note.data;
@@ -223,13 +238,14 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
                 throw RenderLimitError("soundingOccurrences", std::to_string(plan.voices.size() + plan.processor_notes + 1),
                                        std::to_string(limit));
             const auto token = ++plan.processor_notes;
-            track.events.push_back({begin, {0, data.pitch, data.velocity, token, true}});
+            track.events.push_back({begin, {0, data.pitch, data.velocity, token, true}, end});
             track.events.push_back({end, {0, data.pitch, 0, token, false}});
         }
     }
     if (track.events.empty()) return;
     const auto last_note = std::ranges::max(track.events, {}, &ProcessorTrack::Event::frame).frame;
-    prepare_controls(track, plan.timing, placements, active_frames ? active_frames->second : last_note + 1, plan.control_events, stop);
+    const auto control_limit = active_frames ? active_frames->second : (std::max(last_note, max_placement_end) + 1);
+    prepare_controls(track, plan.timing, placements, control_limit, plan.control_events, stop);
     // Notes end first, then controls move, then notes start.
     const auto order = [](const ProcessorEvent& event) { return event.kind != ProcessorEventKind::note ? 1 : event.on ? 2 : 0; };
     std::ranges::stable_sort(track.events, [&](const auto& a, const auto& b) {
@@ -237,6 +253,28 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
         return std::tuple(a.frame, order(a.message), a.message.occurrence) <
                std::tuple(b.frame, order(b.message), b.message.occurrence);
     });
+    // Extend release tail start to when the sustain pedal releases any waiting note.
+    std::uint64_t last_release = last_note;
+    {
+        bool sustain_down = false;
+        bool waiting_on_pedal = false;
+        for (const auto& ev : track.events) {
+            if (ev.message.kind == ProcessorEventKind::note) {
+                if (!ev.message.on) {
+                    if (sustain_down) waiting_on_pedal = true;
+                    else last_release = std::max(last_release, ev.frame);
+                }
+            } else if (ev.message.kind == ProcessorEventKind::controller && ev.message.pitch == control_sustain) {
+                const bool next_down = ev.message.velocity >= 64u;
+                if (sustain_down && !next_down && waiting_on_pedal) {
+                    last_release = std::max(last_release, ev.frame);
+                    waiting_on_pedal = false;
+                }
+                sustain_down = next_down;
+            }
+        }
+        if (waiting_on_pedal) last_release = std::max(last_release, track.events.back().frame);
+    }
     if (track.events.size() > std::numeric_limits<std::uint32_t>::max()) throw Error(ErrorCode::limit, "Too many processor events");
     for (std::size_t i = 0; i < track.events.size(); ++i) {
         if (track.events[i].message.kind == ProcessorEventKind::note) continue;
@@ -247,7 +285,7 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
     }
     static std::atomic<std::uint64_t> serial{};
     track.serial = ++serial;
-    constexpr auto capacity = MixScratch::event_capacity - MixScratch::control_capacity;
+    constexpr auto capacity = MixScratch::event_capacity - MixScratch::control_capacity - MixScratch::held_capacity;
     for (auto i = capacity; i < track.events.size(); ++i)
         if (track.events[i].frame - track.events[i - capacity].frame < playback_block)
             throw RenderLimitError("blockEvents", std::to_string(capacity + 1), std::to_string(capacity));
@@ -262,7 +300,7 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
         throw RenderLimitError("processorLatency", std::to_string(timing.latency), std::to_string(playback_block));
     if (timing.tail < 0 || static_cast<std::uint64_t>(timing.tail) > max_tail)
         throw RenderLimitError("processorTail", std::to_string(timing.tail), std::to_string(max_tail));
-    plan.frames = std::max(plan.frames, last_note + static_cast<std::uint64_t>(timing.tail));
+    plan.frames = std::max(plan.frames, last_release + static_cast<std::uint64_t>(timing.tail));
     plan.tracks.push_back(id);
     plan.processors.push_back(std::move(track));
 }
@@ -292,7 +330,78 @@ void check_combined_polyphony(const PlaybackPlan& plan, std::stop_token stop) {
     }
 }
 
-bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::uint64_t first,
+// ADR-064: gives a note of an in-place instrument a number that stays the same when the schedule changes.
+// False for the end of a note that the instrument does not hold.
+bool hold_note(ProcessorLane& lane, const ProcessorTrack::Event& event, ProcessorEvent& message) noexcept {
+    if (message.on) {
+        // Every schedule stays within the capacity. A note beyond it would never end, so it does not start.
+        if (lane.held_count == lane.held.size()) return false;
+        const auto token = ++lane.tokens;
+        lane.held[lane.held_count++] = {token, message.occurrence, event.frame, message.pitch, message.velocity};
+        message.occurrence = token;
+        return true;
+    }
+    const auto end = lane.held.begin() + static_cast<std::ptrdiff_t>(lane.held_count);
+    const auto found = std::find_if(lane.held.begin(), end, [&](const auto& note) { return note.occurrence == message.occurrence; });
+    if (found == end) return false;
+    message.occurrence = found->token;
+    *found = lane.held[--lane.held_count];
+    return true;
+}
+
+// Matches the held notes with the schedule that takes over at `frame`: same pitch, same start and still sounding.
+// Writes an end for each one that is gone and returns how many. A changed velocity does not restart a note.
+std::size_t carry_notes(ProcessorLane& lane, const ProcessorTrack& track, std::uint64_t frame,
+                        std::span<ProcessorEvent> events) noexcept {
+    const auto held = lane.held;
+    const auto count = std::exchange(lane.held_count, 0);
+    std::array<bool, playback_max_simultaneous> carried{};
+    for (const bool exact : {true, false}) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (carried[i]) continue;
+            const auto& note = held[i];
+            for (auto event = std::ranges::lower_bound(track.events, note.begin, {}, &ProcessorTrack::Event::frame);
+                 event != track.events.end() && event->frame == note.begin; ++event) {
+                const auto& message = event->message;
+                if (message.kind != ProcessorEventKind::note || !message.on || message.pitch != note.pitch || event->until < frame ||
+                    (exact && message.velocity != note.velocity)) continue;
+                const auto kept = std::span(lane.held).first(lane.held_count);
+                if (std::ranges::find(kept, message.occurrence, &ProcessorLane::HeldNote::occurrence) != kept.end()) continue;
+                lane.held[lane.held_count] = note;
+                lane.held[lane.held_count++].occurrence = message.occurrence;
+                carried[i] = true;
+                break;
+            }
+        }
+    }
+    std::size_t ended = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        if (!carried[i]) events[ended++] = {0, held[i].pitch, 0, held[i].token, false};
+    return ended;
+}
+
+// Writes the points of the lanes that fall into a part of a block (ADR-065). `start` adds one at its first frame, for a
+// device that begins there. A value that the device already has is left out.
+std::size_t automation_points(std::span<const ParameterAutomation> lanes, std::uint64_t frame, std::size_t count, bool start,
+                              std::span<ProcessorParameter> points) noexcept {
+    std::size_t written = 0;
+    const auto write = [&](std::uint64_t at, bool always) {
+        for (const auto& lane : lanes) {
+            const auto position = std::clamp(lane.curve.at(at), 0.0f, 1.0f);
+            if ((position == lane.delivered && !always) || written == points.size()) continue;
+            lane.delivered = position;
+            points[written++] = {static_cast<unsigned>(at - frame), lane.index,
+                                 std::clamp(scale_value(lane.scale, lane.minimum, lane.maximum, position), lane.minimum, lane.maximum)};
+        }
+    };
+    if (start) write(frame, true);
+    for (auto at = (frame + parameter_point_frames - 1) / parameter_point_frames * parameter_point_frames; at < frame + count;
+         at += parameter_point_frames)
+        if (!start || at != frame) write(at, false);
+    return written;
+}
+
+bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::span<const ParameterAutomation> automation, std::uint64_t first,
                    std::span<float> left, std::span<float> right, MixScratch& work) noexcept {
     auto& lane = *track.lane;
     if (lane.block_muted || !lane.instance) {
@@ -301,7 +410,11 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
         return true;
     }
     const PlanClock clock(plan.timing);
-    std::size_t chased = 0; // Control events already at the front of the scratch list.
+    // The lanes of one device lie next to each other.
+    const auto begin = std::ranges::find(automation, &lane, &ParameterAutomation::lane);
+    const auto lanes = std::span(begin, std::find_if(begin, automation.end(), [&](const auto& item) { return item.lane != &lane; }));
+    bool started = false;   // The next part is the first that the device plays from here.
+    std::size_t chased = 0; // Events already at the front of the scratch list.
     const auto run = [&](std::uint64_t frame, std::span<float> l, std::span<float> r) {
         auto event = std::ranges::lower_bound(track.events, frame, {}, &ProcessorTrack::Event::frame);
         while (!l.empty()) {
@@ -310,15 +423,18 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
             const auto count = boundary == plan.boundaries.end() ? l.size() :
                 std::min(l.size(), static_cast<std::size_t>(boundary->frame - frame));
             auto n = std::exchange(chased, 0);
-            while (event != track.events.end() && event->frame < frame + count) {
+            for (; event != track.events.end() && event->frame < frame + count; ++event) {
                 work.events[n] = event->message;
+                if (lane.in_place && event->message.kind == ProcessorEventKind::note &&
+                    !hold_note(lane, *event, work.events[n])) continue;
                 if (event->message.kind != ProcessorEventKind::note) lane.sent_controls.set(control_of(event->message));
                 work.events[n++].offset = static_cast<unsigned>(event->frame - frame);
-                ++event;
             }
+            const auto points = automation_points(lanes, frame, count, std::exchange(started, false), work.parameters);
             const auto position = plan.timing.tick({frame});
             lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
-                                    musical.meter.denominator, plan.looping, work.deadline, &clock},
+                                    musical.meter.denominator, plan.looping, work.deadline, &clock, {}, {},
+                                    std::span<const ProcessorParameter>(work.parameters).first(points)},
                                    std::span(work.events).first(n), l.first(count), r.first(count));
             frame += count;
             l = l.subspan(count);
@@ -327,7 +443,6 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
     };
     // Values the controls have before `frame`, for a device that starts there or played another schedule.
     const auto chase = [&](std::uint64_t frame) {
-        chased = 0;
         const auto rest = [&](unsigned id) {
             if (const auto value = control_rest(id); value && lane.sent_controls.test(id)) work.events[chased++] = control_event(id, *value);
         };
@@ -339,7 +454,7 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
                 lane.sent_controls.set(control.id);
             }
         }
-        for (unsigned id = 0; id < lane.sent_controls.size() && chased < MixScratch::control_capacity; ++id)
+        for (unsigned id = 0; id < lane.sent_controls.size() && chased < MixScratch::control_capacity + MixScratch::held_capacity; ++id)
             if (lane.sent_controls.test(id) && std::ranges::find(track.controls, id, &ProcessorTrack::Control::id) == track.controls.end())
                 rest(id);
         lane.primed_events = track.serial;
@@ -349,13 +464,19 @@ bool process_track(const PlaybackPlan& plan, const ProcessorTrack& track, std::u
     if (first != lane.next || lane.primed_version != version) {
         lane.primed_version = version;
         lane.instance->reset();
+        lane.held_count = 0;
+        started = true;
         chase(first);
         if (lane.latency) {
             std::array<float, playback_block> discard_l{}, discard_r{};
             run(first, std::span(discard_l).first(lane.latency), std::span(discard_r).first(lane.latency));
         }
     }
-    if (lane.primed_events != track.serial) chase(first + lane.latency);
+    if (lane.primed_events != track.serial) {
+        // The same device at the same position with another schedule: keep the notes both have.
+        if (lane.in_place) chased = carry_notes(lane, track, first + lane.latency, work.events);
+        chase(first + lane.latency);
+    }
     run(first + lane.latency, left, right);
     lane.next = first + left.size();
     lane.observe();

@@ -217,6 +217,15 @@ public:
     std::function<void(TrackId)> audition;
     std::function<void(const HostingRecord&)> restart;
     std::function<void(const juce::String&)> report;
+    // Plays a value of an instrument that is edited in place while its knob moves. Null returns to the committed value.
+    std::function<void(TrackId, std::string_view, const ParameterValue*)> hear;
+
+    // A drag that ends without its mouse release, because the window closed, commits nothing.
+    void abandon_drag() {
+        bool abandoned = false;
+        for (auto& field : fields) abandoned |= std::exchange(field->gesture, std::nullopt).has_value();
+        if (abandoned && hear) hear(track, {}, nullptr);
+    }
 
 private:
     std::optional<HostingRecord> fault;
@@ -348,6 +357,7 @@ private:
     }
 
     void rebuild(const InstrumentProvider* provider) {
+        abandon_drag();
         fields.clear();
         bindings.clear();
         bound_project.reset();
@@ -434,9 +444,20 @@ private:
         };
         auto made = make_device_control(descriptor, theme, cell_width - 8,
             [this, &field] { field.gesture = Gesture{track, state.view.revision, state.generation}; },
-            [&field, write](ParameterValue value, bool dragged) {
+            [this, &field, write](ParameterValue value, bool dragged) {
                 if (!dragged) { if (!field.gesture) write(value); return; }
-                if (const auto gesture = std::exchange(field.gesture, std::nullopt)) write(value, gesture);
+                if (const auto gesture = std::exchange(field.gesture, std::nullopt)) {
+                    write(value, gesture);
+                    // After a commit there is nothing to take back. A rejected one returns to the saved value.
+                    if (showing->in_place_changes && hear) hear(gesture->target, {}, nullptr);
+                }
+            },
+            !showing->in_place_changes ? std::function<void(const ParameterValue*)>{} : [this, &field](const ParameterValue* value) {
+                if (!value) {
+                    abandon_drag();
+                    refresh();
+                } else if (field.gesture && field.gesture->generation == state.generation && hear)
+                    hear(field.gesture->target, field.descriptor.id, value);
             });
         field.control = std::move(made.component);
         field.update = [&field, update = std::move(made.update)](const ParameterValue& value) {

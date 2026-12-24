@@ -381,6 +381,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
+    instrument_editor.hear = [this](TrackId track, std::string_view parameter, const ParameterValue* value) {
+        if (value) transport.deliver(track, *state.view.project, parameter, *value);
+        else transport.cancel_parameter_preview();
+    };
     state.editor_pending = [this] {
         return (editor_session.dirty && editor_session.dirty()) || (fx_session.dirty && fx_session.dirty());
     };
@@ -956,6 +960,7 @@ void Workspace::timerCallback() {
         }
     }
     if (!applying_device) service_editor(editor_session, false);
+    if (!instrument_editor.isShowing()) instrument_editor.abandon_drag();
     update_export_progress();
     refresh_render();
     if (mixer.isVisible()) mixer.tick(transport);

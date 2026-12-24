@@ -3,6 +3,7 @@
 #include <kj/composition.hpp>
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
 int verify_compensation();
+int verify_continuity();
 #endif
 #ifdef KJ_VST3_HOST
 #include "host.hpp"
@@ -139,6 +140,11 @@ public:
             quit();
             return;
         }
+        if (args.size() == 1 && args[0] == "--verify-continuity") {
+            setApplicationReturnValue(verify_continuity());
+            quit();
+            return;
+        }
 #endif
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
         if (args.size() == 2 && args[0] == "--verify-timeline-ui") {
@@ -200,7 +206,8 @@ public:
         }
         if (args.size() == 2 && (args[0] == "--capture" || args[0] == "--verify-ui" || args[0] == "--verify-device" ||
                                  args[0] == "--verify-native" || args[0] == "--verify-production-device" ||
-                                 args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui")) {
+                                 args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui" ||
+                                 args[0] == "--verify-instrument-ui")) {
             auto isolated = std::make_unique<kj::ui::Workspace>(devices, nullptr, args[0] == "--verify-production-ui" || args[0] == "--verify-rack-ui");
             const auto directory = juce::File::getCurrentWorkingDirectory().getChildFile(args[1]);
             if (args[0] == "--verify-native") {
@@ -218,7 +225,8 @@ public:
                 quit();
                 return;
             }
-            const auto ok = args[0] == "--verify-rack-ui" ? isolated->verify_channel_rack(directory) :
+            const auto ok = args[0] == "--verify-instrument-ui" ? isolated->verify_instrument(directory) :
+                args[0] == "--verify-rack-ui" ? isolated->verify_channel_rack(directory) :
                 args[0] == "--capture" ? isolated->capture(directory) :
                 args[0] == "--verify-production-ui" ? isolated->verify_production(directory) : isolated->verify(directory);
             setApplicationReturnValue(ok ? 0 : 1);

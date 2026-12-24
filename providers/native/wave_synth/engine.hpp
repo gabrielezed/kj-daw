@@ -16,6 +16,7 @@ inline constexpr std::size_t control_tick_frames = 16;
 inline constexpr std::size_t max_unison_copies = 8;
 inline constexpr std::size_t max_wave_slots = 11; // 3 factory (sine, tri, saw) + up to 8 user waves
 inline constexpr std::uint32_t patch_xfade_frames = 64;
+inline constexpr std::uint32_t control_ramp_frames = 64; // 4 control ticks (>= 1 tick), split-invariant
 
 struct ControlFrame {
     std::array<std::array<std::uint32_t, max_unison_copies>, osc_count> osc_inc{};
@@ -45,53 +46,17 @@ class Engine {
 public:
     void prepare(unsigned rate, std::span<const WaveTables> waves);
     void set_patch(const Patch& patch) noexcept;
-    void set_patch_live(const Patch& patch) noexcept;
+    // Level, cutoff and pan reach their new values after `ramp_frames`, or after 5 ms when it is zero.
+    void set_patch_live(const Patch& patch, std::uint32_t ramp_frames = 0) noexcept;
     void reset() noexcept;
+    // Event offsets count from `event_base` frames before the block.
     void process(const ProcessorContext& ctx, std::span<const ProcessorEvent> events,
-                 std::span<float> left, std::span<float> right) noexcept;
+                 std::span<float> left, std::span<float> right, std::size_t event_base = 0) noexcept;
 
     std::size_t active_voices() const noexcept { return active_count_; }
     static kernels::SvfCoeffs compute_svf_coeffs(FilterType type, float cutoff_hz, float q, unsigned rate) noexcept;
 
 private:
-    struct SmoothParam {
-        float current{0.0f};
-        float target{0.0f};
-        float step{0.0f};
-        std::uint32_t remaining{0};
-
-        void snap(float v) noexcept {
-            current = v;
-            target = v;
-            step = 0.0f;
-            remaining = 0;
-        }
-
-        void ramp_to(float next, std::uint32_t frames) noexcept {
-            target = next;
-            if (frames == 0u || current == next) {
-                current = next;
-                step = 0.0f;
-                remaining = 0;
-            } else {
-                step = (next - current) / static_cast<float>(frames);
-                remaining = frames;
-            }
-        }
-
-        void advance(std::uint32_t frames) noexcept {
-            if (remaining == 0u) return;
-            if (frames >= remaining) {
-                current = target;
-                step = 0.0f;
-                remaining = 0;
-            } else {
-                current += step * static_cast<float>(frames);
-                remaining -= frames;
-            }
-        }
-    };
-
     struct CompiledOsc {
         bool enabled{false};
         WaveShape wave{WaveShape::saw};
@@ -230,10 +195,84 @@ private:
     bool shared_lfo_anchored_{false};
     std::uint64_t expected_next_frame_{0};
 
+    // Exact integer elapsed/duration linear ramp so output is bit-identical across any block split.
+    struct ControlRamp {
+        float start{0.0f};
+        float target{0.0f};
+        std::uint32_t elapsed{0};
+        std::uint32_t duration{0};
+
+        void snap(float v) noexcept {
+            start = v;
+            target = v;
+            elapsed = 0;
+            duration = 0;
+        }
+
+        bool active() const noexcept { return duration > 0u; }
+
+        float value() const noexcept {
+            if (duration == 0u || elapsed >= duration) return target;
+            const float t = static_cast<float>(elapsed) / static_cast<float>(duration);
+            return start + (target - start) * t;
+        }
+
+        float value_after(std::uint32_t frames) const noexcept {
+            if (duration == 0u) return target;
+            const std::uint64_t next_el = static_cast<std::uint64_t>(elapsed) + frames;
+            if (next_el >= duration) return target;
+            const float t = static_cast<float>(next_el) / static_cast<float>(duration);
+            return start + (target - start) * t;
+        }
+
+        void ramp_to(float next, std::uint32_t frames) noexcept {
+            if (next == target) return; // The host repeats current values when a schedule changes.
+            const float cur = value();
+            if (frames == 0u || cur == next) {
+                snap(next);
+            } else {
+                start = cur;
+                target = next;
+                elapsed = 0;
+                duration = frames;
+            }
+        }
+
+        void advance(std::uint64_t frames) noexcept {
+            if (duration == 0u || frames == 0u) return;
+            const std::uint64_t next_el = static_cast<std::uint64_t>(elapsed) + frames;
+            if (next_el >= duration) snap(target);
+            else elapsed = static_cast<std::uint32_t>(next_el);
+        }
+    };
+
+    void reset_controls() noexcept {
+        ctrl_bend_.snap(0.0f);
+        ctrl_volume_.snap(1.0f);
+        ctrl_expression_.snap(1.0f);
+        ctrl_mod_wheel_.snap(0.0f);
+        ctrl_pressure_.snap(0.0f);
+    }
+
+    void advance_controls(std::uint64_t frames) noexcept {
+        ctrl_bend_.advance(frames);
+        ctrl_volume_.advance(frames);
+        ctrl_expression_.advance(frames);
+        ctrl_mod_wheel_.advance(frames);
+        ctrl_pressure_.advance(frames);
+    }
+
     // 5 ms knob smoothing (section 9)
-    SmoothParam smooth_output_gain_{};
-    SmoothParam smooth_cutoff_hz_{};
-    std::array<SmoothParam, osc_count> smooth_osc_pan_{};
+    ControlRamp smooth_output_gain_{};
+    ControlRamp smooth_cutoff_hz_{};
+    std::array<ControlRamp, osc_count> smooth_osc_pan_{};
+
+    // MIDI controls (pitch bend [-1..+1], volume/expression (v/127)^2, mod wheel [0..1], pressure [0..1])
+    ControlRamp ctrl_bend_{0.0f, 0.0f, 0, 0};
+    ControlRamp ctrl_volume_{1.0f, 1.0f, 0, 0};
+    ControlRamp ctrl_expression_{1.0f, 1.0f, 0, 0};
+    ControlRamp ctrl_mod_wheel_{0.0f, 0.0f, 0, 0};
+    ControlRamp ctrl_pressure_{0.0f, 0.0f, 0, 0};
 
     // 64-frame discrete wave / filter-type / osc-switch crossfade (section 9)
     Patch xfade_old_patch_{};
