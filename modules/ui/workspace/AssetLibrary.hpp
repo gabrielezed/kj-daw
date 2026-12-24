@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 
 namespace kj::ui {
 
@@ -187,7 +188,7 @@ private:
 
     void apply(Command command) {
         try { state.commit({std::move(command)}); }
-        catch (const std::exception& error) { if (report) report(error.what()); }
+        catch (const std::exception& error) { if (report) report(error_text(error)); }
     }
 };
 

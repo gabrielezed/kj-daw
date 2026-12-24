@@ -105,7 +105,7 @@ int write_scan_child_response(const juce::File& bundle) noexcept {
         try { response = scan_child(bundle); }
         catch (const std::exception& error) {
             juce::XmlElement diagnostic("scan-error");
-            diagnostic.setAttribute("message", juce::String(error.what()).substring(0, 256));
+            diagnostic.setAttribute("message", juce::String::fromUTF8(error.what()).substring(0, 256));
             response = diagnostic.toString(juce::XmlElement::TextFormat().singleLine().withoutHeader());
         }
         const auto size = response.getNumBytesAsUTF8();

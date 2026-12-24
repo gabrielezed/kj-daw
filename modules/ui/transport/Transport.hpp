@@ -3,6 +3,7 @@
 #include <kj/playback.hpp>
 #include <kj/render.hpp>
 #include "DeviceHosting.hpp"
+#include "../core/Text.hpp"
 #include <kj/session.hpp>
 #include <kj/transport_state.hpp>
 #include <juce_audio_devices/juce_audio_devices.h>
@@ -219,6 +220,11 @@ public:
             const auto index = static_cast<std::size_t>(found - tracks.begin());
             if (found != tracks.end() && group(send->destination) < mix.groups.size() &&
                 mix.routes[index].send == group(send->destination)) store(Target::send, index, send->gain);
+        } else if (const auto* item = std::get_if<SetRegionProperties>(&command)) {
+            // Only the gain. Mute, reverse and colour wait for the commit.
+            const auto& items = current->schedule->regions;
+            const auto found = std::ranges::find(items, item->region, &PreparedRegion::id);
+            if (found != items.end()) store(Target::item, static_cast<std::size_t>(found - items.begin()), item->gain);
         }
     }
 
@@ -467,7 +473,7 @@ public:
         } catch (const std::exception& e) {
             pause();
             publish({});
-            last_error = e.what();
+            last_error = error_text(e);
             plan_failed = true;
         }
         prepared = std::move(project);
@@ -582,7 +588,7 @@ public:
             return true;
         } catch (const std::exception& e) {
             cancel_audition();
-            last_error = e.what();
+            last_error = error_text(e);
             return false;
         }
     }
@@ -601,7 +607,7 @@ public:
             return true;
         } catch (const std::exception& e) {
             cancel_audition();
-            last_error = e.what();
+            last_error = error_text(e);
             return false;
         }
     }
@@ -822,7 +828,7 @@ private:
             if (!preview_job && queued_preview && epoch == preview_epoch)
                 preview_job = std::make_unique<Preparation>(std::move(queued_preview), PatternId{}, device_rate.load(),
                                                             devices, processors, epoch);
-        } catch (const std::exception& e) { last_error = e.what(); }
+        } catch (const std::exception& e) { last_error = error_text(e); }
     }
     // One word, so the audio thread never sees half a preview. The schedule scopes the positions.
     static_assert(playback_max_tracks <= 0x10000 && max_groups <= 0x10000);
@@ -883,6 +889,7 @@ private:
         std::array<float, playback_max_tracks> sends_from{}, sends_target{};
         std::array<float, max_groups> groups_from{}, groups_target{};
         float master_from{}, master_target{};
+        ItemRamp item{};
         unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
     };
     struct MeterStorage {
@@ -1143,6 +1150,14 @@ private:
             for (std::size_t i = 0; i < live.mix.groups.size(); ++i)
                 retarget(work.groups_from[i], work.groups_target[i], group_level(live.mix, i, level));
             retarget(work.master_from, work.master_target, master_level(live.mix, level));
+            // The moving item keeps its place after the gesture, until it has returned to its own gain.
+            if (!same_schedule) work.item = {};
+            if (level.target == LevelPreview::Target::item && level.index < plan.regions.size() && work.item.index != level.index) {
+                const auto own = item_level(plan.regions[level.index]);
+                work.item = {level.index, own, own};
+            }
+            if (work.item.index < plan.regions.size())
+                retarget(work.item.from, work.item.target, item_level(plan.regions[work.item.index], level));
             work.ramp_frames = same_schedule ? std::max(1u, plan.rate / 200) : 0;
             work.ramp_elapsed = 0;
             used_plan = serial;
@@ -1170,7 +1185,7 @@ private:
             if (!mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
                     {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames,
                      std::span(work.sends_from).first(channels),
-                     std::span(work.groups_from).first(live.mix.groups.size()), level}, tap.get())) {
+                     std::span(work.groups_from).first(live.mix.groups.size()), level, work.item}, tap.get())) {
                 // The compensation no longer matches the processors. Suppress the callback, hold the
                 // cursor and invalidate the epoch.
                 continuous = false;

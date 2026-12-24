@@ -17,8 +17,37 @@ env:
   CCACHE_WINDOWS_SHA256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
 
 jobs:
+  scope:
+    # A merge commit whose files equal its branch, already verified by a successful push run, is only compiled on main,
+    # to refresh the compiler caches that new branches start from. Any doubt or failure here runs everything.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      verified: ${{ steps.compare.outputs.verified }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch=$(git rev-parse --verify --quiet 'HEAD^2') || { echo 'Not a merge commit.'; exit 0; }
+          if [ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "$branch^{tree}")" ]; then
+            echo "The merge differs from $branch."; exit 0
+          fi
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$branch&event=push&status=success" --jq .total_count)
+          echo "Successful runs of $branch: $runs"
+          if [ "$runs" -gt 0 ]; then echo 'verified=true' >> "$GITHUB_OUTPUT"; fi
+
   worker:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.verified != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -42,24 +71,22 @@ jobs:
           GOOS=linux GOARCH=amd64 go build -o "$RUNNER_TEMP/kj-mcp-linux" ./cmd/kj-mcp
           GOOS=darwin GOARCH=arm64 go build -o "$RUNNER_TEMP/kj-mcp-darwin" ./cmd/kj-mcp
 
-  verify:
+  linux:
+    needs: scope
     # Branches of this repository are verified by their push run, so the pull_request run is only needed for forks.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            preset: release
-          - os: ubuntu-24.04
-            preset: asan-ubsan
-          - os: windows-2022
-            preset: msvc-debug
-    runs-on: ${{ matrix.os }}
+        preset: [release, asan-ubsan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
+      TESTS: ${{ needs.scope.outputs.verified != 'true' }}
+      PRESET: ${{ matrix.preset }}
       CCACHE_DIR: ${{ github.workspace }}/.local/ccache
-      CCACHE_MAXSIZE: ${{ matrix.preset == 'msvc-debug' && '3G' || '500M' }}
       CCACHE_NOHASHDIR: 'true'
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
@@ -76,83 +103,157 @@ jobs:
         shell: pwsh
         run: ./tools/check-docs.ps1
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        if: matrix.preset == 'msvc-debug' || matrix.preset == 'release'
+        if: matrix.preset == 'release'
         with:
           go-version-file: services/mcp-worker/go.mod
           cache-dependency-path: services/mcp-worker/go.sum
-      - name: Configure, build and test
-        shell: pwsh
-        env:
-          KJ_CI_PRESET: ${{ matrix.preset }}
+      - name: Build
         run: |
-          New-Item -ItemType Directory -Force .local/reports | Out-Null
-          $jobs = [Environment]::ProcessorCount
-          if ($env:KJ_CI_PRESET -eq 'msvc-debug') {
-            ./tools/ci-enter-msvc.ps1
-            # Ninja compiles every source file in parallel; the Visual Studio generator only parallelised projects.
-            # Embedded (/Z7) debug information lets ccache store Debug objects.
-            cmake -S . -B .local/build/msvc-debug -G 'Ninja Multi-Config' -DCMAKE_CONFIGURATION_TYPES=Debug `
-              -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
-              -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
-              -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
-              -DKJ_WARNINGS_AS_ERRORS=ON -DKJ_BUILD_DESKTOP=ON
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cmake --build .local/build/msvc-debug --config Debug --parallel $jobs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            ctest --test-dir .local/build/msvc-debug -C Debug --output-on-failure --output-junit "$PWD/.local/reports/results.xml"
-            if ($LASTEXITCODE -ne 0) {
-              $code = $LASTEXITCODE
-              # The desktop is a GUI process, so its verification errors only reach this file.
-              Get-Content .local/build/msvc-debug/isolation-faults.txt -ErrorAction SilentlyContinue
-              exit $code
-            }
-            $binary = '.local/build/msvc-debug/bin/Debug/kj-headless.exe'
-            $cache = '.local/build/msvc-debug/CMakeCache.txt'
-            Copy-Item .local/build/msvc-debug/isolation.tsv .local/reports/
-            Get-Content .local/reports/isolation.tsv
-            Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt
-          } else {
-            cmake --preset $env:KJ_CI_PRESET -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cmake --build --preset $env:KJ_CI_PRESET --parallel $jobs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            ctest --preset $env:KJ_CI_PRESET --output-junit "$PWD/.local/reports/results.xml"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $binary = ".local/build/$env:KJ_CI_PRESET/bin/kj-headless"
-            if ($env:KJ_CI_PRESET -eq 'release') {
-              # The agent entry point trusts this file over prose, so it must match the build.
-              ./tools/generate-agent-state.ps1 -Headless $binary -Check
-            }
-            $cache = ".local/build/$env:KJ_CI_PRESET/CMakeCache.txt"
-          }
-          ./tools/build-evidence.ps1 -Configuration $env:KJ_CI_PRESET -Artifact @($binary) -Output .local/reports/build.json
-          Select-String -Path $cache -Pattern '^CMAKE_(CXX_COMPILER|GENERATOR|BUILD_TYPE):' |
-            ForEach-Object Line | Set-Content .local/reports/toolchain.txt
-      - name: Report and save the compiler cache
-        if: always()
-        shell: pwsh
-        run: ccache --show-stats
+          cmake --preset "$PRESET" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build --preset "$PRESET" --parallel "$(nproc)"
+          ccache --show-stats
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: always()
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-${{ matrix.preset }}-${{ github.sha }}
+      - name: Test
+        if: env.TESTS == 'true'
+        run: |
+          mkdir -p .local/reports
+          ctest --preset "$PRESET" --parallel "$(nproc)" --output-junit "$PWD/.local/reports/results.xml"
+      - name: Check the generated agent state
+        # The agent entry point trusts this file over prose, so it must match the build.
+        if: matrix.preset == 'release'
+        shell: pwsh
+        run: ./tools/generate-agent-state.ps1 -Headless .local/build/release/bin/kj-headless -Check
+      - name: Record the build evidence
+        shell: pwsh
+        run: |
+          $build = ".local/build/$env:PRESET"
+          ./tools/build-evidence.ps1 -Configuration $env:PRESET -Artifact @("$build/bin/kj-headless") -Output .local/reports/build.json
+          Select-String -Path "$build/CMakeCache.txt" -Pattern '^CMAKE_(CXX_COMPILER|GENERATOR|BUILD_TYPE):' |
+            ForEach-Object Line | Set-Content .local/reports/toolchain.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verification-${{ matrix.preset }}
+          path: .local/reports/
+          include-hidden-files: true
+          if-no-files-found: warn
+
+  windows:
+    # Four machines share the Debug tests, which take far longer than the build. The VST3 suites cannot run side by side
+    # on one machine: they fill a machine-wide limit of plug-in hosts and measure deadlines.
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.verified == 'true' && '["core","desktop"]' || '["core","desktop","vst3-editor","vst3-isolation"]') }}
+    name: windows (${{ matrix.shard }})
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      TESTS: ${{ needs.scope.outputs.verified != 'true' }}
+      SHARD: ${{ matrix.shard }}
+      # The VST3 shards compile a subset of the desktop shard, so they read its cache and do not save another.
+      CACHE: ccache-windows-${{ matrix.shard == 'core' && 'core' || 'desktop' }}-
+      CCACHE_DIR: ${{ github.workspace }}/.local/ccache
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - name: Install ccache
+        shell: pwsh
+        run: ./tools/ci-install-ccache.ps1
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ env.CACHE }}${{ github.sha }}
+          restore-keys: ${{ env.CACHE }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: matrix.shard == 'desktop' && env.TESTS == 'true'
+        with:
+          go-version-file: services/mcp-worker/go.mod
+          cache-dependency-path: services/mcp-worker/go.sum
+      - name: Build
+        shell: pwsh
+        run: |
+          ./tools/ci-enter-msvc.ps1
+          # Ninja compiles every source file in parallel; the Visual Studio generator only parallelised projects.
+          # Embedded (/Z7) debug information lets ccache store Debug objects.
+          cmake -S . -B .local/build/msvc-debug -G 'Ninja Multi-Config' -DCMAKE_CONFIGURATION_TYPES=Debug `
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl `
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
+            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
+            -DKJ_WARNINGS_AS_ERRORS=ON -DKJ_BUILD_DESKTOP=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A test whose program is missing here fails as "Not Run".
+          $fixtures = 'kj-vst3-abi-fixture_VST3', 'kj-vst3-effect-fixture_VST3'
+          $targets = switch ($env:SHARD) {
+            'core' { 'kj-headless', 'kj-tests', 'kj-core-without-providers', 'kj-export-probe', 'kj-timing-probe', 'kj-storage-faults', 'kj-wave-synth-bench' }
+            'desktop' { @('kj-headless', 'kj-desktop', 'kj-provider-test-desktop') + $fixtures }
+            default { @('kj-headless', 'kj-desktop') + $fixtures }
+          }
+          cmake --build .local/build/msvc-debug --config Debug --parallel ([Environment]::ProcessorCount) --target $targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ccache --show-stats
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: always() && (matrix.shard == 'core' || matrix.shard == 'desktop')
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ env.CACHE }}${{ github.sha }}
+      - name: Test
+        if: env.TESTS == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .local/reports | Out-Null
+          # Together the four selections cover every test: a new one lands in core, desktop or vst3-editor by its labels.
+          $isolation = '^vst3-(isolation-probe|isolation-faults|editor-isolation)$'
+          $select = switch ($env:SHARD) {
+            'core' { '-LE', 'desktop', '--parallel', [Environment]::ProcessorCount }
+            'desktop' { '-L', 'desktop', '-LE', 'vst3' }
+            'vst3-editor' { '-L', 'desktop', '-L', 'vst3', '-E', $isolation }
+            'vst3-isolation' { '-R', $isolation }
+          }
+          ctest --test-dir .local/build/msvc-debug -C Debug @select --no-tests=error --output-on-failure --output-junit "$PWD/.local/reports/results.xml"
+          $code = $LASTEXITCODE
+          if ($env:SHARD -eq 'vst3-isolation') {
+            # The desktop is a GUI process, so its verification errors only reach this file.
+            if ($code) { Get-Content .local/build/msvc-debug/isolation-faults.txt -ErrorAction SilentlyContinue }
+            else {
+              Copy-Item .local/build/msvc-debug/isolation.tsv .local/reports/
+              Get-Content .local/reports/isolation.tsv
+            }
+          }
+          if ($env:SHARD -eq 'desktop' -and !$code) {
+            Copy-Item .local/build/msvc-debug/desktop-verification/workflow.txt .local/reports/desktop-workflow.txt
+          }
+          exit $code
+      - name: Record the build evidence
+        shell: pwsh
+        run: |
+          $build = '.local/build/msvc-debug'
+          ./tools/build-evidence.ps1 -Configuration msvc-debug -Artifact @("$build/bin/Debug/kj-headless.exe") -Output .local/reports/build.json
+          Select-String -Path "$build/CMakeCache.txt" -Pattern '^CMAKE_(CXX_COMPILER|GENERATOR|BUILD_TYPE):' |
+            ForEach-Object Line | Set-Content .local/reports/toolchain.txt
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        if: matrix.preset == 'msvc-debug'
+        if: matrix.shard == 'desktop' && env.TESTS == 'true'
         with:
           python-version: '3.13'
           architecture: x64
-      - name: Build native MCP worker
-        if: matrix.preset == 'msvc-debug'
-        working-directory: services/mcp-worker
-        env:
-          CGO_ENABLED: '0'
-        run: go build -o "${{ runner.temp }}/kj-mcp.exe" ./cmd/kj-mcp
       - name: Verify the MCP worker against the Windows desktop
-        if: matrix.preset == 'msvc-debug'
+        if: matrix.shard == 'desktop' && env.TESTS == 'true'
         shell: pwsh
         timeout-minutes: 20
+        env:
+          CGO_ENABLED: '0'
         run: |
+          go -C services/mcp-worker build -o "$env:RUNNER_TEMP/kj-mcp.exe" ./cmd/kj-mcp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install --require-hashes -r tests/mcp/requirements.lock
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests/mcp
@@ -161,7 +262,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: verification-${{ matrix.preset }}
+          name: verification-windows-${{ matrix.shard }}
           path: .local/reports/
           include-hidden-files: true
           if-no-files-found: warn

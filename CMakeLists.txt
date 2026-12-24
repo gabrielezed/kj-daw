@@ -17,6 +17,9 @@ if(KJ_CLANG_TIDY)
     find_program(KJ_CLANG_TIDY_EXE clang-tidy REQUIRED)
 endif()
 
+set(KJ_NATIVE_PROVIDERS reference_sine poly_synth sampler drive mix compressor limiter distortion step_gate wave_synth)
+list(JOIN KJ_NATIVE_PROVIDERS "|" KJ_PROVIDER_PATTERN)
+
 function(kj_configure target)
     target_compile_features(${target} PUBLIC cxx_std_20)
     if(MSVC)
@@ -33,6 +36,12 @@ function(kj_configure target)
     if(KJ_SANITIZERS)
         target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+    endif()
+    if(KJ_SANITIZERS AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
+       target MATCHES "^kj_(signal|audio|${KJ_PROVIDER_PATTERN})$")
+        # Signal processing dominates the sanitizer run. Optimizing only these libraries keeps the checks and
+        # makes the tests over twice as fast; api.cpp and the tests take far too long to compile this way.
+        target_compile_options(${target} PRIVATE -O1)
     endif()
     if(KJ_CLANG_TIDY)
         set_property(TARGET ${target} PROPERTY CXX_CLANG_TIDY "${KJ_CLANG_TIDY_EXE}")
@@ -53,7 +62,7 @@ kj_module(project modules/project/project.cpp modules/project/timing.cpp modules
     modules/project/project_diff.cpp)
 kj_module(commands modules/commands/session.cpp)
 kj_module(api modules/api/api.cpp modules/api/legacy_device_api.cpp modules/api/combine.cpp modules/api/json.cpp modules/api/project_plan.cpp modules/api/midi_file.cpp)
-kj_module(signal modules/signal/sample_signal.cpp modules/signal/sample_notes.cpp modules/signal/sample_key.cpp modules/signal/sample_music.cpp modules/signal/sample_tempo.cpp modules/signal/sample_scales.cpp modules/signal/sample_fit.cpp modules/signal/sample_analysis.cpp)
+kj_module(signal modules/signal/sample_signal.cpp modules/signal/sample_notes.cpp modules/signal/sample_key.cpp modules/signal/sample_music.cpp modules/signal/sample_attacks.cpp modules/signal/sample_tempo.cpp modules/signal/sample_scales.cpp modules/signal/sample_fit.cpp modules/signal/sample_analysis.cpp)
 kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name.cpp modules/platform/project_file.cpp)
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp)
 kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp)
@@ -75,7 +84,7 @@ target_link_libraries(kj_persistence PUBLIC kj_project PRIVATE kj_media kj_platf
 target_include_directories(kj_audio SYSTEM PRIVATE third_party/signalsmith-stretch)
 target_link_libraries(kj_audio PUBLIC kj_project kj_signal PRIVATE kj_platform Threads::Threads)
 
-foreach(provider reference_sine poly_synth sampler drive mix compressor limiter distortion step_gate wave_synth)
+foreach(provider ${KJ_NATIVE_PROVIDERS})
     add_library(kj_${provider} STATIC providers/native/${provider}/${provider}.cpp)
     target_include_directories(kj_${provider} PUBLIC providers/native/${provider}/include)
     target_link_libraries(kj_${provider} PUBLIC kj_device_contracts)

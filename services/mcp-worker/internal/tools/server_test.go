@@ -442,8 +442,9 @@ func (p *peer) authorize() {
 
 func TestGeneration(t *testing.T) {
 	p := start(t, "normal")
-	if len(p.tools()) != 5 {
-		t.Fatal("unexpected bootstrap")
+	first := p.tools()
+	if len(first) < 30 || first["kj_query"] == nil || first["kj_commit_transaction"] == nil {
+		t.Fatal("the full list is missing before approval")
 	}
 	p.call("connect", obj{"endpoint": "//peer/pipe/kj-live-v1-123"}, "arguments")
 	p.authorize()
@@ -464,8 +465,35 @@ func TestGeneration(t *testing.T) {
 	p.call("session_status", obj{"refresh": true}, "")
 	p.call("future_inspect", obj{"session": session}, "")
 	p.call("disconnect", obj{}, "")
-	if len(p.tools()) != 5 {
+	if after := p.tools(); len(after) != len(first) || after["kj_future_inspect"] != nil {
 		t.Fatal("stale tools")
+	}
+}
+
+// #155: the client below never lists tools again, and learns from each error what to do next.
+func TestToolsListedOnce(t *testing.T) {
+	p := start(t, "files")
+	listed := p.tools()
+	for _, name := range []string{"kj_discover_operations", "kj_query", "kj_preview_transaction", "kj_commit_transaction", "kj_render_audio", "kj_export_wav"} {
+		if listed[name] == nil || !slices.Contains(list(dict(listed[name].InputSchema)["required"]), any("session")) && name != "kj_discover_operations" {
+			t.Fatalf("%s is not listed with its arguments", name)
+		}
+	}
+	read := obj{"session": session, "kind": "tracks", "base": "7"}
+	says := func(code, hint string) {
+		t.Helper()
+		if message := get(dict(p.call("query", read, code)["error"]), "message"); !strings.Contains(message, hint) {
+			t.Fatalf("%q does not mention %s", message, hint)
+		}
+	}
+	says("session", "kj_connect")
+	p.call("connect", obj{"endpoint": endpoint}, "")
+	says("pending", "kj_session_status")
+	p.call("query", read, "")
+	p.call("project_save", obj{"session": session, "base": "7"}, "")
+	// Offered by the shipped list, but not by this older desktop.
+	if message := get(dict(p.call("project_plan", obj{"session": session, "base": "7"}, "method")["error"]), "message"); !strings.Contains(message, "another version") {
+		t.Fatalf("unhelpful message: %s", message)
 	}
 }
 
@@ -484,7 +512,7 @@ func TestNegotiation(t *testing.T) {
 	p := start(t, "incompatible")
 	p.pair()
 	p.call("session_status", obj{}, "version")
-	if len(p.tools()) != 5 {
+	if dict(p.call("query", obj{"session": session, "kind": "tracks", "base": "7"}, "session")["error"]) == nil {
 		t.Fatal("incompatible methods published")
 	}
 }
@@ -506,12 +534,14 @@ func TestScopedPairingAndLoss(t *testing.T) {
 	p := start(t, "scoped")
 	p.call("connect", obj{"endpoint": endpoint, "scopes": []string{"transport.read", "transport.control"}}, "")
 	p.call("session_status", obj{}, "")
-	if p.tools()["kj_commit_transaction"] != nil {
-		t.Fatal("project tools without project discovery")
+	refused := dict(p.call("commit_transaction", obj{"session": session, "base": "7", "operations": []any{}}, "permission")["error"])
+	details := dict(refused["details"])
+	if !slices.Contains(list(details["required"]), any("project.write")) || len(list(details["granted"])) != 2 {
+		t.Fatalf("the missing scope is not named: %#v", refused)
 	}
 	p.call("transport_control", obj{"action": "play", "session": session}, "runtime_uncertain")
 	e := dict(p.call("transport_status", obj{"session": session}, "unauthorized")["error"])
-	if e["reason"] != "revoked" || p.call("session_status", obj{}, "")["state"] != "revoked" || len(p.tools()) != 5 {
+	if e["reason"] != "revoked" || p.call("session_status", obj{}, "")["state"] != "revoked" {
 		t.Fatal("revocation")
 	}
 }

@@ -526,8 +526,8 @@ public:
         } catch (const std::exception& e) {
             cancel_preview();
             blocked = true;
-            status.setText(e.what(), juce::dontSendNotification);
-            report(e.what());
+            status.setText(juce::String::fromUTF8(e.what()), juce::dontSendNotification);
+            report(juce::String::fromUTF8(e.what()));
         }
     }
 
@@ -635,8 +635,8 @@ private:
             status.setText("Track state saved to the current revision.", juce::dontSendNotification);
             if (play && audition) audition();
         } catch (const std::exception& e) {
-            status.setText(e.what(), juce::dontSendNotification);
-            report(e.what());
+            status.setText(juce::String::fromUTF8(e.what()), juce::dontSendNotification);
+            report(juce::String::fromUTF8(e.what()));
         }
     }
 
@@ -788,7 +788,7 @@ Host::Load Host::begin(const std::string& type) {
                     if (!attempt->result) throw Error(ErrorCode::invalid, attempt->error.empty() ? "Loading was cancelled" : attempt->error);
                     impl->publish(attempt->result);
                 } catch (const std::exception& error) {
-                    if (impl->library) impl->library->failed_to_load(name, error.what());
+                    if (impl->library) impl->library->failed_to_load(name, juce::String::fromUTF8(error.what()));
                     throw Error(ErrorCode::invalid, (name + ": " + error.what()).toStdString());
                 }
             }};

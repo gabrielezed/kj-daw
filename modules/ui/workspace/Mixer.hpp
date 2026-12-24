@@ -2,6 +2,7 @@
 
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
+#include "../core/Text.hpp"
 #include "../transport/Transport.hpp"
 #include "SignalPath.hpp"
 
@@ -455,7 +456,7 @@ private:
 
     void commit(Command command, Revision base) {
         try { state.commit(std::span(&command, 1), base); }
-        catch (const std::exception& e) { if (report) report(e.what()); }
+        catch (const std::exception& e) { if (report) report(error_text(e)); }
         refresh();
     }
 };

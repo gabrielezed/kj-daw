@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
+
+- #140: the window title and the project header show the file name once a project is saved, with the full path in a tooltip. **File > Open Recent** lists the last ten projects and names the ones that are missing. File dialogs start beside the open project, or in the folder used last for projects, exports or imports.
+
+- #155: MCP clients see every KJ tool from the start, also those that read the tool list only once. Before approval, or without the needed scope, a tool explains what to do next and changes nothing ([ADR-071](docs/decisions/0071-tools-listed-before-approval.md)).
+
+- #184: Windows notifications also announce Save As and export requests, and a request seen in front alerts if you leave KJ before answering. One icon stays in the notification area instead of a new one for each alert. The Session menu says whether Windows accepted, held back or refused the last alert.
+
+- #186: a WAV export follows long reverbs and echoes until they fade, up to 60 seconds instead of ten. If an effect still sounds at that point, the Render window, `--report` and `kj_files_status` say so. Projects with shorter tails export the same file ([ADR-070](docs/decisions/0070-audible-effect-tails.md)).
+
+- #183: **Detect Slices** in the Sampler finds the hits of a drum loop, also quiet ones under a louder sound, and cuts just before them. It has a Sensitivity, keeps the strongest hits when there are more than 63, and `count-attacks` tells how many it finds before anything changes. Slices already saved stay as they are.
+
+- #185: discovery publishes the real limits of item pitch (cents, both ways) and of the sidechain `pre` switch and `source` (0 removes the key). A test compares every published range with what the operation accepts.
+
+- #180: menus no longer show garbled characters instead of an ellipsis, and errors that quote accented names or paths read correctly. A test fails when a label or an error text skips the conversion.
+
 - #179: when an agent connects, imports audio, saves a new file or exports, KJ now offers **Allow All in This Session** beside the plain choice. It stops the repeated questions for that client, and the 30-minute limit, until the project closes, the client disconnects or exits, or you choose **Revoke All Access**. Given on the connection, it also grants every permission ([ADR-069](docs/decisions/0069-allow-all-in-this-session.md)).
 
 - MIX-008 (#192): a new Distortion replaces the old one. Seven styles (Clip, Tube, Overdrive, Fuzz, High Gain, Octave, Fold) go from warmth to metal at about the same loudness. Hardness and Bias shape the curve, Low Split keeps the bass clean, Focus chooses what gets distorted, and React lets the sound or another track raise or lower the drive. Mid or side only, parallel mix and 2x to 8x oversampling. Its panel draws the curve and the wave while the music plays. Older projects open with their values and may sound slightly different. Clients that set `curve` must use `style` and `hardness` ([reference](docs/engineering/native-distortion.md)).

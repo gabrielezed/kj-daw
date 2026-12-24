@@ -81,7 +81,7 @@ def compare(text, reads):
         counts[record] = counts.get(record, 0) + 1
         where = f"{record} {' '.join(fields[:1])}"
         if record == "project" and arity(fields, 5, record):
-            check(where + " name", fields[0], reads["status"]["projectName"])
+            check(where + " name", fields[0], reads["status"]["storedName"])
             check(where + " master gain", int(fields[4]), channels[("master", "0")]["gain"])
         elif record == "assets" and arity(fields, 3, record):
             check(where + " count", int(fields[2]), len(assets))
