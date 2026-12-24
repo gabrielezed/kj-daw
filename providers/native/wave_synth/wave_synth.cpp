@@ -219,6 +219,14 @@ const InstrumentProvider& wave_synth() {
         {},
         {},
         user_wave_operations(),
+        false,
+        1,
+        nullptr,
+        false,
+        false,
+        {},
+        nullptr,
+        true,
     };
     return provider;
 }

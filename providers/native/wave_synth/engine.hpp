@@ -260,6 +260,7 @@ private:
         }
 
         void ramp_to(float next, std::uint32_t frames) noexcept {
+            if (next == target) return; // The host repeats current values when a schedule changes.
             const float cur = value();
             if (frames == 0u || cur == next) {
                 snap(next);

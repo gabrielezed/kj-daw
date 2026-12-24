@@ -108,10 +108,26 @@ inline double quantity_from_text(const ParameterDescriptor& descriptor, const ju
     return entry.containsAnyOf("0123456789") ? juce::String(text).getDoubleValue() : fallback;
 }
 
+// A knob whose drag can be heard before it commits. Escape abandons the drag: nothing commits.
+class DeviceKnob final : public juce::Slider {
+public:
+    enum class Drag { none, active, cancelled };
+    DeviceKnob() : juce::Slider(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow) {}
+    bool keyPressed(const juce::KeyPress& key) override {
+        if (key != juce::KeyPress::escapeKey || drag != Drag::active) return juce::Slider::keyPressed(key);
+        drag = Drag::cancelled;
+        if (preview) preview(nullptr);
+        return true;
+    }
+    Drag drag{};
+    std::function<void(const ParameterValue*)> preview;
+};
+
 // `begin` runs when a drag starts. `write` receives the value and whether it ends a drag; without a drag it
-// runs for every wheel, keyboard or text edit.
+// runs for every wheel, keyboard or text edit. `preview` receives each value of a drag, and null when it is abandoned.
 inline DeviceControl make_device_control(const ParameterDescriptor& descriptor, Theme& theme, int text_width,
-                                         std::function<void()> begin, std::function<void(ParameterValue, bool)> write) {
+                                         std::function<void()> begin, std::function<void(ParameterValue, bool)> write,
+                                         std::function<void(const ParameterValue*)> preview = {}) {
     if (descriptor.kind == ParameterKind::choice) {
         auto box = std::make_unique<juce::ComboBox>();
         auto* control = box.get();
@@ -135,7 +151,8 @@ inline DeviceControl make_device_control(const ParameterDescriptor& descriptor, 
             control->setToggleState(std::get<bool>(value), juce::dontSendNotification);
         }};
     }
-    auto slider = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
+    auto slider = std::make_unique<DeviceKnob>();
+    slider->preview = std::move(preview);
     auto* control = slider.get();
     const bool integral = descriptor.kind == ParameterKind::integer;
     control->setWantsKeyboardFocus(true);
@@ -185,15 +202,23 @@ inline DeviceControl make_device_control(const ParameterDescriptor& descriptor, 
         return control->getValue();
     };
     // JUCE reports the last movement of a drag before it ends, so only the end writes.
-    const auto dragging = std::make_shared<bool>(false);
-    control->onDragStart = [dragging, begin = std::move(begin)] { *dragging = true; begin(); };
-    control->onValueChange = [dragging, write, value] { if (!*dragging) write(value(), false); };
-    control->onDragEnd = [dragging, write, value] {
-        if (std::exchange(*dragging, false)) write(value(), true);
+    using Drag = DeviceKnob::Drag;
+    control->onDragStart = [control, begin = std::move(begin)] { control->drag = Drag::active; begin(); };
+    control->onValueChange = [control, write, value] {
+        if (control->drag == Drag::none) write(value(), false);
+        else if (control->drag == Drag::active && control->preview) {
+            const auto heard = value();
+            control->preview(&heard);
+        }
+    };
+    control->onDragEnd = [control, write, value] {
+        const auto drag = std::exchange(control->drag, Drag::none);
+        if (drag == Drag::active) write(value(), true);
+        else if (drag == Drag::cancelled && control->preview) control->preview(nullptr); // Shows the committed value again.
     };
     control->updateText();
-    return {std::move(slider), [control, dragging](const ParameterValue& current) {
-        if (!*dragging) control->setValue(std::visit([](auto item) { return static_cast<double>(item); }, current),
+    return {std::move(slider), [control](const ParameterValue& current) {
+        if (control->drag != Drag::active) control->setValue(std::visit([](auto item) { return static_cast<double>(item); }, current),
                                           juce::dontSendNotification);
     }};
 }

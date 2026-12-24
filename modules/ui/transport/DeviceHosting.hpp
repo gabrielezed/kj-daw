@@ -33,6 +33,7 @@ inline const char* fault_reason(ProcessorFault fault) noexcept {
 
 // Message-thread registry for one workspace. Active and pending schedules share
 // only the fault latch and counters. No processor or project enters a reply.
+// Isolated devices have a health latch. Native ones share the process, so they have none.
 class DeviceHosting {
     struct Restart {
         std::shared_ptr<const Project> source;
@@ -70,6 +71,11 @@ class DeviceHosting {
         std::weak_ptr<ProcessorLane> live{};
         DeviceState state{};
         unsigned rate{};
+        bool in_place{};
+        // ADR-064: what the running in-place instrument holds, with every parameter present. `dirty` while that differs
+        // from `state`, because of a preview or a change that the instrument could only take in part.
+        DeviceState held{};
+        bool dirty{};
     };
     std::vector<Slot> slots;
 
@@ -95,12 +101,22 @@ class DeviceHosting {
         if (!plan) return nullptr;
         if (!binding.slot.value) {
             for (const auto& track : plan->processors)
-                if (track.lane->monitor == binding.health) return track.lane;
+                if (matches(*track.lane, binding)) return track.lane;
         } else {
             for (const auto& lane : plan->effect_lanes)
-                if (lane->monitor == binding.health) return lane;
+                if (matches(*lane, binding)) return lane;
         }
         return nullptr;
+    }
+    static bool matches(const ProcessorLane& lane, const ProcessorBinding& binding) {
+        return lane.monitor == binding.health && lane.owner == binding.owner && lane.slot == binding.slot;
+    }
+    static bool automated(const MixPlan& mix, const ProcessorLane* lane, std::string_view parameter) {
+        return std::ranges::any_of(mix.parameters, [&](const auto& driven) { return driven.lane == lane && driven.parameter == parameter; });
+    }
+    Slot* editable(std::uint64_t track) {
+        const auto found = std::ranges::find_if(slots, [&](const Slot& b) { return b.in_place && b.owner == track && !b.slot.value; });
+        return found == slots.end() ? nullptr : &*found;
     }
 
 public:
@@ -118,12 +134,18 @@ public:
         const auto append = [&](std::uint64_t channel, SlotId slot, const DeviceState& state) {
             if (state.type.empty()) return;
             const auto* provider = slot.value ? devices.processor_effect(state.type) : devices.resolve(state);
-            if (!provider || !provider->isolated_processing) return;
+            // A native effect can move to the next schedule unchanged, and an in-place instrument also with new values.
+            if (!provider || !(provider->isolated_processing || provider->in_place_changes || slot.value)) return;
             const auto found = std::ranges::find_if(slots, [&](const auto& b) {
                 return b.owner == channel && b.slot == slot && b.type == state.type;
             });
             if (found != slots.end()) next.push_back(*found);
-            else next.push_back({{channel, slot, state.type, std::make_shared<LiveHealth>(), {}, ++serial}});
+            else {
+                auto& created = next.emplace_back();
+                static_cast<ProcessorBinding&>(created) = {channel, slot, state.type,
+                    provider->isolated_processing ? std::make_shared<LiveHealth>() : nullptr, {}, ++serial};
+                created.in_place = provider->in_place_changes && !slot.value;
+            }
         };
         const auto inserts = [&](std::uint64_t channel, const std::vector<Insert>& items) {
             for (const auto& item : items) append(channel, item.id, item.state);
@@ -145,8 +167,8 @@ public:
             ProcessorBinding request = b;
             const auto lane = mix ? b.live.lock() : nullptr;
             const auto* state = current_state(project, b.owner, b.slot);
-            if (lane && state && *state == b.state && rate == b.rate && lane->monitor == b.health &&
-                b.health->fault.load() == ProcessorFault::none && lane->instance && !lane->capture &&
+            if (lane && state && *state == b.state && !b.dirty && rate == b.rate && lane->monitor == b.health &&
+                (!b.health || b.health->fault.load() == ProcessorFault::none) && lane->instance && !lane->capture &&
                 !lane->instance->disconnected() && keeps_automation(*mix, project, lane.get()))
                 request.lane = lane;
             requests.push_back(std::move(request));
@@ -155,32 +177,90 @@ public:
     }
 
     // An adopted lane keeps its generation: the instance did not change.
-    void published(const PlaybackPlan& plan, const Project& project) {
+    void published(const PlaybackPlan& plan, const Project& project, const DeviceCatalog& devices = empty_device_catalog) {
         for (auto& b : slots) {
             const auto lane = locate(&plan, b);
             if (!lane) continue;
-            if (lane->startup_failed) b.health->latch(ProcessorFault::startup);
+            if (lane->startup_failed && b.health) b.health->latch(ProcessorFault::startup);
             b.timing = {lane->latency, lane->tail};
             if (b.live.lock() == lane) continue;
             b.generation = ++serial;
             b.live = lane;
             b.rate = plan.rate;
-            if (const auto* state = current_state(project, b.owner, b.slot)) b.state = *state;
+            if (const auto* state = current_state(project, b.owner, b.slot)) {
+                b.state = *state;
+                if (b.in_place) b.held = devices.effective(*state);
+            }
+            b.dirty = false;
         }
+    }
+
+    // ADR-064: brings the running in-place instruments to the values of the project. An instrument that cannot take
+    // all of them keeps `dirty`, so the next schedule starts a new one.
+    void settle(const Project& project, const PlaybackPlan& plan, const MixPlan& mix, const DeviceCatalog& devices) {
+        for (auto& b : slots) {
+            if (!b.in_place) continue;
+            const auto lane = b.live.lock();
+            const auto* state = current_state(project, b.owner, b.slot);
+            if (!lane || !state || locate(&plan, b) != lane || !lane->instance || lane->capture || (!b.dirty && *state == b.state)) continue;
+            const auto wanted = devices.effective(*state);
+            b.dirty = true;
+            if (wanted.type != b.held.type || wanted.schema != b.held.schema || wanted.opaque != b.held.opaque ||
+                wanted.audio_bindings != b.held.audio_bindings ||
+                !std::ranges::equal(wanted.parameters, b.held.parameters, {}, &DeviceParameter::id, &DeviceParameter::id)) continue;
+            bool complete = true;
+            for (std::size_t i = 0; i < wanted.parameters.size(); ++i) {
+                const auto& [id, value] = wanted.parameters[i];
+                if (value == b.held.parameters[i].value) continue;
+                // An automation lane already decides this value.
+                if (automated(mix, lane.get(), id) || lane->instance->deliver(id, value)) b.held.parameters[i].value = value;
+                else complete = false;
+            }
+            if (!complete) continue;
+            b.state = *state;
+            b.dirty = false;
+        }
+    }
+    // Whether the running instrument of this track plays the project's values. Empty when it is not edited in place.
+    std::optional<bool> settled(const Project& project, TrackId track, const PlaybackPlan& plan) const {
+        for (const auto& b : slots) {
+            if (!b.in_place || b.owner != track.value) continue;
+            const auto lane = b.live.lock();
+            if (!lane || locate(&plan, b) != lane) return {};
+            const auto* state = current_state(project, b.owner, b.slot);
+            return state && !b.dirty && *state == b.state;
+        }
+        return {};
+    }
+    // Plays a value before it is committed. Empty when the track's instrument is not edited in place.
+    std::optional<bool> preview(TrackId track, const PlaybackPlan& plan, const MixPlan& mix, std::string_view id, const ParameterValue& value) {
+        auto* b = editable(track.value);
+        const auto lane = b ? b->live.lock() : nullptr;
+        if (!lane || locate(&plan, *b) != lane || !lane->instance || lane->capture) return {};
+        const auto held = std::ranges::find(b->held.parameters, id, &DeviceParameter::id);
+        if (held == b->held.parameters.end()) return false;
+        if (automated(mix, lane.get(), id)) return true;
+        if (!lane->instance->deliver(id, value)) return false;
+        held->value = value;
+        b->dirty = true;
+        return true;
     }
 
     // The running instrument already reproduces this committed state.
     void acknowledge(const Project& project, TrackId track) {
         const auto* state = current_state(project, track.value, {});
         for (auto& b : slots)
-            if (state && b.owner == track.value && !b.slot.value) b.state = *state;
+            if (state && b.owner == track.value && !b.slot.value) {
+                b.state = *state;
+                b.dirty = false;
+            }
     }
 
     void service(const PlaybackPlan* plan, const Project* project, bool stable) {
         if (job && (!stable || job->source.get() != project)) cancel();
         if (job && job->worker.get_stop_token().stop_requested()) cancel();
         for (auto& b : slots) {
-            const auto lane = locate(plan, b);
+            const auto lane = b.health ? locate(plan, b) : nullptr;
             if (!lane) continue;
             if (lane->instance && lane->instance->disconnected()) b.health->latch(ProcessorFault::exited);
             if (b.health->fault.load() == ProcessorFault::none) continue;
@@ -213,7 +293,7 @@ public:
         const auto* state = current_state(*project, channel, slot);
         if (!state || state->type != type) return false;
         for (const auto& b : slots) {
-            if (b.owner != channel || b.slot != slot || b.type != type || b.generation != generation ||
+            if (b.owner != channel || b.slot != slot || b.type != type || b.generation != generation || !b.health ||
                 b.health->fault.load() == ProcessorFault::none || !locate(&plan, b)) continue;
             job = std::make_unique<Restart>(project, b, *state, devices, domain, plan.rate);
             return true;
@@ -226,7 +306,7 @@ public:
         std::vector<HostingRecord> records;
         for (const auto& b : slots) {
             const auto* state = current_state(project, b.owner, b.slot);
-            if (!state || state->type != b.type) continue;
+            if (!state || state->type != b.type || !b.health) continue;
             const auto fault = b.health->fault.load();
             const auto lane = locate(plan, b);
             if (!lane && !starting && fault == ProcessorFault::none) continue;

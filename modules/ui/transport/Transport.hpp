@@ -63,8 +63,8 @@ public:
             ++requested;
         }
     }
-    std::uint64_t active_revision() const { return current && !previewing ? current->revision : 0; }
-    bool parameter_preview() const { return previewing; }
+    std::uint64_t active_revision() const { return current && !parameter_preview() ? current->revision : 0; }
+    bool parameter_preview() const { return previewing || editing; }
     std::uint64_t requested_generation() const { return requested; }
     std::uint64_t active_generation() const { return current ? current->generation : 0; }
     std::uint64_t output_generation() const { return device_epoch.load(); }
@@ -98,7 +98,7 @@ public:
     // Withdraw the whole schedule. The last publication handle transfers the request
     // to retirement only after the callback hazard has cleared.
     std::shared_ptr<const ProcessorCapture> capture(TrackId track) {
-        if (!plan_ready() || previewing) return {};
+        if (!plan_ready() || parameter_preview()) return {};
         const auto& schedule = *current->schedule;
         for (const auto& item : schedule.processors) {
             if (schedule.tracks[item.channel] != track) continue;
@@ -137,6 +137,10 @@ public:
         if (id.empty()) { cancel_parameter_preview(); return false; }
         if (!plan_ready() || prepared.get() != &source || closing) return false;
         const auto& schedule = *current->schedule;
+        if (const auto heard = hosts.preview(track, schedule, current->mix, id, value)) {
+            editing |= *heard;
+            return *heard;
+        }
         for (const auto& item : schedule.processors)
             if (schedule.tracks[item.channel] == track) {
                 const auto& lane = item.lane;
@@ -193,6 +197,8 @@ public:
     }
 
     void cancel_parameter_preview() {
+        // An instrument edited in place takes its committed values back and keeps playing.
+        if (std::exchange(editing, false) && current && observed_project) hosts.settle(*observed_project, *current->schedule, current->mix, devices);
         if (!previewing) return;
         invalidate_schedule();
         publish({});
@@ -203,7 +209,7 @@ public:
     bool acknowledge_edit(const Project* prior, TrackId track, const DeviceParameter& edit,
                           std::shared_ptr<const Project> next, std::uint64_t revision_id) {
         if (!prior || prepared.get() != prior || !deliver(track, *prior, edit.id, edit.value)) return false;
-        previewing = false;
+        previewing = editing = false;
         hosts.acknowledge(*next, track);
         if (preview_job || queued_preview || (current_preview && current_preview->schedule)) cancel_audition();
         revision(revision_id);
@@ -355,10 +361,13 @@ public:
         if (rate == 0 || (prepared == project && prepared_rate == rate && prepared_epoch == epoch &&
                           (!current || current->generation == requested))) return;
         try {
-            const auto reuse = current && !timing_rebuild && rate == prepared_rate && prepared &&
-                std::ranges::equal(prepared->tracks, project->tracks, [this](const Track& a, const Track& b) {
+            const auto same_output = current && !timing_rebuild && rate == prepared_rate && prepared;
+            if (same_output) hosts.settle(*project, *current->schedule, current->mix, devices);
+            const auto reuse = same_output &&
+                std::ranges::equal(prepared->tracks, project->tracks, [&](const Track& a, const Track& b) {
                     // Automation of the instrument shapes prepared notes, so it belongs to the schedule.
-                    return a.id == b.id && a.instrument == b.instrument && a.clips == b.clips &&
+                    return a.id == b.id && a.clips == b.clips &&
+                           hosts.settled(*project, b.id, *current->schedule).value_or(a.instrument == b.instrument) &&
                            a.regions == b.regions && same_instrument_automation(a, b, devices);
                 }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 prepared->sources == project->sources &&
@@ -401,12 +410,22 @@ public:
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
             auto mix = prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
-            // Same schedule and delay layout: keep the running delay lines so a gain or pan change stays continuous.
-            if (reuse && mix.compensation && same_compensation(current->mix, mix)) mix.compensation = current->mix.compensation;
+            // ADR-064: a schedule with the same clock that keeps an instrument edited in place takes over without a restart.
+            const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->pattern == preview_pattern &&
+                prepared->tempos == project->tempos && prepared->meters == project->meters &&
+                std::ranges::any_of(schedule->processors, [&](const ProcessorTrack& track) {
+                    return track.lane->in_place && std::ranges::find(current->schedule->processors, track.lane, &ProcessorTrack::lane) !=
+                                                   current->schedule->processors.end();
+                }));
+            // Same channels and delay layout: keep the running delay lines so the change stays continuous.
+            if (continues && mix.compensation && schedule->tracks == current->schedule->tracks && same_compensation(current->mix, mix))
+                mix.compensation = current->mix.compensation;
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
-                reuse ? current->schedule_id : ++schedule_generation, loop_frames, requested, epoch, source_revision});
+                reuse ? current->schedule_id : ++schedule_generation, loop_frames, requested, epoch, source_revision,
+                continues ? current->clock : ++clock_generation, preview_pattern});
             if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
-            publish(std::move(next), reuse, project.get());
+            editing = false;
+            publish(std::move(next), reuse, project.get(), continues);
             last_error = std::exchange(timing_rebuild, false)
                 ? "A plug-in changed its latency. Playback stopped and delay compensation was rebuilt." : "";
             plan_failed = false;
@@ -680,7 +699,7 @@ public:
         device_info.store((std::uint64_t{2} << 40) | (std::uint64_t{block} << 20) | rate);
         used_request = ~std::uint64_t{};
         used_plan = ~std::uint64_t{};
-        used_schedule = 0;
+        used_schedule = used_clock = 0;
         discarded_preview = preview_serial.load();
     }
     void verify_callback(std::span<float> left, std::span<float> right) {
@@ -696,7 +715,7 @@ private:
     std::uint64_t requested{}, observed_epoch{}, prepared_epoch{}, intent_epoch{};
     bool intent{}, closing{};
     std::string intent_grant;
-    bool previewing{};
+    bool previewing{}, editing{}; // A preview that is withdrawn with its schedule, and one that is taken back in place.
     std::uint64_t source_revision{};
 
     // One in-flight snapshot. The message timer polls completion and coalesces newer requests.
@@ -729,6 +748,9 @@ private:
         MixPlan mix;
         std::uint64_t schedule_id;
         std::uint64_t loop_frames, generation, epoch, revision;
+        std::uint64_t clock; // Schedules with the same clock place every frame alike, so one can continue another.
+        PatternId pattern;
+        std::uint64_t serial{}; // Of the publication, set before it is offered.
     };
     struct Audition {
         PreparedNote note;
@@ -858,6 +880,7 @@ private:
     TransportCursor cursor;
     std::atomic<std::uint64_t> plan_id{};
     std::uint64_t used_request{~std::uint64_t{}}, used_plan{~std::uint64_t{}}, used_schedule{}, schedule_generation{}, frame{};
+    std::uint64_t used_clock{}, clock_generation{};
     // Audio thread only: discontinuity tracking, presented origin and compensation warm-up.
     bool continuous{};
     const Compensation* used_compensation{};
@@ -891,16 +914,18 @@ private:
         collect();
     }
 
-    void publish(std::unique_ptr<LivePlan> plan, bool reuse = false, const Project* source = nullptr) {
+    void publish(std::unique_ptr<LivePlan> plan, bool reuse = false, const Project* source = nullptr, bool continues = false) {
         // Reserve before transferring ownership. Publication and reclamation run on the message thread.
         if (current) retired.push_back(std::move(current));
         if (!reuse) previewing = false;
         current = std::move(plan);
-        if (current && !reuse && source) hosts.published(*current->schedule, *source);
-        plan_id.fetch_add(1);
+        if (current && !reuse && source) hosts.published(*current->schedule, *source, devices);
+        const auto serial = plan_id.load() + 1;
+        if (current) current->serial = serial;
         offered.store(current.get());
-        cursor.control([reuse](auto& p) { ++p.generation; if (!reuse) p.processed = false; });
-        plan_id.fetch_add(1);
+        // A block that is being rendered stays valid when the new plan continues the old one.
+        if (!continues) cursor.control([](auto& p) { ++p.generation; p.processed = false; });
+        plan_id.store(serial);
         collect();
     }
 
@@ -912,7 +937,7 @@ private:
             (std::uint64_t(device->getCurrentBufferSizeSamples()) << 20) | rate);
         used_request = ~std::uint64_t{};
         used_plan = ~std::uint64_t{};
-        used_schedule = 0;
+        used_schedule = used_clock = 0;
         discarded_preview = preview_serial.load();
     }
 
@@ -943,17 +968,15 @@ private:
         const auto position = cursor.read();
         bool rendered = false;
         if (position.mode == TransportMode::playing) {
-            const auto serial = plan_id.load();
-            if ((serial & 1u) == 0) {
-                const auto* plan = offered.load();
-                hazard.store(plan);
-                if (plan && offered.load() == plan && plan_id.load() == serial &&
-                    plan->epoch == device_epoch.load() && plan->schedule->rate == device_rate.load()) {
-                    render_block(*plan, output, right, serial, position);
-                    rendered = true;
-                }
-                hazard.store(nullptr);
+            // The hazard protects the plan once it is still offered afterwards. Each new attempt means a new publication.
+            const auto* plan = offered.load();
+            hazard.store(plan);
+            for (int attempt = 0; attempt < 8 && offered.load() != plan; ++attempt) hazard.store(plan = offered.load());
+            if (plan && offered.load() == plan && plan->epoch == device_epoch.load() && plan->schedule->rate == device_rate.load()) {
+                render_block(*plan, output, right, plan->serial, position);
+                rendered = true;
             }
+            hazard.store(nullptr);
         }
         // A callback without playback breaks continuity: the next play starts a new epoch.
         if (!rendered) {
@@ -1035,15 +1058,21 @@ private:
         }
         const auto request = position.generation;
         const auto same_schedule = used_schedule == live.schedule_id;
+        const auto continues = same_schedule || used_clock == live.clock;
         // ADR-031 transport epoch: play, seek, restart, schedule replacement and a changed
         // compensation layout restart every retained processor and delay line from the
-        // presented position. Continuous blocks and scalar mix changes keep their state.
+        // presented position. Continuous blocks, scalar mix changes and schedules that
+        // continue the one before (ADR-064) keep their state.
         auto discontinuous = !continuous || live.mix.compensation.get() != used_compensation;
         if (request != used_request || serial != used_plan) {
-            discontinuous |= !same_schedule || !position.processed;
+            discontinuous |= !continues || !position.processed;
             used_request = request;
         }
         continuous = true;
+        used_clock = live.clock;
+        // Only instruments edited in place can carry their notes into another schedule.
+        if (!discontinuous && !same_schedule)
+            for (const auto& track : plan.processors) if (!track.lane->in_place) track.lane->next = ~std::uint64_t{};
         if (discontinuous) {
             frame = plan.timing.frame(std::min(position.tick, plan.length)).value;
             origin = frame;
@@ -1138,8 +1167,7 @@ private:
         const auto presented = warmup ? origin : live.loop_frames
             ? (next_frame + live.loop_frames - latency % live.loop_frames) % live.loop_frames
             : std::max(origin, next_frame - std::min(next_frame, latency));
-        if (plan_id.load() != serial ||
-            !cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
+        if (!cursor.publish(position, playback_tick(plan, presented), !live.loop_frames && next_frame == end)) {
             // A stale block is silent, but retained DSP already consumed its input.
             // A seek or schedule change explicitly resets the cursor on the next block.
             if (!plan.processors.empty() || !plan.effect_lanes.empty()) frame = next_frame;

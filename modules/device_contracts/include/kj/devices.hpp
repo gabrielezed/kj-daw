@@ -424,6 +424,10 @@ struct InstrumentProvider {
     // True when each written note sounds at its written pitch with this state, so analysis can read the notes instead
     // of the audio (ADR-063). Leave it unset when transposition, samples or oscillator tuning can move the pitch.
     bool (*written_pitch)(const DeviceState&){};
+    // A retained instrument whose running instance takes parameter changes through deliver() from any thread and whose
+    // notes do not depend on ProcessorEvent::occurrence (ADR-064). The host then edits it in place: a parameter commit
+    // goes to the running instance, and a new schedule at the same position keeps the notes that did not change.
+    bool in_place_changes{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

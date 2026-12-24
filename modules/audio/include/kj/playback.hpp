@@ -21,6 +21,7 @@ inline constexpr std::size_t playback_max_occurrences = 262'144;
 inline constexpr std::size_t playback_max_simultaneous = 64;
 inline constexpr std::size_t playback_block = 256;
 inline constexpr std::size_t playback_max_effect_lanes = 64;
+inline constexpr std::size_t playback_max_processor_tracks = 64;
 // Reported effect tails beyond this bound do not extend the arrangement.
 inline constexpr unsigned playback_effect_tail_seconds = 10;
 // Plug-in delay compensation bounds (ADR-031). The total path delay and the summed length of
@@ -116,10 +117,16 @@ struct ProcessorLane : ProcessorLease {
     std::uint64_t primed_version{};
     std::uint64_t primed_events{};       // The schedule whose control values the device last received.
     std::bitset<130> sent_controls{};    // Controls the device has received since it started.
+    // ADR-064: the notes an in-place instrument holds, under numbers that outlive one schedule. Audio thread only.
+    struct HeldNote { std::uint64_t token, occurrence, begin; unsigned pitch, velocity; };
+    bool in_place{};
+    std::array<HeldNote, playback_max_simultaneous> held{};
+    std::size_t held_count{};
+    std::uint64_t tokens{};
 };
 // The schedule of one retained instrument. Events change with every note edit, the lane does not.
 struct ProcessorTrack {
-    struct Event { std::uint64_t frame; ProcessorEvent message; };
+    struct Event { std::uint64_t frame; ProcessorEvent message; std::uint64_t until{}; }; // `until` ends a note that starts here.
     std::shared_ptr<ProcessorLane> lane;
     std::vector<Event> events;
     std::uint64_t serial{}; // Distinguishes this schedule from the ones the device played before.
@@ -335,7 +342,8 @@ struct MixScratch {
     std::array<std::uint32_t, block_occurrences> voice;
     std::array<float, playback_block> mono, right;
     std::array<float, playback_block> edge_left, edge_right;
-    static constexpr std::size_t event_capacity = 512, control_capacity = 128;
+    // Besides the events of the block: one value per control and one end per held note when a schedule takes over.
+    static constexpr std::size_t event_capacity = 576, control_capacity = 128, held_capacity = playback_max_simultaneous;
     std::array<ProcessorEvent, event_capacity> events;
     using Bus = StereoBlock;
     std::array<Bus, max_groups> buses;
