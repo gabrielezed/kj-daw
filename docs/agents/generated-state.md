@@ -75,6 +75,8 @@ Queries: `project.snapshot`, `assets.list`, `resources.tracks`, `routing.list`, 
 - `kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]`
 - `kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS`
 - `kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS`
+- `kj-headless device-values PROJECT CHANNEL SLOT [FILTER]`
+- `kj-headless device-value-for-text PROJECT CHANNEL SLOT PARAMETER TEXT`
 - `kj-headless import-audio PROJECT WAV NAME [--report]`
 - `kj-headless restore-audio PROJECT ASSET_ID WAV`
 - `kj-headless import-midi PROJECT MIDI OUTPUT [--report]`

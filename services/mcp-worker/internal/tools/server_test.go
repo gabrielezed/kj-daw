@@ -28,6 +28,7 @@ type desktop struct {
 	last         string
 	generation   int
 	catalogReads int
+	valueReads   int
 	importPolls  int
 	cancelled    bool
 }
@@ -187,6 +188,15 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 				obj{"name": "filter", "type": "string", "optional": true},
 			}})
 		}
+		if d.mode == "values" {
+			meta["methods"] = append(list(meta["methods"]), obj{"name": "devices.value-for-text", "queryKind": "device_value_for_text", "fields": []any{
+				obj{"name": "revision", "type": "revision", "optional": false},
+				obj{"name": "channelId", "type": "id", "optional": false},
+				obj{"name": "slotId", "type": "id", "default": "0", "optional": false},
+				obj{"name": "parameter", "type": "string", "optional": false},
+				obj{"name": "text", "type": "string", "optional": false},
+			}})
+		}
 		if d.mode == "incompatible" {
 			meta["routingVersion"] = 2
 		}
@@ -200,6 +210,16 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out["instrumentTypes"] = []any{obj{"id": d.catalogReads}}
 	case "history.discover":
 		out = obj{"historyVersion": 1, "operations": []any{obj{"name": "context", "mutation": false, "requiresToken": false, "fieldSchema": []any{}}}}
+	case "devices.value-for-text":
+		d.valueReads++
+		out = obj{"revision": "7", "state": "pending"}
+		if !strings.HasSuffix(strings.TrimSpace(string(body)), `7 3 5 "p12" "120 Hz"`) {
+			fail("format")
+		} else if d.valueReads == 3 {
+			out = obj{"revision": "7", "state": "ready", "parameter": "p12", "argument": "f:0.5", "text": "120 Hz"}
+		} else if d.valueReads > 3 {
+			fail("invalid")
+		}
 	case "assets.import":
 		rest := strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])
 		switch {

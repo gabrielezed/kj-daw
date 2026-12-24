@@ -212,6 +212,18 @@ async def run(args):
                 op("devices.assign-instrument", track=track, type=instrument["id"]),
                 op("devices.set-parameter", track=track, parameter=level, value="f:0.2"),
             ])
+            # ADR-075: current values in the plug-in's words, and the argument behind a text.
+            values = await tool("query", kind="device_values", base=assigned["revision"], channel=track, filter="level")
+            assert values["state"] == "ready" and values["total"] == 1, values
+            shown = values["items"][0]
+            assert shown["source"] == "explicit" and abs(shown["value"] - 0.2) < 0.001 and abs(float(shown["text"]) - 0.2) < 0.001, shown
+            page = await tool("query", kind="device_values", base=assigned["revision"], channel=track)
+            assert page["total"] == 2048 and page["nextOffset"] == 128, page["total"]
+            assert {row["source"] for row in page["items"]} == {"explicit", "preset"}
+            wanted = dict(kind="device_value_for_text", base=assigned["revision"], channel=track, parameter=level)
+            found = await tool("query", text="0.4", **wanted)
+            assert abs(found["value"] - 0.4) < 0.001 and found["argument"].startswith("f:0."), found
+            await tool("query", text="7 dB", error="invalid", **wanted)
             macros = [p["id"] for p in instrument["parameters"] if p["label"].startswith("Macro ")]
             for offset in range(0, 511, 64):
                 assigned = await tool("commit_transaction", base=assigned["revision"], operations=[
@@ -299,6 +311,8 @@ async def run(args):
             assert int(saved_revision) == int(unrelated["revision"]) + 1
             saved_device = (await tool("query", kind="devices", base=saved_revision))["items"][0]["instrument"]
             assert not saved_device["parameters"], saved_device
+            preset = (await tool("query", kind="device_values", base=saved_revision, channel=track, filter="level"))["items"][0]
+            assert preset["source"] == "preset" and abs(preset["value"] - 0.75) < 0.001, preset
             saved = await measure(await tool("render_audio", base=saved_revision, profile="production-stereo"))
             assert abs(saved[0]["measurements"]["peakLinear"] - 0.75) < 0.001, saved
             (directory / "results.json").write_text(json.dumps(

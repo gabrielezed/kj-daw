@@ -1,5 +1,6 @@
 #include "editor_channel.hpp"
 #include "library.hpp"
+#include <kj/display_text.hpp>
 
 #include <charconv>
 #include <map>
@@ -184,6 +185,10 @@ struct Definition {
         const auto data = state.opaque.view().subspan(digest_length);
         if (!plugin.getVST3Client()->setPreset({data.data(), data.size()}))
             throw Error(ErrorCode::format, "The VST3 instrument rejected its saved preset");
+        apply_overrides(plugin, state);
+    }
+
+    void apply_overrides(juce::AudioPluginInstance& plugin, const DeviceState& state) const {
         if (state.parameters.empty()) return;
         std::size_t restored = 0;
         for (auto* parameter : plugin.getParameters()) {
@@ -325,6 +330,79 @@ private:
     int fixed_latency{};
     bool reset_pending{};
     bool effect{};
+};
+
+// Reads one state in the plug-in's own words. The instance never plays and is not captured.
+class Inspector final : public DeviceInspector {
+public:
+    Inspector(std::shared_ptr<const Definition> owner, const DeviceState& state)
+        : definition(std::move(owner)), plugin(create(definition->scan.description, {48'000, 256, 2, true})) {
+        plugin->setNonRealtime(true);
+        auto saved = state;
+        saved.parameters.clear();
+        definition->restore(*plugin, saved);
+        // setPreset leaves JUCE's copy of the parameter values as it was. Its own state calls read them again from the
+        // controller, so values that only the preset holds are right too.
+        juce::MemoryBlock current;
+        plugin->getStateInformation(current);
+        plugin->setStateInformation(current.getData(), static_cast<int>(current.getSize()));
+        definition->apply_overrides(*plugin, state);
+        plugin->prepareToPlay(48'000, 256);
+        juce::AudioBuffer<float> scratch(2, 1);
+        scratch.clear();
+        juce::MidiBuffer midi;
+        plugin->processBlock(scratch, midi);
+        for (auto* parameter : plugin->getParameters())
+            if (parameter->isAutomatable() && !parameter->isMetaParameter()) controls.emplace(parameter_id(*parameter), parameter);
+    }
+    ~Inspector() override { plugin->releaseResources(); }
+
+    std::vector<ParameterDisplay> read() override {
+        std::vector<ParameterDisplay> values;
+        values.reserve(definition->metadata.size());
+        for (const auto& field : definition->metadata) {
+            auto& control = find(field);
+            const auto current = control.getValue();
+            if (!std::isfinite(current)) throw Error(ErrorCode::format, "Invalid VST3 parameter value");
+            values.push_back({field.value(std::clamp(current, 0.f, 1.f)), text(control, current),
+                              text(control, control.getDefaultValue()), printable(control.getLabel())});
+        }
+        return values;
+    }
+
+    ParameterMatch match(std::size_t parameter, std::string_view wanted) override {
+        const auto& field = definition->metadata.at(parameter);
+        auto& control = find(field);
+        const auto found = match_display_text({[&](double at) { return text(control, static_cast<float>(at)); },
+            [&](const std::string& value) -> std::optional<double> {
+                const double at = control.getValueForText(juce::String::fromUTF8(value.c_str()));
+                return std::isfinite(at) ? std::optional(at) : std::nullopt;
+            }, printable(control.getLabel()), field.steps}, wanted);
+        return {field.value(static_cast<float>(found.position)), found.text};
+    }
+
+private:
+    juce::AudioProcessorParameter& find(const Parameter& field) const {
+        const auto control = controls.find(field.id);
+        if (control == controls.end()) throw Error(ErrorCode::format, "VST3 parameter metadata changed");
+        return *control->second;
+    }
+    // At most 40 characters, so that any text fits a protocol field.
+    static std::string printable(const juce::String& source) {
+        juce::String result;
+        for (auto at = source.getCharPointer(); !at.isEmpty();) {
+            const auto c = at.getAndAdvance();
+            result += c < 0x20 || (c >= 0x7f && c < 0xa0) ? juce::juce_wchar(' ') : c;
+        }
+        return result.trim().substring(0, 40).toStdString();
+    }
+    static std::string text(const juce::AudioProcessorParameter& control, float value) {
+        return printable(control.getText(value, 64));
+    }
+
+    std::shared_ptr<const Definition> definition;
+    std::unique_ptr<juce::AudioPluginInstance> plugin;
+    std::map<std::string, juce::AudioProcessorParameter*, std::less<>> controls;
 };
 
 namespace presentation = isolation::presentation;
@@ -835,6 +913,9 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolat
         provider.create_processor = [definition, validate = provider.validate](const DeviceState& state, ProcessorSetup setup) {
             return isolation::remote_processor(definition->scan, state, setup, definition->descriptors, validate);
         };
+        provider.create_inspector = [definition, validate = provider.validate](const DeviceState& state) {
+            return isolation::remote_inspector(definition->scan, state, definition->descriptors, validate);
+        };
         // Transport requests an owner clear at discontinuities. The owner only queues a flag.
         provider.affinity.clear = true;
         provider.isolated_processing = true;
@@ -842,6 +923,7 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolat
         provider.create_processor = [definition](const DeviceState& state, ProcessorSetup setup) {
             return std::make_unique<Processor>(definition, state, setup);
         };
+        provider.create_inspector = [definition](const DeviceState& state) { return std::make_unique<Inspector>(definition, state); };
         provider.affinity = {true, true, true, true, true, true};
     }
     provider.sparse_parameters = true;

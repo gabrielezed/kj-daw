@@ -56,7 +56,7 @@ endfunction()
 
 find_package(Threads REQUIRED)
 kj_module(foundation modules/foundation/foundation.cpp modules/foundation/records.cpp)
-kj_module(device_contracts modules/device_contracts/devices.cpp)
+kj_module(device_contracts modules/device_contracts/devices.cpp modules/device_contracts/display_text.cpp)
 kj_module(compatibility modules/compatibility/legacy_instruments.cpp)
 kj_module(project modules/project/project.cpp modules/project/timing.cpp modules/project/assets.cpp
     modules/project/project_diff.cpp)

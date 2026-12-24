@@ -37,6 +37,45 @@ void write_description(Description& out, const InstrumentProvider& provider, boo
     }
 }
 
+Value encode(const ParameterValue& value) {
+    const auto kind = std::holds_alternative<bool>(value) ? ParameterKind::boolean :
+        std::holds_alternative<double>(value) ? ParameterKind::continuous : ParameterKind::integer;
+    return {std::visit([](auto item) { return static_cast<double>(item); }, value), static_cast<U32>(kind)};
+}
+
+void answer_question(Answer& out, const Question& question, DeviceInspector& inspector, std::size_t parameters, U64 sequence) {
+    check(framed(question, Kind::inspect, sequence) && question.match <= 1, "Invalid inspection request");
+    out.count = out.refused = 0;
+    if (question.match) {
+        check(question.parameter < parameters, "Invalid inspected parameter");
+        try {
+            const auto found = inspector.match(question.parameter, read_text(question.text));
+            auto& item = out.displays[0];
+            item.value = encode(found.value);
+            put(item.text, found.text);
+            out.count = 1;
+        } catch (const Error& error) {
+            if (error.code != ErrorCode::invalid) throw;
+            out.refused = 1;
+            const std::string_view reason(error.what());
+            const auto length = std::min(reason.size(), out.reason.size() - 1);
+            std::ranges::copy(reason.substr(0, length), out.reason.begin());
+            out.reason[length] = 0;
+        }
+    } else {
+        const auto values = inspector.read();
+        check(values.size() == parameters, "Plug-in parameter layout changed");
+        for (const auto& value : values) {
+            auto& item = out.displays[out.count++];
+            item.value = encode(value.value);
+            put(item.text, value.text);
+            put(item.initial, value.default_text);
+            put(item.unit, value.unit);
+        }
+    }
+    out.head = header<Answer>(Kind::inspected, sequence);
+}
+
 // The child owns all vendor calls. Keep its message queue responsive while idle.
 // Closing the parent job always reaps this thread, even during a vendor call.
 void wait_request(HANDLE event) {
@@ -106,6 +145,21 @@ int child_main(const juce::StringArray& args) {
     if (s->editor) {
         auto editor = host.make_editor(state, [](DeviceState, auto) {}, [] {}, [](auto) {});
         return editor.first ? 0 : 1;
+    }
+    if (s->inspect) {
+        const auto inspector = provider->create_inspector(state);
+        view.data->ready = {header<Ready>(Kind::ready, 1), s->instrument ? 0u : 2u, 2, static_cast<U32>(provider->parameters.size()), 0, 0};
+        check(SetEvent(reply[0]) != 0, "Inspection signal failed");
+        for (U64 sequence = 2;; ++sequence) {
+            const auto slot = sequence % 2;
+            wait_request(request[slot]);
+            const auto incoming = view.data->requests[slot];
+            if (framed(incoming, Kind::stop, sequence)) return 0;
+            check(framed(incoming, Kind::inspect, sequence), "bad request");
+            const auto question = view.data->question;
+            answer_question(view.data->answer, question, *inspector, provider->parameters.size(), sequence);
+            check(SetEvent(reply[slot]) != 0, "Inspection signal failed");
+        }
     }
     auto instance = provider->create_processor(state, {s->rate, s->block, 2, s->offline != 0});
     const auto timing = instance->activate();
@@ -271,6 +325,78 @@ private:
     mutable Peer peer;
     mutable BlockLink link;
 };
+
+// Text from a plug-in reaches clients as JSON, so anything that is not a valid name becomes empty.
+std::string shown(const Text& field) {
+    const auto text = read_text(field);
+    return valid_name(text) ? std::string(text) : std::string{};
+}
+
+class RemoteInspector final : public DeviceInspector {
+public:
+    RemoteInspector(const ScanEntry& entry, const DeviceState& state, std::span<const ParameterDescriptor> parameters)
+        : parameters(parameters), peer(entry, state, {48000, frames_limit, 2, true}, false, false, false, nullptr, true) {
+        check(parameters.size() == peer.ready.parameters, "Plug-in parameter layout changed");
+    }
+    ~RemoteInspector() override {
+        try { peer.stop(); } catch (...) {} // The job ends a child that does not answer.
+    }
+
+    std::vector<ParameterDisplay> read() override {
+        const auto answer = ask({});
+        check(!answer->refused && answer->count == parameters.size(), "Invalid plug-in values");
+        std::vector<ParameterDisplay> values;
+        values.reserve(parameters.size());
+        for (std::size_t i = 0; i < parameters.size(); ++i) {
+            const auto& item = answer->displays[i];
+            values.push_back({value(parameters[i], item.value), shown(item.text), shown(item.initial), shown(item.unit)});
+        }
+        return values;
+    }
+
+    ParameterMatch match(std::size_t parameter, std::string_view text) override {
+        check(parameter < parameters.size(), "Invalid inspected parameter");
+        Question question{};
+        question.match = 1;
+        question.parameter = static_cast<U32>(parameter);
+        if (text.size() >= question.text.size()) throw Error(ErrorCode::limit, "The parameter text is too long");
+        put(question.text, text);
+        const auto answer = ask(question);
+        if (answer->refused) {
+            const std::string reason(read_text(answer->reason));
+            // A cut or malformed message still tells the client that the text was refused.
+            const bool printable = std::ranges::all_of(reason, [](char c) { return static_cast<unsigned char>(c) >= 0x20 && c != 0x7f; });
+            throw Error(ErrorCode::invalid, printable && juce::CharPointer_UTF8::isValidString(reason.c_str(), static_cast<int>(reason.size()))
+                ? reason : "No value of this parameter shows that text");
+        }
+        check(answer->count == 1, "Invalid plug-in value");
+        return {value(parameters[parameter], answer->displays[0].value), shown(answer->displays[0].text)};
+    }
+
+private:
+    static ParameterValue value(const ParameterDescriptor& descriptor, Value encoded) {
+        const auto decoded = decode(encoded);
+        validate_parameter(descriptor, decoded);
+        return decoded;
+    }
+
+    std::unique_ptr<Answer> ask(Question question) {
+        const auto sequence = peer.sequence;
+        const auto slot = static_cast<unsigned>(sequence % 2);
+        question.head = header<Question>(Kind::inspect, sequence);
+        peer.view.data->question = question;
+        Request request{};
+        peer.submit(request, slot, Kind::inspect);
+        check(peer.wait(slot, 10'000) == WAIT_OBJECT_0, "The plug-in did not report its values");
+        auto answer = std::make_unique<Answer>(peer.view.data->answer);
+        check(framed(*answer, Kind::inspected, sequence) && answer->count <= answer->displays.size() && answer->refused <= 1,
+              "Invalid plug-in values");
+        return answer;
+    }
+
+    std::span<const ParameterDescriptor> parameters;
+    Peer peer;
+};
 } // namespace
 
 DeviceState read_preset(const Preset& p, const std::string& id, U64 sequence) {
@@ -309,6 +435,12 @@ std::unique_ptr<RetainedProcessor> remote_processor(const ScanEntry& entry, cons
         validate(state);
         return std::make_unique<RemoteProcessor>(entry, state, setup, parameters, std::move(validate));
     });
+}
+
+std::unique_ptr<DeviceInspector> remote_inspector(const ScanEntry& entry, const DeviceState& state,
+        std::span<const ParameterDescriptor> parameters, const std::function<void(const DeviceState&)>& validate) {
+    validate(state);
+    return std::make_unique<RemoteInspector>(entry, state, parameters);
 }
 } // namespace isolation
 

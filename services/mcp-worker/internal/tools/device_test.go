@@ -125,3 +125,14 @@ func TestDesktopDescribesOneDevice(t *testing.T) {
 	}
 	p.call("discover_operations", obj{"session": session, "device": "kj.none"}, "missing")
 }
+
+// ADR-075: KJ answers at once while a plug-in still prepares its values, and the worker asks again.
+func TestValuesOfAPluginArriveAfterPolling(t *testing.T) {
+	p := start(t, "values")
+	p.authorize()
+	read := obj{"session": session, "kind": "device_value_for_text", "base": "7", "channel": "3", "slot": "5", "parameter": "p12", "text": "120 Hz"}
+	if got := p.call("query", read, ""); got["argument"] != "f:0.5" || got["text"] != "120 Hz" {
+		t.Fatalf("unexpected reply: %v", got)
+	}
+	p.call("query", read, "invalid")
+}

@@ -109,6 +109,53 @@ ParameterValue resolve_quantity(const ParameterDescriptor& descriptor, const Par
     return static_cast<std::int32_t>(number);
 }
 
+std::string parameter_text(const ParameterDescriptor& descriptor, const ParameterValue& value) {
+    if (const auto* on = std::get_if<bool>(&value)) return *on ? "On" : "Off";
+    if (const auto* whole = std::get_if<std::int32_t>(&value))
+        for (const auto& choice : descriptor.choices) if (choice.value == *whole) return std::string(choice.label);
+    std::ostringstream text;
+    std::visit([&](auto number) { text << number; }, value);
+    if (!descriptor.unit.empty() && descriptor.unit != "normalized")
+        text << (descriptor.unit.starts_with(':') || descriptor.unit == "%" ? "" : " ") << descriptor.unit;
+    return text.str();
+}
+
+ParameterValue parameter_from_text(const ParameterDescriptor& descriptor, std::string_view source) {
+    std::string text;
+    for (const char c : source) if (c != ' ') text += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    if (text.starts_with('+')) text.erase(0, 1);
+    const auto same = [&](std::string_view label) {
+        std::string plain;
+        for (const char c : label) if (c != ' ') plain += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        return plain == text;
+    };
+    if (descriptor.kind == ParameterKind::boolean) {
+        if (same("on")) return true;
+        if (same("off")) return false;
+        throw Error(ErrorCode::invalid, "This parameter is On or Off");
+    }
+    if (descriptor.kind == ParameterKind::choice) {
+        std::string labels;
+        for (const auto& choice : descriptor.choices) {
+            if (same(choice.label)) return choice.value;
+            labels += (labels.empty() ? "" : ", ") + std::string(choice.label);
+        }
+        throw Error(ErrorCode::invalid, "This parameter takes " + labels);
+    }
+    auto quantity = decode_quantity(text);
+    if (!quantity) quantity = decode_quantity(text + "x"); // A number alone is in the unit of the parameter.
+    if (!quantity) throw Error(ErrorCode::invalid, "This parameter takes a number");
+    if (quantity->unit != "x") return resolve_quantity(descriptor, *quantity);
+    ParameterValue value = quantity->number;
+    if (descriptor.kind == ParameterKind::integer) {
+        if (quantity->number != std::round(quantity->number) || std::abs(quantity->number) > INT32_MAX)
+            throw Error(ErrorCode::invalid, "This parameter takes whole numbers");
+        value = static_cast<std::int32_t>(quantity->number);
+    }
+    validate_parameter(descriptor, value);
+    return value;
+}
+
 double scale_position(ParameterScale scale, double minimum, double maximum, double value) noexcept {
     if (!(minimum < maximum)) return 0;
     if (scale == ParameterScale::logarithmic) return std::log(std::max(value, minimum * 1e-3) / minimum) / std::log(maximum / minimum);

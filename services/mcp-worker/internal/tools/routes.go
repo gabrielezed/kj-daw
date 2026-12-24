@@ -12,7 +12,11 @@ import (
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
 )
 
-var confirmationPollInterval = 100 * time.Millisecond
+var (
+	confirmationPollInterval = 100 * time.Millisecond
+	readPollInterval         = 50 * time.Millisecond
+	readPatience             = 30 * time.Second
+)
 
 type definition struct {
 	description string
@@ -98,7 +102,7 @@ func (c *catalog) definitions() map[string]*definition {
 		}
 	}
 	if len(queries) > 0 {
-		d := c.group(queries, "kind", "Query one revision. Supply parent for child pages. Follow nextOffset using the same base.")
+		d := c.group(queries, "kind", "Query one revision. Supply parent for child pages. Follow nextOffset using the same base. device_values reads what a device shows for its current values, by channel and slot (0 is the instrument). device_value_for_text turns a text such as 120 Hz into the argument that devices.set-parameter and inserts.set-parameter take.")
 		if c.methods["history.snapshot"] != nil {
 			d.props["checkpoint"] = str()
 		}
@@ -238,6 +242,9 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 			"only fields: "+strings.Join(allowedNames, ", "), fmt.Sprintf("unknown field %q", key))
 	}
 	out, e := c.client.Call(ctx, get(a, "session"), name, strings.Join(parts, " "), records, get(m, "sequence"))
+	if query && e == nil && get(out, "state") == "pending" {
+		out, e = c.repeat(ctx, get(a, "session"), name, strings.Join(parts, " "))
+	}
 	e = atSource(e, sources)
 	if e == nil && query && a["base"] != nil && (out["revision"] != a["base"] || out["checkpoint"] != a["checkpoint"]) {
 		return nil, live.Fail("response")
@@ -246,6 +253,26 @@ func (c *catalog) invoke(ctx context.Context, m, a obj, query bool) (obj, live.E
 		return nil, live.Fail("response")
 	}
 	return out, e
+}
+
+// repeat asks again for a read that KJ still prepares, such as the values of a plug-in that answers in its own process
+// (ADR-075). Each request is short, so the desktop never waits.
+func (c *catalog) repeat(ctx context.Context, session, name, fields string) (obj, live.Error) {
+	ctx, cancel := context.WithTimeout(ctx, readPatience)
+	defer cancel()
+	ticker := time.NewTicker(readPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, live.Fail("timeout")
+		case <-ticker.C:
+			out, e := c.client.Call(ctx, session, name, fields, nil, "")
+			if e != nil || get(out, "state") != "pending" {
+				return out, e
+			}
+		}
+	}
 }
 
 func (c *catalog) historyTool() *definition {

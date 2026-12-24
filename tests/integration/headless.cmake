@@ -207,6 +207,15 @@ if(NOT root_operation STREQUAL "detect-root" OR root_note LESS 0 OR root_note GR
    OR NOT samples_before STREQUAL samples_after)
     message(FATAL_ERROR "The Sampler root query failed or changed the project: ${root}")
 endif()
+# ADR-075: the current values of a device in words, and the value behind a text.
+run(values device-values "${samples}" 1 0 "attack")
+string(JSON attack_id GET "${values}" items 0 id)
+string(JSON attack_text GET "${values}" items 0 text)
+run(attack_value device-value-for-text "${samples}" 1 0 ${attack_id} "20 ms")
+string(JSON attack_argument GET "${attack_value}" argument)
+if(NOT attack_text MATCHES " ms$" OR NOT attack_argument STREQUAL "i:20")
+    message(FATAL_ERROR "Unexpected device values: ${values} ${attack_value}")
+endif()
 # ADR-062: musical analysis of an asset over a frame range, in the asset's own frames.
 string(JSON kick_id GET "${library}" items 0 id)
 run(asset_analysis analyze-asset "${samples}" ${kick_id} 100 4100)

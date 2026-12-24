@@ -197,6 +197,12 @@ int verify_vst3(const juce::File& bundle, juce::File directory) {
             captured.parameters.clear();
             require(timing.latency == 0 && timing.tail == 0, "Fixture latency or tail unexpected");
         }
+        {
+            const auto shown = provider->create_inspector(captured)->read();
+            const auto& value = shown.at(static_cast<std::size_t>(level - provider->parameters.begin())).value;
+            require(shown.size() == provider->parameters.size() && std::abs(std::get<double>(value) - 0.5) < 0.001,
+                    "A value that only the preset holds was not read");
+        }
         state = session.commit(state.revision, std::array<Command, 1>{CheckpointDeviceState{track, captured}}).state;
         const auto project_file = path("checkpoint.kj");
         ProjectStorage(project_file).save(*state.project);
@@ -405,6 +411,25 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
         const auto quarter = peak(*state.project);
         require(std::abs(quarter * 4 - dry) <= 8, "The edited gain parameter did not reach processing");
         report("Dry peak " + juce::String(dry) + ", default gain " + juce::String(half) + ", edited gain " + juce::String(quarter) + ".");
+
+        // ADR-075: the plug-in's own words for its values, from an isolated child.
+        {
+            const auto index = static_cast<std::size_t>(gain - provider->parameters.begin());
+            const auto device = find_device(*state.project, catalog, track.value, slot.id.value);
+            require(static_cast<bool>(provider->create_inspector), "The effect cannot be inspected");
+            const auto inspector = provider->create_inspector(device.effective);
+            const auto shown = inspector->read().at(index);
+            require(std::abs(std::get<double>(shown.value) - 0.25) < 1e-6 && shown.text == "25.0" && shown.default_text == "50.0" && shown.unit == "%",
+                    "The inspected gain is wrong");
+            const auto found = inspector->match(index, "75 %");
+            require(std::abs(std::get<double>(found.value) - 0.75) < 0.001 && found.text == "75.0", "The text did not find its value");
+            rejects([&] { inspector->match(index, "200 %"); }, ErrorCode::invalid, "Accepted a text outside the range");
+            rejects([&] { inspector->match(index, "3 dB"); }, ErrorCode::invalid, "Accepted another unit");
+            require(inspector->read().at(index).text == "25.0", "A refused text ended the inspector");
+            const auto preset = provider->create_inspector(slot.state)->read().at(index);
+            require(preset.text == "50.0", "The preset value is wrong");
+            report("Inspected values and texts passed.");
+        }
 
         const auto path = std::filesystem::path(directory.getChildFile("effect.kj").getFullPathName().toWideCharPointer());
         ProjectStorage(path).save(*state.project);

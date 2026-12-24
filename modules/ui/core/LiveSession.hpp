@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DeviceReader.hpp"
 #include "WaveExportTask.hpp"
 #include "WorkspaceState.hpp"
 #include <kj/audio_jobs.hpp>
@@ -148,6 +149,7 @@ private:
     std::mutex mailbox_lock;
     std::shared_ptr<Exchange> mailbox;
     AudioJobs audio;
+    DeviceReader reader;
     // Destroy the pipe before the mailbox and job service it can access.
     std::unique_ptr<platform::LocalPipe> pipe;
 

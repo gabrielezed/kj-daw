@@ -80,6 +80,22 @@ void write_audio_asset(std::ostream&, const AudioAsset&);
 void write_device_query(std::ostream&, const Project&, const DeviceCatalog&, std::uint64_t channel, std::uint64_t slot,
                         std::string_view operation, std::string_view arguments,
                         const std::function<void(const DeviceOperation&)>& admit = {});
+// ADR-075: the device in a track's instrument (slot 0) or in a processor insert of a channel (0 is master).
+struct DeviceView {
+    const InstrumentProvider* provider{}; // Never null.
+    DeviceState stored, effective;
+};
+DeviceView find_device(const Project&, const DeviceCatalog&, std::uint64_t channel, std::uint64_t slot);
+// A page of the parameters whose ID or label contains `filter`, each with its current value, the text the device shows and
+// where the value comes from: `explicit` in the project, `preset` inside the saved plug-in state, or `default`. `displays`
+// comes from the provider's inspector and has one entry per parameter. It is empty for providers without one.
+void write_device_values(std::ostream&, const DeviceView&, std::span<const ParameterDisplay> displays, std::size_t offset = 0,
+                         std::size_t limit = device_page_limit, std::string_view filter = {});
+// The value that shows a text, ready for devices.set-parameter and inserts.set-parameter. `match` comes from the inspector.
+// Without it the descriptor states the meaning of the text.
+std::size_t device_parameter_index(const InstrumentProvider&, std::string_view id);
+void write_device_match(std::ostream&, const DeviceView&, std::size_t parameter, std::string_view text,
+                        const ParameterMatch* match = nullptr);
 // API-009: the item's source levels from its active take, before fades and gains, with the take gain that
 // Normalize Items would set; null when the audio is unavailable.
 void write_item_levels(std::ostream&, const Project&, const AudioRegion&);

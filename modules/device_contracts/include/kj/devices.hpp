@@ -126,6 +126,10 @@ std::optional<ParameterQuantity> decode_quantity(std::string_view); // Empty whe
 // The value of a quantity in the descriptor's unit. Accepts any letter case, kHz for Hz, s for ms and dB
 // for dBFS or dBTP; rejects other units and values out of range.
 ParameterValue resolve_quantity(const ParameterDescriptor&, const ParameterQuantity&);
+// A value in words for a provider that states its units: "120 Hz", "On" or the label of a choice.
+std::string parameter_text(const ParameterDescriptor&, const ParameterValue&);
+// The value that such a text means. A number may omit the unit.
+ParameterValue parameter_from_text(const ParameterDescriptor&, std::string_view);
 // Position 0 to 1 of a value within a range, and back. Values outside the range extrapolate.
 double scale_position(ParameterScale, double minimum, double maximum, double value) noexcept;
 double scale_value(ParameterScale, double minimum, double maximum, double position) noexcept;
@@ -469,6 +473,24 @@ struct RetainedProcessor {
     virtual DeviceState capture() const = 0; // Quiescent owner only.
 };
 
+// ADR-075: what a hosted device shows for one parameter of a state.
+struct ParameterDisplay {
+    ParameterValue value;
+    std::string text, default_text, unit; // Valid names, or empty when the device gives nothing usable.
+};
+struct ParameterMatch {
+    ParameterValue value;
+    std::string text; // What the device shows for that value.
+};
+// Reads one state of a device whose values only its own code can put in words. Every call can block for seconds, so
+// callers use a worker thread. A failure of the device throws, and the inspector is then of no further use, except
+// for `invalid`, which only refuses the text.
+struct DeviceInspector {
+    virtual ~DeviceInspector() = default;
+    virtual std::vector<ParameterDisplay> read() = 0; // In the order of the provider's parameters.
+    virtual ParameterMatch match(std::size_t parameter, std::string_view text) = 0;
+};
+
 // API-010 (ADR-036): provider-defined operations, published in discovery and invoked generically.
 // A mutation returns a new state of the same device and runs inside a transaction; a query reads the
 // device state and its bound audio and returns typed results. Both are pure and bounded: no I/O,
@@ -557,6 +579,9 @@ struct InstrumentProvider {
     // ADR-072: the identifier that a parameter of an older state has now, for its automation lanes, or the same one. Required
     // when a migration renames an automatable parameter. `migrate_automation` still receives the old one.
     std::string_view (*migrate_parameter)(const DeviceState& written, std::string_view parameter){};
+    // ADR-075: set when the parameter descriptors do not say what the values mean, as with hosted plug-ins. The state is an
+    // effective one. Without it, clients read the values and units of the descriptors.
+    std::function<std::unique_ptr<DeviceInspector>(const DeviceState&)> create_inspector{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

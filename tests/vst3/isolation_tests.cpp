@@ -81,6 +81,17 @@ TEST_CASE("Instrument admission accepts only a digest and zero inputs", "[unit][
     CHECK_FALSE(valid(*s));
 }
 
+TEST_CASE("An inspection child is offline and never an editor or an admission", "[unit][isolation]") {
+    auto s = setup();
+    s->inspect = s->offline = 1;
+    REQUIRE(valid(*s));
+    SECTION("live") { s->offline = 0; }
+    SECTION("editor") { s->editor = 1; }
+    SECTION("admission") { s->admission = 1; s->preset_bytes = 64; }
+    SECTION("flag") { s->inspect = 2; }
+    CHECK_FALSE(valid(*s));
+}
+
 TEST_CASE("Isolation block validation bounds every event before indexing", "[unit][isolation]") {
     Request r{};
     r.head = header<Request>(Kind::process, 2);

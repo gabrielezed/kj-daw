@@ -337,7 +337,7 @@ struct LiveSession::Request {
     std::uint64_t slot{}, instance_generation{};
     std::optional<std::uint64_t> channel_filter;
     std::optional<std::string> step;
-    std::string device_operation, device_arguments, device_filter;
+    std::string device_operation, device_arguments, device_filter, device_text;
     std::vector<Command> commands;
     struct ImportFile { std::string path, name; };
     static ImportFile read_import_file(Record& record) {
@@ -533,6 +533,21 @@ struct LiveSession::Request {
             device_arguments = header.name();
             if (device_operation.size() > 96 || device_arguments.size() > 160)
                 throw Error(ErrorCode::limit, "Device query fields are too long");
+        }
+        if (method == device_values || method == device_match) {
+            base = header.integer<Revision>();
+            parent = header.integer<std::uint64_t>();
+            slot = header.integer<std::uint64_t>();
+            if (method == device_values) {
+                offset = header.integer<std::size_t>();
+                count = header.integer<std::size_t>();
+                if (header.more()) device_filter = header.name();
+            } else {
+                name_arg = header.name();
+                device_text = header.name();
+            }
+            if (std::max({name_arg.size(), device_text.size(), device_filter.size()}) > max_version_name_bytes)
+                throw Error(ErrorCode::limit, "Device value fields are too long");
         }
         if (method == timing_position) {
             base = header.integer<Revision>();
@@ -1524,7 +1539,7 @@ juce::var LiveSession::dispatch(Request& r) {
             {"sourceId", number(state.selection.editing(project).source ? state.selection.editing(project).source->id.value : 0)},
             {"truncated", state.selection.notes.size() > page_limit || state.selection.clips.size() > page_limit}}));
     }
-    if (((r.method >= tracks && r.method <= device_query) || r.method == transport_meters) &&
+    if (((r.method >= tracks && r.method <= device_match) || r.method == transport_meters) &&
         r.base != snapshot.revision)
         throw Error(ErrorCode::conflict, "The observed revision changed");
     if (r.method == asset_list) {
@@ -1659,6 +1674,27 @@ juce::var LiveSession::dispatch(Request& r) {
                            });
         auto result = juce::JSON::parse(juce::String(data.str()));
         result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        return reply(result);
+    }
+    if (r.method == device_values || r.method == device_match) {
+        const auto device = find_device(project, state.devices, r.parent, r.slot);
+        const auto hosted = static_cast<bool>(device.provider->create_inspector);
+        const auto parameter = r.method == device_match ? device_parameter_index(*device.provider, r.name_arg) : 0;
+        std::ostringstream data;
+        bool ready = true;
+        if (r.method == device_values) {
+            const auto* shown = hosted ? reader.values(*device.provider, device.effective) : nullptr;
+            ready = !hosted || shown;
+            if (ready) write_device_values(data, device, shown ? std::span<const ParameterDisplay>(*shown) : std::span<const ParameterDisplay>{},
+                                           r.offset, r.count, r.device_filter);
+        } else {
+            const auto* found = hosted ? reader.match(*device.provider, device.effective, parameter, r.device_text) : nullptr;
+            ready = !hosted || found;
+            if (ready) write_device_match(data, device, parameter, r.device_text, found);
+        }
+        auto result = ready ? juce::JSON::parse(juce::String::fromUTF8(data.str().c_str())) : object({});
+        result.getDynamicObject()->setProperty("revision", number(snapshot.revision));
+        result.getDynamicObject()->setProperty("state", ready ? "ready" : "pending");
         return reply(result);
     }
     if (r.method == tracks) {

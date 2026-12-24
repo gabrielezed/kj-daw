@@ -952,29 +952,37 @@ void write_value(std::ostream& stream, const ParameterValue& value) {
 }
 }
 
-void write_device_query(std::ostream& out, const Project& project, const DeviceCatalog& devices, std::uint64_t channel,
-                        std::uint64_t slot, std::string_view id, std::string_view encoded,
-                        const std::function<void(const DeviceOperation&)>& admit) {
+DeviceView find_device(const Project& project, const DeviceCatalog& devices, std::uint64_t channel, std::uint64_t slot) {
     const auto find = [](const auto& list, std::uint64_t value) -> const auto& {
         const auto at = std::ranges::find_if(list, [&](const auto& item) { return item.id.value == value; });
         if (at == list.end()) throw Error(ErrorCode::missing, "The device does not exist");
         return *at;
     };
-    DeviceState state;
-    const InstrumentProvider* provider = nullptr;
+    DeviceView view;
     if (slot == 0) {
-        state = devices.effective(find(project.tracks, channel).instrument);
-        provider = devices.resolve(state);
+        view.stored = find(project.tracks, channel).instrument;
+        view.effective = devices.effective(view.stored);
+        view.provider = devices.resolve(view.effective);
     } else {
         const auto& chain = channel == 0 ? project.master_inserts
             : std::ranges::any_of(project.groups, [&](const auto& group) { return group.id.value == channel; })
             ? find(project.groups, channel).inserts : find(project.tracks, channel).inserts;
         const auto& insert = find(chain, slot);
         if (insert.state.type.empty()) throw Error(ErrorCode::invalid, "This insert has no device parameters");
-        state = devices.effective_effect(insert.state);
-        provider = devices.processor_effect(state.type);
+        view.stored = insert.state;
+        view.effective = devices.effective_effect(view.stored);
+        view.provider = devices.processor_effect(view.effective.type);
     }
-    if (!provider) throw Error(ErrorCode::missing, "The device provider is unavailable");
+    if (!view.provider) throw Error(ErrorCode::missing, "The device provider is unavailable");
+    return view;
+}
+
+void write_device_query(std::ostream& out, const Project& project, const DeviceCatalog& devices, std::uint64_t channel,
+                        std::uint64_t slot, std::string_view id, std::string_view encoded,
+                        const std::function<void(const DeviceOperation&)>& admit) {
+    const auto device = find_device(project, devices, channel, slot);
+    const auto& state = device.effective;
+    const auto* provider = device.provider;
     const auto& operation = provider_operation(*provider, id);
     if (operation.kind != DeviceOperationKind::query)
         throw Error(ErrorCode::invalid, "Mutations run through devices.invoke or inserts.invoke");
@@ -1296,6 +1304,63 @@ void write_device_description(std::ostream& stream, const DeviceCatalog& devices
     if (next < matching.size()) stream << next;
     else stream << "null";
     stream << '}';
+}
+
+void write_device_values(std::ostream& stream, const DeviceView& device, std::span<const ParameterDisplay> displays,
+                         std::size_t offset, std::size_t limit, std::string_view filter) {
+    if (limit == 0 || limit > device_page_limit) throw Error(ErrorCode::invalid, "Invalid page range");
+    const auto& parameters = device.provider->parameters;
+    if (!displays.empty() && displays.size() != parameters.size())
+        throw Error(ErrorCode::format, "The device described other parameters");
+    std::vector<std::size_t> matching;
+    for (std::size_t i = 0; i < parameters.size(); ++i)
+        if (contains_text(parameters[i].id, filter) || contains_text(parameters[i].label, filter)) matching.push_back(i);
+    if (offset > matching.size()) throw Error(ErrorCode::invalid, "Invalid page range");
+    const auto end = offset + std::min(limit, matching.size() - offset);
+    stream << "{\"deviceType\":" << std::quoted(device.effective.type) << ",\"items\":[";
+    for (auto at = offset; at < end; ++at) {
+        const auto& parameter = parameters[matching[at]];
+        const auto* own = device_value(device.effective, parameter.id);
+        const bool stored = device_value(device.stored, parameter.id) != nullptr;
+        ParameterDisplay shown;
+        if (displays.empty()) {
+            shown.value = own ? *own : parameter.initial;
+            shown.text = parameter_text(parameter, shown.value);
+            shown.default_text = parameter_text(parameter, parameter.initial);
+            shown.unit = parameter.unit;
+        } else shown = displays[matching[at]];
+        stream << (at == offset ? "" : ",") << "{\"id\":" << std::quoted(parameter.id) << ",\"label\":" << std::quoted(parameter.label)
+               << ",\"value\":";
+        write_value(stream, shown.value);
+        stream << ",\"text\":" << std::quoted(shown.text) << ",\"unit\":" << std::quoted(shown.unit) << ",\"defaultText\":"
+               << std::quoted(shown.default_text) << ",\"source\":\""
+               << (stored ? "explicit" : device.provider->sparse_parameters ? "preset" : "default") << "\"}";
+    }
+    stream << "],\"total\":" << matching.size() << ",\"offset\":" << offset << ",\"nextOffset\":";
+    if (end < matching.size()) stream << end;
+    else stream << "null";
+    stream << '}';
+}
+
+std::size_t device_parameter_index(const InstrumentProvider& provider, std::string_view id) {
+    const auto found = std::ranges::find(provider.parameters, id, &ParameterDescriptor::id);
+    if (found == provider.parameters.end()) throw Error(ErrorCode::invalid, "The device has no parameter with this ID");
+    return static_cast<std::size_t>(found - provider.parameters.begin());
+}
+
+void write_device_match(std::ostream& stream, const DeviceView& device, std::size_t index, std::string_view text,
+                        const ParameterMatch* match) {
+    const auto& parameter = device.provider->parameters[index];
+    ParameterMatch found;
+    if (match) found = *match;
+    else {
+        found.value = parameter_from_text(parameter, text);
+        found.text = parameter_text(parameter, found.value);
+    }
+    validate_parameter(parameter, found.value);
+    stream << "{\"parameter\":" << std::quoted(parameter.id) << ",\"value\":";
+    write_value(stream, found.value);
+    stream << ",\"argument\":" << std::quoted(encode_parameter(found.value)) << ",\"text\":" << std::quoted(found.text) << '}';
 }
 
 void write_instrument_state(std::ostream& stream, const DeviceCatalog& catalog, const DeviceState& original,

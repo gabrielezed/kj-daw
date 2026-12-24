@@ -55,6 +55,8 @@ constexpr auto usage =
     "kj-headless fit PROJECT REGION_ID [--base TRACK[,TRACK...]] [--bpm BPM]\n"
     "kj-headless device-query PROJECT TRACK OPERATION ARGUMENTS\n"
     "kj-headless insert-query PROJECT CHANNEL SLOT OPERATION ARGUMENTS\n"
+    "kj-headless device-values PROJECT CHANNEL SLOT [FILTER]\n"
+    "kj-headless device-value-for-text PROJECT CHANNEL SLOT PARAMETER TEXT\n"
     "kj-headless import-audio PROJECT WAV NAME [--report]\n"
     "kj-headless restore-audio PROJECT ASSET_ID WAV\n"
     "kj-headless import-midi PROJECT MIDI OUTPUT [--report]\n"
@@ -474,6 +476,14 @@ int run(const std::vector<std::string>& args) {
         const bool insert = op == "insert-query";
         write_device_query(std::cout, load_project(path(args[1])), devices, number(args[2]), insert ? number(args[3]) : 0,
                            args[insert ? 4 : 3], args[insert ? 5 : 4]);
+        std::cout << '\n';
+    } else if (op == "device-values" && (size == 4 || size == 5)) {
+        write_device_values(std::cout, find_device(load_project(path(args[1])), devices, number(args[2]), number(args[3])), {}, 0,
+                            device_page_limit, size == 5 ? args[4] : std::string{});
+        std::cout << '\n';
+    } else if (op == "device-value-for-text" && size == 6) {
+        const auto device = find_device(load_project(path(args[1])), devices, number(args[2]), number(args[3]));
+        write_device_match(std::cout, device, device_parameter_index(*device.provider, args[4]), args[5]);
         std::cout << '\n';
     } else if (op == "import-audio" && (size == 4 || (size == 5 && args[4] == "--report"))) {
         ProjectStorage project(path(args[1]));

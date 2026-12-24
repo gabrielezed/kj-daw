@@ -10,10 +10,10 @@
 namespace kj::vst3::isolation {
 using U32 = std::uint32_t;
 using U64 = std::uint64_t;
-inline constexpr U32 version = 3, frames_limit = 256, event_limit = 512;
+inline constexpr U32 version = 4, frames_limit = 256, event_limit = 512;
 // ADR-031 budgets total serial delay separately from instrument priming.
 inline constexpr U32 insert_delay_limit = 65'536;
-enum class Kind : U32 { start = 1, ready, process, result, stop, capture, captured, describe };
+enum class Kind : U32 { start = 1, ready, process, result, stop, capture, captured, describe, inspect, inspected };
 
 struct Header {
     U32 protocol, kind, bytes, reserved;
@@ -34,12 +34,12 @@ bool framed(const T& message, Kind kind, U64 sequence) noexcept {
 }
 
 // One control exchange per instance. The preset includes the binary digest.
-// v2 also supports metadata-only admission and bounded sparse overrides.
+// v2 also supports metadata-only admission and bounded sparse overrides, v4 inspection.
 struct Start {
     Header head;
     U32 parent, child, rate, block, offline, instrument, preset_bytes, editor;
     std::int32_t uid;
-    U32 admission;
+    U32 admission, inspect; // An inspection child answers questions about one state and never plays.
     std::array<char, 32> class_id;
     std::array<std::uint8_t, device_max_opaque> preset;
 };
@@ -53,7 +53,7 @@ inline bool valid(const Start& s) noexcept {
     return framed(s, Kind::start, 1) && s.parent && s.child && s.parent != s.child &&
         s.rate >= 8000 && s.rate <= 384000 && s.block && s.block <= frames_limit &&
         s.offline <= 1 && s.instrument <= 1 && s.editor <= 1 && !(s.editor && s.offline) &&
-        s.admission <= 1 && (s.admission ? (!s.editor && !s.offline && s.preset_bytes == 64)
+        s.inspect <= 1 && !(s.inspect && (!s.offline || s.admission)) && s.admission <= 1 && (s.admission ? (!s.editor && !s.offline && s.preset_bytes == 64)
                                     : s.preset_bytes >= 64 + 56 && s.preset_bytes <= s.preset.size()) &&
         std::ranges::all_of(s.class_id, hex) && std::all_of(s.preset.begin(), s.preset.begin() + 64, hex);
 }
@@ -86,7 +86,7 @@ struct Result {
     Stereo pcm;
 };
 static_assert(sizeof(Header) == 24 && sizeof(Event) == 24 && sizeof(Request) == 14408 &&
-              sizeof(Result) == 2088 && sizeof(Start) == 262240 && sizeof(Ready) == 48);
+              sizeof(Result) == 2088 && sizeof(Start) == 262248 && sizeof(Ready) == 48);
 
 inline float clean(float sample) noexcept {
     return std::isfinite(sample) ? std::clamp(sample, -64.f, 64.f) : 0.f;

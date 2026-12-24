@@ -38,7 +38,7 @@ enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, device_describe, device_query, selection, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
+    timing_position, device_describe, device_query, device_values, device_match, selection, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, files_status, files_cancel,
     runtime_discover, transport_status, device_status,
@@ -110,6 +110,10 @@ inline constexpr struct MethodInfo {
     // API-011: a provider-declared query (ADR-036); slot 0 addresses the track instrument. Operations that
     // read audio also require audio.analyze.
     {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
+    // ADR-075: what a device shows for its current values, and the value behind a text. A plug-in answers in its own
+    // process, so the first reply can be {"state":"pending"}: ask again.
+    {"devices.values", "project.read", "revision channelId slotId offset limit [\"filter\"]", "device_values"},
+    {"devices.value-for-text", "project.read", "revision channelId slotId \"parameter\" \"text\"", "device_value_for_text"},
     {"ui.selection.get", "project.read", "", "selection"},
     // ADR-059: the operations that reach a described project, and one edit that applies them.
     {"project.plan", "project.write", "baseRevision + KJ-PLAN document"},
@@ -260,6 +264,8 @@ inline juce::Array<var> method_fields(Method method) {
     case device_describe: return {revision, field("type", "string"), offset, limit, field("filter", "string", true)};
     case device_query: return {revision, field("channelId", "id"), field("slotId", "id"),
         field("operation", "string"), field("arguments", "string")};
+    case device_values: return {revision, field("channelId", "id"), field("slotId", "id"), offset, limit, field("filter", "string", true)};
+    case device_match: return {revision, field("channelId", "id"), field("slotId", "id"), field("parameter", "string"), field("text", "string")};
     case plan_document: return {base, field("description", "document")};
     case apply_document: return {base, field("step", "string", true), field("description", "document")};
     case preview: return {base, named_batch()};
