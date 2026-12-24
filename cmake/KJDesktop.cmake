@@ -47,6 +47,7 @@ target_include_directories(kj-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui"
 set(KJ_DESKTOP_SOURCES
     "${PROJECT_SOURCE_DIR}/apps/desktop/main.cpp"
     "${PROJECT_SOURCE_DIR}/apps/desktop/panels.cpp"
+    "${PROJECT_SOURCE_DIR}/providers/native/compressor/panel/compressor_panel.cpp"
     "${PROJECT_SOURCE_DIR}/providers/native/wave_synth/panel/wave_panel.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementPatterns.cpp"
     "${PROJECT_SOURCE_DIR}/modules/ui/arrangement/ArrangementTiming.cpp"
@@ -158,13 +159,14 @@ if(BUILD_TESTING)
     set(compensation_source "${PROJECT_SOURCE_DIR}/tests/desktop/CompensationVerification.cpp")
     set(continuity_source "${PROJECT_SOURCE_DIR}/tests/desktop/ContinuityVerification.cpp")
     set(instrument_source "${PROJECT_SOURCE_DIR}/tests/desktop/InstrumentVerification.cpp")
+    set(effect_source "${PROJECT_SOURCE_DIR}/tests/desktop/EffectVerification.cpp")
     set(opening_source "${PROJECT_SOURCE_DIR}/tests/desktop/OpeningVerification.cpp")
-    target_sources(kj-desktop PRIVATE "${verification_source}" "${compensation_source}" "${continuity_source}" "${instrument_source}" "${opening_source}")
+    target_sources(kj-desktop PRIVATE "${verification_source}" "${compensation_source}" "${continuity_source}" "${instrument_source}" "${effect_source}" "${opening_source}")
     # Verification reads the fixtures from the source tree. No project ships beside the executable.
     set_source_files_properties("${verification_source}" "${opening_source}" PROPERTIES
         COMPILE_DEFINITIONS "KJ_TEST_FIXTURES=\"${PROJECT_SOURCE_DIR}/tests/fixtures\"")
     if(MSVC)
-        set_source_files_properties("${verification_source}" "${compensation_source}" "${continuity_source}" "${instrument_source}" "${opening_source}" PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
+        set_source_files_properties("${verification_source}" "${compensation_source}" "${continuity_source}" "${instrument_source}" "${effect_source}" "${opening_source}" PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
     endif()
     add_test(NAME compensation-transport-workflow COMMAND kj-desktop --verify-compensation)
     set_tests_properties(compensation-transport-workflow PROPERTIES LABELS "desktop;audio;compensation" TIMEOUT 30)
@@ -173,6 +175,9 @@ if(BUILD_TESTING)
     add_test(NAME instrument-desktop-workflow
         COMMAND kj-desktop --verify-instrument-ui "${CMAKE_BINARY_DIR}/instrument-verification")
     set_tests_properties(instrument-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 45)
+    add_test(NAME effect-desktop-workflow
+        COMMAND kj-desktop --verify-effect-ui "${CMAKE_BINARY_DIR}/effect-verification")
+    set_tests_properties(effect-desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 45)
     add_test(NAME desktop-workflow
         COMMAND kj-desktop --verify-ui "${CMAKE_BINARY_DIR}/desktop-verification")
     set_tests_properties(desktop-workflow PROPERTIES LABELS "desktop;integration" TIMEOUT 30)

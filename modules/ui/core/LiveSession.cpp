@@ -1911,6 +1911,20 @@ juce::var LiveSession::dispatch(Request& r) {
             return entry;
         });
         result.getDynamicObject()->setProperty("master", readings(transport.meter()));
+        // ADR-067: what the running effects measure. The first page has all of them.
+        juce::Array<var> measured;
+        for (const auto& lane : r.offset ? std::span<const std::shared_ptr<ProcessorLane>>{} : transport.effect_lanes()) {
+            const auto values = Transport::recent_readings(*lane);
+            const auto* insert = values ? DeviceHosting::find_insert(project, lane->owner, lane->slot) : nullptr;
+            const auto* provider = insert ? state.devices.processor_effect(insert->type) : nullptr;
+            if (!provider) continue;
+            auto named = object({});
+            for (std::size_t i = 0; i < provider->readings.size(); ++i)
+                named.getDynamicObject()->setProperty(juce::Identifier(juce::String(std::string(provider->readings[i].id))), (*values)[i]);
+            measured.add(object({{"channelId", number(lane->owner)}, {"slotId", number(lane->slot.value)},
+                                 {"type", juce::String(insert->type)}, {"readings", named}}));
+        }
+        if (!r.offset) result.getDynamicObject()->setProperty("effects", measured);
         result.getDynamicObject()->setProperty("generation", number(transport.observation().generation));
         return reply(result);
     }

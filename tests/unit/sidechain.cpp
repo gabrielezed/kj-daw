@@ -123,6 +123,7 @@ struct Song {
         edit(SetInsertParameter{channel, slot, "attack", .1});
         edit(SetInsertParameter{channel, slot, "release", 5.});
         edit(SetInsertParameter{channel, slot, "threshold", -30.});
+        edit(SetInsertParameter{channel, slot, "auto-release", false});
         return slot;
     }
     const Project& project() const { return *session.snapshot().project; }

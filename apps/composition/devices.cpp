@@ -1,4 +1,5 @@
 #include <kj/composition.hpp>
+#include <kj/native/compressor.hpp>
 #include <kj/native/distortion.hpp>
 #include <kj/native/drive.hpp>
 #include <kj/native/limiter.hpp>

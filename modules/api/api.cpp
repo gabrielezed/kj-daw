@@ -1028,6 +1028,7 @@ void write_parameter(std::ostream& stream, const InstrumentProvider& provider, c
     stream << ",\"automatable\":"
            << ((effect ? parameter.kind == ParameterKind::continuous && parameter.automatable
                        : automatable_instrument_parameter(provider, parameter)) ? "true" : "false");
+    if (parameter.restarts) stream << ",\"restarts\":true";
     if (!effect && automatable_instrument_parameter(provider, parameter))
         stream << ",\"follows\":\""
                << (provider.create_processor || parameter.response != ParameterResponse::note ? "sounding-notes" : "note-start") << '"';
@@ -1127,9 +1128,21 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
         if (provider.key_input)
             stream << ",\"keyInput\":{\"operation\":\"inserts.set-key\",\"source\":\"track or group, 0 for none\","
                       "\"pre\":\"1 before the source's fader and mute, 0 after them\"}";
+        if (!provider.readings.empty()) {
+            stream << ",\"readings\":[";
+            for (std::size_t i = 0; i < provider.readings.size(); ++i) {
+                const auto& reading = provider.readings[i];
+                stream << (i ? "," : "") << "{\"id\":" << std::quoted(reading.id) << ",\"label\":" << std::quoted(reading.label)
+                       << ",\"unit\":" << std::quoted(reading.unit) << ",\"minimum\":" << reading.minimum
+                       << ",\"maximum\":" << reading.maximum;
+                if (!reading.description.empty()) stream << ",\"description\":" << std::quoted(reading.description);
+                stream << '}';
+            }
+            stream << ']';
+        }
         stream << ",\"automation\":{\"operation\":\"automation.set\","
                   "\"operations\":[\"automation.set\",\"automation.add-points\",\"automation.replace-range\",\"automation.remove-range\"],"
-                  "\"rate\":\"block\",\"encoding\":"
+                  "\"rate\":\"" << (provider.timed_parameters ? "32 frames" : "block") << "\",\"encoding\":"
                   "\"thousandths of the unit from minimum to maximum where the parameter has a scale, "
                   "otherwise millionths 0..1000000 of the range; points move along the scale\",\"limits\":"
                   "\"continuous parameters the provider marks automatable\"}}";

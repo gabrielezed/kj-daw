@@ -72,10 +72,11 @@ class DeviceHosting {
         DeviceState state{};
         unsigned rate{};
         bool in_place{};
-        // ADR-065: what the running in-place instrument holds, with every parameter present. `dirty` while that differs
-        // from `state`, because of a preview or a change that the instrument could only take in part.
+        // ADR-065: what the running in-place device holds, with every parameter present. `dirty` while that differs
+        // from `state`, because of a preview or a change that the device could only take in part.
         DeviceState held{};
         bool dirty{};
+        std::vector<DeviceParameter> listening{}; // ADR-067: what differs from the defaults. Never part of a project.
     };
     std::vector<Slot> slots;
 
@@ -91,10 +92,8 @@ class DeviceHosting {
             const auto track = std::ranges::find(project.tracks, TrackId{channel}, &Track::id);
             return track == project.tracks.end() ? nullptr : &track->instrument;
         }
-        const auto* inserts = chain(project, channel);
-        if (!inserts) return nullptr;
-        const auto item = std::ranges::find(*inserts, slot, &Insert::id);
-        return item == inserts->end() || item->bypass ? nullptr : &item->state;
+        const auto* item = find_insert(project, channel, slot);
+        return !item || item->bypass ? nullptr : &item->state;
     }
 
     static std::shared_ptr<ProcessorLane> locate(const PlaybackPlan* plan, const ProcessorBinding& binding) {
@@ -115,12 +114,23 @@ class DeviceHosting {
         const auto drives = [&](const ParameterAutomation& driven) { return driven.lane == lane && driven.parameter == parameter; };
         return std::ranges::any_of(mix.parameters, drives) || std::ranges::any_of(mix.points, drives);
     }
-    Slot* editable(std::uint64_t track) {
-        const auto found = std::ranges::find_if(slots, [&](const Slot& b) { return b.in_place && b.owner == track && !b.slot.value; });
+    const Slot* editable(std::uint64_t channel, SlotId slot) const {
+        const auto found = std::ranges::find_if(slots, [&](const Slot& b) { return b.in_place && b.owner == channel && b.slot == slot; });
         return found == slots.end() ? nullptr : &*found;
+    }
+    Slot* editable(std::uint64_t channel, SlotId slot) { return const_cast<Slot*>(std::as_const(*this).editable(channel, slot)); }
+    static DeviceState complete(const DeviceCatalog& devices, const Slot& b, const DeviceState& state) {
+        return b.slot.value ? devices.effective_effect(state) : devices.effective(state);
     }
 
 public:
+    static const Insert* find_insert(const Project& project, std::uint64_t channel, SlotId slot) {
+        const auto* inserts = chain(project, channel);
+        if (!inserts) return nullptr;
+        const auto item = std::ranges::find(*inserts, slot, &Insert::id);
+        return item == inserts->end() ? nullptr : &*item;
+    }
+
     void cancel() {
         if (job) {
             job->worker.request_stop();
@@ -135,7 +145,7 @@ public:
         const auto append = [&](std::uint64_t channel, SlotId slot, const DeviceState& state) {
             if (state.type.empty()) return;
             const auto* provider = slot.value ? devices.processor_effect(state.type) : devices.resolve(state);
-            // A native effect can move to the next schedule unchanged, and an in-place instrument also with new values.
+            // A native effect can move to the next schedule unchanged, and a device edited in place also with new values.
             if (!provider || !(provider->isolated_processing || provider->in_place_changes || slot.value)) return;
             const auto found = std::ranges::find_if(slots, [&](const auto& b) {
                 return b.owner == channel && b.slot == slot && b.type == state.type;
@@ -145,7 +155,7 @@ public:
                 auto& created = next.emplace_back();
                 static_cast<ProcessorBinding&>(created) = {channel, slot, state.type,
                     provider->isolated_processing ? std::make_shared<LiveHealth>() : nullptr, {}, ++serial};
-                created.in_place = provider->in_place_changes && !slot.value;
+                created.in_place = provider->in_place_changes;
             }
         };
         const auto inserts = [&](std::uint64_t channel, const std::vector<Insert>& items) {
@@ -190,13 +200,14 @@ public:
             b.rate = plan.rate;
             if (const auto* state = current_state(project, b.owner, b.slot)) {
                 b.state = *state;
-                if (b.in_place) b.held = devices.effective(*state);
+                if (b.in_place) b.held = complete(devices, b, *state);
             }
             b.dirty = false;
+            if (lane->instance) for (const auto& [id, value] : b.listening) lane->instance->deliver(id, value);
         }
     }
 
-    // ADR-065: brings the running in-place instruments to the values of the project. An instrument that cannot take
+    // ADR-065: brings the running in-place devices to the values of the project. A device that cannot take
     // all of them keeps `dirty`, so the next schedule starts a new one.
     void settle(const Project& project, const PlaybackPlan& plan, const MixPlan& mix, const DeviceCatalog& devices) {
         for (auto& b : slots) {
@@ -204,7 +215,7 @@ public:
             const auto lane = b.live.lock();
             const auto* state = current_state(project, b.owner, b.slot);
             if (!lane || !state || locate(&plan, b) != lane || !lane->instance || lane->capture || (!b.dirty && *state == b.state)) continue;
-            const auto wanted = devices.effective(*state);
+            const auto wanted = complete(devices, b, *state);
             b.dirty = true;
             if (wanted.type != b.held.type || wanted.schema != b.held.schema || wanted.opaque != b.held.opaque ||
                 wanted.audio_bindings != b.held.audio_bindings ||
@@ -222,20 +233,19 @@ public:
             b.dirty = false;
         }
     }
-    // Whether the running instrument of this track plays the project's values. Empty when it is not edited in place.
-    std::optional<bool> settled(const Project& project, TrackId track, const PlaybackPlan& plan) const {
-        for (const auto& b : slots) {
-            if (!b.in_place || b.owner != track.value) continue;
-            const auto lane = b.live.lock();
-            if (!lane || locate(&plan, b) != lane) return {};
-            const auto* state = current_state(project, b.owner, b.slot);
-            return state && !b.dirty && *state == b.state;
-        }
-        return {};
+    // Whether the running device plays the project's values. Slot zero is the track's instrument. Empty when the device is
+    // not edited in place.
+    std::optional<bool> settled(const Project& project, std::uint64_t channel, SlotId slot, const PlaybackPlan& plan) const {
+        const auto* b = editable(channel, slot);
+        const auto lane = b ? b->live.lock() : nullptr;
+        if (!lane || locate(&plan, *b) != lane) return {};
+        const auto* state = current_state(project, channel, slot);
+        return state && !b->dirty && *state == b->state;
     }
-    // Plays a value before it is committed. Empty when the track's instrument is not edited in place.
-    std::optional<bool> preview(TrackId track, const PlaybackPlan& plan, const MixPlan& mix, std::string_view id, const ParameterValue& value) {
-        auto* b = editable(track.value);
+    // Plays a value before it is committed. Empty when the device is not edited in place.
+    std::optional<bool> preview(std::uint64_t channel, SlotId slot, const PlaybackPlan& plan, const MixPlan& mix, std::string_view id,
+                                const ParameterValue& value) {
+        auto* b = editable(channel, slot);
         const auto lane = b ? b->live.lock() : nullptr;
         if (!lane || locate(&plan, *b) != lane || !lane->instance || lane->capture) return {};
         const auto held = std::ranges::find(b->held.parameters, id, &DeviceParameter::id);
@@ -245,6 +255,20 @@ public:
         held->value = value;
         b->dirty = true;
         return true;
+    }
+
+    // ADR-067: sets a listening control of a running effect. The next instance of the same slot receives it too.
+    bool listen(std::uint64_t channel, SlotId slot, const PlaybackPlan* plan, const ParameterDescriptor& control, const ParameterValue& value) {
+        auto* b = editable(channel, slot);
+        if (!b) return false;
+        std::erase_if(b->listening, [&](const DeviceParameter& entry) { return entry.id == control.id; });
+        if (value != control.initial) b->listening.push_back({std::string(control.id), value});
+        const auto lane = b->live.lock();
+        return lane && locate(plan, *b) == lane && lane->instance && lane->instance->deliver(control.id, value);
+    }
+    std::vector<DeviceParameter> listening(std::uint64_t channel, SlotId slot) const {
+        const auto* b = editable(channel, slot);
+        return b ? b->listening : std::vector<DeviceParameter>{};
     }
 
     // The running instrument already reproduces this committed state.

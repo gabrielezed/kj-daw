@@ -181,6 +181,73 @@ void verify_parameter_edits(const DeviceCatalog& catalog) {
     live.run(1);
 }
 
+// ADR-067: the same for an effect. A compressor with a long release shows any restart as a jump of the level.
+void verify_effect_edits(const DeviceCatalog& catalog) {
+    // The second note follows the change of latency, which ends held notes.
+    Setup setup = with({SetDeviceParameter{track, "amp-sustain", 100.0}, AddInsert{track.value, "kj.compressor", 0}},
+                       {note(0, 2'830, 48), note(2'840, 6'000, 48)});
+    Live live(catalog, setup);
+    const auto slot = live.state.project->tracks.front().inserts.front().id;
+    const auto change = [&](std::string id, ParameterValue value) { return SetInsertParameter{track.value, slot, std::move(id), std::move(value)}; };
+    live.edit({change("knee", 0.0), change("threshold", -40.0), change("release", 2'500.0), change("auto-release", false)});
+    const auto schedules = live.transport.schedule_count();
+    const auto devices = live.transport.domain().peak();
+    const auto level = [&] {
+        float sum = 0;
+        for (const auto sample : std::span(live.stream).last(20 * block)) sum += sample * sample;
+        return 10 * std::log10(sum / static_cast<float>(20 * block));
+    };
+    const auto reduction = [&] {
+        for (const auto& lane : live.transport.effect_lanes())
+            if (const auto values = ui::Transport::recent_readings(*lane)) return (*values)[2];
+        return -1.0f;
+    };
+    live.run(150);
+    const auto before = level(), reduced = reduction();
+    require(reduced > 6, "The compressor reports no reduction");
+    const auto click = steepest(std::span(live.stream).last(50 * block));
+
+    live.edit({change("makeup", 6.0)});
+    live.run(1);
+    require(std::abs(reduction() - reduced) < .5f, "An edit reset the reduction");
+    live.run(40);
+    require(std::abs(level() - before - 6) < .2f, "A makeup edit was not heard");
+    live.undo();
+    live.run(40);
+    require(std::abs(level() - before) < .2f, "Undo did not bring the level back");
+
+    require(live.transport.deliver(track.value, slot, *live.state.project, "makeup", 6.0), "The preview was refused");
+    live.run(40);
+    require(live.transport.parameter_preview() && std::abs(level() - before - 6) < .2f, "The preview was not heard");
+    live.transport.deliver(track.value, slot, *live.state.project, {}, false);
+    live.run(40);
+    require(!live.transport.parameter_preview() && std::abs(level() - before) < .2f, "A cancelled preview left its value behind");
+
+    // Six decibels more makeup double every step.
+    const auto edited = steepest(std::span(live.stream).subspan(100 * block));
+
+    // Listening to the input changes no project and survives a new instance.
+    const auto& provider = *catalog.processor_effect("kj.compressor");
+    require(live.transport.listen(track.value, slot, provider.listening.front(), std::int32_t{3}), "The listening control was refused");
+    live.run(40);
+    const auto input = level();
+    require(input > before + 5, "The input was not heard");
+    require(live.transport.schedule_count() == schedules && live.transport.domain().peak() == devices, "An effect edit restarted a device");
+    // The input is louder than the compressed sound, so its own steepest step is the limit.
+    const auto loud = steepest(std::span(live.stream).last(30 * block));
+    require(edited < click * 2.1f, "An effect edit clicked");
+    require(steepest(std::span(live.stream).last(42 * block)) < loud * 1.1f, "Listening to the input clicked");
+
+    require(!live.transport.deliver(track.value, slot, *live.state.project, "lookahead", std::int32_t{2}), "A new latency was previewed");
+    live.edit({change("lookahead", std::int32_t{2})});
+    require(live.transport.schedule_count() == schedules + 1, "A new latency kept the old effect");
+    live.run(60);
+    require(std::abs(level() - input) < .3f, "A new instance lost the listening control");
+    live.transport.listen(track.value, slot, provider.listening.front(), std::int32_t{0});
+    live.run(150);
+    require(std::abs(level() - before) < .5f, "The compressed sound did not come back");
+}
+
 void verify_random_edits(const DeviceCatalog& catalog) {
     Live live(catalog, with({}, {note(0, 2'000, 40), note(100, 3'000, 47)}));
     std::minstd_rand random(64);
@@ -309,6 +376,7 @@ int verify_continuity() {
     };
     check("note edits", verify_note_edits);
     check("parameter edits", verify_parameter_edits);
+    check("effect edits", verify_effect_edits);
     check("random edits", verify_random_edits);
     check("concurrent edits", verify_concurrent_edits);
     check("capacity", verify_capacity);

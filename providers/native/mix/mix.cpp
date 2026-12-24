@@ -32,29 +32,6 @@ struct Gate {
         }
     }
 };
-struct Compressor {
-    static constexpr std::array params{threshold, release,
-        quantity("ratio", "Ratio", ":1", 1, 16, .01, 4., "Compression ratio above the threshold."),
-        quantity("attack", "Attack", "ms", .1, 50.1, .01, 5.1, "Gain reduction time."),
-        quantity("makeup", "Makeup Gain", "dB", 0, 24, .01, 0., "Output gain after compression.")};
-    static constexpr bool keyed = true;
-    double gain{1};
-    void run(double rate, const auto& p, auto left, auto right, Key key) noexcept {
-        const auto limit = std::pow(10., p[0] / 20);
-        const auto attack = std::exp(-1 / (rate * p[3] / 1000));
-        const auto decay = std::exp(-1 / (rate * p[1] / 1000));
-        const auto makeup = p[4] == 0. ? 1. : std::pow(10., p[4] / 20);
-        for (size_t i = 0; i < left.size(); ++i) {
-            const auto peak = std::max(std::abs(key.left[i]), std::abs(key.right[i]));
-            const auto target = peak <= limit ? 1 : std::pow(peak / limit, 1 / p[2] - 1);
-            gain = target + (gain - target) * (target < gain ? attack : decay);
-            const auto scale = static_cast<float>(gain * makeup);
-            left[i] *= scale;
-            right[i] *= scale;
-        }
-    }
-};
-
 constexpr ParameterChoice responses[]{{0, "Low-pass"}, {1, "Band-pass"}, {2, "High-pass"}};
 constexpr ParameterChoice shapes[]{{0, "Bell"}, {1, "Low Shelf"}, {2, "High Shelf"}};
 constexpr ParameterDescriptor selection(std::string_view id, std::string_view label, std::span<const ParameterChoice> choices,
@@ -255,7 +232,7 @@ template<class Dsp> struct Processor final : RetainedProcessor {
             return {0, 10 * static_cast<std::int64_t>(rate)};
         } else {
             // `else` keeps MSVC from flagging the fallback as unreachable (C4702) in allocating effects.
-            return {0, std::is_same_v<Dsp, Gate> || std::is_same_v<Dsp, Compressor> ? 0 : rate};
+            return {0, std::is_same_v<Dsp, Gate> ? 0 : rate};
         }
     }
     void reset() noexcept override {}
@@ -311,7 +288,6 @@ template<class Dsp> InstrumentProvider effect(std::string_view id, std::string_v
 }
 }
 InstrumentProvider gate() { return effect<Gate>("kj.gate", "Gate"); }
-InstrumentProvider compressor() { return effect<Compressor>("kj.compressor", "Compressor"); }
 InstrumentProvider filter() { return effect<Filter<false>>("kj.filter", "Filter"); }
 InstrumentProvider equalizer() { return effect<Filter<true>>("kj.eq", "EQ"); }
 InstrumentProvider delay() { return effect<Echo<false>>("kj.delay", "Delay"); }
