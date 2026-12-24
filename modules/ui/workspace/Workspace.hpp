@@ -94,6 +94,8 @@ public:
         std::function<void()> rescan, add_folder, show_report;
     };
     void set_plugin_host(PluginHost);
+    // Dedicated device panels. They must outlive the workspace.
+    void set_device_panels(const DevicePanels& panels) { instrument_editor.panels = &panels; }
     // The host's offers changed: load the plug-ins the open project needs.
     void plugins_changed();
     void plugin_status(juce::String text, bool error) { report(std::move(text), error); }

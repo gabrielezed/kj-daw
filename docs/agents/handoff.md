@@ -21,7 +21,7 @@ Work in flight and the next steps. Replace entries when they finish; Git keeps h
 - SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): the Go worker `kj-mcp` replaced the Python adapter. A model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
 - **#131** [Windows request notifications](../decisions/0064-windows-request-notifications.md): check by hand minimised and in background.
-- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): all but panel (G6) and SIMD (A3) done. Next: owner listening of the 16 patches, then G6.
+- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): all but SIMD (A3) done; the owner accepted the 16 patches. Next: owner review of the [panel](../decisions/0068-dedicated-device-panels.md), A3.
 - Built-in effects ([issue #39](https://github.com/gabrielezed/kj-daw/issues/39)).
 
 ## Owner checks still open

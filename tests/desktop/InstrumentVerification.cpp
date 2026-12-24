@@ -1,4 +1,5 @@
-// ADR-065: knobs of an instrument that is edited in place are heard while they move.
+// ADR-065: knobs of an instrument that is edited in place are heard while they move. ADR-068: its dedicated panel
+// reaches the public parameters and operations.
 #include "workspace/Workspace.hpp"
 
 #include <cmath>
@@ -115,11 +116,17 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         const auto parameters = state.devices.find(type)->parameters.size();
         require(state.view.revision == first + 1 && state.view.project->tracks.front().instrument.parameters.size() == parameters &&
                 patches->getSelectedId() == 10, "Choosing a patch did not load it in one step");
-        const auto shot = instrument_editor.createComponentSnapshot(instrument_editor.getLocalBounds(), true, 1.5f);
-        const auto file = folder.getChildFile("instrument-patch.png");
-        file.deleteFile();
-        juce::FileOutputStream stream(file);
-        require(stream.openedOk() && juce::PNGImageFormat().writeImageToStream(shot, stream), "Cannot capture the instrument");
+        const auto capture = [&](const juce::String& name, float scale) {
+            const auto image = instrument_editor.createComponentSnapshot(instrument_editor.getLocalBounds(), true, scale);
+            const auto file = folder.getChildFile(name + ".png");
+            file.deleteFile();
+            juce::FileOutputStream stream(file);
+            require(stream.openedOk() && juce::PNGImageFormat().writeImageToStream(image, stream), "Cannot capture the instrument");
+        };
+        instrument_editor.max_height = 1'200;
+        instrument_editor.max_width = 1'100;
+        instrument_editor.fit();
+        for (const auto scale : {1.0f, 1.5f, 2.0f}) capture("panel-" + juce::String(juce::roundToInt(scale * 100)), scale);
         state.commit({SetDeviceParameter{track, "tune", 5.0}});
         instrument_editor.refresh(); // The verification window is not on screen, so changes do not refresh it.
         require(patches->getSelectedId() == 0, "An edited patch still showed its name");
@@ -129,6 +136,91 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         dispatch(undo);
         instrument_editor.refresh();
         require(state.view.project->tracks.front().instrument == plain && patches->getSelectedId() == 0, "Undo did not restore the sound");
+
+        // One control of each section reaches the public state, in one revision each.
+        const auto stored = [&](std::string_view parameter) {
+            return *device_value(state.devices.effective(state.view.project->tracks.front().instrument), parameter);
+        };
+        const auto turn = [&](const char* title, const char* parameter, double to) {
+            auto* knob = control<DeviceKnob>(instrument_editor, title);
+            require(knob && knob->getWantsKeyboardFocus() && !knob->getBounds().isEmpty(), title);
+            const auto base = state.view.revision;
+            knob->onDragStart();
+            knob->setValue(to, juce::sendNotificationSync);
+            knob->onDragEnd();
+            const auto now = std::visit([](auto item) { return static_cast<double>(item); }, stored(parameter));
+            require(state.view.revision == base + 1 && std::abs(now - to) < 1e-6, title);
+        };
+        const auto choose = [&](const char* title, const char* parameter, int item, std::int32_t to) {
+            auto* menu = control<juce::ComboBox>(instrument_editor, title);
+            require(menu != nullptr, title);
+            menu->setSelectedId(item, juce::sendNotificationSync);
+            require(stored(parameter) == ParameterValue(to), title);
+        };
+        turn("Osc 2 Detune", "osc2-detune", 30);
+        turn("PM 2 to 1", "pm-2-1", 25);
+        turn("Noise Level", "noise-level", 20);
+        turn("Filter Resonance", "filter-resonance", 40);
+        turn("Amp Decay", "amp-decay", 900);
+        turn("Env 2 Sustain", "env2-sustain", 35);
+        turn("LFO 1 Rate", "lfo1-rate", 4);
+        choose("Mod 1 Source", "mod1-source", 4, 3);
+        turn("Mod 1 Amount", "mod1-amount", -30);
+        turn("Glide", "glide", 120);
+        auto* osc = control<juce::Button>(instrument_editor, "Osc 2 On");
+        require(osc && osc->onClick, "Osc 2 On");
+        osc->setToggleState(true, juce::dontSendNotification);
+        osc->onClick();
+        require(stored("osc2-on") == ParameterValue(true), "Osc 2 On");
+
+        // Every parameter has a control with an accessible name.
+        for (const auto& parameter : state.devices.find(type)->parameters)
+            require(control<juce::Component>(instrument_editor, juce::String(std::string(parameter.label))) != nullptr, "A parameter has no control");
+
+        // One stroke in the drawing area is one revision, and the public query reads the same points.
+        choose("Osc 1 Wave", "osc1-wave", 5, 4);
+        auto* draw = control<juce::Button>(instrument_editor, "Draw waves of oscillator 1");
+        auto* canvas = control<juce::Component>(instrument_editor, "Wave drawing");
+        require(draw && draw->isVisible() && canvas, "The user wave cannot be drawn");
+        draw->onClick();
+        require(canvas->getParentComponent()->isVisible() && canvas->getWidth() > 256, "The drawing area did not open");
+        const auto stroke = [&](std::initializer_list<juce::Point<float>> path) {
+            const auto now = juce::Time::getCurrentTime();
+            const auto event = [&](juce::Point<float> at, bool dragged) {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier,
+                    0, 0, 0, 0, 0, canvas, canvas, now, *path.begin(), now, 1, dragged);
+            };
+            canvas->mouseDown(event(*path.begin(), false));
+            for (const auto at : path) canvas->mouseDrag(event(at, true));
+            canvas->mouseUp(event(*(path.end() - 1), true));
+        };
+        const auto read = [&](const char* operation, const char* arguments) {
+            const auto& provider = *state.devices.find(type);
+            const auto& query = provider_operation(provider, operation);
+            const auto decoded = decode_operation_arguments(query, arguments);
+            const auto device = state.devices.effective(state.view.project->tracks.front().instrument);
+            return query.query({device, {}, decoded});
+        };
+        const auto wide = static_cast<float>(canvas->getWidth()), high = static_cast<float>(canvas->getHeight());
+        const auto drawn = state.view.revision;
+        stroke({{2, high - 3}, {wide * 0.5f, 3}, {wide - 2, high - 3}});
+        const auto points = read("wave-points", "wave=i:0,first=i:128");
+        require(state.view.revision == drawn + 1 && std::get<std::int32_t>(points[0].value) == 0 && std::get<std::int32_t>(points[2].value) > 950,
+                "A stroke did not draw the wave in one revision");
+        capture("panel-draw", 1.0f);
+        dispatch(undo);
+        instrument_editor.refresh();
+        require(read("wave-points", "wave=i:0,first=i:128") != points, "Undo kept the stroke");
+        control<juce::Button>(instrument_editor, "HARMONICS")->onClick();
+        stroke({{2, 3}, {wide * 0.04f, high * 0.5f}});
+        const auto levels = read("wave-harmonics", "wave=i:0,first=i:0,part=i:0");
+        require(std::get<double>(levels[2].value) > 0.95 && std::get<double>(levels[4].value) > 0.1, "A stroke did not set the harmonics");
+        capture("panel-harmonics", 1.0f);
+        control<juce::Button>(instrument_editor, "Close")->onClick();
+        require(!canvas->getParentComponent()->isVisible(), "The drawing area did not close");
+        for (int i = 0; i < 40 && state.view.project->tracks.front().instrument != plain; ++i) dispatch(undo);
+        require(state.view.project->tracks.front().instrument == plain, "Undo did not restore the panel edits");
+        instrument_editor.refresh();
         ready();
         play(60);
         const auto settled = transport.schedule_count();
