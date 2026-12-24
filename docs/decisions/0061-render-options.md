@@ -21,7 +21,7 @@ One value, `WaveExportOptions`, describes an export beyond its range and rate. T
 
 **Dither is reproducible.** The generator has a fixed seed and advances once per sample, so the same project and settings always give the same file on every surface.
 
-**Tail.** `full` on a range starts nothing after the range ends and lets what sounds there finish. `trim` renders like `full`, then ends the file 250 ms after the last sample above the threshold. The hold keeps the quiet end of a reverb and avoids a click. Trimming happens on the staging file before publication, so the header is written once with its final length.
+**Tail.** `full` on a range starts nothing after the range ends and lets what sounds there finish. `trim` renders like `full`, then ends the file 250 ms after the last sample above the threshold. The hold keeps the quiet end of a reverb and avoids a click. Tails that reach the ten second bound of declared effects are followed by ear up to 60 seconds ([ADR-070](0070-audible-effect-tails.md)). Trimming happens on the staging file before publication, so the header is written once with its final length.
 
 **Measurements.** Peak and clamped samples come from the signal before conversion, true peak and integrated loudness from the loudness analyzer of [ADR-040](0040-listening-analysis.md) in the same pass. The desktop and live exports always measure. The CLI adds true peak and loudness to its report with `--loudness`, because oversampling costs time on long songs.
 

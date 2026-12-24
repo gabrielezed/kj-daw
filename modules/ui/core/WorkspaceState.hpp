@@ -242,6 +242,11 @@ public:
         std::error_code error;
         return path == destination || std::filesystem::equivalent(path, destination, error);
     }
+    // What the musician sees: the file name once there is a file, else the name in the project.
+    std::string display_name() const {
+        const auto name = path.stem().u8string();
+        return name.empty() ? view.project->name : std::string(name.begin(), name.end());
+    }
     bool read_only() const { return !path.empty() && !storage; }
     bool save_as_required() const { return read_only() || needs_migration; }
     // With create_only the save fails with conflict when a project already exists at a new destination.

@@ -1,10 +1,11 @@
-// Package tools translates SDK calls using the authorized desktop's discovery.
+// Package tools translates SDK calls using the authorized desktop's discovery. The list of tools ships with the worker.
 package tools
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,14 +25,22 @@ type worker struct {
 	current   *catalog
 	dynamic   []string
 	bootstrap []string
+	shipped   map[string]shippedTool
+	granted   []any
 }
 
 func Run(ctx context.Context, p pipe.Transport) error {
 	w := &worker{client: live.Client{Pipe: p}}
 	w.server = mcp.NewServer(&mcp.Implementation{Name: "kj-mcp", Version: "0.1.0"}, &mcp.ServerOptions{
-		Instructions: "Select an explicit local endpoint. Poll kj_session_status for approval, then refresh tools/list. Discover fields and read one exact revision. Preview before committing only musician-approved edits. Inspect status and material before resolving lost writes.",
+		Instructions: "Select an explicit local endpoint. Every tool is listed from the start, but only the session tools work until kj_session_status reports the musician's approval, and each one needs its scope. Discover fields and read one exact revision. Preview before committing only musician-approved edits. Inspect status and material before resolving lost writes.",
 	})
 	w.sessions()
+	shipped, e := shippedTools()
+	if e != nil {
+		return errors.New("the shipped tool list is unreadable")
+	}
+	w.shipped = shipped
+	w.offer()
 	w.server.AddReceivingMiddleware(w.admit)
 	defer func() { w.mu.Lock(); defer w.mu.Unlock(); w.client.Close() }()
 	return w.server.Run(ctx, &mcp.StdioTransport{MaxLineLength: 128 * 1024})
@@ -60,11 +69,7 @@ func (w *worker) admit(next mcp.MethodHandler) mcp.MethodHandler {
 				return result(nil, e)
 			}
 			if w.current == nil {
-				code := get(status, "state")
-				if code == "disconnected" {
-					code = "session"
-				}
-				return result(nil, live.Fail(code))
+				return result(nil, unconnected(get(status, "state")))
 			}
 		}
 		return next(ctx, method, req)
@@ -73,6 +78,7 @@ func (w *worker) admit(next mcp.MethodHandler) mcp.MethodHandler {
 
 func (w *worker) poll(ctx context.Context, refresh bool) (obj, live.Error) {
 	status, e := w.client.Status(ctx)
+	w.granted = list(status["permissions"])
 	if e == nil && status["state"] == "authorized" && (w.current == nil || refresh) {
 		e = w.refresh(ctx)
 	}
@@ -90,19 +96,22 @@ func result(body obj, e live.Error) (*mcp.CallToolResult, error) {
 	return &mcp.CallToolResult{IsError: e != nil, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(text)}}}, nil
 }
 
-func (w *worker) add(name, description string, properties obj, required []string, f handler) {
-	if w.current == nil {
-		w.bootstrap = append(w.bootstrap, name)
-	}
-	schema := object(properties, required...)
+func (w *worker) tool(name, description string, schema obj, f func(context.Context, json.RawMessage) (obj, live.Error)) {
 	w.server.AddTool(&mcp.Tool{Name: name, Description: description, InputSchema: schema}, func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		body, e := f(ctx, r.Params.Arguments)
+		return result(body, e)
+	})
+}
+
+func (w *worker) add(name, description string, properties obj, required []string, f handler) {
+	w.tool(name, description, object(properties, required...), func(ctx context.Context, raw json.RawMessage) (obj, live.Error) {
 		var args = obj{}
-		if len(r.Params.Arguments) > 0 {
-			d := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
+		if len(raw) > 0 {
+			d := json.NewDecoder(bytes.NewReader(raw))
 			d.UseNumber()
 			if d.Decode(&args) != nil || args == nil {
-				return result(nil, argError("arguments", nil, name, "", "",
-					"JSON object", "invalid arguments object"))
+				return nil, argError("arguments", nil, name, "", "",
+					"JSON object", "invalid arguments object")
 			}
 		}
 		unknown := []string{}
@@ -127,29 +136,40 @@ func (w *worker) add(name, description string, properties obj, required []string
 				expected = "only fields: " + strings.Join(allowed, ", ")
 			}
 			key := unknown[0]
-			return result(nil, argError("arguments", nil, name, key, formatReceived(args[key]), expected,
-				fmt.Sprintf("unknown field %q", key)))
+			return nil, argError("arguments", nil, name, key, formatReceived(args[key]), expected,
+				fmt.Sprintf("unknown field %q", key))
 		}
 		for _, key := range required {
 			if args[key] == nil {
-				return result(nil, argError("arguments", nil, name, key, "", describeSchema(properties[key]),
-					fmt.Sprintf("missing required field %q", key)))
+				return nil, argError("arguments", nil, name, key, "", describeSchema(properties[key]),
+					fmt.Sprintf("missing required field %q", key))
 			}
 		}
-		body, e := f(ctx, args)
-		return result(body, e)
+		return f(ctx, args)
 	})
 }
 
+// clear goes back to the shipped list, without what only the last desktop offered.
 func (w *worker) clear() {
-	if len(w.dynamic) > 0 {
-		w.server.RemoveTools(w.dynamic...)
+	if w.current == nil {
+		return
 	}
-	w.current = nil
-	w.dynamic = nil
+	old := w.dynamic
+	w.current, w.dynamic = nil, nil
+	w.withdraw(old)
+	w.offer()
+}
+
+func (w *worker) withdraw(names []string) {
+	for _, name := range names {
+		if _, listed := w.shipped[name]; !listed && !slices.Contains(w.dynamic, name) {
+			w.server.RemoveTools(name)
+		}
+	}
 }
 
 func (w *worker) sessions() {
+	w.bootstrap = []string{"kj_list_sessions", "kj_connect", "kj_session_status", "kj_disconnect", "kj_resolve_write"}
 	w.add("kj_list_sessions", "List local KJ endpoints and PIDs.", obj{}, nil, func(context.Context, obj) (obj, live.Error) { return w.client.List(), nil })
 	w.add("kj_connect", "Request consent at an explicit endpoint. Omit scopes for legacy project pairing. Poll kj_session_status.", obj{"endpoint": str(), "scopes": obj{"type": "array", "items": str(), "minItems": 1}}, []string{"endpoint"}, func(ctx context.Context, a obj) (obj, live.Error) {
 		return w.client.Connect(ctx, get(a, "endpoint"), a["scopes"])
@@ -177,9 +197,6 @@ func (w *worker) publish(c *catalog, defs map[string]*definition) {
 			return d.run(ctx, a)
 		})
 	}
-	for _, name := range old {
-		if !slices.Contains(w.dynamic, name) {
-			w.server.RemoveTools(name)
-		}
-	}
+	w.withdraw(old)
+	w.offer()
 }

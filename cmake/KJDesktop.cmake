@@ -162,15 +162,19 @@ if(BUILD_TESTING)
     set(instrument_source "${PROJECT_SOURCE_DIR}/tests/desktop/InstrumentVerification.cpp")
     set(effect_source "${PROJECT_SOURCE_DIR}/tests/desktop/EffectVerification.cpp")
     set(opening_source "${PROJECT_SOURCE_DIR}/tests/desktop/OpeningVerification.cpp")
-    target_sources(kj-desktop PRIVATE "${verification_source}" "${compensation_source}" "${continuity_source}" "${instrument_source}" "${effect_source}" "${opening_source}")
+    set(live_tools_source "${PROJECT_SOURCE_DIR}/tests/desktop/LiveToolsVerification.cpp")
+    target_sources(kj-desktop PRIVATE "${verification_source}" "${compensation_source}" "${continuity_source}" "${instrument_source}" "${effect_source}" "${opening_source}" "${live_tools_source}")
     # Verification reads the fixtures from the source tree. No project ships beside the executable.
     set_source_files_properties("${verification_source}" "${opening_source}" PROPERTIES
         COMPILE_DEFINITIONS "KJ_TEST_FIXTURES=\"${PROJECT_SOURCE_DIR}/tests/fixtures\"")
     if(MSVC)
-        set_source_files_properties("${verification_source}" "${compensation_source}" "${continuity_source}" "${instrument_source}" "${effect_source}" "${opening_source}" PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
+        set_source_files_properties("${verification_source}" "${compensation_source}" "${continuity_source}" "${instrument_source}" "${effect_source}" "${opening_source}" "${live_tools_source}" PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
     endif()
     add_test(NAME compensation-transport-workflow COMMAND kj-desktop --verify-compensation)
     set_tests_properties(compensation-transport-workflow PROPERTIES LABELS "desktop;audio;compensation" TIMEOUT 30)
+    add_test(NAME live-tools-shipped COMMAND kj-desktop --verify-live-tools
+        "${PROJECT_SOURCE_DIR}/services/mcp-worker/internal/tools/shipped.json")
+    set_tests_properties(live-tools-shipped PROPERTIES LABELS "desktop;mcp" TIMEOUT 20)
     add_test(NAME continuity-transport-workflow COMMAND kj-desktop --verify-continuity)
     set_tests_properties(continuity-transport-workflow PROPERTIES LABELS "desktop;audio" TIMEOUT 120)
     add_test(NAME instrument-desktop-workflow

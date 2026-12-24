@@ -175,7 +175,7 @@ void validate_meter_map(std::span<const MeterPoint> points) {
         require(numerator >= 1 && numerator <= 32 &&
                 (denominator == 1 || denominator == 2 || denominator == 4 ||
                  denominator == 8 || denominator == 16 || denominator == 32),
-                "Unsupported meter: use 1–32 beats and a denominator of 1, 2, 4, 8, 16 or 32");
+                "Unsupported meter: use 1 to 32 beats and a denominator of 1, 2, 4, 8, 16 or 32");
         if ((point.start.value - prior.start.value) % prior.meter.bar_ticks() != 0)
             throw Error(ErrorCode::invalid, "Meter point at tick " + std::to_string(point.start.value) +
                         " is off a bar boundary; adjust the point or the preceding signature");

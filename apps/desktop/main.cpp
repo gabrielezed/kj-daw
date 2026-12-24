@@ -4,6 +4,7 @@
 #include <kj/composition.hpp>
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
 int verify_compensation();
+int verify_live_tools(const juce::File& shipped, bool write);
 int verify_continuity();
 #endif
 #ifdef KJ_VST3_HOST
@@ -138,6 +139,12 @@ public:
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
         if (args.size() == 1 && args[0] == "--verify-compensation") {
             setApplicationReturnValue(verify_compensation());
+            quit();
+            return;
+        }
+        if (args.size() == 2 && (args[0] == "--verify-live-tools" || args[0] == "--write-live-tools")) {
+            setApplicationReturnValue(verify_live_tools(juce::File::getCurrentWorkingDirectory().getChildFile(args[1]),
+                                                        args[0] == "--write-live-tools"));
             quit();
             return;
         }

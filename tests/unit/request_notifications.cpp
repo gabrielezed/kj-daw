@@ -12,7 +12,14 @@ struct FakeNotifier final : SystemNotifier {
     std::optional<Id> click;
     void show(Id id, std::wstring body) override { shown.emplace_back(id, std::move(body)); }
     void withdraw(Id id) override { withdrawn.push_back(id); }
+    std::vector<Delivery> answers;
     std::optional<Id> clicked() override { return std::exchange(click, std::nullopt); }
+    std::optional<Delivery> delivered() override {
+        if (answers.empty()) return {};
+        auto first = answers.front();
+        answers.erase(answers.begin());
+        return first;
+    }
 };
 
 TEST_CASE("Only new background requests notify, independently and once", "[unit][notifications]") {
@@ -21,8 +28,6 @@ TEST_CASE("Only new background requests notify, independently and once", "[unit]
     REQUIRE(requests.is_enabled());
     requests.connection("front", false);
     requests.audio_import("visible", false);
-    requests.connection("front", true);
-    requests.audio_import("visible", true);
     CHECK(fake.shown.empty());
     for (int i = 0; i < 3; ++i) {
         requests.connection("ticket", true, L"Codex", L"Untitled");
@@ -62,6 +67,52 @@ TEST_CASE("Disabling withdraws alerts and does not replay pending requests", "[u
     requests.connection("c", true);
     requests.audio_import("d", true);
     CHECK(fake.shown.size() == 2);
+}
+
+TEST_CASE("A request left unanswered alerts once when KJ goes to the background", "[unit][notifications]") {
+    FakeNotifier fake;
+    RequestNotifications requests(fake);
+    for (const bool background : {false, false, true, true, false, true}) requests.connection("a", background, L"Codex", L"Song");
+    REQUIRE(fake.shown.size() == 1);
+    CHECK(fake.shown[0].second == L"Codex asks to connect to Song");
+}
+
+TEST_CASE("Saves and exports alert without file names and open their own review", "[unit][notifications]") {
+    FakeNotifier fake;
+    RequestNotifications requests(fake);
+    requests.file("save", true, L"Codex", false, L"Song");
+    requests.file("export", true, L"Codex", true, L"Song");
+    REQUIRE(fake.shown.size() == 2);
+    CHECK(fake.shown[0].second == L"Codex asks to save a new file of Song");
+    CHECK(fake.shown[1].second == L"Codex asks to export audio from Song");
+    CHECK(fake.withdrawn == std::vector<SystemNotifier::Id>{fake.shown[0].first});
+    fake.click = fake.shown[1].first;
+    CHECK(requests.clicked() == RequestNotifications::Review::file);
+    fake.click = fake.shown[0].first;
+    CHECK(requests.clicked() == RequestNotifications::Review::stale);
+}
+
+TEST_CASE("The musician can read what the system did with the last alert", "[unit][notifications]") {
+    using Delivery = SystemNotifier::Delivery;
+    FakeNotifier fake;
+    RequestNotifications requests(fake);
+    CHECK(requests.summary() == "No alert sent yet");
+    for (int i = 1; i <= 10; ++i) {
+        requests.connection(std::to_string(i), true);
+        requests.connection({}, true);
+        fake.answers.push_back({fake.shown.back().first});
+        CHECK_FALSE(requests.refresh());
+    }
+    CHECK(requests.summary() == "Last alert accepted by Windows (10 of 10 accepted)");
+    requests.connection("held", true);
+    CHECK(requests.summary() == "Last alert is waiting for Windows (10 of 11 accepted)");
+    fake.answers.push_back({fake.shown.back().first, Delivery::State::held, 0, "Do Not Disturb is on"});
+    CHECK_FALSE(requests.refresh());
+    CHECK(requests.summary() == "Windows holds alerts back: Do Not Disturb is on (11 of 11 accepted)");
+    requests.connection("refused", true);
+    fake.answers.push_back({fake.shown.back().first, Delivery::State::refused, 5, {}});
+    CHECK(requests.refresh() == "Windows refused the last alert, error 5");
+    CHECK(requests.summary() == "Windows refused the last alert, error 5 (11 of 12 accepted)");
 }
 
 TEST_CASE("Notification text is bounded plain text without paths", "[unit][notifications]") {

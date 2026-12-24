@@ -36,7 +36,7 @@ Workspace::Document Workspace::read_document(const std::filesystem::path& path, 
             catch (const std::exception&) { result.undo_lost = true; }
         }
     } catch (const Error& e) {
-        result.error = e.what();
+        result.error = error_text(e);
         if (e.code != ErrorCode::conflict && e.code != ErrorCode::format && e.code != ErrorCode::io) return result;
         try {
             result.read_only = load_project(path);
@@ -47,7 +47,7 @@ Workspace::Document Workspace::read_document(const std::filesystem::path& path, 
         } catch (const std::exception&) {
             // Keep the original error when there is no readable saved project.
         }
-    } catch (const std::exception& e) { result.error = e.what(); }
+    } catch (const std::exception& e) { result.error = error_text(e); }
     return result;
 }
 
@@ -73,7 +73,7 @@ bool Workspace::present(Document document) {
         else if (document.migrate) report("Opened an older project  /  Save As to keep the original", false);
         else report("Opened  /  " + juce_path(document.path).getFileName(), false);
         return true;
-    } catch (const std::exception& e) { report(e.what()); return false; }
+    } catch (const std::exception& e) { report(error_text(e)); return false; }
 }
 
 bool Workspace::load(const juce::File& file, bool as_copy) {
@@ -83,7 +83,7 @@ bool Workspace::load(const juce::File& file, bool as_copy) {
         state.replace(load_project(path));
         report("Project copy  /  Save As to keep your changes", false);
         return true;
-    } catch (const std::exception& e) { report(e.what()); return false; }
+    } catch (const std::exception& e) { report(error_text(e)); return false; }
 }
 
 void Workspace::open(const juce::File& file, Startup view) {
@@ -208,7 +208,7 @@ void Workspace::load_project_plugins(bool opening) {
     }
     for (auto& item : batch->items) {
         try { item.load = state.offers.begin(item.offer.type); }
-        catch (const std::exception& e) { plugin_failures[item.offer.type] = {item.offer.fingerprint, e.what()}; }
+        catch (const std::exception& e) { plugin_failures[item.offer.type] = {item.offer.fingerprint, error_text(e)}; }
     }
     plugins_loading = true;
     const auto guard = juce::Component::SafePointer<Workspace>(this);
@@ -234,7 +234,7 @@ void Workspace::plugins_loaded(PluginBatch& batch) {
     for (auto& item : batch.items) {
         if (!item.load.finish) continue;
         try { item.load.finish(); plugin_failures.erase(item.offer.type); }
-        catch (const std::exception& e) { plugin_failures[item.offer.type] = {item.offer.fingerprint, e.what()}; }
+        catch (const std::exception& e) { plugin_failures[item.offer.type] = {item.offer.fingerprint, error_text(e)}; }
     }
     if (std::exchange(plugins_again, false)) {
         // Another project or another scan arrived meanwhile.

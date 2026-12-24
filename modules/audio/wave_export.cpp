@@ -112,9 +112,9 @@ public:
         }
     }
 
-    // Keeps only the first frames of a complete file.
+    // Keeps only the first frames of what was written, which can be less than announced.
     void shorten(std::uint64_t frames, std::stop_token stop) {
-        check_received();
+        if (wave_data_bytes(samples_, channels_, frames) > received_) check_received();
         flush(stop);
         expected_ = received_ = wave_data_bytes(samples_, channels_, frames);
         header_ = wave_header(samples_, rate_, channels_, expected_);
@@ -344,14 +344,18 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
     const auto assets = check_asset_budget(project, stop);
     auto settings = config;
     if (options.tail != WaveTail::automatic) settings.tail = options.tail != WaveTail::cut;
-    const auto render = prepare_production_render(project, settings, devices, false, stop);
+    auto render = prepare_production_render(project, settings, devices, false, stop);
     const auto frames = render.end - render.start;
-    WaveWriter writer(destination, replace, options.samples, config.sample_rate, 2, frames, buffering.wave_buffer_bytes);
+    const auto stride = std::uint64_t{2} * sample_bytes(options.samples);
+    const auto most = (std::numeric_limits<std::uint32_t>::max() - header_bytes(options.samples)) / stride;
+    render.ring_end = std::max(render.end, std::min(render.ring_end, render.start + most));
+    const auto longest = render.ring_end - render.start;
+    WaveWriter writer(destination, replace, options.samples, config.sample_rate, 2, longest, buffering.wave_buffer_bytes);
     notify(ExportStage::rendering, 0, frames);
     WaveExportResult result{config.sample_rate, 2, frames, render.start, render.work, 0, 0,
             render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
             sizeof(MixScratch) + playback_block * 2 * (sizeof(float) + sizeof(std::int16_t)),
-            assets.decoded, assets.encoded, render.mix.latency, render.plan.effect_tail, render.plan.effect_tail_truncated};
+            assets.decoded, assets.encoded, render.mix.latency, render.plan.effect_tail, false};
     result.options = options;
     std::optional<ListeningStream> listening;
     if (options.measure) {
@@ -359,8 +363,12 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
         listening.emplace(analyzers, config.sample_rate, 2);
     }
     Dither dither;
-    const auto threshold = std::pow(10.0, options.silence_db / 20.0);
+    // A trimmed file follows the tail down to its own threshold, another one until 16 bits cannot hold it.
+    const auto threshold = std::pow(10.0, (options.tail == WaveTail::trim ? options.silence_db : wave_silence_min_db) / 20.0);
     std::uint64_t completed{}, last_report{}, sounding_end{};
+    const auto ringing = [&] {
+        return sounding_end && completed - sounding_end < std::uint64_t{config.sample_rate} * wave_ring_silence_seconds;
+    };
     std::array<std::int16_t, playback_block * 2> pcm;
     process_production_mix(render, buffering.block_frames, stop, [&](std::span<const float> left, std::span<const float> right) {
         writer.append(left, right, options.dither ? &dither : nullptr, stop);
@@ -381,18 +389,27 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
         }
         completed += left.size();
         if (completed - last_report >= 4096 || completed == frames) {
-            notify(ExportStage::rendering, completed, frames);
+            notify(ExportStage::rendering, completed, std::max(completed, frames));
             last_report = completed;
         }
-    });
-    notify(ExportStage::finalizing, frames, frames);
+    }, {}, ringing);
+    notify(ExportStage::finalizing, completed, completed);
+    const auto hold = std::uint64_t{config.sample_rate} * wave_trim_hold_ms / 1000;
+    // Without a chosen limit of its own the file is never shorter than the declared tails, as before.
+    const auto rung = std::max(frames, std::min(completed, sounding_end + hold));
+    result.effect_tail_frames += rung - frames;
+    result.effect_tail_truncated = (longest > frames || (settings.tail.value_or(!config.range) && render.plan.effect_tail_truncated)) &&
+        completed == longest && ringing();
     if (options.tail == WaveTail::trim) {
         // A silent render has no end to find, so it keeps the length of its range.
-        const auto kept = std::min(frames, sounding_end ? sounding_end + std::uint64_t{config.sample_rate} * wave_trim_hold_ms / 1000 :
-                                                          render.plan.timing.frame(render.ticks.end).value - render.start);
-        if (kept < frames) writer.shorten(kept, stop);
-        result.trimmed_frames = frames - kept;
+        const auto kept = std::min(completed, sounding_end ? sounding_end + hold :
+                                                             render.plan.timing.frame(render.ticks.end).value - render.start);
+        if (kept < longest) writer.shorten(kept, stop);
+        result.trimmed_frames = std::max(frames, kept) - kept;
         result.frames = kept;
+    } else {
+        if (rung < longest) writer.shorten(rung, stop);
+        result.frames = rung;
     }
     if (listening) {
         for (const auto& measure : listening->finish({}).whole) {

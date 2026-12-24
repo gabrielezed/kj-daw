@@ -108,6 +108,10 @@ inline constexpr double sample_default_pause = 0.15;
 // The phrases alone. Fast enough to run inside a transaction.
 SampleCuts detect_sample_phrases(const SampleView&, double shortest_pause = sample_default_pause, std::stop_token = {});
 
+// Drum hits and other sudden sounds at any loudness, in order and at least 30 ms apart, each just before it starts.
+// `strength` tells how much one stands out from the sound around it. Fast enough to run inside a transaction.
+std::vector<SampleCut> detect_sample_attacks(const SampleView&, std::stop_token = {});
+
 // --- Tempo ---
 
 // What a candidate rests on. `rhythm`: attacks that repeat. `length`: also a range of whole bars, as a loop has. `file`:
