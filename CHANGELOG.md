@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #151: Solo is now for listening. Soloing tracks no longer interrupts an agent, adds undo steps or marks the project as changed, and it is still there when you reopen the song. Exports ignore it unless you choose **SOLO ONLY** in the Render window (`render --solo`). Mute stays part of the song. After a real edit, a refused agent request lists what changed, so the agent no longer reads the whole project again ([ADR-073](docs/decisions/0073-solo-is-for-listening.md)).
+
 - #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
 
 - #140: the window title and the project header show the file name once a project is saved, with the full path in a tooltip. **File > Open Recent** lists the last ten projects and names the ones that are missing. File dialogs start beside the open project, or in the folder used last for projects, exports or imports.

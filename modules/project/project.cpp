@@ -37,6 +37,29 @@ Project::Project(std::string project_name, unsigned initial_tempo, std::uint64_t
     tempos.front().milli_bpm = initial_tempo;
 }
 
+bool any_solo(const Project& project) noexcept {
+    return std::ranges::any_of(project.tracks, [](const Track& track) { return track.mix.solo; });
+}
+
+Project without_solo(Project project) {
+    for (auto& track : project.tracks) track.mix.solo = false;
+    return project;
+}
+
+void carry_solo(Project& to, const Project& from) {
+    for (auto& track : to.tracks)
+        if (const auto found = std::ranges::find(from.tracks, track.id, &Track::id); found != from.tracks.end())
+            track.mix.solo = found->mix.solo;
+}
+
+bool same_music(const Project& a, const Project& b) {
+    const auto solo = [](const Track& track) { return track.mix.solo; };
+    // Copies only when the switches differ, which is rare and never happens while editing notes.
+    if (std::ranges::equal(a.tracks, b.tracks, {}, solo, solo)) return a == b;
+    if (a.tracks.size() != b.tracks.size()) return false;
+    return without_solo(a) == without_solo(b);
+}
+
 const MidiSource* find_source(const Project& project, SourceId id) { return locate_source(project, id); }
 MidiSource* find_source(Project& project, SourceId id) { return locate_source(project, id); }
 

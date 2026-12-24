@@ -660,9 +660,10 @@ VersionHistory ProjectStorage::versions() const {
     return read_history(HistoryFiles(impl_->target));
 }
 
+// A version is music, so it holds no Solo (ADR-073).
 std::string ProjectStorage::snapshot_id(const Project& project) {
     std::ostringstream document;
-    write_project(document, project);
+    write_project(document, without_solo(project));
     return text_digest(document.str());
 }
 
@@ -680,7 +681,7 @@ Checkpoint ProjectStorage::checkpoint(const Project& project, const std::string&
     auto history = started(files);
     const auto current = impl_->unchanged();
     std::ostringstream document;
-    write_project(document, project);
+    write_project(document, without_solo(project));
     const auto bytes = document.str();
     const auto snapshot = text_digest(bytes);
     auto& line = variant_named(history, history.current);

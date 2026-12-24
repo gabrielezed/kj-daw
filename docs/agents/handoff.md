@@ -20,6 +20,7 @@ Replace entries when they finish. Keep owner projects, listening archives and bu
 
 - SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
+- **#151** [Solo for listening](../decisions/0073-solo-is-for-listening.md): owner check.
 - **#179** [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md): owner check.
 - **Bug issues** #124, #140, #155, #180, #183 to #186: fixed. Next: owner checks on Windows: alerts, MCP tools, tails, slices, large plug-ins (#150).
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.

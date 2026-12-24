@@ -16,6 +16,7 @@ kj-headless render song.kj song.wav --stereo --format pcm24 --dither --tail trim
 | Option | Meaning |
 | --- | --- |
 | `--format` | `pcm16` (default), `pcm24` or `float32`. Float files keep samples above full scale. |
+| `--solo` | Writes only what Solo leaves audible (**SOLO ONLY** in the window). Otherwise Solo is ignored ([ADR-073](../decisions/0073-solo-is-for-listening.md)). |
 | `--dither` | Triangular dither with a fixed seed, for integer formats. Equal settings give equal files. |
 | `--tail` | `auto` (default) keeps the tail of the whole arrangement and cuts a range at its end. `full` lets what sounds at the end finish. `trim` ends the file 250 ms after the last sample above the threshold, also when that lies before the end of the range. `cut` ends at the range or arrangement end. Effects that ring for more than ten seconds are followed until they fade, up to 60 seconds ([ADR-070](../decisions/0070-audible-effect-tails.md)). |
 | `--silence-db` | Trim threshold from -96 to -48 dBFS, -80 by default. |
