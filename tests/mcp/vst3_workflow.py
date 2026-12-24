@@ -280,6 +280,9 @@ async def run(args):
             await tool("presets_remove", preset=imported["id"])
             again = await tool("redo", base=back["revision"])
             assert abs(await level_now(again["revision"]) - 0.2) < 0.001
+            # The file holds its values inside the plug-in state. The library preset still has the explicit one.
+            again = await tool("commit_transaction", base=again["revision"], operations=recall)
+            assert abs(await level_now(again["revision"]) - 0.2) < 0.001
             renamed = await tool("presets_rename", preset=quiet["id"], name="Quieter")
             listed = await tool("query", kind="presets", base=again["revision"], type=instrument["id"])
             assert [(p["id"], p["name"]) for p in listed["items"]] == [(renamed["id"], "Quieter")], listed
