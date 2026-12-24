@@ -233,12 +233,12 @@ public:
         else if (const auto* bus = std::get_if<SetGroupGain>(&command)) {
             if (const auto index = group(bus->group); index < mix.groups.size()) store(Target::group, index, bus->gain);
         } else if (const auto* master = std::get_if<SetMasterGain>(&command)) store(Target::master, 0, master->gain);
-        else if (const auto* send = std::get_if<SetSend>(&command)) {
-            // Only the level of the existing send. A new destination needs its own mix.
-            const auto found = std::ranges::find(tracks, send->track);
-            const auto index = static_cast<std::size_t>(found - tracks.begin());
-            if (found != tracks.end() && group(send->destination) < mix.groups.size() &&
-                mix.routes[index].send == group(send->destination)) store(Target::send, index, send->gain);
+        else if (const auto* send = std::get_if<SetSendGain>(&command)) {
+            for (std::size_t i = 0; i < mix.routes.size() && i < tracks.size(); ++i) {
+                const auto& sends = mix.routes[i].sends;
+                const auto found = std::ranges::find(sends, send->send, &SendRoute::id);
+                if (found != sends.end()) store(Target::send, send_index(i, static_cast<std::size_t>(found - sends.begin())), send->gain);
+            }
         } else if (const auto* item = std::get_if<SetRegionProperties>(&command)) {
             // Only the gain. Mute, reverse and colour wait for the commit.
             const auto& items = current->schedule->regions;
@@ -338,7 +338,8 @@ public:
 
     // The applied compensation of the published schedule and mix. Message thread.
     struct LatencyReport {
-        struct Track { std::uint64_t id, chain, output_delay, send_delay; };
+        struct Send { std::uint64_t id, delay; };
+        struct Track { std::uint64_t id, chain, output_delay; std::vector<Send> sends; };
         struct Group { std::uint64_t id, input, chain, output_delay; };
         struct Insert { std::uint64_t owner, slot, latency; };
         bool available{};
@@ -354,9 +355,11 @@ public:
         const auto& plan = *current->schedule;
         const auto& mix = current->mix;
         report = {true, plan.rate, mix.latency, mix.master_input_latency, mix.master_chain_latency, {}, {}, {}};
-        for (std::size_t i = 0; i < mix.routes.size() && i < plan.tracks.size(); ++i)
-            report.tracks.push_back({plan.tracks[i].value, mix.routes[i].chain_latency, mix.routes[i].output_delay,
-                                     mix.routes[i].send_delay});
+        for (std::size_t i = 0; i < mix.routes.size() && i < plan.tracks.size(); ++i) {
+            const auto& route = mix.routes[i];
+            report.tracks.push_back({plan.tracks[i].value, route.chain_latency, route.output_delay, {}});
+            for (const auto& send : route.sends) report.tracks.back().sends.push_back({send.id.value, send.delay});
+        }
         for (const auto& group : mix.groups)
             report.groups.push_back({group.id.value, group.input_latency, group.chain_latency, group.output_delay});
         for (const auto& lane : plan.effect_lanes) report.inserts.push_back({lane->owner, lane->slot.value, lane->latency});
@@ -905,7 +908,8 @@ private:
         MixScratch scratch;
         std::array<StereoLevel, playback_max_tracks + max_groups + 1> peaks{};
         std::array<StereoLevel, playback_max_tracks> from{}, target{};
-        std::array<float, playback_max_tracks> sends_from{}, sends_target{};
+        std::array<SendLevel, playback_max_tracks * max_sends> sends_from{}, sends_target{}; // By send_index().
+        std::array<std::pair<SendId, std::size_t>, playback_max_tracks * max_sends> sends{}; // And its group.
         std::array<float, max_groups> groups_from{}, groups_target{};
         float master_from{}, master_target{};
         ItemRamp item{};
@@ -1164,7 +1168,19 @@ private:
                 const auto next = track_level(live.mix, i, level);
                 retarget(work.from[i].left, work.target[i].left, next.left);
                 retarget(work.from[i].right, work.target[i].right, next.right);
-                retarget(work.sends_from[i], work.sends_target[i], send_level(live.mix, i, level));
+                const auto& sends = live.mix.routes[i].sends;
+                for (std::size_t k = 0; k < sends.size(); ++k) {
+                    const auto at = send_index(i, k);
+                    const auto to = send_level(live.mix, i, k, level);
+                    auto& from = work.sends_from[at];
+                    auto& target = work.sends_target[at];
+                    // Another send, or one that moved to another group, fades in.
+                    if (const std::pair feeds{sends[k].id, sends[k].group}; std::exchange(work.sends[at], feeds) != feeds) from = target = {};
+                    retarget(from.post, target.post, to.post);
+                    retarget(from.pre, target.pre, to.pre);
+                }
+                std::fill_n(work.sends.begin() + static_cast<std::ptrdiff_t>(send_index(i, sends.size())), max_sends - sends.size(),
+                            std::pair<SendId, std::size_t>{});
             }
             for (std::size_t i = 0; i < live.mix.groups.size(); ++i)
                 retarget(work.groups_from[i], work.groups_target[i], group_level(live.mix, i, level));
@@ -1203,7 +1219,7 @@ private:
             auto r = right.empty() ? std::span(mono_right).first(count) : right.subspan(offset, count);
             if (!mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
                     {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames,
-                     std::span(work.sends_from).first(channels),
+                     std::span<const SendLevel>(work.sends_from).first(channels * max_sends),
                      std::span(work.groups_from).first(live.mix.groups.size()), level, work.item}, tap.get())) {
                 // The compensation no longer matches the processors. Suppress the callback, hold the
                 // cursor and invalidate the epoch.

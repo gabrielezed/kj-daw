@@ -301,7 +301,8 @@ TEST_CASE("Shared stereo bus, ordered clipping and post-pan send", "[audio][cont
         return StereoLevel{l.front(), r.front()};
     };
     auto reference = *project;
-    reference.tracks[0].output = reference.tracks[1].output = reference.tracks[0].send = {};
+    reference.tracks[0].output = reference.tracks[1].output = {};
+    reference.tracks[0].sends.clear();
     reference.groups.clear();
     const auto dry = sample(reference);
     REQUIRE(std::abs(dry.left) > 0.001f);
@@ -365,8 +366,7 @@ TEST_CASE("Routed live blocks agree with offline PCM through a parallel return",
     using namespace kj;
     auto project = test_project();
     project.groups.push_back({{project.next_id++}, "Bus", -500, {{{project.next_id++}, "kj.drive", 1200}}});
-    project.tracks.front().send = project.groups.front().id;
-    project.tracks.front().send_gain = -600;
+    project.tracks.front().sends.push_back({{project.next_id++}, project.groups.front().id, -600});
     project.tracks.back().output = project.groups.front().id;
     project.tracks.back().inserts.push_back({{project.next_id++}, "kj.drive", -300});
     project.tracks.front().mix.pan = -300;

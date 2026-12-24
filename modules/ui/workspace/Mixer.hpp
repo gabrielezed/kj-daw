@@ -129,8 +129,22 @@ class Mixer final : public juce::Component {
                 if (!pan_gesture) pan.setValue(track->mix.pan / 10.0, juce::dontSendNotification);
                 mute.setToggleState(track->mix.mute, juce::dontSendNotification);
                 solo.setToggleState(track->mix.solo, juce::dontSendNotification);
+                show_sends(*track);
             }
             repaint();
+        }
+
+        void show_sends(const Track& track) {
+            send_count = track.sends.size();
+            while (sends.size() < send_count) {
+                auto& row = sends.emplace_back(std::make_unique<SendRow>(mixer.state, mixer.theme, false));
+                row->apply = [this](Command command, Revision base) { mixer.commit(std::move(command), base); };
+                row->preview = [this](const Command* command) { if (mixer.preview) mixer.preview(command); };
+                addChildComponent(*row);
+                row->sendLookAndFeelChange();
+            }
+            for (std::size_t i = 0; i < send_count; ++i) sends[i]->refresh(track, track.sends[i]);
+            place_sends();
         }
 
         // The A LED lights when any lane drives this channel, and opens its lanes.
@@ -174,6 +188,9 @@ class Mixer final : public juce::Component {
             auto switches = area.removeFromTop(26);
             mute.setBounds(switches.removeFromLeft(switches.getWidth() / 2).reduced(1, 0));
             solo.setBounds(switches.reduced(1, 0));
+            send_area = area.removeFromTop(send_lines * SendRow::strip_height);
+            if (send_lines) area.removeFromTop(3);
+            place_sends();
             // A short strip has no room for the fader: the volume becomes a knob beside the pan knob.
             set_compact(area.getHeight() - 47 - 22 < compact_below);
             if (compact) {
@@ -199,6 +216,19 @@ class Mixer final : public juce::Component {
 
         bool is_compact() const noexcept { return compact; }
 
+        // Lines for sends that a strip of this height can hold. The fader keeps its room, or the knobs of a short strip.
+        static int room_for_sends(int height) {
+            const auto below = height - 10 - 147 - 3;
+            const bool knobs = below - 47 - 22 < compact_below;
+            return std::max(0, (knobs ? below - 58 - 22 : below - 47 - 22 - compact_below - 60) / SendRow::strip_height);
+        }
+        void set_send_lines(int lines) {
+            if (send_lines == lines) return;
+            send_lines = lines;
+            resized();
+            repaint();
+        }
+
         void paint(juce::Graphics& g) override {
             const auto& p = mixer.theme.colors;
             const bool master_strip = !id.value && !is_group;
@@ -219,6 +249,8 @@ class Mixer final : public juce::Component {
                 text(g, pan_lane ? "A " + pan.getTextFromValue(automation_value(*pan_lane, playhead) / 10.0) : juce::String("PAN"), compact ? pan_label.withTrimmedRight(pan_label.getWidth() / 2) : pan_label,
                      pan_lane ? p.accent : p.muted, 10, true, juce::Justification::centred);
             if (compact) text(g, "VOL", gain_label, p.muted, 10, true, juce::Justification::centred);
+            if (hidden_sends) text(g, "+" + juce::String(hidden_sends) + (hidden_sends == 1 ? " SEND" : " SENDS"),
+                                   send_area.withTop(send_area.getBottom() - SendRow::strip_height), p.muted, 10, true, juce::Justification::centred);
             const auto high_water = std::max(held.left, held.right);
             const bool overload = reading.clipping || high_water > 1.0f;
             if (gain_lane && !compact && (is_group || master_strip)) {
@@ -325,6 +357,21 @@ class Mixer final : public juce::Component {
             }
         }
         juce::String inserts, route;
+        std::vector<std::unique_ptr<SendRow>> sends;
+        std::size_t send_count{};
+        int send_lines{}, hidden_sends{};
+        juce::Rectangle<int> send_area;
+
+        // Without room for every send, the last line counts the others. The signal path shows them all.
+        void place_sends() {
+            const auto count = static_cast<int>(send_count);
+            const auto shown = count <= send_lines ? count : std::max(0, send_lines - 1);
+            hidden_sends = send_lines ? count - shown : 0;
+            for (std::size_t i = 0; i < sends.size(); ++i) {
+                sends[i]->setVisible(static_cast<int>(i) < shown);
+                sends[i]->setBounds(send_area.withHeight(SendRow::strip_height).translated(0, static_cast<int>(i) * SendRow::strip_height));
+            }
+        }
         std::optional<Automation> gain_lane, pan_lane;
         Tick playhead{};
         Transport::MeterReading reading{};
@@ -421,8 +468,16 @@ public:
         const auto height = std::max(0, area.getHeight() - scroll.getScrollBarThickness());
         const auto length = static_cast<int>(strips.size()) * width;
         channels.setSize(std::max(length, area.getWidth()), height);
-        for (std::size_t i = 0; i < strips.size(); ++i)
+        // Every strip keeps the same lines for sends, so that the faders stay level.
+        std::size_t sends = 0;
+        for (const auto& track : state.view.project->tracks) sends = std::max(sends, track.sends.size());
+        const auto lines = std::min(static_cast<int>(sends), Strip::room_for_sends(height));
+        for (std::size_t i = 0; i < strips.size(); ++i) {
+            strips[i]->set_send_lines(lines);
             strips[i]->setBounds(static_cast<int>(i) * width, 0, width, height);
+        }
+        master.set_send_lines(lines);
+        bus.set_send_lines(lines);
     }
 
     void paint(juce::Graphics& g) override { g.fillAll(theme.colors.backdrop); }
@@ -449,7 +504,7 @@ private:
     Theme& theme;
     juce::Component channels;
     juce::Viewport scroll;
-    SignalPath path{state};
+    SignalPath path{state, theme};
     GroupId pinned{};
     Strip master{*this, {}}, bus{*this, {}, true};
     std::vector<std::unique_ptr<Strip>> strips;

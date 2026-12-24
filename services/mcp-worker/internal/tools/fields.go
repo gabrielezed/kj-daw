@@ -156,7 +156,12 @@ func descriptionSchema() obj {
 		"tracks": list(entry(obj{
 			"parent": reference("track"), "output": reference("group"),
 			"pan": typ("integer"), "mute": typ("boolean"), "solo": typ("boolean"),
-			"send":       obj{"type": []any{"object", "null"}, "description": "{\"to\": group, \"gain\": centi-dB}"},
+			"send": obj{"type": []any{"object", "null"}, "description": "{\"to\": group, \"gain\": centi-dB}: the only send of the track, null for none. Use sends for several"},
+			"sends": list(object(obj{
+				"to": obj{"type": "string", "description": "group by ID, name or $name"}, "gain": typ("integer"), "remove": typ("boolean"),
+				"pre":     obj{"type": "boolean", "description": "take the signal before the fader, pan and their automation"},
+				"enabled": typ("boolean"),
+			}, "to"), "Up to 8, matched by group. Others stay. Not together with send."),
 			"instrument": obj{"type": []any{"object", "null"}, "description": "{\"type\", \"audio\": {binding: asset}, \"parameters\": {id: value}}, null for audio only"},
 		}), "Matched by id or name, created when the name is new."),
 		"master": object(obj{"gain": typ("integer"), "inserts": inserts, "automation": automation}),

@@ -108,7 +108,7 @@ public:
         // exist before dependent steps or removals run. Patterns run before sources so patterns.resize
         // updates lane-owned sources before source diffs are evaluated.
         static constexpr std::array forward_kinds{
-            "asset", "tempo", "meter", "marker", "project", "group", "track", "insert", "pattern", "source", "note", "control", "clip",
+            "asset", "tempo", "meter", "marker", "project", "group", "track", "send", "insert", "pattern", "source", "note", "control", "clip",
             "audioItem", "patternLane", "patternPlacement", "automation"};
         for (const auto* kind : forward_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, false);
@@ -116,7 +116,7 @@ public:
         // removed before their sources, assets or groups.
         static constexpr std::array reverse_kinds{
             "automation", "patternPlacement", "patternLane", "pattern", "audioItem", "clip", "note", "control",
-            "insert", "track", "group", "source", "marker", "meter", "tempo", "asset", "project"};
+            "insert", "send", "track", "group", "source", "marker", "meter", "tempo", "asset", "project"};
         for (const auto* kind : reverse_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, true);
         reordered();
@@ -135,6 +135,7 @@ private:
         if (key.find("/automation:") != std::string::npos) return "automation";
         if (key.find("/control:") != std::string::npos) return "control";
         if (key.find("/slot:") != std::string::npos) return "insert";
+        if (key.find("/send:") != std::string::npos) return "send";
         return key.substr(0, key.find(':'));
     }
 
@@ -496,7 +497,10 @@ private:
         handled_.insert(key);
         if (is_removal) return remove(kind, key, in_ours);
         if (!in_base && in_theirs) {
-            if (in_ours && ours_.at(key) == theirs_.at(key)) return; // Added identically on both sides.
+            // Added identically on both sides. A send also needs its group to be the same one, not two that share an ID.
+            const auto group = kind == "send" ? key.substr(key.rfind(':') + 1) : std::string{};
+            const bool same_target = group.empty() || mapped("group", group) == parse<std::uint64_t>(group);
+            if (in_ours && same_target && ours_.at(key) == theirs_.at(key)) return;
             return add(kind, key);
         }
         if (!in_theirs || theirs_.at(key) == base_.at(key)) return;
@@ -527,6 +531,10 @@ private:
             const auto slot = mapped(key);
             if (!channel || !slot) return;
             step(key, "inserts.remove", {number("channel", *channel), number("slot", *slot)});
+            return;
+        }
+        if (kind == "send") {
+            if (const auto send = send_of(key)) step(key, "routing.remove-send", {number("send", send->id.value)});
             return;
         }
         if (kind == "patternLane") {
@@ -573,8 +581,8 @@ private:
             const bool inside =
                 key.starts_with(owner + '/') || at(ours_, key, kind) == id ||
                 (kind == "track" && kind_of(key) == "track" && at(ours_, key, "parent") == id) ||
-                (kind == "group" && kind_of(key) == "track" &&
-                 (at(ours_, key, "output") == id || at(ours_, key, "send") == id)) ||
+                (kind == "group" && kind_of(key) == "track" && at(ours_, key, "output") == id) ||
+                (kind == "group" && kind_of(key) == "send" && key.ends_with("/send:" + id)) ||
                 ((kind == "track" || kind == "group") && kind_of(key) == "insert" && at(ours_, key, "key") == id);
             if (inside && differs_from_base(key, fields)) return key;
         }
@@ -674,6 +682,20 @@ private:
                     rest[name] = value;
             }
             if (!rest.empty()) change(kind, key, rest, true);
+        } else if (kind == "send") {
+            const auto owner = key.substr(0, key.find('/')), group = "group:" + key.substr(key.rfind(':') + 1);
+            if (owner_removed_by_ours(key, owner) || owner_removed_by_ours(key, group)) return;
+            const auto track = mapped(owner), destination = mapped(group);
+            if (!track || !destination) return issue(key, "", "The send's track or group is not in ours");
+            // Two versions can both add it, with settings that differ.
+            if (send_of(key)) {
+                if (!take_.contains(key)) plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
+                else change(kind, key, f, true);
+                return;
+            }
+            if (step(key, "routing.add-send", {number("track", *track), number("destination", *destination),
+                                               number("gain", get("gain")), flag("pre", get("pre"))}) && get("enabled") == "false")
+                change(kind, key, {{"enabled", "false"}}, true);
         } else if (kind == "source") {
             if (const auto r = step(key, "sources.add", {text("name", get("name")), number("length", get("length"))});
                 r && !r->created_sources.empty()) created(key, "source", r->created_sources.front().value);
@@ -931,7 +953,30 @@ private:
         }
     }
 
+    // The send of the scratch project that an entity key of ours or theirs names by its group.
+    const Send* send_of(const std::string& key) const {
+        const auto track = mapped(key.substr(0, key.find('/')));
+        const auto group = mapped("group", key.substr(key.rfind(':') + 1));
+        if (!track || !group) return nullptr;
+        const auto& tracks = scratch_.snapshot().project->tracks; // The session keeps the project alive.
+        const auto found = std::ranges::find(tracks, TrackId{*track}, &Track::id);
+        return found == tracks.end() ? nullptr : find_send(*found, GroupId{*group});
+    }
+
+    void change_send(const std::string& key, const Fields& fields) {
+        const auto* send = send_of(key);
+        if (!send) return issue(key, "", "The send is not in ours");
+        const auto id = send->id.value;
+        for (const auto& [name, value] : fields) {
+            if (name == "gain") step(key, "routing.set-send-gain", {number("send", id), number("gain", value)});
+            else if (name == "pre") step(key, "routing.set-send-pre", {number("send", id), flag("pre", value)});
+            else if (name == "enabled") step(key, "routing.set-send-enabled", {number("send", id), flag("enabled", value)});
+            else issue(key, name, "Unrecognized send field");
+        }
+    }
+
     void change(const std::string& kind, const std::string& key, const Fields& fields, bool fresh = false) {
+        if (kind == "send") return change_send(key, fields);
         const auto id = mapped(key);
         if (!id) return issue(key, "", "The entity is not in ours");
         const auto value = [&](const std::string& name) {
@@ -989,12 +1034,6 @@ private:
                 const auto group = mapped("group", value("output"));
                 if (group) step(key, "routing.output", {number("track", *id), number("destination", *group)});
                 else issue(key, "output", "The output group is not in ours");
-            }
-            if (use({"send", "sendGain"})) {
-                const auto group = mapped("group", value("send"));
-                if (group)
-                    step(key, "routing.send", {number("track", *id), number("destination", *group), number("gain", value("sendGain"))});
-                else issue(key, "send", "The send group is not in ours");
             }
             if (use({"instrument.type"})) {
                 left.erase("instrument.schema");

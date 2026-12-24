@@ -19,7 +19,7 @@ A description states how the mix should be. KJ finds the fewest operations that 
     {"as": "$kick", "name": "Kick", "output": "$drums"},
     {"name": "Bass", "gain": -300, "pan": 0,
      "instrument": {"type": "kj.poly-synth", "parameters": {"attack": 20}},
-     "send": {"to": "$drums", "gain": -900},
+     "sends": [{"to": "$drums", "gain": -900}, {"to": "Reverb", "gain": -1200, "pre": true}],
      "inserts": [{"type": "kj.eq"},
                  {"as": "$duck", "type": "kj.compressor", "key": {"source": "$kick", "pre": true}}],
      "automation": [{"insert": "$duck", "parameter": "threshold", "points": [{"tick": 0, "value": "-24db"}]}]},
@@ -34,7 +34,7 @@ A description states how the mix should be. KJ finds the fewest operations that 
 | Entry | Fields |
 | --- | --- |
 | Group | `as`, `id`, `name`, `gain`, `inserts`, `automation`, `remove` |
-| Track | the same, and `parent`, `pan`, `mute`, `solo`, `output`, `send` (`to`, `gain`), `instrument` (`type`, `audio`, `parameters`) |
+| Track | the same, and `parent`, `pan`, `mute`, `solo`, `output`, `sends` (`to`, `gain`, `pre`, `enabled`, `remove`) or `send` (`to`, `gain`), `instrument` (`type`, `audio`, `parameters`) |
 | Master | `gain`, `inserts`, `automation` |
 | Insert | `as`, `id`, `type`, `value`, `bypass`, `parameters`, `key` (`source`, `pre`), `remove` |
 | Automation lane | `insert`, `parameter`, `points` with `tick`, `value` and optional `curve` |
@@ -44,6 +44,7 @@ A description states how the mix should be. KJ finds the fewest operations that 
 - An entry with `id` means that entity, and a different `name` renames the track. Otherwise the name finds the entity or creates it. Two entities with the same name need the ID.
 - An insert without `id` takes the next unclaimed insert of its type, or adds one. `{"type": ..., "remove": true}` removes every insert of the type that no other entry claims.
 - Listed inserts take the listed order. Other inserts and all existing tracks keep their place.
+- `sends` matches entries by their group and keeps those it does not list. `send` describes a track with one send, `null` for none, and cannot stand beside `sends`.
 - A lane holds all its points. An empty list removes the lane.
 - `audio` binds project assets to the instrument, for example `{"sample": "Kick 01"}`.
 

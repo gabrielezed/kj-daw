@@ -224,14 +224,26 @@ constexpr std::uint64_t source_frames(std::uint64_t played, std::uint32_t stretc
 // The stretch at which plain resampling moves the pitch by `cents`, as on tape or in a sampler.
 std::uint32_t tape_stretch(int cents);
 
+// ADR-076: a copy of a track's signal to a group, after the track's effects. A track has at most one send to each group,
+// ordered by ID.
+inline constexpr std::size_t max_sends = 8;
+struct Send {
+    SendId id;
+    GroupId destination;
+    int gain{};         // Centi-dB, like the fader.
+    bool pre{};         // Before the fader, pan and their automation. Mute and solo silence it either way.
+    bool enabled{true}; // Off is silent and keeps the level.
+    bool operator==(const Send&) const = default;
+};
+
 struct Track {
     TrackId id;
     std::string name;
     std::vector<MidiClip> clips;
     DeviceState instrument{};
     TrackMix mix{};
-    GroupId output{}, send{};
-    int send_gain{};
+    GroupId output{};
+    std::vector<Send> sends{};
     std::vector<Insert> inserts{};
     TrackId parent{};
     std::vector<AudioRegion> regions{};
@@ -289,6 +301,8 @@ std::vector<ResolvedAudioAsset> resolve_device_audio(const Project&, const Instr
 // The take gain in centi-dB that brings `peak` to `target` centi-dBFS, as Normalize Items sets it.
 // Silence needs no gain and returns 0.
 int normalization_take_gain(float peak, int target = 0) noexcept;
+// The track's send to this group, or null.
+const Send* find_send(const Track&, GroupId) noexcept;
 bool uses_audio_asset(const Project&, AudioAssetId) noexcept;
 // Track and group IDs in an order where every channel follows the channels it hears through its input or
 // through a key. Empty when no insert has a key. Throws when a key closes a loop.

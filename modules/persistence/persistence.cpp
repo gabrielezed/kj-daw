@@ -262,8 +262,19 @@ Project read_records(std::istream& stream, unsigned format) {
         } else if (format >= 8 && kind == "route" && track && !routed) {
             routed = true;
             track->output = {record.integer<std::uint64_t>()};
-            track->send = {record.integer<std::uint64_t>()};
-            track->send_gain = record.integer<int>();
+            if (format < 24) {
+                // One unnamed send after the fader. A level without a destination was never heard.
+                const GroupId destination{record.integer<std::uint64_t>()};
+                const auto gain = record.integer<int>();
+                if (destination.value) {
+                    if (project.next_id > max_entity_id) throw Error(ErrorCode::limit, "Entity ID space exhausted");
+                    track->sends.push_back({{project.next_id++}, destination, gain});
+                }
+            }
+        } else if (format >= 24 && kind == "send" && track) {
+            if (track->sends.size() >= max_sends) throw Error(ErrorCode::limit, "Too many sends");
+            track->sends.push_back({{record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()},
+                                    record.integer<int>(), flag(record), flag(record)});
         } else if (format >= 3 && kind == "tempo" && project.meters.empty() && !source && !track) {
             if (project.tempos.size() == max_timing_points) throw Error(ErrorCode::limit, "Too many tempo points");
             const TempoPointId id{record.integer<std::uint64_t>()};
@@ -481,9 +492,12 @@ void write_project(std::ostream& stream, const Project& project) {
                 if (region.stretch != unit_stretch || region.pitch) line << ' ' << region.stretch << ' ' << region.pitch;
                 line << '\n';
             });
-        if (track.output.value || track.send.value || track.send_gain)
+        if (track.output.value)
+            emit([&](auto& line) { line << "route " << track.output.value << '\n'; });
+        for (const auto& send : track.sends)
             emit([&](auto& line) {
-                line << "route " << track.output.value << ' ' << track.send.value << ' ' << track.send_gain << '\n';
+                line << "send " << send.id.value << ' ' << send.destination.value << ' ' << send.gain << ' ' << send.pre
+                     << ' ' << send.enabled << '\n';
             });
         inserts(track.inserts);
         for (const auto& clip : track.clips) {

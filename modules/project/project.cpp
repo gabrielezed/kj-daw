@@ -90,6 +90,11 @@ int normalization_take_gain(float peak, int target) noexcept {
     return std::clamp(gain, silent_gain + 1, max_take_gain);
 }
 
+const Send* find_send(const Track& track, GroupId destination) noexcept {
+    const auto found = std::ranges::find(track.sends, destination, &Send::destination);
+    return found == track.sends.end() ? nullptr : &*found;
+}
+
 bool uses_audio_asset(const Project& project, AudioAssetId id) noexcept {
     return std::ranges::any_of(project.tracks, [&](const Track& track) {
         return std::ranges::find(track.regions, id, &AudioRegion::asset) != track.regions.end() || std::ranges::find(track.instrument.audio_bindings, id, &DeviceAudioBinding::asset) !=
@@ -173,7 +178,7 @@ struct ChannelGraph {
         listeners.resize(channels.size());
         for (const auto& track : project.tracks) {
             connect(track.id.value, track.output.value);
-            connect(track.id.value, track.send.value);
+            for (const auto& send : track.sends) connect(track.id.value, send.destination.value);
             keys(track.id.value, track.inserts);
         }
         for (const auto& group : project.groups) keys(group.id.value, group.inserts);
@@ -383,8 +388,17 @@ void validate(const Project& project) {
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
                 track.mix.pan >= -pan_limit && track.mix.pan <= pan_limit, "Invalid track gain or pan");
-        require(destination(track.output) && destination(track.send), "Missing stereo group");
-        require(track.send_gain >= silent_gain && track.send_gain <= max_gain, "Invalid send gain");
+        require(destination(track.output), "Missing stereo group");
+        if (track.sends.size() > max_sends) throw Error(ErrorCode::limit, "A track has at most 8 sends");
+        SendId prior_send{};
+        for (const auto& send : track.sends) {
+            check_id(send.id);
+            require(send.id > prior_send, "Sends must be ordered by ID");
+            prior_send = send.id;
+            require(send.destination.value && destination(send.destination), "Missing stereo group");
+            require(find_send(track, send.destination) == &send, "The track already has a send to this group");
+            require(send.gain >= silent_gain && send.gain <= max_gain, "Invalid send gain");
+        }
         chain(track.inserts);
         validate_device_state(track.instrument);
         device_bytes += track.instrument.type.size() + track.instrument.opaque.size() +

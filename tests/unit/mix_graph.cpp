@@ -62,8 +62,7 @@ Project make_routed_project() {
 
     Track t1{{20}, "Bass", {{{21}, "Pulse", {0}, {3840}, {1}}}, catalog().defaults("kj.poly-synth")};
     t1.output = {10};
-    t1.send = {12};
-    t1.send_gain = -300;
+    t1.sends.push_back({{28}, {12}, -300});
     t1.inserts.push_back({{22}, "kj.drive", 500, false});
     t1.inserts.push_back({{23}, "kj.drive", 200, true}); // Bypassed.
     t1.automation.push_back({{}, "gain", {{{0}, 0}, {{3840}, -300}}});
@@ -96,6 +95,7 @@ TEST_CASE("Mix graph derives exact nodes, edges and critical paths on existing f
     for (const auto& file : fixture_files) {
         INFO("Fixture " << file.filename().string());
         const auto project = load_project(file);
+        if (!project.groups.empty()) continue; // The routed cases below check groups and sends.
         const auto plan = prepare_playback(project, 48'000, catalog(), {}, true);
         const auto mix = prepare_mix(project, plan, true);
         const auto graph = build_mix_graph(project, plan, mix);

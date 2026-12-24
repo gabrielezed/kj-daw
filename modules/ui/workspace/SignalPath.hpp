@@ -1,19 +1,26 @@
 #pragma once
 
 #include "../core/WorkspaceState.hpp"
+#include "SendRow.hpp"
 
 namespace kj::ui {
 
 // Only navigation is local. Every operation targets the displayed revision.
 class SignalPath final : public juce::Component {
     WorkspaceState& state;
-    juce::ComboBox channel, output, send, effects;
+    Theme& theme;
+    juce::ComboBox channel, output, add_send, effects;
+    std::vector<GroupId> unused; // Groups that the track does not feed with a send yet.
+    std::vector<std::unique_ptr<SendRow>> send_rows;
+    std::size_t send_count{};
+    juce::Component send_list;
+    juce::Viewport send_scroll;
     std::array<juce::TextButton, max_chain> rows;
     int count{}, active{-1};
-    juce::Label heading, chain_title;
+    juce::Label heading, chain_title, send_title;
     juce::TextButton add{"+ Group"}, remove{"Delete"}, up{"Up"}, down{"Down"}, bypass{"Bypass"}, drop{"Remove"};
-    juce::Slider level, parameter;
-    juce::Label out_label, send_label, control;
+    juce::Slider parameter;
+    juce::Label out_label, control;
     struct Gesture {
         Revision revision;
         std::uint64_t generation, owner;
@@ -41,21 +48,24 @@ class SignalPath final : public juce::Component {
         if (position >= 0 && position < count)
             submit(MoveInsert{owner, slot, static_cast<unsigned>(position)});
     }
-    SetSend send_command() {
-        return SetSend{track, destination(send), static_cast<int>(std::lround(100 * level.getValue()))};
-    }
-    void set_send() { submit(send_command()); }
 public:
     std::function<void(Command, Revision)> apply;
     std::function<void()> changed;
     std::function<void(const Command*)> preview;
-    explicit SignalPath(WorkspaceState& workspace) : state(workspace) {
-        for (auto* child : std::array<juce::Component*, 17>{&channel, &output, &send, &heading, &chain_title, &effects,
-             &add, &remove, &up, &down, &bypass, &drop, &level, &parameter, &out_label, &send_label, &control})
+    SignalPath(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
+        for (auto* child : std::array<juce::Component*, 17>{&channel, &output, &add_send, &heading, &chain_title, &effects,
+             &add, &remove, &up, &down, &bypass, &drop, &parameter, &out_label, &send_title, &send_scroll, &control})
             addAndMakeVisible(child);
         channel.setTitle("Signal path");
         output.setTitle("Output destination");
-        send.setTitle("Post-fader send");
+        add_send.setTitle("Add send");
+        add_send.setTextWhenNothingSelected("+ Send");
+        send_title.setText("SENDS", quiet);
+        send_title.setFont(font(13, true));
+        send_scroll.setTitle("Sends");
+        send_scroll.setViewedComponent(&send_list, false);
+        send_scroll.setScrollBarsShown(true, false);
+        send_scroll.setScrollBarThickness(8);
         heading.setText("SIGNAL PATH", quiet);
         chain_title.setText("INSERTS", quiet);
         heading.setFont(font(14, true));
@@ -65,24 +75,17 @@ public:
             rows[i].onClick = [this, i] { select(static_cast<int>(i)); };
         }
         effects.setTitle("Add insert");
-        level.setTitle("Send gain");
-        level.setRange(silent_gain / 100.0, max_gain / 100.0, 0.01);
-        level.setTextValueSuffix(" dB");
-        level.setTextBoxStyle(juce::Slider::TextBoxRight, false, 74, 22);
-        for (auto* slider : {&level, &parameter}) {
-            slider->setWantsKeyboardFocus(true);
-            slider->onDragStart = [this] { cancelled = false; drag = Gesture{base, generation, owner, slot}; };
-            slider->onDragEnd = [this, slider] {
-                const auto prior = drag;
-                drag.reset();
-                if (cancelled || !prior || prior->generation != generation || prior->revision != base ||
-                    prior->owner != owner || prior->slot != slot) refresh();
-                else slider->onValueChange();
-                if (preview) preview(nullptr);
-            };
-        }
+        parameter.setWantsKeyboardFocus(true);
+        parameter.onDragStart = [this] { cancelled = false; drag = Gesture{base, generation, owner, slot}; };
+        parameter.onDragEnd = [this] {
+            const auto prior = drag;
+            drag.reset();
+            if (cancelled || !prior || prior->generation != generation || prior->revision != base ||
+                prior->owner != owner || prior->slot != slot) refresh();
+            else parameter.onValueChange();
+            if (preview) preview(nullptr);
+        };
         out_label.setText("Output", quiet);
-        send_label.setText("Post-fader", quiet);
         effects.setTextWhenNothingSelected("+ Insert");
 
         for (auto* effect : state.devices.effects()) effects.addItem(juce::String(std::string(effect->name)), effects.getNumItems() + 1);
@@ -90,11 +93,12 @@ public:
         add.onClick = [this] { submit(AddGroup{"Group " + std::to_string(state.view.project->next_id)}); };
         remove.onClick = [this] { submit(RemoveGroup{selected}); };
         output.onChange = [this] { submit(SetOutput{track, destination(output)}); };
-        send.onChange = [this] { set_send(); };
-        level.onValueChange = [this] {
-            if (!drag) { set_send(); return; }
-            const Command edit = send_command();
-            if (!cancelled && preview) preview(&edit);
+        add_send.onChange = [this] {
+            const auto index = add_send.getSelectedItemIndex();
+            if (index < 0) return;
+            const auto target = unused.at(static_cast<std::size_t>(index));
+            add_send.setSelectedId(0, quiet);
+            submit(AddSend{track, target, 0});
         };
         effects.onChange = [this] {
             const auto index = effects.getSelectedItemIndex();
@@ -166,30 +170,45 @@ public:
         count = 0;
         for (std::size_t i = 0; i < rows.size(); ++i)
             rows[i].setButtonText(juce::String(static_cast<int>(i + 1)) + "     -");
-        for (auto* box : {&channel, &output, &send}) box->clear(quiet);
+        for (auto* box : {&channel, &output, &add_send}) box->clear(quiet);
         const auto label = t == p.tracks.end() ? juce::String("Select track") : "Track / " + juce::String(t->name);
         channel.addItem(label.length() > 24 ? label.substring(0, 22) + ".." : label, 1);
         channel.setTooltip(bus ? juce::String(g->name) : label);
         output.addItem("Master", 1);
-        send.addItem("Off", 1);
+        unused.clear();
         for (const auto& item : p.groups) {
             const auto id = channel.getNumItems() + 1;
-            for (auto* box : {&channel, &output, &send}) box->addItem(juce::String(item.name), id);
+            for (auto* box : {&channel, &output}) box->addItem(juce::String(item.name), id);
             if (selected == item.id) channel.setSelectedId(id, quiet);
             if (!bus && t != p.tracks.end()) {
                 if (item.id == t->output) output.setSelectedId(id, quiet);
-                if (item.id == t->send) send.setSelectedId(id, quiet);
+                if (!find_send(*t, item.id)) {
+                    unused.push_back(item.id);
+                    add_send.addItem(juce::String(item.name), static_cast<int>(unused.size()));
+                }
             }
         }
         if (!bus) channel.setSelectedId(1, quiet);
         if (!output.getSelectedId()) output.setSelectedId(1, quiet);
-        if (!send.getSelectedId()) send.setSelectedId(1, quiet);
         add.setEnabled(p.groups.size() < max_groups);
         remove.setEnabled(bus);
         output.setEnabled(!bus && owner && !p.groups.empty());
-        send.setEnabled(output.isEnabled());
-        level.setEnabled(send.getSelectedId() > 1);
-        level.setValue(!bus && owner ? t->send_gain / 100.0 : 0, quiet);
+        send_count = !bus && t != p.tracks.end() ? t->sends.size() : 0;
+        add_send.setEnabled(!unused.empty() && send_count < max_sends);
+        add_send.setTooltip(p.groups.empty() ? "Add a group to send this track to it" : "Send this track to one more group. A track has at most " +
+                            juce::String(static_cast<int>(max_sends)) + " sends.");
+        while (send_rows.size() < send_count) {
+            auto& added = send_rows.emplace_back(std::make_unique<SendRow>(state, theme, true));
+            added->apply = [this](Command command, Revision revision) { if (generation == state.generation) apply(std::move(command), revision); };
+            added->preview = [this](const Command* command) { if (preview) preview(command); };
+            send_list.addAndMakeVisible(*added);
+            added->sendLookAndFeelChange();
+        }
+        for (std::size_t i = 0; i < send_rows.size(); ++i) {
+            send_rows[i]->setVisible(i < send_count);
+            if (i < send_count) send_rows[i]->refresh(*t, t->sends[i]);
+        }
+        resized();
         const auto* chain = bus ? &g->inserts : owner ? &t->inserts : nullptr;
         effects.setEnabled(chain && chain->size() < max_chain && effects.getNumItems());
         int index = -1;
@@ -204,21 +223,28 @@ public:
     }
     void resized() override {
         auto area = getLocalBounds().reduced(10, 5);
-        const auto step = std::clamp(area.getHeight() / (static_cast<int>(rows.size()) + 10), 22, 32);
+        // Three sends always have their place, so that most tracks keep the inserts where they are.
+        const auto lines = static_cast<int>(rows.size()) + 9;
+        const auto wanted = std::max(3, static_cast<int>(send_count)) * SendRow::full_height;
+        const auto step = std::clamp((area.getHeight() - wanted) / lines, 22, 32);
         const auto row = [&] { return area.removeFromTop(step).reduced(0, 1); };
         heading.setBounds(row());
         channel.setBounds(row());
         auto r = row();
         add.setBounds(r.removeFromLeft(r.getWidth() / 2).reduced(1, 0));
         remove.setBounds(r.reduced(1, 0));
-        area.removeFromTop(std::max(0, (area.getHeight() - step * (static_cast<int>(rows.size()) + 7)) / 3));
         r = row();
         out_label.setBounds(r.removeFromLeft(90));
         output.setBounds(r);
         r = row();
-        send_label.setBounds(r.removeFromLeft(90));
-        send.setBounds(r);
-        level.setBounds(row());
+        send_title.setBounds(r.removeFromLeft(90));
+        add_send.setBounds(r);
+        send_scroll.setBounds(area.removeFromTop(std::clamp(area.getHeight() - step * (lines - 5), 0, wanted)));
+        const auto total = static_cast<int>(send_count) * SendRow::full_height;
+        const auto width = send_scroll.getWidth() - (total > send_scroll.getHeight() ? send_scroll.getScrollBarThickness() : 0);
+        send_list.setSize(width, total);
+        for (std::size_t i = 0; i < send_count; ++i)
+            send_rows[i]->setBounds(0, static_cast<int>(i) * SendRow::full_height, width, SendRow::full_height);
         r = row();
         chain_title.setBounds(r.removeFromLeft(90));
         effects.setBounds(r);

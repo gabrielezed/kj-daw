@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #153: a track can feed up to eight groups at once, for example a reverb and a delay at different levels. Each send has a level knob, a switch and **PRE**, which takes the sound before the fader. The mixer strips show them all, and SENDS in the signal path adds, moves and removes them. Projects with one send open and sound as before ([ADR-076](docs/decisions/0076-several-sends-per-track.md)).
+
 - #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
 
 - #140: the window title and the project header show the file name once a project is saved, with the full path in a tooltip. **File > Open Recent** lists the last ten projects and names the ones that are missing. File dialogs start beside the open project, or in the folder used last for projects, exports or imports.

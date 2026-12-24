@@ -81,14 +81,15 @@ The [workspace studies](../design/layouts.md) add no callable operations. Destin
 
 ## Routing profile
 
-`kj-headless discover-routing`, IPC `api.discover-routing` and MCP `routing: true` expose 96 operations (93 before #38, 92 before API-007, 84 before AUTO-001 and AUDIO-002) including the 63 pattern operations. Read `effectTypes` for ID, display name and `kind`. Kernels add control, integer range and default. Processor effects add schema, publisher, version, fingerprint and parameter descriptors ([ADR-029](../decisions/0029-processor-effects.md)). Query `routing.list` or MCP kind `routing` with revision, offset and limit. Each track then group carries its ID, name and ordered inserts with availability. Tracks report output, send and sendGain. Groups report gain and master output. Headless `inspect` returns the persisted records. See [format 16](project-formats.md).
+`kj-headless discover-routing`, IPC `api.discover-routing` and MCP `routing: true` expose 96 operations (93 before #38, 92 before API-007, 84 before AUTO-001 and AUDIO-002) including the 63 pattern operations. Read `effectTypes` for ID, display name and `kind`. Kernels add control, integer range and default. Processor effects add schema, publisher, version, fingerprint and parameter descriptors ([ADR-029](../decisions/0029-processor-effects.md)). Query `routing.list` or MCP kind `routing` with revision, offset and limit. Each track then group carries its ID, name and ordered inserts with availability. Tracks report output and `sends` with ID, destination, gain, pre and enabled; `send` and `sendGain` repeat the first for older clients. Groups report gain and master output. Headless `inspect` returns the persisted records. See [format 16](project-formats.md).
 
 | Desktop action | API 1 operation and fields |
 | --- | --- |
 | Add or delete group | `groups.add name`, `groups.remove group` |
 | Group fader | `groups.set-gain group gain` |
 | Main destination | `routing.output track destination` |
-| Post-fader destination and level | `routing.send track destination gain` |
+| Add or remove a send | `routing.add-send track destination gain pre`, `routing.remove-send send` |
+| Send level, destination, Pre and switch | `routing.set-send-gain send gain`, `routing.set-send-destination send destination`, `routing.set-send-pre send pre`, `routing.set-send-enabled send enabled` ([ADR-076](../decisions/0076-several-sends-per-track.md)). `routing.send track destination gain` remains for tracks with one send |
 | Add or remove slot | `inserts.add channel type value`, `inserts.remove channel slot` |
 | Up or down | `inserts.move channel slot position` |
 | Bypass or parameter | `inserts.bypass channel slot bypass`, `inserts.set channel slot value` |
@@ -100,7 +101,7 @@ The [workspace studies](../design/layouts.md) add no callable operations. Destin
 | Drag, trim or delete an audio region | `audio-regions.move region track start`, `audio-regions.trim region start offset frames`, `audio-regions.remove region` |
 | Place an asset as a region | `audio-regions.add track asset start offset frames` |
 
-L1–L3 and L5 use checked preview, commit and in-session history. Reads need project.read and writes need project.write. Commands return created IDs in order. Channel is a track or group ID. Destinations are group IDs, zero selects master or disables send. Position is zero-based inside the same chain. Bypass is 0 or 1. Gain is centi-dB from −6000 to 1200 with −6001 for silence. Use quoted type and name in batches. Missing entities, invalid references, bad values, limits and stale revisions fail atomically. No script runtime. [Checks](../verification/windows-routing.md)
+L1–L3 and L5 use checked preview, commit and in-session history. Reads need project.read and writes need project.write. Commands return created IDs in order. Channel is a track or group ID. Destinations are group IDs, zero selects master, or removes the only send in `routing.send`. Position is zero-based inside the same chain. Bypass is 0 or 1. Gain is centi-dB from −6000 to 1200 with −6001 for silence. Use quoted type and name in batches. Missing entities, invalid references, bad values, limits and stale revisions fail atomically. No script runtime. [Checks](../verification/windows-routing.md)
 
 Group edits participate in the shared desktop dirty flag. The [close regression](../verification/windows-routing.md#group-only-close-regression) exercises the desktop path. No new operation or wire change.
 

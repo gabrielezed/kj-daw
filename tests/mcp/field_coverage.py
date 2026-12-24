@@ -162,11 +162,13 @@ def compare(text, reads):
                 asset, offset, gain = fields[15 + 3 * index:18 + 3 * index]
                 check(f"{where} take {index}", (asset, offset, int(gain)),
                       (take["asset"], str(take["offsetFrames"]), take["gain"]))
-        elif record == "route" and arity(fields, 3, record):
-            row = channels.get(channel, {})
-            check(where + " output", fields[0], row.get("output"))
-            check(where + " send", fields[1], row.get("send"))
-            check(where + " send gain", int(fields[2]), row.get("sendGain"))
+        elif record == "route" and arity(fields, 1, record):
+            check(where + " output", fields[0], channels.get(channel, {}).get("output"))
+        elif record == "send" and arity(fields, 5, record):
+            row = by_id(channels.get(channel, {}).get("sends", [])).get(fields[0], {})
+            for key, value in (("destination", fields[1]), ("gain", int(fields[2])), ("pre", fields[3] == "1"),
+                               ("enabled", fields[4] == "1")):
+                check(f"{where} {key}", value, row.get(key))
         elif record == "insert" and arity(fields, 7 if len(fields) > 5 else 5, record):
             row = by_id(channels.get(channel, {}).get("inserts", [])).get(fields[0], {})
             check(where + " type", fields[1], row.get("type"))
@@ -218,7 +220,7 @@ def compare(text, reads):
         elif record == "end":
             break
         elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "source", "note", "control", "track",
-                            "parameter", "audio-binding", "lane", "region", "route", "insert", "insert-device",
+                            "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):
             problems.append(f"persistent record {record!r} has no public-read mapping")
