@@ -1,4 +1,4 @@
-// ADR-064: knobs of an instrument that is edited in place are heard while they move.
+// ADR-065: knobs of an instrument that is edited in place are heard while they move.
 #include "workspace/Workspace.hpp"
 
 #include <cmath>

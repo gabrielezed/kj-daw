@@ -410,7 +410,7 @@ public:
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
             auto mix = prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
-            // ADR-064: a schedule with the same clock that keeps an instrument edited in place takes over without a restart.
+            // ADR-065: a schedule with the same clock that keeps an instrument edited in place takes over without a restart.
             const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->pattern == preview_pattern &&
                 prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 std::ranges::any_of(schedule->processors, [&](const ProcessorTrack& track) {
@@ -1062,7 +1062,7 @@ private:
         // ADR-031 transport epoch: play, seek, restart, schedule replacement and a changed
         // compensation layout restart every retained processor and delay line from the
         // presented position. Continuous blocks, scalar mix changes and schedules that
-        // continue the one before (ADR-064) keep their state.
+        // continue the one before (ADR-065) keep their state.
         auto discontinuous = !continuous || live.mix.compensation.get() != used_compensation;
         if (request != used_request || serial != used_plan) {
             discontinuous |= !continues || !position.processed;

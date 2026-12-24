@@ -25,7 +25,7 @@ struct ProcessorRelease {
 // Scoped to a host. Outlives all its preparation, rendering and publication handles.
 class ProcessorDomain {
 public:
-    // Three complete graphs of 64 instruments and 64 inserts: the active one, its replacement and an audition (ADR-064).
+    // Three complete graphs of 64 instruments and 64 inserts: the active one, its replacement and an audition (ADR-065).
     static constexpr std::size_t capacity = 384;
     ProcessorDomain();
     ~ProcessorDomain();

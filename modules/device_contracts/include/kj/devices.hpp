@@ -273,7 +273,7 @@ struct ProcessorEvent {
     bool on;
     ProcessorEventKind kind{};
 };
-// A value of an automation lane at a frame of the block (ADR-065). `index` is the position in the provider's parameters.
+// A value of an automation lane at a frame of the block (ADR-066). `index` is the position in the provider's parameters.
 struct ProcessorParameter {
     unsigned offset, index;
     double value;
@@ -434,10 +434,10 @@ struct InstrumentProvider {
     // of the audio (ADR-063). Leave it unset when transposition, samples or oscillator tuning can move the pitch.
     bool (*written_pitch)(const DeviceState&){};
     // A retained instrument whose running instance takes parameter changes through deliver() from any thread and whose
-    // notes do not depend on ProcessorEvent::occurrence (ADR-064). The host then edits it in place: a parameter commit
+    // notes do not depend on ProcessorEvent::occurrence (ADR-065). The host then edits it in place: a parameter commit
     // goes to the running instance, and a new schedule at the same position keeps the notes that did not change.
     bool in_place_changes{};
-    // A retained instrument that reads automation from ProcessorContext::parameters (ADR-065). The host then sends the
+    // A retained instrument that reads automation from ProcessorContext::parameters (ADR-066). The host then sends the
     // points of its lanes with the block instead of calling deliver() once per block.
     bool timed_parameters{};
 };

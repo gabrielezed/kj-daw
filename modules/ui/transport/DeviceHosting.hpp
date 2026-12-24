@@ -72,7 +72,7 @@ class DeviceHosting {
         DeviceState state{};
         unsigned rate{};
         bool in_place{};
-        // ADR-064: what the running in-place instrument holds, with every parameter present. `dirty` while that differs
+        // ADR-065: what the running in-place instrument holds, with every parameter present. `dirty` while that differs
         // from `state`, because of a preview or a change that the instrument could only take in part.
         DeviceState held{};
         bool dirty{};
@@ -196,7 +196,7 @@ public:
         }
     }
 
-    // ADR-064: brings the running in-place instruments to the values of the project. An instrument that cannot take
+    // ADR-065: brings the running in-place instruments to the values of the project. An instrument that cannot take
     // all of them keeps `dirty`, so the next schedule starts a new one.
     void settle(const Project& project, const PlaybackPlan& plan, const MixPlan& mix, const DeviceCatalog& devices) {
         for (auto& b : slots) {

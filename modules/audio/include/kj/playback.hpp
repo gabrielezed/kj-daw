@@ -77,7 +77,7 @@ struct ProcessorLane : ProcessorLease {
     std::uint64_t owner{};
     SlotId slot{}; // Zero is the track instrument.
     std::shared_ptr<LiveHealth> monitor;
-    std::vector<std::string> timed_parameters{}; // Of a provider that takes points, in descriptor order (ADR-065).
+    std::vector<std::string> timed_parameters{}; // Of a provider that takes points, in descriptor order (ADR-066).
     std::int64_t tail{};
     std::uint64_t reported_underruns{};
     std::atomic<std::uint64_t> version{};
@@ -118,7 +118,7 @@ struct ProcessorLane : ProcessorLease {
     std::uint64_t primed_version{};
     std::uint64_t primed_events{};       // The schedule whose control values the device last received.
     std::bitset<130> sent_controls{};    // Controls the device has received since it started.
-    // ADR-064: the notes an in-place instrument holds, under numbers that outlive one schedule. Audio thread only.
+    // ADR-065: the notes an in-place instrument holds, under numbers that outlive one schedule. Audio thread only.
     struct HeldNote { std::uint64_t token, occurrence, begin; unsigned pitch, velocity; };
     bool in_place{};
     std::array<HeldNote, playback_max_simultaneous> held{};

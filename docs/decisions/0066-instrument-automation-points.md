@@ -1,4 +1,4 @@
-# ADR-065 | Automation points for retained instruments
+# ADR-066 | Automation points for retained instruments
 
 Status: proposed, implemented for INST-003 (H4b). Owner listening is open.
 

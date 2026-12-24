@@ -330,7 +330,7 @@ void check_combined_polyphony(const PlaybackPlan& plan, std::stop_token stop) {
     }
 }
 
-// ADR-064: gives a note of an in-place instrument a number that stays the same when the schedule changes.
+// ADR-065: gives a note of an in-place instrument a number that stays the same when the schedule changes.
 // False for the end of a note that the instrument does not hold.
 bool hold_note(ProcessorLane& lane, const ProcessorTrack::Event& event, ProcessorEvent& message) noexcept {
     if (message.on) {
@@ -380,7 +380,7 @@ std::size_t carry_notes(ProcessorLane& lane, const ProcessorTrack& track, std::u
     return ended;
 }
 
-// Writes the points of the lanes that fall into a part of a block (ADR-065). `start` adds one at its first frame, for a
+// Writes the points of the lanes that fall into a part of a block (ADR-066). `start` adds one at its first frame, for a
 // device that begins there. A value that the device already has is left out.
 std::size_t automation_points(std::span<const ParameterAutomation> lanes, std::uint64_t frame, std::size_t count, bool start,
                               std::span<ProcessorParameter> points) noexcept {

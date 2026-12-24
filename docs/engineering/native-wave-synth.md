@@ -49,8 +49,8 @@ The mod wheel changes the character of every patch. Basses and all leads but Bri
 
 ## Editing and automation during playback
 
-- Note and parameter edits do not stop other sounding notes. A knob is heard while it moves and makes one commit on release ([ADR-064](../decisions/0064-instruments-edited-in-place.md)). `amp-release`, edited waves and a loaded patch with other waves start a new instance, which ends the sounding notes.
-- Lanes drive every continuous parameter except the releases, with one point every 32 frames, so the result does not depend on the audio block ([ADR-065](../decisions/0065-instrument-automation-points.md)).
+- Note and parameter edits do not stop other sounding notes. A knob is heard while it moves and makes one commit on release ([ADR-065](../decisions/0065-instruments-edited-in-place.md)). `amp-release`, edited waves and a loaded patch with other waves start a new instance, which ends the sounding notes.
+- Lanes drive every continuous parameter except the releases, with one point every 32 frames, so the result does not depend on the audio block ([ADR-066](../decisions/0066-instrument-automation-points.md)).
 
 ## Current limits
 

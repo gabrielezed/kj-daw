@@ -17,6 +17,7 @@
 #include "../core/WaveExportTask.hpp"
 #ifdef _WIN32
 #include "../core/LiveSession.hpp"
+#include "../core/RequestNotifications.hpp"
 #endif
 #include <thread>
 
@@ -34,7 +35,7 @@ enum Action {
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
-    typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation
+    typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications
 };
 
 class Workspace final : public juce::Component, public juce::FileDragAndDropTarget, private juce::MenuBarModel, private juce::Timer {
@@ -176,7 +177,11 @@ private:
 #ifdef _WIN32
     LiveSession live{state, transport};
     juce::String live_status;
-    std::string prompted_import_id, prompted_file_id;
+    std::unique_ptr<SystemNotifier> notifier = make_system_notifier();
+    RequestNotifications notifications{*notifier};
+    juce::Component::SafePointer<juce::AlertWindow> connection_dialog, import_dialog;
+    std::string prompted_ticket, prompted_import_id, prompted_file_id;
+    void update_notifications();
     juce::TextButton live_request{"Review Connection"};
     void show_live_request();
     void review_connection();

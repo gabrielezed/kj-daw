@@ -8,6 +8,8 @@ namespace kj::ui {
 // editors, dialogs and alerts) floats over the registered main window: it is owned by it, stays above it, minimises
 // with it and has no taskbar or Alt+Tab entry of its own. Menus and call-outs are temporary windows already.
 void set_main_window(juce::Component* main);
+// Called only in response to a user activation outside the application.
+void activate_main_window();
 // Applies the ownership to one window on the desktop. It is idempotent and does nothing without a main window.
 void float_over_main(juce::Component& window);
 // Applies it to every non-temporary desktop window other than the main window, such as alerts and dialogs.

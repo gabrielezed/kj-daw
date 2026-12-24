@@ -1,4 +1,4 @@
-// ADR-064: editing an instrument in place while the transport plays it. Runs the real transport without an audio device.
+// ADR-065: editing an instrument in place while the transport plays it. Runs the real transport without an audio device.
 #include "transport/Transport.hpp"
 #include <kj/composition.hpp>
 #include <kj/session.hpp>
