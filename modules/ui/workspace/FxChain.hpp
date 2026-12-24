@@ -17,6 +17,7 @@ public:
     std::function<bool(std::string_view)> has_editor;
     std::function<void()> scan;
     std::function<void(const juce::String&)> report;
+    std::function<void(const juce::String&)> notify; // Good news, such as an exported preset.
     std::function<juce::String(std::uint64_t, SlotId)> timing;
 
     std::function<std::vector<HostingRecord>()> hosting;
@@ -113,6 +114,7 @@ public:
         };
         presets.apply = [this](Command command) { submit(std::move(command)); };
         presets.report = [this](const juce::String& text) { if (report) report(text); };
+        presets.done = [this](const juce::String& text) { if (notify) notify(text); };
         value.setSliderStyle(juce::Slider::LinearHorizontal);
         value.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
         value.onDragStart = [this] { gesture = base; };

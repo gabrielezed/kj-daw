@@ -44,14 +44,16 @@ public:
         std::uint64_t bytes() const;
     };
 
-    // A save or export that a client asked for (ADR-051). The client proposed a file name, KJ chose the folder.
+    // A save or export that a client asked for (ADR-051). The client proposed a file name, KJ chose the folder. A preset
+    // import (ADR-077) names an existing file instead.
     struct FileRequest {
+        enum class Kind { save, wave, preset_export, preset_import };
         std::string id;
         std::string label;
         std::uint32_t pid{};
-        bool exporting{};           // WAV export, otherwise Save As.
-        std::filesystem::path path; // Proposed destination. Free when the request arrived.
-        std::string content;        // Section or tick range, sample format and tail of an export.
+        Kind kind{};
+        std::filesystem::path path; // Proposed destination, free when the request arrived, or the file to import.
+        std::string content;        // Section or tick range, sample format and tail of an export, or the preset and its device.
     };
 
     // Provided by the workspace. The gateway itself never writes a file.
@@ -103,6 +105,10 @@ private:
         Revision base{};
         std::shared_ptr<WaveExportTask> task;
     };
+    struct RunningPreset {
+        std::string id, owner;
+        std::filesystem::path path;
+    };
     struct RequestOutcome {
         std::string id;
         std::string owner;
@@ -143,6 +149,7 @@ private:
     std::unique_ptr<PendingFile> file_request;
     Clock::time_point file_deadline{};
     std::optional<RunningExport> running_export;
+    std::optional<RunningPreset> running_preset;
     std::deque<RequestOutcome> file_outcomes;
     std::vector<Grant> grants;
     std::deque<LostGrant> lost;
@@ -168,6 +175,7 @@ private:
     void drop_requests_for(const std::string& owner);
     void drop_requests();
     void cancel_export();
+    void run_preset(PendingFile&, const std::filesystem::path&, bool replace);
     // Records the outcome of an export that the workspace finished.
     void advance_export();
     juce::var dispatch_files(const Request&, const Grant&);

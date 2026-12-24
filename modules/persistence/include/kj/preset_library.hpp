@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/devices.hpp>
+#include <kj/project_file.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -38,6 +39,16 @@ private:
     mutable std::mutex lock_;
     mutable std::map<std::string, Known, std::less<>> known_;
 };
+
+// ADR-077: preset files that other hosts read too, for device types whose provider supports them.
+// The loaded provider of a device type, or an error that says why it has no preset files.
+const InstrumentProvider& preset_file_provider(const DeviceCatalog&, std::string_view type);
+// Pins a file and checks its extension, size and first bytes. Nothing else is read before the musician agrees.
+LocalMediaFile open_preset_file(const InstrumentProvider&, const std::filesystem::path&, bool require_absolute = true);
+// These two run on a worker thread, because a hosted device can take seconds to answer.
+DeviceState read_preset_file(const InstrumentProvider&, const LocalMediaFile&);
+std::vector<std::uint8_t> encode_preset_file(const InstrumentProvider&, const DevicePreset&);
+void write_preset_file(const std::filesystem::path&, std::span<const std::uint8_t>, bool replace);
 
 std::filesystem::path default_preset_folder(); // `KJ_PRESETS`, or the user's application data. Empty when neither is known.
 

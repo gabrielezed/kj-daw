@@ -240,6 +240,44 @@ async def run(args):
             assert abs(await level_now(recalled["revision"]) - 0.2) < 0.001
             back = await tool("undo", base=recalled["revision"])
             assert abs(await level_now(back["revision"]) - 0.6) < 0.001
+            # ADR-077: the file that other hosts read, out of the library and back.
+            async def followed(name, **kwargs):
+                reply = await client.call_tool("kj_" + name, {"session": session, **kwargs})
+                with anyio.fail_after(30):
+                    while not reply.is_error and reply.structured_content["state"] == "running":
+                        await anyio.sleep(0.05)
+                        reply = await client.call_tool("kj_files_status", {
+                            "session": session, "request_id": reply.structured_content["requestId"]})
+                return reply.structured_content
+
+            written = await followed("presets_export", preset=quiet["id"], name="Quiet")
+            assert written.get("state") == "completed", written
+            file = Path(written["path"])
+            content = file.read_bytes()
+            assert file.parent.samefile(directory) and file.name == "Quiet.vstpreset" and content[:4] == b"VST3", written
+            await tool("presets_export", preset=quiet["id"], name="Refused", error="export_denied")
+            assert not (directory / "Refused.vstpreset").exists()
+            taken = await followed("presets_export", preset=quiet["id"], name="Quiet")
+            assert taken["fileName"] == "Quiet 2.vstpreset", taken
+            result = await followed("presets_import", type=instrument["id"], path=str(file), name="From a file")
+            assert result.get("state") == "completed", result
+            imported = result["preset"]
+            assert imported["deviceType"] == instrument["id"] and imported["parameters"] == 0 and not imported["otherBuild"], imported
+            loaded = await tool("commit_transaction", base=back["revision"], operations=[
+                op("devices.apply-preset", track=track, preset=imported["id"])])
+            assert abs(await level_now(loaded["revision"]) - 0.2) < 0.001
+            back = await tool("undo", base=loaded["revision"])
+            assert abs(await level_now(back["revision"]) - 0.6) < 0.001
+            for name, data, error in (("class", content[:8] + b"0" * 32 + content[40:], "format"), ("empty", b"", "format"),
+                                      ("cut", content[:-8], "format"), ("large", content + bytes(256 * 1024), "limit")):
+                broken = file.with_name(f"{name}.vstpreset")
+                broken.write_bytes(data)
+                refused = await followed("presets_import", type=instrument["id"], path=str(broken), name=name)
+                assert refused.get("error", {}).get("code") == error, (name, refused)
+            await tool("presets_import", type=instrument["id"], path=str(directory / "bundle-path.txt"), name="Text", error="format")
+            assert (await client.call_tool("kj_session_status", {"refresh": True})).structured_content["revision"] == back["revision"]
+            assert len((await tool("query", kind="presets", base=back["revision"]))["items"]) == 2
+            await tool("presets_remove", preset=imported["id"])
             again = await tool("redo", base=back["revision"])
             assert abs(await level_now(again["revision"]) - 0.2) < 0.001
             renamed = await tool("presets_rename", preset=quiet["id"], name="Quieter")

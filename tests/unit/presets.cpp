@@ -175,4 +175,62 @@ TEST_CASE("The preset library refuses unusable names, copies and files", "[unit]
     CHECK_THAT(page.str(), ContainsSubstring("\"name\":\"Three\"") && ContainsSubstring("\"total\":1,\"offset\":0,\"nextOffset\":null"));
 }
 
+TEST_CASE("Preset files pass through the provider and are checked before they are read", "[unit][contract]") {
+    const Folder folder;
+    fs::create_directories(folder.path);
+    auto devices = make_application_devices();
+    CHECK(failure([&] { preset_file_provider(devices, "kj.poly-synth"); }) == ErrorCode::invalid);
+    CHECK(failure([&] { preset_file_provider(devices, "test.absent"); }) == ErrorCode::missing);
+
+    // The format of this test: "TST1", the opaque state and one byte for each explicit value.
+    auto provider = *devices.find("kj.poly-synth");
+    int reads{};
+    provider.id = "test.hosted";
+    DevicePresetFiles files{".tst", 64};
+    files.check = [](std::span<const std::uint8_t> header) {
+        if (std::string(header.begin(), header.begin() + std::min<std::ptrdiff_t>(4, std::ssize(header))) != "TST1")
+            throw Error(ErrorCode::format, "Another format");
+    };
+    files.read = [&reads](std::span<const std::uint8_t> bytes) {
+        ++reads;
+        DeviceState state{"test.hosted", 1};
+        state.opaque = std::vector<std::uint8_t>(bytes.begin() + 4, bytes.end());
+        return state;
+    };
+    files.write = [](const DeviceState& state) {
+        std::vector<std::uint8_t> bytes{'T', 'S', 'T', '1'};
+        bytes.insert(bytes.end(), state.opaque.view().begin(), state.opaque.view().end());
+        bytes.insert(bytes.end(), state.parameters.size(), 0xff);
+        return bytes;
+    };
+    provider.preset_files = files;
+
+    DevicePreset preset;
+    preset.state = DeviceState{"test.hosted", 1};
+    preset.state.parameters.push_back({"decay", std::int32_t{3}});
+    preset.state.opaque = std::vector<std::uint8_t>{1, 2, 3};
+    const auto bytes = encode_preset_file(provider, preset);
+    CHECK(bytes == std::vector<std::uint8_t>{'T', 'S', 'T', '1', 1, 2, 3, 0xff});
+    preset.state.type = "test.other";
+    CHECK(failure([&] { encode_preset_file(provider, preset); }) == ErrorCode::conflict);
+
+    const auto path = fs::absolute(folder.path) / "Sound.TST";
+    write_preset_file(path, bytes, false);
+    CHECK(failure([&] { write_preset_file(path, bytes, false); }) == ErrorCode::conflict);
+    write_preset_file(path, bytes, true);
+    CHECK(read_preset_file(provider, open_preset_file(provider, path)).opaque.size() == 4);
+    CHECK(reads == 1);
+
+    const auto refused = [&](const char* name, const std::string& content) {
+        const auto file = fs::absolute(folder.path) / name;
+        std::ofstream(file, std::ios::binary) << content;
+        return failure([&] { open_preset_file(provider, file); });
+    };
+    CHECK(refused("empty.tst", "") == ErrorCode::format);
+    CHECK(refused("other.tst", "XST1 content") == ErrorCode::format);
+    CHECK(refused("large.tst", "TST1" + std::string(61, 'x')) == ErrorCode::limit);
+    CHECK(refused("name.txt", "TST1 content") == ErrorCode::format);
+    CHECK(reads == 1);
+}
+
 } // namespace

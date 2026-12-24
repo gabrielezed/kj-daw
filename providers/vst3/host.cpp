@@ -19,10 +19,14 @@ std::uint64_t unsigned_le(std::span<const std::uint8_t> bytes) {
     return value;
 }
 
-void validate_preset(std::span<const std::uint8_t> data, std::string_view type) {
+void check_preset_header(std::span<const std::uint8_t> data, std::string_view type) {
     if (data.size() < 56 || std::memcmp(data.data(), "VST3", 4) != 0 ||
         juce::String::fromUTF8(reinterpret_cast<const char*>(data.data() + 8), 32).toLowerCase().toStdString() != type.substr(5))
         throw Error(ErrorCode::format, "VST3 preset header or class identity is invalid");
+}
+
+void validate_preset(std::span<const std::uint8_t> data, std::string_view type) {
+    check_preset_header(data, type);
     const auto table = unsigned_le(data.subspan(40, 8));
     if (table < 48 || table > data.size() - 8 || std::memcmp(data.data() + table, "List", 4) != 0)
         throw Error(ErrorCode::format, "VST3 preset chunk table is invalid");
@@ -903,6 +907,39 @@ std::string Host::admit(const ScanEntry& entry) {
 }
 
 namespace {
+// ADR-077: a .vstpreset file holds the bytes that follow the digest in a device state.
+DevicePresetFiles preset_files(std::shared_ptr<const Definition> definition,
+                               std::function<std::unique_ptr<RetainedProcessor>(const DeviceState&, ProcessorSetup)> make) {
+    constexpr ProcessorSetup offline{48'000, 256, 2, true};
+    DevicePresetFiles files{".vstpreset", device_max_opaque - digest_length};
+    files.check = [definition](std::span<const std::uint8_t> header) { check_preset_header(header, definition->scan.type); };
+    files.read = [definition, make, offline](std::span<const std::uint8_t> bytes) {
+        DeviceState state{definition->scan.type, 1};
+        std::vector<std::uint8_t> opaque(definition->binary->digest.begin(), definition->binary->digest.end());
+        opaque.insert(opaque.end(), bytes.begin(), bytes.end());
+        state.opaque = std::move(opaque);
+        validate_device_state(state);
+        definition->validate(state);
+        make(state, offline)->activate(); // The plug-in itself decides whether it takes the content.
+        return state;
+    };
+    files.write = [definition, make, offline](const DeviceState& state) {
+        auto saved = state;
+        if (!state.parameters.empty()) {
+            const auto instance = make(state, offline);
+            instance->activate();
+            // One silent block hands the explicit values to the component, which then saves them.
+            std::array<float, 32> left{}, right{};
+            instance->process({0, {0}, 120'000, 4, 4, false}, {}, left, right);
+            saved = instance->capture();
+        }
+        definition->validate(saved);
+        const auto content = saved.opaque.view().subspan(digest_length);
+        return std::vector<std::uint8_t>(content.begin(), content.end());
+    };
+    return files;
+}
+
 // Verifies the binary and reads the class description. Isolated classes are described by their own process, so
 // this may run on any thread for them. A local reference stays on the message thread.
 std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolated) {
@@ -952,6 +989,7 @@ std::shared_ptr<const Registration> describe(const ScanEntry& entry, bool isolat
         provider.create_inspector = [definition](const DeviceState& state) { return std::make_unique<Inspector>(definition, state); };
         provider.affinity = {true, true, true, true, true, true};
     }
+    provider.preset_files = preset_files(definition, provider.create_processor);
     provider.sparse_parameters = true;
     provider.initial_state = [definition] { return definition->defaults; };
     return entry_owner;

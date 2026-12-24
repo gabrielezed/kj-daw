@@ -197,6 +197,47 @@ void PresetLibrary::remove(std::string_view id) {
     if (error) throw Error(ErrorCode::io, "Cannot remove the preset: " + error.message());
 }
 
+const InstrumentProvider& preset_file_provider(const DeviceCatalog& devices, std::string_view type) {
+    const auto* provider = devices.find(type);
+    if (!provider) provider = devices.processor_effect(type);
+    if (!provider) throw Error(ErrorCode::missing, "This device is not loaded: " + std::string(type));
+    if (!provider->preset_files) throw Error(ErrorCode::invalid, std::string(provider->name) + " has no preset files of its own");
+    return *provider;
+}
+
+LocalMediaFile open_preset_file(const InstrumentProvider& provider, const fs::path& path, bool require_absolute) {
+    const auto& files = *provider.preset_files;
+    auto suffix = path.extension().u8string();
+    std::ranges::transform(suffix, suffix.begin(), [](char8_t c) { return c >= u8'A' && c <= u8'Z' ? static_cast<char8_t>(c + 32) : c; });
+    if (!std::ranges::equal(suffix, files.extension, {}, [](char8_t c) { return static_cast<char>(c); }))
+        throw Error(ErrorCode::format, "Choose a " + std::string(files.extension) + " file");
+    auto file = LocalMediaFile::open(path, files.max_bytes, require_absolute);
+    if (!file.size()) throw Error(ErrorCode::format, "The preset file is empty");
+    files.check(file.peek(DevicePresetFiles::header_bytes));
+    return file;
+}
+
+DeviceState read_preset_file(const InstrumentProvider& provider, const LocalMediaFile& file) {
+    auto state = provider.preset_files->read(file.read_all());
+    if (state.type != provider.id) throw Error(ErrorCode::conflict, "The preset file belongs to another device");
+    validate_device_state(state);
+    return state;
+}
+
+std::vector<std::uint8_t> encode_preset_file(const InstrumentProvider& provider, const DevicePreset& preset) {
+    if (preset.state.type != provider.id) throw Error(ErrorCode::conflict, "The preset belongs to another device");
+    return provider.preset_files->write(provider.adopt ? provider.adopt(preset.state) : preset.state);
+}
+
+void write_preset_file(const fs::path& path, std::span<const std::uint8_t> bytes, bool replace) {
+    const OutputDestination destination(path);
+    if (destination.exists() && !replace) throw Error(ErrorCode::conflict, "A file with this name already exists");
+    AtomicFile file(destination, replace, bytes.size());
+    file.stream().write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    file.seal();
+    file.publish();
+}
+
 fs::path default_preset_folder() {
 #ifdef _WIN32
     const auto variable = [](const wchar_t* name) -> fs::path {

@@ -460,6 +460,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     };
     fx_chain.scan = [this] { if (plugin_host.rescan) plugin_host.rescan(); else report("Plug-in scanning is not available in this build"); };
     fx_chain.report = [this](const juce::String& error) { report(error); };
+    fx_chain.notify = instrument_editor.notify = [this](const juce::String& text) { report(text, false); };
     arrangement.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&arrangement, p)); };
     roll.properties = [this](juce::Point<int> p) { show_properties(getLocalPoint(&roll, p)); };
     inspector.dismiss = [this] { if (properties_popup) properties_popup->dismiss(); };
@@ -975,6 +976,7 @@ void Workspace::timerCallback() {
     if (folders_panel) folders_panel->sync();
     if (mixer.isVisible()) mixer.tick(transport);
     show_fx_readings();
+    state.preset_work.poll();
 #ifdef _WIN32
     live.tick();
     update_notifications();
@@ -1649,6 +1651,19 @@ void Workspace::stop_live() {
 namespace {
 constexpr auto allow_all_label = "Allow All in This Session";
 constexpr int allow_all_button = 3;
+using FileKind = LiveSession::FileRequest::Kind;
+// How one kind of file request reads in its alert, its dialog and the native file dialog.
+struct FileTexts { const wchar_t* alert; const char *title, *asks, *button, *chooser, *extension; };
+FileTexts file_texts(FileKind kind) {
+    switch (kind) {
+    case FileKind::wave: return {L" asks to export audio from ", "Allow WAV export?", "export audio from ", "Export", "Export stereo PCM16 WAV", "wav"};
+    case FileKind::preset_export: return {L" asks to export a preset from ", "Allow preset export?", "export a preset from ", "Export", "Export preset file", ""};
+    case FileKind::preset_import: return {L" asks to import a preset file into ", "Allow preset import?", "import a preset file into the preset library, from ", "Import", "", ""};
+    case FileKind::save: break;
+    }
+    return {L" asks to save a new file of ", "Allow Save As?", "save a new project file from ", "Save", "Save KJ project", "kj"};
+}
+
 constexpr auto allow_all_note = "\n\nAllow All in This Session also stops KJ from asking about this client's later "
                                 "imports, saves and exports, until the project closes or the client disconnects.";
 } // namespace
@@ -1665,7 +1680,7 @@ void Workspace::update_notifications() {
                                           audio->files.size());
     else notifications.audio_import({}, background);
     const auto file = live.pending_file();
-    if (file) notifications.file(file->id, background, juce::String(file->label).toWideCharPointer(), file->exporting,
+    if (file) notifications.file(file->id, background, juce::String(file->label).toWideCharPointer(), file_texts(file->kind).alert,
                                  juce::String(state.display_name()).toWideCharPointer());
     else notifications.file({}, background);
     if (const auto refusal = notifications.refresh()) report(juce::String(*refusal));
@@ -1699,7 +1714,8 @@ void Workspace::show_live_request() {
     const auto file = live.pending_file();
     const bool waiting = connection || importing || file;
     if (waiting) live_request.setButtonText(connection ? "Review Connection" : importing ? "Review Audio Import"
-                                            : file->exporting ? "Review Export" : "Review Save");
+                                            : file->kind == LiveSession::FileRequest::Kind::preset_import ? "Review Preset Import"
+                                            : file->kind == LiveSession::FileRequest::Kind::save ? "Review Save" : "Review Export");
     if (live_request.isVisible() == waiting) return;
     live_request.setVisible(waiting);
     resized();
@@ -1797,17 +1813,19 @@ void Workspace::review_file() {
     if (file_review) { file_review->toFront(true); return; }
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto file = juce_path(request->path);
+    const auto texts = file_texts(request->kind);
     auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to " +
-        (request->exporting ? "export audio from " : "save a new project file from ") + juce::String(state.display_name()) +
+        texts.asks + juce::String(state.display_name()) +
         ".\n\nFile: " + file.getFileName() + "\nFolder: " + file.getParentDirectory().getFullPathName();
-    if (request->exporting) message += "\nContent: " + juce::String::fromUTF8(request->content.c_str());
-    else message += "\n\nThe new file becomes the open project.";
+    const bool preset = request->kind == FileKind::preset_export || request->kind == FileKind::preset_import;
+    if (request->kind == FileKind::save) message += "\n\nThe new file becomes the open project.";
+    else message += (preset ? "\nPreset: " : "\nContent: ") + juce::String::fromUTF8(request->content.c_str());
     message += allow_all_note;
-    auto dialog = std::make_unique<juce::AlertWindow>(request->exporting ? "Allow WAV export?" : "Allow Save As?", message,
+    auto dialog = std::make_unique<juce::AlertWindow>(texts.title, message,
         juce::MessageBoxIconType::WarningIcon, this);
-    dialog->addButton(request->exporting ? "Export" : "Save", 1);
+    dialog->addButton(texts.button, 1);
     dialog->addButton(allow_all_label, allow_all_button);
-    dialog->addButton("Choose Location...", 2);
+    if (request->kind != FileKind::preset_import) dialog->addButton("Choose Location...", 2);
     dialog->addButton("Deny", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     prompted_file_id = request->id;
     file_review = dialog.get();
@@ -1825,12 +1843,14 @@ void Workspace::review_file() {
 
 // Closing the native dialog leaves the request open. The footer button shows it again until it expires.
 void Workspace::choose_file(const LiveSession::FileRequest& request) {
-    const auto* extension = request.exporting ? "wav" : "kj";
+    const auto texts = file_texts(request.kind);
+    const auto extension = *texts.extension ? std::string(texts.extension)
+                                            : juce_path(request.path).getFileExtension().trimCharactersAtStart(".").toStdString();
     file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                 juce::FileBrowserComponent::warnAboutOverwriting,
-                request.exporting ? "Export stereo PCM16 WAV" : "Save KJ project", juce::String("*.") + extension,
+                texts.chooser, juce::String("*." + extension),
                 juce_path(request.path), [this, id = request.id, extension](const juce::File& selected) {
-        const auto file = output_file(selected, extension);
+        const auto file = output_file(selected, extension.c_str());
         // The dialog confirmed replacing the selected name only, before the extension was added.
         decide_file(id, true, file_path(file), file == selected);
     });

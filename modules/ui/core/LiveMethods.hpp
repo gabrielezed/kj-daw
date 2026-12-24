@@ -41,7 +41,7 @@ enum Method {
     timing_position, device_describe, device_query, device_values, device_match, presets_list, selection, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, files_status, files_cancel,
-    preset_save, preset_rename, preset_remove,
+    preset_save, preset_rename, preset_remove, preset_export, preset_import,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
@@ -142,6 +142,9 @@ inline constexpr struct MethodInfo {
     {"presets.save", "presets.manage", "baseRevision channelId slotId \"name\""},
     {"presets.rename", "presets.manage", "preset \"name\""},
     {"presets.remove", "presets.manage", "preset"},
+    // ADR-077: preset files that other hosts read too. The musician confirms each file. Follow it with files.status.
+    {"presets.export", "presets.manage", "preset \"name\""},
+    {"presets.import", "presets.manage", "\"type\" \"path\" \"name\""},
     {"runtime.discover", "authorized", ""},
     {"transport.status", "transport.read", ""},
     {"device.status", "device.read", ""},
@@ -276,6 +279,12 @@ inline juce::Array<var> method_fields(Method method) {
     case preset_save: return {base, field("channelId", "id"), field("slotId", "id"), field("name", "string")};
     case preset_rename: return {field("preset", "digest"), field("name", "string")};
     case preset_remove: return {field("preset", "digest")};
+    case preset_export: {
+        auto name = field("name", "string");
+        name.getDynamicObject()->setProperty("maxUtf8Bytes", int(max_output_name_bytes));
+        return {field("preset", "digest"), name};
+    }
+    case preset_import: return {field("type", "string"), field("path", "string"), field("name", "string")};
     case plan_document: return {base, field("description", "document")};
     case apply_document: return {base, field("step", "string", true), field("description", "document")};
     case preview: return {base, named_batch()};

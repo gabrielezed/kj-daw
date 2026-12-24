@@ -446,6 +446,26 @@ int verify_vst3_effect(const juce::File& bundle, juce::File directory) {
             try { provider->adopt(other); } catch (const Error&) { refused = true; }
             require(refused, "Adopted a truncated preset");
         }
+        // ADR-077: a preset file carries the explicit values, and comes back through the plug-in itself.
+        {
+            const auto& files = *provider->preset_files;
+            const auto device = find_device(*state.project, catalog, track.value, slot.id.value);
+            const auto file = files.write(device.effective);
+            const auto back = files.read(file);
+            require(back.parameters.empty() && back.opaque != slot.state.opaque, "The file does not hold the edited values");
+            const auto index = static_cast<std::size_t>(gain - provider->parameters.begin());
+            require(provider->create_inspector(back)->read().at(index).text == "25.0", "The file lost the explicit gain");
+            const auto original = slot.state.opaque.view().subspan(64);
+            require(std::ranges::equal(files.write(slot.state), original), "A state without explicit values was rewritten");
+            auto wrong = file;
+            wrong[8] = wrong[8] == 'A' ? 'B' : 'A';
+            rejects([&] { files.check(wrong); }, ErrorCode::format, "Accepted the header of another plug-in");
+            rejects([&] { files.read(wrong); }, ErrorCode::format, "Accepted a preset file of another plug-in");
+            wrong = file;
+            wrong.resize(wrong.size() - 8);
+            rejects([&] { files.read(wrong); }, ErrorCode::format, "Accepted a truncated preset file");
+            report("Preset files passed.");
+        }
 
         const auto path = std::filesystem::path(directory.getChildFile("effect.kj").getFullPathName().toWideCharPointer());
         ProjectStorage(path).save(*state.project);

@@ -22,7 +22,7 @@ Replace finished entries. Keep owner projects, listening archives and builds. Ev
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56), integrated in #65 (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
 - **#179** [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md): owner check.
 - **Bug issues** #124, #140, #155, #180, #183 to #186: fixed; owner checks on Windows: alerts, MCP tools, tails, slices, large plug-ins (#150).
-- **#111** [readable values](../decisions/0075-readable-device-values.md), [presets](../decisions/0076-device-presets.md): two vendors, `.vstpreset`.
+- **#111** [readable values](../decisions/0075-readable-device-values.md), [presets](../decisions/0076-device-presets.md), [files](../decisions/0077-preset-files.md): two vendors.
 - **#128** plug-in folders: owner check.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **MIX-008** [Distortion](../engineering/native-distortion.md) (#192): listening, CPU at 8x.

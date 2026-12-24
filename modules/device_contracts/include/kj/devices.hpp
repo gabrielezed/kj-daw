@@ -491,6 +491,17 @@ struct DeviceInspector {
     virtual ParameterMatch match(std::size_t parameter, std::string_view text) = 0;
 };
 
+// ADR-077: the preset files that a kind of plug-in shares with other hosts. `read` and `write` can start a process and run
+// on a worker thread. Both throw when the plug-in does not take the content.
+struct DevicePresetFiles {
+    static constexpr std::size_t header_bytes = 64;
+    std::string_view extension; // With its dot.
+    std::size_t max_bytes{};
+    std::function<void(std::span<const std::uint8_t>)> check{}; // Throws when the first bytes belong to another format or device.
+    std::function<DeviceState(std::span<const std::uint8_t>)> read{};
+    std::function<std::vector<std::uint8_t>(const DeviceState&)> write{}; // Explicit values become part of the content.
+};
+
 // API-010 (ADR-036): provider-defined operations, published in discovery and invoked generically.
 // A mutation returns a new state of the same device and runs inside a transaction; a query reads the
 // device state and its bound audio and returns typed results. Both are pure and bounded: no I/O,
@@ -585,6 +596,7 @@ struct InstrumentProvider {
     // ADR-076: makes a preset that another build of the same device wrote usable with this one, or throws. Projects never
     // use it: they keep asking for the exact build. Unset when states do not depend on the build.
     std::function<DeviceState(const DeviceState&)> adopt{};
+    std::optional<DevicePresetFiles> preset_files{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

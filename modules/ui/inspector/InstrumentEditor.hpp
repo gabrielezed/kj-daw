@@ -55,6 +55,7 @@ public:
         presets.target = [this] { return std::optional(PresetButton::Target{track.value, {}}); };
         presets.apply = [this](Command command) { apply(std::move(command)); };
         presets.report = [this](const juce::String& text) { if (report) report(text); };
+        presets.done = [this](const juce::String& text) { if (notify) notify(text); };
         preview.onClick = [this] { if (audition) audition(track); };
     }
 
@@ -250,6 +251,7 @@ public:
     std::function<void(TrackId)> audition;
     std::function<void(const HostingRecord&)> restart;
     std::function<void(const juce::String&)> report;
+    std::function<void(const juce::String&)> notify; // Good news, such as an exported preset.
     // Plays a value of an instrument that is edited in place while its knob moves. Null returns to the committed value.
     std::function<void(TrackId, std::string_view, const ParameterValue*)> hear;
 
