@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #128: **Track > Plug-ins > Plug-in Folders** lists every folder searched for VST3 plug-ins, with how many it holds. Added folders can be changed or removed, and no file on the disk is touched. A missing or oversized folder is named and no longer stops the others. The list survives a lost scan cache, and folders added before are kept ([reference](docs/engineering/vst3-instruments.md#plug-in-folders)).
+
 - #124: the gain in Item Properties is heard while you drag it. Releasing it makes one undo step, and Escape goes back.
 
 - #140: the window title and the project header show the file name once a project is saved, with the full path in a tooltip. **File > Open Recent** lists the last ten projects and names the ones that are missing. File dialogs start beside the open project, or in the folder used last for projects, exports or imports.
