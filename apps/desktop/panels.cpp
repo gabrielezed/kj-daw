@@ -1,6 +1,7 @@
 #include "panels.hpp"
 
 #include <compressor/panel/compressor_panel.hpp>
+#include <distortion/panel/distortion_panel.hpp>
 #include <equalizer/panel/equalizer_panel.hpp>
 #include <limiter/panel/limiter_panel.hpp>
 #include <multiband/panel/multiband_panel.hpp>
@@ -11,6 +12,7 @@ ui::DevicePanels make_application_panels() {
     ui::DevicePanels panels;
     panels.add("kj.wave-synth", native::make_wave_synth_panel);
     panels.add("kj.compressor", native::make_compressor_panel);
+    panels.add("kj.distortion", native::make_distortion_panel);
     panels.add("kj.eq", native::make_equalizer_panel);
     panels.add("kj.limiter", native::make_limiter_panel);
     panels.add("kj.multiband", native::make_multiband_panel);

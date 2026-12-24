@@ -324,31 +324,84 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         close_fx_editor();
         require(transport.effect_tap().channel.load() == 0, "Closing the editor kept the other channel");
 
+        // MIX-008 (#192): the distortion panel, with a drive that follows the sound.
+        state.commit({RemoveInsert{track.value, eq}, AddInsert{track.value, "kj.distortion", 0}});
+        const auto distortion = state.view.project->tracks.front().inserts.back().id;
+        ready();
+        show_fx_editor(track.value, distortion);
+        require(fx_controls != nullptr, "The distortion editor did not open");
+        auto& fourth = *fx_controls;
+        require(control<juce::Component>(fourth, "Distortion panel") != nullptr, "The distortion has no dedicated panel");
+        for (const auto& parameter : state.devices.processor_effect("kj.distortion")->parameters) {
+            auto* found = control<juce::Component>(fourth, juce::String(std::string(parameter.label)));
+            require(found && found->isVisible() && found->getWidth() >= 24 && found->getHeight() >= 20 &&
+                        fourth.getLocalBounds().contains(fourth.getLocalArea(found->getParentComponent(), found->getBounds())),
+                    "A distortion parameter has no control: " + std::string(parameter.id));
+        }
+        transport.seek({});
+        play(20);
+        const auto even = play(100);
+        auto* louder = control<DeviceKnob>(fourth, "Output Level");
+        const auto untouched = state.view.revision;
+        require(louder != nullptr, "The output knob is missing");
+        louder->onDragStart();
+        louder->setValue(-12, juce::sendNotificationSync);
+        play(20);
+        const auto lowered = play(100);
+        require(lowered < even * 0.4f && state.view.revision == untouched, "An output drag was not heard before its release");
+        louder->onDragEnd();
+        ready();
+        require(state.view.revision == untouched + 1, "An output drag did not make one revision");
+        dispatch(undo);
+        refresh_fx();
+        ready();
+        auto* changed = control<LampButton>(fourth, "Listen to difference");
+        auto* heard_key = control<LampButton>(fourth, "Listen to key");
+        require(changed && heard_key && louder->getValue() == 0, "Undo did not refresh the distortion panel");
+        changed->onClick();
+        heard_key->onClick();
+        require(heard_key->getToggleState() && !changed->getToggleState(), "Two listening lamps of the distortion are lit");
+        heard_key->onClick();
+        require(!heard_key->getToggleState() && state.view.revision == untouched + 2, "Listening changed the project");
+        state.commit({SetInsertParameter{track.value, distortion, "drive", 18.0}, SetInsertParameter{track.value, distortion, "bias", 25.0},
+                      SetInsertParameter{track.value, distortion, "low-split", 120.0}, SetInsertParameter{track.value, distortion, "react", 15.0}});
+        refresh_fx();
+        ready();
+        transport.seek({});
+        play(170);
+        for (const bool darker : {false, true}) {
+            theme.apply(darker);
+            fourth.sendLookAndFeelChange();
+            capture(darker ? "distortion-dark" : "distortion-light", 2, fourth);
+        }
+        theme.apply(dark);
+        close_fx_editor();
+
         // MIX-007 (#175): the multiband panel. Edges and gains can be dragged on its display.
-        state.commit({RemoveInsert{track.value, eq}, AddInsert{track.value, "kj.multiband", 0}});
+        state.commit({RemoveInsert{track.value, distortion}, AddInsert{track.value, "kj.multiband", 0}});
         const auto multiband = state.view.project->tracks.front().inserts.back().id;
         ready();
         show_fx_editor(track.value, multiband);
         require(fx_controls != nullptr, "The multiband editor did not open");
-        auto& fourth = *fx_controls;
-        require(control<juce::Component>(fourth, "Multiband Dynamics panel") != nullptr, "The multiband has no dedicated panel");
+        auto& fifth = *fx_controls;
+        require(control<juce::Component>(fifth, "Multiband Dynamics panel") != nullptr, "The multiband has no dedicated panel");
         const auto now = [&](std::string_view parameter) {
             return std::visit([](auto item) { return static_cast<double>(item); },
                               *device_value(state.devices.effective_effect(find_insert(track.value, multiband)->state), parameter));
         };
         for (int band = 0; band <= 6; ++band) {
             const auto prefix = band ? "Band " + juce::String(band) + " " : juce::String();
-            if (band) control<juce::Button>(fourth, "Show band " + juce::String(band))->onClick();
+            if (band) control<juce::Button>(fifth, "Show band " + juce::String(band))->onClick();
             for (const auto& parameter : state.devices.processor_effect("kj.multiband")->parameters) {
                 const auto name = juce::String(std::string(parameter.label));
                 if (name.startsWith("Band ") != (band > 0) || !name.startsWith(prefix)) continue;
-                auto* found = control<juce::Component>(fourth, name);
+                auto* found = control<juce::Component>(fifth, name);
                 require(found && found->isVisible() && found->getWidth() >= 24 && found->getHeight() >= 20 &&
-                            fourth.getLocalBounds().contains(fourth.getLocalArea(found->getParentComponent(), found->getBounds())),
+                            fifth.getLocalBounds().contains(fifth.getLocalArea(found->getParentComponent(), found->getBounds())),
                         "A multiband parameter has no control: " + std::string(parameter.id));
             }
         }
-        curve = control<juce::Component>(fourth, "Bands");
+        curve = control<juce::Component>(fifth, "Bands");
         require(curve != nullptr, "The multiband has no display");
         // The display spans 10 Hz to 30 kHz, and 15 dB in both directions.
         const auto point = [&](double frequency, double gain) {
@@ -364,15 +417,15 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         play(30);
         const auto plain = play(100);
         // A new insert has one band. The next one goes into the free space that is clicked.
-        control<juce::Button>(fourth, "Show band 1")->onClick();
-        control<juce::Button>(fourth, "Remove band")->onClick();
+        control<juce::Button>(fifth, "Show band 1")->onClick();
+        control<juce::Button>(fifth, "Remove band")->onClick();
         ready();
         require(now("b1-on") == 0, "Remove did not switch off the first band");
         edits = state.view.revision;
         click(point(150, 5));
         require(state.view.revision == edits + 1 && now("b1-on") == 1 && std::abs(now("b1-low") - 75) < 3 && std::abs(now("b1-high") - 300) < 6,
                 "A click did not add one band");
-        control<juce::Button>(fourth, "Split band")->onClick();
+        control<juce::Button>(fifth, "Split band")->onClick();
         ready();
         require(state.view.revision == edits + 2 && now("b2-on") == 1 && now("b1-high") == now("b2-low"), "Split did not make two bands that meet");
         const auto shared = now("b1-high");
@@ -381,9 +434,9 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
             require(state.view.revision == edits + 2, "A moving edge committed before its release");
         });
         require(state.view.revision == edits + 3 && std::abs(now("b1-high") - 120) < 4 && now("b1-high") == now("b2-low"), "A shared edge did not move both bands once");
-        control<juce::Button>(fourth, "Show band 1")->onClick();
+        control<juce::Button>(fifth, "Show band 1")->onClick();
         drag(point(95, 0), point(95, 10), left_button, [&] {
-            auto* knob = control<DeviceKnob>(fourth, "Band 1 Output");
+            auto* knob = control<DeviceKnob>(fifth, "Band 1 Output");
             require(knob && std::abs(knob->getValue() - 10) < 0.2, "The knob does not follow the band");
             play(10);
             const auto raised = play(100);
@@ -393,22 +446,22 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         dispatch(undo);
         refresh_fx();
         ready();
-        require(now("b1-output") == 0 && control<DeviceKnob>(fourth, "Band 1 Output")->getValue() == 0, "Undo did not refresh the multiband panel");
+        require(now("b1-output") == 0 && control<DeviceKnob>(fifth, "Band 1 Output")->getValue() == 0, "Undo did not refresh the multiband panel");
         edits = state.view.revision;
         drag(point(95, 0), point(95, -6), with_alt);
         require(state.view.revision == edits + 1 && std::abs(now("b1-above-range") + 18) < 0.2, "An Alt-drag did not set the range above");
         drag(point(95, 0), point(95, 5), left_button, [&] { curve->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)); });
-        require(state.view.revision == edits + 1 && now("b1-output") == 0 && control<DeviceKnob>(fourth, "Band 1 Output")->getValue() == 0, "Escape did not take back a gain");
-        auto* only = control<LampButton>(fourth, "Solo the band");
+        require(state.view.revision == edits + 1 && now("b1-output") == 0 && control<DeviceKnob>(fifth, "Band 1 Output")->getValue() == 0, "Escape did not take back a gain");
+        auto* only = control<LampButton>(fifth, "Solo the band");
         require(only != nullptr, "The multiband solo lamp is missing");
         only->onClick();
         require(only->getToggleState() && transport.listening(track.value, multiband).size() == 1 && state.view.revision == edits + 1, "Solo is not a listening control");
         only->onClick();
         require(transport.listening(track.value, multiband).empty(), "Solo did not end");
-        control<juce::Button>(fourth, "Raise all bands")->onClick();
+        control<juce::Button>(fifth, "Raise all bands")->onClick();
         ready();
         require(state.view.revision == edits + 2, "Adjust all did not make one revision");
-        control<juce::Button>(fourth, "Remove band")->onClick();
+        control<juce::Button>(fifth, "Remove band")->onClick();
         ready();
         require(state.view.revision == edits + 3 && now("b1-on") == 0 && now("b2-on") == 1, "Remove did not switch one band off");
 
@@ -433,7 +486,7 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         state.commit(setting_up, state.view.revision);
         refresh_fx();
         ready();
-        control<juce::Button>(fourth, "Show band 2")->onClick();
+        control<juce::Button>(fifth, "Show band 2")->onClick();
         transport.seek({});
         for (int i = 0; i < 40; ++i) {
             play(4);
@@ -442,8 +495,8 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         }
         for (const bool darker : {false, true}) {
             theme.apply(darker);
-            fourth.sendLookAndFeelChange();
-            capture(darker ? "multiband-dark" : "multiband-light", 2, fourth);
+            fifth.sendLookAndFeelChange();
+            capture(darker ? "multiband-dark" : "multiband-light", 2, fifth);
         }
         theme.apply(dark);
         close_fx_editor();

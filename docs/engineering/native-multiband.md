@@ -54,4 +54,4 @@ Readings: `bN-level`, `bN-cut` and `bN-boost` per band, `input` and `output`. Si
 | Energy above 6 kHz that keyed 12 dB moves of 1 ms add to tones of 60 to 1,500 Hz | no audible step | -82 dB or lower, where one plain gain gives -81 dB or lower |
 | CPU of six bands at 12, 24 and 48 dB per octave, 48 kHz | 1.5 % of a core at 24 | 1.0, 1.4 and 2.2 % on quiet runs; up to 1.5, 2.2 and 3.1 % while the shared machine was busy |
 
-Listening by the owner and a comparison with commercial processors are open.
+The owner approved sound and panel on December 24, 2026. A comparison with commercial processors is open.

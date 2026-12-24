@@ -90,4 +90,4 @@ Measured by hand on December 24, 2026, x86-64 GCC `-O3`, Xeon at 2.3 GHz, stereo
 | Linear High while a band is swept | 4.3 % | |
 | Linear High, 8 and 16 dynamic | 4.1 %, 7.4 % | |
 
-The slowest block took 11.4 % of its time. Listening by the owner and a comparison with commercial equalizers are open.
+The slowest block took 11.4 % of its time. The owner approved the sound and the panel on December 24, 2026. A comparison with commercial equalizers is open.
