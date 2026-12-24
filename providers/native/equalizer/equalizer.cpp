@@ -704,22 +704,13 @@ std::span<const ParameterDescriptor> new_band() { return std::span(fields()).sub
 
 DeviceState add_band(const DeviceOperationContext& context) {
     const auto& parameters = table().parameters;
-    const auto values = values_of(context.state, parameters);
-    for (std::size_t band = 0; band < band_count; ++band) {
-        // A band that is off may still hold settings that someone wants back. Only an untouched one is free.
-        bool free = true;
-        for (std::size_t field = 0; field < field_count; ++field) {
-            const auto at = band * field_count + field;
-            free = free && values[at] == plain(parameters[at].initial);
-        }
-        if (!free) continue;
-        auto state = context.state;
-        store(state, parameters[index(band, on)].id, true);
-        for (std::size_t field = shape; field < field_count; ++field)
-            store(state, parameters[band * field_count + field].id, context.arguments[field - shape].value);
-        return state;
-    }
-    throw Error(ErrorCode::limit, "All 16 bands have settings. Remove one first");
+    const auto band = free_band(values_of(context.state, parameters), parameters);
+    if (!band) throw Error(ErrorCode::limit, "All 16 bands have settings. Remove one first");
+    auto state = context.state;
+    store(state, parameters[index(*band, on)].id, true);
+    for (std::size_t field = shape; field < field_count; ++field)
+        store(state, parameters[*band * field_count + field].id, context.arguments[field - shape].value);
+    return state;
 }
 
 constexpr ParameterDescriptor numbered(std::string_view id, std::string_view label, std::span<const ParameterChoice> choices, std::int32_t first,

@@ -4,6 +4,7 @@
 
 #include <kj/devices.hpp>
 
+#include <optional>
 #include <vector>
 
 // The parameters of the equalizer in their order, and what they mean for the bands. The panel reads the same.
@@ -46,6 +47,16 @@ inline std::vector<double> values_of(const DeviceState& state, std::span<const P
         values.push_back(plain(stored ? *stored : parameter.initial));
     }
     return values;
+}
+
+// The first band that still has all its default settings. A band that is only off may hold settings that someone wants back.
+inline std::optional<std::size_t> free_band(std::span<const double> values, std::span<const ParameterDescriptor> parameters) {
+    for (std::size_t band = 0; band < band_count; ++band) {
+        bool free = true;
+        for (std::size_t at = band * field_count; at < (band + 1) * field_count; ++at) free = free && values[at] == plain(parameters[at].initial);
+        if (free) return band;
+    }
+    return {};
 }
 
 } // namespace kj::native::eq
