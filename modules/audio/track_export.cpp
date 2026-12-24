@@ -1,0 +1,256 @@
+#include <kj/output_name.hpp>
+#include <kj/track_export.hpp>
+
+#include "occurrences.hpp"
+#include "production_render.hpp"
+#include "wave_writer.hpp"
+
+#include <algorithm>
+#include <memory>
+#include <set>
+
+namespace kj {
+namespace {
+
+bool active(const std::vector<Insert>& inserts) {
+    return std::ranges::any_of(inserts, [](const Insert& slot) { return !slot.bypass; });
+}
+
+bool rides_gain(const std::vector<Automation>& lanes) {
+    return std::ranges::any_of(lanes, [](const Automation& lane) { return !lane.slot.value && lane.parameter == "gain"; });
+}
+
+std::set<TrackId> audible_tracks(const Project& project, const std::vector<TrackExportSkip>& silent) {
+    std::set<TrackId> audible;
+    for (const auto& track : project.tracks) audible.insert(track.id);
+    for (const auto& item : silent) if (!item.group) audible.erase(TrackId{item.channel});
+    return audible;
+}
+
+bool adds_up(const Project& project, const std::set<TrackId>& audible, const std::set<std::uint64_t>& written) {
+    if (project.master_gain || active(project.master_inserts) || rides_gain(project.master_automation)) return false;
+    for (const auto& track : project.tracks)
+        if (audible.contains(track.id) && !track.output.value && !written.contains(track.id.value)) return false;
+    for (const auto& group : project.groups) {
+        const bool here = written.contains(group.id.value);
+        bool sent{}, all{true}, any{};
+        for (const auto& track : project.tracks) {
+            if (!audible.contains(track.id)) continue;
+            sent |= track.send == group.id;
+            if (track.output != group.id) continue;
+            any |= written.contains(track.id.value);
+            all &= written.contains(track.id.value);
+        }
+        // Either the group stands for its tracks, or its tracks stand for a group that passes them unchanged.
+        if (here ? any : sent || !all || (any && (group.gain || active(group.inserts) || rides_gain(group.automation)))) return false;
+    }
+    return true;
+}
+
+// What the files need of the project: no solo and nothing after the last capture point.
+Project capture_project(const Project& project, const TrackExportOptions& options) {
+    auto result = project;
+    result.master_inserts.clear();
+    result.master_automation.clear();
+    const auto drop_inserts = [](auto& owner) {
+        owner.inserts.clear();
+        std::erase_if(owner.automation, [](const Automation& lane) { return lane.slot.value != 0; });
+    };
+    for (auto& track : result.tracks) {
+        track.mix.solo = false;
+        if (!options.after) drop_inserts(track);
+    }
+    if (!options.after) for (auto& group : result.groups) drop_inserts(group);
+    return result;
+}
+
+} // namespace
+
+std::vector<std::uint64_t> default_export_channels(const Project& project) {
+    std::vector<std::uint64_t> result;
+    for (const auto& track : project.tracks) result.push_back(track.id.value);
+    for (const auto& group : project.groups) {
+        const auto feeds = [&](GroupId Track::* route) {
+            return std::ranges::any_of(project.tracks, [&](const Track& track) { return track.*route == group.id; });
+        };
+        if (feeds(&Track::send) && !feeds(&Track::output)) result.push_back(group.id.value);
+    }
+    return result;
+}
+
+std::vector<TrackExportSkip> silent_channels(const Project& project) {
+    std::set<TrackId> playing;
+    for (const auto& [track, sources] : source_occurrences(project, playback_max_occurrences, {}))
+        if (std::ranges::any_of(sources, [](const SourceOccurrence& item) { return !item.source->notes.empty(); })) playing.insert(track);
+    std::vector<TrackExportSkip> result;
+    for (const auto& track : project.tracks) {
+        if (!track.regions.empty()) playing.insert(track.id);
+        if (track.mix.mute) result.push_back({track.id.value, false, track.name, "muted"});
+        else if (!playing.contains(track.id)) result.push_back({track.id.value, false, track.name, "empty"});
+    }
+    const auto audible = audible_tracks(project, result);
+    for (const auto& group : project.groups)
+        if (std::ranges::none_of(project.tracks, [&](const Track& track) {
+                return audible.contains(track.id) && (track.output == group.id || track.send == group.id);
+            }))
+            result.push_back({group.id.value, true, group.name, "empty"});
+    return result;
+}
+
+TrackExportPlan plan_track_export(const Project& project, const TrackExportOptions& options) {
+    validate_wave_options(options.wave, true);
+    if (!options.before && !options.after) throw Error(ErrorCode::invalid, "Choose files before effects, after effects or both");
+    const auto channels = options.channels.empty() ? default_export_channels(project) : options.channels;
+    const std::set<std::uint64_t> chosen(channels.begin(), channels.end());
+    if (chosen.size() != channels.size()) throw Error(ErrorCode::invalid, "Name each track or group once");
+    for (const auto id : chosen)
+        if (std::ranges::find(project.tracks, TrackId{id}, &Track::id) == project.tracks.end() &&
+            std::ranges::find(project.groups, GroupId{id}, &Group::id) == project.groups.end())
+            throw Error(ErrorCode::missing, "Unknown track or group " + std::to_string(id));
+
+    const auto silent = silent_channels(project);
+    const auto digits = std::max<std::size_t>(2, std::to_string(project.tracks.size() + project.groups.size()).size());
+    TrackExportPlan plan;
+    std::set<std::uint64_t> written;
+    std::size_t position = 0;
+    const auto add = [&](std::uint64_t id, bool group, const std::string& name) {
+        ++position; // In the whole project, so a track keeps its number in every export.
+        if (!chosen.contains(id)) return;
+        const auto skip = std::ranges::find(silent, id, &TrackExportSkip::channel);
+        if (skip != silent.end() || (group && !options.after)) {
+            plan.skipped.push_back(skip != silent.end() ? *skip : TrackExportSkip{id, group, name, "group"});
+            return;
+        }
+        auto number = std::to_string(position);
+        number.insert(0, digits - number.size(), '0');
+        // The number keeps equal names apart, so the rest can be cut and cleaned freely.
+        const auto part = file_name_part(name, 80);
+        for (const bool before : {true, false}) {
+            if (before ? !options.before || group : !options.after) continue;
+            plan.files.push_back({id, group, before, name,
+                                  number + ' ' + (part.empty() ? "" : part + ' ') + (before ? "(pre FX).wav" : "(post FX).wav")});
+            if (!before) written.insert(id);
+        }
+    };
+    for (const auto& track : project.tracks) add(track.id.value, false, track.name);
+    for (const auto& group : project.groups) add(group.id.value, true, group.name);
+    if (plan.files.empty()) throw Error(ErrorCode::invalid, "None of the chosen tracks has sound to export");
+    if (plan.files.size() > track_export_max_files)
+        throw Error(ErrorCode::limit, "This export would write " + std::to_string(plan.files.size()) + " files. Choose fewer tracks, up to " +
+                    std::to_string(track_export_max_files) + " files");
+    plan.adds_up_to_mix = options.after && adds_up(project, audible_tracks(project, silent), written);
+    return plan;
+}
+
+std::string describe_track_export(const TrackExportPlan& plan, const TrackExportOptions& options) {
+    std::set<std::uint64_t> channels;
+    bool groups{};
+    for (const auto& file : plan.files) {
+        channels.insert(file.channel);
+        groups |= file.group;
+    }
+    const auto count = [](std::size_t number, const char* one, const char* many) { return std::to_string(number) + ' ' + (number == 1 ? one : many); };
+    return count(plan.files.size(), "file", "files") + " from " +
+           count(channels.size(), groups ? "track or group" : "track", groups ? "tracks and groups" : "tracks") +
+           (options.before && options.after ? ", before and after effects" : options.before ? ", before effects" : ", after effects");
+}
+
+TrackExportResult export_tracks(const Project& source, const RenderConfig& config, const DeviceCatalog& devices,
+                                const std::filesystem::path& folder, ExportControl& control, const TrackExportOptions& options,
+                                const std::function<void(ExportProgress)>& progress) {
+    TrackExportResult result{plan_track_export(source, options), options, AtomicFolder::target(folder), config.sample_rate};
+    const ExportSlot slot;
+    const auto stop = control.stop_.get_token();
+    const auto notify = [&](ExportStage stage, std::uint64_t completed = 0, std::uint64_t total = 0) {
+        if (progress) progress({stage, completed, total});
+        check_audio_stop(stop);
+    };
+    notify(ExportStage::preparing);
+    const auto project = capture_project(source, options);
+    check_asset_budget(project, stop);
+    auto settings = config;
+    settings.production_stereo = true;
+    if (options.wave.tail != WaveTail::automatic) settings.tail = options.wave.tail != WaveTail::cut;
+    auto render = prepare_production_render(project, settings, devices, false, stop);
+    TailFollower tail(render, options.wave, settings);
+
+    struct Signal {
+        TrackExportFile& file;
+        std::size_t node;      // As MixScratch numbers its captured signals, or past them for a silent file.
+        std::uint64_t latency; // How far the signal trails the arrangement where it is captured.
+        Dither dither;
+        WaveWriter writer;
+        std::uint64_t written{};
+        Signal(TrackExportFile& target, std::size_t source_node, std::uint64_t delay, StagedFile& staged,
+               const TrackExportOptions& choices, unsigned rate, std::uint64_t frames)
+            : file(target), node(source_node), latency(delay), dither(2 * target.channel + target.before),
+              writer(staged, choices.wave.samples, rate, 2, frames) {}
+    };
+    const auto file_bytes = wave_file_bytes(options.wave.samples, 2, tail.longest);
+    AtomicFolder output(result.folder, file_bytes * result.plan.files.size());
+    const auto channels = render.plan.tracks.size(), nodes = channels + render.mix.groups.size();
+    std::vector<std::unique_ptr<Signal>> signals; // Each writer holds its own buffer.
+    for (auto& file : result.plan.files) {
+        std::size_t node = nodes;
+        std::uint64_t latency{};
+        if (file.group) {
+            const auto index = static_cast<std::size_t>(std::ranges::find(render.mix.groups, GroupId{file.channel}, &GroupMix::id) - render.mix.groups.begin());
+            node = channels + index;
+            latency = render.mix.groups[index].input_latency + render.mix.groups[index].chain_latency;
+        } else if (const auto track = std::ranges::find(render.plan.tracks, TrackId{file.channel}); track != render.plan.tracks.end()) {
+            node = static_cast<std::size_t>(track - render.plan.tracks.begin());
+            if (!file.before) latency = render.mix.routes[node].chain_latency;
+        }
+        signals.push_back(std::make_unique<Signal>(file, node, latency, output.add(file.file_name, file_bytes), options,
+                                                   config.sample_rate, tail.longest));
+    }
+
+    std::vector<StereoBlock> after(options.after ? nodes : 0), before(options.before ? nodes : 0);
+    const StereoBlock silence{};
+    const auto write = [&](std::uint64_t first, std::size_t count) {
+        for (auto& item : signals) {
+            auto& signal = *item;
+            // The part of the block that carries arrangement frames of this export.
+            const auto begin = render.start + signal.latency;
+            const auto from = std::max(first, begin), to = std::min(first + count, begin + tail.longest);
+            if (from >= to) continue;
+            const auto& block = signal.node >= nodes ? silence : (signal.file.before ? before : after)[signal.node];
+            const auto at = static_cast<std::size_t>(from - first), size = static_cast<std::size_t>(to - from);
+            const auto left = std::span(block.left).subspan(at, size), right = std::span(block.right).subspan(at, size);
+            signal.writer.append(left, right, options.wave.dither ? &signal.dither : nullptr, stop);
+            for (std::size_t i = 0; i < size; ++i) {
+                const double l = std::abs(left[i]), r = std::abs(right[i]), peak = std::max(l, r);
+                signal.file.over_range += (l > 1.0) + (r > 1.0);
+                signal.file.peak = std::max(signal.file.peak, peak);
+                // The longest sounding file sets the length of all.
+                if (peak >= tail.threshold) tail.sounding_end = std::max(tail.sounding_end, signal.written + i + 1);
+            }
+            signal.written += size;
+        }
+    };
+    notify(ExportStage::rendering, 0, tail.frames);
+    std::uint64_t last_report{};
+    process_production_mix(render, playback_block, stop, [&](std::span<const float> left, std::span<const float>) {
+        tail.completed += left.size();
+        if (tail.completed - last_report >= 4096 || tail.completed == tail.frames) {
+            notify(ExportStage::rendering, tail.completed, std::max(tail.completed, tail.frames));
+            last_report = tail.completed;
+        }
+    }, {after, write, before}, [&] { return tail.ringing(); });
+    notify(ExportStage::finalizing, tail.completed, tail.completed);
+
+    const auto ending = tail.finish();
+    result.frames = ending.frames;
+    result.start_frame = render.start;
+    result.trimmed_frames = ending.trimmed;
+    result.effect_tail_frames = render.plan.effect_tail + ending.rung;
+    result.effect_tail_truncated = ending.truncated;
+    for (auto& signal : signals) {
+        if (result.frames < tail.longest) signal->writer.shorten(result.frames, stop);
+        signal->writer.seal(stop);
+    }
+    output.publish([&] { control.begin_publication(); });
+    return result;
+}
+
+} // namespace kj

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <kj/track_export.hpp>
 #include <kj/wave_export.hpp>
 #include <juce_core/juce_core.h>
 
@@ -21,12 +22,14 @@ struct WaveExportTask {
     struct Outcome {
         State state{State::completed};
         WaveExportResult result{};
+        std::optional<TrackExportResult> tracks{};
         std::string error_code, error;
     } outcome;
 
     State state{State::running};
     std::filesystem::path path;
     WaveExportResult result{};
+    std::optional<TrackExportResult> tracks{}; // In place of `result` when the export wrote separate tracks to a folder.
     std::string error_code, error;
 };
 

@@ -151,6 +151,19 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "tail", "type": "enum", "enum": []any{"auto", "full", "trim", "cut"}, "optional": true},
 					obj{"name": "silenceDb", "type": "integer", "minimum": -96, "maximum": -48, "optional": true},
 				}},
+				obj{"name": "export.tracks", "permission": "audio.export", "fields": []any{base, name,
+					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
+					obj{"name": "range", "type": "enum", "enum": []any{"full", "ticks", "section"}, "optional": false},
+					obj{"name": "startTick", "type": "tick", "optional": true},
+					obj{"name": "endTick", "type": "tick", "optional": true},
+					obj{"name": "section", "type": "string", "optional": true},
+					obj{"name": "effects", "type": "enum", "enum": []any{"before", "after", "both"}, "optional": false, "default": "after"},
+					obj{"name": "channels", "type": "ids", "optional": true, "maxItems": 200},
+					obj{"name": "sampleFormat", "type": "enum", "enum": []any{"pcm16", "pcm24", "float32"}, "optional": true},
+					obj{"name": "dither", "type": "flag", "optional": true},
+					obj{"name": "tail", "type": "enum", "enum": []any{"auto", "full", "trim", "cut"}, "optional": true},
+					obj{"name": "silenceDb", "type": "integer", "minimum": -96, "maximum": -48, "optional": true},
+				}},
 				obj{"name": "analysis.tracks", "permission": "audio.analyze", "sequence": "audio", "fields": []any{base,
 					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
 					obj{"name": "range", "type": "enum", "enum": []any{"full", "ticks", "section"}, "optional": false},
@@ -256,7 +269,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"state": "completed", "revision": "7", "fileName": "Song.kj"}
 	case "analysis.tracks", "analysis.asset", "analysis.fit":
 		out = obj{"id": session, "state": "queued", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
-	case "project.save-as", "export.wav":
+	case "project.save-as", "export.wav", "export.tracks":
 		d.last, d.importPolls = strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1]), 0
 		out = obj{"state": "pending", "requestId": session, "approvalSeconds": 300}
 	case "files.status":
@@ -819,6 +832,23 @@ func TestSaveAndExportWorkflow(t *testing.T) {
 	p.call("export_wav", args(obj{"name": "Mix", "section": "Drop A", "tick_range": obj{"start": 0, "end": 1}}), "arguments")
 	p.call("export_wav", args(obj{"name": "Mix", "tick_range": obj{"start": 0}}), "arguments")
 	p.call("export_wav", args(obj{"name": "Mix", "dither": "yes"}), "arguments")
+
+	// ADR-074: separate tracks take where to capture and which channels before the options they share with a mix.
+	for _, tc := range []struct {
+		more   obj
+		record string
+	}{
+		{nil, `7 "Stems" 48000 full after`},
+		{obj{"section": "Drop A", "effects": "both", "channels": []any{3, 5}}, `7 "Stems" 48000 section "Drop A" both 3,5`},
+		{obj{"effects": "before", "channels": []any{3}, "sample_format": "pcm24", "dither": true, "tail": "cut"}, `7 "Stems" 48000 full before 3 pcm24 dither cut`},
+	} {
+		more := obj{"name": "Stems"}
+		maps.Copy(more, tc.more)
+		if got := p.call("export_tracks", args(more), ""); got["state"] != "running" || got["record"] != tc.record {
+			t.Fatalf("unexpected track export state: %#v", got)
+		}
+	}
+	p.call("export_tracks", args(obj{"name": "Stems", "channels": []any{"Kick"}}), "arguments")
 	if got := p.call("files_cancel", obj{"session": session, "request_id": session}, ""); got["cancelled"] != true {
 		t.Fatalf("unexpected cancel receipt: %#v", got)
 	}

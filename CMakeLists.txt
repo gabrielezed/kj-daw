@@ -66,7 +66,7 @@ kj_module(signal modules/signal/sample_signal.cpp modules/signal/sample_notes.cp
 kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name.cpp modules/platform/project_file.cpp)
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp)
 kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp)
-kj_module(audio modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/wave_export.cpp
+kj_module(audio modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/wave_export.cpp modules/audio/track_export.cpp
     modules/audio/analysis.cpp modules/audio/audio_jobs.cpp modules/audio/fit.cpp modules/audio/listening.cpp modules/audio/listening_table.cpp modules/audio/stretch.cpp modules/audio/mix_graph.cpp providers/analysis/transients.cpp providers/analysis/onsets.cpp)
 target_link_libraries(kj_device_contracts PUBLIC kj_foundation)
 target_link_libraries(kj_signal PUBLIC kj_foundation)

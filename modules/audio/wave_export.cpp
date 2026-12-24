@@ -1,180 +1,19 @@
 #include <kj/wave_export.hpp>
-#include <kj/atomic_file.hpp>
 
 #include "production_render.hpp"
+#include "wave_writer.hpp"
 
 #include <kj/listening.hpp>
 
 #include <algorithm>
-#include <bit>
 #include <cmath>
-#include <limits>
 #include <set>
 
 namespace kj {
 namespace {
 
 namespace fs = std::filesystem;
-constexpr std::size_t wave_buffer_bytes = 64 * 1024;
 constexpr std::uint64_t export_asset_bytes = 256 * 1024 * 1024;
-
-unsigned sample_bytes(WaveSamples samples) {
-    return samples == WaveSamples::pcm16 ? 2 : samples == WaveSamples::pcm24 ? 3 : 4;
-}
-
-std::size_t header_bytes(WaveSamples samples) { return samples == WaveSamples::float32 ? 58 : 44; }
-
-std::uint64_t wave_data_bytes(WaveSamples samples, unsigned channels, std::uint64_t frames) {
-    const auto stride = channels * sample_bytes(samples);
-    // The RIFF size also counts a pad byte after an odd data length, which only mono 24-bit could have.
-    if (frames > (std::numeric_limits<std::uint32_t>::max() - header_bytes(samples)) / stride)
-        throw Error(ErrorCode::limit, "WAV export exceeds the RIFF size limit. Choose a lower rate, fewer bits or a shorter range.");
-    return frames * stride;
-}
-
-std::vector<char> wave_header(WaveSamples samples, unsigned rate, unsigned channels, std::uint64_t data_bytes) {
-    std::vector<char> header;
-    header.reserve(header_bytes(samples));
-    const auto tag = [&](std::string_view value) { header.insert(header.end(), value.begin(), value.end()); };
-    const auto little = [&](std::uint64_t value, unsigned count) {
-        for (unsigned index = 0; index < count; ++index)
-            header.push_back(static_cast<char>((value >> (index * 8)) & 0xff));
-    };
-    const auto width = sample_bytes(samples);
-    const bool floating = samples == WaveSamples::float32;
-    tag("RIFF");
-    little(header_bytes(samples) - 8 + data_bytes, 4);
-    tag("WAVEfmt ");
-    little(floating ? 18 : 16, 4);
-    little(floating ? 3 : 1, 2);
-    little(channels, 2);
-    little(rate, 4);
-    little(std::uint64_t{rate} * channels * width, 4);
-    little(channels * width, 2);
-    little(width * 8, 2);
-    if (floating) {
-        // Formats other than PCM carry an extension size and a frame count.
-        little(0, 2);
-        tag("fact");
-        little(4, 4);
-        little(data_bytes / (channels * width), 4);
-    }
-    tag("data");
-    little(data_bytes, 4);
-    return header;
-}
-
-// Triangular dither from a fixed seed, so the same settings always give the same file.
-class Dither {
-public:
-    double next() noexcept { return uniform() - uniform(); }
-
-private:
-    std::uint64_t state_{0x9e3779b97f4a7c15ULL};
-    double uniform() noexcept {
-        state_ ^= state_ << 13;
-        state_ ^= state_ >> 7;
-        state_ ^= state_ << 17;
-        return static_cast<double>(state_ >> 11) * 0x1.0p-53;
-    }
-};
-
-class WaveWriter {
-public:
-    WaveWriter(const OutputDestination& destination, bool replace, WaveSamples samples, unsigned rate, unsigned channels,
-               std::uint64_t frames, std::size_t flush_bytes = wave_buffer_bytes)
-        : samples_(samples), rate_(rate), channels_(channels), expected_(wave_data_bytes(samples, channels, frames)),
-          header_(wave_header(samples, rate, channels, expected_)),
-          file_(destination, replace, expected_ + header_.size()), flush_bytes_(flush_bytes) {
-        write(header_);
-    }
-
-    void append(std::span<const std::int16_t> pcm, std::stop_token stop) {
-        reserve(pcm.size(), 2);
-        for (const auto sample : pcm) put(static_cast<std::uint16_t>(sample), 2, stop);
-    }
-
-    // Integer formats use the symmetric full scale of PCM16 playback and clamp after dither.
-    void append(std::span<const float> left, std::span<const float> right, Dither* dither, std::stop_token stop) {
-        const auto width = sample_bytes(samples_);
-        reserve(left.size() * 2, width);
-        const auto scale = samples_ == WaveSamples::pcm16 ? 32767.0 : 8388607.0;
-        const auto encode = [&](float sample) {
-            if (samples_ == WaveSamples::float32) return put(std::bit_cast<std::uint32_t>(sample), 4, stop);
-            if (samples_ == WaveSamples::pcm16 && !dither)
-                return put(static_cast<std::uint16_t>(quantize_pcm16(sample)), 2, stop);
-            const auto value = static_cast<double>(sample) * scale + (dither ? dither->next() : 0.0);
-            put(static_cast<std::uint32_t>(std::lround(std::clamp(value, -scale, scale))), width, stop);
-        };
-        for (std::size_t i = 0; i < left.size(); ++i) {
-            encode(left[i]);
-            encode(right[i]);
-        }
-    }
-
-    // Keeps only the first frames of what was written, which can be less than announced.
-    void shorten(std::uint64_t frames, std::stop_token stop) {
-        if (wave_data_bytes(samples_, channels_, frames) > received_) check_received();
-        flush(stop);
-        expected_ = received_ = wave_data_bytes(samples_, channels_, frames);
-        header_ = wave_header(samples_, rate_, channels_, expected_);
-        file_.stream().seekp(0);
-        write(header_);
-        file_.shorten(expected_ + header_.size());
-    }
-
-    void publish(std::stop_token stop = {}, const std::function<void()>& boundary = {}) {
-        check_received();
-        flush(stop);
-        const auto& staged = file_.seal();
-        {
-            std::ifstream input(staged, std::ios::binary);
-            std::vector<char> actual(header_.size());
-            if (!input.read(actual.data(), static_cast<std::streamsize>(actual.size())) || actual != header_)
-                throw Error(ErrorCode::io, "Cannot validate the staged WAV header");
-        }
-        check_audio_stop(stop);
-        file_.publish(boundary);
-    }
-
-private:
-    WaveSamples samples_;
-    unsigned rate_, channels_;
-    std::uint64_t expected_, received_{};
-    std::vector<char> header_;
-    AtomicFile file_;
-    std::array<char, wave_buffer_bytes> buffer_;
-    std::size_t flush_bytes_;
-    std::size_t used_{};
-
-    void check_received() const {
-        if (received_ != expected_) throw Error(ErrorCode::io, "Received less audio than the WAV header requires");
-    }
-
-    void reserve(std::size_t samples, unsigned width) {
-        if (samples > (expected_ - received_) / width)
-            throw Error(ErrorCode::io, "Received more audio than the WAV header allows");
-        received_ += samples * width;
-    }
-
-    void put(std::uint32_t bits, unsigned width, const std::stop_token& stop) {
-        for (unsigned index = 0; index < width; ++index) {
-            buffer_[used_++] = static_cast<char>((bits >> (index * 8)) & 0xff);
-            if (used_ == flush_bytes_) flush(stop);
-        }
-    }
-
-    void write(std::span<const char> bytes) {
-        if (!file_.stream().write(bytes.data(), static_cast<std::streamsize>(bytes.size())))
-            throw Error(ErrorCode::io, "WAV write failed. Check free space and destination access.");
-    }
-
-    void flush(std::stop_token stop) {
-        check_audio_stop(stop);
-        if (used_) write(std::span(buffer_).first(used_));
-        used_ = 0;
-    }
-};
 
 void protect_project(const OutputDestination& destination) {
     auto extension = destination.path().extension().u8string();
@@ -189,23 +28,6 @@ void protect_project(const OutputDestination& destination) {
         std::string_view(signature.data(), signature.size()) == "KJ-PROJECT")
         throw Error(ErrorCode::invalid, "Export cannot replace a project document");
     if (current.bad()) throw Error(ErrorCode::io, "Cannot inspect the existing export destination");
-}
-
-struct AssetBytes { std::uint64_t decoded{}, encoded{}; };
-
-AssetBytes check_asset_budget(const Project& project, std::stop_token stop) {
-    std::set<const AudioAssetContent*> seen;
-    AssetBytes bytes;
-    for (const auto& asset : project.assets) {
-        check_audio_stop(stop);
-        if (asset.content && seen.insert(asset.content.get()).second) {
-            bytes.decoded += asset.content->samples().size_bytes();
-            bytes.encoded += asset.content->encoded().size_bytes();
-        }
-        if (bytes.decoded + bytes.encoded > export_asset_bytes)
-            throw Error(ErrorCode::limit, "Export exceeds the 256 MiB project audio resource limit");
-    }
-    return bytes;
 }
 
 std::size_t schedule_bytes(const ProductionRender& render) {
@@ -227,6 +49,21 @@ std::size_t schedule_bytes(const ProductionRender& render) {
 }
 
 } // namespace
+
+AssetBytes check_asset_budget(const Project& project, std::stop_token stop) {
+    std::set<const AudioAssetContent*> seen;
+    AssetBytes bytes;
+    for (const auto& asset : project.assets) {
+        check_audio_stop(stop);
+        if (asset.content && seen.insert(asset.content.get()).second) {
+            bytes.decoded += asset.content->samples().size_bytes();
+            bytes.encoded += asset.content->encoded().size_bytes();
+        }
+        if (bytes.decoded + bytes.encoded > export_asset_bytes)
+            throw Error(ErrorCode::limit, "Export exceeds the 256 MiB project audio resource limit");
+    }
+    return bytes;
+}
 
 std::string_view wave_samples_name(WaveSamples samples) noexcept {
     return samples == WaveSamples::pcm16 ? "pcm16" : samples == WaveSamples::pcm24 ? "pcm24" : "float32";
@@ -313,12 +150,7 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
         buffering.wave_buffer_bytes < 2 || buffering.wave_buffer_bytes > wave_buffer_bytes ||
         buffering.wave_buffer_bytes % 2 != 0)
         throw Error(ErrorCode::invalid, "Invalid export block or output buffer size");
-    static std::atomic_flag active;
-    if (active.test_and_set()) throw Error(ErrorCode::conflict, "Another local audio export is running");
-    struct Release {
-        std::atomic_flag& flag;
-        ~Release() { flag.clear(); }
-    } release{active};
+    const ExportSlot slot;
     const auto stop = control.stop_.get_token();
     const auto notify = [&](ExportStage stage, std::uint64_t completed = 0, std::uint64_t total = 0) {
         if (progress) progress({stage, completed, total});
@@ -334,10 +166,12 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
         notify(ExportStage::rendering);
         const auto signal = render_signal(project, config, devices, stop);
         const auto frames = signal.audio.frame_count();
-        WaveWriter writer(destination, replace, WaveSamples::pcm16, config.sample_rate, 1, frames, buffering.wave_buffer_bytes);
+        AtomicFile output(destination, replace, wave_file_bytes(WaveSamples::pcm16, 1, frames));
+        WaveWriter writer(output.file(), WaveSamples::pcm16, config.sample_rate, 1, frames, buffering.wave_buffer_bytes);
         writer.append(signal.audio.mono, stop);
         notify(ExportStage::finalizing, frames, frames);
-        writer.publish(stop, publish);
+        writer.seal(stop);
+        output.publish(publish);
         return {config.sample_rate, 1, frames, signal.start_frame, signal.scheduled_note_frames,
                 signal.over_range_samples, 0, 0, 0, wave_buffer_bytes};
     }
@@ -346,11 +180,9 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
     if (options.tail != WaveTail::automatic) settings.tail = options.tail != WaveTail::cut;
     auto render = prepare_production_render(project, settings, devices, false, stop);
     const auto frames = render.end - render.start;
-    const auto stride = std::uint64_t{2} * sample_bytes(options.samples);
-    const auto most = (std::numeric_limits<std::uint32_t>::max() - header_bytes(options.samples)) / stride;
-    render.ring_end = std::max(render.end, std::min(render.ring_end, render.start + most));
-    const auto longest = render.ring_end - render.start;
-    WaveWriter writer(destination, replace, options.samples, config.sample_rate, 2, longest, buffering.wave_buffer_bytes);
+    TailFollower tail(render, options, settings);
+    AtomicFile output(destination, replace, wave_file_bytes(options.samples, 2, tail.longest));
+    WaveWriter writer(output.file(), options.samples, config.sample_rate, 2, tail.longest, buffering.wave_buffer_bytes);
     notify(ExportStage::rendering, 0, frames);
     WaveExportResult result{config.sample_rate, 2, frames, render.start, render.work, 0, 0,
             render.plan.voices.size() + render.plan.processor_notes, schedule_bytes(render), wave_buffer_bytes,
@@ -363,12 +195,7 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
         listening.emplace(analyzers, config.sample_rate, 2);
     }
     Dither dither;
-    // A trimmed file follows the tail down to its own threshold, another one until 16 bits cannot hold it.
-    const auto threshold = std::pow(10.0, (options.tail == WaveTail::trim ? options.silence_db : wave_silence_min_db) / 20.0);
-    std::uint64_t completed{}, last_report{}, sounding_end{};
-    const auto ringing = [&] {
-        return sounding_end && completed - sounding_end < std::uint64_t{config.sample_rate} * wave_ring_silence_seconds;
-    };
+    std::uint64_t last_report{};
     std::array<std::int16_t, playback_block * 2> pcm;
     process_production_mix(render, buffering.block_frames, stop, [&](std::span<const float> left, std::span<const float> right) {
         writer.append(left, right, options.dither ? &dither : nullptr, stop);
@@ -378,7 +205,7 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
             result.right_over_range += r > 1.0;
             result.left_peak = std::max(result.left_peak, l);
             result.right_peak = std::max(result.right_peak, r);
-            if (std::max(l, r) >= threshold) sounding_end = completed + i + 1;
+            if (std::max(l, r) >= tail.threshold) tail.sounding_end = tail.completed + i + 1;
         }
         if (listening) {
             for (std::size_t i = 0; i < left.size(); ++i) {
@@ -387,30 +214,19 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
             }
             listening->feed(std::span(pcm).first(left.size() * 2));
         }
-        completed += left.size();
-        if (completed - last_report >= 4096 || completed == frames) {
-            notify(ExportStage::rendering, completed, std::max(completed, frames));
-            last_report = completed;
+        tail.completed += left.size();
+        if (tail.completed - last_report >= 4096 || tail.completed == frames) {
+            notify(ExportStage::rendering, tail.completed, std::max(tail.completed, frames));
+            last_report = tail.completed;
         }
-    }, {}, ringing);
-    notify(ExportStage::finalizing, completed, completed);
-    const auto hold = std::uint64_t{config.sample_rate} * wave_trim_hold_ms / 1000;
-    // Without a chosen limit of its own the file is never shorter than the declared tails, as before.
-    const auto rung = std::max(frames, std::min(completed, sounding_end + hold));
-    result.effect_tail_frames += rung - frames;
-    result.effect_tail_truncated = (longest > frames || (settings.tail.value_or(!config.range) && render.plan.effect_tail_truncated)) &&
-        completed == longest && ringing();
-    if (options.tail == WaveTail::trim) {
-        // A silent render has no end to find, so it keeps the length of its range.
-        const auto kept = std::min(completed, sounding_end ? sounding_end + hold :
-                                                             render.plan.timing.frame(render.ticks.end).value - render.start);
-        if (kept < longest) writer.shorten(kept, stop);
-        result.trimmed_frames = std::max(frames, kept) - kept;
-        result.frames = kept;
-    } else {
-        if (rung < longest) writer.shorten(rung, stop);
-        result.frames = rung;
-    }
+    }, {}, [&] { return tail.ringing(); });
+    notify(ExportStage::finalizing, tail.completed, tail.completed);
+    const auto ending = tail.finish();
+    result.effect_tail_frames += ending.rung;
+    result.effect_tail_truncated = ending.truncated;
+    result.trimmed_frames = ending.trimmed;
+    result.frames = ending.frames;
+    if (result.frames < tail.longest) writer.shorten(result.frames, stop);
     if (listening) {
         for (const auto& measure : listening->finish({}).whole) {
             if (measure.name == "loudness.integratedLufs") result.loudness_lufs = measure.value;
@@ -419,7 +235,8 @@ WaveExportResult export_wave(const Project& project, const RenderConfig& config,
                 result.true_peak_dbtp = std::max(*measure.value, 20 * std::log10(std::max(result.left_peak, result.right_peak)));
         }
     }
-    writer.publish(stop, publish);
+    writer.seal(stop);
+    output.publish(publish);
     return result;
 }
 
@@ -432,9 +249,11 @@ void save_wave(const fs::path& path, const OfflineAudio& audio) {
         throw Error(ErrorCode::limit, "Invalid retained wave size or sample rate");
     const OutputDestination destination(path);
     protect_project(destination);
-    WaveWriter writer(destination, true, WaveSamples::pcm16, audio.sample_rate, audio.channels(), audio.frame_count());
+    AtomicFile output(destination, true, wave_file_bytes(WaveSamples::pcm16, audio.channels(), audio.frame_count()));
+    WaveWriter writer(output.file(), WaveSamples::pcm16, audio.sample_rate, audio.channels(), audio.frame_count());
     writer.append(samples, {});
-    writer.publish();
+    writer.seal();
+    output.publish();
 }
 
 } // namespace kj

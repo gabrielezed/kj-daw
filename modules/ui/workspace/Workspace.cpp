@@ -5,6 +5,7 @@
 #include <kj_build_identity.hpp>
 
 #include <charconv>
+#include <kj/atomic_file.hpp>
 #include <kj/asset_media.hpp>
 #include <kj/output_name.hpp>
 #include <kj/playback.hpp>
@@ -27,6 +28,7 @@ juce::File output_file(const juce::File& selected, const char* extension) {
 
 void publish_outcome(WaveExportTask& task) {
     task.result = task.outcome.result;
+    task.tracks = std::move(task.outcome.tracks);
     task.error_code = task.outcome.error_code;
     task.error = task.outcome.error;
     task.state = task.outcome.state;
@@ -280,6 +282,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     live.file_actions.export_wave = [this](WaveDestination destination, std::shared_ptr<const Project> project,
                                            RenderConfig config, bool replace, const WaveExportOptions& options) {
         return run_wave_export(std::move(destination), std::move(project), config, replace, options);
+    };
+    live.file_actions.export_tracks = [this](const std::filesystem::path& folder, std::shared_ptr<const Project> project,
+                                             RenderConfig config, const TrackExportOptions& options) {
+        return run_track_export(folder, std::move(project), config, options);
     };
     live.file_actions.exporting = [this] { return export_busy; };
     live.file_actions.folder = [this] { return file_path(recent.start(RecentFiles::Kind::projects, state.path)); };
@@ -1794,8 +1800,8 @@ void Workspace::review_file() {
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto file = juce_path(request->path);
     auto message = juce::String(request->label) + " (local process " + juce::String(request->pid) + ") requests to " +
-        (request->exporting ? "export audio from " : "save a new project file from ") + juce::String(state.display_name()) +
-        ".\n\nFile: " + file.getFileName() + "\nFolder: " + file.getParentDirectory().getFullPathName();
+        (request->files ? "export separate tracks from " : request->exporting ? "export audio from " : "save a new project file from ") + juce::String(state.display_name()) +
+        (request->files ? ".\n\nNew folder: " : ".\n\nFile: ") + file.getFileName() + "\nFolder: " + file.getParentDirectory().getFullPathName();
     if (request->exporting) message += "\nContent: " + juce::String::fromUTF8(request->content.c_str());
     else message += "\n\nThe new file becomes the open project.";
     message += allow_all_note;
@@ -1821,6 +1827,16 @@ void Workspace::review_file() {
 
 // Closing the native dialog leaves the request open. The footer button shows it again until it expires.
 void Workspace::choose_file(const LiveSession::FileRequest& request) {
+    if (request.files) {
+        file_dialog(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                    "Choose where to create the folder", {}, juce_path(request.path.parent_path()),
+                    [this, id = request.id, name = request.path.filename()](const juce::File& parent) {
+            const auto text = name.u8string();
+            try { decide_file(id, true, available_folder(file_path(parent), {text.begin(), text.end()}), false); }
+            catch (const std::exception& error) { report(error_text(error)); }
+        });
+        return;
+    }
     const auto* extension = request.exporting ? "wav" : "kj";
     file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                 juce::FileBrowserComponent::warnAboutOverwriting,
@@ -2163,28 +2179,43 @@ void Workspace::start_wave_export(WaveDestination destination, bool stereo, bool
 std::shared_ptr<WaveExportTask> Workspace::run_wave_export(WaveDestination destination, std::shared_ptr<const Project> snapshot,
                                                            RenderConfig config, bool replace,
                                                            const WaveExportOptions& options) {
+    const auto path = destination.path();
+    const auto format = config.production_stereo ? "Stereo WAV, " + describe_wave_options(options) : std::string("Reference mono PCM16 WAV");
+    return run_export(path, snapshot, config, format,
+        [destination = std::move(destination), snapshot, config, replace, options, devices = state.devices](WaveExportTask& task, const auto& progress) {
+            task.outcome.result = kj::export_wave(*snapshot, config, devices, destination, replace, task.control, progress, {}, options);
+        });
+}
+
+std::shared_ptr<WaveExportTask> Workspace::run_track_export(const std::filesystem::path& folder, std::shared_ptr<const Project> snapshot,
+                                                            RenderConfig config, const TrackExportOptions& options) {
+    const auto format = describe_track_export(plan_track_export(*snapshot, options), options) + ", " + describe_wave_options(options.wave);
+    return run_export(folder, snapshot, config, format,
+        [folder, snapshot, config, options, devices = state.devices](WaveExportTask& task, const auto& progress) {
+            task.outcome.tracks = kj::export_tracks(*snapshot, config, devices, folder, task.control, options, progress);
+        });
+}
+
+std::shared_ptr<WaveExportTask> Workspace::run_export(const std::filesystem::path& path, std::shared_ptr<const Project> snapshot,
+                                                      const RenderConfig& config, const std::string& format, ExportWork work) {
     if (export_busy || close_after_export) return {};
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     const auto task = std::make_shared<WaveExportTask>();
-    task->path = destination.path();
+    task->path = path;
     task->sample_rate = config.sample_rate;
-    task->format = juce::String(config.production_stereo ? "Stereo WAV, " + describe_wave_options(options)
-                                                         : std::string("Reference mono PCM16 WAV")) + ", " +
-        juce::String(config.sample_rate / 1000.0) + " kHz";
+    task->format = juce::String(format) + ", " + juce::String(config.sample_rate / 1000.0) + " kHz";
     const auto milliseconds = TempoIndex::milliseconds(snapshot->tempos);
     const auto range = config.range.value_or(TickRange{{0}, playback_extent(*snapshot)});
     const auto seconds = static_cast<double>(milliseconds.frame(range.end).value - milliseconds.frame(range.start).value) / 1000.0;
     task->estimate = juce::String("  /  ") + (config.range ? "Range" : "Arrangement") + " ~" + juce::String(seconds, 1) + " s";
-    export_job = std::jthread([guard, snapshot = std::move(snapshot), destination = std::move(destination), config, replace, options,
-                               task, devices = state.devices] {
+    export_job = std::jthread([guard, task, work = std::move(work)] {
         auto& outcome = task->outcome;
         try {
-            outcome.result = kj::export_wave(*snapshot, config, devices, destination, replace, task->control,
-                [&task](ExportProgress progress) {
-                    task->total.store(progress.total_frames, std::memory_order_relaxed);
-                    task->completed.store(progress.completed_frames, std::memory_order_relaxed);
-                    task->stage.store(progress.stage, std::memory_order_release);
-                }, {}, options);
+            work(*task, [&task](ExportProgress progress) {
+                task->total.store(progress.total_frames, std::memory_order_relaxed);
+                task->completed.store(progress.completed_frames, std::memory_order_relaxed);
+                task->stage.store(progress.stage, std::memory_order_release);
+            });
         } catch (const AudioCancelled&) {
             outcome.state = WaveExportTask::State::cancelled;
         } catch (const std::exception& e) {
@@ -2223,8 +2254,9 @@ void Workspace::finish_wave_export(std::shared_ptr<WaveExportTask> task) {
     const bool failed = task->state == WaveExportTask::State::failed;
     report(failed ? juce::String(task->error) :
            task->state == WaveExportTask::State::cancelled ? juce::String("Export cancelled") :
-           "Exported " + juce_path(task->path).getFileName() + "  /  " +
-               juce::String(static_cast<double>(task->result.frames) / task->result.sample_rate, 2) + " s", failed);
+           "Exported " + (task->tracks ? juce::String(static_cast<int>(task->tracks->plan.files.size())) + " files to " : juce::String()) +
+               juce_path(task->path).getFileName() + "  /  " +
+               juce::String(static_cast<double>(task->tracks ? task->tracks->frames : task->result.frames) / task->sample_rate, 2) + " s", failed);
 }
 
 void Workspace::cancel_wave_export() {
@@ -2963,6 +2995,14 @@ void Workspace::start_render() {
     const auto& chosen = render_panel->settings;
     const auto range = render_panel->ticks();
     const auto folder = file_path(render_panel->destination_folder());
+    if (chosen.source == RenderSettings::Source::tracks) {
+        const auto path = available_folder(folder, output_file_name(render_panel->file_name().toStdString(), ""));
+        recent.use_folder(RecentFiles::Kind::exports, juce_path(folder));
+        if (const auto task = run_track_export(AtomicFolder::target(path), state.view.project,
+                                               {chosen.sample_rate, range, true, &transport.domain()}, render_panel->track_options()))
+            render_panel->follow(task);
+        return;
+    }
     const auto file_name = output_file_name(render_panel->file_name().toStdString(), ".wav");
     const auto path = chosen.existing == RenderSettings::Existing::number ? available_output(folder, file_name)
         : folder / std::filesystem::path(std::u8string(file_name.begin(), file_name.end()));

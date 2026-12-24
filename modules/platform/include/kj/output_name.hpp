@@ -16,4 +16,11 @@ std::string output_file_name(std::string_view proposed, std::string_view extensi
 // project also count as taken. Never returns an existing file.
 std::filesystem::path available_output(const std::filesystem::path& folder, const std::string& file_name);
 
+// The same for a new folder: "Name", then "Name 2" and so on.
+std::filesystem::path available_folder(const std::filesystem::path& parent, const std::string& name);
+
+// Turns any text into a part of a file name that every supported platform can store, at most this many bytes long and
+// cut between characters. Empty when nothing is left.
+std::string file_name_part(std::string_view text, std::size_t max_bytes);
+
 } // namespace kj
