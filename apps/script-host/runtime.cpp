@@ -194,6 +194,18 @@ int script_randomseed(lua_State* L) {
     return original_seed(L); // Shares the upvalue that holds the generator.
 }
 
+// kj.random(seed): a generator of its own with the interface of math.random.
+int script_random(lua_State* L) {
+    luaL_checknumber(L, 1);
+    lua_pushcfunction(L, luaopen_math); // Every new library table has its own generator.
+    lua_call(L, 0, 1);
+    lua_getfield(L, -1, "randomseed");
+    lua_pushvalue(L, 1);
+    lua_call(L, 1, 0);
+    lua_getfield(L, -1, "random");
+    return 1;
+}
+
 // Values between Lua and KJ
 
 int read_only_error(lua_State* L) { return luaL_error(L, "this table is read-only"); }
@@ -508,9 +520,17 @@ int prepare(lua_State* L) {
     lua_newtable(L);
     push_value(L, reader, true);
     lua_setfield(L, -2, "args");
+    for (auto constants = reader.record(); constants > 0; --constants) {
+        const auto name = reader.text();
+        lua_pushlstring(L, name.data(), name.size());
+        push_value(L, reader, true);
+        lua_rawset(L, -3);
+    }
     const auto seed = reader.integer();
     lua_pushinteger(L, seed);
     lua_setfield(L, -2, "seed");
+    lua_pushcfunction(L, script_random);
+    lua_setfield(L, -2, "random");
     lua_setglobal(L, "kj");
     open_libraries(L, seed);
 

@@ -195,6 +195,7 @@ void write_start(Writer& to, const Start& start) {
     to.integer(protocol_version);
     to.text(start.source);
     to.value(start.args);
+    to.value({start.constants});
     to.integer(start.seed);
     to.boolean(start.check_only);
     for (const auto limit : {start.limits.script_ms, start.limits.total_ms, start.limits.memory_bytes, start.limits.printed_bytes})

@@ -37,6 +37,9 @@ ValueMap timing_position(const Project&, Tick, unsigned sample_rate);
 Value read_project(std::string_view kind, const Project&, const DeviceCatalog&, const ValueMap& fields = {},
                    const std::function<void(const DeviceOperation&)>& admit = {});
 
+// A JSON document as a value. Whole numbers become signed integers.
+Value read_json(std::string_view);
+
 // The JSON of public clients: unsigned values are text, because their numbers are not exact.
 void write_client_json(std::ostream&, const Value&);
 

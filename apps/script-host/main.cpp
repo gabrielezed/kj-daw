@@ -1,6 +1,7 @@
 // kj-script runs one Lua program for KJ and exits. Its input and output are private pipes: it has no arguments, opens
 // no file and prints nothing.
 #include "runtime.hpp"
+#include "sandbox.hpp"
 
 #include <cstdlib>
 #include <exception>
@@ -83,6 +84,7 @@ int main() {
 #elif defined(__linux__)
     prctl(PR_SET_PDEATHSIG, SIGKILL); // Never outlive KJ, not even inside a pattern match that no hook can stop.
 #endif
+    if (!enter_sandbox()) leave(4);
     try {
         send(Writer(FrameKind::ready).take());
         const auto start = next_frame();

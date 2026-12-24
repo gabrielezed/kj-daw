@@ -24,7 +24,7 @@ add_library(kj_lua STATIC ${KJ_LUA_FILES})
 target_include_directories(kj_lua SYSTEM PUBLIC "${KJ_LUA_SOURCE}")
 target_compile_features(kj_lua PUBLIC cxx_std_20)
 
-add_executable(kj-script apps/script-host/main.cpp apps/script-host/runtime.cpp modules/script_protocol/script_frames.cpp)
+add_executable(kj-script apps/script-host/main.cpp apps/script-host/runtime.cpp apps/script-host/sandbox.cpp modules/script_protocol/script_frames.cpp)
 target_include_directories(kj-script PRIVATE modules/script_protocol/include modules/foundation/include)
 target_link_libraries(kj-script PRIVATE kj_lua)
 kj_configure(kj-script)
@@ -39,4 +39,6 @@ if(KJ_SANITIZERS)
     # The parent discards the error stream of the child, so a finding must end the process to be noticed.
     target_compile_options(kj_lua PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
     target_compile_options(kj-script PRIVATE -fno-sanitize-recover=all)
+    # The sanitizer runtime needs far more memory and system calls. These builds test the code, not the sandbox.
+    target_compile_definitions(kj-script PRIVATE KJ_SCRIPT_UNCONFINED=1)
 endif()

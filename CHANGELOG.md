@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- #133: `kj-headless script` runs a Lua program on a project and writes the result to a new file, on Linux for now. Scripts use every operation and query, run in a sandboxed process with time and memory limits, and report the line of an error. `discover-script` writes type annotations for editors ([guide](docs/engineering/scripting.md)).
+
 - #133: agents see in discovery which entity each operation creates, and `kj-headless query PROJECT KIND` answers every project query that the live session has, such as `query Song.kj notes clip=12`. Changing an instrument parameter and removing the instrument in the same batch now works ([ADR-082](docs/decisions/0082-shared-typed-operations-and-queries.md)).
 
 - #111: import a `.vstpreset` file into your presets, or export a preset as one that other hosts read, from the **Presets** button. Agents can ask for the same through MCP, and you confirm each file ([ADR-080](docs/decisions/0080-preset-files.md)).

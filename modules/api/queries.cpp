@@ -442,6 +442,8 @@ Value read_project(std::string_view kind, const Project& project, const DeviceCa
     }
 }
 
+Value read_json(std::string_view text) { return value_of(parse_json(text)); }
+
 void write_client_json(std::ostream& out, const Value& value) {
     struct Writer {
         std::ostream& out;

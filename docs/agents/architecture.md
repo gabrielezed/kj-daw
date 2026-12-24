@@ -18,9 +18,9 @@ An arrow in the table means the row imports the listed dependency. The CMake tar
 | reference_sine, poly_synth, sampler, wave_synth, drive, mix, equalizer, compressor, limiter, multiband, distortion | device_contracts; sampler also signal | Independent production instrument and effect descriptions, validation and processing |
 | application_devices | device_contracts, reference_sine, poly_synth, sampler, wave_synth, drive, mix, equalizer, compressor, limiter, multiband, distortion | Explicit static product catalog |
 | script_protocol | foundation, headers only | Frame codec between KJ and `kj-script`, compiled into both |
-| scripting | script_protocol, foundation, platform, Threads | One script run: process, deadlines, checked calls and result |
-| kj-script (separate process) | pinned Lua, script_protocol sources | Lua state, library allowlist, memory and time limits. No KJ library |
-| headless | api, persistence, media, audio, application_devices | Process composition, arguments and exit status |
+| scripting | script_protocol, api, platform, Threads | Script runs: process, deadlines, checked calls, `kj` binding, report and annotations |
+| kj-script (separate process) | pinned Lua, script_protocol sources | Lua state, library allowlist, memory and time limits, Linux sandbox. No KJ library |
+| headless | api, persistence, media, audio, scripting, application_devices | Process composition, arguments and exit status |
 | vst3_adapter (Windows x64 desktop only) | device_contracts, Windows API and pinned JUCE hosting and cryptography linked at composition | Scanner, local binary admission, stable ABI identities, opaque presets, original editor and retained VST3 processing |
 | desktop (optional) | api, persistence, media, audio, application_devices, JUCE GUI basics and audio devices, platform on Windows, vst3_adapter on Windows x64 | Native lifecycle, examples menu, workspace session host, authorization gateway and transport/device adapters |
 | MCP worker (separate process) | Official Go MCP SDK, x/sys Windows bindings, live protocol 1 | stdio, tools generated from discovery, record encoding, bounded pipe client, private grant and request lifecycle |

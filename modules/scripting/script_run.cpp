@@ -198,6 +198,8 @@ Outcome run_script(const std::filesystem::path& program, const Start& start, con
         if (stop.stop_requested()) return finish(Failure{.code = "script_cancelled", .message = "The script was stopped"});
         if (watchdog.fired() && started) return finish(Failure{.code = "script_time", .message = "The script ran out of time and was ended"});
         return finish(Failure{.code = "script_failed", .message = started ? "The script process ended unexpectedly" : "The script process did not start"});
+    } catch (const RunAborted& aborted) {
+        return finish(aborted.failure);
     } catch (const ProtocolError&) {
         return finish(Failure{.code = "script_failed", .message = "The script process sent an invalid answer"});
     }

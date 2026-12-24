@@ -11,7 +11,9 @@
 #include <kj/combine.hpp>
 #include <kj/project_plan.hpp>
 #include <kj/queries.hpp>
+#include <kj/script_project.hpp>
 #include <kj/rendered_audio.hpp>
+#include <kj/child_process.hpp>
 #include <kj/composition.hpp>
 #include <kj/media_services.hpp>
 #include <kj/asset_media.hpp>
@@ -74,6 +76,9 @@ constexpr auto usage =
     "kj-headless export-midi PROJECT MIDI\n"
     "kj-headless preview PROJECT BATCH [--report]\n"
     "kj-headless apply PROJECT BATCH OUTPUT\n"
+    "kj-headless script PROJECT SCRIPT.lua OUTPUT [--args JSON] [--seed N] [--report]\n"
+    "kj-headless script PROJECT SCRIPT.lua --preview [--args JSON] [--seed N]\n"
+    "kj-headless discover-script\n"
     "kj-headless render PROJECT WAVE [--stereo] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--solo] [--overwrite | --keep-both] [--report [--loudness]]\n"
     "kj-headless render PROJECT FOLDER --stereo --tracks all|ID[,ID...] [--effects before|after|both] [--rate HZ] [--range START_TICK END_TICK | --section NAME] [--format pcm16|pcm24|float32] [--dither] [--tail auto|full|trim|cut] [--silence-db DB] [--keep-both] [--report]\n"
     "kj-headless render-to-audio PROJECT TRACK|GROUP|master [--before-effects] [--range START_TICK END_TICK | --section NAME] [--items ITEM[,ITEM...]] [--cut-tail] [--rate HZ] [--name NAME] [--asset-only] [--mute-original] [--report]\n"
@@ -570,6 +575,57 @@ void listen_to(const std::vector<std::string>& args, const kj::DeviceCatalog& de
     std::cout << "}\n";
 }
 
+// SCRIPT-001: runs a Lua program on a project. The result goes to a new file, or nowhere for a preview.
+int run_script(const std::vector<std::string>& args, const kj::DeviceCatalog& devices) {
+    using namespace kj;
+    script::Request request;
+    const bool preview = args[3] == "--preview";
+    bool report = preview;
+    for (std::size_t i = 4; i < args.size(); ++i) {
+        if (args[i] == "--report") report = true;
+        else if (args[i] == "--args" && i + 1 < args.size()) request.args = read_json(args[++i]);
+        else if (args[i] == "--seed" && i + 1 < args.size()) request.seed = static_cast<std::int64_t>(std::min(number(args[++i]), std::uint64_t{INT64_MAX}));
+        else throw Error(ErrorCode::format, "Usage: script PROJECT SCRIPT.lua OUTPUT|--preview [--args JSON] [--seed N] [--report]");
+    }
+    if (!script::isolation_available()) throw Error(ErrorCode::version, "Scripts cannot run on this system yet, because their isolation is not available");
+    const auto source = path(args[1]), program = path(args[2]);
+    if (!preview && (same_file(source, path(args[3])) || same_file(program, path(args[3]))))
+        throw Error(ErrorCode::invalid, "A script requires a separate output file");
+    std::ifstream file(program, std::ios::binary);
+    if (!file) throw Error(ErrorCode::io, "Cannot open the script");
+    request.source.resize(script::max_source_bytes + 1); // One more, so a longer file is refused and not cut.
+    file.read(request.source.data(), static_cast<std::streamsize>(request.source.size()));
+    request.source.resize(static_cast<std::size_t>(file.gcount()));
+
+    Session session(load_project(source), devices, application_media_services());
+    const auto base = session.snapshot();
+    std::stop_source stop;
+    const auto watcher = watch_interrupt([&] { stop.request_stop(); });
+    const auto result = script::run_on_project(program_beside("kj-script"), base, devices, application_media_services(), request, {}, stop.get_token());
+    const auto& failure = result.outcome.failure;
+    if (!failure && !preview) {
+        if (!result.commands.empty()) (void)session.commit(base.revision, result.commands, {script::max_created, script::max_commands});
+        save_project(path(args[3]), *session.snapshot().project);
+    }
+    if (report) {
+        script::write_report(std::cout, result, base.revision);
+        std::cout << '\n';
+    } else {
+        std::cout << result.outcome.printed;
+        if (!failure) {
+            write_client_json(std::cout, result.outcome.result);
+            std::cout << '\n';
+        }
+    }
+    if (!failure) return 0;
+    std::cerr << failure->code << ": ";
+    if (!failure->operation.empty()) std::cerr << failure->operation << ": ";
+    std::cerr << failure->message;
+    if (failure->line) std::cerr << ", line " << failure->line;
+    std::cerr << '\n';
+    return failure->code == "script_cancelled" ? 130 : 1;
+}
+
 int run(const std::vector<std::string>& args) {
     using namespace kj;
     auto devices = make_application_devices();
@@ -848,6 +904,10 @@ int run(const std::vector<std::string>& args) {
             write_edit_receipt(std::cout, revision, result, false, names);
             std::cout << '\n';
         }
+    } else if (op == "script" && size >= 4) {
+        return run_script(args, devices);
+    } else if (op == "discover-script" && size == 1) {
+        script::write_annotations(std::cout);
     } else if (op == "plan" && (size == 3 || size == 4)) {
         // AGENT-002: the operations that reach the described project; with OUTPUT, one edit that applies them.
         std::ifstream file(path(args[2]), std::ios::binary);

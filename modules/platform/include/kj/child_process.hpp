@@ -29,4 +29,7 @@ private:
     std::unique_ptr<State> state_;
 };
 
+// The absolute path of a program in the folder of this one. `name` has no extension.
+std::filesystem::path program_beside(std::string_view name);
+
 } // namespace kj

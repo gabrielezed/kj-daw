@@ -222,4 +222,18 @@ void ChildProcess::kill() noexcept {}
 
 #endif
 
+std::filesystem::path program_beside(std::string_view name) {
+#ifdef _WIN32
+    std::wstring self(32'768, L'\0'); // The longest path that Windows has.
+    self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
+    if (self.empty()) throw Error(ErrorCode::io, "Could not find the program folder");
+    return std::filesystem::path(self).parent_path() / (std::string(name) + ".exe");
+#elif defined(__linux__)
+    return std::filesystem::read_symlink("/proc/self/exe").parent_path() / name;
+#else
+    static_cast<void>(name);
+    throw Error(ErrorCode::io, "Helper processes are not available on this system");
+#endif
+}
+
 } // namespace kj

@@ -735,6 +735,8 @@ std::vector<OperationInfo> operation_list() {
     return list;
 }
 
+void write_operation_fields(std::ostream& out, const OperationInfo& operation) { write_fields(out, operation.input, operation.name); }
+
 Command read_command(std::string_view operation, const ValueMap& fields) {
     const std::string name(operation);
     const auto op = std::ranges::find(operations, operation, &Operation::name);

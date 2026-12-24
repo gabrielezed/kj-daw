@@ -13,7 +13,7 @@
 // child as hostile: every read checks types, sizes and nesting.
 namespace kj::script {
 
-inline constexpr std::int64_t protocol_version = 1;
+inline constexpr std::int64_t protocol_version = 2;
 
 enum class FrameKind : std::uint8_t {
     ready = 1, // Child: the process started. Empty.
@@ -111,6 +111,7 @@ struct Limits {
 struct Start {
     std::string source;
     Value args;
+    Record constants; // Further fields of `kj`, such as the ticks of a quarter note.
     std::int64_t seed{};
     bool check_only{};                  // Compile without running.
     Limits limits;

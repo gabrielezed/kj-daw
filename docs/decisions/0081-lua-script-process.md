@@ -15,7 +15,7 @@ Status: accepted by the owner with the [specification](../specifications/12-scri
 
 **Alternatives.** Luau, Lua 5.4 and an in-process runtime are compared in the specification. Compiling Lua as C uses `longjmp`, which skips C++ destructors.
 
-**Consequences.** Every build needs git, for the patches, and fetches Lua when it configures for the first time. Each run costs a process start. A second thread exists during a run, asleep until a deadline. The system sandbox is still missing: the Linux filter comes with S3 and the Windows AppContainer with S4. **Until then no KJ client may run a script.**
+**Consequences.** Every build needs git, for the patches, and fetches Lua when it configures for the first time. Each run costs a process start. A second thread exists during a run, asleep until a deadline. The system sandbox came later: the Linux filter with S3 ([ADR-083](0083-script-binding-and-linux-sandbox.md)), the Windows AppContainer with S4. **No client runs a script without it.**
 
 **Patches left out.** `9c85631e` and `1ef81bdd` repair table code that 5.5.1 does not have, and `4510575c` matters only with it. `84f4a376` and `750892d8` concern the C89 number reader, and `564aab76` the `io` library, which KJ does not compile. The upstream bug page could not be opened from the build container, so the selection follows the commit history of the official repository up to December 16, 2026.
 

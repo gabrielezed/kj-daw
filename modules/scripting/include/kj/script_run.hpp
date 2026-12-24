@@ -18,6 +18,9 @@ inline constexpr Limits max_limits{.script_ms = 60'000, .total_ms = 120'000};
 // After a deadline the script still has this long to end by itself and report its line.
 inline constexpr std::chrono::milliseconds kill_grace{250};
 
+// Thrown by a handler to end the run at once. The script cannot catch it.
+struct RunAborted { Failure failure; };
+
 // Answers one call. Every argument comes from a hostile process and needs a full check. A kj::Error becomes an error
 // that the script can catch.
 using Answer = std::variant<List, Failure>;

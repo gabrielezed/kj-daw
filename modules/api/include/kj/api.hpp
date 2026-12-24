@@ -44,6 +44,8 @@ std::vector<Command> read_batch(std::istream& stream);
 // entity whose ID is the main result, such as "clip" for a field of type clipId, or empty.
 struct OperationInfo { std::string_view name, input, creates; };
 std::vector<OperationInfo> operation_list();
+// Its fields as discovery describes them: a JSON list with types, units and bounds.
+void write_operation_fields(std::ostream&, const OperationInfo&);
 // The same operation from typed fields, for clients without text records. Whole floats count as integers, flags are
 // booleans or 0 and 1, notes and automation points are rows by position or by name, and a device value is a number in the
 // unit of its parameter, a boolean or text such as "120hz". Missing, unknown and mistyped fields are errors with a fault.
