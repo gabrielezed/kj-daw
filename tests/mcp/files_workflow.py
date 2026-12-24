@@ -95,6 +95,28 @@ async def run(args):
             base = (await tool("redo", base=undone["revision"]))["revision"]
             assert (await tool("query", kind="markers", base=base))["items"] == [section]
 
+            # ADR-073: Solo is for listening. It moves no revision or undo step, so pages and later edits keep their base.
+            first = await tool("query", kind="production", base=base, limit=1)
+            listened = first["items"][0]["id"]
+            solo = await tool("commit_transaction", base=base, operations=[op("tracks.set-solo", track=listened, solo=1)])
+            assert solo["revision"] == base and not solo["changed"] and solo["soloChanged"], solo
+            assert (await tool("query", kind="production", base=base, limit=1))["items"][0]["mixer"]["solo"] is True
+            assert (await tool_status(client))["soloTracks"] == [listened]
+            unsolo = await tool("commit_transaction", base=base, operations=[op("tracks.set-solo", track=listened, solo=0)])
+            assert unsolo["revision"] == base and (await tool_status(client))["soloTracks"] == [], unsolo
+
+            # A refused base says what changed after it, and the same list can be read on its own.
+            muted = await tool("commit_transaction", base=base, operations=[op("tracks.set-mute", track=listened, mute=1)])
+            moved = {"entity": f"track:{listened}", "kind": "track", "change": "changed",
+                     "fields": {"mute": {"before": False, "after": True}}}
+            stale = await tool("query", kind="tracks", base=base, error="conflict")
+            changes = stale["error"]["details"]["changes"]
+            assert changes["since"] == base and changes["revision"] == muted["revision"] and changes["changes"] == [moved], changes
+            assert await tool("query", kind="changes", since=base) == changes
+            unknown = await tool("query", kind="changes", since="999")
+            assert unknown["available"] is False and "changes" not in unknown, unknown
+            base = (await tool("undo", base=muted["revision"]))["revision"]
+
             # Render and analysis by name match the explicit ticks.
             whole = await tool("render_audio", base=base, profile="production-stereo")
             by_name = await tool("render_audio", base=base, profile="production-stereo", section="Drop A")
