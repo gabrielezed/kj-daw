@@ -184,6 +184,59 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
         }
         theme.apply(dark);
         close_fx_editor();
+
+        // MIX-008 (#192): the distortion panel, with a drive that follows the sound.
+        state.commit({RemoveInsert{track.value, limiter}, AddInsert{track.value, "kj.distortion", 0}});
+        const auto distortion = state.view.project->tracks.front().inserts.back().id;
+        ready();
+        show_fx_editor(track.value, distortion);
+        require(fx_controls != nullptr, "The distortion editor did not open");
+        auto& third = *fx_controls;
+        require(control<juce::Component>(third, "Distortion panel") != nullptr, "The distortion has no dedicated panel");
+        for (const auto& parameter : state.devices.processor_effect("kj.distortion")->parameters) {
+            auto* found = control<juce::Component>(third, juce::String(std::string(parameter.label)));
+            require(found && found->isVisible() && found->getWidth() >= 24 && found->getHeight() >= 20 &&
+                        third.getLocalBounds().contains(third.getLocalArea(found->getParentComponent(), found->getBounds())),
+                    "A distortion parameter has no control: " + std::string(parameter.id));
+        }
+        transport.seek({});
+        play(20);
+        const auto even = play(100);
+        auto* louder = control<DeviceKnob>(third, "Output Level");
+        const auto untouched = state.view.revision;
+        require(louder != nullptr, "The output knob is missing");
+        louder->onDragStart();
+        louder->setValue(-12, juce::sendNotificationSync);
+        play(20);
+        const auto lowered = play(100);
+        require(lowered < even * 0.4f && state.view.revision == untouched, "An output drag was not heard before its release");
+        louder->onDragEnd();
+        ready();
+        require(state.view.revision == untouched + 1, "An output drag did not make one revision");
+        dispatch(undo);
+        refresh_fx();
+        ready();
+        auto* changed = control<LampButton>(third, "Listen to difference");
+        auto* heard_key = control<LampButton>(third, "Listen to key");
+        require(changed && heard_key && louder->getValue() == 0, "Undo did not refresh the distortion panel");
+        changed->onClick();
+        heard_key->onClick();
+        require(heard_key->getToggleState() && !changed->getToggleState(), "Two listening lamps of the distortion are lit");
+        heard_key->onClick();
+        require(!heard_key->getToggleState() && state.view.revision == untouched + 2, "Listening changed the project");
+        state.commit({SetInsertParameter{track.value, distortion, "drive", 18.0}, SetInsertParameter{track.value, distortion, "bias", 25.0},
+                      SetInsertParameter{track.value, distortion, "low-split", 120.0}, SetInsertParameter{track.value, distortion, "react", 15.0}});
+        refresh_fx();
+        ready();
+        transport.seek({});
+        play(170);
+        for (const bool darker : {false, true}) {
+            theme.apply(darker);
+            third.sendLookAndFeelChange();
+            capture(darker ? "distortion-dark" : "distortion-light", 2, third);
+        }
+        theme.apply(dark);
+        close_fx_editor();
         transport.stop();
         std::cout << "PASS live effect panel\n";
         return true;
