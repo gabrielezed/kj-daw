@@ -31,6 +31,10 @@ The crest factor of the key over 200 ms sets a factor from 0.25 (single peaks) t
 
 Readings: `input`, `key`, `reduction-left`, `reduction-right`, `output`. Listening controls: `listen` (Output, Difference, Key, Input) and `equal-loudness`. See [ADR-067](../decisions/0067-effects-edited-in-place.md). The query `static-curve` returns output level and reduction at rest for an input level.
 
+## Desktop panel
+
+`providers/native/compressor/panel/` ([ADR-068](../decisions/0068-dedicated-device-panels.md)): five seconds of input, output and reduction on one dB scale, the static curve with the place of the key level, meters with the peak of the last second, and the listening lamps. The outer ring of the threshold shows the key level. Closing the window ends listening.
+
 ## Older projects
 
 Schemas 1 and 2 open with `threshold`, `ratio`, `attack`, `release` and `makeup` unchanged, a hard knee and automatic release off. They may sound slightly different, because the reduction is now smoothed in decibels.

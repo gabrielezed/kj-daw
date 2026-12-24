@@ -797,6 +797,7 @@ void Workspace::change_theme() {
     assets.apply_theme();
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
     sendLookAndFeelChange();
+    if (fx_editor_window) fx_editor_window->sendLookAndFeelChange();
     if (render_panel) render_panel->apply_theme();
     repaint();
 }
@@ -964,6 +965,7 @@ void Workspace::timerCallback() {
     update_export_progress();
     refresh_render();
     if (mixer.isVisible()) mixer.tick(transport);
+    show_fx_readings();
 #ifdef _WIN32
     live.tick();
     update_notifications();
@@ -2317,6 +2319,26 @@ void Workspace::show_fx_key() {
     fx_controls->show_key(std::move(sources), slot->key);
 }
 
+void Workspace::show_fx_readings() {
+    if (!fx_controls) return;
+    for (const auto& lane : transport.effect_lanes()) {
+        const auto* feed = lane->owner == fx_owner && lane->slot == fx_slot && lane->instance ? lane->instance->readings() : nullptr;
+        if (!feed) continue;
+        const auto end = feed->written();
+        if (fx_measured.lock() != lane) {
+            fx_measured = lane;
+            fx_measured_entry = end;
+        }
+        std::vector<ReadingFeed::Values> entries;
+        const auto first = std::max(fx_measured_entry, end - std::min<std::uint64_t>(end, ReadingFeed::depth));
+        for (auto entry = first; entry < end; ++entry)
+            if (const auto values = feed->read(entry)) entries.push_back(*values);
+        fx_measured_entry = end;
+        if (!entries.empty()) fx_controls->measured(entries);
+        return;
+    }
+}
+
 EditorSession Workspace::descriptor_editor(
     const InstrumentProvider& provider, const DeviceState& device, std::uint64_t channel, SlotId slot, std::uint64_t window_id) {
     auto guard = juce::Component::SafePointer<Workspace>(this);
@@ -2344,7 +2366,13 @@ EditorSession Workspace::descriptor_editor(
             }
             catch (const std::exception& e) { guard->report(e.what()); }
             guard->show_fx_key(); // The committed key again when the edit was refused.
-        });
+        },
+        device_panels,
+        [guard, channel, slot, &provider](std::string_view id, const ParameterValue& value) {
+            const auto control = std::ranges::find(provider.listening, id, &ParameterDescriptor::id);
+            if (guard && control != provider.listening.end()) guard->transport.listen(channel, slot, *control, value);
+        },
+        [guard, channel, slot] { return guard ? guard->transport.listening(channel, slot) : std::vector<DeviceParameter>{}; });
     editor->show(device);
     editor->hear = [guard, channel, slot](std::string_view parameter, const ParameterValue* value) {
         if (!guard) return;
@@ -2367,6 +2395,7 @@ EditorSession Workspace::descriptor_editor(
     auto window = std::make_unique<DeviceWindow>(juce::String(std::string(provider.name)), [guard, window_id] {
         if (guard && guard->fx_editor_id == window_id) guard->close_fx_editor();
     }, false);
+    window->setLookAndFeel(&theme); // A window of its own does not inherit it from the workspace.
     window->setContentOwned(editor.release(), true);
     window->centreAroundComponent(this, window->getWidth(), window->getHeight());
     fx_editor_window = std::move(window);
@@ -2418,7 +2447,13 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
 }
 
 void Workspace::close_fx_editor() {
-    if (fx_controls) fx_controls->abandon_drag();
+    if (fx_controls) {
+        fx_controls->abandon_drag();
+        // What only the editor shows ends with it. Otherwise a track could stay on its key signal without a visible reason.
+        if (const auto* slot = find_insert(fx_owner, fx_slot))
+            if (const auto* provider = state.devices.processor_effect(slot->type))
+                for (const auto& control : provider->listening) transport.listen(fx_owner, fx_slot, control, control.initial);
+    }
     ++fx_editor_id;
     transport.effect_tap().slot.store(0);
     transport.effect_tap().clear();

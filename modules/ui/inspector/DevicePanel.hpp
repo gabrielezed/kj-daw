@@ -15,6 +15,11 @@ struct DevicePanelHost {
     std::function<juce::Component&(std::string_view parameter, ControlLook)> control;
     // Runs operations of the device in one commit and undo step.
     std::function<void(std::vector<DeviceInvocation>)> invoke;
+    // For effects (ADR-067). The picker of the key channel, or null. It belongs to the editor.
+    juce::Component* key{};
+    // Sets a declared listening control of the running effect, and returns those that differ from their defaults.
+    std::function<void(std::string_view control, const ParameterValue&)> listen{};
+    std::function<std::vector<DeviceParameter>()> listening{};
 };
 
 // The dedicated editor of a device type. It reads the public state and changes it only through its host, so everything
@@ -25,6 +30,9 @@ public:
     virtual void show(const DeviceState& state) = 0;
     // A value that is heard but not committed, while its control moves. `show` follows when the movement ends.
     virtual void hear(std::string_view parameter, const ParameterValue& value) = 0;
+    // What a running effect measured since the last call, oldest first, one entry every 10 ms in the order of its reading
+    // descriptors. Called while the panel is open and new entries exist.
+    virtual void measured(std::span<const ReadingFeed::Values>) {}
 };
 
 // Dedicated panels by device type. The desktop composition root fills it. A type without one keeps the generic editor.
