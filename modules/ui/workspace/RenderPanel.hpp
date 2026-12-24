@@ -282,6 +282,9 @@ public:
         progress.setColour(juce::ProgressBar::foregroundColourId, theme.colors.accent);
         progress.setColour(juce::ProgressBar::backgroundColourId, theme.colors.backdrop);
         tracks.apply_theme();
+        // Boxes and fields copy their colours from the look and feel, and the panel can change theme while it is open.
+        sendLookAndFeelChange();
+        name.applyColourToAllText(theme.colors.ink);
         repaint();
     }
 
