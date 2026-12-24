@@ -24,6 +24,7 @@ std::span<const ParameterDescriptor> parameters();
 
 enum Reading : std::size_t { read_level, read_cut, read_boost, per_band, read_input = bands * per_band, read_output, read_count };
 std::span<const ReadingDescriptor> readings();
+std::span<const SignalDescriptor> signals(); // The sound before and after the bands.
 
 enum Listening : std::size_t { listen_difference, listen_solo, listen_key, listen_equal, listen_count };
 std::span<const ParameterDescriptor> listening();

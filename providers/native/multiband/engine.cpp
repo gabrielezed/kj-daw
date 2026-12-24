@@ -1,5 +1,7 @@
 #include "parameters.hpp"
 
+#include "../dsp/moving_filter.hpp"
+
 #include <array>
 #include <atomic>
 #include <memory>
@@ -211,6 +213,7 @@ public:
     void deactivate() noexcept override {}
     DeviceState capture() const override { return state_; }
     const ReadingFeed* readings() const noexcept override { return feed_.get(); }
+    const SignalFeed* signals() const noexcept override { return signals_.get(); }
 
     bool deliver(std::string_view id, ParameterValue value) override {
         const auto x = number(value);
@@ -286,15 +289,7 @@ private:
             for (auto& lane : lanes) lane.clear();
         }
     };
-    // Values that a tick computes once and the samples follow in a straight line.
-    struct Smooth {
-        double value{}, step{};
-        void aim(double goal, bool now) noexcept {
-            if (now || std::abs(goal - value) < 1e-9) { value = goal; step = 0; }
-            else step = (goal - value) / static_cast<double>(tick_frames);
-        }
-        double next() noexcept { return value += step; }
-    };
+    using Smooth = dsp::Smooth<tick_frames>;
     struct Mixing { Smooth gain, output, difference, key, solo; };
 
     double now_of(std::size_t band, Field field) const noexcept { return now_[at(band, field)]; }
@@ -422,12 +417,16 @@ private:
     void run(std::span<float> left, std::span<float> right, std::span<const float> key_left, std::span<const float> key_right) noexcept {
         const auto frames = left.size();
         Line own, external, sound, dry, heard{};
+        std::array<std::array<float, tick_frames>, 4> shown;
         const auto clean = [](float x) { return std::isfinite(x) ? std::clamp(static_cast<double>(x), -loudest, loudest) : 0.; };
         for (std::size_t i = 0; i < frames; ++i) {
             // One broken sample must not silence the track for good.
             own[i] = {clean(left[i]), clean(right[i])};
             meters_[read_input] = std::max(meters_[read_input], static_cast<float>(std::max(std::abs(own[i][0]), std::abs(own[i][1]))));
-            for (std::size_t c = 0; c < 2; ++c) sound[i][c] = dry[i][c] = dry_[c].push(static_cast<float>(own[i][c]));
+            for (std::size_t c = 0; c < 2; ++c) {
+                shown[c][i] = dry_[c].push(static_cast<float>(own[i][c]));
+                sound[i][c] = dry[i][c] = shown[c][i];
+            }
             tones_[0].push(own[i][0], own[i][1]);
             if (external_) {
                 external[i] = {clean(key_left[i]), clean(key_right[i])};
@@ -454,6 +453,12 @@ private:
                 for (std::size_t i = 0; i < order_ / 2; ++i) side[i].run(samples);
             if (split) for (auto& x : samples) x = {x[0] + x[1], x[0] - x[1]};
         }
+        const auto gain = smooth_.gain.value;
+        for (std::size_t i = 0; i < frames; ++i)
+            for (std::size_t c = 0; c < 2; ++c) shown[2 + c][i] = static_cast<float>(sound[i][c] * gain);
+        std::array<std::span<const float>, 4> channels;
+        for (std::size_t c = 0; c < 4; ++c) channels[c] = std::span<const float>(shown[c]).first(frames);
+        signals_->publish(channels, frames);
         finish(left, right, std::span<const Pair>(dry).first(frames), std::span(sound).first(frames), std::span<const Pair>(heard).first(frames));
     }
 
@@ -580,6 +585,7 @@ private:
     std::size_t heard_key_{};
     std::unique_ptr<ReadingFeed> feed_{std::make_unique<ReadingFeed>()};
     std::array<float, read_count> meters_{};
+    std::unique_ptr<SignalFeed> signals_{std::make_unique<SignalFeed>(multiband_detail::signals().size(), rate_)};
 
     std::array<std::atomic<double>, count> wanted_{};
     std::atomic<std::uint64_t> changes_{};

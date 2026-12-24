@@ -74,7 +74,12 @@ struct ProcessorLane : ProcessorLease {
     struct AutomationRange { std::string parameter; ParameterScale scale; double minimum, maximum; };
     std::vector<AutomationRange> automation_ranges{}; // Only parameters with a scale.
     unsigned schema{};
-    int (*migrate_automation)(unsigned, std::string_view, int){};
+    int (*migrate_automation)(const DeviceState&, std::string_view, int){};
+    std::string_view (*migrate_parameter)(const DeviceState&, std::string_view){};
+    // The parameter that a lane written against `written` drives now.
+    std::string_view parameter_of(const DeviceState& written, std::string_view parameter) const {
+        return written.schema != schema && migrate_parameter ? migrate_parameter(written, parameter) : parameter;
+    }
     std::uint64_t owner{};
     SlotId slot{}; // Zero is the track instrument.
     std::shared_ptr<LiveHealth> monitor;

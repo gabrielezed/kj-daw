@@ -125,6 +125,9 @@ constexpr std::array<ParameterDescriptor, listen_count> listening_controls{
     choice("key", "Hear the Key", solos, 0, "Hear what the detector of one band hears."),
     toggle("equal-loudness", "Equal Loudness", false, "Plays the result as loud as the input, for a fair comparison.")};
 
+constexpr SignalDescriptor heard[]{{"input", "Input", "The sound before the bands, at the time of the output."},
+                                  {"output", "Output", "The sound after the bands and the output gain, without listening controls."}};
+
 // --- Operations -------------------------------------------------------------------------------------------------------
 
 using Values = std::array<double, count>;
@@ -286,6 +289,7 @@ constexpr std::array declared{
 
 std::span<const ParameterDescriptor> parameters() { return table().parameters; }
 std::span<const ReadingDescriptor> readings() { return table().readings; }
+std::span<const SignalDescriptor> signals() { return heard; }
 std::span<const ParameterDescriptor> listening() { return listening_controls; }
 std::span<const DeviceOperation> operations() { return declared; }
 
@@ -331,6 +335,7 @@ InstrumentProvider multiband() {
     provider.key_input = provider.in_place_changes = provider.timed_parameters = true;
     provider.listening = multiband_detail::listening();
     provider.readings = multiband_detail::readings();
+    provider.signals = multiband_detail::signals();
     return provider;
 }
 } // namespace kj::native

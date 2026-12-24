@@ -2,6 +2,7 @@
 #include <kj/native/compressor.hpp>
 #include <kj/native/distortion.hpp>
 #include <kj/native/drive.hpp>
+#include <kj/native/equalizer.hpp>
 #include <kj/native/limiter.hpp>
 #include <kj/native/mix.hpp>
 #include <kj/native/multiband.hpp>

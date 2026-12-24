@@ -711,8 +711,9 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     }
     compensate(mix, pool);
     // Processor parameters follow the arrangement position their stage hears.
-    const auto drive = [&](std::vector<ParameterAutomation>& into, ProcessorLane& device, std::string_view parameter,
-                           const Automation& lane, unsigned schema) -> ParameterAutomation& {
+    const auto drive = [&](std::vector<ParameterAutomation>& into, ProcessorLane& device, std::string_view written,
+                           const Automation& lane, const DeviceState& state) -> ParameterAutomation& {
+        const auto parameter = device.parameter_of(state, written);
         ParameterAutomation driven{&device, std::string(parameter), resolve_curve(plan, lane)};
         const auto range = std::ranges::find(device.automation_ranges, parameter, &ProcessorLane::AutomationRange::parameter);
         if (range == device.automation_ranges.end()) {
@@ -722,9 +723,9 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             driven.minimum = range->minimum;
             driven.maximum = range->maximum;
             // A project that was never opened in a session may still hold an older schema.
-            const auto older = schema != device.schema && device.migrate_automation;
+            const auto older = state.schema != device.schema && device.migrate_automation;
             for (std::size_t i = 0; i < lane.points.size(); ++i) {
-                const auto value = older ? device.migrate_automation(schema, parameter, lane.points[i].value) : lane.points[i].value;
+                const auto value = older ? device.migrate_automation(state, written, lane.points[i].value) : lane.points[i].value;
                 driven.curve.values[i] = static_cast<float>(scale_position(range->scale, range->minimum, range->maximum,
                                                                            static_cast<double>(value) / automation_units));
             }
@@ -741,11 +742,11 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             });
             if (stage == stages.end()) continue; // Bypassed or unavailable.
             const auto insert = std::ranges::find(inserts, lane.slot, &Insert::id);
-            const auto schema = insert == inserts.end() ? stage->lane->schema : insert->state.schema;
+            if (insert == inserts.end()) continue;
             const auto& timed = stage->lane->timed_parameters;
-            if (timed.empty()) drive(mix.parameters, *stage->lane, lane.parameter, lane, schema).upstream = stage->upstream;
-            else if (const auto found = std::ranges::find(timed, lane.parameter); found != timed.end())
-                drive(mix.points, *stage->lane, lane.parameter, lane, schema).index = static_cast<unsigned>(found - timed.begin());
+            if (timed.empty()) drive(mix.parameters, *stage->lane, lane.parameter, lane, insert->state).upstream = stage->upstream;
+            else if (const auto found = std::ranges::find(timed, stage->lane->parameter_of(insert->state, lane.parameter)); found != timed.end())
+                drive(mix.points, *stage->lane, lane.parameter, lane, insert->state).index = static_cast<unsigned>(found - timed.begin());
         }
         std::ranges::sort(std::span(mix.points).subspan(first), {}, [](const ParameterAutomation& driven) {
             return std::pair(driven.lane->slot.value, driven.index);
@@ -760,9 +761,9 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         for (const auto& lane : track->automation) {
             const auto id = instrument_parameter(lane);
             if (id.empty()) continue;
-            if (timed.empty()) drive(mix.parameters, *item.lane, id, lane, track->instrument.schema).ahead = item.lane->latency;
-            else if (const auto found = std::ranges::find(timed, id); found != timed.end())
-                drive(mix.points, *item.lane, id, lane, track->instrument.schema).index = static_cast<unsigned>(found - timed.begin());
+            if (timed.empty()) drive(mix.parameters, *item.lane, id, lane, track->instrument).ahead = item.lane->latency;
+            else if (const auto found = std::ranges::find(timed, item.lane->parameter_of(track->instrument, id)); found != timed.end())
+                drive(mix.points, *item.lane, id, lane, track->instrument).index = static_cast<unsigned>(found - timed.begin());
         }
         std::ranges::sort(std::span(mix.points).subspan(first), {}, &ParameterAutomation::index);
     }
