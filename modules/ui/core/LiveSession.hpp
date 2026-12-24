@@ -174,6 +174,8 @@ private:
     void advance_file();
     void drop_requests_for(const std::string& owner);
     void drop_requests();
+    // A refused base also says what changed after it, so the client can keep what is still true (ADR-073).
+    juce::var refusal(const Request& request, const Error& error) const;
     void cancel_export();
     // Records the outcome of an export that the workspace finished.
     void advance_export();

@@ -979,7 +979,6 @@ private:
             if (use({"gain"})) step(key, "tracks.set-gain", {number("track", *id), number("gain", value("gain"))});
             if (use({"pan"})) step(key, "tracks.set-pan", {number("track", *id), number("pan", value("pan"))});
             if (use({"mute"})) step(key, "tracks.set-mute", {number("track", *id), flag("mute", value("mute"))});
-            if (use({"solo"})) step(key, "tracks.set-solo", {number("track", *id), flag("solo", value("solo"))});
             if (use({"parent"})) {
                 const auto parent = mapped("track", value("parent"));
                 if (parent) step(key, "tracks.set-parent", {number("track", *id), number("parent", *parent)});

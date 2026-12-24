@@ -253,8 +253,8 @@ void validate_wave_options(const WaveExportOptions& options, bool production_ste
     if (options.silence_db < wave_silence_min_db || options.silence_db > wave_silence_max_db)
         throw Error(ErrorCode::invalid, "The silence threshold must lie between " + std::to_string(wave_silence_min_db) +
                     " and " + std::to_string(wave_silence_max_db) + " dBFS");
-    if (!production_stereo && (options.samples != WaveSamples::pcm16 || options.dither || options.tail != WaveTail::automatic))
-        throw Error(ErrorCode::invalid, "Sample format, dither and tail options require a stereo render");
+    if (!production_stereo && (options.samples != WaveSamples::pcm16 || options.dither || options.tail != WaveTail::automatic || options.solo))
+        throw Error(ErrorCode::invalid, "Sample format, dither, tail and Solo options require a stereo render");
 }
 
 std::string describe_wave_options(const WaveExportOptions& options) {
@@ -264,6 +264,7 @@ std::string describe_wave_options(const WaveExportOptions& options) {
     if (options.tail == WaveTail::full) text += ", with its full tail";
     if (options.tail == WaveTail::trim) text += ", stops when silent (" + std::to_string(options.silence_db) + " dBFS)";
     if (options.tail == WaveTail::cut) text += ", cut at the end";
+    if (options.solo) text += ", only what Solo leaves audible";
     return text;
 }
 
@@ -303,11 +304,14 @@ WaveDestination select_wave_destination(const fs::path& path, const fs::path& so
     return WaveDestination{std::make_shared<const OutputDestination>(std::move(destination))};
 }
 
-WaveExportResult export_wave(const Project& project, const RenderConfig& config, const DeviceCatalog& devices,
+WaveExportResult export_wave(const Project& source, const RenderConfig& config, const DeviceCatalog& devices,
                              const WaveDestination& target, bool replace, ExportControl& control,
                              const std::function<void(ExportProgress)>& progress, ExportBuffering buffering,
                              const WaveExportOptions& options) {
     validate_wave_options(options, config.production_stereo);
+    std::optional<Project> whole;
+    if (!options.solo && any_solo(source)) whole = without_solo(source);
+    const auto& project = whole ? *whole : source;
     if (buffering.block_frames == 0 || buffering.block_frames > playback_block ||
         buffering.wave_buffer_bytes < 2 || buffering.wave_buffer_bytes > wave_buffer_bytes ||
         buffering.wave_buffer_bytes % 2 != 0)

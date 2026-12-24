@@ -38,7 +38,7 @@ enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
     discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
-    timing_position, device_describe, device_query, selection, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
+    timing_position, device_describe, device_query, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, files_status, files_cancel,
     runtime_discover, transport_status, device_status,
@@ -112,6 +112,8 @@ inline constexpr struct MethodInfo {
     // read audio also require audio.analyze.
     {"devices.query", "project.read", "revision channelId slotId \"operation\" \"arguments\"", "device_operation"},
     {"ui.selection.get", "project.read", "", "selection"},
+    // ADR-073: which entities and fields changed after a revision that the client read.
+    {"project.changes", "project.read", "since offset limit", "changes"},
     // ADR-059: the operations that reach a described project, and one edit that applies them.
     {"project.plan", "project.write", "baseRevision + KJ-PLAN document"},
     {"transaction.preview", "project.write", "baseRevision + KJ-EDIT batch"},
@@ -130,7 +132,7 @@ inline constexpr struct MethodInfo {
     {"project.save", "project.save", "baseRevision"},
     {"project.save-as", "project.save", "baseRevision \"name\""},
     // ADR-061: the choices of the Render window, in this order and each optional.
-    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim]"},
+    {"export.wav", "audio.export", "baseRevision \"name\" sampleRateHz full|ticks|section [startTick endTick | \"section\"] [pcm16|pcm24|float32] [dither] [auto|full|trim|cut] [silenceDb with trim] [solo]"},
     {"files.status", "authorized", "requestId"},
     {"files.cancel", "authorized", "requestId"},
     {"runtime.discover", "authorized", ""},
@@ -265,6 +267,7 @@ inline juce::Array<var> method_fields(Method method) {
     case request_scopes: return {field("label", "string"), field("scopes", "csv")};
     case timing_position: return {revision, field("tick", "tick"), field("sampleRateHz", "integer")};
     case device_describe: return {revision, field("type", "string"), offset, limit, field("filter", "string", true)};
+    case changes: return {field("since", "revision"), offset, limit};
     case device_query: return {revision, field("channelId", "id"), field("slotId", "id"),
         field("operation", "string"), field("arguments", "string")};
     case plan_document: return {base, field("description", "document")};
@@ -309,7 +312,7 @@ inline juce::Array<var> method_fields(Method method) {
         silence.getDynamicObject()->setProperty("maximum", wave_silence_max_db);
         return {base, name, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
             field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true),
-            samples, field("dither", "flag", true), tail, silence};
+            samples, field("dither", "flag", true), tail, silence, field("solo", "flag", true)};
     }
     case files_status: case files_cancel: return {field("requestId", "digest")};
     case assets_import_status: case assets_import_cancel: return {field("importId", "digest")};

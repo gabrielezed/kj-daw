@@ -79,6 +79,7 @@ class Mixer final : public juce::Component {
             instrument.onClick = [this] { if (mixer.edit_instrument) mixer.edit_instrument(id); };
             mute.setClickingTogglesState(true);
             solo.setClickingTogglesState(true);
+            solo.setTooltip("Hear only the soloed tracks. For listening: no undo step, and exports ignore it unless you ask");
             mute.onClick = [this] { mixer.commit(SetTrackMute{id, mute.getToggleState()}, mixer.state.view.revision); };
             solo.onClick = [this] { mixer.commit(SetTrackSolo{id, solo.getToggleState()}, mixer.state.view.revision); };
             for (juce::Component* control : std::array<juce::Component*, 4>{&instrument, &pan, &mute, &solo})

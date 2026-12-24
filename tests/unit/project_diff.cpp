@@ -93,7 +93,6 @@ TEST_CASE("Project diff sees every modeled field", "[unit]") {
         [](Project& p) { p.tracks[0].mix.gain = -300; },
         [](Project& p) { p.tracks[0].mix.pan = 100; },
         [](Project& p) { p.tracks[0].mix.mute = true; },
-        [](Project& p) { p.tracks[0].mix.solo = true; },
         [](Project& p) { p.tracks[0].output = {8}; },
         [](Project& p) { p.tracks[0].send = {8}; },
         [](Project& p) { p.tracks[0].send_gain = -600; },
@@ -151,4 +150,37 @@ TEST_CASE("Project diff sees every modeled field", "[unit]") {
         INFO("edit " << i);
         CHECK_FALSE(diff_projects(a, b).changes.empty());
     }
+}
+
+TEST_CASE("Solo is no difference between two projects", "[unit]") {
+    Project before{"Song", 120'000, 1, {}};
+    before.tracks.emplace_back().id = {1};
+    auto after = before;
+    after.tracks[0].mix.solo = true;
+    CHECK(diff_projects(before, after).changes.empty());
+}
+
+TEST_CASE("Revision changes are paged and bounded", "[contract]") {
+    Project before{"Song", 120'000, 1, {}};
+    for (std::uint64_t id = 1; id <= 3; ++id) {
+        auto& track = before.tracks.emplace_back();
+        track.id = {id};
+        track.name = "Track";
+    }
+    auto after = before;
+    after.tracks[0].mix.mute = true;
+    after.tracks[1].mix = {-300, 100, true};
+    after.tracks[2].name = "Bass";
+    const auto text = [&](const Project* from, DiffPage page) {
+        std::ostringstream out;
+        write_revision_changes(out, 4, 7, from, after, page);
+        return out.str();
+    };
+    CHECK(text(&before, {0, 2, 1}) ==
+          R"({"since":"4","revision":"7","available":true,"changeCount":3,"summary":{"track":{"added":0,"removed":0,"changed":3}},"changes":[)"
+          R"({"entity":"track:1","kind":"track","change":"changed","fields":{"mute":{"before":false,"after":true}}},)"
+          R"({"entity":"track:2","kind":"track","change":"changed","fields":{"gain":{"before":0,"after":-300}},"omittedFields":2}],"nextOffset":2})");
+    CHECK(text(&before, {2, 2, 8}).ends_with(R"("fields":{"name":{"before":"Track","after":"Bass"}}}],"nextOffset":null})"));
+    CHECK_THROWS_AS(text(&before, {4, 2, 8}), Error);
+    CHECK(text(nullptr, {0, 2, 8}).starts_with(R"({"since":"4","revision":"7","available":false,"reason":)"));
 }
