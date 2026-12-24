@@ -102,6 +102,10 @@ Status is compact. Describe/result includes provenance and measurements only whe
 
 Submission uses a shared increasing request-ID sequence across render and analysis, distinct from write and transport sequences. An exact replay of the latest submission returns the same admission receipt. Changed or older IDs return `duplicate_request`. Poll the job for current status. The MCP adapter never automatically resubmits after an uncertain receipt. List retained jobs first, then inspect or release them. An expired or released job is never recreated by replay.
 
+## Audio kept in the project
+
+`bounce.submit` turns a channel into an asset instead of a temporary render ([ADR-075](../decisions/0075-render-to-audio.md), [fields](live-protocol.md#queries-and-transactions)). `kj-headless render-to-audio PROJECT TRACK|GROUP|master` does the same on a saved project with native devices and saves it. `--report` prints the asset, track, item, length, tail and peak.
+
 ## MCP and headless
 
 Use `kj_audio_discover`, `kj_render_audio`, `kj_analyze_audio`, `kj_analyze_tracks`, `kj_analyze_asset` and `kj_audio_job`. The last one accepts render/analysis and list/status/result/cancel/release. Tool schemas use snake_case, explicit range objects and the registry command schema. An older desktop produces `unsupported` for the audio capability.

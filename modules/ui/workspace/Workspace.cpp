@@ -145,6 +145,9 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
                                            RenderConfig config, bool replace, const WaveExportOptions& options) {
         return run_wave_export(std::move(destination), std::move(project), config, replace, options);
     };
+    live.file_actions.render_audio = [this](std::shared_ptr<const Project> project, ChannelRenderRequest request, RenderPlacement placement) {
+        return run_audio_render(std::move(project), std::move(request), std::move(placement), true);
+    };
     live.file_actions.exporting = [this] { return export_busy; };
     live.file_actions.folder = [this] { return file_path(recent.start(RecentFiles::Kind::projects, state.path)); };
 #endif
@@ -244,6 +247,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     state.history_busy = [this] {
         return asset_busy || export_busy || applying_device || applying_fx || (fx_session.phase && fx_session.phase() != EditorPhase::failed) || state.editor_pending();
     };
+    arrangement.render_audio = [this](TrackId track, bool items) { show_audio_render(track.value, items); };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
@@ -449,6 +453,7 @@ Workspace::~Workspace() {
     settings_window.reset();
     versions_window.reset();
     render_view.reset();
+    audio_render_view.reset();
     close_fx_editor();
     fx_window.reset();
     close_device_editor();
@@ -474,6 +479,7 @@ Workspace::~Workspace() {
         preferences->saveIfNeeded();
     }
     if (active_export) active_export->control.cancel();
+    if (active_render) active_render->stop.request_stop();
     if (export_job.joinable()) export_job.join();
     asset_job.request_stop();
     if (asset_job.joinable()) asset_job.join();
@@ -667,6 +673,7 @@ void Workspace::change_theme() {
     sendLookAndFeelChange();
     if (fx_editor_window) fx_editor_window->sendLookAndFeelChange();
     if (render_panel) render_panel->apply_theme();
+    if (audio_render_panel) audio_render_panel->apply_theme();
     if (settings_panel) {
         settings_window->setBackgroundColour(theme.colors.panel);
         settings_window->sendLookAndFeelChange();
@@ -819,7 +826,7 @@ void Workspace::report(juce::String value, bool error) {
 
 void Workspace::timerCallback() {
     if (close_after_export) {
-        if (!transport.drained() || active_export) return;
+        if (!transport.drained() || active_export || active_render) return;
 #ifdef _WIN32
         if (!live.drained() || transport.domain().outstanding()) return;
 #endif
@@ -844,6 +851,7 @@ void Workspace::timerCallback() {
     if (!instrument_editor.isShowing()) instrument_editor.abandon_drag();
     update_export_progress();
     refresh_render();
+    refresh_audio_render();
     if (settings_panel) settings_panel->sync();
     if (mixer.isVisible()) mixer.tick(transport);
     show_fx_readings();
@@ -1044,6 +1052,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
             m.addSubMenu("Plug-ins", plugins);
         }
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
+        m.addItem(render_to_audio, "Render to Audio...");
     } else if (index == 4) {
         m.addItem(play, transport.running() ? "Pause    Space" : "Play    Space");
         m.addItem(stop, "Stop");
@@ -1252,6 +1261,7 @@ void Workspace::dispatch(int action) {
             choose_assets();
         }
         else if (action == render_window) show_render();
+        else if (action == render_to_audio) show_audio_render(state.selection.track.value, false);
         else if (action == export_reference_wave && !export_busy) {
             file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
                         "Export reference mono PCM16 WAV / 48 kHz", "*.wav", recent.start(RecentFiles::Kind::exports, state.path),
@@ -1894,7 +1904,7 @@ void Workspace::request_app_close(std::function<void()> continuation) {
         live.stop();
 #endif
         transport.begin_shutdown();
-        if (active_export) cancel_wave_export();
+        if (active_export || active_render) cancel_wave_export();
     });
 }
 
@@ -2093,15 +2103,28 @@ std::shared_ptr<WaveExportTask> Workspace::run_wave_export(WaveDestination desti
         });
     });
     active_export = task;
+    begin_export_progress("Cancel export");
+    return task;
+}
+
+void Workspace::begin_export_progress(const char* cancel_label) {
     export_busy = true;
     export_fraction = -1;
     export_status.setVisible(true);
     export_progress.setVisible(true);
+    export_cancel.setButtonText(cancel_label);
     export_cancel.setEnabled(true);
     export_cancel.setVisible(true);
     update_export_progress();
     resized();
-    return task;
+}
+
+void Workspace::end_export_progress() {
+    export_busy = false;
+    export_status.setVisible(false);
+    export_progress.setVisible(false);
+    export_cancel.setVisible(false);
+    resized();
 }
 
 void Workspace::finish_wave_export(std::shared_ptr<WaveExportTask> task) {
@@ -2109,11 +2132,7 @@ void Workspace::finish_wave_export(std::shared_ptr<WaveExportTask> task) {
     publish_outcome(*task);
     if (active_export != task) return;
     active_export.reset();
-    export_busy = false;
-    export_status.setVisible(false);
-    export_progress.setVisible(false);
-    export_cancel.setVisible(false);
-    resized();
+    end_export_progress();
     const bool failed = task->state == WaveExportTask::State::failed;
     report(failed ? juce::String(task->error) :
            task->state == WaveExportTask::State::cancelled ? juce::String("Export cancelled") :
@@ -2126,9 +2145,23 @@ void Workspace::cancel_wave_export() {
         export_status.setText("Cancelling export...", juce::dontSendNotification);
         export_cancel.setEnabled(false);
     }
+    if (active_render) {
+        active_render->stop.request_stop();
+        export_status.setText("Cancelling render...", juce::dontSendNotification);
+        export_cancel.setEnabled(false);
+    }
 }
 
 void Workspace::update_export_progress() {
+    if (active_render && export_cancel.isEnabled()) {
+        // Another project took the place of the one that is being rendered.
+        if (active_render->generation != state.generation) { cancel_wave_export(); return; }
+        const auto total = active_render->total.load(std::memory_order_relaxed);
+        const auto completed = active_render->completed.load(std::memory_order_relaxed);
+        export_fraction = total ? std::min(1.0, static_cast<double>(completed) / static_cast<double>(total)) : -1.0;
+        export_status.setText("Rendering to audio  /  " + juce::String::fromUTF8(active_render->placement.name.c_str()),
+                              juce::dontSendNotification);
+    }
     if (!active_export || !export_cancel.isEnabled()) return;
     const auto& task = *active_export;
     const auto stage = task.stage.load(std::memory_order_acquire);
@@ -2927,6 +2960,97 @@ void Workspace::start_render() {
     if (destination.exists() && chosen.existing == RenderSettings::Existing::ask)
         confirm_replace(destination, [begin] { begin(true); });
     else begin(destination.exists());
+}
+
+void Workspace::show_audio_render(std::uint64_t channel, bool items) {
+    if (!audio_render_view) {
+        juce::Component::SafePointer<Workspace> guard(this);
+        auto window = std::make_unique<DeviceWindow>("Render to Audio", [guard] {
+            if (!guard) return;
+            guard->audio_render_panel = nullptr;
+            guard->audio_render_view.reset();
+        }, false);
+        window->escape_closes = true;
+        window->setBackgroundColour(theme.colors.panel);
+        auto* panel = new AudioRenderPanel(theme, audio_render_settings);
+        panel->settings_changed = [this] { if (audio_render_panel) audio_render_settings = audio_render_panel->settings; };
+        panel->cancel = [this] { if (active_render) cancel_wave_export(); };
+        panel->render = [this] {
+            try { start_audio_render(); }
+            catch (const std::exception& error) { if (audio_render_panel) audio_render_panel->refuse(error_text(error)); }
+        };
+        audio_render_panel = panel;
+        window->setContentOwned(panel, true);
+        // The window lives outside the workspace, so it does not inherit the theme.
+        window->setLookAndFeel(&theme);
+        window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+        audio_render_view = std::move(window);
+    }
+    refresh_audio_render();
+    audio_render_panel->choose_source(channel, items);
+    audio_render_view->setVisible(true);
+    audio_render_view->toFront(true);
+}
+
+void Workspace::refresh_audio_render() {
+    if (!audio_render_panel) return;
+    std::set<std::uint64_t> items;
+    for (const auto clip : state.selection.clips) items.insert(clip.value);
+    for (const auto region : state.selection.regions) items.insert(region.value);
+    audio_render_panel->show(state.view.project, arrangement.time_selection, std::move(items));
+    audio_render_panel->tick(export_busy);
+}
+
+void Workspace::start_audio_render() {
+    // An open plug-in editor may still hold changes that belong in the render.
+    if (!audio_render_panel || export_busy || !synchronize_device(false)) return;
+    refresh_audio_render();
+    if (const auto task = run_audio_render(state.view.project, audio_render_panel->request(), audio_render_panel->placement(), false))
+        audio_render_panel->follow(task);
+}
+
+std::shared_ptr<AudioRenderTask> Workspace::run_audio_render(std::shared_ptr<const Project> project, ChannelRenderRequest request,
+                                                             RenderPlacement placement, bool requested_by_client) {
+    if (export_busy || close_after_export) return {};
+    request.domain = &transport.domain();
+    (void) channel_render_range(*project, request);
+    const auto task = std::make_shared<AudioRenderTask>();
+    task->placement = checked_placement(*project, std::move(placement));
+    task->request = std::move(request);
+    task->source = std::move(project);
+    task->generation = state.generation;
+    task->requested_by_client = requested_by_client;
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    export_job = std::jthread([guard, task, devices = state.devices] {
+        task->run(devices);
+        juce::MessageManager::callAsync([guard, task] { if (guard) guard->finish_audio_render(task); });
+    });
+    active_render = task;
+    begin_export_progress("Cancel render");
+    return task;
+}
+
+void Workspace::finish_audio_render(std::shared_ptr<AudioRenderTask> task) {
+    if (active_render != task) return;
+    active_render.reset();
+    end_export_progress();
+    task->finish(*state.view.project, state.generation, [this](std::span<const Command> commands) {
+        return state.commit_result(commands, state.view.revision);
+    });
+    if (task->state == AudioRenderTask::State::failed) report(juce::String::fromUTF8(task->error.c_str()));
+    else if (task->state == AudioRenderTask::State::cancelled) report("Render cancelled", false);
+    else {
+        if (!task->requested_by_client) {
+            if (task->track) {
+                state.selection.choose_region({task->track}, {task->region}, false);
+                state.publish();
+            }
+            assets.select(task->asset);
+        }
+        report("Rendered " + juce::String::fromUTF8(task->placement.name.c_str()) + "  /  " +
+               juce::String(static_cast<double>(task->media.frames) / task->media.rate, 2) + " s", false);
+    }
+    refresh_audio_render();
 }
 
 void Workspace::remember_audio_device() {

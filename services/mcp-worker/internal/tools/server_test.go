@@ -175,6 +175,21 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "milliBpm", "type": "integer", "optional": false, "default": 0},
 					obj{"name": "tracks", "type": "ids", "optional": true},
 				}},
+				obj{"name": "bounce.submit", "permission": "audio.render", "sequence": "audio", "fields": []any{base,
+					obj{"name": "channelId", "type": "id", "optional": false},
+					obj{"name": "name", "type": "string", "optional": false, "default": "", "maxUtf8Bytes": 128},
+					obj{"name": "sampleRateHz", "type": "integer", "optional": false, "default": 48000},
+					obj{"name": "range", "type": "enum", "enum": []any{"full", "ticks", "section"}, "optional": false},
+					obj{"name": "startTick", "type": "tick", "optional": true},
+					obj{"name": "endTick", "type": "tick", "optional": true},
+					obj{"name": "section", "type": "string", "optional": true},
+					obj{"name": "items", "type": "ids", "optional": true},
+					obj{"name": "beforeEffects", "type": "flag", "optional": true},
+					obj{"name": "cutTail", "type": "flag", "optional": true},
+					obj{"name": "assetOnly", "type": "flag", "optional": true},
+					obj{"name": "muteOriginal", "type": "flag", "optional": true},
+				}},
+				obj{"name": "bounce.status", "permission": "audio.render", "fields": []any{obj{"name": "jobId", "type": "digest", "optional": false}}},
 				obj{"name": "files.status", "permission": "authorized", "fields": id},
 				obj{"name": "files.cancel", "permission": "authorized", "fields": id},
 			)
@@ -274,7 +289,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"cancelled": true}
 	case "project.save":
 		out = obj{"state": "completed", "revision": "7", "fileName": "Song.kj"}
-	case "analysis.tracks", "analysis.asset", "analysis.fit":
+	case "analysis.tracks", "analysis.asset", "analysis.fit", "bounce.submit", "bounce.status":
 		out = obj{"id": session, "state": "queued", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
 	case "project.save-as", "export.wav":
 		d.last, d.importPolls = strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1]), 0
@@ -900,6 +915,31 @@ func TestAnalyzeFit(t *testing.T) {
 		t.Fatalf("unexpected fit over chosen tracks: %#v", got)
 	}
 	p.call("analyze_fit", obj{"session": session, "base": "7"}, "arguments")
+}
+
+func TestRenderToAudio(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	for _, tc := range []struct {
+		more   obj
+		record string
+	}{
+		{obj{"channel": "3"}, `7 3 "" 48000 full`},
+		{obj{"channel": "0", "section": "Drop A", "asset_only": true}, `7 0 "" 48000 section "Drop A" assetOnly`},
+		{obj{"channel": "3", "name": "Bass print", "sample_rate_hz": 44100, "tick_range": obj{"start": 0, "end": 1920}, "items": []any{4, 6},
+			"before_effects": true, "cut_tail": true, "asset_only": false, "mute_original": true},
+			`7 3 "Bass print" 44100 ticks 0 1920 4,6 beforeEffects cutTail muteOriginal`},
+	} {
+		args := obj{"session": session, "base": "7"}
+		maps.Copy(args, tc.more)
+		if got := p.call("render_to_audio", args, ""); got["record"] != tc.record {
+			t.Fatalf("unexpected render request: %#v", got)
+		}
+	}
+	p.call("render_to_audio", obj{"session": session, "base": "7"}, "arguments")
+	if got := p.call("audio_job", obj{"session": session, "kind": "bounce", "action": "status", "job_id": session}, ""); got["record"] != session {
+		t.Fatalf("unexpected job request: %#v", got)
+	}
 }
 
 func TestSectionRange(t *testing.T) {

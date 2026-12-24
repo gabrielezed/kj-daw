@@ -39,6 +39,8 @@ struct RenderConfig {
     // Streamed production export only. Unset keeps the tail of a whole arrangement and cuts a range at its end.
     // A range with a tail ends its notes and items at the range end, so later material never sounds in it.
     std::optional<bool> tail{};
+    // The arrangement's end, when the project holds only a part of the arrangement that is rendered.
+    std::optional<Tick> extent{};
 };
 
 struct ReferenceSignal {

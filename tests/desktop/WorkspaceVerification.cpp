@@ -2510,6 +2510,69 @@ bool Workspace::verify(const juce::File& folder) {
             require(image(*render_panel, run.getChildFile("render-muted.png"), 2.0f), "Cannot capture the muted warning");
             render_panel = nullptr;
             render_view.reset();
+            state.history(false);
+        }
+        {
+            // #152: Render to Audio turns the selected track into an audio item, in one undo step.
+            const auto wait = [this] {
+                if (export_job.joinable()) export_job.join();
+                if (active_render) finish_audio_render(active_render); // No message loop runs here.
+            };
+            const auto click = [this](const char* name) {
+                auto* button = control<juce::Button>(*audio_render_panel, name);
+                require(button && button->isEnabled(), (juce::String("Render to Audio cannot click ") + name).toRawUTF8());
+                button->onClick();
+            };
+            const auto before = state.view.project;
+            const auto source = std::ranges::find_if(before->tracks, [](const Track& each) { return !each.clips.empty(); });
+            require(source != before->tracks.end(), "No track to render");
+            state.selection.choose(source->id, source->clips.front().id, false);
+            state.publish();
+            require(arrangement.render_audio != nullptr, "The arrangement menus cannot render to audio");
+            arrangement.render_audio(source->id, true);
+            require(audio_render_view && audio_render_panel && audio_render_panel->request().items.size() == 1,
+                    "Render to Audio did not start from the selected clip");
+            click("ALL");
+            click("CUT AT THE END");
+            const bool was_dark = dark;
+            for (const bool shade : {true, false}) {
+                dark = shade;
+                change_theme();
+                require(image(*audio_render_panel, run.getChildFile(shade ? "render-to-audio-dark.png" : "render-to-audio-light.png"), 2.0f),
+                        "Cannot capture Render to Audio");
+            }
+            dark = was_dark;
+            change_theme();
+
+            click("Render");
+            require(export_busy && active_render && export_cancel.isVisible(),
+                    ("Render to Audio did not start: " + audio_render_panel->summary()).toRawUTF8());
+            export_cancel.onClick();
+            wait();
+            require(state.view.project == before && !export_busy && audio_render_panel->summary().startsWith("Cancelled"),
+                    "A cancelled render changed the project");
+
+            click("Render");
+            const auto task = active_render;
+            // Editing goes on while it renders.
+            state.commit({SetTrackPan{source->id, source->mix.pan ? 0 : 100}});
+            const auto edited = state.view.project;
+            wait();
+            require(task->state == AudioRenderTask::State::completed, ("Render to Audio failed: " + juce::String(task->error)).toRawUTF8());
+            const auto& made = *state.view.project;
+            const auto added = std::ranges::find(made.tracks, TrackId{task->track}, &Track::id);
+            const auto original = std::ranges::find(made.tracks, source->id, &Track::id);
+            require(added != made.tracks.end() && added->regions.size() == 1 && added->regions.front().asset == task->asset &&
+                    added->regions.front().start == task->audio.ticks.start && original->mix.mute && added == original + 1,
+                    "The rendered audio is not beside its muted original");
+            require(state.selection.regions.contains({task->region}), "The new audio item is not selected");
+            require(image(*this, run.getChildFile("render-to-audio-result.png"), 1.0f), "Cannot capture the rendered track");
+            require(image(*audio_render_panel, run.getChildFile("render-to-audio-done.png"), 2.0f), "Cannot capture the outcome");
+            state.history(false);
+            require(state.view.project->tracks == edited->tracks && state.view.project->assets == edited->assets, "One undo did not remove the audio, its track and the mute");
+            state.history(false);
+            audio_render_panel = nullptr;
+            audio_render_view.reset();
         }
         {
             // #128: the plug-in folders are listed with their state and edited through the host.
@@ -3054,8 +3117,8 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             const auto deadline = std::chrono::steady_clock::now() + timeout;
             while (std::chrono::steady_clock::now() < deadline) {
 #ifdef _WIN32
-                // A WAV export reports its end through the message queue, which this loop has to serve itself.
-                if (files_workflow) {
+                // A WAV export or a render to audio reports its end through the message queue, which this loop has to serve itself.
+                if (files_workflow || asset_workflow) {
                     MSG event{};
                     while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
                         TranslateMessage(&event);

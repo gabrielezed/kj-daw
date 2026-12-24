@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AudioRenderTask.hpp"
 #include "DeviceReader.hpp"
 #include "WaveExportTask.hpp"
 #include "WorkspaceState.hpp"
@@ -63,6 +64,8 @@ public:
         // Starts an export of an immutable snapshot, or returns null while another export runs.
         std::function<std::shared_ptr<WaveExportTask>(WaveDestination, std::shared_ptr<const Project>, RenderConfig, bool replace,
                                                        const WaveExportOptions&)> export_wave;
+        // Starts a render of a channel into the project (ADR-075), or returns null while another render or export runs.
+        std::function<std::shared_ptr<AudioRenderTask>(std::shared_ptr<const Project>, ChannelRenderRequest, RenderPlacement)> render_audio;
         std::function<bool()> exporting = [] { return false; };
         // Destination folder for a project that was never saved.
         std::function<std::filesystem::path()> folder;
@@ -109,6 +112,11 @@ private:
         std::string id, owner;
         std::filesystem::path path;
     };
+    struct Bounce {
+        std::string id, owner;
+        Revision base{};
+        std::shared_ptr<AudioRenderTask> task; // Holds its own outcome.
+    };
     struct RequestOutcome {
         std::string id;
         std::string owner;
@@ -151,6 +159,7 @@ private:
     std::optional<RunningExport> running_export;
     std::optional<RunningPreset> running_preset;
     std::deque<RequestOutcome> file_outcomes;
+    std::deque<Bounce> bounces;
     std::vector<Grant> grants;
     std::deque<LostGrant> lost;
     std::mutex mailbox_lock;
@@ -185,6 +194,7 @@ private:
     juce::var dispatch(Request&);
     juce::var history_result(const Request&, unsigned scopes);
     juce::var dispatch_audio(Request&, Grant&);
+    juce::var dispatch_bounce(Request&, Grant&);
 };
 
 } // namespace kj::ui

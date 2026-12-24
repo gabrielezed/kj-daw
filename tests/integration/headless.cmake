@@ -500,6 +500,44 @@ if(refused EQUAL 0 OR EXISTS "${WORK}/refused.wav")
     message(FATAL_ERROR "Dither on a float file was accepted")
 endif()
 
+# Issue #152 (ADR-075): a track becomes audio of the same project. It sounds the same, slices and plays in the Sampler.
+set(bounce_empty "${WORK}/bounce-empty.kj")
+set(bounce_project "${WORK}/bounce.kj")
+run(unused new "${bounce_empty}" "Resample")
+file(WRITE "${WORK}/bounce.kje" "KJ-EDIT 1\n$t = tracks.add \"Riff\"\n$c = clips.add $t \"Riff\" 0 3840\n"
+    "sources.add-notes $c 0,900,45,110;960,400,57,100;1920,1500,52,110\ninserts.add $t \"kj.compressor\" 0\n"
+    "tracks.set-gain $t -450\ntracks.set-pan $t 20\n")
+run(unused apply "${bounce_empty}" "${WORK}/bounce.kje" "${bounce_project}")
+run(unused render "${bounce_project}" "${WORK}/bounce-before.wav" --stereo --range 0 3840 --tail cut)
+file(SHA256 "${bounce_project}" bounce_original)
+foreach(refused "9" "1;--items;999" "master;--mute-original" "1;--range;5;5" "1;--name;")
+    execute_process(COMMAND "${KJ}" render-to-audio "${bounce_project}" ${refused}
+        RESULT_VARIABLE status OUTPUT_QUIET ERROR_QUIET)
+    file(SHA256 "${bounce_project}" bounce_refused)
+    if(status EQUAL 0 OR NOT bounce_refused STREQUAL bounce_original)
+        message(FATAL_ERROR "render-to-audio accepted or saved an invalid request: ${refused}")
+    endif()
+endforeach()
+run(bounce_report render-to-audio "${bounce_project}" 1 --mute-original --name "Riff print" --report)
+string(JSON bounce_asset GET "${bounce_report}" assetId)
+string(JSON bounce_track GET "${bounce_report}" trackId)
+string(JSON bounce_region GET "${bounce_report}" regionId)
+run(unused render "${bounce_project}" "${WORK}/bounce-after.wav" --stereo --range 0 3840 --tail cut)
+file(SHA256 "${WORK}/bounce-before.wav" bounce_before)
+file(SHA256 "${WORK}/bounce-after.wav" bounce_after)
+if(NOT bounce_before STREQUAL bounce_after)
+    message(FATAL_ERROR "The resampled track does not sound like the original: ${bounce_report}")
+endif()
+file(WRITE "${WORK}/bounce-use.kje" "KJ-EDIT 1\naudio-regions.split ${bounce_region} 960\n$s = tracks.add \"Chops\"\n"
+    "devices.assign-instrument $s \"kj.sampler\"\ndevices.bind-audio $s \"sample\" ${bounce_asset}\n"
+    "$k = clips.add $s \"Chops\" 0 960\nsources.add-notes $k 0,480,60,100\ntracks.set-mute ${bounce_track} 1\n")
+run(unused apply "${bounce_project}" "${WORK}/bounce-use.kje" "${WORK}/bounce-use.kj")
+run(chops_report render "${WORK}/bounce-use.kj" "${WORK}/bounce-use.wav" --stereo --report)
+string(JSON chops_peak GET "${chops_report}" peakDbfs)
+if(chops_peak STREQUAL "null" OR chops_peak LESS -60)
+    message(FATAL_ERROR "The Sampler does not play the resampled track: ${chops_report}")
+endif()
+
 # Issue #151 (ADR-073): Solo is saved, but a render follows it only on request.
 file(WRITE "${WORK}/solo.batch" "KJ-EDIT 1\ntracks.add \"Silent\"\n")
 run(solo_receipt apply "${samples}" "${WORK}/solo.batch" "${WORK}/solo-base.kj")
