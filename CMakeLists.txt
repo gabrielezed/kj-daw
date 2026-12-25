@@ -63,7 +63,7 @@ kj_module(project modules/project/project.cpp modules/project/timing.cpp modules
 kj_module(commands modules/commands/session.cpp modules/commands/rendered_audio.cpp)
 kj_module(api modules/api/api.cpp modules/api/queries.cpp modules/api/legacy_device_api.cpp modules/api/combine.cpp modules/api/json.cpp modules/api/project_plan.cpp modules/api/midi_file.cpp)
 kj_module(signal modules/signal/sample_signal.cpp modules/signal/sample_notes.cpp modules/signal/sample_key.cpp modules/signal/sample_music.cpp modules/signal/sample_attacks.cpp modules/signal/sample_tempo.cpp modules/signal/sample_scales.cpp modules/signal/sample_fit.cpp modules/signal/sample_analysis.cpp modules/signal/spectrum.cpp)
-kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name.cpp modules/platform/project_file.cpp modules/platform/child_process.cpp)
+kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name.cpp modules/platform/memory_budget.cpp modules/platform/project_file.cpp modules/platform/child_process.cpp)
 kj_module(script_protocol modules/script_protocol/script_frames.cpp)
 kj_module(scripting modules/scripting/script_run.cpp modules/scripting/script_project.cpp modules/scripting/script_runs.cpp modules/scripting/annotations.cpp)
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp)

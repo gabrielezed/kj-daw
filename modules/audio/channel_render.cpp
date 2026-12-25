@@ -2,6 +2,7 @@
 
 #include "production_render.hpp"
 
+#include <kj/memory_budget.hpp>
 #include <kj/wave_export.hpp>
 
 #include <algorithm>
@@ -56,14 +57,15 @@ Extent chosen_extent(const Project& project, const Track& track, const std::vect
     return extent;
 }
 
-// Stereo frames that still fit beside the audio the project already holds, both decoded and as stored.
+// Stereo frames that still fit in memory beside the recordings of the project, and in one WAV file.
 std::uint64_t free_frames(const Project& project) {
     std::set<const AudioAssetContent*> seen;
     std::uint64_t used{};
     for (const auto& asset : project.assets)
-        if (asset.content && seen.insert(asset.content.get()).second)
-            used += asset.content->samples().size_bytes() + asset.content->encoded().size_bytes();
-    return used >= project_audio_bytes ? 0 : (project_audio_bytes - used) / (4 * sizeof(float));
+        if (asset.content && seen.insert(asset.content.get()).second) used += asset.content->memory_bytes();
+    constexpr std::uint64_t stored = 2 * sizeof(float), loaded = stored + 1; // The peak cache takes half a byte per frame.
+    const auto budget = audio_memory_budget();
+    return std::min<std::uint64_t>(used >= budget ? 0 : (budget - used) / loaded, (max_audio_asset_bytes - 44) / stored);
 }
 
 void drop_insert_automation(std::vector<Automation>& lanes) { std::erase_if(lanes, [](const Automation& lane) { return lane.slot.value != 0; }); }
@@ -163,7 +165,7 @@ TickRange channel_render_range(const Project& project, const ChannelRenderReques
     if (!frames) throw Error(ErrorCode::invalid, "Render range must contain at least one frame");
     if (const auto free = free_frames(project); frames > free)
         throw Error(ErrorCode::limit, "This render lasts " + std::to_string(frames / request.sample_rate) +
-                    " seconds, and the project has room for " + std::to_string(free / request.sample_rate) +
+                    " seconds, and there is room for " + std::to_string(free / request.sample_rate) +
                     " more at this sample rate. Choose a shorter range or remove unused audio");
     return ticks;
 }

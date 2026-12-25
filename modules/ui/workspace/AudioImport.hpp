@@ -20,8 +20,8 @@ inline std::vector<std::uint8_t> convert(std::span<const std::uint8_t> bytes) {
     if (channels < 1 || channels > max_audio_asset_channels || frames <= 0 ||
         !(rate >= min_audio_asset_rate && rate <= max_audio_asset_rate && std::floor(rate) == rate))
         throw Error(ErrorCode::format, "Expected mono or stereo audio at 8 to 192 kHz");
-    if (static_cast<std::uint64_t>(frames) > (retained_audio_asset_bytes - 44) / (8 * channels))
-        throw Error(ErrorCode::limit, "Decoded audio exceeds the media memory budget");
+    if (static_cast<std::uint64_t>(frames) > (max_audio_asset_bytes - 44) / (4 * channels))
+        throw Error(ErrorCode::limit, "Decoded audio exceeds the 2 GiB limit of one recording");
 
     const auto size = static_cast<std::uint32_t>(frames * channels * 4);
     std::vector<std::uint8_t> wave;

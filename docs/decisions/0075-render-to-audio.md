@@ -20,7 +20,7 @@ Resampling is an ordinary step in many styles: play a part, turn it into audio, 
 
 **Format.** 32-bit float WAV, so nothing clips. One channel when both sides are identical. A silent result is refused, since it would only add an empty asset.
 
-**Limits.** The decoded and stored audio of a project may take 256 MiB, the budget that playback and export already apply. A render that would not fit is refused before it starts, with the length that would.
+**Limits.** The result joins the recordings of the project in the memory budget of [ADR-090](0090-one-copy-of-each-recording.md) and must fit in one WAV file. A render that would not fit is refused before it starts, with the length that would.
 
 **The original.** It is kept, or silenced in the same undo step. A track is muted as a whole, even when only some of its clips were rendered. A group has no mute, so its fader goes to silence. Effects keyed by the original after its fader then follow the new track. The master cannot be silenced by its own render.
 

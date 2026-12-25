@@ -3,6 +3,7 @@
 #include "occurrences.hpp"
 #include "production_render.hpp"
 
+#include <kj/memory_budget.hpp>
 #include <kj/wave_export.hpp>
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <locale>
 #include <map>
 #include <sstream>
+#include <string_view>
 
 namespace kj {
 namespace {
@@ -155,6 +157,21 @@ ReferenceSignal render_production_signal(const Project& project, const RenderCon
     return signal;
 }
 
+namespace {
+// Recordings left out for lack of memory are on the disk, so the amounts help more than "unavailable".
+void require_loaded_recordings(const Project& project) {
+    if (std::ranges::none_of(project.assets, [](const AudioAsset& asset) {
+            return asset.availability() == AssetAvailability::resource_limit;
+        })) return;
+    std::map<std::string_view, std::uint64_t> recordings;
+    for (const auto& asset : project.assets) recordings.emplace(asset.metadata.digest, audio_asset_memory(asset.metadata));
+    std::uint64_t needed{};
+    for (const auto& [digest, bytes] : recordings) needed += bytes;
+    throw Error(ErrorCode::limit, "The recordings of this project need " + memory_text(needed) + " of memory and " +
+                memory_text(audio_memory_budget()) + " are available, so some are not loaded");
+}
+} // namespace
+
 ProductionRender prepare_production_render(const Project& project, const RenderConfig& config,
                                            const DeviceCatalog& devices, bool retain_pcm, std::stop_token stop) {
     check_audio_stop(stop);
@@ -171,6 +188,7 @@ ProductionRender prepare_production_render(const Project& project, const RenderC
     const auto until = config.range && tail ? std::optional{config.range->end} : std::nullopt;
     auto plan = retain_pcm ? prepare_retained_render(project, config.sample_rate, devices, stop, config.domain, window) :
                              prepare_playback(project, config.sample_rate, devices, stop, true, config.domain, {}, until);
+    if (!plan.unavailable.empty()) require_loaded_recordings(project);
     if (!plan.unavailable.empty())
         throw Error(ErrorCode::missing, "Production render requires unavailable instruments or audio assets on " +
                     std::to_string(plan.unavailable.size()) + " arranged track(s)");

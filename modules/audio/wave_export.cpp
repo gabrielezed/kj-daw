@@ -49,18 +49,15 @@ std::size_t schedule_bytes(const ProductionRender& render) {
 
 } // namespace
 
-AssetBytes check_asset_budget(const Project& project, std::stop_token stop) {
+// An export shares the recordings that the project already holds, so their size is a fact to report, not a limit.
+AssetBytes asset_bytes(const Project& project) {
     std::set<const AudioAssetContent*> seen;
     AssetBytes bytes;
-    for (const auto& asset : project.assets) {
-        check_audio_stop(stop);
+    for (const auto& asset : project.assets)
         if (asset.content && seen.insert(asset.content.get()).second) {
             bytes.decoded += asset.content->samples().size_bytes();
-            bytes.encoded += asset.content->encoded().size_bytes();
+            bytes.encoded += asset.metadata.bytes;
         }
-        if (bytes.decoded + bytes.encoded > project_audio_bytes)
-            throw Error(ErrorCode::limit, "Export exceeds the 256 MiB project audio resource limit");
-    }
     return bytes;
 }
 
@@ -178,7 +175,7 @@ WaveExportResult export_wave(const Project& source, const RenderConfig& config, 
         return {config.sample_rate, 1, frames, signal.start_frame, signal.scheduled_note_frames,
                 signal.over_range_samples, 0, 0, 0, wave_buffer_bytes};
     }
-    const auto assets = check_asset_budget(project, stop);
+    const auto assets = asset_bytes(project);
     auto settings = config;
     if (options.tail != WaveTail::automatic) settings.tail = options.tail != WaveTail::cut;
     auto render = prepare_production_render(project, settings, devices, false, stop);

@@ -168,7 +168,7 @@ std::string decimal(double value, int places) {
 SampleContext sample_context(const AudioAsset& asset) {
     SampleContext context;
     if (asset.tempo) context.grid = SampleGrid{asset.tempo->milli_bpm / 1000.0, asset.tempo->first_beat, asset.tempo->beats_per_bar};
-    context.hints = sample_tempo_hints(asset.name, asset.content ? asset.content->encoded() : std::span<const std::uint8_t>{});
+    context.hints = sample_tempo_hints(asset.name, asset.content ? asset.content->container() : std::span<const std::uint8_t>{});
     return context;
 }
 

@@ -118,7 +118,7 @@ struct TrackMix {
     bool operator==(const TrackMix&) const = default;
 };
 
-inline constexpr std::size_t max_groups = 16, max_chain = 8, max_inserts = 128;
+inline constexpr std::size_t max_groups = 16, max_chain = 8, max_inserts = 512;
 
 // ROUTE-002: the signal that drives an effect's detector in place of its own input (ADR-055).
 struct InsertKey {

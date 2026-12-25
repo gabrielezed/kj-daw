@@ -29,23 +29,15 @@ fs::path asset_directory(fs::path project) {
 }
 
 void resolve_assets(Project& project, std::span<const fs::path> folders) {
-    std::map<std::string_view, std::pair<std::shared_ptr<const AudioAssetContent>, AssetAvailability>> results;
+    std::map<std::string_view, std::size_t> positions;
+    std::vector<AssetLoad> loads;
+    for (const auto& asset : project.assets)
+        if (positions.try_emplace(asset.metadata.digest, loads.size()).second) loads.push_back({&asset.metadata});
+    AssetMedia::load_all(loads, folders);
     for (auto& asset : project.assets) {
-        const auto [entry, first] = results.try_emplace(asset.metadata.digest, nullptr, AssetAvailability::missing);
-        auto& [content, issue] = entry->second;
-        for (const auto& folder : folders) {
-            if (!first || content) break;
-            try {
-                content = AssetMedia::load(folder / asset.metadata.digest, asset.metadata);
-                issue = AssetAvailability::available;
-            } catch (const Error& error) {
-                // A damaged object in one folder says more than its absence from another.
-                if (error.code != ErrorCode::missing)
-                    issue = error.code == ErrorCode::limit ? AssetAvailability::resource_limit : AssetAvailability::corrupt;
-            }
-        }
-        asset.content = content;
-        asset.issue = issue;
+        const auto& load = loads[positions.at(asset.metadata.digest)];
+        asset.content = load.content;
+        asset.issue = load.issue;
     }
 }
 

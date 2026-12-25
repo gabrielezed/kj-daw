@@ -1,6 +1,7 @@
 #include <kj/assets.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -28,9 +29,14 @@ void validate_audio_asset_metadata(const AudioAssetMetadata& value) {
         throw Error(ErrorCode::limit, "Audio asset exceeds its media limits");
 }
 
-AudioAssetContent::AudioAssetContent(AudioAssetMetadata metadata, std::vector<std::uint8_t> encoded,
-                                     std::vector<float> samples)
-    : metadata_(std::move(metadata)), encoded_(std::move(encoded)), samples_(std::move(samples)) {
+std::uint64_t audio_asset_memory(const AudioAssetMetadata& value) noexcept {
+    // Each further peak level holds a quarter of the one below, and one more bin at most.
+    const auto bins = value.frames / waveform_peak_block * waveform_peak_fanout / (waveform_peak_fanout - 1) + 32;
+    return sizeof(AudioAssetContent) + value.channels * (value.frames * sizeof(float) + bins * sizeof(WaveformPeak));
+}
+
+AudioAssetContent::AudioAssetContent(AudioAssetMetadata metadata, AudioAssetFile file, std::vector<float> samples)
+    : metadata_(std::move(metadata)), file_(std::move(file)), samples_(std::move(samples)) {
     const auto frames = static_cast<std::size_t>(metadata_.frames);
     for (std::size_t i = 0; i < waveform_.size(); ++i) {
         const auto first = i * frames / waveform_.size();
@@ -82,6 +88,32 @@ AudioAssetContent::AudioAssetContent(AudioAssetMetadata metadata, std::vector<st
         }
         peaks_.push_back(std::move(above));
     }
+}
+
+std::vector<std::uint8_t> AudioAssetContent::encoded() const {
+    if (file_.width == 0) return file_.container;
+    const auto size = samples_.size() * file_.width;
+    const auto split = file_.container.begin() + static_cast<std::ptrdiff_t>(file_.samples_at);
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(file_.container.size() + size + size % 2);
+    bytes.assign(file_.container.begin(), split);
+    for (unsigned i = 0; i < 4; ++i) bytes[file_.samples_at - 4 + i] = static_cast<std::uint8_t>(size >> (8 * i));
+    bytes.resize(file_.samples_at + size);
+    auto* out = bytes.data() + file_.samples_at;
+    // A float holds every integer sample of up to 24 bits exactly, so this inverts the decoder.
+    const auto half = static_cast<float>(1u << (8 * std::min(file_.width, 3u) - 1));
+    for (const auto sample : samples_) {
+        const auto word = file_.floating ? std::bit_cast<std::uint32_t>(sample)
+            : static_cast<std::uint32_t>(static_cast<std::int32_t>(sample * half) + (file_.width == 1 ? 128 : 0));
+        for (unsigned i = 0; i < file_.width; ++i) *out++ = static_cast<std::uint8_t>(word >> (8 * i));
+    }
+    if (size % 2) bytes.push_back(file_.padding);
+    bytes.insert(bytes.end(), split, file_.container.end());
+    return bytes;
+}
+
+std::uint64_t AudioAssetContent::memory_bytes() const noexcept {
+    return sizeof(*this) + file_.container.size() + samples_.size() * sizeof(float) + peak_bytes();
 }
 
 std::size_t AudioAssetContent::peak_bytes() const noexcept {

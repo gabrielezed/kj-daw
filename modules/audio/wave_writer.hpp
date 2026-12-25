@@ -235,6 +235,6 @@ struct TailFollower {
 struct AssetBytes { std::uint64_t decoded{}, encoded{}; };
 
 // Throws a limit error when the project holds more audio than one export may keep in memory.
-AssetBytes check_asset_budget(const Project&, std::stop_token);
+AssetBytes asset_bytes(const Project&);
 
 } // namespace kj
