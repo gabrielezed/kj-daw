@@ -151,7 +151,7 @@ LiveError missing_scope(const char* scope, unsigned granted, std::string message
 
 // The KJ that answers, for a message about two builds that do not fit.
 juce::String product_build() {
-    const auto* app = juce::JUCEApplicationBase::getInstance();
+    auto* app = juce::JUCEApplicationBase::getInstance();
     const auto commit = juce::String(KJ_BUILD_COMMIT).substring(0, 7);
     return (app ? app->getApplicationVersion() : juce::String("unknown")) + " (" + commit + ")";
 }
