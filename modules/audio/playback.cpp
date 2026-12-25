@@ -63,7 +63,7 @@ bool same_lanes(const std::vector<Owner>& a, const std::vector<Owner>& b, const 
     return std::ranges::equal(a, b, [&](const Owner& x, const Owner& y) {
         return x.id == y.id && std::ranges::equal(x.inserts | std::views::filter(active), y.inserts | std::views::filter(active),
             [&](const Insert& p, const Insert& q) {
-                if (p.id != q.id || p.state.type != q.state.type) return false;
+                if (p.id != q.id || p.state.type != q.state.type || p.notes != q.notes) return false;
                 return p.state == q.state || (settled && settled(y.id.value, q.id));
             });
     });
@@ -276,6 +276,19 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     if (master_input + master_chain > cap) plan.effect_tail_truncated = true;
     plan.effect_tail = std::min(cap, master_input + master_chain);
     if (!plan.effect_lanes.empty()) plan.frames += plan.effect_tail;
+    const auto feeds = [&](std::uint64_t owner, const std::vector<Insert>& inserts) {
+        for (const auto& insert : inserts) {
+            const auto lane = std::ranges::find_if(plan.effect_lanes, [&](const auto& item) { return item->owner == owner && item->slot == insert.id; });
+            if (lane == plan.effect_lanes.end() || !(*lane)->note_input) continue;
+            const auto source = insert.notes.value ? insert.notes : TrackId{owner};
+            const auto placements = schedule.find(source);
+            if (placements == schedule.end() || std::ranges::find(plan.note_feeds, source, &NoteFeed::track) != plan.note_feeds.end()) continue;
+            prepare_note_feed(plan, source, placements->second, active_frames, last_frame, stop);
+        }
+    };
+    for (const auto& track : project.tracks) feeds(track.id.value, track.inserts);
+    for (const auto& group : project.groups) feeds(group.id.value, group.inserts);
+    feeds(0, project.master_inserts);
     std::stable_sort(plan.voices.begin(), plan.voices.end(), [&stop](const auto& a, const auto& b) {
         check_audio_stop(stop);
         return a.begin < b.begin;
@@ -639,6 +652,10 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
                 });
                 if (lane == plan.effect_lanes.end()) continue;
                 stages.push_back({{}, lane->get()});
+                const auto played = slot.notes.value ? slot.notes : TrackId{owner};
+                if (const auto feed = std::ranges::find(plan.note_feeds, played, &NoteFeed::track);
+                    lane->get()->note_input && feed != plan.note_feeds.end())
+                    stages.back().notes = static_cast<std::size_t>(feed - plan.note_feeds.begin());
                 if (!slot.key.channel) continue;
                 stages.back().key = mix.keys.size();
                 const auto track = std::ranges::find(plan.tracks, TrackId{slot.key.channel});
@@ -983,7 +1000,8 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 if (key.wait_line != no_delay_line) lines[key.wait_line].process(a, b);
             }
             if (monitored && stage.lane->slot.value == monitored) tap->write(a, b);
-            if (!process_effect(plan, *stage.lane, mix.points, first, stage.upstream, a, b, work, key_left, key_right))
+            const auto* notes = stage.notes < plan.note_feeds.size() ? &plan.note_feeds[stage.notes] : nullptr;
+            if (!process_effect(plan, *stage.lane, mix.points, first, stage.upstream, a, b, work, notes, key_left, key_right))
                 timing_valid = false;
         }
         else stage.kernel.process(stage.kernel.coefficient, a, b);

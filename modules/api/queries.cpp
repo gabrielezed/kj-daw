@@ -156,6 +156,8 @@ ValueList inserts(const std::vector<Insert>& chain, const DeviceCatalog& devices
         if (processor) {
             if (slot.key.channel || (provider && provider->key_input))
                 item.emplace_back("key", Value{table(field("source", id(slot.key.channel)), field("pre", slot.key.pre))});
+            if (slot.notes.value || (provider && provider->note_input))
+                item.emplace_back("notes", Value{table(field("source", id(slot.notes.value)))});
             item.emplace_back("device", written([&](std::ostream& out) { write_effect_state(out, slot.state); }));
         }
         values.push_back({std::move(item)});

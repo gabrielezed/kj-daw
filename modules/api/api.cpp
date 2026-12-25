@@ -412,6 +412,8 @@ constexpr std::array operations{
     operation<[](Input& r) {
         return SetInsertKey{r.integer<std::uint64_t>(), entity<SlotId>(r), {r.integer<std::uint64_t>(), flag(r)}};
     }>("inserts.set-key", "channel:channelId slot:slotId source:channelId pre:u32"),
+    operation<[](Input& r) { return SetInsertNotes{r.integer<std::uint64_t>(), entity<SlotId>(r), entity<TrackId>(r)}; }>(
+        "inserts.set-notes", "channel:channelId slot:slotId source:trackId"),
     operation<[](Input& r) { return SetInsert{r.integer<std::uint64_t>(), entity<SlotId>(r), r.integer<int>()}; }>(
         "inserts.set", "channel:channelId slot:slotId value:i32"),
     operation<[](Input& r) {
@@ -596,7 +598,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
         } else {
             const auto allows_zero = ((operation_name == "tracks.set-parent" || operation_name == "tracks.move") && key == "parent") ||
                                      ((operation_name == "routing.output" || operation_name == "routing.send") && key == "destination") || key == "channel" || (operation_name.starts_with("automation.") && key == "slot") || ((operation_name == "devices.bind-audio" || operation_name == "tracks.set-audio") && key == "asset") ||
-                                     ((operation_name == "pattern-lanes.add" || operation_name == "inserts.set-key") && key == "source");
+                                     ((operation_name == "pattern-lanes.add" || operation_name == "inserts.set-key" || operation_name == "inserts.set-notes") && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
         }
@@ -1242,6 +1244,9 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
         if (provider.key_input)
             stream << ",\"keyInput\":{\"operation\":\"inserts.set-key\",\"source\":\"track or group, 0 for none\","
                       "\"pre\":\"1 before the source's fader and mute, 0 after them\"}";
+        if (provider.note_input)
+            stream << ",\"noteInput\":{\"operation\":\"inserts.set-notes\",\"source\":\"track whose notes play the effect, muted or not, "
+                      "0 for the effect's own track\"}";
         if (!provider.readings.empty()) {
             stream << ",\"readings\":[";
             for (std::size_t i = 0; i < provider.readings.size(); ++i) {

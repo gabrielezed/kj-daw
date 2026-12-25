@@ -153,7 +153,13 @@ Project read_records(std::istream& stream, unsigned format) {
                     // Format 20 adds the key channel and its tap. Effects that listen to themselves omit them.
                     chain.back().key.channel = record.integer<std::uint64_t>();
                     chain.back().key.pre = flag(record);
-                    if (!chain.back().key.channel) throw Error(ErrorCode::format, "Expected an insert key channel");
+                    // Format 25 adds the track whose notes play the effect. An effect without a key then writes zeros for it.
+                    if (format >= 25 && record.more()) {
+                        chain.back().notes = {record.integer<std::uint64_t>()};
+                        if (!chain.back().notes.value) throw Error(ErrorCode::format, "Expected a note source");
+                    }
+                    if (!chain.back().key.channel && !chain.back().notes.value)
+                        throw Error(ErrorCode::format, "Expected an insert key channel");
                 }
                 if (stateful) {
                     record.end();
@@ -404,7 +410,8 @@ void write_project(std::ostream& stream, const Project& project) {
             emit([&](auto& line) {
                 line << "insert " << slot.id.value << ' ' << std::quoted(slot.type) << ' '
                      << slot.value << ' ' << slot.bypass << ' ' << !slot.state.type.empty();
-                if (slot.key.channel) line << ' ' << slot.key.channel << ' ' << slot.key.pre;
+                if (slot.key.channel || slot.notes.value) line << ' ' << slot.key.channel << ' ' << slot.key.pre;
+                if (slot.notes.value) line << ' ' << slot.notes.value;
                 line << '\n';
             });
             if (!slot.state.type.empty()) write_device("insert-device", slot.state);

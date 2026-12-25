@@ -592,7 +592,8 @@ private:
                 (kind == "track" && kind_of(key) == "track" && at(ours_, key, "parent") == id) ||
                 (kind == "group" && kind_of(key) == "track" && at(ours_, key, "output") == id) ||
                 (kind == "group" && kind_of(key) == "send" && key.ends_with("/send:" + id)) ||
-                ((kind == "track" || kind == "group") && kind_of(key) == "insert" && at(ours_, key, "key") == id);
+                ((kind == "track" || kind == "group") && kind_of(key) == "insert" && at(ours_, key, "key") == id) ||
+                (kind == "track" && kind_of(key) == "insert" && at(ours_, key, "notes") == id);
             if (inside && differs_from_base(key, fields)) return key;
         }
         return std::nullopt;
@@ -1105,6 +1106,11 @@ private:
                 if (from) step(key, "inserts.set-key", {number("channel", *channel), number("slot", *id), number("source", *from),
                                                         flag("pre", value("keyPre"))});
                 else issue(key, "key", "The key channel is not in ours");
+            }
+            if (use({"notes"})) {
+                if (const auto from = mapped("track", value("notes")))
+                    step(key, "inserts.set-notes", {number("channel", *channel), number("slot", *id), number("source", *from)});
+                else issue(key, "notes", "The track with the notes is not in ours");
             }
             parameters(key, fields, left, "state.parameter.", [&](const std::string& parameter, const std::string& encoded) {
                 step(key, "inserts.set-parameter", {number("channel", *channel), number("slot", *id),

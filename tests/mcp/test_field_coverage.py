@@ -2,7 +2,7 @@ import unittest
 
 from field_coverage import compare
 
-RECORDS = """KJ-PROJECT 24
+RECORDS = """KJ-PROJECT 25
 project "Song \\"A\\"" 40 5 3 -150
 assets 1 3 1
 audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
@@ -32,6 +32,8 @@ point 960 200
 group 8 "Bus" -200
 master
 insert 10 "kj.drive" 300 0 0
+insert 16 "kj.envelope" 0 0 1 0 0 4
+insert-device "kj.envelope" 1 0 0
 pattern 11 "Beat" 3840
 pattern-lane 12 "Kick" 4 1
 pattern-placement 13 11 0
@@ -68,7 +70,9 @@ def reads():
              "inserts": [{"id": "6", "type": "kj.drive", "value": 600, "bypass": True, "kind": "kernel"}]},
             {"kind": "group", "id": "8", "name": "Bus", "gain": -200, "inserts": []},
             {"kind": "master", "id": "0", "gain": -150,
-             "inserts": [{"id": "10", "type": "kj.drive", "value": 300, "bypass": False, "kind": "kernel"}]}],
+             "inserts": [{"id": "10", "type": "kj.drive", "value": 300, "bypass": False, "kind": "kernel"},
+                         {"id": "16", "type": "kj.envelope", "value": 0, "bypass": False, "kind": "processor", "notes": {"source": "4"},
+                          "device": {"deviceType": "kj.envelope", "schema": 1, "opaqueBytes": 0, "parameters": {}}}]}],
         "ordinary_clips": {"4": [{"id": "7", "name": "Phrase", "start": 0, "length": 1920, "sourceId": "1"}]},
         "automation": [{"channelId": "4", "slotId": "6", "parameter": "drive",
                         "points": [{"tick": "0", "value": 100, "curve": -40},

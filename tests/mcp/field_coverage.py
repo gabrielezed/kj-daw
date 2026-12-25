@@ -169,12 +169,14 @@ def compare(text, reads):
             for key, value in (("destination", fields[1]), ("gain", int(fields[2])), ("pre", fields[3] == "1"),
                                ("enabled", fields[4] == "1")):
                 check(f"{where} {key}", value, row.get(key))
-        elif record == "insert" and arity(fields, 7 if len(fields) > 5 else 5, record):
+        elif record == "insert" and arity(fields, 8 if len(fields) > 7 else 7 if len(fields) > 5 else 5, record):
             row = by_id(channels.get(channel, {}).get("inserts", [])).get(fields[0], {})
             check(where + " type", fields[1], row.get("type"))
             check(where + " value", int(fields[2]), row.get("value"))
             check(where + " bypass", fields[3] == "1", row.get("bypass"))
-            if len(fields) > 5:
+            if len(fields) > 7:
+                check(where + " notes", {"source": fields[7]}, row.get("notes"))
+            if len(fields) > 5 and fields[5] != "0":
                 check(where + " key", {"source": fields[5], "pre": fields[6] == "1"}, row.get("key"))
             check(where + " kind", "processor" if fields[4] == "1" else "kernel", row.get("kind"))
             device = row.get("device")

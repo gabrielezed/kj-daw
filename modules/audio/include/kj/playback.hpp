@@ -124,7 +124,8 @@ struct ProcessorLane : ProcessorLease {
     unsigned latency{};
     std::uint64_t next{~std::uint64_t{}};
     std::uint64_t primed_version{};
-    std::uint64_t primed_events{};       // The schedule whose control values the device last received.
+    std::uint64_t primed_events{};       // The schedule whose control values or notes the device last received.
+    bool note_input{};
     std::bitset<130> sent_controls{};    // Controls the device has received since it started.
     // ADR-065: the notes an in-place instrument holds, under numbers that outlive one schedule. Audio thread only.
     struct HeldNote { std::uint64_t token, occurrence, begin; unsigned pitch, velocity; };
@@ -143,6 +144,15 @@ struct ProcessorTrack {
     // Positions in `events` of the values of each MIDI control, so that playback can start anywhere with the right ones.
     struct Control { unsigned id; std::vector<std::uint32_t> events; };
     std::vector<Control> controls{};
+};
+// The notes of one track for the effects that they play (ADR-087), whatever its instrument, mute or solo is.
+struct NoteFeed {
+    // An effect that starts in the middle first gets at least this many earlier events, and the notes held before those.
+    static constexpr std::size_t history = 64, held = 64;
+    TrackId track;
+    std::vector<ProcessorTrack::Event> events;
+    std::vector<std::vector<std::uint32_t>> sounding{}; // Positions of the notes held at every `history`-th event.
+    std::uint64_t serial{};
 };
 struct MusicalBoundary {
     std::uint64_t frame;
@@ -183,6 +193,7 @@ struct PlaybackPlan {
     std::vector<const EffectProvider*> effects{};
     std::vector<PreparedRegion> regions{};
     std::vector<std::shared_ptr<ProcessorLane>> effect_lanes{};
+    std::vector<NoteFeed> note_feeds{};
     // Arrangement extension for effect tails: the longest track, group and master path of summed
     // serial insert tails, capped at playback_effect_tail_seconds. True when a reported tail was
     // unknown or a path exceeded the cap.
@@ -217,6 +228,7 @@ struct EffectStage {
     // mix frame by this amount.
     std::uint64_t upstream{};
     std::size_t key{~std::size_t{}}; // Index in MixPlan::keys, or none.
+    std::size_t notes{~std::size_t{}}; // Index in PlaybackPlan::note_feeds, or none.
 };
 
 struct StereoLevel { float left{}, right{}; };

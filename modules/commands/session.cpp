@@ -747,10 +747,13 @@ struct Apply {
     void operator()(const SetTrackPan& cmd) { get(project.tracks, cmd.track).mix.pan = cmd.pan; }
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
     void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }
-    // Effects that listened to a removed channel listen to themselves again.
+    // Effects that listened to a removed channel, or played its notes, return to their own.
     void release_key(std::uint64_t channel) {
         const auto release = [channel](std::vector<Insert>& inserts) {
-            for (auto& insert : inserts) if (insert.key.channel == channel) insert.key = {};
+            for (auto& insert : inserts) {
+                if (insert.key.channel == channel) insert.key = {};
+                if (insert.notes.value == channel) insert.notes = {};
+            }
         };
         for (auto& track : project.tracks) release(track.inserts);
         for (auto& group : project.groups) release(group.inserts);
@@ -1133,6 +1136,17 @@ struct Apply {
         if (!provider) throw Error(ErrorCode::missing, "Effect provider is unavailable");
         if (!provider->key_input) throw Error(ErrorCode::invalid, "This effect has no key input");
         slot.key = cmd.key;
+    }
+    void operator()(const SetInsertNotes& cmd) {
+        auto& slot = processor_slot(cmd.channel, cmd.slot);
+        if (!cmd.source.value) {
+            slot.notes = {};
+            return;
+        }
+        const auto* provider = devices.processor_effect(slot.type);
+        if (!provider) throw Error(ErrorCode::missing, "Effect provider is unavailable");
+        if (!provider->note_input) throw Error(ErrorCode::invalid, "This effect does not take notes");
+        slot.notes = get(project.tracks, cmd.source).id;
     }
     void operator()(const SetInsert& cmd) {
         auto& slot = get(chain(cmd.channel), cmd.slot);

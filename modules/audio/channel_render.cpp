@@ -97,11 +97,19 @@ Project isolate(const Project& source, const ChannelRenderRequest& request) {
         for (const auto& insert : track ? track->inserts : group->inserts)
             if (insert.key.channel && !insert.bypass) open.push_back(insert.key.channel);
     }
+    // Tracks that only lend their notes to an effect keep them and stay silent.
+    std::set<std::uint64_t> played;
+    const auto plays = [&](std::uint64_t id, const std::vector<Insert>& inserts) {
+        if (dry(id) || !needed.contains(id)) return;
+        for (const auto& insert : inserts) if (insert.notes.value && !insert.bypass) played.insert(insert.notes.value);
+    };
+    for (const auto& track : project.tracks) plays(track.id.value, track.inserts);
+    for (const auto& group : project.groups) plays(group.id.value, group.inserts);
     for (auto& track : project.tracks) {
         const auto id = track.id.value;
         if (id == request.channel) track.mix.mute = false;
         if (!needed.contains(id)) {
-            track.clips.clear();
+            if (!played.contains(id)) track.clips.clear();
             track.regions.clear();
             track.automation.clear();
             track.instrument = audio_only_device;
