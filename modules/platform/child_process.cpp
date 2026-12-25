@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #ifdef _WIN32
@@ -11,6 +12,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <userenv.h>
 #elif defined(__linux__)
 #include <cerrno>
 #include <csignal>
@@ -26,7 +28,9 @@ namespace kj {
 
 #ifdef _WIN32
 namespace {
-[[noreturn]] void fail(const char* message) { throw Error(ErrorCode::io, message); }
+[[noreturn]] void fail(const char* message) {
+    throw Error(ErrorCode::io, std::string(message) + " (system error " + std::to_string(GetLastError()) + ")");
+}
 
 struct Handle {
     HANDLE value{};
@@ -40,24 +44,56 @@ struct Handle {
     }
 };
 
-// Limits inheritance to the two pipe ends, whatever else in this process is inheritable.
-struct InheritedHandles {
-    explicit InheritedHandles(std::span<HANDLE> handles) {
-        SIZE_T bytes{};
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
-        storage.resize(bytes);
-        list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        if (!InitializeProcThreadAttributeList(list, 1, 0, &bytes)) fail("Could not prepare the helper process");
-        if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.data(), handles.size_bytes(), nullptr, nullptr)) {
-            DeleteProcThreadAttributeList(list);
-            fail("Could not restrict the handles of the helper process");
+// The identity of an app container for helper processes. It needs no profile, because a helper stores nothing.
+struct ContainerIdentity {
+    ContainerIdentity() {
+        if (const auto result = DeriveAppContainerSidFromAppContainerName(L"KJ.Helper", &sid); FAILED(result)) {
+            SetLastError(static_cast<DWORD>(result));
+            fail("Could not isolate the helper process");
         }
     }
-    ~InheritedHandles() { DeleteProcThreadAttributeList(list); }
-    InheritedHandles(const InheritedHandles&) = delete;
-    InheritedHandles& operator=(const InheritedHandles&) = delete;
+    ~ContainerIdentity() { FreeSid(sid); }
+    ContainerIdentity(const ContainerIdentity&) = delete;
+    ContainerIdentity& operator=(const ContainerIdentity&) = delete;
+    PSID sid{};
+};
+
+// What the system enforces on a helper from its first instruction. Every value outlives the process creation.
+struct Confinement {
+    explicit Confinement(std::span<HANDLE> inherited) {
+        constexpr DWORD count = 5;
+        SIZE_T bytes{};
+        InitializeProcThreadAttributeList(nullptr, count, 0, &bytes);
+        storage.resize(bytes);
+        const auto created = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        if (!InitializeProcThreadAttributeList(created, count, 0, &bytes)) fail("Could not prepare the helper process");
+        list.reset(created);
+        capabilities.AppContainerSid = identity.sid; // No capability at all: no network and no files of the user.
+        // Limits inheritance to the two pipe ends, whatever else in this process is inheritable.
+        set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.data(), inherited.size_bytes());
+        set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof capabilities);
+        set(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &packages, sizeof packages);
+        set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &children, sizeof children);
+        set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations, sizeof mitigations);
+    }
+    Confinement(const Confinement&) = delete;
+    Confinement& operator=(const Confinement&) = delete;
+
+    void set(DWORD_PTR attribute, void* value, SIZE_T bytes) {
+        if (!UpdateProcThreadAttribute(list.get(), 0, attribute, value, bytes, nullptr, nullptr))
+            fail("Could not isolate the helper process");
+    }
+
+    struct Delete { void operator()(LPPROC_THREAD_ATTRIBUTE_LIST value) const { DeleteProcThreadAttributeList(value); } };
+    ContainerIdentity identity;
+    SECURITY_CAPABILITIES capabilities{};
+    DWORD packages = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT; // Not even what every store app may read.
+    DWORD children = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+    DWORD64 mitigations = PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON;
     std::vector<std::byte> storage;
-    LPPROC_THREAD_ATTRIBUTE_LIST list{};
+    std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>, Delete> list;
 };
 } // namespace
 
@@ -86,19 +122,22 @@ ChildProcess::ChildProcess(const std::filesystem::path& program, std::size_t mem
         fail("Could not connect the helper process");
 
     HANDLE handles[]{child_input.value, child_output.value};
-    InheritedHandles inherited(handles);
+    Confinement confinement(handles);
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof startup;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdInput = child_input.value;
     startup.StartupInfo.hStdOutput = child_output.value;
-    startup.lpAttributeList = inherited.list;
+    startup.lpAttributeList = confinement.list.get();
     auto command = L'"' + program.wstring() + L'"';
-    wchar_t environment[2]{};
+    // The container may not open the current folder of this process, and process creation wants this one variable.
+    wchar_t system[MAX_PATH]{};
+    if (const auto length = GetSystemDirectoryW(system, MAX_PATH); !length || length >= MAX_PATH) fail("Could not start the helper process");
+    auto environment = L"LOCALAPPDATA=" + std::wstring(system) + L'\0';
     PROCESS_INFORMATION created{};
     if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, TRUE,
-                        CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                        environment, nullptr, &startup.StartupInfo, &created))
+                        CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                        environment.data(), system, &startup.StartupInfo, &created))
         fail("Could not start the helper process");
     state.process.value = created.hProcess;
     Handle thread;

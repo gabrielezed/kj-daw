@@ -205,7 +205,7 @@ void write_report(std::ostream& out, const Report& report, Revision base) {
 }
 
 bool isolation_available() noexcept {
-#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#if defined(_WIN32) || (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)))
     return true;
 #else
     return false;

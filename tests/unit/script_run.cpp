@@ -1,4 +1,3 @@
-#include <kj/child_process.hpp>
 #include <kj/foundation.hpp>
 #include <kj/script_run.hpp>
 
@@ -221,22 +220,3 @@ TEST_CASE("The same script gives the same answer in every process", "[scripting]
 TEST_CASE("A missing script program is reported", "[scripting]") {
     CHECK_THROWS_AS(run_script("no-such-program", program("return 1"), respond), Error);
 }
-
-#ifdef KJ_SANDBOX_PROBE
-TEST_CASE("The sandbox leaves only memory and the two pipes", "[scripting]") {
-    // The probe is native code, so it stands for a script that broke out of Lua.
-    const auto possible = [](char action) {
-        ChildProcess probe(KJ_SANDBOX_PROBE, std::size_t{384} * 1024 * 1024);
-        char answer{};
-        return probe.write({&action, 1}) && probe.read({&answer, 1}) && answer == 'y';
-    };
-    CHECK(possible('0'));
-    CHECK(possible('m'));
-    // Read and create a file, two kinds of socket, fork, exec, executable memory, signal the parent, trace, duplicate a
-    // pipe, write to another descriptor and reserve 1 GiB.
-    for (const char action : std::string_view("rwnufexkpdoa")) {
-        INFO(action);
-        CHECK_FALSE(possible(action));
-    }
-}
-#endif

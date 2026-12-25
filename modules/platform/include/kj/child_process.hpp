@@ -8,8 +8,10 @@
 
 namespace kj {
 
-// One helper program whose input and output are private pipes. It gets no arguments, an empty environment and no other
-// handle of this process. Its error output is discarded.
+// One helper program whose input and output are private pipes. It gets no arguments, nothing of this environment and no
+// other handle of this process. Its error output is discarded. On Windows it runs in an app container without any
+// capability, cannot start a process or make code executable, and is not started when that setup fails. On Linux the
+// program confines itself.
 class ChildProcess {
 public:
     // The memory limit is enforced on Windows only, with a job object that also forbids further processes.
