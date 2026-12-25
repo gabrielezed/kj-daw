@@ -254,9 +254,10 @@ async def run(args):
             assert written.get("state") == "completed", written
             file = Path(written["path"])
             content = file.read_bytes()
-            assert file.parent.samefile(directory) and file.name == "Quiet.vstpreset" and content[:4] == b"VST3", written
+            # ADR-094: this project was never saved, so its first file makes a folder of its own.
+            assert file.parent.parent.samefile(directory) and file.name == "Quiet.vstpreset" and content[:4] == b"VST3", written
             await tool("presets_export", preset=quiet["id"], name="Refused", error="export_denied")
-            assert not (directory / "Refused.vstpreset").exists()
+            assert not list(directory.rglob("Refused.vstpreset"))
             taken = await followed("presets_export", preset=quiet["id"], name="Quiet")
             assert taken["fileName"] == "Quiet 2.vstpreset", taken
             result = await followed("presets_import", type=instrument["id"], path=str(file), name="From a file")
