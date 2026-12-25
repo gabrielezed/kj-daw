@@ -83,7 +83,10 @@ struct AudioJobInfo {
     std::uint64_t queue_us{}, run_us{};
 };
 
-struct AudioBusy {};
+// No room for another job. Finished jobs count as kept until they are released or expire.
+struct AudioBusy {
+    std::size_t active{}, kept{}; // Of every client. Active jobs run or wait.
+};
 
 class AudioJobs {
 public:

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -293,6 +294,10 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 			out = obj{"state": "pending", "importId": session}
 			break
 		}
+		if strings.Contains(d.last, `"wait"`) {
+			out = obj{"state": "pending", "importId": session}
+			break
+		}
 		switch {
 		case d.last == "files":
 			out = obj{"state": "completed", "revision": "8", "changed": true, "createdAssets": []string{"1", "2"}, "assets": []any{obj{"assetId": "1"}, obj{"assetId": "2"}}}
@@ -398,6 +403,9 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		}
 		out = obj{"revision": "7"}
 	case "tracks.list":
+		if d.mode == "parallel" {
+			time.Sleep(5 * time.Millisecond)
+		}
 		if d.mode == "busy" {
 			os.WriteFile(os.Getenv("KJ_TEST_MARKER"), nil, 0600)
 			<-ctx.Done()
@@ -412,6 +420,15 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 	case "transaction.preview", "transaction.commit":
 		if !strings.HasSuffix(string(body), " 7\nKJ-EDIT 1\nfuture.change -3 \"hi\"\n") {
 			fail("format")
+			break
+		}
+		if words[3] == "transaction.commit" && d.mode == "parallel" {
+			if d.last != "" {
+				fail("conflict")
+				break
+			}
+			d.last = string(body)
+			out = obj{"changed": true, "created": []string{}, "revision": "8"}
 			break
 		}
 		if words[3] == "transaction.commit" {
@@ -673,10 +690,152 @@ func TestBusyAndCancellation(t *testing.T) {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	p.call("session_status", obj{}, "busy")
+	// #188: a second call waits. Cancelled there, it leaves without reaching KJ, and the first one is not disturbed.
+	hurry, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	if _, err := p.cs.CallTool(hurry, &mcp.CallToolParams{Name: "kj_session_status", Arguments: obj{}}); err == nil {
+		t.Fatal("a second call did not wait")
+	}
+	select {
+	case <-done:
+		t.Fatal("the waiting call ended the running one")
+	default:
+	}
 	cancel()
 	if <-done == nil {
 		t.Fatal("not cancelled")
+	}
+	p.call("session_status", obj{}, "")
+}
+
+func (p *peer) parallel(name string, args []obj) []obj {
+	p.Helper()
+	replies := make([]obj, len(args))
+	var wait sync.WaitGroup
+	for i, a := range args {
+		wait.Go(func() {
+			ctx, cancel := context.WithTimeout(p.Context(), 20*time.Second)
+			defer cancel()
+			if r, err := p.cs.CallTool(ctx, &mcp.CallToolParams{Name: "kj_" + name, Arguments: a}); err == nil {
+				replies[i] = dict(r.StructuredContent)
+			}
+		})
+	}
+	wait.Wait()
+	return replies
+}
+
+func TestParallelCalls(t *testing.T) {
+	p := start(t, "parallel")
+	p.authorize()
+	reads := slices.Repeat([]obj{{"session": session, "kind": "tracks", "base": "7"}}, 16)
+	for i, reply := range p.parallel("query", reads) {
+		if reply["items"] == nil || reply["error"] != nil {
+			t.Fatalf("read %d of 16 failed: %#v", i, reply)
+		}
+	}
+	edit := obj{"session": session, "base": "7", "operations": []any{obj{"name": "future.change", "fields": obj{"a": "hi", "z": -3}}}}
+	codes := []string{}
+	for _, reply := range p.parallel("commit_transaction", []obj{edit, edit}) {
+		codes = append(codes, get(dict(reply["error"]), "code"))
+	}
+	slices.Sort(codes)
+	if !slices.Equal(codes, []string{"", "conflict"}) {
+		t.Fatalf("two commits on one base gave %q", codes)
+	}
+}
+
+func TestDisconnectDoesNotWaitForTheMusician(t *testing.T) {
+	p := start(t, "import")
+	p.authorize()
+	done := make(chan string, 1)
+	go func() {
+		r, err := p.cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "kj_assets_import", Arguments: obj{"session": session, "base": "7", "path": `C:\Kit\slow.wav`, "name": "wait"}})
+		if err != nil {
+			done <- err.Error()
+			return
+		}
+		done <- get(dict(dict(r.StructuredContent)["error"]), "code")
+	}()
+	time.Sleep(300 * time.Millisecond) // The request is now with the musician, who does not answer.
+	began := time.Now()
+	if p.call("disconnect", obj{}, "")["desktopGrantRevoked"] != true || time.Since(began) > 2*time.Second {
+		t.Fatal("the disconnect waited for the import")
+	}
+	if code := <-done; code != "session" {
+		t.Fatalf("the import ended with %q", code)
+	}
+}
+
+func TestQueue(t *testing.T) {
+	var q queue
+	enter := func(ctx context.Context, patience time.Duration) live.Error { return q.enter(ctx, false, patience) }
+	waiting := func(n int) {
+		t.Helper()
+		for until := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			q.mu.Lock()
+			count := len(q.waiting)
+			q.mu.Unlock()
+			if count == n {
+				return
+			}
+			if time.Now().After(until) {
+				t.Fatalf("%d calls wait, expected %d", count, n)
+			}
+		}
+	}
+	if enter(t.Context(), time.Minute) != nil {
+		t.Fatal("a free queue refused a call")
+	}
+	leave := leaving(q.running(t.Context()))
+	order := make(chan int, queueCapacity+1)
+	for i := range queueCapacity {
+		go func() {
+			if enter(t.Context(), time.Minute) == nil {
+				order <- i
+				q.exit()
+			}
+		}()
+		waiting(i + 1)
+	}
+	e := enter(t.Context(), time.Minute)
+	if e.Code() != "busy" || dict(e["details"])["maximumWaiting"] != queueCapacity || !strings.Contains(get(obj(e), "message"), "at most 32") {
+		t.Fatalf("a full queue answered %#v", e)
+	}
+	select {
+	case <-leave:
+		t.Fatal("the running call was asked to stop")
+	default:
+	}
+	go func() {
+		if q.enter(t.Context(), true, time.Minute) == nil {
+			order <- -1
+			q.exit()
+		}
+	}()
+	waiting(queueCapacity + 1)
+	<-leave
+	q.exit()
+	for want := -1; want < queueCapacity; want++ {
+		if got := <-order; got != want {
+			t.Fatalf("turn of %d, expected %d", got, want)
+		}
+	}
+	if enter(t.Context(), time.Minute) != nil {
+		t.Fatal("the emptied queue refused a call")
+	}
+	if e := enter(t.Context(), 10*time.Millisecond); e.Code() != "busy" {
+		t.Fatalf("a long wait answered %#v", e)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if e := enter(ctx, time.Minute); e.Code() != "timeout" {
+		t.Fatalf("a cancelled wait answered %#v", e)
+	}
+	waiting(0)
+	q.exit()
+	if enter(t.Context(), time.Minute) != nil {
+		t.Fatal("the queue lost its turn")
 	}
 }
 

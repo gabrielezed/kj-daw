@@ -128,6 +128,20 @@ async def run(args):
             await finished("render", whole["jobId"])
             rendered = [(await finished("render", job["jobId"]))["render"]["range"] for job in (by_name, by_ticks)]
             assert rendered[0] == rendered[1] and rendered[0]["startTick"] == 1920 and rendered[0]["endTick"] == 3840, rendered
+
+            # #227: without room for another job, the refusal says which limit was reached and what to do.
+            for _ in range(13):
+                reply = await client.call_tool("kj_render_audio", {"session": session, "base": base, "tick_range": {"start": 0, "end": 480}})
+                if reply.is_error:
+                    break
+            full = reply.structured_content["error"]
+            assert full["code"] == "busy" and full["details"]["limit"] in ("activeJobs", "entries"), full
+            assert int(full["details"]["actual"]) >= int(full["details"]["maximum"]) and full["details"]["maximum"] in full["message"], full
+            assert full["details"]["retryAfterSeconds"] >= 1 and "submit again" in full["message"], full
+            for job in (await tool("audio_job", kind="render", action="list"))["jobs"]:
+                if job["jobId"] not in (whole["jobId"], by_name["jobId"], by_ticks["jobId"]):
+                    await finished("render", job["jobId"])
+                    await tool("audio_job", kind="render", action="release", job_id=job["jobId"])
             measured = [await finished("analysis", (await tool("analyze_audio", render_id=job["jobId"], **more))["jobId"])
                         for job, more in ((by_name, {}), (by_ticks, {}), (whole, {"section": "Drop A"}))]
             assert measured[0]["channelMeasurements"] == measured[1]["channelMeasurements"]
@@ -201,6 +215,19 @@ async def run(args):
             assert (await tool_status(client))["confirmationRequired"] is False
             fourth = await exported(await tool("export_wav", base=base, name="Drop A", section="Drop A"))
             assert fourth["fileName"] == "Drop A 4.wav", fourth
+            # #227: a second export names the first one and its progress, unless that one has already ended.
+            twice = {"session": session, "base": base, "name": "Twice", "sample_rate_hz": 192000}
+            running = await tool("export_wav", **{key: value for key, value in twice.items() if key != "session"})
+            reply = await client.call_tool("kj_export_wav", twice)
+            if reply.is_error:
+                refused = reply.structured_content["error"]
+                assert refused["code"] == "busy" and refused["details"]["requestId"] == running["requestId"], refused
+                assert int(refused["details"]["totalFrames"]) >= int(refused["details"]["completedFrames"]), refused
+            else:
+                await exported(reply.structured_content)
+            await exported(running)
+            for path in outputs.glob("Twice*.wav"):
+                path.unlink()
             for name in ("Glass.kj", "Glass 2.kj"):
                 unasked = await tool("project_save_as", base=base, name="Glass")
                 assert unasked["state"] == "completed" and Path(unasked["path"]).samefile(outputs / name), unasked

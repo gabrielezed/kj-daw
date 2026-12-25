@@ -1,6 +1,7 @@
 package live
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,38 @@ func TestRecordLimits(t *testing.T) {
 			t.Fatal("invalid record reached pipe")
 		}
 	}
+}
+
+// #227: a refusal names the limit, the size, the maximum and the record.
+func TestLimitsSayWhatWasTooLong(t *testing.T) {
+	named := func(e Error, limit, actual, maximum string) Object {
+		t.Helper()
+		details, _ := e["details"].(Object)
+		message, _ := e["message"].(string)
+		if e.Code() != "limit" || details["limit"] != limit || details["actual"] != actual || details["maximum"] != maximum ||
+			!strings.Contains(message, actual) || !strings.Contains(message, maximum) {
+			t.Fatalf("unhelpful limit: %#v", e)
+		}
+		return details
+	}
+	call := func(records ...string) Error {
+		_, e := (&Client{}).call(t.Context(), "transaction.preview", "-", "-", "7", records, "")
+		return e
+	}
+	if named(call("KJ-EDIT 1", "short", strings.Repeat("a", 1500)), "recordBytes", "1500", "1024")["command"] != json.Number("1") {
+		t.Fatal("the command is not named")
+	}
+	if named(call("KJ-IMPORT 1", strings.Repeat("a", 1025)), "recordBytes", "1025", "1024")["file"] != json.Number("0") {
+		t.Fatal("the file is not named")
+	}
+	many := []string{"KJ-EDIT 1"}
+	for range 80 {
+		many = append(many, strings.Repeat("a", 1000))
+	}
+	named(call(many...), "requestBytes", "80128", "71680")
+	c := Client{session: "s", ticket: "t"}
+	_, e := c.Script(t.Context(), "s", "0 preview -", strings.Repeat("a", 140000), "")
+	named(e, "requestBytes", "140060", "139264")
 }
 
 func TestDocumentLimits(t *testing.T) {

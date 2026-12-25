@@ -94,8 +94,8 @@ struct AudioJobs::Impl {
         const auto count = std::ranges::count_if(jobs, [](const auto& job) {
             return job->info.state == AudioJobState::queued;
         });
-        if (jobs.size() >= entry_limit || static_cast<std::size_t>(count) + running >= active_limit)
-            throw AudioBusy{};
+        const auto active = static_cast<std::size_t>(count) + running;
+        if (jobs.size() >= entry_limit || active >= active_limit) throw AudioBusy{active, jobs.size()};
     }
 
     Jobs::iterator find(const std::string& owner, const std::string& id, AudioJobKind kind) {
