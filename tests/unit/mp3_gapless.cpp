@@ -20,16 +20,17 @@ struct Header {
 
 std::vector<std::uint8_t> file(const Header& header) {
     std::vector<std::uint8_t> bytes;
-    const auto text = [&](std::string_view value) { bytes.insert(bytes.end(), value.begin(), value.end()); };
+    const auto text = [&](std::string_view value) { for (const char ch : value) bytes.push_back(static_cast<std::uint8_t>(ch)); };
     const auto big = [&](std::uint32_t value, int width) {
         while (width--) bytes.push_back(static_cast<std::uint8_t>(value >> (8 * width)));
     };
     if (header.id3) {
         text("ID3");
-        bytes.insert(bytes.end(), {4, 0, 0, 0, 0, static_cast<std::uint8_t>(header.id3 >> 7), static_cast<std::uint8_t>(header.id3 & 0x7f)});
+        big(4u << 16, 3);
+        big(static_cast<std::uint32_t>((header.id3 >> 7) << 8 | (header.id3 & 0x7f)), 4);
         bytes.resize(bytes.size() + header.id3);
     }
-    bytes.insert(bytes.end(), {0xff, header.version, 0x90, header.mode});
+    big(0xff009000u | static_cast<std::uint32_t>(header.version) << 16 | header.mode, 4);
     bytes.resize(bytes.size() + header.side_info);
     text(header.name);
     big(header.flags, 4);
