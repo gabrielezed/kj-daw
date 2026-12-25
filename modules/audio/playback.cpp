@@ -63,7 +63,7 @@ bool same_lanes(const std::vector<Owner>& a, const std::vector<Owner>& b, const 
     return std::ranges::equal(a, b, [&](const Owner& x, const Owner& y) {
         return x.id == y.id && std::ranges::equal(x.inserts | std::views::filter(active), y.inserts | std::views::filter(active),
             [&](const Insert& p, const Insert& q) {
-                if (p.id != q.id || p.state.type != q.state.type) return false;
+                if (p.id != q.id || p.state.type != q.state.type || p.notes != q.notes) return false;
                 return p.state == q.state || (settled && settled(y.id.value, q.id));
             });
     });
@@ -133,14 +133,40 @@ Tick playback_extent(const Project& project) {
     return extent;
 }
 
+LoopTempo pattern_loop_tempo(const Project& project, PatternId id, Tick playhead, std::optional<unsigned> chosen) {
+    const auto* pattern = find_pattern(project, id);
+    std::optional<Tick> first, under;
+    const auto earliest = [](std::optional<Tick>& found, Tick start) { found = std::min(found.value_or(start), start); };
+    if (pattern)
+        for (const auto& placement : project.pattern_placements) {
+            if (placement.pattern != id) continue;
+            earliest(first, placement.start);
+            if (placement.start <= playhead && playhead.value < placement.start.value + pattern->length.value)
+                earliest(under, placement.start);
+        }
+    const auto place = under ? playhead : first.value_or(Tick{});
+    const auto next = std::ranges::upper_bound(project.tempos, place, {}, &TempoPoint::start);
+    const auto ramped = std::prev(next)->ramp && next != project.tempos.end();
+    return {chosen.value_or(tempo_at(project.tempos, ramped ? under.value_or(place) : place)),
+            MeterIndex(project.meters).position(place).meter,
+            chosen ? LoopTempoSource::chosen : under ? LoopTempoSource::playhead :
+            first ? LoopTempoSource::placement : LoopTempoSource::initial};
+}
+
 static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, const DeviceCatalog& devices,
                                      std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline,
                                      ProcessorDomain* domain, std::optional<std::pair<Tick, Tick>> window = std::nullopt,
                                      std::span<const ProcessorBinding> bindings = {},
-                                     std::optional<Tick> until = std::nullopt) {
+                                     std::optional<Tick> until = std::nullopt, const LoopTempo& loop = {}) {
     check_audio_stop(stop);
-    PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
+    const TempoPoint held{{1}, {}, loop.milli_bpm};
+    const auto tempos = preview ? std::span{&held, 1} : std::span{project.tempos};
+    PlaybackPlan plan{rate, TempoIndex{tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
+    if (preview) {
+        plan.looping = true;
+        plan.boundaries.push_back({0, loop.milli_bpm, loop.meter});
+    }
     plan.effects = devices.effects();
     plan.historical_type = devices.historical().type;
     plan.default_type = devices.default_type();
@@ -256,7 +282,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                                     region.reversed, std::move(prepared), region.id, linear_gain(region.take_gain), region.muted});
             plan.frames = std::max(plan.frames, end);
         }
-        if (missing) plan.unavailable.push_back(track.id);
+        if (missing && (plan.unavailable.empty() || plan.unavailable.back() != track.id)) plan.unavailable.push_back(track.id);
         effects();
     }
     // ADR-031 tails: sum serial chains and take the maximum at each fan-in, like compensation.
@@ -276,6 +302,19 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     if (master_input + master_chain > cap) plan.effect_tail_truncated = true;
     plan.effect_tail = std::min(cap, master_input + master_chain);
     if (!plan.effect_lanes.empty()) plan.frames += plan.effect_tail;
+    const auto feeds = [&](std::uint64_t owner, const std::vector<Insert>& inserts) {
+        for (const auto& insert : inserts) {
+            const auto lane = std::ranges::find_if(plan.effect_lanes, [&](const auto& item) { return item->owner == owner && item->slot == insert.id; });
+            if (lane == plan.effect_lanes.end() || !(*lane)->note_input) continue;
+            const auto source = insert.notes.value ? insert.notes : TrackId{owner};
+            const auto placements = schedule.find(source);
+            if (placements == schedule.end() || std::ranges::find(plan.note_feeds, source, &NoteFeed::track) != plan.note_feeds.end()) continue;
+            prepare_note_feed(plan, source, placements->second, active_frames, last_frame, stop);
+        }
+    };
+    for (const auto& track : project.tracks) feeds(track.id.value, track.inserts);
+    for (const auto& group : project.groups) feeds(group.id.value, group.inserts);
+    feeds(0, project.master_inserts);
     std::stable_sort(plan.voices.begin(), plan.voices.end(), [&stop](const auto& a, const auto& b) {
         check_audio_stop(stop);
         return a.begin < b.begin;
@@ -315,13 +354,13 @@ PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, cons
     return prepare_schedule(project, rate, devices, stop, nullptr, 8192, true, domain, window);
 }
 
-PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, unsigned rate,
+PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, const LoopTempo& loop, unsigned rate,
                                       const DeviceCatalog& devices, std::stop_token stop, ProcessorDomain* domain,
                                       std::span<const ProcessorBinding> bindings) {
     validate(project);
     const auto* pattern = find_pattern(project, id);
     if (!pattern) throw Error(ErrorCode::missing, "Pattern no longer exists");
-    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false, domain, {}, bindings);
+    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false, domain, {}, bindings, {}, loop);
 }
 
 PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& state,
@@ -639,6 +678,10 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
                 });
                 if (lane == plan.effect_lanes.end()) continue;
                 stages.push_back({{}, lane->get()});
+                const auto played = slot.notes.value ? slot.notes : TrackId{owner};
+                if (const auto feed = std::ranges::find(plan.note_feeds, played, &NoteFeed::track);
+                    lane->get()->note_input && feed != plan.note_feeds.end())
+                    stages.back().notes = static_cast<std::size_t>(feed - plan.note_feeds.begin());
                 if (!slot.key.channel) continue;
                 stages.back().key = mix.keys.size();
                 const auto track = std::ranges::find(plan.tracks, TrackId{slot.key.channel});
@@ -983,7 +1026,8 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 if (key.wait_line != no_delay_line) lines[key.wait_line].process(a, b);
             }
             if (monitored && stage.lane->slot.value == monitored) tap->write(a, b);
-            if (!process_effect(plan, *stage.lane, mix.points, first, stage.upstream, a, b, work, key_left, key_right))
+            const auto* notes = stage.notes < plan.note_feeds.size() ? &plan.note_feeds[stage.notes] : nullptr;
+            if (!process_effect(plan, *stage.lane, mix.points, first, stage.upstream, a, b, work, notes, key_left, key_right))
                 timing_valid = false;
         }
         else stage.kernel.process(stage.kernel.coefficient, a, b);

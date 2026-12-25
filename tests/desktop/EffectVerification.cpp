@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <set>
 #include <thread>
 
 namespace kj::ui {
@@ -498,6 +499,121 @@ bool Workspace::verify_effect_panel(const juce::File& folder) {
             fifth.sendLookAndFeelChange();
             capture(darker ? "multiband-dark" : "multiband-light", 2, fifth);
         }
+        theme.apply(dark);
+        close_fx_editor();
+
+        // MIX-009 (#209): the envelope panel. Its stages and its drawn line are dragged on the display, and a muted track plays it.
+        state.commit({RemoveInsert{track.value, multiband}, AddTrack{"Trigger"}, AddInsert{track.value, "kj.envelope", 0}});
+        const auto envelope = state.view.project->tracks.front().inserts.back().id;
+        const auto player = state.view.project->tracks.back().id;
+        state.commit({SetTrackMute{player, true}, AddClip{player, "Hits", {}, {9'600}}});
+        std::vector<Command> hits;
+        for (int beat = 0; beat < 10; ++beat)
+            hits.push_back(AddNote{state.view.project->tracks.back().clips.front().id, {{beat * 960 + 240}, {240}, 60, 100}});
+        state.commit(hits, state.view.revision);
+        ready();
+        show_fx_editor(track.value, envelope);
+        require(fx_controls != nullptr, "The envelope editor did not open");
+        auto& sixth = *fx_controls;
+        const auto chosen = [&](std::string_view parameter) {
+            return std::visit([](auto item) { return static_cast<double>(item); },
+                              *device_value(state.devices.effective_effect(find_insert(track.value, envelope)->state), parameter));
+        };
+        const auto select = [&](const char* name, int id) {
+            auto* box = control<juce::ComboBox>(sixth, name);
+            require(box && box->isVisible(), std::string("A menu of the envelope is missing: ") + name);
+            box->setSelectedId(id, juce::sendNotificationSync);
+            ready();
+        };
+        // Every parameter has a control for the trigger and shape where it acts.
+        std::set<std::string_view> reached;
+        for (const int drawn : {1, 2}) {
+            select("Shape", drawn);
+            for (int start = 1; start <= 4; ++start) {
+                select("Trigger", start);
+                for (const auto& parameter : state.devices.processor_effect("kj.envelope")->parameters) {
+                    auto* found = control<juce::Component>(sixth, juce::String(std::string(parameter.label)));
+                    require(found != nullptr, "An envelope parameter has no control: " + std::string(parameter.id));
+                    if (!found->isVisible()) continue;
+                    require(found->getWidth() >= 24 && found->getHeight() >= 20 &&
+                                sixth.getLocalBounds().contains(sixth.getLocalArea(found->getParentComponent(), found->getBounds())),
+                            "An envelope control does not fit: " + std::string(parameter.id));
+                    reached.insert(parameter.id);
+                }
+                auto* key_source = control<juce::ComboBox>(sixth, "Sidechain source");
+                auto* note_source = control<juce::ComboBox>(sixth, "Notes source");
+                require(key_source && note_source &&
+                            key_source->getParentComponent()->isVisible() == (start == 2 || start == 3) &&
+                            note_source->getParentComponent()->isVisible() == (start == 1), "The envelope shows the wrong source");
+            }
+        }
+        require(reached.size() == state.devices.processor_effect("kj.envelope")->parameters.size(), "An envelope parameter is never shown");
+
+        select("Trigger", 1);
+        select("Shape", 1);
+        edits = state.view.revision;
+        select("Notes source", control<juce::ComboBox>(sixth, "Notes source")->getNumItems()); // The last track.
+        require(state.view.revision == edits + 1 && find_insert(track.value, envelope)->notes == player, "The notes source was not committed");
+        transport.seek({});
+        const auto before_hit = play(12); // The first note starts after 125 ms.
+        const auto after_hit = play(20);
+        require(before_hit < 0.001f && after_hit > 0.01f, "The notes of a muted track did not open the envelope");
+
+        curve = control<juce::Component>(sixth, "Envelope display");
+        require(curve != nullptr, "The envelope has no display");
+        // The places of the corners follow the rooms of the stages.
+        const auto place = [&](double x, double y) {
+            return juce::Point<float>(9 + static_cast<float>(x) * static_cast<float>(curve->getWidth() - 18), static_cast<float>(curve->getHeight() - 9) - static_cast<float>(y) * static_cast<float>(curve->getHeight() - 18));
+        };
+        const auto peak_at = 0.27 * std::pow(chosen("attack") / 5'000, 0.3), corner = peak_at + 0.27 * std::pow(chosen("decay") / 10'000, 0.3);
+        edits = state.view.revision;
+        drag(place(corner, chosen("sustain") / 100), place(peak_at + 0.135, 0.8), left_button, [&] {
+            require(state.view.revision == edits, "A moving corner committed before its release");
+            require(std::abs(control<DeviceKnob>(sixth, "Sustain")->getValue() - 80) < 1, "The knobs do not follow the corner");
+        });
+        require(state.view.revision == edits + 1 && std::abs(chosen("decay") - 10'000 * std::pow(0.5, 1 / 0.3)) < 60 && std::abs(chosen("sustain") - 80) < 1,
+                "A dragged corner did not set decay and sustain once");
+        dispatch(undo);
+        refresh_fx();
+        ready();
+        require(chosen("sustain") == 50 && control<DeviceKnob>(sixth, "Sustain")->getValue() == 50, "Undo did not refresh the envelope panel");
+
+        select("Shape", 2);
+        edits = state.view.revision;
+        select("Load shape", 5);
+        curve->mouseDoubleClick(mouse(place(0.5, 0.9), place(0.5, 0.9), left_button, false));
+        ready();
+        drag(place(0.5, 0.9), place(0.25, 0.2), left_button);
+        const auto* envelope_device = state.devices.processor_effect("kj.envelope");
+        const auto line = [&](const char* field) {
+            const std::vector<DeviceParameter> first{{"first", std::int32_t{0}}};
+            const auto rows = run_query(*envelope_device, provider_operation(*envelope_device, "shape-points"), {find_insert(track.value, envelope)->state, {}, first});
+            return std::visit([](auto item) { return static_cast<double>(item); }, std::ranges::find(rows, field, &DeviceParameter::id)->value);
+        };
+        require(state.view.revision == edits + 3 && line("points") == 3 && std::abs(line("time1") - 25) < 0.5 && std::abs(line("value1") - 20) < 0.5,
+                "Drawing a point did not make one step for each action");
+        curve->mouseDoubleClick(mouse(place(0.25, 0.2), place(0.25, 0.2), left_button, false));
+        ready();
+        require(line("points") == 2, "A double-click did not remove the point");
+        select("Load shape", 1);
+
+        const auto picture = [&](const juce::String& name) {
+            refresh_fx();
+            ready();
+            transport.seek({});
+            play(500);
+            for (const bool darker : {false, true}) {
+                theme.apply(darker);
+                sixth.sendLookAndFeelChange();
+                capture(name + (darker ? "-dark" : "-light"), 2, sixth);
+            }
+        };
+        picture("envelope-drawn");
+        state.commit({SetInsertParameter{track.value, envelope, "shape", std::int32_t{0}}, SetInsertParameter{track.value, envelope, "attack", 60.0},
+                      SetInsertParameter{track.value, envelope, "hold", 40.0}, SetInsertParameter{track.value, envelope, "filter", std::int32_t{2}}});
+        picture("envelope-notes");
+        state.commit({SetInsertParameter{track.value, envelope, "trigger", std::int32_t{2}}, SetInsertParameter{track.value, envelope, "attack", 1.0}});
+        picture("envelope-hits");
         theme.apply(dark);
         close_fx_editor();
         transport.stop();

@@ -31,8 +31,9 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     const auto binding = std::ranges::find_if(bindings, [&](const ProcessorBinding& b) {
         return b.owner == owner && b.slot == slot && b.type == state.type;
     });
-    // The callback may still be playing an adopted lane. Read only its immutable timing here.
-    if (!setup.offline && binding != bindings.end() && binding->lane) return binding->lane;
+    // The callback may still be playing an adopted lane. Read only what never changes here.
+    if (!setup.offline && binding != bindings.end() && binding->lane &&
+        std::ranges::equal(binding->lane->audio, setup.audio, {}, {}, &ResolvedAudioAsset::owner)) return binding->lane;
     auto lane = std::make_shared<ProcessorLane>();
     lane->owner = owner;
     lane->slot = slot;
@@ -40,6 +41,8 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     lane->migrate_automation = provider.migrate_automation;
     lane->migrate_parameter = provider.migrate_parameter;
     lane->in_place = provider.in_place_changes;
+    lane->note_input = provider.note_input;
+    for (const auto& audio : setup.audio) lane->audio.push_back(audio.owner);
     if (provider.timed_parameters)
         for (const auto& parameter : provider.parameters) lane->timed_parameters.emplace_back(parameter.id);
     for (const auto& parameter : provider.parameters)
@@ -130,11 +133,71 @@ std::span<const ParameterAutomation> lanes_of(std::span<const ParameterAutomatio
     return {begin, std::find_if(begin, automation.end(), [&](const auto& item) { return item.lane != &lane; })};
 }
 
+void prepare_note_feed(PlaybackPlan& plan, TrackId track, std::span<const SourceOccurrence> placements,
+                       std::optional<std::pair<std::uint64_t, std::uint64_t>> active_frames, std::uint64_t last_frame, std::stop_token stop) {
+    plan.note_feeds.push_back({track, {}});
+    auto& feed = plan.note_feeds.back();
+    const auto frame = [&](std::int64_t tick) { return plan.timing.frame({tick}).value; };
+    std::uint64_t token{};
+    for (const auto& [source, start] : placements)
+        for (const auto& note : source->notes) {
+            check_audio_stop(stop);
+            const auto& data = note.data;
+            const auto begin = frame(start.value + data.start.value);
+            const auto end = std::min(frame(start.value + data.start.value + data.duration.value), last_frame);
+            if (begin >= end || (active_frames && (end <= active_frames->first || begin >= active_frames->second))) continue;
+            feed.events.push_back({begin, {0, data.pitch, data.velocity, ++token, true}, end});
+            feed.events.push_back({end, {0, data.pitch, 0, token, false}});
+        }
+    std::ranges::stable_sort(feed.events, {}, [](const ProcessorTrack::Event& event) {
+        return std::tuple(event.frame, event.message.on, event.message.occurrence);
+    });
+    if (feed.events.size() > std::numeric_limits<std::uint32_t>::max()) throw Error(ErrorCode::limit, "Too many processor events");
+    constexpr auto capacity = MixScratch::event_capacity - 2 * NoteFeed::history - NoteFeed::held;
+    for (auto i = capacity; i < feed.events.size(); ++i)
+        if (feed.events[i].frame - feed.events[i - capacity].frame < playback_block)
+            throw RenderLimitError("blockEvents", std::to_string(capacity + 1), std::to_string(capacity));
+    std::vector<std::uint32_t> sounding;
+    for (std::size_t i = 0; i < feed.events.size(); ++i) {
+        if (i % NoteFeed::history == 0) {
+            check_audio_stop(stop);
+            const auto kept = std::min(sounding.size(), NoteFeed::held);
+            feed.sounding.emplace_back(sounding.end() - static_cast<std::ptrdiff_t>(kept), sounding.end());
+        }
+        const auto& message = feed.events[i].message;
+        if (message.on) sounding.push_back(static_cast<std::uint32_t>(i));
+        else std::erase_if(sounding, [&](std::uint32_t at) { return feed.events[at].message.occurrence == message.occurrence; });
+    }
+    static std::atomic<std::uint64_t> serial{};
+    feed.serial = ++serial;
+}
+
+// Writes the notes of a part of a block, after the recent past when the device needs it. Audio thread.
+std::size_t note_events(const NoteFeed& feed, std::uint64_t frame, std::size_t count, bool history,
+                        std::span<ProcessorEvent> events) noexcept {
+    std::size_t written = 0;
+    auto next = static_cast<std::size_t>(std::ranges::lower_bound(feed.events, frame, {}, &ProcessorTrack::Event::frame) - feed.events.begin());
+    if (history && next) {
+        const auto write = [&](std::size_t at) {
+            events[written] = feed.events[at].message;
+            events[written++].age = frame - feed.events[at].frame;
+        };
+        const auto block = (next - 1) / NoteFeed::history, first = block ? block - 1 : 0;
+        for (const auto at : feed.sounding[first]) write(at);
+        for (auto at = first * NoteFeed::history; at < next; ++at) write(at);
+    }
+    for (; next < feed.events.size() && feed.events[next].frame < frame + count && written < events.size(); ++next) {
+        events[written] = feed.events[next].message;
+        events[written++].offset = static_cast<unsigned>(feed.events[next].frame - frame);
+    }
+    return written;
+}
+
 // The stage hears the arrangement `upstream` frames behind the mix frame (ADR-031), so its
 // musical context is offset by that delay and split at tempo and meter boundaries.
 bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::span<const ParameterAutomation> automation,
                     std::uint64_t first, std::uint64_t upstream, std::span<float> left, std::span<float> right, MixScratch& work,
-                    std::span<const float> key_left = {}, std::span<const float> key_right = {}) noexcept {
+                    const NoteFeed* notes = nullptr, std::span<const float> key_left = {}, std::span<const float> key_right = {}) noexcept {
     if (lane.block_muted || !lane.instance) {
         std::ranges::fill(left, 0.f);
         std::ranges::fill(right, 0.f);
@@ -144,6 +207,12 @@ bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::span<con
     bool started = first != lane.next;
     if (started) lane.instance->reset();
     lane.next = first + left.size();
+    const auto serial = notes ? notes->serial : 0;
+    // A replaced device knows no notes. Before the delayed signal arrives there are none.
+    const auto version = lane.version.load();
+    bool chase = lane.note_input && (started || lane.primed_events != serial || lane.primed_version != version);
+    lane.primed_events = serial;
+    lane.primed_version = version;
     const PlanClock clock(plan.timing);
     for (auto mixed = first; !left.empty();) {
         // Until the delayed signal arrives the stage processes silence at position zero.
@@ -158,11 +227,16 @@ bool process_effect(const PlaybackPlan& plan, ProcessorLane& lane, std::span<con
         const auto points = arrived || started ? automation_points(lanes, frame, arrived ? count : 1, std::exchange(started, false),
                                                                    work.parameters) : 0;
         const auto position = plan.timing.tick({frame});
+        // Position zero repeats while the signal is on its way, and its notes are due once.
+        const bool history = lane.note_input && (chase || (arrived && mixed == upstream));
+        const auto events = !notes || !arrived ? 0 : note_events(*notes, frame, count, history, work.events);
+        chase = false;
         lane.instance->process({frame, position, plan.timing.tempo_at(position), musical.meter.numerator,
                                 musical.meter.denominator, plan.looping, work.deadline, &clock,
                                 key_left.first(std::min(count, key_left.size())),
                                 key_right.first(std::min(count, key_right.size())),
-                                std::span<const ProcessorParameter>(work.parameters).first(points)}, {}, left.first(count), right.first(count));
+                                std::span<const ProcessorParameter>(work.parameters).first(points), history},
+                               std::span<const ProcessorEvent>(work.events).first(events), left.first(count), right.first(count));
         if (!key_left.empty()) {
             key_left = key_left.subspan(count);
             key_right = key_right.subspan(count);
@@ -326,8 +400,16 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
 
     prepare_boundaries(plan, project, looping);
     check_audio_stop(stop);
+    // An instrument without its audio still plays what it generates itself. The plan names the track.
+    std::vector<ResolvedAudioAsset> audio;
+    try {
+        audio = resolve_device_audio(project, provider, state);
+    } catch (const Error& error) {
+        if (error.code != ErrorCode::missing) throw;
+        plan.unavailable.push_back(id);
+    }
     track.lane = activate_lane(id.value, {}, provider, state,
-                               {plan.rate, playback_block, 2, offline}, domain, stop, bindings);
+                               {plan.rate, playback_block, 2, offline, audio}, domain, stop, bindings);
     const ProcessorTiming timing{track.lane->latency, track.lane->tail};
     const auto max_tail = std::uint64_t(plan.rate) * provider.post_note_seconds;
     if (timing.latency > playback_block)

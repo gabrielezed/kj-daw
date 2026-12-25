@@ -85,6 +85,7 @@ struct ProcessorLane : ProcessorLease {
     std::uint64_t owner{};
     SlotId slot{}; // Zero is the track instrument.
     std::shared_ptr<LiveHealth> monitor;
+    std::vector<std::shared_ptr<const void>> audio{}; // The bound audio that the device was made with.
     std::vector<std::string> timed_parameters{}; // Of a provider that takes points, in descriptor order (ADR-066).
     std::int64_t tail{};
     std::uint64_t reported_underruns{};
@@ -124,7 +125,8 @@ struct ProcessorLane : ProcessorLease {
     unsigned latency{};
     std::uint64_t next{~std::uint64_t{}};
     std::uint64_t primed_version{};
-    std::uint64_t primed_events{};       // The schedule whose control values the device last received.
+    std::uint64_t primed_events{};       // The schedule whose control values or notes the device last received.
+    bool note_input{};
     std::bitset<130> sent_controls{};    // Controls the device has received since it started.
     // ADR-065: the notes an in-place instrument holds, under numbers that outlive one schedule. Audio thread only.
     struct HeldNote { std::uint64_t token, occurrence, begin; unsigned pitch, velocity; };
@@ -143,6 +145,15 @@ struct ProcessorTrack {
     // Positions in `events` of the values of each MIDI control, so that playback can start anywhere with the right ones.
     struct Control { unsigned id; std::vector<std::uint32_t> events; };
     std::vector<Control> controls{};
+};
+// The notes of one track for the effects that they play (ADR-089), whatever its instrument, mute or solo is.
+struct NoteFeed {
+    // An effect that starts in the middle first gets at least this many earlier events, and the notes held before those.
+    static constexpr std::size_t history = 64, held = 64;
+    TrackId track;
+    std::vector<ProcessorTrack::Event> events;
+    std::vector<std::vector<std::uint32_t>> sounding{}; // Positions of the notes held at every `history`-th event.
+    std::uint64_t serial{};
 };
 struct MusicalBoundary {
     std::uint64_t frame;
@@ -183,6 +194,7 @@ struct PlaybackPlan {
     std::vector<const EffectProvider*> effects{};
     std::vector<PreparedRegion> regions{};
     std::vector<std::shared_ptr<ProcessorLane>> effect_lanes{};
+    std::vector<NoteFeed> note_feeds{};
     // Arrangement extension for effect tails: the longest track, group and master path of summed
     // serial insert tails, capped at playback_effect_tail_seconds. True when a reported tail was
     // unknown or a path exceeded the cap.
@@ -217,6 +229,7 @@ struct EffectStage {
     // mix frame by this amount.
     std::uint64_t upstream{};
     std::size_t key{~std::size_t{}}; // Index in MixPlan::keys, or none.
+    std::size_t notes{~std::size_t{}}; // Index in PlaybackPlan::note_feeds, or none.
 };
 
 struct StereoLevel { float left{}, right{}; };
@@ -436,7 +449,18 @@ PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const Device
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
                                      std::stop_token, ProcessorDomain* = nullptr,
                                      std::optional<std::pair<Tick, Tick>> window = std::nullopt);
-PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&,
+// The one tempo and meter of a pattern loop, and where they come from (ADR-087). A chosen tempo is for listening only.
+enum class LoopTempoSource { playhead, placement, initial, chosen };
+struct LoopTempo {
+    unsigned milli_bpm{};
+    Meter meter{};
+    LoopTempoSource source{};
+    bool operator==(const LoopTempo&) const = default;
+};
+// The place is the arrangement playhead inside a placement of the pattern, else the first placement, else the start of
+// the project. A place on a tempo ramp takes the tempo at the start of its placement.
+LoopTempo pattern_loop_tempo(const Project&, PatternId, Tick playhead, std::optional<unsigned> chosen = {});
+PlaybackPlan prepare_pattern_playback(const Project&, PatternId, const LoopTempo&, unsigned sample_rate, const DeviceCatalog&,
                                       std::stop_token = {}, ProcessorDomain* = nullptr, std::span<const ProcessorBinding> = {});
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
                               const Project* = nullptr);

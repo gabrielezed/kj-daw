@@ -480,7 +480,7 @@ private:
             entry.id = id;
         };
         for (auto& entry : wanted) {
-            check_fields(*entry.json, entry.path, {"as", "id", "type", "value", "bypass", "parameters", "key", "remove"});
+            check_fields(*entry.json, entry.path, {"as", "id", "type", "value", "bypass", "parameters", "key", "notes", "remove"});
             const auto *id = entry.find("id"), *type = entry.find("type");
             if (!id && !type) fail(entry.path, "Give a type or an id");
             if (type) (void)string(*type, member(entry.path, "type"));
@@ -559,6 +559,12 @@ private:
                            "inserts.set-parameter", {target, slot});
         }
         if (const auto* key = entry.find("key")) set_key(entry, *key, target, slot, current().key);
+        if (const auto* notes = entry.find("notes")) {
+            const auto path = member(entry.path, "notes");
+            std::vector<Named> tracks;
+            for (const auto& track : project().tracks) tracks.push_back({track.id, track.name});
+            step(path, "inserts.set-notes", {target, slot, entity_field("source", notes->kind == Kind::null ? 0 : refer(*notes, path, tracks))});
+        }
     }
 
     void set_key(const Entry& entry, const Json& key, const Field& target, const Field& slot, const InsertKey& current) {

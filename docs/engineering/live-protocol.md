@@ -67,7 +67,7 @@ The pipe requires the Windows process user's SID and rejects remote transport at
 | `pattern-placements.list` | `revision offset limit` | Read. Placement `id`, `patternId` and absolute `start`. |
 | `transport.restart-instrument` | `channelId "type" generation` | Requires `project.read` and `transport.control`. The track instrument has implicit slot zero. Discover in `api.discover-routing`. |
 | `transport.restart-effect` | `channelId slotId "type" generation` | Requires `project.read` and `transport.control`. [Device hosting v1](live-transport.md#device-hosting-v1) uses the runtime request sequence. Discover in `api.discover-routing`. |
-| `transport.loop-pattern` | `patternId` | Requires `transport.control`. Starts a transient loop at pattern tick zero and returns the transport receipt. |
+| `transport.loop-pattern` | `patternId [milliBpm]` | Requires `transport.control`. Starts a transient loop at pattern tick zero, at the [tempo where the pattern is used](../decisions/0087-pattern-loop-tempo.md), and returns the transport receipt. `milliBpm` (10000 to 999000) sets another tempo for listening. If the pattern already loops, that tempo takes over at the current place, 0 follows the song again, and a request without it restarts the loop and keeps the chosen tempo. |
 | `midi.notes.list` | `revision clipId offset limit` | Read. The clip's source note `id`, source-relative `start`, `duration`, `pitch` and `velocity`. |
 | `sources.list` | `revision offset limit` | Read. Source `id`, `name`, `length`, reference count `uses` including lane bindings, and `noteCount`. |
 | `sources.notes.list` | `revision sourceId offset limit` | Read. Same source note records, including unplaced sources. |

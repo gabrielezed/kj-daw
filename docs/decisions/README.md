@@ -86,6 +86,9 @@
 | [ADR-084](0084-scripts-in-the-open-project.md) | Scripts with the grant of their client, one run per project, app container on Windows | Implemented, package S4 of #133 |
 | [ADR-085](0085-lua-script-process.md) | Lua 5.5 in one process per run, frame protocol and time limits | Accepted, package S1 of #133 |
 | [ADR-086](0086-saving-older-projects-in-place.md) | Saving an older project to its own file, with the original kept beside it | Proposed, implemented, PERSIST-003 |
+| [ADR-087](0087-pattern-loop-tempo.md) | A pattern loops at the tempo where it is used, with another for listening | Proposed, implemented, #189 |
+| [ADR-088](0088-audio-in-running-instruments.md) | Bound audio for running instruments, grouped choices, sounds and kits as new tracks | Proposed, implemented, INST-004 |
+| [ADR-089](0089-notes-for-effects.md) | Notes of a track that play an effect, with the recent past after a jump | Proposed, implemented, MIX-009 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

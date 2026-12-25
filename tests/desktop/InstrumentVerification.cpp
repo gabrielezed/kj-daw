@@ -1,5 +1,6 @@
 // ADR-065: knobs of an instrument that is edited in place are heard while they move. ADR-068: its dedicated panel
 // reaches the public parameters and operations.
+#include "patterns/KitPicker.hpp"
 #include "workspace/Workspace.hpp"
 
 #include <cmath>
@@ -234,6 +235,72 @@ bool Workspace::verify_instrument(const juce::File& folder) {
         require(state.view.revision == before && std::abs(play(60) - open) < open * 0.05f, "Closing the panel kept an uncommitted value");
         require(transport.schedule_count() == settled, "A knob drag restarted the instrument");
         transport.stop();
+
+        // INST-004: sounds in groups become tracks, and the drum panel holds every control and its sample.
+        const auto& drum = *state.devices.find("kj.drum");
+        const auto* sounds = sound_operation(drum);
+        require(sounds && !sound_operation(*state.devices.find(type)), "Only sorted sounds are offered as tracks");
+        const auto& choices = sounds->arguments.front().choices;
+        const auto pattern = PatternId{state.commit({AddPattern{"Beat", {3'840}}}).front()};
+        state.selection.pattern = pattern;
+        const auto empty = state.view.project;
+        const auto start = state.view.revision;
+        rack.add_sounds({&drum, sounds, choices[0], true}, std::span(choices).first(3), "Kit");
+        const auto& made = *state.view.project;
+        require(state.view.revision == start + 1 && made.tracks.size() == empty->tracks.size() + 3 && made.groups.size() == empty->groups.size() + 1 &&
+                find_pattern(made, pattern)->lanes.size() == 3, "A kit was not added in one revision");
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto& added = made.tracks[empty->tracks.size() + i];
+            require(added.name == choices[i].label && added.instrument.type == drum.id && added.output == made.groups.back().id,
+                    "A sound of the kit has another name, instrument or group");
+        }
+        dispatch(undo);
+        require(state.view.project->tracks == empty->tracks && state.view.project->groups == empty->groups && state.view.project->patterns == empty->patterns,
+                "Undo did not remove the kit");
+        rack.add_sounds({&drum, sounds, choices[0], false}, std::span(choices).first(1));
+        const auto hit = state.view.project->tracks.back().id;
+        const auto chosen = [&] { return state.devices.effective(state.view.project->tracks.back().instrument); };
+
+        show_instrument(hit);
+        instrument_editor.max_height = 1'200;
+        instrument_editor.max_width = 1'100;
+        instrument_editor.fit();
+        for (const auto& parameter : drum.parameters)
+            require(control<juce::Component>(instrument_editor, juce::String(std::string(parameter.label))) != nullptr, "A drum parameter has no control");
+        auto* menu = control<juce::ComboBox>(instrument_editor, "Load Sound");
+        require(menu && menu->getNumItems() == static_cast<int>(choices.size()) && menu->getSelectedId() == 1, "The drum does not show its sound");
+        capture("drum-panel", 1.5f);
+        menu->setSelectedId(25, juce::sendNotificationSync);
+        require(menu->getText() == juce::String(std::string(choices[24].label)) && *device_value(chosen(), "drive") == ParameterValue(14.0),
+                "The menu loaded another sound");
+        std::vector<float> wave;
+        for (int i = 0; i < 24'000; ++i) wave.push_back(static_cast<float>(std::sin(i * 0.05) * std::exp(-i / 6'000.0)));
+        state.commit({AdmitAudioAsset{"Hit", AssetMedia::create(48'000, 1, wave)}});
+        instrument_editor.refresh();
+        auto* sample = control<juce::ComboBox>(instrument_editor, "Sample");
+        require(sample && sample->getNumItems() >= 2 && !sample->getBounds().isEmpty(), "The drum has no sample picker");
+        sample->setSelectedId(sample->getNumItems(), juce::sendNotificationSync);
+        require(bound_audio_asset(chosen(), "sample").value != 0, "The drum did not take the sample");
+        state.commit({SetDeviceParameter{hit, "sample-level", 80.0}});
+        instrument_editor.refresh();
+        capture("drum-panel-sample", 1.5f);
+        auto* pad = control<juce::Button>(instrument_editor, "Hit");
+        require(pad && pad->onClick, "The drum has no pad");
+        transport.verify_device(48'000, block);
+        pad->onClick();
+        require(transport.error().isEmpty(), "The pad did not play a drum with a sample");
+        close_properties();
+
+        KitPicker picker(theme, sounds->arguments.front(), choices[0].group);
+        std::size_t accepted = 0;
+        picker.accept = [&](const auto& taken) { accepted = taken.size(); };
+        auto* add = dynamic_cast<juce::Button*>(picker.getChildComponent(picker.getNumChildComponents() - 1));
+        require(add && add->onClick, "The kit cannot be added");
+        add->onClick();
+        require(accepted == 8, "The kit does not start with every sound");
+        const auto image = picker.createComponentSnapshot(picker.getLocalBounds(), true, 2.0f);
+        juce::FileOutputStream picture(folder.getChildFile("drum-kit.png"));
+        require(picture.openedOk() && juce::PNGImageFormat().writeImageToStream(image, picture), "Cannot capture the kit");
         std::cout << "PASS live instrument knobs\n";
         return true;
     } catch (const std::exception& error) {

@@ -75,6 +75,7 @@ public:
             if (!insert.state.type.empty()) {
                 set(e, "key", number(insert.key.channel));
                 set(e, "keyPre", boolean(insert.key.pre));
+                set(e, "notes", number(insert.notes.value));
             }
             if (insert.state != DeviceState{}) device(e, "state.", insert.state);
         }

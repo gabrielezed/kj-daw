@@ -36,7 +36,7 @@ A description states how the mix should be. KJ finds the fewest operations that 
 | Group | `as`, `id`, `name`, `gain`, `inserts`, `automation`, `remove` |
 | Track | the same, and `parent`, `pan`, `mute`, `solo`, `output`, `sends` (`to`, `gain`, `pre`, `enabled`, `remove`) or `send` (`to`, `gain`), `instrument` (`type`, `audio`, `parameters`) |
 | Master | `gain`, `inserts`, `automation` |
-| Insert | `as`, `id`, `type`, `value`, `bypass`, `parameters`, `key` (`source`, `pre`), `remove` |
+| Insert | `as`, `id`, `type`, `value`, `bypass`, `parameters`, `key` (`source`, `pre`), `notes` (a track, or `null` for the own one), `remove` |
 | Automation lane | `insert`, `parameter`, `points` with `tick`, `value` and optional `curve` |
 
 - Gains, pan and automation values use the units of the matching operations, such as centi-dB for `gain`. Parameter values are numbers, booleans, the label of a choice, or a number with its unit.

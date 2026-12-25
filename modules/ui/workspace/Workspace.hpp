@@ -277,7 +277,7 @@ private:
     void show_fx_editor(std::uint64_t channel, SlotId);
     EditorSession descriptor_editor(
         const InstrumentProvider&, const DeviceState&, std::uint64_t channel, SlotId, std::uint64_t window_id);
-    void show_fx_key();
+    void show_fx_sources();
     juce::Component::SafePointer<EffectEditor> fx_controls; // The open editor when KJ draws it.
     const DevicePanels* device_panels{};
     // The place in the readings of the effect whose editor is open. A new instance starts again.
@@ -367,6 +367,7 @@ private:
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
     TempoPoint tempo_point{};
+    PatternId tempo_edit_loop{};
     juce::ComboBox snap, tool, lane_height;
     juce::Label position, elapsed, effective_tempo, meter, arrange_title, context, status, device_label;
     juce::Label export_status;

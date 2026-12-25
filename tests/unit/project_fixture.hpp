@@ -114,6 +114,7 @@ struct Fixture {
         name("next", "audio-regions.split {region} 120");
         name("compressor", "inserts.add {track} \"kj.compressor\" 0");
         name("gate", "inserts.add {track} \"kj.gate\" 0");
+        name("envelope", "inserts.add {track} \"kj.envelope\" 0");
         name("keep", "inserts.add {track} \"test.keep\" 0");
         name("scalar", "inserts.add {track} \"test.scalar\" 0");
         name("pattern", "patterns.add \"Pattern\" 3840");
@@ -242,6 +243,7 @@ inline const std::map<std::string, std::string> samples{
     {"inserts.move", "{track} {gate} 0"},
     {"inserts.bypass", "{track} {gate} 1"},
     {"inserts.set-key", "{track} {compressor} {other} 0"},
+    {"inserts.set-notes", "{track} {envelope} {other}"},
     {"inserts.set", "{track} {scalar} 0"},
     {"inserts.set-parameter", "{track} {compressor} \"threshold\" \"f:-12\""},
     {"inserts.invoke", "{track} {keep} \"keep\" \"none\""},

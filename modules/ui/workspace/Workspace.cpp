@@ -37,8 +37,6 @@ void publish_outcome(WaveExportTask& task) {
     task.state = task.outcome.state;
 }
 
-juce::String bpm_text(unsigned bpm) { return juce::String(bpm / 1000.0, bpm % 1000 ? 3 : 0) + " BPM"; }
-
 void label(juce::Label& l, juce::String title, float size, bool bold = false) {
     l.setTitle(title);
     l.setFont(font(size, bold));
@@ -234,12 +232,17 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     elapsed.setTitle("Elapsed time");
     label(effective_tempo, "120 BPM", 15, true);
     effective_tempo.setTitle("BPM at playhead");
-    effective_tempo.setTooltip("Double-click to edit the active tempo point");
+    effective_tempo.setTooltip("Double-click to edit the active tempo point. While a pattern loops, sets the tempo you hear it at");
     effective_tempo.setEditable(false, true, false);
     effective_tempo.onEditorShow = [this] {
-        const auto& points = state.view.project->tempos;
-        tempo_point = *std::prev(std::ranges::upper_bound(points, transport.position(), {}, &TempoPoint::start));
-        tempo_edit_base = state.view.revision;
+        // While a pattern loops the field sets the tempo to hear it at, not a tempo point of the project.
+        tempo_edit_loop = transport.pattern_context();
+        if (const auto& loop = transport.loop_tempo()) tempo_point = {{}, {}, loop->milli_bpm};
+        else {
+            const auto& points = state.view.project->tempos;
+            tempo_point = *std::prev(std::ranges::upper_bound(points, transport.position(), {}, &TempoPoint::start));
+            tempo_edit_base = state.view.revision;
+        }
         auto& editor = *effective_tempo.getCurrentTextEditor();
         editor.setInputRestrictions(7, "0123456789.,");
         editor.setJustification(juce::Justification::centred);
@@ -262,6 +265,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
+    instrument_editor.play = [this](TrackId track, unsigned velocity) { audition_note(60, velocity, track); };
     instrument_editor.hear = [this](TrackId track, std::string_view parameter, const ParameterValue* value) {
         if (value) transport.deliver(track, *state.view.project, parameter, *value);
         else transport.cancel_parameter_preview();
@@ -381,9 +385,12 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     rack.report = arrangement.report;
     rack.piano_opened = arrangement.pianoOpened;
     rack.edit_instrument = [this](TrackId track) { show_instrument(track); };
+    rack.hear = [this](const DeviceState& instrument) {
+        if (!transport.audition(60, 100, instrument, state.view.project.get()) && transport.error().isNotEmpty()) report(transport.error());
+    };
     rack.audition = [this](unsigned pitch, unsigned velocity, TrackId track) { audition_note(pitch, velocity, track); };
-    rack.loop_pattern = [this](PatternId id) {
-        const auto result = transport.loop_pattern(id, state.view.project);
+    rack.loop_pattern = [this](PatternId id, std::optional<unsigned> tempo) {
+        const auto result = transport.loop_pattern(id, state.view.project, tempo);
         if (result != TransportError::none)
             report(transport.error().isNotEmpty() ? transport.error() : "Select a playable pattern and audio output.");
         timerCallback();
@@ -905,10 +912,14 @@ void Workspace::timerCallback() {
     const auto relative = !in_arrangement && state.selection.pattern == preview ? std::optional<Tick>(now) : std::nullopt;
     if (roll.pattern_playhead != relative) { roll.pattern_playhead = relative; if (show_piano) roll.repaint(); }
     if (roll.playhead != now) { roll.playhead = now; if (show_piano) roll.repaint(); }
-    if (show_rack) rack.show_playhead(preview, now);
-    const auto milliseconds = state.elapsed().frame(now).value;
-    const auto location = state.meter().position(now);
-    const auto bpm = state.elapsed().tempo_at(now);
+    if (show_rack) {
+        rack.show_playhead(preview, now);
+        const auto selected = state.selection.pattern;
+        const auto looping = !in_arrangement && selected == preview && transport.loop_tempo();
+        rack.show_tempo(looping ? *transport.loop_tempo() :
+                        pattern_loop_tempo(*state.view.project, selected, transport.arrangement_position()), looping);
+    }
+    const auto [bpm, location, milliseconds] = transport.clock(state.elapsed(), state.meter());
     position.setText((in_arrangement ? "" : "Loop ") + musical_position(location), juce::dontSendNotification);
     if (!effective_tempo.isBeingEdited())
         effective_tempo.setText(bpm_text(bpm), juce::dontSendNotification);
@@ -940,17 +951,20 @@ void Workspace::timerCallback() {
 
 void Workspace::tempo_entered() {
     const auto base = std::exchange(tempo_edit_base, std::nullopt);
+    const auto looped = std::exchange(tempo_edit_loop, {});
     const auto result = Inspector::parse(effective_tempo.getText().replaceCharacter(',', '.'));
     if (!result || *result < min_tempo / 1000.0 || *result > max_tempo / 1000.0) {
         report("Tempo must be between 10 and 999 BPM.");
     } else {
         const auto milli = static_cast<unsigned>(std::lround(*result * 1000));
-        if (base && milli != tempo_point.milli_bpm) {
+        if (looped.value) {
+            if (looped == transport.pattern_context() && milli != tempo_point.milli_bpm) rack.loop_pattern(looped, milli);
+        } else if (base && milli != tempo_point.milli_bpm) {
             const std::array commands{Command{EditTempoPoint{tempo_point.id, milli}}};
             try { state.commit(commands, *base); } catch (const std::exception& e) { report(error_text(e)); }
         }
     }
-    const auto bpm = state.elapsed().tempo_at(transport.position());
+    const auto bpm = transport.clock(state.elapsed(), state.meter()).milli_bpm;
     effective_tempo.setText(bpm_text(bpm), juce::dontSendNotification);
 }
 
@@ -2345,7 +2359,7 @@ void Workspace::refresh_fx() {
     }
     if (fx_window && !fx_chain.refresh()) fx_window.reset();
     if (!fx_session.phase || applying_fx) return;
-    show_fx_key();
+    show_fx_sources();
     const auto* slot = find_insert(fx_owner, fx_slot);
     if (!slot || slot->state.type != fx_base.type || slot->state.schema != fx_base.schema ||
         !state.devices.processor_effect(slot->type)) {
@@ -2365,7 +2379,7 @@ void Workspace::refresh_fx() {
     }
 }
 
-void Workspace::show_fx_key() {
+void Workspace::show_fx_sources() {
     const auto* slot = find_insert(fx_owner, fx_slot);
     if (!slot || !fx_controls) return;
     const auto& project = *state.view.project;
@@ -2379,6 +2393,13 @@ void Workspace::show_fx_key() {
         add(project.groups);
     }
     fx_controls->show_key(std::move(sources), slot->key);
+    std::vector<NotesPanel::Source> players;
+    bool on_track = false;
+    for (const auto& track : project.tracks) {
+        if (track.id.value == fx_owner) on_track = true;
+        else players.push_back({track.id, juce::String::fromUTF8(track.name.c_str())});
+    }
+    fx_controls->show_notes(on_track ? "This track" : "Off", std::move(players), slot->notes.value == fx_owner ? TrackId{} : slot->notes);
 }
 
 void Workspace::show_fx_readings() {
@@ -2460,7 +2481,16 @@ EditorSession Workspace::descriptor_editor(
                 guard->state.commit(std::span(&command, 1), guard->state.view.revision);
             }
             catch (const std::exception& e) { guard->report(error_text(e)); }
-            guard->show_fx_key(); // The committed key again when the edit was refused.
+            guard->show_fx_sources(); // The committed key again when the edit was refused.
+        },
+        [guard, window_id, channel, slot](TrackId source) {
+            if (!guard || guard->fx_editor_id != window_id) return;
+            try {
+                const Command command{SetInsertNotes{channel, slot, source}};
+                guard->state.commit(std::span(&command, 1), guard->state.view.revision);
+            }
+            catch (const std::exception& e) { guard->report(error_text(e)); }
+            guard->show_fx_sources();
         },
         device_panels,
         EffectEditor::Links{.invoke = [guard, commit](std::vector<DeviceInvocation> calls) {
@@ -2557,7 +2587,7 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
         fx_generation = state.generation;
         fx_base = slot->state;
         fx_session = std::move(content);
-        show_fx_key();
+        show_fx_sources();
         transport.effect_tap().clear();
         transport.effect_tap().slot.store(slot_id.value);
     } catch (const std::exception& error) { report(error_text(error)); }

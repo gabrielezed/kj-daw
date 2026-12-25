@@ -354,6 +354,7 @@ void validate(const Project& project) {
                         "Invalid processor effect state");
             }
             require(insert.key == InsertKey{} || (insert.key.channel != 0 && !insert.state.type.empty()), "Invalid insert key");
+            require(!insert.notes.value || !insert.state.type.empty(), "Invalid note source");
         }
     };
     GroupId previous{};
@@ -477,6 +478,13 @@ void validate(const Project& project) {
             }
         }
     };
+    const auto played = [&](const std::vector<Insert>& inserts) {
+        for (const auto& insert : inserts)
+            require(!insert.notes.value || track_ids.contains(insert.notes.value), "The track with the notes does not exist");
+    };
+    for (const auto& track : project.tracks) played(track.inserts);
+    for (const auto& group : project.groups) played(group.inserts);
+    played(project.master_inserts);
     for (const auto& track : project.tracks) automated(track.automation, track.inserts, true);
     for (const auto& group : project.groups) automated(group.automation, group.inserts, false);
     automated(project.master_automation, project.master_inserts, false);
