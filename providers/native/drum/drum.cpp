@@ -95,6 +95,8 @@ private:
 
 void check(const DeviceState& state) {
     if (!state.opaque.empty()) throw Error(ErrorCode::invalid, "The drum has no other data than its parameters");
+    const auto values = values_of(state);
+    if (values[sample_start] >= values[sample_end]) throw Error(ErrorCode::invalid, "The sample must start before it ends");
 }
 
 std::vector<DeviceParameter> detect_pitch(const DeviceOperationContext& context) {
