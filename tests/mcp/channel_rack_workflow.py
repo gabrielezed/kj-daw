@@ -104,8 +104,16 @@ async def run(args):
                 assert loop_result["error"]["code"] == "device", loop_result
             else:
                 assert loop_result["transport"]["looping"] and loop_result["transport"]["patternId"] == pattern
+                assert loop_result["transport"]["loopTempoSource"] in ("playhead", "placement")
+                # Another tempo is for listening only (ADR-087). Zero follows the song again.
+                slower = await tool("transport_control", action="loop-pattern", pattern_id=pattern, milli_bpm=70000)
+                assert (slower["transport"]["milliBpm"], slower["transport"]["loopTempoSource"]) == (70000, "chosen")
+                song = await tool("transport_control", action="loop-pattern", pattern_id=pattern, milli_bpm=0)
+                assert song["transport"]["milliBpm"] == loop_result["transport"]["milliBpm"]
+            await tool("transport_control", action="loop-pattern", pattern_id=pattern, milli_bpm=5, error="invalid")
             stopped = await tool("transport_control", action="stop")
             assert stopped["transport"]["revision"] == current and not stopped["transport"]["looping"]
+            assert stopped["transport"]["loopTempoSource"] is None
             await step(evidence, "rack-edit", app)
             current = (await invoke(writer, "session_status"))["revision"]
             note, = await page("source_notes", current, parent=beat)

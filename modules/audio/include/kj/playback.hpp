@@ -449,7 +449,18 @@ PlaybackPlan prepare_playback(const Project&, unsigned sample_rate, const Device
 PlaybackPlan prepare_retained_render(const Project&, unsigned sample_rate, const DeviceCatalog&,
                                      std::stop_token, ProcessorDomain* = nullptr,
                                      std::optional<std::pair<Tick, Tick>> window = std::nullopt);
-PlaybackPlan prepare_pattern_playback(const Project&, PatternId, unsigned sample_rate, const DeviceCatalog&,
+// The one tempo and meter of a pattern loop, and where they come from (ADR-087). A chosen tempo is for listening only.
+enum class LoopTempoSource { playhead, placement, initial, chosen };
+struct LoopTempo {
+    unsigned milli_bpm{};
+    Meter meter{};
+    LoopTempoSource source{};
+    bool operator==(const LoopTempo&) const = default;
+};
+// The place is the arrangement playhead inside a placement of the pattern, else the first placement, else the start of
+// the project. A place on a tempo ramp takes the tempo at the start of its placement.
+LoopTempo pattern_loop_tempo(const Project&, PatternId, Tick playhead, std::optional<unsigned> chosen = {});
+PlaybackPlan prepare_pattern_playback(const Project&, PatternId, const LoopTempo&, unsigned sample_rate, const DeviceCatalog&,
                                       std::stop_token = {}, ProcessorDomain* = nullptr, std::span<const ProcessorBinding> = {});
 PreparedNote prepare_audition(const DeviceCatalog&, const DeviceState&, unsigned rate, unsigned pitch, unsigned velocity,
                               const Project* = nullptr);

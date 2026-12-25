@@ -401,6 +401,7 @@ public:
             observed_project = project;
             hosts.observe(*project, devices);
             extent = pattern ? pattern->length : playback_extent(*project);
+            if (pattern) loop = pattern_loop_tempo(*project, pattern->id, loop_playhead, chosen_tempo);
             cursor.control([&](auto& p) {
                 if (p.tick <= extent) return;
                 p.tick = extent;
@@ -423,7 +424,7 @@ public:
         try {
             const auto same_output = current && !timing_rebuild && rate == prepared_rate && prepared;
             if (same_output) hosts.settle(*project, *current->schedule, current->mix, devices);
-            const auto reuse = same_output &&
+            const auto reuse = same_output && current->loop == loop &&
                 std::ranges::equal(prepared->tracks, project->tracks, [&](const Track& a, const Track& b) {
                     // Automation of the instrument shapes prepared notes, so it belongs to the schedule.
                     return a.id == b.id && a.clips == b.clips &&
@@ -455,7 +456,7 @@ public:
                         publish({});
                         prepared.reset();
                     }
-                    pending = std::make_unique<Preparation>(project, preview_pattern, rate, devices, processors, requested,
+                    pending = std::make_unique<Preparation>(project, preview_pattern, loop, rate, devices, processors, requested,
                                                             std::move(bindings));
                     last_error = "Preparing instrument playback";
                     plan_failed = false;
@@ -467,14 +468,14 @@ public:
                 schedule = std::move(ready->result);
             } else {
                 schedule = std::make_shared<const PlaybackPlan>(pattern ?
-                    prepare_pattern_playback(*project, pattern->id, rate, devices) : prepare_playback(*project, rate, devices));
+                    prepare_pattern_playback(*project, pattern->id, *loop, rate, devices) : prepare_playback(*project, rate, devices));
             }
             if (device_epoch.load() != epoch) return;
             const auto loop_frames = pattern ? schedule->timing.frame(pattern->length).value : 0;
             if (pattern && loop_frames == 0) throw Error(ErrorCode::invalid, "Pattern is shorter than one audio frame");
             auto mix = prepare_mix(*project, *schedule, pattern != nullptr, &live_compensation_pool());
             // ADR-065: a schedule with the same clock that keeps an instrument edited in place takes over without a restart.
-            const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->pattern == preview_pattern &&
+            const auto continues = reuse || (same_output && current->loop_frames == loop_frames && current->pattern == preview_pattern && current->loop == loop &&
                 prepared->tempos == project->tempos && prepared->meters == project->meters &&
                 std::ranges::any_of(schedule->processors, [&](const ProcessorTrack& track) {
                     return track.lane->in_place && std::ranges::find(current->schedule->processors, track.lane, &ProcessorTrack::lane) !=
@@ -485,7 +486,7 @@ public:
                 mix.compensation = current->mix.compensation;
             auto next = std::make_unique<LivePlan>(LivePlan{std::move(schedule), std::move(mix),
                 reuse ? current->schedule_id : ++schedule_generation, loop_frames, requested, epoch, source_revision,
-                continues ? current->clock : ++clock_generation, preview_pattern});
+                continues ? current->clock : ++clock_generation, preview_pattern, loop});
             if (device_epoch.load() != epoch || observed_project != project || next->generation != requested) return;
             editing = false;
             publish(std::move(next), reuse, project.get(), continues);
@@ -512,9 +513,25 @@ public:
         control({running() || pending_play() ? TransportAction::pause : TransportAction::play}, project);
     }
 
-    TransportError loop_pattern(PatternId id, const std::shared_ptr<const Project>& project) {
+    // Loops a pattern from its start at the tempo where it is used (ADR-087). A tempo given for the pattern that already
+    // loops takes over at the current place; zero follows the song again. Without one a restart keeps the chosen tempo.
+    TransportError loop_pattern(PatternId id, const std::shared_ptr<const Project>& project, std::optional<unsigned> tempo = {}) {
         if (!find_pattern(*project, id)) return TransportError::empty;
+        const auto again = preview_pattern == id;
+        const auto playhead = arrangement_position();
+        const auto chosen = !tempo ? again ? chosen_tempo : std::nullopt : *tempo ? tempo : std::nullopt;
+        if (again && tempo) {
+            chosen_tempo = chosen;
+            if (const auto next = pattern_loop_tempo(*project, id, loop_playhead, chosen); loop != next) {
+                loop = next;
+                ++requested;
+                update(project);
+            }
+            return control({TransportAction::play}, project);
+        }
         stop();
+        loop_playhead = playhead;
+        chosen_tempo = chosen;
         preview_pattern = id;
         observed_project.reset();
         prepared.reset();
@@ -522,6 +539,19 @@ public:
     }
 
     PatternId pattern_context() const { return preview_pattern; }
+    const std::optional<LoopTempo>& loop_tempo() const { return loop; }
+    // Where the arrangement stood when the loop began, or stands now.
+    Tick arrangement_position() const { return preview_pattern.value ? loop_playhead : position(); }
+
+    // What a clock shows at the playhead. A loop counts its own bars and time at its one tempo.
+    struct ClockReading { unsigned milli_bpm; MusicalPosition location; std::uint64_t milliseconds; };
+    ClockReading clock(const TempoIndex& elapsed, const MeterIndex& meter) const {
+        const auto now = position();
+        if (!loop) return {elapsed.tempo_at(now), meter.position(now), elapsed.frame(now).value};
+        const TempoPoint tempo{{1}, {}, loop->milli_bpm};
+        const MeterPoint bars{{1}, {}, loop->meter};
+        return {loop->milli_bpm, MeterIndex({&bars, 1}).position(now), TempoIndex::milliseconds({&tempo, 1}).frame(now).value};
+    }
 
     TransportError control(RuntimeCommand command, const std::shared_ptr<const Project>& project) {
         if (closing) return TransportError::device;
@@ -568,6 +598,8 @@ public:
         cancel_audition();
         if (preview_pattern.value != 0) {
             preview_pattern = {};
+            loop.reset();
+            chosen_tempo.reset();
             observed_project.reset();
             prepared.reset();
         }
@@ -790,6 +822,7 @@ private:
     struct Preparation {
         std::shared_ptr<const Project> source;
         PatternId pattern;
+        std::optional<LoopTempo> loop;
         unsigned rate;
         std::uint64_t generation;
         std::shared_ptr<const PlaybackPlan> result;
@@ -797,13 +830,13 @@ private:
         std::atomic<bool> done{};
         std::jthread worker; // Stop and join before destroying any borrowed fields.
 
-        Preparation(std::shared_ptr<const Project> snapshot, PatternId id, unsigned hz, const DeviceCatalog& catalog,
-                    ProcessorDomain& domain, std::uint64_t serial, std::vector<ProcessorBinding> bindings = {})
-            : source(std::move(snapshot)), pattern(id), rate(hz), generation(serial),
+        Preparation(std::shared_ptr<const Project> snapshot, PatternId id, std::optional<LoopTempo> tempo, unsigned hz,
+                    const DeviceCatalog& catalog, ProcessorDomain& domain, std::uint64_t serial, std::vector<ProcessorBinding> bindings = {})
+            : source(std::move(snapshot)), pattern(id), loop(tempo), rate(hz), generation(serial),
               worker([this, catalog, &domain, bindings = std::move(bindings)](std::stop_token token) {
                 try {
                     result = std::make_shared<const PlaybackPlan>(pattern.value ?
-                        prepare_pattern_playback(*source, pattern, rate, catalog, token, &domain, bindings) :
+                        prepare_pattern_playback(*source, pattern, *loop, rate, catalog, token, &domain, bindings) :
                         prepare_playback(*source, rate, catalog, token, false, &domain, bindings));
                 } catch (...) { failure = std::current_exception(); }
                 done.store(true);
@@ -818,6 +851,7 @@ private:
         std::uint64_t loop_frames, generation, epoch, revision;
         std::uint64_t clock; // Schedules with the same clock place every frame alike, so one can continue another.
         PatternId pattern;
+        std::optional<LoopTempo> loop{};
         std::uint64_t serial{}; // Of the publication, set before it is offered.
     };
     struct Audition {
@@ -853,7 +887,7 @@ private:
                 }
             }
             if (!preview_job && queued_preview && epoch == preview_epoch)
-                preview_job = std::make_unique<Preparation>(std::move(queued_preview), PatternId{}, device_rate.load(),
+                preview_job = std::make_unique<Preparation>(std::move(queued_preview), PatternId{}, std::nullopt, device_rate.load(),
                                                             devices, processors, epoch);
         } catch (const std::exception& e) { last_error = error_text(e); }
     }
@@ -935,6 +969,9 @@ private:
     std::shared_ptr<const Project> prepared, observed_project;
     Tick extent{};
     PatternId preview_pattern;
+    std::optional<LoopTempo> loop; // Of the preview pattern.
+    std::optional<unsigned> chosen_tempo;
+    Tick loop_playhead{};
     unsigned prepared_rate{};
     std::unique_ptr<LivePlan> current;
     std::vector<std::unique_ptr<LivePlan>> retired;

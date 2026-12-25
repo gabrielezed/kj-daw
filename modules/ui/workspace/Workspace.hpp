@@ -367,6 +367,7 @@ private:
         piano_button{"Piano Roll"}, patterns_button{"Patterns"}, assets_button{"Assets"},
         conductor_button{"Conductor"}, audio_button{"Audio"};
     TempoPoint tempo_point{};
+    PatternId tempo_edit_loop{};
     juce::ComboBox snap, tool, lane_height;
     juce::Label position, elapsed, effective_tempo, meter, arrange_title, context, status, device_label;
     juce::Label export_status;
