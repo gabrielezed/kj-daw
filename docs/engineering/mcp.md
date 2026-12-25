@@ -65,7 +65,7 @@ Use an interactive Codex session that can prompt you for approval of MCP tool ca
 | `kj_export_tracks` | Export tracks and groups as separate files in one new folder after one confirmation ([ADR-074](../decisions/0074-separate-track-files.md)). `effects` is `before`, `after` or `both`, `channels` lists IDs, the rest is as in `kj_export_wav`. |
 | `kj_files_status`, `kj_files_cancel` | Follow an export by `request_id` until `completed`, which reports peak, true peak, loudness and clipping, or cancel it. |
 | `kj_runtime_discover`, `kj_transport_status`, `kj_transport_latency`, `kj_device_status` | Read [runtime permissions and observations](live-transport.md). Latency needs project and transport read grants. |
-| `kj_transport_control` | Pass `action` and, for seek, `position_ticks`, or for loop-pattern, `pattern_id`. |
+| `kj_transport_control` | Pass `action` and, for seek, `position_ticks`, or for loop-pattern, `pattern_id` and optionally `milli_bpm`, a tempo for listening only. |
 | `kj_audio_discover`, `kj_render_audio` | Inspect budgets and profiles. Render a `base` revision, optional `checkpoint`, candidate `operations` or the finished preview of a script (`run_id`). Supply `tick_range` with `start` and `end`, or a `section` name, for a window. |
 | `kj_analyze_audio` | Supply `render_id`, optional `frame_range` or `section`, `waveform_bins` and `analyzers`. Listening options include `bars`, `events` (attack positions in frames and ticks), `compare_render_id` or `stems`. |
 | `kj_analyze_tracks` | Measure the mix, every track and every group per section of a `base` revision in one job, for a whole song. Optional `section` or `tick_range`, `bars_per_section`, `analyzers` and `tracks`. Read `table` from the analysis job result. |

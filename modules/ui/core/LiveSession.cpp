@@ -352,16 +352,19 @@ std::shared_ptr<const Project> rendered(std::shared_ptr<const Project> project, 
 var runtime_status(const Transport& transport, const WorkspaceState& state, const std::string& session) {
     const auto& snapshot = state.view;
     const auto position = transport.observation();
-    const auto effective = state.elapsed().tempo_at(position.tick);
+    const auto clock = transport.clock(state.elapsed(), state.meter());
+    constexpr std::array loop_sources{"playhead", "placement", "initial", "chosen"};
+    const auto& loop = transport.loop_tempo();
     constexpr std::array modes{"stopped", "playing", "paused", "ended"};
     return object({{"session", juce::String(session)}, {"revision", number(snapshot.revision)},
         {"state", modes[static_cast<std::size_t>(position.mode)]}, {"generation", number(position.generation)},
         {"patternId", number(transport.pattern_context().value)}, {"looping", transport.pattern_context().value != 0},
         {"positionTicks", tick_value(position.tick)}, {"positionSource", position.processed ? "processed" : "requested"},
         {"ticksPerQuarter", int(ticks_per_quarter)}, {"extentTicks", tick_value(transport.project_extent())},
-        {"milliBpm", int(effective)}, {"effectiveMilliBpm", int(effective)},
+        {"milliBpm", int(clock.milli_bpm)}, {"effectiveMilliBpm", int(clock.milli_bpm)},
+        {"loopTempoSource", loop ? var(loop_sources[static_cast<std::size_t>(loop->source)]) : var{}},
         {"initialMilliBpm", int(snapshot.project->initial_tempo())}, {"variableTempo", snapshot.project->tempos.size() > 1},
-        {"musicalPosition", musical_location(state.meter().position(position.tick))}, {"planAvailable", transport.plan_ready()},
+        {"musicalPosition", musical_location(clock.location)}, {"planAvailable", transport.plan_ready()},
         {"preparation", transport.preparation_status()}, {"pendingPlay", transport.pending_play()},
         {"requestedGeneration", number(transport.requested_generation())},
         {"editorPending", state.editor_pending()}, {"parameterPreview", transport.parameter_preview()},
@@ -371,7 +374,7 @@ var runtime_status(const Transport& transport, const WorkspaceState& state, cons
         {"unavailableInstrumentTracks", static_cast<int>(transport.unavailable_tracks())},
         {"latencyFrames", number(transport.latency_status().latency)},
         {"compensation", transport.latency_status().state},
-        {"elapsedMillis", static_cast<juce::int64>(state.elapsed().frame(position.tick).value)},
+        {"elapsedMillis", static_cast<juce::int64>(clock.milliseconds)},
         {"error", transport.playback_failed() ? var("plan") : transport.device_status().failed ? var("device") : var{}}});
 }
 } // namespace
@@ -385,6 +388,7 @@ struct LiveSession::Request {
     Method method{};
     unsigned scopes{};
     Tick position{};
+    std::optional<unsigned> loop_tempo;
     unsigned sample_rate{};
     std::uint64_t slot{}, instance_generation{};
     std::optional<std::uint64_t> channel_filter;
@@ -742,7 +746,12 @@ struct LiveSession::Request {
                 throw Error(ErrorCode::invalid, "Invalid device identity");
         }
         if (method == transport_seek) position = {header.integer<std::int64_t>()};
-        if (method == transport_pattern_loop) parent = header.integer<std::uint64_t>();
+        if (method == transport_pattern_loop) {
+            parent = header.integer<std::uint64_t>();
+            if (header.more()) loop_tempo = header.integer<unsigned>();
+            if (loop_tempo && *loop_tempo && (*loop_tempo < min_tempo || *loop_tempo > max_tempo))
+                throw Error(ErrorCode::invalid, "The loop tempo must be 10000 to 999000 milli-BPM, or 0 to follow the song");
+        }
         if (method == render_submit) {
             const auto source = header.word();
             const auto kind = source.starts_with("checkpoint-") ? source.substr(11) : source;
@@ -1797,8 +1806,9 @@ juce::var LiveSession::dispatch(Request& r) {
         static_assert(actions.size() == transport_seek - transport_play + 1);
         const auto before = transport.observation().generation;
         const auto was_pending = transport.pending_play();
+        const auto prior_loop = transport.loop_tempo();
         const auto result = r.method == transport_pattern_loop
-            ? transport.loop_pattern(PatternId{r.parent}, snapshot.project)
+            ? transport.loop_pattern(PatternId{r.parent}, snapshot.project, r.loop_tempo)
             : transport.control({actions[r.method - transport_play], r.position}, snapshot.project);
         if (transport.pending_play() && (!was_pending || r.method == transport_pattern_loop))
             transport.bind_intent(grant.client.ticket);
@@ -1813,7 +1823,8 @@ juce::var LiveSession::dispatch(Request& r) {
             grant.runtime_response = failure(r.id, "plan", "No usable playback plan"); break;
         case TransportError::none:
             grant.runtime_response = reply(object({{"accepted", true},
-                {"changed", before != transport.observation().generation || was_pending != transport.pending_play()},
+                {"changed", before != transport.observation().generation || was_pending != transport.pending_play() ||
+                            prior_loop != transport.loop_tempo()},
                 {"transport", runtime_status(transport, state, session_id)}})); break;
         }
         return grant.runtime_response;

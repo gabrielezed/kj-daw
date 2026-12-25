@@ -98,7 +98,7 @@ TEST_CASE("Linked pattern lanes retain independent stereo state through mute and
     REQUIRE(full.processors.front().events.size() == 4);
     CHECK(full.processors.front().events[2].frame == 24000);
     REQUIRE(full.voices.size() == 2);
-    const auto loop = prepare_pattern_playback(project, {4}, 48000, catalog);
+    const auto loop = prepare_pattern_playback(project, {4}, pattern_loop_tempo(project, {4}, {}), 48000, catalog);
     REQUIRE(loop.looping);
     REQUIRE(loop.processors.front().events.size() == 2);
     const auto mix = prepare_mix(project, loop, true);

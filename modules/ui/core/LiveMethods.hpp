@@ -190,7 +190,7 @@ inline constexpr struct MethodInfo {
     {"transport.pause", "transport.control", ""},
     {"transport.stop", "transport.control", ""},
     {"transport.seek", "transport.control", "positionTicks"},
-    {"transport.loop-pattern", "transport.control", "patternId"},
+    {"transport.loop-pattern", "transport.control", "patternId [milliBpm]"},
     {"transport.restart-effect", "transport.control", "channelId slotId \"type\" generation"},
     {"transport.restart-instrument", "transport.control", "channelId \"type\" generation"},
     {"transport.meters", "transport.read", "revision offset limit", "meters_live"},
@@ -400,7 +400,13 @@ inline juce::Array<var> method_fields(Method method) {
     case transport_restart_effect: return {field("channelId", "id"), field("slotId", "id"),
         field("type", "string"), field("generation", "id")};
     case transport_seek: return {field("positionTicks", "tick")};
-    case transport_pattern_loop: return {field("patternId", "id")};
+    case transport_pattern_loop: {
+        // Zero follows the song again.
+        auto tempo = field("milliBpm", "integer", true);
+        tempo.getDynamicObject()->setProperty("minimum", 0);
+        tempo.getDynamicObject()->setProperty("maximum", int(max_tempo));
+        return {field("patternId", "id"), tempo};
+    }
     case render_submit: return {
         choices("source", {"revision", "candidate", "revision-stereo", "candidate-stereo",
             "checkpoint-revision", "checkpoint-candidate", "checkpoint-revision-stereo", "checkpoint-candidate-stereo", "run", "run-stereo"}),
