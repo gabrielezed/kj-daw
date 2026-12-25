@@ -78,6 +78,23 @@ fs::path available_folder(const fs::path& parent, const std::string& name) {
     return first_free(parent, name, {}, "Too many folders with this name. Propose a different name");
 }
 
+void create_new_folder(const fs::path& folder) {
+    std::error_code error;
+    fs::create_directories(folder.parent_path(), error);
+    if (!error && fs::create_directory(folder, error)) return;
+    if (error && error != std::errc::file_exists) throw Error(ErrorCode::io, "Cannot create the project folder: " + error.message());
+    throw Error(ErrorCode::conflict, "A file or folder took the name of the new project folder");
+}
+
+bool holds_project(const fs::path& folder) {
+    std::error_code error;
+    for (fs::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error)) {
+        const auto extension = entry->path().extension().u8string();
+        if (upper({reinterpret_cast<const char*>(extension.data()), extension.size()}) == ".KJ") return true;
+    }
+    return static_cast<bool>(error);
+}
+
 std::string file_name_part(std::string_view text, std::size_t max_bytes) {
     std::string part;
     for (const char ch : text)

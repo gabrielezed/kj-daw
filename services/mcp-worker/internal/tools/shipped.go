@@ -6,7 +6,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"maps"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
@@ -93,7 +95,7 @@ func unconnected(state string) live.Error {
 	message := ""
 	switch state {
 	case "disconnected":
-		state, message = "session", "Not connected to KJ. Nothing was changed. Call kj_list_sessions, then kj_connect, and poll kj_session_status until the musician has approved in KJ."
+		state, message = "session", "This kj-mcp (process "+strconv.Itoa(os.Getpid())+") is not connected to KJ. Nothing was changed. If kj_session_status says otherwise, the client runs two kj-mcp and its configuration has an entry too many. Otherwise call kj_list_sessions, then kj_connect, and poll kj_session_status until the musician has approved in KJ."
 	case "pending":
 		message = "The musician has not approved the connection in KJ yet. Nothing was changed. Poll kj_session_status until its state is authorized."
 	case "denied":

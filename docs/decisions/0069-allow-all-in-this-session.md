@@ -7,7 +7,7 @@ Status: proposed, implemented for [#179](https://github.com/gabrielezed/kj-daw/i
 **Decision.** The connection, import, Save As and export dialogs offer **Allow All in This Session** beside the plain choice.
 
 - From a connection dialog it grants every live permission. From a request dialog it answers that request and leaves the permissions as they are.
-- Later imports, Save As and exports of that grant skip the dialog. They keep the same methods, `pending` reply, status polling and errors, so existing clients work unchanged.
+- Later imports, Save As and exports of that grant skip the dialog, except the first file of a project that was never saved ([ADR-094](0094-a-folder-for-each-new-project.md)). They keep the same methods, `pending` reply, status polling and errors, so existing clients work unchanged.
 - It replaces the 30-minute limit with the life of the client process, which KJ follows through a process handle opened when the client asks for access. If Windows refuses the handle, the 30 minutes remain.
 - It ends when the project is replaced or closed, the client disconnects or its process exits, or the musician revokes access. It is held in memory only.
 - `session.describe` and `session.permissions` report `confirmationRequired`.

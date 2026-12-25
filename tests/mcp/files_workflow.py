@@ -72,6 +72,10 @@ async def run(args):
             status = await tool_status(client)
             base = status["revision"]
             assert status["fileName"] is None and status["saveAsRequired"] and status["dirty"], status
+            # ADR-094: the destination is known before anything is written, and only to a client that may write.
+            assert Path(status["destination"]["folder"]).samefile(outputs), status
+            assert not status["destination"]["belongsToProject"] and status["destination"]["confirmationRequired"], status
+            assert (await tool_status(reader))["destination"] is None
 
             # Each permission is separate from editing.
             for name, more, scope in (("project_save", {}, "project.save"), ("project_save_as", {"name": "Glass"}, "project.save"),
@@ -143,20 +147,23 @@ async def run(args):
 
             saved = await confirmed("allow-save", "project_save_as", base=base, name="Glass")
             assert saved["state"] == "completed" and saved["fileName"] == "Glass.kj" and saved["revision"] == base, saved
-            assert Path(saved["path"]).samefile(outputs / "Glass.kj")
+            assert Path(saved["path"]).samefile(outputs / "Glass" / "Glass.kj")
             status = await tool_status(client)
             assert status["fileName"] == "Glass.kj" and not status["dirty"] and not status["saveAsRequired"], status
 
+            assert status["destination"]["belongsToProject"], status
+            assert Path(status["destination"]["folder"]).samefile(outputs / "Glass"), status
+
             # The project now has its own file, so Save needs no new confirmation.
-            before = (outputs / "Glass.kj").read_bytes()
+            before = (outputs / "Glass" / "Glass.kj").read_bytes()
             base = (await tool("commit_transaction", base=base, operations=[op("master.set-gain", gain=-100)]))["revision"]
             assert (await tool("project_save", base=base))["fileName"] == "Glass.kj"
-            assert (outputs / "Glass.kj").read_bytes() != before and not (await tool_status(client))["dirty"]
+            assert (outputs / "Glass" / "Glass.kj").read_bytes() != before and not (await tool_status(client))["dirty"]
 
             # A taken name gets the next free one, and the musician may choose another place.
-            kept = (outputs / "Glass.kj").read_bytes()
+            kept = (outputs / "Glass" / "Glass.kj").read_bytes()
             chosen = await confirmed("choose-save", "project_save_as", base=base, name="Glass.kj")
-            assert chosen["fileName"] == "Chosen.kj" and (outputs / "Glass.kj").read_bytes() == kept, chosen
+            assert chosen["fileName"] == "Chosen.kj" and (outputs / "Glass" / "Glass.kj").read_bytes() == kept, chosen
 
             await confirmed("deny-export", "export_wav", base=base, name="Drop A", section="Drop A", error="export_denied")
             assert not list(outputs.glob("*.wav"))
@@ -194,9 +201,10 @@ async def run(args):
             assert (await tool_status(client))["confirmationRequired"] is False
             fourth = await exported(await tool("export_wav", base=base, name="Drop A", section="Drop A"))
             assert fourth["fileName"] == "Drop A 4.wav", fourth
-            unasked = await tool("project_save_as", base=base, name="Glass")
-            assert unasked["state"] == "completed" and unasked["fileName"] == "Glass 2.kj", unasked
-            assert (outputs / "Glass.kj").read_bytes() == kept, "An unasked save replaced a file"
+            for name in ("Glass.kj", "Glass 2.kj"):
+                unasked = await tool("project_save_as", base=base, name="Glass")
+                assert unasked["state"] == "completed" and Path(unasked["path"]).samefile(outputs / name), unasked
+            assert (outputs / "Glass" / "Glass.kj").read_bytes() == kept, "An unasked save replaced a file"
             await tool("project_save_as", base="999", name="Glass", error="conflict")
             await tool("project_save_as", base=base, name="../Glass", error="invalid")
             # The permissions stay those granted at connection.
@@ -224,6 +232,22 @@ async def run(args):
                 "Drop A 2.wav", "Drop A 3.wav", "Drop A 4.wav", "Drop A.wav"]
 
             await step(directory, "reopen", app)
+            # ADR-094: the first file of a project without a folder is asked about even with Allow All, later ones are not.
+            await step(directory, "new-project", app)
+            existing = set(outputs.iterdir())
+            assert (await tool_status(client))["state"] == "session"  # The other project ended the connection.
+            session = (await invoke(client, "connect", endpoint=endpoint, scopes=["project.read"]))["session"]
+            await step(directory, "pair-new", app)
+            status = await tool_status(client)
+            base = status["revision"]
+            assert not status["confirmationRequired"] and status["destination"]["confirmationRequired"], status
+            await exported(await confirmed("first-export", "export_wav", base=base, name="First"))
+            status = await tool_status(client)
+            assert status["destination"]["belongsToProject"] and not status["destination"]["confirmationRequired"], status
+            saved = await tool("project_save_as", base=base, name="Second")
+            assert saved["state"] == "completed", saved
+            own, = set(outputs.iterdir()) - existing
+            assert Path(saved["path"]).parent.samefile(own) and (own / "First.wav").is_file(), saved
             await step(directory, "done", app)
         assert app.wait(timeout=5) == 0
     print(f"PASS: confirmed save, export and named sections through MCP ({directory})")

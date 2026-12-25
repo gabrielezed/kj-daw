@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kj/asset_media.hpp>
+#include <kj/mp3_gapless.hpp>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <bit>
 #include <cmath>
@@ -9,13 +10,17 @@ namespace kj::ui::audio_import {
 
 // Keep the portable project readable by the desktop-independent renderer.
 // Conversion runs on the import worker, over bytes from the checked local reader.
-inline std::vector<std::uint8_t> convert(std::span<const std::uint8_t> bytes) {
+// An MP3 loses the silence that its encoder declares. Without a declaration nothing is guessed.
+inline ConvertedAudio convert(std::span<const std::uint8_t> bytes, bool trim) {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(std::make_unique<juce::MemoryInputStream>(bytes.data(), bytes.size(), false)));
     if (!reader) throw Error(ErrorCode::format, "Cannot decode this audio file");
     const auto channels = reader->numChannels;
-    const auto frames = reader->lengthInSamples;
+    const bool mp3 = reader->getFormatName() == juce::MP3AudioFormat().getFormatName();
+    const auto extent = mp3 && trim ? mp3_extent(bytes) : std::nullopt;
+    const auto first = extent ? static_cast<juce::int64>(extent->start) : 0;
+    const auto frames = extent ? static_cast<juce::int64>(extent->frames) : reader->lengthInSamples;
     const auto rate = reader->sampleRate;
     if (channels < 1 || channels > max_audio_asset_channels || frames <= 0 ||
         !(rate >= min_audio_asset_rate && rate <= max_audio_asset_rate && std::floor(rate) == rate))
@@ -38,14 +43,21 @@ inline std::vector<std::uint8_t> convert(std::span<const std::uint8_t> bytes) {
     juce::AudioBuffer<float> buffer(static_cast<int>(channels), block);
     for (juce::int64 start = 0; start < frames; start += block) {
         const auto count = static_cast<int>(std::min<juce::int64>(block, frames - start));
-        if (!reader->read(buffer.getArrayOfWritePointers(), static_cast<int>(channels), start, count))
+        if (!reader->read(buffer.getArrayOfWritePointers(), static_cast<int>(channels), first + start, count))
             throw Error(ErrorCode::format, "Audio decode failed");
         for (int i = 0; i < count; ++i)
             for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
                 write(std::bit_cast<std::uint32_t>(buffer.getSample(channel, i)));
     }
-    return wave;
+    ConvertedAudio result{std::move(wave)};
+    if (extent) result.delay = CodecDelay{true, extent->start, extent->decoded - std::min(extent->decoded, extent->start + extent->frames)};
+    else if (mp3) result.delay = CodecDelay{};
+    return result;
 }
+
+inline ConvertedAudio convert(std::span<const std::uint8_t> bytes) { return convert(bytes, true); }
+// As imports did before they removed the codec's silence. Restores the recordings of those projects.
+inline ConvertedAudio convert_whole(std::span<const std::uint8_t> bytes) { return convert(bytes, false); }
 
 inline const juce::String filter = "*.wav;*.wave;*.flac;*.mp3;*.ogg;*.aif;*.aiff";
 
@@ -55,10 +67,10 @@ inline bool supported(const juce::String& name) {
     return false;
 }
 
-inline auto read(const std::filesystem::path& path) {
+inline ImportedAudio read(const std::filesystem::path& path, AssetMedia::Converter converter = convert) {
     const auto ext = juce::String(path.extension().string()).toLowerCase();
-    if (ext == ".wav" || ext == ".wave") return AssetMedia::import(path);
-    return AssetMedia::import_converted(path, convert);
+    if (ext == ".wav" || ext == ".wave") return {AssetMedia::import(path)};
+    return AssetMedia::import_converted(path, converter);
 }
 
 } // namespace kj::ui::audio_import

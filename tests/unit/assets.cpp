@@ -547,7 +547,7 @@ TEST_CASE("StagedAudioImport validates path, format, size and pins the handle ag
         CHECK(staged.info().format == "WAV");
         CHECK(staged.info().bytes == wave.size());
         CHECK(staged.info().absolute_path == fs::absolute(wav));
-        const auto content = staged.admit();
+        const auto content = staged.admit().content;
         CHECK(content->metadata().rate == 8000);
         CHECK(content->metadata().channels == 1);
         CHECK(content->metadata().frames == 2);

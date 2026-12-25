@@ -3,6 +3,7 @@
 #include <kj/assets.hpp>
 
 #include <filesystem>
+#include <optional>
 
 namespace kj {
 
@@ -17,13 +18,27 @@ struct AssetLoad {
     AssetAvailability issue{AssetAvailability::missing};
 };
 
+// What a converter did about the silence that a codec adds around the music.
+struct CodecDelay {
+    bool known{}; // False when the file does not state it. Then nothing was removed.
+    std::uint64_t removed_start{}, removed_end{};
+};
+struct ConvertedAudio {
+    std::vector<std::uint8_t> wave;
+    std::optional<CodecDelay> delay{}; // Only for codecs that add some.
+};
+struct ImportedAudio {
+    std::shared_ptr<const AudioAssetContent> content;
+    std::optional<CodecDelay> delay{};
+};
+
 class AssetMedia {
 public:
     // The local client obtains explicit file selection before calling import.
     // The resulting handle grants access only to these validated bytes.
     static std::shared_ptr<const AudioAssetContent> import(const std::filesystem::path&);
-    using Converter = std::vector<std::uint8_t> (*)(std::span<const std::uint8_t>);
-    static std::shared_ptr<const AudioAssetContent> import_converted(const std::filesystem::path&, Converter);
+    using Converter = ConvertedAudio (*)(std::span<const std::uint8_t>);
+    static ImportedAudio import_converted(const std::filesystem::path&, Converter);
     static std::shared_ptr<const AudioAssetContent> load(const std::filesystem::path&,
                                                         const AudioAssetMetadata&);
     // Loads distinct recordings from the first folder that has them, a few at a time. Leaves the failures in the entries.
@@ -33,8 +48,7 @@ public:
 private:
     friend class StagedAudioImport;
     static std::shared_ptr<const AudioAssetContent> admit(std::vector<std::uint8_t> bytes, const AudioAssetMetadata*);
-    static std::shared_ptr<const AudioAssetContent> read(const std::filesystem::path&,
-                                                        const AudioAssetMetadata*, Converter = nullptr);
+    static ImportedAudio read(const std::filesystem::path&, const AudioAssetMetadata*, Converter = nullptr);
 };
 
 // Metadata gathered from a pinned file handle before musician confirmation or full decoding (ADR-046).
@@ -58,7 +72,7 @@ public:
     StagedAudioImport& operator=(const StagedAudioImport&) = delete;
 
     const AudioFileProbe& info() const;
-    std::shared_ptr<const AudioAssetContent> admit(AssetMedia::Converter convert = nullptr);
+    ImportedAudio admit(AssetMedia::Converter convert = nullptr);
     void release() noexcept;
 
 private:

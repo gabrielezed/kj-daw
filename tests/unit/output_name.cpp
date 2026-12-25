@@ -109,3 +109,26 @@ TEST_CASE("Saving an older project updates its own file and keeps the original b
         CHECK_FALSE(fs::exists(folder.path / "Song.kj.format-23-2.bak"));
     }
 }
+
+TEST_CASE("A new project folder is created once and never shared", "[unit][files]") {
+    const Folder folder;
+    const auto projects = folder.path / "KJ Projects"; // The parent need not exist yet.
+    const auto song = available_folder(projects, "Glass");
+    CHECK(song == projects / "Glass");
+    CHECK_FALSE(std::filesystem::exists(projects));
+    create_new_folder(song);
+    CHECK(std::filesystem::is_directory(song));
+    CHECK_THROWS_AS(create_new_folder(song), Error);
+    CHECK(available_folder(projects, "Glass") == projects / "Glass 2");
+
+    CHECK_FALSE(holds_project(song));
+    std::ofstream(song / "Mix.wav") << "audio";
+    CHECK_FALSE(holds_project(song));
+    std::ofstream(song / "Glass.KJ") << "project";
+    CHECK(holds_project(song));
+    CHECK(holds_project(projects / "Absent"));
+
+    std::ofstream(folder.path / "file") << "taken";
+    CHECK_THROWS_AS(create_new_folder(folder.path / "file"), Error);
+    CHECK_THROWS_AS(create_new_folder(folder.path / "file" / "Song"), Error);
+}
