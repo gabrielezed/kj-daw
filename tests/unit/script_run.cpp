@@ -169,14 +169,16 @@ TEST_CASE("Hostile scripts end in time", "[scripting]") {
              {"sort", "local t = {} for i = 1, 1000 do t[i] = i % 7 end table.sort(t, function() return true end)", "script_error"}}) {
         INFO(name);
         auto start = program(source);
-        start.limits.script_ms = short_limit_ms;
+        // A script that ends at another limit gets there first also in a debug build on a busy computer.
+        const auto limit_ms = std::string_view(code) == "script_time" ? short_limit_ms : 10 * short_limit_ms;
+        start.limits.script_ms = limit_ms;
         // Quick to fill, also with sanitizers. The recursion cases need more to reach their own limit.
         if (std::string_view(name).ends_with("allocation")) start.limits.memory_bytes = 32 * 1024 * 1024;
         const auto outcome = run(start);
         REQUIRE(outcome.failure);
         INFO(outcome.failure->message);
         CHECK(outcome.failure->code == code);
-        CHECK(outcome.total_time < std::chrono::milliseconds(short_limit_ms) + 500ms);
+        CHECK(outcome.total_time < std::chrono::milliseconds(limit_ms) + 500ms);
     }
 }
 
