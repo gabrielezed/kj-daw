@@ -21,7 +21,7 @@ public:
             "One performance, with its microphones below", "A microphone", "A direct input, without a microphone", "A room or ambient microphone"};
         for (std::size_t i = 0; i < roles.size(); ++i) {
             roles[i] = std::make_unique<LampButton>(theme, role_names[i], role_help[i]);
-            roles[i]->setTitle("Role " + juce::String(role_names[i]).toLowerCase());
+            roles[i]->setTitle("Role " + juce::String(std::string(track_roles[i])));
             roles[i]->onClick = [this, i] { submit(SetTrackRole{track, static_cast<TrackRole>(i)}); };
             addAndMakeVisible(*roles[i]);
         }
