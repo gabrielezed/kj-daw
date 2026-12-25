@@ -22,6 +22,8 @@ struct DevicePanelHost {
     std::function<void(Changes)> write{};
     // For effects (ADR-067). The picker of the key channel, or null. It belongs to the editor.
     juce::Component* key{};
+    // The picker of the track whose notes play the effect, or null (ADR-087). It belongs to the editor.
+    juce::Component* notes{};
     // Sets a declared listening control of the running effect, and returns those that differ from their defaults.
     std::function<void(std::string_view control, const ParameterValue&)> listen{};
     std::function<std::vector<DeviceParameter>()> listening{};

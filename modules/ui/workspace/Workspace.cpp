@@ -2345,7 +2345,7 @@ void Workspace::refresh_fx() {
     }
     if (fx_window && !fx_chain.refresh()) fx_window.reset();
     if (!fx_session.phase || applying_fx) return;
-    show_fx_key();
+    show_fx_sources();
     const auto* slot = find_insert(fx_owner, fx_slot);
     if (!slot || slot->state.type != fx_base.type || slot->state.schema != fx_base.schema ||
         !state.devices.processor_effect(slot->type)) {
@@ -2365,7 +2365,7 @@ void Workspace::refresh_fx() {
     }
 }
 
-void Workspace::show_fx_key() {
+void Workspace::show_fx_sources() {
     const auto* slot = find_insert(fx_owner, fx_slot);
     if (!slot || !fx_controls) return;
     const auto& project = *state.view.project;
@@ -2379,6 +2379,13 @@ void Workspace::show_fx_key() {
         add(project.groups);
     }
     fx_controls->show_key(std::move(sources), slot->key);
+    std::vector<NotesPanel::Source> players;
+    bool on_track = false;
+    for (const auto& track : project.tracks) {
+        if (track.id.value == fx_owner) on_track = true;
+        else players.push_back({track.id, juce::String::fromUTF8(track.name.c_str())});
+    }
+    fx_controls->show_notes(on_track ? "This track" : "Off", std::move(players), slot->notes.value == fx_owner ? TrackId{} : slot->notes);
 }
 
 void Workspace::show_fx_readings() {
@@ -2460,7 +2467,16 @@ EditorSession Workspace::descriptor_editor(
                 guard->state.commit(std::span(&command, 1), guard->state.view.revision);
             }
             catch (const std::exception& e) { guard->report(error_text(e)); }
-            guard->show_fx_key(); // The committed key again when the edit was refused.
+            guard->show_fx_sources(); // The committed key again when the edit was refused.
+        },
+        [guard, window_id, channel, slot](TrackId source) {
+            if (!guard || guard->fx_editor_id != window_id) return;
+            try {
+                const Command command{SetInsertNotes{channel, slot, source}};
+                guard->state.commit(std::span(&command, 1), guard->state.view.revision);
+            }
+            catch (const std::exception& e) { guard->report(error_text(e)); }
+            guard->show_fx_sources();
         },
         device_panels,
         EffectEditor::Links{.invoke = [guard, commit](std::vector<DeviceInvocation> calls) {
@@ -2557,7 +2573,7 @@ void Workspace::show_fx_editor(std::uint64_t channel, SlotId slot_id) {
         fx_generation = state.generation;
         fx_base = slot->state;
         fx_session = std::move(content);
-        show_fx_key();
+        show_fx_sources();
         transport.effect_tap().clear();
         transport.effect_tap().slot.store(slot_id.value);
     } catch (const std::exception& error) { report(error_text(error)); }
