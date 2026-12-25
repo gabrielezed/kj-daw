@@ -1,6 +1,6 @@
 # ADR-094 | A folder for each project that an agent saves first
 
-Status: proposed, implemented for [#219](https://github.com/gabrielezed/kj-daw/issues/219), API-004-EXPORT. Narrows [ADR-069](0069-allow-all-in-this-session.md). The question that remains with Allow All awaits the owner's agreement.
+Status: proposed, implemented for [#219](https://github.com/gabrielezed/kj-daw/issues/219), API-004-EXPORT. Narrows [ADR-069](0069-allow-all-in-this-session.md). The owner agreed to the question that remains with Allow All on December 25, 2026.
 
 **Context.** A project that was never saved has no folder. Save As and exports of an agent then used the folder of the last project opened, so a new song landed inside another one. With Allow All in This Session nobody saw the destination first.
 
