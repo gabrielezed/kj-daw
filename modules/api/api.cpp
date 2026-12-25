@@ -494,6 +494,7 @@ constexpr std::array operations{
         "relations.set-state", "relation:relationId state:string"),
     operation<[](Input& r) { return SetRelationNote{entity<RelationId>(r), r.name()}; }>(
         "relations.set-note", "relation:relationId note:string"),
+    operation<[](Input& r) { return MeasureRelation{entity<RelationId>(r)}; }>("relations.measure", "relation:relationId"),
     operation<[](Input& r) { return RemoveRelation{entity<RelationId>(r)}; }>("relations.remove", "relation:relationId"),
 };
 static_assert([] {

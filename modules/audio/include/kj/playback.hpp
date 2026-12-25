@@ -507,6 +507,8 @@ struct GluedAudio {
     std::vector<float> samples;
 };
 GluedAudio glue_regions(const Project&, std::span<const AudioRegion>);
+// ADR-093: compares two recordings where they play together. Fails when the audio of one is offline.
+PairMeasurement measure_pair(const Project&, const PlacedPair&);
 // Take gain that brings the item's sample peak to the target in centi-dBFS, read from the asset's peak cache (ADR-034).
 int normalized_take_gain(const Project&, const AudioRegion&, int target = 0);
 void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float> output) noexcept;

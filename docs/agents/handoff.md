@@ -18,7 +18,7 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 
 - **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session.
-- **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232), **MIX-010** [polarity](../decisions/0092-track-polarity.md): owner check. **ROUTE-005** [relations](../decisions/0093-roles-and-relations.md) (#233): measurement, desktop.
+- **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232), **MIX-010** [polarity](../decisions/0092-track-polarity.md): owner check. **ROUTE-005** [relations](../decisions/0093-roles-and-relations.md) (#233): desktop.
 
 ## Next candidates
 

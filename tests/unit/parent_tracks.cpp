@@ -241,7 +241,7 @@ TEST_CASE("ROUTE-004 exports and renders of a parent", "[audio]") {
     CHECK_THAT(child.samples[hit * child.channels], WithinAbs(0.25, unit));
     const auto skipped = plan_track_export(song.project(), {.channels = {id_of(song.ribbon), id_of(song.other)}}).skipped;
     REQUIRE(skipped.size() == 1);
-    CHECK(skipped.front().reason == "muted");
+    CHECK(std::string(skipped.front().reason) == "muted");
 }
 
 TEST_CASE("ROUTE-004 files, descriptions and combination keep the output", "[contract]") {

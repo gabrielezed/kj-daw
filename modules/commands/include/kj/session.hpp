@@ -31,6 +31,7 @@ struct SetTrackRole { TrackId track; TrackRole role; };
 struct AddRelation { RelationKind kind; TrackId from, to; RelationState state; RelationAuthor author; std::string note; };
 struct SetRelationState { RelationId relation; RelationState state; };
 struct SetRelationNote { RelationId relation; std::string note; };
+struct MeasureRelation { RelationId relation; };
 struct RemoveRelation { RelationId relation; };
 struct AddTrack { std::string name; };
 struct AddChildTrack { TrackId parent; std::string name; };
@@ -242,11 +243,12 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
                              InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset,
                              AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker,
-                             SetTrackRole, AddRelation, SetRelationState, SetRelationNote, RemoveRelation>;
+                             SetTrackRole, AddRelation, SetRelationState, SetRelationNote, MeasureRelation, RemoveRelation>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;
 inline constexpr std::size_t max_bulk_notes = 8192;
+inline constexpr std::size_t max_measurements = 64; // Of relations in one batch. Each one reads audio.
 // Undo depth. Beyond history_floor entries, older ones also yield to the estimated memory budget.
 inline constexpr std::size_t history_capacity = 128, history_floor = 32;
 inline constexpr std::size_t history_budget_bytes = 256 * 1024 * 1024;
@@ -297,6 +299,8 @@ struct MediaServices {
     // Renders the items, as the arrangement plays them, into new content that starts at `start`.
     // Pure and bounded: reads only the supplied project and its loaded audio.
     std::function<DerivedAudio(const Project&, std::span<const AudioRegion>)> glue;
+    // Compares the two recordings over the range where they play together (ADR-093). Pure and bounded.
+    std::function<PairMeasurement(const Project&, const PlacedPair&)> measure{};
 };
 inline const MediaServices no_media_services{};
 

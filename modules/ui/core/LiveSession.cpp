@@ -15,6 +15,7 @@
 #include <kj/project_plan.hpp>
 #include <kj/queries.hpp>
 #include <kj_build_identity.hpp>
+#include <kj/media_services.hpp>
 #include <juce_events/juce_events.h>
 
 #include <array>
@@ -1574,7 +1575,7 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
         (void) lookup(r.destination);
         std::ostringstream out;
         write_combine_plan(out, combine_projects(writer->open_version(r.checkpoint), working,
-                                                 writer->open_version(r.destination), r.take, state.devices));
+                                                 writer->open_version(r.destination), r.take, state.devices, application_media_services()));
         auto result = juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
         result.getDynamicObject()->setProperty("base", juce::String(r.checkpoint));
         result.getDynamicObject()->setProperty("theirs", juce::String(r.destination));

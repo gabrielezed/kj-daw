@@ -106,10 +106,15 @@ def compare(text, reads):
             check(where + " name", fields[1], row.get("name"))
             check(where + " start", int(fields[2]), row.get("start"))
             check(where + " length", int(fields[3]), row.get("length"))
-        elif record == "relation" and arity(fields, 7, record):
+        elif record == "relation" and arity(fields, 16 if len(fields) > 7 else 7, record):
             row = relations.get(fields[0], {})
-            for key, value in zip(("kind", "from", "to", "state", "author", "note"), fields[1:]):
+            for key, value in zip(("kind", "from", "to", "state", "author", "note"), fields[1:7]):
                 check(f"{where} {key}", value, row.get(key))
+            measured = row.get("measured") or {}
+            check(where + " measured", len(fields) > 7, bool(measured))
+            for key, value in zip(("from", "to", "delayUs", "inverted", "strength", "clarity", "start", "frames", "version"), fields[7:]):
+                stored = value == "1" if key == "inverted" else value if key in ("from", "to", "start", "frames") else int(value)
+                check(f"{where} measured {key}", stored, measured.get(key))
         elif record == "role" and arity(fields, 1, record):
             check(where, fields[0], resources.get(channel[1], {}).get("role"))
         elif record == "source" and arity(fields, 3, record):

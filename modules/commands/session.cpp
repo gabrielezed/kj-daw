@@ -85,6 +85,7 @@ struct Apply {
     std::vector<AudioAssetId>& created_assets;
     std::size_t creation_limit;
     Trace trace{};
+    std::size_t measurements{};
     static constexpr auto deferred = DeviceCatalog::Check::deferred;
 
     void defer(TrackId track) { defer(track.value, {}); }
@@ -339,11 +340,21 @@ struct Apply {
         // It says what is already known, a rejected relation included, so that an agent does not propose it again.
         if (const auto* known = find_relation(project, cmd.kind, cmd.from, cmd.to))
             throw Error(ErrorCode::invalid, "These tracks already have this relation: " + std::to_string(known->id.value) + ", " +
-                        std::string(relation_states[static_cast<std::size_t>(known->state)]) + ". Change its state or remove it");
+                        std::string(name_of(known->state)) + ". Change its state or remove it");
         project.relations.push_back({{allocate()}, cmd.kind, cmd.from, cmd.to, cmd.state, cmd.author, cmd.note});
     }
     void operator()(const SetRelationState& cmd) { get(project.relations, cmd.relation).state = cmd.state; }
     void operator()(const SetRelationNote& cmd) { get(project.relations, cmd.relation).note = cmd.note; }
+    void operator()(const MeasureRelation& cmd) {
+        auto& relation = get(project.relations, cmd.relation);
+        if (!measurable(relation.kind)) throw Error(ErrorCode::invalid, "Only same-source and bleed relations can be measured");
+        const auto placed = placed_pair(project, relation.from, relation.to);
+        if (!placed) throw Error(ErrorCode::invalid, "These tracks have no recordings of the same sample rate that play together, apart from muted, reversed, stretched or transposed items");
+        if (!media.measure) throw Error(ErrorCode::invalid, "This client cannot measure recordings");
+        if (++measurements > max_measurements)
+            throw Error(ErrorCode::limit, "One batch measures up to " + std::to_string(max_measurements) + " relations");
+        relation.measured = media.measure(project, *placed);
+    }
     void operator()(const RemoveRelation& cmd) { erase(project.relations, cmd.relation); }
     void operator()(const AddTrack& cmd) {
         auto instrument = devices.default_type().empty() ? DeviceState{} : devices.defaults(devices.default_type());
@@ -1188,7 +1199,11 @@ struct Apply {
     void operator()(const RenameAudioAsset& cmd) { get(project.assets, cmd.asset).name = cmd.name; }
     void operator()(const SetAssetTempo& cmd) { get(project.assets, cmd.asset).tempo = cmd.tempo; }
     void operator()(const ClearAssetTempo& cmd) { get(project.assets, cmd.asset).tempo.reset(); }
-    void operator()(const RemoveAudioAsset& cmd) { erase(project.assets, cmd.asset); }
+    void operator()(const RemoveAudioAsset& cmd) {
+        erase(project.assets, cmd.asset);
+        for (auto& relation : project.relations)
+            if (relation.measured && (relation.measured->from == cmd.asset || relation.measured->to == cmd.asset)) relation.measured.reset();
+    }
     void operator()(const ReattachAudioAsset& cmd) {
         const auto& original = get(project.assets, cmd.asset).metadata;
         if (!cmd.content || cmd.content->metadata() != original)

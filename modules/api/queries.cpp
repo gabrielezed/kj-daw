@@ -142,7 +142,7 @@ QueryRows track_devices(const Project& project, const DeviceCatalog& devices, bo
         auto instrument = written([&](std::ostream& out) { write_instrument_state(out, devices, track.instrument, historical, include_audio); });
         if (auto* bindings = member(instrument, "audioBindings"))
             for (auto& binding : std::get<ValueMap>(bindings->data)) restore_id(binding.second);
-        return table(field("id", id(track.id.value)), field("name", track.name), field("role", track_roles[static_cast<std::size_t>(track.role)]), field("instrument", std::move(instrument)),
+        return table(field("id", id(track.id.value)), field("name", track.name), field("role", name_of(track.role)), field("instrument", std::move(instrument)),
                      field("mixer", table(field("gain", track.mix.gain), field("pan", track.mix.pan), field("mute", track.mix.mute),
                                           field("solo", track.mix.solo), field("inverted", track.mix.inverted))));
     });
@@ -297,11 +297,17 @@ Value every_page(const char* container, const char* list, Write write) {
     return whole;
 }
 
-ValueMap relation_row(const Relation& relation) {
-    const auto name = [](const auto& names, auto item) { return names[static_cast<std::size_t>(item)]; };
-    return table(field("id", id(relation.id.value)), field("kind", name(relation_kinds, relation.kind)), field("from", id(relation.from.value)),
-                 field("to", id(relation.to.value)), field("state", name(relation_states, relation.state)),
-                 field("author", name(relation_authors, relation.author)), field("note", relation.note));
+ValueMap relation_row(const Project& project, const Relation& relation) {
+    Value measured, heard;
+    if (const auto& m = relation.measured)
+        measured = {table(field("from", id(m->from.value)), field("to", id(m->to.value)), field("delayUs", m->delay_us), field("inverted", m->inverted),
+                          field("clear", m->clear()), field("strength", m->strength), field("clarity", m->clarity), field("start", id(m->start)),
+                          field("frames", id(m->frames)), field("version", m->version))};
+    if (const auto now = heard_pair(project, relation)) heard = {table(field("delayUs", now->delay_us), field("inverted", now->inverted))};
+    return table(field("id", id(relation.id.value)), field("kind", name_of(relation.kind)), field("from", id(relation.from.value)),
+                 field("to", id(relation.to.value)), field("state", name_of(relation.state)),
+                 field("author", name_of(relation.author)), field("note", relation.note),
+                 field("measured", std::move(measured)), field("heard", std::move(heard)));
 }
 
 // ADR-093: everything one track is connected to. The stored relations come first, then what its place, routing and items say.
@@ -315,7 +321,7 @@ QueryRows connections(const Project& project, TrackId id_of_track) {
     for (const auto& relation : project.relations)
         if (relation.from == track->id || relation.to == track->id) {
             auto& row = add("relation", "track", (relation.from == track->id ? relation.to : relation.from).value);
-            for (auto& item : relation_row(relation)) row.push_back(std::move(item));
+            for (auto& item : relation_row(project, relation)) row.push_back(std::move(item));
         }
     if (track->parent.value) add("parent", "track", track->parent.value);
     for (const auto& child : project.tracks)
@@ -394,7 +400,7 @@ QueryRows project_rows(std::string_view kind, const Project& project, const Devi
         return rows_of(project.markers, [](const Marker& marker) {
             return table(field("id", id(marker.id.value)), field("name", marker.name), field("start", at(marker.start)), field("length", at(marker.length)));
         });
-    if (kind == "relations") return rows_of(project.relations, relation_row);
+    if (kind == "relations") return rows_of(project.relations, [&project](const Relation& relation) { return relation_row(project, relation); });
     if (kind == "connections") return connections(project, TrackId{parent});
     if (kind == "production" || kind == "devices" || kind == "resources")
         return track_devices(project, devices, kind == "production", kind == "resources");

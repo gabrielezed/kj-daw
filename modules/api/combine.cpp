@@ -99,9 +99,9 @@ class Planner {
 public:
     // `stored` is ours as committed; the scratch session applies the plan to it.
     Planner(const Project& base, const Project& ours, const Project& theirs, const Project& stored,
-            std::span<const std::string> take, const DeviceCatalog& devices)
+            std::span<const std::string> take, const DeviceCatalog& devices, const MediaServices& media)
         : base_(index(base)), ours_(index(ours)), theirs_(index(theirs)), theirs_project_(theirs),
-          take_(take.begin(), take.end()), scratch_(stored, devices) {}
+          take_(take.begin(), take.end()), scratch_(stored, devices, media) {}
 
     CombinePlan run() && {
         // Phase 1: additions and modifications, containers before contents, so created IDs and rebindings
@@ -657,7 +657,11 @@ private:
             if (!from || !to) return issue(key, "", "A track of the relation is not in ours");
             if (const auto r = step(key, "relations.add", {text("kind", get("kind")), number("from", *from), number("to", *to),
                                                            text("state", get("state")), text("author", get("author")), text("note", get("note"))});
-                r && !r->created.empty()) created(key, "relation", r->created.front());
+                r && !r->created.empty()) {
+                created(key, "relation", r->created.front());
+                // Measured again: the numbers come from the recordings, so they agree.
+                if (get("measured") != "null") step(key, "relations.measure", {number("relation", r->created.front())});
+            }
         } else if (kind == "marker") {
             if (const auto r = step(key, "markers.add", {text("name", get("name")), number("start", get("start")),
                                                          number("length", get("length"))});
@@ -1031,6 +1035,7 @@ private:
             if (use({"start"})) step(key, "meter.move-point", {number("point", *id), number("start", value("start"))});
         } else if (kind == "relation") {
             if (use({"state"})) step(key, "relations.set-state", {number("relation", *id), text("state", value("state"))});
+            if (use({"measured"}) && value("measured") != "null") step(key, "relations.measure", {number("relation", *id)});
             if (use({"note"})) step(key, "relations.set-note", {number("relation", *id), text("note", value("note"))});
         } else if (kind == "marker") {
             if (use({"name"})) step(key, "markers.rename", {number("marker", *id), text("name", value("name"))});
@@ -1292,10 +1297,10 @@ Project effective(Project project, const DeviceCatalog& devices) {
 } // namespace
 
 CombinePlan combine_projects(const Project& base, const Project& ours, const Project& theirs,
-                             std::span<const std::string> take, const DeviceCatalog& devices) {
+                             std::span<const std::string> take, const DeviceCatalog& devices, const MediaServices& media) {
     if (take.size() > combine_max_take) throw Error(ErrorCode::limit, "Too many entities to take");
     const auto b = effective(base, devices), t = effective(theirs, devices);
-    return Planner(b, effective(ours, devices), t, ours, take, devices).run();
+    return Planner(b, effective(ours, devices), t, ours, take, devices, media).run();
 }
 
 void write_combine_plan(std::ostream& out, const CombinePlan& plan) {
@@ -1310,11 +1315,16 @@ void write_combine_plan(std::ostream& out, const CombinePlan& plan) {
     }
     // Batches of at most max_batch operations, committed in order against successive revisions.
     out << "],\"batches\":[";
-    for (std::size_t first = 0; first < plan.steps.size() || first == 0; first += max_batch) {
+    std::size_t next = 0;
+    do {
         std::string batch = "KJ-EDIT 1\n";
-        for (std::size_t i = first; i < std::min(plan.steps.size(), first + max_batch); ++i) batch += plan.steps[i].record + '\n';
+        const auto first = next;
+        for (std::size_t measured = 0; next < std::min(plan.steps.size(), first + max_batch); ++next) {
+            if (plan.steps[next].operation == "relations.measure" && ++measured > max_measurements) break;
+            batch += plan.steps[next].record + '\n';
+        }
         out << (first ? "," : "") << json_quote(batch);
-    }
+    } while (next < plan.steps.size());
     out << "],\"created\":[";
     for (std::size_t i = 0; i < plan.created.size(); ++i)
         out << (i ? "," : "") << "{\"from\":" << json_quote(plan.created[i].first) << ",\"to\":"

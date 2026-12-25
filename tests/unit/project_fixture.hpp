@@ -112,6 +112,9 @@ struct Fixture {
         name("region", "audio-regions.add {recording} {asset} 0 0 4000");
         run("audio-regions.add-take {region} {asset} 0 0");
         name("next", "audio-regions.split {region} 120");
+        name("twin", "tracks.add \"Twin\"");
+        run("audio-regions.add {twin} {asset} 0 0 4000");
+        name("pair", "relations.add \"same-source\" {recording} {twin} \"proposed\" \"agent\" \"\"");
         name("compressor", "inserts.add {track} \"kj.compressor\" 0");
         name("gate", "inserts.add {track} \"kj.gate\" 0");
         name("envelope", "inserts.add {track} \"kj.envelope\" 0");
@@ -263,6 +266,7 @@ inline const std::map<std::string, std::string> samples{
     {"relations.add", "\"bleed\" {track} {other} \"proposed\" \"agent\" \"Hi-hat\""},
     {"relations.set-state", "{relation} \"confirmed\""},
     {"relations.set-note", "{relation} \"Second-pass\""},
+    {"relations.measure", "{pair}"},
     {"relations.remove", "{relation}"},
 };
 
@@ -271,7 +275,7 @@ inline const std::map<std::string, std::string> preparation{
     {"project.set-tempo", "tempo.remove-point {tempo}"},
     {"meter.add-point", "meter.remove-point {meter}"},
     {"tracks.remove", "tracks.remove {child}\npattern-lanes.remove {pattern} {lane2}"},
-    {"assets.remove", "audio-regions.remove {region}\naudio-regions.remove {next}\ndevices.remove-instrument {track}"},
+    {"assets.remove", "tracks.remove {twin}\naudio-regions.remove {region}\naudio-regions.remove {next}\ndevices.remove-instrument {track}"},
     {"patterns.remove", "pattern-placements.remove {placement}"},
 };
 

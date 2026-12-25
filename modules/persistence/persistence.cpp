@@ -270,6 +270,10 @@ Project read_records(std::istream& stream, unsigned format) {
             relation.state = item_named<RelationState>(relation_states, record.word());
             relation.author = item_named<RelationAuthor>(relation_authors, record.word());
             relation.note = record.name();
+            if (record.more())
+                relation.measured = {{record.integer<std::uint64_t>()}, {record.integer<std::uint64_t>()}, record.integer<std::int64_t>(), flag(record),
+                                     record.integer<unsigned>(), record.integer<unsigned>(), record.integer<std::uint64_t>(),
+                                     record.integer<std::uint64_t>(), record.integer<unsigned>()};
             project.relations.push_back(std::move(relation));
         } else if (format >= 28 && kind == "role" && track && track->clips.empty()) {
             track->role = item_named<TrackRole>(track_roles, record.word());
@@ -392,9 +396,13 @@ void write_project(std::ostream& stream, const Project& project) {
         });
     for (const auto& relation : project.relations)
         emit([&](auto& line) {
-            line << "relation " << relation.id.value << ' ' << relation_kinds[static_cast<std::size_t>(relation.kind)] << ' '
-                 << relation.from.value << ' ' << relation.to.value << ' ' << relation_states[static_cast<std::size_t>(relation.state)] << ' '
-                 << relation_authors[static_cast<std::size_t>(relation.author)] << ' ' << std::quoted(relation.note) << '\n';
+            line << "relation " << relation.id.value << ' ' << name_of(relation.kind) << ' '
+                 << relation.from.value << ' ' << relation.to.value << ' ' << name_of(relation.state) << ' '
+                 << name_of(relation.author) << ' ' << std::quoted(relation.note);
+            if (const auto& m = relation.measured)
+                line << ' ' << m->from.value << ' ' << m->to.value << ' ' << m->delay_us << ' ' << m->inverted << ' ' << m->strength << ' ' << m->clarity
+                     << ' ' << m->start << ' ' << m->frames << ' ' << m->version;
+            line << '\n';
         });
     const auto curve_points = [&](const std::vector<AutomationPoint>& points) {
         for (const auto& point : points)
@@ -459,7 +467,7 @@ void write_project(std::ostream& stream, const Project& project) {
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
         if (track.role != TrackRole::none)
-            emit([&](auto& line) { line << "role " << track_roles[static_cast<std::size_t>(track.role)] << '\n'; });
+            emit([&](auto& line) { line << "role " << name_of(track.role) << '\n'; });
         if (track.parent.value)
             emit([&](auto& line) { line << "lane " << track.parent.value << '\n'; });
         for (const auto& region : track.regions)

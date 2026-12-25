@@ -9,7 +9,7 @@ audio-asset 1 "Kick" abc audio/wav 100 24000 1 40 92308 5 4
 tempo 1 0 120000
 meter 2 0 4 4
 marker 14 "Drop A" 960 1920
-relation 17 same-source 4 9 proposed agent "Close and far"
+relation 17 same-source 4 9 proposed agent "Close and far" 1 2 -350 1 910 640 0 40 1
 source 1 "Phrase" 1920
 note 3 0 480 60 100
 control cc11
@@ -53,7 +53,8 @@ def reads():
         "meters": [{"id": "2", "start": 0, "numerator": 4, "denominator": 4}],
         "markers": [{"id": "14", "name": "Drop A", "start": 960, "length": 1920}],
         "relations": [{"id": "17", "kind": "same-source", "from": "4", "to": "9", "state": "proposed", "author": "agent",
-                       "note": "Close and far"}],
+                       "note": "Close and far", "measured": {"from": "1", "to": "2", "delayUs": -350, "inverted": True, "clear": True,
+                                                                  "strength": 910, "clarity": 640, "start": "0", "frames": "40", "version": 1}}],
         "sources": [{"id": "1", "name": "Phrase", "length": 1920, "controls": ["cc11", "pitch-bend"]}],
         "source_controls": {"1": [{"control": "cc11", "tick": 0, "value": 90, "curve": 0},
                                   {"control": "pitch-bend", "tick": 0, "value": 0, "curve": 30},

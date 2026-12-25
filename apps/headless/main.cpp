@@ -952,7 +952,7 @@ int run(const std::vector<std::string>& args) {
                 start = end + 1;
             }
         write_combine_plan(std::cout, combine_projects(load_project(path(args[1])), load_project(path(args[2])),
-                                                       load_project(path(args[3])), take, devices));
+                                                       load_project(path(args[3])), take, devices, application_media_services()));
         std::cout << '\n';
     } else if (size == 1 && op == "discover-analyzers") {
         write_listening_analyzers(std::cout);

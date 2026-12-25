@@ -22,7 +22,7 @@ Older profiles stay for older clients. New clients use the widest.
 | `discover-devices` | 46 | 1 |
 | `discover-assets` | 51 | 3 |
 | `discover-patterns` | 66 | 7 |
-| `discover-routing` | 133 | 11 |
+| `discover-routing` | 134 | 11 |
 
 ## Operations in `discover-routing`
 
@@ -43,7 +43,7 @@ An arrow names the entity whose ID is the main result.
 - **pattern-placements**: add → patternPlacement, duplicate → patternPlacement, make-unique → pattern, move, remove
 - **patterns**: add → pattern, duplicate → pattern, remove, rename, resize
 - **project**: set-tempo
-- **relations**: add → relation, remove, set-note, set-state
+- **relations**: add → relation, measure, remove, set-note, set-state
 - **routing**: add-send → send, output, remove-send, send → send, set-send-destination, set-send-enabled, set-send-gain, set-send-pre
 - **sources**: add → source, add-note → note, add-notes → note, duplicate → source, duplicate-notes → note, move-notes, quantize-notes, remove, remove-unused, rename, replace-control-range, replace-notes → note, resize, set-control
 - **tempo**: add-point → tempoPoint, edit-point, move-point, remove-point, set-ramp

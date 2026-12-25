@@ -187,6 +187,59 @@ const Relation* find_relation(const Project& project, RelationKind kind, TrackId
     return found == project.relations.end() ? nullptr : &*found;
 }
 
+std::optional<PlacedPair> placed_pair(const Project& project, TrackId from, TrackId to, const PairMeasurement* of) {
+    const auto track = [&](TrackId id) {
+        const auto found = std::ranges::find(project.tracks, id, &Track::id);
+        if (found == project.tracks.end()) throw Error(ErrorCode::missing, "Track does not exist");
+        return found;
+    };
+    const auto first = track(from), second = track(to);
+    std::map<unsigned, TempoIndex> clocks;
+    std::map<std::tuple<AudioAssetId, AudioAssetId, std::int64_t>, PlacedPair> pairs;
+    const auto plain = [](const AudioRegion& region) { return !region.muted && !region.reversed && region.stretch == unit_stretch && !region.pitch; };
+    for (const auto& a : first->regions) {
+        const auto* source = find_asset(project, a.asset);
+        if (!plain(a) || !source || (of && of->from != a.asset)) continue;
+        const auto rate = source->metadata.rate;
+        const auto& clock = clocks.try_emplace(rate, project.tempos, rate).first->second;
+        const auto a_start = static_cast<std::int64_t>(clock.frame(a.start).value), a_file = a_start - static_cast<std::int64_t>(a.offset);
+        for (const auto& b : second->regions) {
+            const auto* other = find_asset(project, b.asset);
+            if (!plain(b) || !other || other->metadata.rate != rate || (of && of->to != b.asset)) continue;
+            const auto b_start = static_cast<std::int64_t>(clock.frame(b.start).value), b_file = b_start - static_cast<std::int64_t>(b.offset);
+            const auto begin = std::max(a_start, b_start);
+            const auto end = std::min(a_start + static_cast<std::int64_t>(a.frames), b_start + static_cast<std::int64_t>(b.frames));
+            if (begin >= end) continue;
+            const PlacedPair here{a.asset, b.asset, b_file - a_file, rate, static_cast<std::uint64_t>(begin - a_file),
+                                  static_cast<std::uint64_t>(end - a_file), static_cast<std::uint64_t>(end - begin)};
+            const auto [known, added] = pairs.try_emplace({here.from, here.to, here.shift}, here);
+            if (added) continue;
+            auto& pair = known->second;
+            pair.start = std::min(pair.start, here.start);
+            pair.end = std::max(pair.end, here.end);
+            pair.together += here.together;
+        }
+    }
+    const auto longest = std::ranges::max_element(pairs, {}, [](const auto& entry) { return entry.second.together; });
+    return longest == pairs.end() ? std::nullopt : std::optional(longest->second);
+}
+
+std::optional<HeardPair> heard_pair(const Project& project, const Relation& relation) {
+    if (!relation.measured) return std::nullopt;
+    const auto placed = placed_pair(project, relation.from, relation.to, &*relation.measured);
+    if (!placed) return std::nullopt;
+    const auto turned = [&](TrackId id) {
+        for (bool inverted = false;;) {
+            const auto track = std::ranges::find(project.tracks, id, &Track::id);
+            inverted ^= track->mix.inverted;
+            if (!plays_into_parent(*track)) return inverted;
+            id = track->parent;
+        }
+    };
+    return HeardPair{relation.measured->delay_us + placed->shift * 1'000'000 / static_cast<std::int64_t>(placed->rate),
+                     (relation.measured->inverted != turned(relation.from)) != turned(relation.to)};
+}
+
 const Marker& find_section(const Project& project, std::string_view name) {
     const auto quoted = '"' + std::string(name) + '"';
     const auto found = std::ranges::find(project.markers, name, &Marker::name);
@@ -546,6 +599,13 @@ void validate(const Project& project) {
         require(track_ids.contains(relation.from.value) && track_ids.contains(relation.to.value), "A relation needs two tracks of the project");
         require(relation.from != relation.to, "A track cannot relate to itself");
         require(relation.note.empty() || valid_name(relation.note), "Invalid relation note");
+        if (const auto& measured = relation.measured) {
+            const auto *from = find_asset(project, measured->from), *to = find_asset(project, measured->to);
+            require(measurable(relation.kind) && from && to, "A measurement needs two recordings of the project");
+            require(measured->strength <= 1000 && measured->clarity <= 1000 && measured->version > 0 && measured->frames > 0 &&
+                    measured->start < from->metadata.frames && measured->frames <= from->metadata.frames - measured->start,
+                    "Invalid measurement of a relation");
+        }
         require(related.emplace(relation.kind, std::min(relation.from, relation.to), std::max(relation.from, relation.to)).second,
                 "Two tracks have one relation of each kind");
         require(!prior_relation || prior_relation->id < relation.id, "Relations must be ordered by ID");

@@ -132,14 +132,19 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "denominator", number(meter.meter.denominator));
     }
     for (const auto& relation : project.relations) {
-        const auto name = [](const auto& names, auto item) { return json_text(std::string(names[static_cast<std::size_t>(item)])); };
+        const auto name = [](auto item) { return json_text(std::string(name_of(item))); };
         auto& e = b.add("relation", "relation:" + number(relation.id.value));
-        Builder::set(e, "kind", name(relation_kinds, relation.kind));
+        Builder::set(e, "kind", name(relation.kind));
         Builder::set(e, "from", number(relation.from.value));
         Builder::set(e, "to", number(relation.to.value));
-        Builder::set(e, "state", name(relation_states, relation.state));
-        Builder::set(e, "author", name(relation_authors, relation.author));
+        Builder::set(e, "state", name(relation.state));
+        Builder::set(e, "author", name(relation.author));
         Builder::set(e, "note", json_text(relation.note));
+        const auto& m = relation.measured;
+        Builder::set(e, "measured", !m ? std::string("null") : "{\"from\":" + number(m->from.value) + ",\"to\":" + number(m->to.value) +
+            ",\"delayUs\":" + number(m->delay_us) + ",\"inverted\":" + boolean(m->inverted) + ",\"strength\":" + number(std::uint64_t{m->strength}) +
+            ",\"clarity\":" + number(std::uint64_t{m->clarity}) + ",\"start\":" + number(m->start) + ",\"frames\":" + number(m->frames) +
+            ",\"version\":" + number(std::uint64_t{m->version}) + '}');
     }
     for (const auto& marker : project.markers) {
         auto& e = b.add("marker", "marker:" + number(marker.id.value));
@@ -185,7 +190,7 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "name", json_text(track.name));
         Builder::set(e, "parent", number(track.parent.value));
         Builder::set(e, "output", number(track.output.value));
-        Builder::set(e, "role", json_text(std::string(track_roles[static_cast<std::size_t>(track.role)])));
+        Builder::set(e, "role", json_text(std::string(name_of(track.role))));
         Builder::set(e, "gain", number(track.mix.gain));
         Builder::set(e, "pan", number(track.mix.pan));
         Builder::set(e, "mute", boolean(track.mix.mute));
