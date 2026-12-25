@@ -2,6 +2,7 @@
 
 #include "DevicePanel.hpp"
 #include "KeyPanel.hpp"
+#include "NotesPanel.hpp"
 #include "StepBank.hpp"
 
 namespace kj::ui {
@@ -21,14 +22,15 @@ public:
         std::function<void(std::uint64_t)> watch;
     };
 
-    // `write_key` commits `inserts.set-key` for an effect with a key input.
+    // `write_key` commits `inserts.set-key` for an effect with a key input, `write_notes` `inserts.set-notes` for one with notes.
     // An effect with a dedicated panel shows that instead of the generic controls.
     EffectEditor(Theme& appearance, const InstrumentProvider& source, Write writer, std::function<void(InsertKey)> write_key,
-                 const DevicePanels* dedicated = nullptr, Links links = {})
+                 std::function<void(TrackId)> write_notes, const DevicePanels* dedicated = nullptr, Links links = {})
         : theme(appearance), provider(source), write(std::move(writer)), panels(appearance) {
         setTitle(juce::String(std::string(provider.name)) + " controls");
         addAndMakeVisible(panels);
         if (provider.key_input) key = std::make_unique<KeyPanel>(theme, std::move(write_key));
+        if (provider.note_input) notes = std::make_unique<NotesPanel>(std::move(write_notes));
         if (dedicated)
             panel = dedicated->make({
                 .theme = theme,
@@ -45,6 +47,7 @@ public:
                     if (hear) hear({}, nullptr);
                 },
                 .key = key.get(),
+                .notes = notes.get(),
                 .listen = std::move(links.listen),
                 .listening = std::move(links.listening),
                 .channels = std::move(links.channels),
@@ -72,6 +75,7 @@ public:
             panels.addAndMakeVisible(*field.control.component);
         }
         if (key) panels.addAndMakeVisible(*key);
+        if (notes) panels.addAndMakeVisible(*notes);
         resize();
     }
 
@@ -86,6 +90,9 @@ public:
 
     void show_key(std::vector<KeyPanel::Source> sources, InsertKey value) {
         if (key) key->show(std::move(sources), value);
+    }
+    void show_notes(const juce::String& own, std::vector<NotesPanel::Source> sources, TrackId value) {
+        if (notes) notes->show(own, std::move(sources), value);
     }
 
     void show(const DeviceState& state) {
@@ -112,6 +119,11 @@ public:
         if (key) {
             key->setBounds(area.removeFromBottom(KeyPanel::height));
             panels.panels.push_back({key->getBounds(), "Sidechain"});
+            area.removeFromBottom(key_gap);
+        }
+        if (notes) {
+            notes->setBounds(area.removeFromBottom(NotesPanel::height));
+            panels.panels.push_back({notes->getBounds(), "Notes"});
             area.removeFromBottom(key_gap);
         }
         panels.panels.insert(panels.panels.begin(), {area, juce::String(std::string(provider.name))});
@@ -188,7 +200,7 @@ private:
         for (const auto& field : fields) width += span(*field);
         for (const auto& bank : banks) width = std::max(width, bank.second->shown() * StepBank::step_width);
         setSize(std::max(300, width + 40), ControlPanels::header + 118 + 20 + static_cast<int>(banks.size()) * bank_height +
-                                             (key ? KeyPanel::height + key_gap : 0));
+                                             (key ? KeyPanel::height + key_gap : 0) + (notes ? NotesPanel::height + key_gap : 0));
     }
     static constexpr int cell = 84, bank_height = 118, key_gap = 8;
     static int span(const Field& field) { return field.descriptor.kind == ParameterKind::choice ? 130 : cell; }
@@ -200,7 +212,8 @@ private:
     std::vector<std::unique_ptr<Field>> fields;
     std::vector<Bank> banks;
     std::unique_ptr<KeyPanel> key;
-    std::unique_ptr<DevicePanel> panel; // Shows the controls of `fields` and `key`, so it goes before them.
+    std::unique_ptr<NotesPanel> notes;
+    std::unique_ptr<DevicePanel> panel; // Shows the controls of `fields`, `key` and `notes`, so it goes before them.
 };
 
 } // namespace kj::ui

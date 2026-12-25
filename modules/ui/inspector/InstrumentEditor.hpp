@@ -507,20 +507,20 @@ private:
                 addAndMakeVisible(*offer.control);
             }
         if (panels) {
-            panel = panels->make({theme, *provider, [this](std::string_view parameter, ControlLook look) -> juce::Component& {
+            panel = panels->make({.theme = theme, .provider = *provider, .control = [this](std::string_view parameter, ControlLook look) -> juce::Component& {
                 const auto found = std::ranges::find(showing->parameters, parameter, &ParameterDescriptor::id);
                 jassert(found != showing->parameters.end());
                 return *add_field(*found, showing->id, look).control;
-            }, [this](std::vector<DeviceInvocation> calls) {
+            }, .invoke = [this](std::vector<DeviceInvocation> calls) {
                 std::vector<Command> commands;
                 for (const auto& call : calls)
                     commands.push_back(InvokeDeviceOperation{track, std::string(call.operation), encode_operation_arguments(call.arguments)});
                 commit(commands, state.view.revision);
-            }, {}, {}, nullptr, {}, {}, {}, {}, [this](std::string_view binding) {
+            }, .source = [this](std::string_view binding) {
                 const auto found = std::ranges::find_if(bindings, [&](const auto& field) { return field->descriptor.id == binding; });
                 jassert(found != bindings.end() && (*found)->markers);
                 return DevicePanelHost::Source{(*found)->control, *(*found)->markers};
-            }, [this](unsigned velocity) { if (play) play(track, velocity); }});
+            }, .play = [this](unsigned velocity) { if (play) play(track, velocity); }});
             if (panel) {
                 rows.addAndMakeVisible(*panel);
                 panel->sendLookAndFeelChange();

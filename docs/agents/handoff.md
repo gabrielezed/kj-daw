@@ -27,10 +27,8 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **PERSIST-002** [autosave](../decisions/0081-autosave.md) (#196), **PERSIST-003** [older projects](../decisions/0086-saving-older-projects-in-place.md): owner check.
-- **MIX-008** [Distortion](../engineering/native-distortion.md) (#192): listening, CPU at 8x.
-- **#189** [loop tempo](../decisions/0087-pattern-loop-tempo.md): listening.
-- **INST-004** [Drum](../engineering/native-drum.md) (#210): owner listening.
-- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): owner [panel](../decisions/0068-dedicated-device-panels.md) review.
+- **MIX-008** [Distortion](../engineering/native-distortion.md) (#192), **MIX-009** [Envelope](../engineering/native-envelope.md) (#209), **INST-004** [Drum](../engineering/native-drum.md) (#210), **#189** [loop tempo](../decisions/0087-pattern-loop-tempo.md): listening, CPU.
+- **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
 
 ## Owner checks still open
 

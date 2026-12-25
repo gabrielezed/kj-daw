@@ -277,7 +277,7 @@ private:
     void show_fx_editor(std::uint64_t channel, SlotId);
     EditorSession descriptor_editor(
         const InstrumentProvider&, const DeviceState&, std::uint64_t channel, SlotId, std::uint64_t window_id);
-    void show_fx_key();
+    void show_fx_sources();
     juce::Component::SafePointer<EffectEditor> fx_controls; // The open editor when KJ draws it.
     const DevicePanels* device_panels{};
     // The place in the readings of the effect whose editor is open. A new instance starts again.

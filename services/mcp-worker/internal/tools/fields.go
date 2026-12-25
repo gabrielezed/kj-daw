@@ -139,6 +139,7 @@ func descriptionSchema() obj {
 		"bypass":     typ("boolean"),
 		"parameters": obj{"type": "object", "description": "parameter ID to value, or to a number with its unit such as \"-18db\""},
 		"key":        obj{"type": []any{"object", "null"}, "description": "{\"source\": track or group, \"pre\": boolean}, or null to remove the sidechain"},
+		"notes":      obj{"type": []any{"string", "null"}, "description": "track whose notes play the effect, or null for its own track"},
 		"remove":     typ("boolean"),
 	}), "Matched by id, or by type in chain order. Listed inserts take this order. Others stay.")
 	entry := func(more obj) obj {

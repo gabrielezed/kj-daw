@@ -288,6 +288,8 @@ struct ProcessorEvent {
     std::uint64_t occurrence;
     bool on;
     ProcessorEventKind kind{};
+    // How many frames before the block it happened. Only in ProcessorContext::history events.
+    std::uint64_t age{};
 };
 // A value of an automation lane at a frame of the block (ADR-066). `index` is the position in the provider's parameters.
 struct ProcessorParameter {
@@ -318,6 +320,9 @@ struct ProcessorContext {
     std::span<const float> key_left{}, key_right{};
     // Only for devices with `timed_parameters`: ordered by offset, then index. Apply a point before the events at its offset.
     std::span<const ProcessorParameter> parameters{};
+    // Only for effects with `note_input`: the device starts here, or its notes were edited. The events then begin with the
+    // recent past, oldest first and each with its `age`, and replace every note that the device knew.
+    bool history{};
 };
 
 // ADR-067: a value that a running device measures. The host keeps the largest value of an interval, so a reading must be
@@ -604,6 +609,8 @@ struct InstrumentProvider {
     // use it: they keep asking for the exact build. Unset when states do not depend on the build.
     std::function<DeviceState(const DeviceState&)> adopt{};
     std::optional<DevicePresetFiles> preset_files{};
+    // ADR-089: an effect that notes can play. ProcessorContext::history and the events of the block carry those of one track.
+    bool note_input{};
 };
 
 // True when a track can automate this instrument parameter (ADR-058). Switches and choices cannot follow a lane,

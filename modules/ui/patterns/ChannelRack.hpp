@@ -124,9 +124,9 @@ public:
     std::function<void()> piano_opened;
     std::function<void(TrackId)> edit_instrument;
     std::function<void(unsigned, unsigned, TrackId)> audition;
+    std::function<void(const DeviceState&)> hear; // Plays an instrument that is not in the project.
     // Without a tempo the loop starts again. With one, zero for the tempo of the song, it goes on from its place.
     std::function<void(PatternId, std::optional<unsigned>)> loop_pattern;
-    std::function<void(const DeviceState&)> hear; // Plays an instrument that is not in the project.
     std::function<Tick()> placement_tick;
 
     bool cancel() {
