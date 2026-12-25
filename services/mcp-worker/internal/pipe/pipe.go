@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-const MaxRequest = 70 * 1024
+const MaxRequest = 136 * 1024 // Of a script. The live client holds every other request to less.
 const MaxResponse = 2 * 1024 * 1024
 
 var ErrFrame = errors.New("invalid live frame")

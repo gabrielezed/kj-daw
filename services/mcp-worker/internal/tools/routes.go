@@ -38,6 +38,10 @@ func (c *catalog) definitions() map[string]*definition {
 			continue
 		case m["queryKind"] != nil:
 			queries[get(m, "queryKind")] = m
+		case name == "script.run":
+			defs["kj_run_script"] = c.scriptTool(m)
+		case prefix == "script":
+			continue
 		case name == "history.discover":
 			defs["kj_history"] = c.historyTool()
 		case name == "assets.import":

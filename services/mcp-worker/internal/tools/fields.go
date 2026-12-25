@@ -202,6 +202,9 @@ func (c *catalog) describeOperation(op obj) obj {
 		fields = append(fields, f)
 	}
 	out["fields"] = fields
+	if c.methods["script.run"] != nil {
+		out["lua"] = luaCall(op)
+	}
 	return out
 }
 

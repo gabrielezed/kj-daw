@@ -87,6 +87,17 @@ std::optional<ParameterQuantity> decode_quantity(std::string_view text) {
 }
 
 ParameterValue resolve_quantity(const ParameterDescriptor& descriptor, const ParameterQuantity& quantity) {
+    if (quantity.unit.empty()) {
+        ParameterValue value = quantity.number;
+        if (descriptor.kind != ParameterKind::continuous) {
+            if (descriptor.kind == ParameterKind::boolean) throw Error(ErrorCode::invalid, "This parameter is on or off");
+            if (quantity.number != std::round(quantity.number) || std::abs(quantity.number) > INT32_MAX)
+                throw Error(ErrorCode::invalid, "This parameter takes whole numbers");
+            value = static_cast<std::int32_t>(quantity.number);
+        }
+        validate_parameter(descriptor, value);
+        return value;
+    }
     const auto lower = [](std::string_view text) {
         std::string result(text);
         for (auto& c : result) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -691,7 +702,9 @@ std::vector<DeviceParameter> decode_operation_arguments(const DeviceOperation& o
             if (found == operation.arguments.end()) throw Error(ErrorCode::invalid, "Unknown operation argument");
             if (std::ranges::find(given, name, &DeviceParameter::id) != given.end())
                 throw Error(ErrorCode::invalid, "Duplicate operation argument");
-            auto value = decode_parameter(pair.substr(equals + 1));
+            const auto text = pair.substr(equals + 1);
+            // A number without a type tag takes the kind of the argument.
+            auto value = text.find(':') == std::string_view::npos ? resolve_quantity(*found, {number<double>(text), {}}) : decode_parameter(text);
             validate_parameter(*found, value);
             given.push_back({std::string(name), std::move(value)});
             if (comma == std::string_view::npos) break;

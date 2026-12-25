@@ -203,6 +203,8 @@ private:
     void update_notifications();
     juce::TextButton live_request{"Review Connection"};
     void show_live_request();
+    juce::TextButton script_stop{"Stop Script"};
+    void show_script();
     void review_connection();
     void review_import();
     void review_file();

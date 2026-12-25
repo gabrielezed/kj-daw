@@ -132,6 +132,10 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     addChildComponent(export_cancel);
 #ifdef _WIN32
     notifications.enable(!preferences || stored_flag(*preferences, "systemNotifications", true));
+    addChildComponent(script_stop);
+    script_stop.setComponentID("script-stop");
+    script_stop.setTooltip("An agent is running a script on a copy of this project. Stop it without changing anything.");
+    script_stop.onClick = [this] { live.stop_script(); };
     addChildComponent(live_request);
     live_request.setComponentID("live-request");
     live_request.setTitle("Pending local access request");
@@ -545,6 +549,7 @@ void Workspace::resized() {
     device_label.setBounds(footer.removeFromRight(std::min(getWidth() / 2, 380)).reduced(10, 0));
 #ifdef _WIN32
     if (live_request.isVisible()) live_request.setBounds(footer.removeFromLeft(170).reduced(6, 2));
+    if (script_stop.isVisible()) script_stop.setBounds(footer.removeFromLeft(110).reduced(6, 2));
 #endif
     status.setBounds(footer.reduced(10, 0));
     if (export_busy) {
@@ -879,6 +884,7 @@ void Workspace::timerCallback() {
         update_title();
     }
     show_live_request();
+    show_script();
 #endif
     transport.update(state.view.project);
     transport.collect();
@@ -1614,6 +1620,15 @@ void Workspace::show_live_request() {
     resized();
 }
 
+void Workspace::show_script() {
+    // The status names a run after the same short time, so quick ones do not flicker.
+    const auto run = live.running_script();
+    const bool shown = run && run->elapsed > LiveSession::script_shown_after;
+    if (script_stop.isVisible() == shown) return;
+    script_stop.setVisible(shown);
+    resized();
+}
+
 void Workspace::review_connection() {
     const auto request = live.pending();
     if (!request) return;
@@ -1624,6 +1639,7 @@ void Workspace::review_connection() {
             ") requests access to " + juce::String(state.display_name()) +
             (request->scopes ? ". The client supplied its name.\n\n" + request->scope_description()
                              : ". The client supplied its name. Edit access includes reading and undoing project changes.") +
+            "\n\nReading and editing include running scripts, which can reach only this project."
             "\n\nAccess lasts 30 minutes, and KJ asks before every import, new project file and export."
             "\n\nAllow All in This Session gives this client every permission, including saving, exporting and replacing the "
             "working music with a saved version. KJ stops asking until the project closes or the client disconnects.",

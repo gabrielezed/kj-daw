@@ -15,9 +15,9 @@ Then read only the contracts your task needs, from the table at the end. Owner d
 
 | Path | Contents |
 | --- | --- |
-| `modules/` | Core libraries: `foundation`, `signal` (sample analysis), `device_contracts`, `project` (model), `commands` (edits, history), `api` (discovery, batches), `persistence`, `media`, `audio`, `platform` (OS adapters), `ui` (JUCE desktop) |
+| `modules/` | Core libraries: `foundation`, `signal` (sample analysis), `scripting` (Lua runs), `device_contracts`, `project` (model), `commands` (edits, history), `api` (discovery, batches), `persistence`, `media`, `audio`, `platform` (OS adapters), `ui` (JUCE desktop) |
 | `providers/` | Instruments and effects (`native/`), Windows VST3 hosting (`vst3/`) |
-| `apps/` | `headless` CLI, `desktop` JUCE app, `composition` roots that register providers |
+| `apps/` | `headless` CLI, `script-host` (Lua process), `desktop` JUCE app, `composition` roots that register providers |
 | `services/mcp-worker/` | Go MCP worker `kj-mcp`, its tests and the `kj-daw` agent skill |
 | `tests/` | Catch2 unit and contract tests, integration probes, desktop verification, fixtures; `tests/mcp/` runs the worker against real desktops |
 | `tools/` | CI, documentation and live-session scripts (PowerShell 7) |
@@ -73,7 +73,7 @@ Documentation is context for the next agent. Stale text is worse than none.
 | Instruments and effects | [Provider contract](docs/engineering/device-providers.md), [Sampler](docs/engineering/native-sampler.md), [Wave Synth](docs/engineering/native-wave-synth.md), [EQ](docs/engineering/native-equalizer.md) |
 | Plugin hosting | [Host lifecycle](docs/specifications/11-plugin-hosting.md), [VST3](docs/engineering/vst3-instruments.md) |
 | Public API and coverage | [API](docs/specifications/05-universal-api.md), [coverage matrix](docs/engineering/api-coverage.md) |
-| Lua scripting | [Specification](docs/specifications/12-scripting-runtime.md) (approved, not implemented) |
+| Lua scripting | [Guide](docs/engineering/scripting.md), [specification](docs/specifications/12-scripting-runtime.md) (in development) |
 | MCP, live session, security | [MCP reference](docs/engineering/mcp.md), [live protocol](docs/engineering/live-protocol.md), [security](docs/specifications/16-security-model.md) |
 | Desktop GUI | [Desktop contract](docs/specifications/15-user-interface.md), [workspace design](docs/design/workspace.md), [interactions](docs/design/interaction-model.md), [desktop architecture](docs/engineering/desktop-architecture.md) |
 | Build environment, versions | [Environment](docs/agents/environment.md), [versioning](docs/agents/versioning-policy.md) |

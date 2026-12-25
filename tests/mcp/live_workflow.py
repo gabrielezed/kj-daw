@@ -215,7 +215,19 @@ async def run(args):
             ])
             await step(directory, "insert", app)
             assert inserted["created"][0] != note["id"]
-            moved = await transaction(writer, inserted["revision"], [op("clips.move", clip=clip, track=track, start=960)])
+            async def script(client, source, error=None, **values):
+                return await invoke(client, "run_script", error=error, session=session, base=inserted["revision"],
+                                    source=source, args={"clip": clip, "track": track}, **values)
+
+            move = "kj.clips.move{ clip = kj.args.clip, track = kj.args.track, start = kj.ppq }"
+            await script(reader, move, error="permission", mode="commit")
+            counted = await script(reader, "return #kj.query.notes{ clip = kj.args.clip }", mode="read")
+            assert counted["state"] == "finished" and counted["result"] == 1, counted
+            failed = await script(writer, move + "\nerror('stop')")
+            assert failed["state"] == "failed" and failed["error"]["line"] == 2, failed
+            assert (await status())["revision"] == inserted["revision"]
+            moved = await script(writer, move, mode="commit", step="Move the clip")
+            assert moved["state"] == "committed" and moved["changed"], moved
             await step(directory, "clip-edit", app)
             assert (await invoke(reader, "query", session=session, kind="selection"))["clipId"] == clip
 
@@ -229,6 +241,18 @@ async def run(args):
             assert (await status())["revision"] == moved["revision"]
             assert (await status(writer))["uncertainWrite"]
             await invoke(writer, "resolve_write", session=session, action="discard")
+            # SCRIPT-001: a run that never ends, followed by the worker until the musician presses Stop Script.
+            endings = []
+
+            async def endless():
+                endings.append(await invoke(writer, "run_script", session=session, base=moved["revision"], step="Endless",
+                                            source="while true do end"))
+
+            async with anyio.create_task_group() as running:
+                running.start_soon(endless)
+                await step(directory, "script-stop", app)
+            assert endings[0]["state"] == "cancelled", endings
+            assert (await status())["revision"] == moved["revision"]
             await step(directory, "replace", app)
             assert (await status(writer))["state"] == "session"
             await transaction(writer, "0", [tone_edit], error="session")

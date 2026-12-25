@@ -51,6 +51,27 @@ If no `kj_*` tool is available, the server is not registered. In Claude Code the
 8. On `uncertain`, call `kj_session_status`, inspect the material, then `kj_resolve_write` with `discard` or an explicit `retry`.
 9. `kj_undo` and `kj_redo` move the musician's shared history and need the current base.
 
+## Write notes and edits with a script
+
+Use `kj_run_script` for more than about 20 notes, for any loop, and for edits computed from existing material, such as thinning hats, copying a rhythm to another track or shaping velocities. Never start a second `kj-mcp` from a program of your own: the musician would have to approve another connection.
+
+```lua
+local clip = kj.args.clip
+for _, note in ipairs(kj.query.notes{ clip = clip }) do
+  if note.pitch == 42 and note.start % kj.ppq ~= 0 then
+    kj.midi.edit_note{ note = note.id, start = note.start, duration = note.duration, pitch = 42, velocity = math.random(40, 70) }
+  end
+end
+```
+
+1. Read `lua` in `kj_discover_operations` for the operation you need: `-` in a name becomes `_`. Pass IDs and choices in `args`, read as `kj.args`. Fields accept IDs as text, but a comparison with `row.id` needs `math.tointeger(kj.args.clip)`.
+2. Send `source` with `session` and `base`. The default mode previews, so the project stays as it is. `result`, `printed` and `operations` say what the script did. Return what you need to know, not every ID.
+3. To hear it first, call `kj_render_audio` with the same `base` and `run_id`, then measure.
+4. When the musician asked for the change, call `kj_run_script` with `run_id` and `action: commit`. It publishes exactly what you previewed as one undo step, named by `step`. For a small, clear change send `mode: commit` at once.
+5. While `state` is `running`, call again with `run_id`. On `failed`, read the line in `error`, correct the program and run it again: nothing was changed. On `conflict`, read what changed and run on the new revision.
+
+The musician sees the name in the footer and can press **Stop Script**. When they do, do not start it again by yourself.
+
 ## Build or adjust a mix by describing it
 
 For tracks, groups, instruments, inserts, routing and automation, prefer `kj_project_apply` over removing and rebuilding. Send the state you want in `description`:

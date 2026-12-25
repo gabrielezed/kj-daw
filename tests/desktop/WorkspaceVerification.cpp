@@ -3887,6 +3887,13 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             dispatch(stop);
         });
         checkpoint("cancel", [&] { hold_dispatch("cancel"); });
+        checkpoint("script-stop", [&] {
+            require(wait([&] { return script_stop.isVisible() && status.getText().contains("Endless"); }, 3s),
+                    "The footer did not name the running script and offer to stop it");
+            require(image(*this, folder.getChildFile("script-footer.png"), 1), "Could not capture the running script");
+            script_stop.onClick();
+            require(wait([&] { return !script_stop.isVisible() && !live.running_script(); }, 3s), "Stop did not end the script");
+        });
         checkpoint("replace", [&] {
             require(load(saved) && velocity() == 25 && state.view.revision == 0, "Saved fixture did not reopen");
         });

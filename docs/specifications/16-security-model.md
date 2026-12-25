@@ -4,7 +4,7 @@ Exact runtime pairing requests use separate `transport.read`, `transport.control
 
 The Windows desktop implements explicit local, per-session read and edit grants. See the [protocol threat model and lifecycle](../engineering/live-protocol.md) for admission, expiry, revocation and resource bounds.
 
-The [MCP adapter](../engineering/mcp.md) keeps the desktop-issued ticket in its process memory and maps allowed tools to the chosen session. The model receives only the granted scope and public session identity. The process opens the local pipe with security identification and checks its PID. MCP adds no network listener, script execution or file grant.
+The [MCP adapter](../engineering/mcp.md) keeps the desktop-issued ticket in its process memory and maps allowed tools to the chosen session. The model receives only the granted scope and public session identity. The process opens the local pipe with security identification and checks its PID. MCP adds no network listener or file grant. Its scripts run in the [confined process](12-scripting-runtime.md#8-limits-and-isolation) of KJ with the scopes of the session.
 
 **Proposed contract for REQ-08.** Human control grants read, edit, render, export, extension load and external disclosure separately per project and session. Default local access applies least privilege, short expiry and explicit revocation. Requests validate version, principal, project binding, operation schema, revision and resource budgets before creating a job. Record safe metadata and outcomes without recording tokens, confidential media or full script contents by default.
 

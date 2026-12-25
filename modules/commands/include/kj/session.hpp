@@ -245,6 +245,14 @@ inline constexpr std::size_t history_budget_bytes = 256 * 1024 * 1024;
 inline constexpr std::size_t past_capacity = 64; // Earlier revisions that `past` can still answer for.
 inline constexpr std::size_t max_step_name_bytes = 64;
 
+// What one transaction may hold. A caller sets its own: live clients send small batches, a script records a long one.
+struct BatchLimits {
+    std::size_t created{std::numeric_limits<std::size_t>::max()};
+    std::size_t commands{max_batch};
+    BatchLimits() = default;
+    BatchLimits(std::size_t created, std::size_t commands = max_batch) : created(created), commands(commands) {}
+};
+
 struct Snapshot {
     Revision revision;
     std::shared_ptr<const Project> project;
@@ -288,6 +296,41 @@ inline const MediaServices no_media_services{};
 // one. Sessions do this on open and on every edit; other readers of a file call it after loading (ADR-053).
 bool upgrade_effects(Project&, const DeviceCatalog&);
 
+// A private copy of a project that takes one command at a time, for a caller that reads its own changes between edits.
+// The recorded commands, committed on the same base, give the same project and the same IDs. Not thread-safe.
+class Candidate {
+public:
+    Candidate(Snapshot base, const DeviceCatalog& devices, const MediaServices& media = no_media_services, BatchLimits limits = {});
+    ~Candidate();
+    Candidate(Candidate&&) noexcept;
+    Candidate& operator=(Candidate&&) noexcept;
+
+    struct Created {
+        std::vector<std::uint64_t> entities, sources, timing, assets; // The first of its kind is the main result.
+    };
+    // Applies and records one command. A command that throws leaves the candidate as it was.
+    Created apply(Command command);
+    // The project as a batch of the recorded commands would leave it, before validation, so it can also show a state
+    // that a commit refuses. Valid until the next call.
+    const Project& project();
+    // Throws what a commit would throw for the rules that are only checked at the end of a batch.
+    void check() const;
+    EditResult result() const;
+    const std::vector<Command>& commands() const noexcept { return commands_; }
+    const Snapshot& base() const noexcept { return base_; }
+
+private:
+    struct Draft;
+    void restart();
+    Snapshot base_;
+    const DeviceCatalog* devices_;
+    const MediaServices* media_;
+    BatchLimits limits_;
+    std::vector<Command> commands_;
+    std::unique_ptr<Draft> draft_;
+    std::shared_ptr<const Project> settled_; // Set while the draft differs from what a batch would leave.
+};
+
 class Session {
 public:
     explicit Session(Project project, const DeviceCatalog& devices = empty_device_catalog,
@@ -296,16 +339,16 @@ public:
     bool can_undo() const;
     bool can_redo() const;
     EditResult preview(Revision base, std::span<const Command> commands,
-                       std::size_t creation_limit = std::numeric_limits<std::size_t>::max()) const;
+                       BatchLimits limits = {}) const;
     EditResult commit(Revision base, std::span<const Command> commands,
-                      std::size_t creation_limit = std::numeric_limits<std::size_t>::max());
+                      BatchLimits limits = {});
     // Commits into the caller's open named step, or opens it. The name is 1 to 64 UTF-8 bytes.
-    EditResult commit(Revision base, std::span<const Command> commands, std::size_t creation_limit, const HistoryStep& step);
+    EditResult commit(Revision base, std::span<const Command> commands, BatchLimits limits, const HistoryStep& step);
     // Name of the step that undo or redo would move, empty when there is none or it is unnamed.
     std::string step_name(bool redo) const;
     // Commits as part of the latest undo step, for an edit made of dependent batches.
     EditResult amend(Revision base, std::span<const Command> commands,
-                     std::size_t creation_limit = std::numeric_limits<std::size_t>::max());
+                     BatchLimits limits = {});
     Snapshot undo(Revision base);
     Snapshot redo(Revision base);
     // The project as it was at a revision of this session, or null when it is no longer held (ADR-073).
@@ -316,7 +359,7 @@ public:
 
 private:
     void check_base(Revision base) const;
-    EditResult prepare(std::span<const Command> commands, std::size_t creation_limit) const;
+    EditResult prepare(std::span<const Command> commands, BatchLimits limits) const;
     // One step: the project on its far side, its name and its estimated memory.
     struct Entry {
         std::shared_ptr<const Project> project;

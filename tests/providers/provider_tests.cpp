@@ -268,7 +268,10 @@ TEST_CASE("A separately registered device declares semantic operations without c
     // Defaults fill omitted arguments; arguments are typed, bounded and named.
     auto state = session.preview(1, edit("devices.invoke 1 \"scale\" \"none\"\n")).state;
     CHECK(amplitude(*state.project) == 0.125);
-    for (const auto* bad : {"\"factor=f:5\"", "\"factor=i:2\"", "\"gain=f:1\"", "\"factor=f:1,factor=f:1\"", "\"factor\"",
+    // A number without a type tag takes the kind of the argument.
+    CHECK(amplitude(*session.preview(1, edit("devices.invoke 1 \"scale\" \"factor=1\"\n")).state.project) ==
+          amplitude(*session.preview(1, edit("devices.invoke 1 \"scale\" \"factor=f:1\"\n")).state.project));
+    for (const auto* bad : {"\"factor=f:5\"", "\"factor=i:2\"", "\"gain=f:1\"", "\"factor=f:1,factor=f:1\"", "\"factor\"", "\"factor=5\"", "\"factor=nan\"", "\"factor=\"",
                             "\"\""}) {
         INFO(bad);
         CHECK_THROWS_AS(session.preview(1, edit(std::string("devices.invoke 1 \"scale\" ") + bad + '\n')), Error);

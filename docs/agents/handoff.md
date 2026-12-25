@@ -14,11 +14,11 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
 - **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Next: check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
+- **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): next, agent use.
 - **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-007.
 
 ## Next candidates
 
-- SCRIPT-001 [Lua scripting](../specifications/12-scripting-runtime.md): approved, not scheduled.
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
 - **Bug issues** #124, #140, #155, #180, #183 to #186: fixed; owner checks: alerts, MCP tools, tails, slices, large plug-ins (#150).

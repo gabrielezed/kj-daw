@@ -38,6 +38,17 @@ func TestDocumentLimits(t *testing.T) {
 	}
 }
 
+func TestScriptBody(t *testing.T) {
+	// Counts are bytes, and nothing is escaped or added.
+	if got := scriptBody("print('città')\n", `{"a":1}`); got != "KJ-SCRIPT 1\n16 7\nprint('città')\n{\"a\":1}" {
+		t.Fatalf("wrong script body %q", got)
+	}
+	c := Client{session: "s", ticket: "t"}
+	if _, e := c.Script(t.Context(), "s", "0 preview -", strings.Repeat("a", 137*1024), ""); e.Code() != "limit" {
+		t.Fatal("oversized script reached pipe")
+	}
+}
+
 func TestExactRevision(t *testing.T) {
 	if !validRevision("18446744073709551614") || validRevision("18446744073709551616") || validRevision("01") {
 		t.Fatal("revision must be an exact unsigned decimal string")

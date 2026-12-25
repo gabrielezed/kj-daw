@@ -1,6 +1,6 @@
 # Scripting runtime
 
-**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. Nothing here is implemented, and development has not been scheduled.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
+**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. The owner started development on December 24, 2026. Implemented: S1 to S5, the first release.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
 
 A client sends one Lua program. KJ runs it in an isolated process against a private candidate of the open project, then previews or commits the result as one undo step. The script uses the operations and queries that already exist. It is a real programming language, never a catalogue of genre generators or macros.
 
@@ -42,7 +42,7 @@ Raising the limits would fix two rows. A script fixes all five, and works in cli
 | D6 | **No new permission scope and no second approval.** A run has exactly the grant of its caller | A script can do nothing that the same client could not do call by call |
 | D7 | **One MCP tool**, `kj_run_script` | Small tool list. Details stay in discovery |
 
-S1 records D1 and D2 in a decision record that replaces the scripting part of [ADR-005](../decisions/0005-scripting-and-mcp.md). S4 records D6, because [ADR-008](../decisions/0008-authorized-local-session-access.md) says that a grant carries no script authority.
+[ADR-085](../decisions/0085-lua-script-process.md) records D1 and D2. [ADR-084](../decisions/0084-scripts-in-the-open-project.md) records D6 and amends [ADR-008](../decisions/0008-authorized-local-session-access.md), which gave a grant no script authority.
 
 ## 4. Runtime choice
 
@@ -60,7 +60,7 @@ Speed does not decide: all three finish realistic work in milliseconds. Luau has
 
 Consequences of 5.5 for script authors: a loop variable is constant, so `for i = 1, 3 do i = i + 1 end` does not compile. The compiler message says so.
 
-Upstream lists [12 known bugs for 5.5.1](https://lua.org/bugs.html). At least three can corrupt memory. S1 carries the upstream fixes as separate patches, lists them in the third-party notices, and drops them when a release includes them. Pin version and SHA-256 as for Catch2. Lua is MIT licensed, which is compatible with AGPLv3. JavaScript and Python were not measured, because the owner settled the language.
+Upstream lists [12 known bugs for 5.5.1](https://lua.org/bugs.html). At least three can corrupt memory. S1 carries the upstream fixes that apply as separate patches, lists them in the third-party notices, and drops them when a release includes them. Pin version and SHA-256 as for Catch2. Lua is MIT licensed, which is compatible with AGPLv3. JavaScript and Python were not measured, because the owner settled the language.
 
 ## 5. Architecture
 
@@ -76,9 +76,9 @@ Upstream lists [12 known bugs for 5.5.1](https://lua.org/bugs.html). At least th
                             preview receipt | candidate render | Session::commit
 ```
 
-- A new `scripting` module holds `ScriptRun`, the frame codec and the binding tables. It depends on `api` and `commands`. Those modules never depend on scripting.
+- A new `scripting` module holds `ScriptRun` and the binding tables. It depends on `api` and `commands`. The frame codec is its own `script_protocol` module, because both ends use it. Those modules never depend on scripting.
 - A new `script-host` application builds `kj-script`: Lua, the frame codec and nothing else. It has no JUCE, no project code and no provider code. It ships beside `KJ.exe`, and KJ starts it by absolute path.
-- The audio callback is untouched. A run uses one KJ worker thread and one child process.
+- The audio callback is untouched. A run uses one KJ worker thread, one child process and a watchdog thread that sleeps until a deadline.
 - KJ treats the child as hostile. It checks frame size, types, ranges and call order again, and answers one call at a time. A malformed frame ends the run.
 
 ### 5.1 Candidate
@@ -104,7 +104,7 @@ Commit replays the recorded commands through `Session::commit` on the control th
 | L4 | A batch holds at most 1,024 commands | `max_batch` | Make the limit a parameter of the caller. Wire batches keep their limit |
 | L5 | A VST3 type is loaded on the control thread at first use | `load_offered` in `modules/ui/core/LiveSession.cpp` | A run asks the control thread and waits. The wait does not count as script time |
 
-L1 to L3 help every client, not only scripts.
+L1 to L4 are closed by [ADR-082](../decisions/0082-shared-typed-operations-and-queries.md). L1 to L3 help every client, not only scripts.
 
 ## 7. Script API
 
@@ -132,7 +132,7 @@ return { track = track, notes = #notes }
 ```
 
 - Fields have the types, units and bounds of discovery. Missing, unknown and mistyped fields are errors. Nothing is guessed or clamped.
-- Ticks and IDs are integers. A float with an exact integer value is accepted. `2.5` ticks is an error, so scripts round explicitly.
+- Ticks and IDs are integers. A float with an exact integer value is accepted. `2.5` ticks is an error, so scripts round explicitly. An ID may also be the decimal text that clients receive, so `kj.args.clip` works as it is.
 - A note is `{start, duration, pitch, velocity}`, or the same with field names. Rows returned by a query are accepted as they are.
 - Device values are native Lua values. KJ converts them with the declared parameter type. The tagged form `"f:0.5"` also works.
 
@@ -203,7 +203,7 @@ Three layers enforce them:
 
 1. **Inside Lua.** A counting allocator, and an instruction hook every 10,000 instructions. When time is up, the hook also lowers its own interval to 1. Without that step a loop around `pcall` swallowed the error forever. With it the script stopped at its 500 ms limit.
 2. **From KJ.** A watchdog kills the process 250 ms after the deadline. This is the only layer that stops a long pattern match, which never reaches the hook.
-3. **From the system.** On Windows: an [AppContainer](https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation) without capabilities, a kill-on-close job with one process and a memory limit, no inherited handles except the two pipes, and mitigation policies that forbid child processes and dynamic code. Lua has no JIT, so it needs neither. If this setup fails, the run is refused. There is no fallback without isolation.
+3. **From the system.** On Windows: an [AppContainer](https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation) without capabilities, a kill-on-close job with one process and a memory limit, no inherited handles except the two pipes, and mitigation policies that forbid child processes, foreign libraries and dynamic code. Each run has a container of its own, removed at its end. Lua has no JIT, so it needs neither. If this setup fails, the run is refused. There is no fallback without isolation.
 
 On Linux, `kj-headless` uses resource limits and a system call filter that allows only reading, writing, memory and exit. macOS gets its own profile with the macOS port. Until then scripts are unavailable there.
 
@@ -332,7 +332,7 @@ At that rate, process calls would add about 2 ms to the song and about 25 ms to 
 **Safety**
 
 - Every row of the hostile table ends within the deadline plus 500 ms, and memory stays under the limit.
-- From inside the sandbox, with native test code instead of Lua: no file, network, registry, child process or other KJ handle is reachable.
+- From inside the sandbox, with native test code instead of Lua: no user file, network, registry key of the user, child process, other helper or other KJ handle is reachable. On Windows the folder of its own container is, until the run ends.
 - Frame codec fuzzing under ASan. Killing `kj-script` at random points during playback causes no underrun and no project change.
 - Two clients that start scripts at the same moment: exactly one runs, the other gets `busy`. An edit during a run makes its commit fail with `conflict`. Neither case changes the project.
 - Denied without `project.write`, after revocation, on a stale base and in the wrong session.
@@ -355,10 +355,10 @@ At that rate, process calls would add about 2 ms to the song and about 25 ms to 
 | **S6** Listening | Section 12 | S5 | A script reaches a loudness target on a fixture |
 | **S7** Reuse | Section 12, with SDK-001 | S5 and an owner decision | Own specification |
 
-S1 to S5 are the first release. The bridge problem of section 1 is solved only when S5 is done. The Windows sandbox of S4 is the riskiest part and needs an independent review.
+S1 to S5 are the first release. The bridge problem of section 1 is solved only when S5 is done. The Windows sandbox of S4 is the riskiest part. It was reviewed independently on December 25, 2026 ([ADR-084](../decisions/0084-scripts-in-the-open-project.md)).
 
 ## 16. Open questions
 
 1. Does the AppContainer work from every folder in which a musician unpacks KJ, or must KJ grant read access to `kj-script` first? S1 tests this early.
-2. How long does the process take to start on Windows with antivirus active? If it exceeds 200 ms, keep one process ready.
+2. How long does the process take to start on Windows with antivirus active? The first measurement, on a CI machine, is 10 ms for start, answer and exit. If a musician's computer exceeds 200 ms, keep one process ready.
 3. Are 20,000 commands and 50,000 created entities enough for real sessions? S5 measures them on agent tasks.

@@ -6,7 +6,7 @@
 | [ADR-002](0002-model-time-and-identity.md) | Canonical model, time, IDs and module ownership | Baseline accepted |
 | [ADR-003](0003-commands-transactions-and-persistence.md) | Command architecture, transactions and persistence | Baseline accepted |
 | [ADR-004](0004-audio-and-plugin-boundaries.md) | Audio domain, scheduler and plugin hosting | Reference accepted; host proposal |
-| [ADR-005](0005-scripting-and-mcp.md) | Runtime isolation and MCP | Scripting proposal. MCP part superseded by ADR-045 |
+| [ADR-005](0005-scripting-and-mcp.md) | Runtime isolation and MCP | Superseded: scripting by ADR-085, MCP by ADR-045 |
 | [ADR-006](0006-agpl-licensing.md) | KJ license and JUCE open-source licensing option | Owner approved |
 | [ADR-007](0007-desktop-workspace-and-playback.md) | JUCE workspace, transaction routing and playback bridge | Implemented for MIDI |
 | [ADR-008](0008-authorized-local-session-access.md) | Same-session control, Windows IPC and scoped grants | Implemented for Windows |
@@ -81,6 +81,10 @@
 | [ADR-079](0079-device-presets.md) | Presets of any device in a library of the user | Proposed, implemented, #111 |
 | [ADR-080](0080-preset-files.md) | Preset files that other hosts read | Proposed, implemented, #111 |
 | [ADR-081](0081-autosave.md) | Autosave as recovery copies outside the project | Proposed, implemented, #196 |
+| [ADR-082](0082-shared-typed-operations-and-queries.md) | Typed operation fields, `creates`, private candidates and one module for project reads | Implemented, package S2 of #133 |
+| [ADR-083](0083-script-binding-and-linux-sandbox.md) | Lua binding generated from the registries, system call filter on Linux | Implemented, package S3 of #133 |
+| [ADR-084](0084-scripts-in-the-open-project.md) | Scripts with the grant of their client, one run per project, app container on Windows | Implemented, package S4 of #133 |
+| [ADR-085](0085-lua-script-process.md) | Lua 5.5 in one process per run, frame protocol and time limits | Accepted, package S1 of #133 |
 | [ADR-086](0086-saving-older-projects-in-place.md) | Saving an older project to its own file, with the original kept beside it | Proposed, implemented, PERSIST-003 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
