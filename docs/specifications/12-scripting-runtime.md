@@ -203,7 +203,7 @@ Three layers enforce them:
 
 1. **Inside Lua.** A counting allocator, and an instruction hook every 10,000 instructions. When time is up, the hook also lowers its own interval to 1. Without that step a loop around `pcall` swallowed the error forever. With it the script stopped at its 500 ms limit.
 2. **From KJ.** A watchdog kills the process 250 ms after the deadline. This is the only layer that stops a long pattern match, which never reaches the hook.
-3. **From the system.** On Windows: an [AppContainer](https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation) without capabilities, a kill-on-close job with one process and a memory limit, no inherited handles except the two pipes, and mitigation policies that forbid child processes and dynamic code. Lua has no JIT, so it needs neither. If this setup fails, the run is refused. There is no fallback without isolation.
+3. **From the system.** On Windows: an [AppContainer](https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation) without capabilities, a kill-on-close job with one process and a memory limit, no inherited handles except the two pipes, and mitigation policies that forbid child processes, foreign libraries and dynamic code. Each run has a container of its own, removed at its end. Lua has no JIT, so it needs neither. If this setup fails, the run is refused. There is no fallback without isolation.
 
 On Linux, `kj-headless` uses resource limits and a system call filter that allows only reading, writing, memory and exit. macOS gets its own profile with the macOS port. Until then scripts are unavailable there.
 
@@ -332,7 +332,7 @@ At that rate, process calls would add about 2 ms to the song and about 25 ms to 
 **Safety**
 
 - Every row of the hostile table ends within the deadline plus 500 ms, and memory stays under the limit.
-- From inside the sandbox, with native test code instead of Lua: no file, network, registry, child process or other KJ handle is reachable.
+- From inside the sandbox, with native test code instead of Lua: no user file, network, registry key of the user, child process, other helper or other KJ handle is reachable. On Windows the folder of its own container is, until the run ends.
 - Frame codec fuzzing under ASan. Killing `kj-script` at random points during playback causes no underrun and no project change.
 - Two clients that start scripts at the same moment: exactly one runs, the other gets `busy`. An edit during a run makes its commit fail with `conflict`. Neither case changes the project.
 - Denied without `project.write`, after revocation, on a stale base and in the wrong session.
@@ -355,7 +355,7 @@ At that rate, process calls would add about 2 ms to the song and about 25 ms to 
 | **S6** Listening | Section 12 | S5 | A script reaches a loudness target on a fixture |
 | **S7** Reuse | Section 12, with SDK-001 | S5 and an owner decision | Own specification |
 
-S1 to S5 are the first release. The bridge problem of section 1 is solved only when S5 is done. The Windows sandbox of S4 is the riskiest part and needs an independent review.
+S1 to S5 are the first release. The bridge problem of section 1 is solved only when S5 is done. The Windows sandbox of S4 is the riskiest part. It was reviewed independently on December 25, 2026 ([ADR-084](../decisions/0084-scripts-in-the-open-project.md)).
 
 ## 16. Open questions
 

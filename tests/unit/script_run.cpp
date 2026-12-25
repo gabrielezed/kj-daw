@@ -74,6 +74,24 @@ TEST_CASE("A script calls KJ and can catch its errors", "[scripting]") {
           "argument 1.a must be a plain list without gaps, or a table with only text keys");
 }
 
+TEST_CASE("An error text of a script is limited and readable", "[scripting]") {
+    const auto forged = failure(R"(
+        local ok, problem = pcall(kj.tracks.add, {})
+        problem.code = "conflict" problem.message = string.rep("\xc3\xa8", 1000000) problem.field = "\xff"
+        error(problem)
+    )");
+    CHECK(forged.code == "script_error"); // KJ never answered `conflict`.
+    CHECK(forged.message.size() == 4096);
+    CHECK(valid_utf8(forged.message));
+    CHECK(forged.field == "\xef\xbf\xbd");
+    const auto cut = failure("error('a' .. string.rep('\\xc3\\xa8', 4000), 0)");
+    CHECK(valid_utf8(cut.message));
+    CHECK(cut.message.size() > 4000);
+
+    const auto printed = run(program("print('\\xff\\xc3') print('fine \\xc3\\xa8')"));
+    CHECK(printed.printed == "\xef\xbf\xbd\xef\xbf\xbd\nfine \xc3\xa8\n");
+}
+
 TEST_CASE("Script errors name their code and line", "[scripting]") {
     const auto syntax = failure("local a = 1\nlocal = 2");
     CHECK(syntax.code == "script_syntax");

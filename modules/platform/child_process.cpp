@@ -2,6 +2,9 @@
 #include <kj/foundation.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cwchar>
+#include <random>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -44,35 +47,83 @@ struct Handle {
     }
 };
 
-// The identity of the app container for helper processes. Windows starts no process in a container without a
-// profile, so the first helper creates one for this user, and every later helper finds it.
-struct ContainerIdentity {
-    ContainerIdentity() {
-        constexpr auto name = L"KJ.Helper";
-        auto result = CreateAppContainerProfile(name, L"KJ helper", L"Confines KJ helper processes", nullptr, 0, &sid);
-        if (result == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) result = DeriveAppContainerSidFromAppContainerName(name, &sid);
+std::wstring random_name() {
+    std::random_device random;
+    std::wstring name;
+    for (int i = 0; i < 4; ++i) name += std::to_wstring(random()) + (i < 3 ? L"-" : L"");
+    return name;
+}
+
+// Removes containers that a KJ process could not remove because it was killed.
+void remove_abandoned_containers(const std::wstring& prefix) {
+    std::wstring packages(32'768, L'\0');
+    packages.resize(GetEnvironmentVariableW(L"LOCALAPPDATA", packages.data(), static_cast<DWORD>(packages.size())));
+    if (packages.empty()) return;
+    WIN32_FIND_DATAW found{};
+    const auto search = FindFirstFileW((packages + L"\\Packages\\" + prefix + L"*").c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE) return;
+    do {
+        const auto owner = static_cast<DWORD>(std::wcstoul(found.cFileName + prefix.size(), nullptr, 10));
+        Handle process;
+        process.value = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, owner);
+        if (!process.value && GetLastError() == ERROR_INVALID_PARAMETER) DeleteAppContainerProfile(found.cFileName);
+    } while (FindNextFileW(search, &found));
+    FindClose(search);
+}
+
+// The app container of one helper process. Windows starts no process in a container without a profile, and a profile
+// has a folder and a registry key that the helper may write. Each helper therefore gets its own, which ends with it:
+// nothing passes from one run to another, and two helpers cannot reach each other.
+struct Container {
+    Container() {
+        const std::wstring prefix = L"KJ.Helper.";
+        remove_abandoned_containers(prefix);
+        name = (prefix + std::to_wstring(GetCurrentProcessId()) + L"." + random_name()).substr(0, 64);
+        const auto result = CreateAppContainerProfile(name.c_str(), L"KJ helper", L"Confines one KJ helper process", nullptr, 0, &sid);
         if (FAILED(result)) {
             SetLastError(static_cast<DWORD>(result));
             fail("Could not isolate the helper process");
         }
     }
-    ~ContainerIdentity() { FreeSid(sid); }
-    ContainerIdentity(const ContainerIdentity&) = delete;
-    ContainerIdentity& operator=(const ContainerIdentity&) = delete;
+    ~Container() {
+        FreeSid(sid);
+        DeleteAppContainerProfile(name.c_str());
+    }
+    Container(const Container&) = delete;
+    Container& operator=(const Container&) = delete;
+    std::wstring name;
     PSID sid{};
 };
 
+// A pipe to the child. This end is never inheritable, and it is overlapped so that a kill releases it even when another
+// program holds a copy of the other end. As the server end it also gives the child nothing to impersonate.
+void connect(Handle& ours, Handle& theirs, bool child_reads) {
+    constexpr DWORD bytes = 64 * 1024;
+    const auto name = L"\\\\.\\pipe\\kj-helper-" + std::to_wstring(GetCurrentProcessId()) + L"-" + random_name();
+    const auto server = CreateNamedPipeW(name.c_str(),
+        (child_reads ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND) | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, bytes, bytes, 0, nullptr);
+    if (server == INVALID_HANDLE_VALUE) fail("Could not connect the helper process");
+    ours.value = server;
+    SECURITY_ATTRIBUTES inheritable{sizeof inheritable, nullptr, TRUE};
+    const auto client = CreateFileW(name.c_str(), child_reads ? GENERIC_READ : GENERIC_WRITE, 0, &inheritable, OPEN_EXISTING, 0, nullptr);
+    if (client == INVALID_HANDLE_VALUE) fail("Could not connect the helper process");
+    theirs.value = client;
+}
+
 // What the system enforces on a helper from its first instruction. Every value outlives the process creation.
 struct Confinement {
-    explicit Confinement(std::span<HANDLE> inherited) {
-        constexpr DWORD count = 5;
+    Confinement(PSID container, HANDLE& job, std::span<HANDLE> inherited) {
+        constexpr DWORD count = 6;
         SIZE_T bytes{};
         InitializeProcThreadAttributeList(nullptr, count, 0, &bytes);
         storage.resize(bytes);
         const auto created = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
         if (!InitializeProcThreadAttributeList(created, count, 0, &bytes)) fail("Could not prepare the helper process");
         list.reset(created);
-        capabilities.AppContainerSid = identity.sid; // No capability at all: no network and no files of the user.
+        capabilities.AppContainerSid = container; // No capability at all: no network and no files of the user.
+        // The child belongs to the job from its creation, so no failure or crash of KJ can leave it behind.
+        set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job);
         // Limits inheritance to the two pipe ends, whatever else in this process is inheritable.
         set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.data(), inherited.size_bytes());
         set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof capabilities);
@@ -89,44 +140,61 @@ struct Confinement {
     }
 
     struct Delete { void operator()(LPPROC_THREAD_ATTRIBUTE_LIST value) const { DeleteProcThreadAttributeList(value); } };
-    ContainerIdentity identity;
     SECURITY_CAPABILITIES capabilities{};
     DWORD packages = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT; // Not even what every store app may read.
     DWORD children = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     DWORD64 mitigations = PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON |
         PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON |
-        PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON;
+        PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON |
+        PROCESS_CREATION_MITIGATION_POLICY_BLOCK_NON_MICROSOFT_BINARIES_ALWAYS_ON | // Libraries, not the program itself.
+        PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON;
     std::vector<std::byte> storage;
     std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>, Delete> list;
 };
 } // namespace
 
 struct ChildProcess::State {
-    Handle job, process, input, output;
+    // Moves some bytes and gives their number, or 0 when the child has ended or was killed.
+    template<class Operation> DWORD transfer(HANDLE pipe, Operation operation) {
+        OVERLAPPED progress{};
+        progress.hEvent = moved.value;
+        ResetEvent(moved.value);
+        DWORD count{};
+        if (WaitForSingleObject(killed.value, 0) == WAIT_OBJECT_0) return 0;
+        if (operation(pipe, &progress)) return GetOverlappedResult(pipe, &progress, &count, FALSE) ? count : 0;
+        if (GetLastError() != ERROR_IO_PENDING) return 0;
+        // The first signalled handle counts, so bytes that arrived before the child ended are still read.
+        const std::array<HANDLE, 3> events{moved.value, killed.value, process.value};
+        if (WaitForMultipleObjects(static_cast<DWORD>(events.size()), events.data(), FALSE, INFINITE) != WAIT_OBJECT_0) CancelIoEx(pipe, &progress);
+        return GetOverlappedResult(pipe, &progress, &count, TRUE) ? count : 0;
+    }
+
+    Container container; // First, so it is removed after every handle to the child is closed.
+    Handle job, process, input, output, moved, killed;
 };
 
 ChildProcess::ChildProcess(const std::filesystem::path& program, std::size_t memory_limit) : state_(std::make_unique<State>()) {
     auto& state = *state_;
+    state.moved.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    state.killed.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!state.moved.value || !state.killed.value) fail("Could not prepare the helper process");
     state.job.value = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
+        JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+    limits.BasicLimitInformation.PriorityClass = NORMAL_PRIORITY_CLASS; // The child cannot raise it above the audio.
     limits.BasicLimitInformation.ActiveProcessLimit = 1;
     limits.ProcessMemoryLimit = memory_limit;
     if (!state.job.value || !SetInformationJobObject(state.job.value, JobObjectExtendedLimitInformation, &limits, sizeof limits))
         fail("Could not limit the helper process");
 
-    SECURITY_ATTRIBUTES inheritable{sizeof inheritable, nullptr, TRUE};
     Handle child_input, child_output;
-    constexpr DWORD pipe_bytes = 64 * 1024;
-    if (!CreatePipe(&child_input.value, &state.input.value, &inheritable, pipe_bytes) ||
-        !CreatePipe(&state.output.value, &child_output.value, &inheritable, pipe_bytes) ||
-        !SetHandleInformation(state.input.value, HANDLE_FLAG_INHERIT, 0) ||
-        !SetHandleInformation(state.output.value, HANDLE_FLAG_INHERIT, 0))
-        fail("Could not connect the helper process");
+    connect(state.input, child_input, true);
+    connect(state.output, child_output, false);
 
     HANDLE handles[]{child_input.value, child_output.value};
-    Confinement confinement(handles);
+    Confinement confinement(state.container.sid, state.job.value, handles);
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof startup;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -140,16 +208,11 @@ ChildProcess::ChildProcess(const std::filesystem::path& program, std::size_t mem
     auto environment = L"LOCALAPPDATA=" + std::wstring(system) + L'\0';
     PROCESS_INFORMATION created{};
     if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, TRUE,
-                        CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                        DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
                         environment.data(), system, &startup.StartupInfo, &created))
         fail("Could not start the helper process");
     state.process.value = created.hProcess;
-    Handle thread;
-    thread.value = created.hThread;
-    if (!AssignProcessToJobObject(state.job.value, created.hProcess) || ResumeThread(created.hThread) == static_cast<DWORD>(-1)) {
-        TerminateProcess(created.hProcess, 1);
-        fail("Could not limit the helper process");
-    }
+    CloseHandle(created.hThread);
 }
 
 ChildProcess::~ChildProcess() {
@@ -159,9 +222,11 @@ ChildProcess::~ChildProcess() {
 
 bool ChildProcess::read(std::span<char> data) {
     while (!data.empty()) {
-        DWORD count{};
         const auto wanted = static_cast<DWORD>(std::min<std::size_t>(data.size(), 1u << 20));
-        if (!ReadFile(state_->output.value, data.data(), wanted, &count, nullptr) || !count) return false;
+        const auto count = state_->transfer(state_->output.value, [&](HANDLE pipe, OVERLAPPED* progress) {
+            return ReadFile(pipe, data.data(), wanted, nullptr, progress);
+        });
+        if (!count) return false;
         data = data.subspan(count);
     }
     return true;
@@ -169,15 +234,20 @@ bool ChildProcess::read(std::span<char> data) {
 
 bool ChildProcess::write(std::string_view data) {
     while (!data.empty()) {
-        DWORD count{};
         const auto wanted = static_cast<DWORD>(std::min<std::size_t>(data.size(), 1u << 20));
-        if (!WriteFile(state_->input.value, data.data(), wanted, &count, nullptr) || !count) return false;
+        const auto count = state_->transfer(state_->input.value, [&](HANDLE pipe, OVERLAPPED* progress) {
+            return WriteFile(pipe, data.data(), wanted, nullptr, progress);
+        });
+        if (!count) return false;
         data.remove_prefix(count);
     }
     return true;
 }
 
-void ChildProcess::kill() noexcept { TerminateJobObject(state_->job.value, 1); }
+void ChildProcess::kill() noexcept {
+    SetEvent(state_->killed.value);
+    TerminateJobObject(state_->job.value, 1);
+}
 
 #elif defined(__linux__)
 

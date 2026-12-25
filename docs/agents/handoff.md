@@ -14,7 +14,7 @@ Replace finished entries. Keep owner projects, listening archives and builds. Ev
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
 - **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Next: check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
-- **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): next, sandbox review.
+- **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): next, use by agents.
 - **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-007.
 
 ## Next candidates

@@ -13,6 +13,14 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <array>
+#include <cstddef>
 #endif
 
 namespace kj::script {
@@ -86,6 +94,15 @@ bool enter_sandbox() noexcept {
 #undef KJ_ALLOW_WITHOUT_EXECUTION
     const sock_fprog filter{static_cast<unsigned short>(std::size(rules)), rules};
     return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) == 0;
+}
+#elif defined(_WIN32)
+// KJ confines this process before it starts. Without that, for example when somebody starts it by hand, no script runs.
+bool enter_sandbox() noexcept {
+    DWORD contained{}, size{};
+    alignas(TOKEN_GROUPS) std::array<std::byte, 1024> capabilities{};
+    return GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer, &contained, sizeof contained, &size) && contained &&
+        GetTokenInformation(GetCurrentProcessToken(), TokenCapabilities, capabilities.data(), static_cast<DWORD>(capabilities.size()), &size) &&
+        reinterpret_cast<const TOKEN_GROUPS*>(capabilities.data())->GroupCount == 0;
 }
 #else
 bool enter_sandbox() noexcept { return true; }

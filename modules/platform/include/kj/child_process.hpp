@@ -9,8 +9,9 @@
 namespace kj {
 
 // One helper program whose input and output are private pipes. It gets no arguments, nothing of this environment and no
-// other handle of this process. Its error output is discarded. On Windows it runs in an app container without any
-// capability, cannot start a process or make code executable, and is not started when that setup fails. On Linux the
+// other handle of this process. Its error output is discarded. On Windows it runs in an app container of its own
+// without any capability, cannot start a process, load a foreign library or make code executable, and is not started when
+// that setup fails. On Linux the
 // program confines itself.
 class ChildProcess {
 public:
@@ -20,7 +21,7 @@ public:
     ChildProcess(const ChildProcess&) = delete;
     ChildProcess& operator=(const ChildProcess&) = delete;
 
-    // Both block until everything is transferred. They return false when the child has ended.
+    // Both block until everything is transferred, and belong to one thread. They return false when the child has ended.
     bool read(std::span<char>);
     bool write(std::string_view);
     // Safe from any thread and more than once. It releases a blocked read or write.

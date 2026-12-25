@@ -2,6 +2,7 @@
 #include <kj/foundation.hpp>
 #include <kj/script_run.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <charconv>
@@ -9,6 +10,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace kj::script {
 namespace {
@@ -127,11 +129,42 @@ Writer answer_frame(const Answer& answer) {
     return frame;
 }
 
+// Text from the child as a report can hold it: valid UTF-8 of a limited size, cut between two characters.
+std::string readable(std::string_view text, std::size_t limit, bool* cut = nullptr) {
+    std::string clean;
+    clean.reserve(std::min(text.size(), limit));
+    while (!text.empty()) {
+        const auto lead = static_cast<unsigned char>(text.front());
+        const std::size_t width = lead < 0xc0 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+        const auto character = text.substr(0, width);
+        const bool valid = character.size() == width && valid_utf8(character);
+        const std::string_view shown = valid ? character : "\xef\xbf\xbd"; // The replacement character.
+        if (clean.size() + shown.size() > limit) {
+            if (cut) *cut = true;
+            break;
+        }
+        clean += shown;
+        text.remove_prefix(valid ? width : 1);
+    }
+    return clean;
+}
+
+// An error that the child reports. It may name a code of KJ only when KJ gave that answer during this run.
+Failure readable(const Failure& failure, const std::vector<std::string>& answered) {
+    constexpr std::array own{"script_error", "script_syntax", "script_memory", "script_result", "script_time"};
+    constexpr std::size_t message = 4096, part = 1024;
+    const bool known = std::ranges::find(own, failure.code) != own.end() || std::ranges::find(answered, failure.code) != answered.end();
+    return {.code = known ? failure.code : "script_error", .message = readable(failure.message, message),
+            .operation = readable(failure.operation, part), .field = readable(failure.field, part),
+            .expected = readable(failure.expected, part), .received = readable(failure.received, part), .line = failure.line};
+}
+
 void read_printed(Reader& reader, Outcome& outcome, std::size_t limit) {
-    outcome.printed = reader.text();
+    const auto printed = reader.text();
     outcome.printed_cut = reader.boolean();
     reader.end();
-    if (outcome.printed.size() > limit) throw ProtocolError("Too much printed text");
+    if (printed.size() > limit) throw ProtocolError("Too much printed text");
+    outcome.printed = readable(printed, limit, &outcome.printed_cut);
 }
 
 } // namespace
@@ -147,6 +180,7 @@ Outcome run_script(const std::filesystem::path& program, const Start& start, con
     Outcome outcome;
     auto began = Clock::now();
     Clock::duration waited{};
+    std::vector<std::string> answered{"limit"}; // Error codes that KJ gives to the script.
     bool started{};
     const auto finish = [&](std::optional<Failure> failure) {
         const auto total = started ? Clock::now() - began : Clock::duration{};
@@ -173,7 +207,10 @@ Outcome run_script(const std::filesystem::path& program, const Start& start, con
             if (message.kind == FrameKind::call) {
                 const auto before = Clock::now();
                 watchdog.set(began + total_limit + kill_grace);
-                auto frame = answer_frame(answer_call(handler, reader, start.functions.size()));
+                const auto answer = answer_call(handler, reader, start.functions.size());
+                if (const auto* fault = std::get_if<Failure>(&answer); fault && std::ranges::find(answered, fault->code) == answered.end())
+                    answered.push_back(fault->code);
+                auto frame = answer_frame(answer);
                 waited += Clock::now() - before;
                 resume();
                 send(child, std::move(frame));
@@ -187,9 +224,9 @@ Outcome run_script(const std::filesystem::path& program, const Start& start, con
                 }
                 return finish(Failure{.code = "script_result", .message = "The returned value is limited to 64 KiB"});
             } else if (message.kind == FrameKind::failed) {
-                auto failure = reader.failure();
+                const auto failure = reader.failure();
                 read_printed(reader, outcome, static_cast<std::size_t>(start.limits.printed_bytes));
-                return finish(std::move(failure));
+                return finish(readable(failure, answered));
             } else {
                 throw ProtocolError("Unexpected frame");
             }

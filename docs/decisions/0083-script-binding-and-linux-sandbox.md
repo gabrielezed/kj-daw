@@ -9,7 +9,7 @@ Status: implemented, SCRIPT-001 package S3, [#133](https://github.com/gabrieleze
 - **The binding is generated from the registries** of operations and queries when a run starts. No function is written by hand, so Lua cannot miss an operation or drift from it. `kj-script` still knows only names and indexes.
 - **`scripting` depends on `api`.** Clients call `run_on_project` with a snapshot and get a report, the recorded commands and the candidate. Only they publish. Hooks add what the core does not have: the selection, loading a device and progress.
 - **On Linux the child confines itself** before it reads the program. Resource limits come first, then a system call filter. It allows reading descriptor 0, writing descriptor 1, memory without execution, time and exit. Any other call kills the process.
-- **No sandbox, no script.** `isolation_available` is false on Windows until the AppContainer of S4 and on macOS until its port. Clients refuse to run there. A child that cannot set up its filter exits before it takes a script.
+- **No sandbox, no script.** `isolation_available` is false on macOS until its port. Windows followed with S4 ([ADR-084](0084-scripts-in-the-open-project.md)). Clients refuse to run there. A child that cannot set up its filter exits before it takes a script.
 - **1,000 caught errors end the run**, because every failed command replays the candidate.
 
 **Alternatives.** A filter set by KJ between fork and exec would also have to allow the program loader. Landlock and namespaces need newer kernels or rights that a user may lack, and add nothing once no file or socket call is allowed.
