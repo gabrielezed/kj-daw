@@ -39,9 +39,9 @@ constexpr ParameterChoice shapes[]{{0, "ADSR"}, {1, "Drawn"}};
 constexpr ParameterChoice plays[]{{0, "Sustain"}, {1, "One Shot"}};
 constexpr ParameterChoice filters[]{{0, "Off"}, {1, "Low 12"}, {2, "Low 24"}, {3, "Band 12"}, {4, "High 12"}};
 
-constexpr std::int32_t zero[]{0}, one[]{1}, two[]{2}, three[]{3}, keyed[]{1, 2}, filtering[]{1, 2, 3, 4};
-constexpr ParameterCondition by_notes[]{{"trigger", zero}}, by_key[]{{"trigger", keyed}}, by_hits[]{{"trigger", two}}, by_tempo[]{{"trigger", three}},
-    as_adsr[]{{"shape", zero}}, as_drawn[]{{"shape", one}}, in_time[]{{"shape", one}, {"length-sync", zero}}, with_filter[]{{"filter", filtering}};
+constexpr std::int32_t nil[]{0}, one[]{1}, two[]{2}, three[]{3}, keyed[]{1, 2}, filtering[]{1, 2, 3, 4};
+constexpr ParameterCondition by_notes[]{{"trigger", nil}}, by_key[]{{"trigger", keyed}}, by_hits[]{{"trigger", two}}, by_tempo[]{{"trigger", three}},
+    as_adsr[]{{"shape", nil}}, as_drawn[]{{"shape", one}}, in_time[]{{"shape", one}, {"length-sync", nil}}, with_filter[]{{"filter", filtering}};
 constexpr ParameterConstraint below_high[]{{ParameterRelation::less_or_equal, "note-high"}};
 
 constexpr double lowest_cut = 10, highest_cut = 30'000;
