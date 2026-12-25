@@ -132,7 +132,7 @@ return { track = track, notes = #notes }
 ```
 
 - Fields have the types, units and bounds of discovery. Missing, unknown and mistyped fields are errors. Nothing is guessed or clamped.
-- Ticks and IDs are integers. A float with an exact integer value is accepted. `2.5` ticks is an error, so scripts round explicitly.
+- Ticks and IDs are integers. A float with an exact integer value is accepted. `2.5` ticks is an error, so scripts round explicitly. An ID may also be the decimal text that clients receive, so `kj.args.clip` works as it is.
 - A note is `{start, duration, pitch, velocity}`, or the same with field names. Rows returned by a query are accepted as they are.
 - Device values are native Lua values. KJ converts them with the declared parameter type. The tagged form `"f:0.5"` also works.
 

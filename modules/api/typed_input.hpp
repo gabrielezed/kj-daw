@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <iomanip>
 #include <locale>
@@ -41,7 +42,8 @@ inline std::string shown(const Value& value) {
     return std::visit(text, value.data);
 }
 
-// The exact integer of a value. A float counts only when it has one.
+// The exact integer of a value. A float counts only when it has one. Text counts only for 64-bit IDs, which discovery,
+// queries and receipts give to clients as decimal strings.
 template<class Integer>
 std::optional<Integer> exact_integer(const Value& value) {
     if (const auto* whole = std::get_if<std::int64_t>(&value.data)) return std::in_range<Integer>(*whole) ? std::optional(static_cast<Integer>(*whole)) : std::nullopt;
@@ -49,6 +51,12 @@ std::optional<Integer> exact_integer(const Value& value) {
     constexpr double exact = 9'007'199'254'740'992.0; // Above 2^53 a float no longer names one integer.
     if (const auto* number = std::get_if<double>(&value.data); number && std::abs(*number) <= exact && *number == std::trunc(*number))
         return exact_integer<Integer>({static_cast<std::int64_t>(*number)});
+    if constexpr (std::is_same_v<Integer, std::uint64_t>)
+        if (const auto* text = std::get_if<std::string>(&value.data)) {
+            Integer whole{};
+            const auto end = text->data() + text->size();
+            if (const auto [last, error] = std::from_chars(text->data(), end, whole); error == std::errc{} && last == end) return whole;
+        }
     return {};
 }
 

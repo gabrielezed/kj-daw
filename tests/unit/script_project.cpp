@@ -196,6 +196,22 @@ TEST_CASE("A caught error leaves the candidate as it was", "[scripting]") {
     CHECK(json.str().find(R"("line":2)") != std::string::npos);
 }
 
+TEST_CASE("A field takes an ID as clients write it", "[scripting]") {
+    Fixture fixture;
+    const auto clip = fixture.ids.at("clip");
+    const auto report = run(fixture, "local clip = '" + clip + R"('
+        local before = #kj.query.notes{ clip = clip }
+        kj.midi.add_notes{ clip = clip, notes = { { 0, 480, 60, 100 } } }
+        local refused = {}
+        for _, wrong in ipairs{ "", " 1", "-1", "0x1", "1.0", "99999999999999999999", "lead" } do
+          local ok, problem = pcall(kj.query.notes, { clip = wrong })
+          refused[#refused + 1] = not ok and problem.field
+        end
+        return { #kj.query.notes{ clip = clip } - before, math.tointeger(clip) == )" + clip + R"(, table.concat(refused, " ") }
+    )");
+    CHECK(result(report) == R"([1,true,"clip clip clip clip clip clip clip"])");
+}
+
 TEST_CASE("A run keeps its mode and its limits", "[scripting]") {
     Fixture fixture;
     const auto reading = run(fixture, "return pcall(kj.tracks.add, { name = 'x' })", script::Mode::read);

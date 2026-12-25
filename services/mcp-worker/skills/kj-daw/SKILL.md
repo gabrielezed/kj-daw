@@ -64,7 +64,7 @@ for _, note in ipairs(kj.query.notes{ clip = clip }) do
 end
 ```
 
-1. Read `lua` in `kj_discover_operations` for the operation you need: `-` in a name becomes `_`. Pass IDs and choices in `args`, read as `kj.args`.
+1. Read `lua` in `kj_discover_operations` for the operation you need: `-` in a name becomes `_`. Pass IDs and choices in `args`, read as `kj.args`. Fields accept IDs as text, but a comparison with `row.id` needs `math.tointeger(kj.args.clip)`.
 2. Send `source` with `session` and `base`. The default mode previews, so the project stays as it is. `result`, `printed` and `operations` say what the script did. Return what you need to know, not every ID.
 3. To hear it first, call `kj_render_audio` with the same `base` and `run_id`, then measure.
 4. When the musician asked for the change, call `kj_run_script` with `run_id` and `action: commit`. It publishes exactly what you previewed as one undo step, named by `step`. For a small, clear change send `mode: commit` at once.

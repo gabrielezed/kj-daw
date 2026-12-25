@@ -26,6 +26,7 @@ return { track = track }
 
 - Names are those of discovery with `_` for `-`. An operation takes one table and returns its main ID and a receipt with every created ID.
 - Fields are checked, never guessed. Use `//` or `math.floor` for ticks.
+- IDs are integers. Fields also take the text form of an ID, as clients pass it in `args`. Convert it with `math.tointeger` before you compare it with the `id` of a row.
 - `end` is a Lua keyword, so the field of the range operations is written `["end"] = 1920`.
 - A device value is a number in the unit of its parameter, `true`, `false` or text such as `"120hz"`.
 - `kj.query.<kind>{...}` reads what the script has changed so far. Its rows go back into an operation as they are.
