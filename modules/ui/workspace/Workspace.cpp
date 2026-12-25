@@ -1995,7 +1995,7 @@ void Workspace::save_project_to(const std::filesystem::path& destination, std::f
 }
 
 void Workspace::save_action(bool choose, std::function<void()> continuation) {
-    if (!choose && !state.path.empty() && !state.save_as_required()) {
+    if (!choose && !state.save_as_required()) {
         save_project_to(state.path, std::move(continuation));
         return;
     }
@@ -2068,8 +2068,7 @@ void Workspace::show_recovery(std::shared_ptr<ProjectStorage> owner, bool has_sa
                     return;
                 }
                 auto project = button == 1 ? owner->publish_candidate() : owner->keep_saved();
-                const auto migrate = owner->open().saved_format < project_format_version;
-                guard->state.replace(std::move(project), owner->path(), owner, migrate);
+                guard->state.replace(std::move(project), owner->path(), owner);
                 guard->report(button == 1 ? "Recovered the newer version" : "Opened the last saved version", false);
             } catch (const std::exception& e) { guard->report(error_text(e)); }
         }), true);

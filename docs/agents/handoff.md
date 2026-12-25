@@ -1,10 +1,10 @@
 # Handoff
 
-Replace finished entries. Keep owner projects, listening archives and builds. Every push uploads a `KJ-windows-x64-release` CI artifact for owner testing.
+Keep owner projects, listening archives and builds. Every push uploads a `KJ-windows-x64-release` CI artifact for owner testing.
 
 ## In flight
 
-- **PLUGIN-002** in [#110](https://github.com/gabrielezed/kj-daw/pull/110), merged. [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. Check samplers above 768 MiB.
+- **PLUGIN-002** [#110](https://github.com/gabrielezed/kj-daw/pull/110). [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. Check samplers over 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md) implemented. Next: owner listening, recorded voices.
@@ -26,7 +26,7 @@ Replace finished entries. Keep owner projects, listening archives and builds. Ev
 - **ROUTE-003** [several sends](../decisions/0076-several-sends-per-track.md) (#153): owner check, automation.
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
-- **PERSIST-002** [autosave](../decisions/0081-autosave.md) (#196): owner check.
+- **PERSIST-002** [autosave](../decisions/0081-autosave.md) (#196), **PERSIST-003** [older projects](../decisions/0086-saving-older-projects-in-place.md): owner check.
 - **MIX-008** [Distortion](../engineering/native-distortion.md) (#192): listening, CPU at 8x.
 - **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
 

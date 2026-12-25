@@ -1622,6 +1622,21 @@ void Workspace::verify_project_files(const juce::File& run) {
     require(host.load(file) && shown == "Song | KJ" && host.recent.projects()[0] == file.getFullPathName(), "Reopening lost the name");
     require(host.recent.start(Kind::imports, host.state.path) == songs, "An import does not start beside the project");
 
+    // A project of an older format also saves to its own file, and the original stays beside it.
+    const auto older = songs.getChildFile("Older.kj"), kept = songs.getChildFile("Older.kj.format-23.bak");
+    require(juce::File(juce::String::fromUTF8(KJ_TEST_FIXTURES)).getChildFile("lantern-crossing-v23.kj").copyFileTo(older),
+            "Cannot copy the older project");
+    const auto original = older.loadFileAsString();
+    require(host.load(older), "The older project did not open");
+    host.dispatch(add_track);
+    host.dispatch(save);
+    require(!host.chooser && !host.state.dirty() && older.loadFileAsString() != original, "Saving an older project asked for a destination");
+    require(kept.loadFileAsString() == original, "Saving an older project lost the original");
+    require(host.load(file) && host.recent.projects().size() == 3, "The first project did not open again");
+    host.recent.clear();
+    host.recent.add(songs.getChildFile("Other.kj"));
+    host.recent.add(file);
+
     const auto open = host.state.view.project;
     require(songs.getChildFile("Other.kj").deleteFile(), "Cannot remove the other project");
     host.dispatch(recent_project + 1);

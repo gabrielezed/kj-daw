@@ -25,7 +25,7 @@ The floating **Channel Rack** (Ctrl+R, draggable and resizable within KJ, Escape
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+N, Ctrl+O | New, Open |
-| Ctrl+S, Ctrl+Shift+S | Save, Save As |
+| Ctrl+S, Ctrl+Shift+S | Save, Save As. Save asks for a file only when the project has none or is read-only |
 | Ctrl+, | Settings |
 | Ctrl+B | Toggle Patterns |
 | Ctrl+M | Toggle Mixer |
