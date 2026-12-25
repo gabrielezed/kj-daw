@@ -64,7 +64,9 @@ public:
 
     const std::filesystem::path& path() const;
     ProjectRecovery open() const;
-    void save(const Project& project);
+    // What a save does when the file still has an older format: fail, or first keep its exact bytes beside it (ADR-086).
+    enum class OlderFile { refuse, keep_copy };
+    void save(const Project& project, OlderFile older = OlderFile::refuse);
     Project publish_candidate();
     Project keep_saved();
     void copy_candidate(const std::filesystem::path& destination);

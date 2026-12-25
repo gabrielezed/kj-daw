@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Ctrl+S saves a project made with an earlier KJ in its own file instead of asking for a new name. The first time, KJ keeps the original beside it, for example `Song.kj.format-23.bak`. Agents can save these projects with `project.save` too ([ADR-086](docs/decisions/0086-saving-older-projects-in-place.md)).
 - #196: KJ keeps a recovery copy of unsaved work two minutes after a change, also for a project that was never saved. After a crash the next start lists what can be recovered: open it, save it as a new file, delete it or decide later. Your project file changes only when you save. **Settings > Saving** sets the interval or turns it off, and **File > Recover Unsaved Work** opens the list. Also `kj-headless list-autosaves`, `recover-autosave` and `discard-autosave` ([ADR-081](docs/decisions/0081-autosave.md)).
 - #111: import a `.vstpreset` file into your presets, or export a preset as one that other hosts read, from the **Presets** button. Agents can ask for the same through MCP, and you confirm each file ([ADR-080](docs/decisions/0080-preset-files.md)).
 - #111: save the sound of any instrument or effect as a named preset and recall it in every project, from the new **Presets** button, MCP or the CLI. Applying one is a single undoable edit, and a preset survives a plug-in update ([ADR-079](docs/decisions/0079-device-presets.md)).

@@ -1741,7 +1741,7 @@ juce::var LiveSession::dispatch(Request& r) {
             {"variableTempo", project.tempos.size() > 1}, {"trackCount", int(project.tracks.size())},
             {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},
             {"fileName", state.path.empty() ? var{} : utf8(path_text(state.path.filename()))},
-            {"saveAsRequired", state.path.empty() || state.save_as_required()},
+            {"saveAsRequired", state.save_as_required()},
             {"markerCount", int(project.markers.size())},
             {"patternCount", int(project.patterns.size())}, {"patternPlacementCount", int(project.pattern_placements.size())},
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
@@ -2308,7 +2308,7 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
     state.require_synchronized();
     if (r.method == project_save) {
-        if (state.path.empty() || state.save_as_required())
+        if (state.save_as_required())
             throw LiveError{"destination_required", "This project has no writable file of its own. Use project.save-as"};
         file_actions.save(state.path, false);
         return reply(file_receipt("completed", {}, state.path, r.base));
