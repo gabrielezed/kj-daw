@@ -28,7 +28,8 @@ class SignalPath final : public juce::Component {
     };
     std::optional<Gesture> drag;
     bool cancelled{};
-    GroupId selected{};
+    GroupId selected{}, parent{}; // The parent track, as an output of its child.
+    static constexpr int parent_item = max_groups + 2; // After the master and every group.
     TrackId track{};
     SlotId slot{};
     Revision base{};
@@ -92,7 +93,7 @@ public:
         channel.onChange = [this] { selected = destination(channel); slot = {}; refresh(); changed(); };
         add.onClick = [this] { submit(AddGroup{"Group " + std::to_string(state.view.project->next_id)}); };
         remove.onClick = [this] { submit(RemoveGroup{selected}); };
-        output.onChange = [this] { submit(SetOutput{track, destination(output)}); };
+        output.onChange = [this] { submit(SetOutput{track, output.getSelectedId() == parent_item ? parent : destination(output)}); };
         add_send.onChange = [this] {
             const auto index = add_send.getSelectedItemIndex();
             if (index < 0) return;
@@ -188,11 +189,18 @@ public:
                 }
             }
         }
+        parent = {};
+        if (!bus && t != p.tracks.end())
+            if (const auto above = std::ranges::find(p.tracks, t->parent, &Track::id); above != p.tracks.end()) {
+                parent = {above->id.value};
+                output.addItem("Parent / " + juce::String(above->name), parent_item);
+                if (plays_into_parent(*t)) output.setSelectedId(parent_item, quiet);
+            }
         if (!bus) channel.setSelectedId(1, quiet);
         if (!output.getSelectedId()) output.setSelectedId(1, quiet);
         add.setEnabled(p.groups.size() < max_groups);
         remove.setEnabled(bus);
-        output.setEnabled(!bus && owner && !p.groups.empty());
+        output.setEnabled(!bus && owner && (parent.value || !p.groups.empty()));
         send_count = !bus && t != p.tracks.end() ? t->sends.size() : 0;
         add_send.setEnabled(!unused.empty() && send_count < max_sends);
         add_send.setTooltip(p.groups.empty() ? "Add a group to send this track to it" : "Send this track to one more group. A track has at most " +

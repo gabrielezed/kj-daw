@@ -86,7 +86,7 @@ TEST_CASE("Every project query answers a script", "[scripting]") {
     const auto snapshot = fixture.session.snapshot();
     const auto id = [&](const char* name) { return fixture.ids.at(name); };
     const std::map<std::string_view, std::string> given{
-        {"ordinary_clips", "track = " + id("track")}, {"notes", "clip = " + id("clip")}, {"source_notes", "source = " + id("source")},
+        {"ordinary_clips", "track = " + id("track")}, {"connections", "track = " + id("track")}, {"notes", "clip = " + id("clip")}, {"source_notes", "source = " + id("source")},
         {"source_controls", "source = " + id("source")}, {"pattern_lanes", "pattern = " + id("pattern")}, {"timing", "tick = 960"},
         {"device_type", "type = 'kj.sampler'"}, {"device_operation", "channel = " + id("track") + ", slot = 0, operation = 'count-attacks', arguments = {}"},
         {"device_values", "channel = " + id("track") + ", slot = 0, filter = 'level'"},

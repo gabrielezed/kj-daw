@@ -134,7 +134,7 @@ public:
         for (const auto& group : groups)
             check_fields(*group.json, group.path, {"as", "id", "name", "gain", "inserts", "automation", "remove"});
         for (const auto& track : tracks)
-            check_fields(*track.json, track.path, {"as", "id", "name", "parent", "gain", "pan", "mute", "solo", "output", "send", "sends",
+            check_fields(*track.json, track.path, {"as", "id", "name", "role", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
                                                    "instrument", "inserts", "automation", "remove"});
         // Names and existing entities first, so that entries may refer to each other in any order.
         for (auto& group : groups) find_channel(group, true);
@@ -335,19 +335,36 @@ private:
         const auto target = entity_field("track", track.id);
         const auto place = [&](std::string_view name) { return member(track.path, name); };
         if (const auto* label = track.find("name")) step(track.path, "tracks.rename", {target, text_field("name", string(*label, place("name")))});
+        if (const auto* role = track.find("role")) step(track.path, "tracks.set-role", {target, text_field("role", string(*role, place("role")))});
         if (const auto* parent = track.find("parent"))
             step(track.path, "tracks.set-parent", {target, entity_field("parent", parent->kind == Kind::null ? 0 :
                 refer(*parent, place("parent"), project().tracks))});
         if (const auto* gain = track.find("gain")) step(track.path, "tracks.set-gain", {target, number_field("gain", integer(*gain, place("gain")))});
         if (const auto* pan = track.find("pan")) step(track.path, "tracks.set-pan", {target, number_field("pan", integer(*pan, place("pan")))});
         if (const auto* mute = track.find("mute")) step(track.path, "tracks.set-mute", {target, number_field("mute", boolean(*mute, place("mute")))});
+        if (const auto* inverted = track.find("inverted"))
+            step(track.path, "tracks.set-polarity", {target, number_field("inverted", boolean(*inverted, place("inverted")))});
         if (const auto* solo = track.find("solo")) step(track.path, "tracks.set-solo", {target, number_field("solo", boolean(*solo, place("solo")))});
         if (const auto* output = track.find("output"))
             step(track.path, "routing.output", {target, entity_field("destination", output->kind == Kind::null ? 0 :
-                refer(*output, place("output"), project().groups))});
+                output_of(track, *output, place("output")))});
         if (const auto* send = track.find("send")) set_send(track, *send, target);
         if (track.find("sends")) set_sends(track, target);
         if (const auto* instrument = track.find("instrument")) set_instrument(track, *instrument, target);
+    }
+
+    // A group, or the parent that the track already has (ADR-091).
+    std::uint64_t output_of(const Entry& track, const Json& output, const std::string& path) {
+        const auto& tracks = project().tracks;
+        const auto parent = std::ranges::find(tracks, std::ranges::find(tracks, TrackId{track.id}, &Track::id)->parent, &Track::id);
+        if (parent != tracks.end()) {
+            const auto& text = string(output, path);
+            const auto named = plan_.names.find(text);
+            if (text == std::to_string(parent->id.value) || (named != plan_.names.end() && named->second == parent->id.value)) return parent->id.value;
+            // A group with the same name keeps the meaning that the name always had.
+            if (text == parent->name && std::ranges::find(project().groups, text, &Group::name) == project().groups.end()) return parent->id.value;
+        }
+        return refer(output, path, project().groups);
     }
 
     void set_send(const Entry& track, const Json& send, const Field& target) {

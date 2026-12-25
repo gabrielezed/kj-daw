@@ -16,7 +16,7 @@ EXEMPT = {
 }
 
 PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation",
-         "markers")
+         "markers", "relations")
 
 
 async def collect(tool, base, status):
@@ -59,7 +59,7 @@ def compare(text, reads):
     assets, tempos, meters = by_id(reads["assets"]), by_id(reads["tempos"]), by_id(reads["meters"])
     sources, resources, patterns = by_id(reads["sources"]), by_id(reads["resources"]), by_id(reads["patterns"])
     channels = {(row["kind"], str(row["id"])): row for row in reads["routing"]}
-    placements, markers = by_id(reads["pattern_placements"]), by_id(reads["markers"])
+    placements, markers, relations = by_id(reads["pattern_placements"]), by_id(reads["markers"]), by_id(reads["relations"])
     lanes = {(str(row["channelId"]), str(row["slotId"]), row["parameter"]): row for row in reads["automation"]}
     counts = {}
 
@@ -106,6 +106,17 @@ def compare(text, reads):
             check(where + " name", fields[1], row.get("name"))
             check(where + " start", int(fields[2]), row.get("start"))
             check(where + " length", int(fields[3]), row.get("length"))
+        elif record == "relation" and arity(fields, 16 if len(fields) > 7 else 7, record):
+            row = relations.get(fields[0], {})
+            for key, value in zip(("kind", "from", "to", "state", "author", "note"), fields[1:7]):
+                check(f"{where} {key}", value, row.get(key))
+            measured = row.get("measured") or {}
+            check(where + " measured", len(fields) > 7, bool(measured))
+            for key, value in zip(("from", "to", "delayUs", "inverted", "strength", "clarity", "start", "frames", "version"), fields[7:]):
+                stored = value == "1" if key == "inverted" else value if key in ("from", "to", "start", "frames") else int(value)
+                check(f"{where} measured {key}", stored, measured.get(key))
+        elif record == "role" and arity(fields, 1, record):
+            check(where, fields[0], resources.get(channel[1], {}).get("role"))
         elif record == "source" and arity(fields, 3, record):
             source = fields[0]
             row = sources.get(source, {})
@@ -118,7 +129,7 @@ def compare(text, reads):
         elif record == "control" and arity(fields, 1, record):
             check(where + " listed", True, fields[0] in sources.get(source, {}).get("controls", []))
             lane = {"points": iter([row for row in reads["source_controls"].get(source, []) if row["control"] == fields[0]])}
-        elif record == "track" and arity(fields, 10, record):
+        elif record == "track" and arity(fields, 11 if len(fields) > 10 else 10, record):
             channel = ("track", fields[0])
             row = resources.get(fields[0], {})
             mixer, device = row.get("mixer", {}), row.get("instrument", {})
@@ -127,6 +138,7 @@ def compare(text, reads):
                 check(f"{where} {key}", value, mixer.get(key))
             for key, value in zip(("mute", "solo"), fields[4:6]):
                 check(f"{where} {key}", value == "1", mixer.get(key))
+            check(where + " inverted", fields[10:] == ["1"], mixer.get("inverted"))
             check(where + " device type", fields[6], device.get("deviceType"))
             check(where + " opaque bytes", int(fields[9]), device.get("opaqueBytes"))
             # Reads report the effective state: an older stored schema is read migrated to the current one.
@@ -221,13 +233,13 @@ def compare(text, reads):
             check(where + " start", int(fields[2]), row.get("start"))
         elif record == "end":
             break
-        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "source", "note", "control", "track",
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "source", "note", "control", "track",
                             "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):
             problems.append(f"persistent record {record!r} has no public-read mapping")
     # Every stored entity is read, and the reads hold no entity the file lacks.
-    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("source", sources),
+    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("relation", relations), ("source", sources),
                          ("track", resources), ("pattern", patterns), ("pattern-placement", placements)):
         if counts.get(record, 0) != len(rows):
             problems.append(f"{counts.get(record, 0)} {record} records but {len(rows)} public rows")

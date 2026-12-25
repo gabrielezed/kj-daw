@@ -38,6 +38,18 @@ void silence(Track& track) {
     track.regions.clear();
 }
 
+// The tracks side by side, as they are heard now. A parent would otherwise repeat what its children play (ADR-091).
+Project flattened(Project project) {
+    const auto audibility = track_audibility(project);
+    for (std::size_t i = 0; i < project.tracks.size(); ++i) {
+        auto& track = project.tracks[i];
+        track.mix.mute = audibility[i].muted || audibility[i].soloed_out || audibility[i].passes;
+        track.mix.solo = false;
+        if (plays_into_parent(track)) track.output = {};
+    }
+    return project;
+}
+
 // Only the item, at full level and heard even when its track is muted.
 Project alone(Project project, AudioRegionId id) {
     Track* owner{};
@@ -51,7 +63,7 @@ Project alone(Project project, AudioRegionId id) {
     owner->regions.front().muted = false;
     owner->mix = {};
     std::erase_if(owner->automation, [](const Automation& lane) { return lane.slot.value == 0 && !lane.parameter.starts_with(instrument_lane_prefix); });
-    return project;
+    return flattened(std::move(project));
 }
 
 // Everything else, or the chosen tracks as if they were soloed. The musician's own Solo does not count (ADR-073).
@@ -60,7 +72,7 @@ Project without(Project project, AudioRegionId id, std::span<const TrackId> base
     const auto* item = &item_of(project, id, &owner);
     owner->regions.erase(owner->regions.begin() + (item - owner->regions.data()));
     for (auto& track : project.tracks) track.mix.solo = std::ranges::find(base, track.id) != base.end();
-    return project;
+    return flattened(std::move(project));
 }
 
 // Renders a range and hands over each track as mono, in parts.

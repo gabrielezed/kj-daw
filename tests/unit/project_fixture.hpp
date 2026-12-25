@@ -112,6 +112,9 @@ struct Fixture {
         name("region", "audio-regions.add {recording} {asset} 0 0 4000");
         run("audio-regions.add-take {region} {asset} 0 0");
         name("next", "audio-regions.split {region} 120");
+        name("twin", "tracks.add \"Twin\"");
+        run("audio-regions.add {twin} {asset} 0 0 4000");
+        name("pair", "relations.add \"same-source\" {recording} {twin} \"proposed\" \"agent\" \"\"");
         name("compressor", "inserts.add {track} \"kj.compressor\" 0");
         name("gate", "inserts.add {track} \"kj.gate\" 0");
         name("envelope", "inserts.add {track} \"kj.envelope\" 0");
@@ -122,6 +125,7 @@ struct Fixture {
         name("lane2", "pattern-lanes.add {pattern} {other} \"Lane 2\" 0");
         name("placement", "pattern-placements.add {pattern} 0");
         name("marker", "markers.add \"Verse\" 0 960");
+        name("relation", "relations.add \"double\" {track} {other} \"proposed\" \"agent\" \"\"");
         ids["tempo"] = std::to_string(run("tempo.add-point 3840 90000").created_timing.front());
         ids["meter"] = std::to_string(run("meter.add-point 7680 3 4").created_timing.front());
         run("automation.set {track} 0 \"gain\" 0:0,480:-600");
@@ -150,6 +154,7 @@ inline const std::map<std::string, std::string> samples{
     {"tracks.set-gain", "{track} -600"},
     {"tracks.set-pan", "{track} 100"},
     {"tracks.set-mute", "{track} 1"},
+    {"tracks.set-polarity", "{track} 1"},
     {"tracks.set-solo", "{track} 1"},
     {"master.set-gain", "-600"},
     {"clips.add", "{track} \"New\" 0 960"},
@@ -257,6 +262,12 @@ inline const std::map<std::string, std::string> samples{
     {"markers.move", "{marker} 960"},
     {"markers.resize", "{marker} 480"},
     {"markers.remove", "{marker}"},
+    {"tracks.set-role", "{track} \"microphone\""},
+    {"relations.add", "\"bleed\" {track} {other} \"proposed\" \"agent\" \"Hi-hat\""},
+    {"relations.set-state", "{relation} \"confirmed\""},
+    {"relations.set-note", "{relation} \"Second-pass\""},
+    {"relations.measure", "{pair}"},
+    {"relations.remove", "{relation}"},
 };
 
 // What some operations need first, in the same batch.
@@ -264,7 +275,7 @@ inline const std::map<std::string, std::string> preparation{
     {"project.set-tempo", "tempo.remove-point {tempo}"},
     {"meter.add-point", "meter.remove-point {meter}"},
     {"tracks.remove", "tracks.remove {child}\npattern-lanes.remove {pattern} {lane2}"},
-    {"assets.remove", "audio-regions.remove {region}\naudio-regions.remove {next}\ndevices.remove-instrument {track}"},
+    {"assets.remove", "tracks.remove {twin}\naudio-regions.remove {region}\naudio-regions.remove {next}\ndevices.remove-instrument {track}"},
     {"patterns.remove", "pattern-placements.remove {placement}"},
 };
 

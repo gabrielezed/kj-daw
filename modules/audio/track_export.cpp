@@ -6,7 +6,9 @@
 #include "wave_writer.hpp"
 
 #include <algorithm>
+#include <map>
 #include <memory>
+#include <ranges>
 #include <set>
 
 namespace kj {
@@ -33,24 +35,45 @@ std::set<TrackId> audible_tracks(const Project& project, const std::vector<Track
     return audible;
 }
 
+// Tracks with material of their own.
+std::set<TrackId> playing_tracks(const Project& project) {
+    std::set<TrackId> playing;
+    for (const auto& [track, sources] : source_occurrences(project, playback_max_occurrences, {}))
+        if (std::ranges::any_of(sources, [](const SourceOccurrence& item) { return !item.source->notes.empty(); })) playing.insert(track);
+    for (const auto& track : project.tracks) if (!track.regions.empty()) playing.insert(track.id);
+    return playing;
+}
+
+// Whether the files add up to the mix: every sound is in one file, and what it passes outside its file is unchanged.
 bool adds_up(const Project& project, const std::set<TrackId>& audible, const std::set<std::uint64_t>& written) {
     if (project.master_gain || active(project.master_inserts) || rides_gain(project.master_automation)) return false;
-    for (const auto& track : project.tracks)
-        if (audible.contains(track.id) && !track.output.value && !written.contains(track.id.value)) return false;
+    const auto audibility = track_audibility(project);
+    const auto playing = playing_tracks(project);
+    const auto passes = [](const Track& track) {
+        return !track.mix.gain && !track.mix.pan && !active(track.inserts) &&
+            std::ranges::none_of(track.automation, [](const Automation& lane) { return !lane.slot.value && (lane.parameter == "gain" || lane.parameter == "pan"); });
+    };
+    // For each track, in preorder: a file that already holds it, and whether its sound reaches the master unchanged.
+    std::map<std::uint64_t, bool> held, unchanged;
     for (const auto& group : project.groups) {
-        const bool here = written.contains(group.id.value);
-        bool sent{}, all{true}, any{};
-        for (const auto& track : project.tracks) {
-            if (!audible.contains(track.id)) continue;
-            sent |= sends_to(track, group.id);
-            if (track.output != group.id) continue;
-            any |= written.contains(track.id.value);
-            all &= written.contains(track.id.value);
-        }
-        // Either the group stands for its tracks, or its tracks stand for a group that passes them unchanged.
-        if (here ? any : sent || !all || (any && (group.gain || active(group.inserts) || rides_gain(group.automation)))) return false;
+        held[group.id.value] = written.contains(group.id.value);
+        unchanged[group.id.value] = !group.gain && !active(group.inserts) && !rides_gain(group.automation);
     }
-    return true;
+    std::set<std::uint64_t> sent;
+    for (std::size_t i = 0; i < project.tracks.size(); ++i) {
+        const auto& track = project.tracks[i];
+        const auto id = track.id.value, output = track.output.value;
+        if (!audible.contains(track.id)) continue;
+        for (const auto& send : track.sends) if (send.enabled) sent.insert(send.destination.value);
+        const bool above = output && held.at(output), open = !output || unchanged.at(output);
+        const bool here = written.contains(id);
+        if (here && (above || !open)) return false;
+        held[id] = here || above;
+        unchanged[id] = open && audibility[i].carries && passes(track);
+        // The parent's own material has no other file to be in.
+        if (!held[id] && playing.contains(track.id)) return false;
+    }
+    return std::ranges::none_of(sent, [&](std::uint64_t group) { return !written.contains(group); });
 }
 
 // What the files need of the project: no solo and nothing after the last capture point.
@@ -74,7 +97,11 @@ Project capture_project(const Project& project, const TrackExportOptions& option
 
 std::vector<std::uint64_t> default_export_channels(const Project& project) {
     std::vector<std::uint64_t> result;
-    for (const auto& track : project.tracks) result.push_back(track.id.value);
+    const auto audibility = track_audibility(project);
+    const auto playing = playing_tracks(project);
+    // A parent's file repeats its children, so it is chosen only for material of its own.
+    for (std::size_t i = 0; i < project.tracks.size(); ++i)
+        if (!audibility[i].carries || playing.contains(project.tracks[i].id)) result.push_back(project.tracks[i].id.value);
     for (const auto& group : project.groups) {
         const auto any = [&](auto feeds) { return std::ranges::any_of(project.tracks, feeds); };
         if (any([&](const Track& track) { return sends_to(track, group.id); }) &&
@@ -84,13 +111,16 @@ std::vector<std::uint64_t> default_export_channels(const Project& project) {
 }
 
 std::vector<TrackExportSkip> silent_channels(const Project& project) {
-    std::set<TrackId> playing;
-    for (const auto& [track, sources] : source_occurrences(project, playback_max_occurrences, {}))
-        if (std::ranges::any_of(sources, [](const SourceOccurrence& item) { return !item.source->notes.empty(); })) playing.insert(track);
+    auto playing = playing_tracks(project);
+    auto unsoloed = project;
+    for (auto& track : unsoloed.tracks) track.mix.solo = false;
+    const auto audibility = track_audibility(unsoloed);
+    for (const auto& track : project.tracks | std::views::reverse) // Children come after their parent.
+        if (plays_into_parent(track) && playing.contains(track.id) && !track.mix.mute) playing.insert(track.parent);
     std::vector<TrackExportSkip> result;
-    for (const auto& track : project.tracks) {
-        if (!track.regions.empty()) playing.insert(track.id);
-        if (track.mix.mute) result.push_back({track.id.value, false, track.name, "muted"});
+    for (std::size_t i = 0; i < project.tracks.size(); ++i) {
+        const auto& track = project.tracks[i];
+        if (audibility[i].muted) result.push_back({track.id.value, false, track.name, "muted"});
         else if (!playing.contains(track.id)) result.push_back({track.id.value, false, track.name, "empty"});
     }
     const auto audible = audible_tracks(project, result);
@@ -204,7 +234,7 @@ TrackExportResult export_tracks(const Project& source, const RenderConfig& confi
             latency = render.mix.groups[index].input_latency + render.mix.groups[index].chain_latency;
         } else if (const auto track = std::ranges::find(render.plan.tracks, TrackId{file.channel}); track != render.plan.tracks.end()) {
             node = static_cast<std::size_t>(track - render.plan.tracks.begin());
-            if (!file.before) latency = render.mix.routes[node].chain_latency;
+            latency = file.before ? render.mix.routes[node].input_latency : render.mix.routes[node].chain_latency;
         }
         signals.push_back(std::make_unique<Signal>(file, node, latency, output.add(file.file_name, file_bytes), options,
                                                    config.sample_rate, tail.longest));

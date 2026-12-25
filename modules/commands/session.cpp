@@ -85,6 +85,7 @@ struct Apply {
     std::vector<AudioAssetId>& created_assets;
     std::size_t creation_limit;
     Trace trace{};
+    std::size_t measurements{};
     static constexpr auto deferred = DeviceCatalog::Check::deferred;
 
     void defer(TrackId track) { defer(track.value, {}); }
@@ -332,6 +333,29 @@ struct Apply {
     void operator()(const MoveMarker& cmd) { get(project.markers, cmd.marker).start = cmd.start; }
     void operator()(const ResizeMarker& cmd) { get(project.markers, cmd.marker).length = cmd.length; }
     void operator()(const RemoveMarker& cmd) { erase(project.markers, cmd.marker); }
+    void operator()(const SetTrackRole& cmd) { get(project.tracks, cmd.track).role = cmd.role; }
+    void operator()(const AddRelation& cmd) {
+        for (const auto track : {cmd.from, cmd.to}) static_cast<void>(get(project.tracks, track));
+        if (cmd.from == cmd.to) throw Error(ErrorCode::invalid, "A track cannot relate to itself");
+        // It says what is already known, a rejected relation included, so that an agent does not propose it again.
+        if (const auto* known = find_relation(project, cmd.kind, cmd.from, cmd.to))
+            throw Error(ErrorCode::invalid, "These tracks already have this relation: " + std::to_string(known->id.value) + ", " +
+                        std::string(name_of(known->state)) + ". Change its state or remove it");
+        project.relations.push_back({{allocate()}, cmd.kind, cmd.from, cmd.to, cmd.state, cmd.author, cmd.note});
+    }
+    void operator()(const SetRelationState& cmd) { get(project.relations, cmd.relation).state = cmd.state; }
+    void operator()(const SetRelationNote& cmd) { get(project.relations, cmd.relation).note = cmd.note; }
+    void operator()(const MeasureRelation& cmd) {
+        auto& relation = get(project.relations, cmd.relation);
+        if (!measurable(relation.kind)) throw Error(ErrorCode::invalid, "Only same-source and bleed relations can be measured");
+        const auto placed = placed_pair(project, relation.from, relation.to);
+        if (!placed) throw Error(ErrorCode::invalid, "These tracks have no recordings of the same sample rate that play together, apart from muted, reversed, stretched or transposed items");
+        if (!media.measure) throw Error(ErrorCode::invalid, "This client cannot measure recordings");
+        if (++measurements > max_measurements)
+            throw Error(ErrorCode::limit, "One batch measures up to " + std::to_string(max_measurements) + " relations");
+        relation.measured = media.measure(project, *placed);
+    }
+    void operator()(const RemoveRelation& cmd) { erase(project.relations, cmd.relation); }
     void operator()(const AddTrack& cmd) {
         auto instrument = devices.default_type().empty() ? DeviceState{} : devices.defaults(devices.default_type());
         project.tracks.push_back({{allocate()}, cmd.name, {}, std::move(instrument)});
@@ -342,7 +366,15 @@ struct Apply {
         Track child{{allocate()}, cmd.name, {}};
         if (!devices.default_type().empty()) child.instrument = devices.defaults(devices.default_type());
         child.parent = cmd.parent;
+        child.output = {cmd.parent.value};
         project.tracks.insert(parent + 1, std::move(child));
+    }
+    // ADR-091: a track that played through its parent follows the new one, and a root track that went to the master
+    // goes through the parent it moves into. Any other output was chosen and stays.
+    static void nest(Track& track, TrackId parent) {
+        if (track.parent == parent) return;
+        if (plays_into_parent(track) || (!track.parent.value && !track.output.value)) track.output = {parent.value};
+        track.parent = parent;
     }
     void operator()(const SetTrackParent& cmd) {
         auto& tracks = project.tracks;
@@ -360,7 +392,7 @@ struct Apply {
             ++last;
         }
         if (subtree.contains(cmd.parent)) throw Error(ErrorCode::invalid, "Cannot nest a track inside itself or a descendant");
-        first->parent = cmd.parent;
+        nest(*first, cmd.parent);
         const auto destination = cmd.parent.value ? parent + 1 : tracks.end();
         if (destination < first) std::rotate(destination, first, last);
         else if (destination > last) std::rotate(first, last, destination);
@@ -388,7 +420,7 @@ struct Apply {
         if (subtree.contains(cmd.parent)) throw Error(ErrorCode::invalid, "Cannot nest a track inside itself or a descendant");
         std::vector<Track> moved(std::make_move_iterator(first), std::make_move_iterator(last));
         tracks.erase(first, last);
-        moved.front().parent = cmd.parent;
+        nest(moved.front(), cmd.parent);
         std::size_t siblings = 0;
         auto destination = tracks.end();
         std::set<TrackId> inside{cmd.parent};
@@ -745,6 +777,7 @@ struct Apply {
     }
     void operator()(const SetTrackGain& cmd) { get(project.tracks, cmd.track).mix.gain = cmd.gain; }
     void operator()(const SetTrackPan& cmd) { get(project.tracks, cmd.track).mix.pan = cmd.pan; }
+    void operator()(const SetTrackPolarity& cmd) { get(project.tracks, cmd.track).mix.inverted = cmd.inverted; }
     void operator()(const SetTrackMute& cmd) { get(project.tracks, cmd.track).mix.mute = cmd.mute; }
     void operator()(const SetTrackSolo& cmd) { get(project.tracks, cmd.track).mix.solo = cmd.solo; }
     // Effects that listened to a removed channel, or played its notes, return to their own.
@@ -1166,7 +1199,11 @@ struct Apply {
     void operator()(const RenameAudioAsset& cmd) { get(project.assets, cmd.asset).name = cmd.name; }
     void operator()(const SetAssetTempo& cmd) { get(project.assets, cmd.asset).tempo = cmd.tempo; }
     void operator()(const ClearAssetTempo& cmd) { get(project.assets, cmd.asset).tempo.reset(); }
-    void operator()(const RemoveAudioAsset& cmd) { erase(project.assets, cmd.asset); }
+    void operator()(const RemoveAudioAsset& cmd) {
+        erase(project.assets, cmd.asset);
+        for (auto& relation : project.relations)
+            if (relation.measured && (relation.measured->from == cmd.asset || relation.measured->to == cmd.asset)) relation.measured.reset();
+    }
     void operator()(const ReattachAudioAsset& cmd) {
         const auto& original = get(project.assets, cmd.asset).metadata;
         if (!cmd.content || cmd.content->metadata() != original)
@@ -1197,6 +1234,7 @@ struct Apply {
     void operator()(const RemoveTrack& cmd) {
         erase(project.tracks, cmd.track);
         release_key(cmd.track.value);
+        std::erase_if(project.relations, [&](const Relation& relation) { return relation.from == cmd.track || relation.to == cmd.track; });
     }
     void operator()(const AddClip& cmd) {
         auto& target = get(project.tracks, cmd.track).clips;
@@ -1388,7 +1426,7 @@ std::size_t estimated_bytes(const Project& project) {
     };
     std::size_t bytes = sizeof(Project) + lanes(project.master_automation) + chain(project.master_inserts) +
         project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement) +
-        project.markers.size() * sizeof(Marker);
+        project.markers.size() * sizeof(Marker) + project.relations.size() * sizeof(Relation);
     for (const auto& source : project.sources) {
         bytes += sizeof(MidiSource) + source.notes.size() * sizeof(Note);
         for (const auto& lane : source.controls) bytes += sizeof(ControlLane) + lane.points.size() * sizeof(AutomationPoint);

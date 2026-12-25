@@ -319,11 +319,17 @@ struct SendRoute {
     std::size_t line{no_delay_line};
 };
 
+inline constexpr std::size_t no_channel = ~std::size_t{};
+
 struct ChannelRoute {
     std::size_t output{max_groups};
+    std::size_t parent{no_channel}; // The channel that this one plays into, instead of `output` (ADR-091).
+    std::size_t folder{no_channel}; // Where the children of this channel are summed.
     std::vector<SendRoute> sends{}; // In the order of the track.
     std::vector<EffectStage> chain{};
-    std::uint64_t chain_latency{};
+    // How far the children trail the arrangement, and how far this channel does after its effects, children included.
+    std::uint64_t input_latency{}, chain_latency{};
+    std::size_t own_line{no_delay_line}; // Holds the channel's own material until its children arrive.
     // Compensation applied after the channel gain on its main output.
     std::uint64_t output_delay{};
     std::size_t output_line{no_delay_line};
@@ -331,7 +337,9 @@ struct ChannelRoute {
     AutomationCurve gain_curve{}, pan_curve{}; // Centi-dB and permille.
     int static_gain{}, static_pan{};
     bool stereo{}, silent{};
-    bool muted{}; // By its own switch. `silent` also covers the solo of another track.
+    bool muted{}; // By its own switch or by a parent. `silent` also covers the solo of another track.
+    bool inverted{}; // The polarity of its own material and its children, before the effects.
+    bool passes{}; // Open for a soloed child, without the channel's own material.
     bool tapped{}; // Feeds a key, so it is processed even when it is silent.
     bool delayed() const noexcept {
         return output_delay || std::ranges::any_of(sends, [](const SendRoute& send) { return send.delay != 0; });
@@ -375,8 +383,11 @@ struct MixPlan {
     std::vector<ParameterAutomation> parameters{}; // Delivered by name once per block.
     std::vector<ParameterAutomation> points{};     // Sent with the block, one device after the other and ordered by index.
     mutable std::vector<KeyFeed> keys{};
+    // One per channel that others play into. Scratch within one block.
+    struct Folder { std::uint16_t channel; StereoBlock audio{}; };
+    mutable std::vector<Folder> folders{};
     // Channels and then groups, numbered as in KeyFeed::source, each after the ones it hears.
-    // Empty without keys: channels then run in order, followed by the groups.
+    // Empty without keys and folders: channels then run in order, followed by the groups.
     std::vector<std::size_t> order{};
 };
 
@@ -419,6 +430,7 @@ StereoLevel track_level(const MixPlan&, std::size_t track, const LevelPreview& =
 // The place of a send among those of every track, for previews and ramps.
 constexpr std::size_t send_index(std::size_t track, std::size_t send) noexcept { return track * max_sends + send; }
 static_assert(send_index(playback_max_tracks - 1, max_sends - 1) <= 0xffff);
+inline float polarity_level(const ChannelRoute& route) noexcept { return route.inverted ? -1.0f : 1.0f; }
 SendLevel send_level(const MixPlan&, std::size_t track, std::size_t send, const LevelPreview& = {}) noexcept;
 float group_level(const MixPlan&, std::size_t group, const LevelPreview& = {}) noexcept;
 float master_level(const MixPlan&, const LevelPreview& = {}) noexcept;
@@ -440,6 +452,7 @@ struct MixRamp {
     std::span<const float> groups_from{};
     LevelPreview preview{};
     ItemRamp item{};
+    std::span<const float> polarity_from{}; // By channel, so that a change of polarity does not click.
 };
 
 // With `until`, notes and audio items end there at the latest and later ones are left out.
@@ -494,6 +507,8 @@ struct GluedAudio {
     std::vector<float> samples;
 };
 GluedAudio glue_regions(const Project&, std::span<const AudioRegion>);
+// ADR-093: compares two recordings where they play together. Fails when the audio of one is offline.
+PairMeasurement measure_pair(const Project&, const PlacedPair&);
 // Take gain that brings the item's sample peak to the target in centi-dBFS, read from the asset's peak cache (ADR-034).
 int normalized_take_gain(const Project&, const AudioRegion&, int target = 0);
 void process_playback(const PlaybackPlan&, std::uint64_t first, std::span<float> output) noexcept;

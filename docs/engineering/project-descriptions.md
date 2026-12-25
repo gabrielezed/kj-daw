@@ -34,13 +34,14 @@ A description states how the mix should be. KJ finds the fewest operations that 
 | Entry | Fields |
 | --- | --- |
 | Group | `as`, `id`, `name`, `gain`, `inserts`, `automation`, `remove` |
-| Track | the same, and `parent`, `pan`, `mute`, `solo`, `output`, `sends` (`to`, `gain`, `pre`, `enabled`, `remove`) or `send` (`to`, `gain`), `instrument` (`type`, `audio`, `parameters`) |
+| Track | the same, and `parent`, `pan`, `mute`, `solo`, `inverted`, `role`, `output`, `sends` (`to`, `gain`, `pre`, `enabled`, `remove`) or `send` (`to`, `gain`), `instrument` (`type`, `audio`, `parameters`) |
 | Master | `gain`, `inserts`, `automation` |
 | Insert | `as`, `id`, `type`, `value`, `bypass`, `parameters`, `key` (`source`, `pre`), `notes` (a track, or `null` for the own one), `remove` |
 | Automation lane | `insert`, `parameter`, `points` with `tick`, `value` and optional `curve` |
 
 - Gains, pan and automation values use the units of the matching operations, such as centi-dB for `gain`. Parameter values are numbers, booleans, the label of a choice, or a number with its unit.
 - A reference is an ID (`"4"`), the name of an entity, or a `$name` given with `as` anywhere in the document. `null` removes a parent, output, send, key or instrument.
+- The `output` of a track is a group, its own parent or `null` for the master. A track described with a new `parent` plays through it unless `output` says otherwise.
 - An entry with `id` means that entity, and a different `name` renames the track. Otherwise the name finds the entity or creates it. Two entities with the same name need the ID.
 - An insert without `id` takes the next unclaimed insert of its type, or adds one. `{"type": ..., "remove": true}` removes every insert of the type that no other entry claims.
 - Listed inserts take the listed order. Other inserts and all existing tracks keep their place.

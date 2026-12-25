@@ -59,6 +59,7 @@ public:
     std::function<void(Tick)> placePattern;
     std::function<void(juce::Point<int>)> properties;
     std::function<void()> split;
+    std::function<void()> show_relations; // Of the selected track.
     std::function<void(TrackId, bool items)> render_audio; // The whole track, or its selected clips and items.
     std::function<void(std::uint64_t)> open_fx;
     Timeline timeline;
@@ -1909,6 +1910,7 @@ private:
             if (item != tracks.end() && !item->regions.empty()) m.addItem(9, "Remove Audio from Track");
             m.addItem(12, "Render to Audio...", static_cast<bool>(render_audio));
             m.addItem(5, "Track Properties...");
+            m.addItem(13, "Roles and Relations...    Ctrl+Alt+K");
             m.addItem(4, "Delete Track");
         }
         const auto guard = juce::Component::SafePointer<Arrangement>(this);
@@ -1942,6 +1944,11 @@ private:
                 else if (result == 7) w.commit({MakeUnique{clip}});
                 else if (result == 11 && guard->split) guard->split();
                 else if (result == 12 && guard->render_audio) guard->render_audio(track, clip.value != 0);
+                else if (result == 13 && guard->show_relations) {
+                    w.selection.choose(track, {}, false);
+                    w.publish();
+                    guard->show_relations();
+                }
             });
         });
     }

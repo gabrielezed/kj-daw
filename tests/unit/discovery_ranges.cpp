@@ -291,7 +291,7 @@ TEST_CASE("Every project query answers with typed rows", "[contract][coverage]")
     const auto read = [&](std::string_view kind, const ValueMap& fields = {}) { return read_project(kind, project, fixture.devices, fields); };
     const auto text = [](const char* value) { return Value{std::string(value)}; };
     const std::map<std::string_view, ValueMap> given{
-        {"clips", {{"track", number("track")}}}, {"ordinary_clips", {{"track", number("track")}}}, {"notes", {{"clip", number("clip")}}},
+        {"clips", {{"track", number("track")}}}, {"connections", {{"track", number("track")}}}, {"ordinary_clips", {{"track", number("track")}}}, {"notes", {{"clip", number("clip")}}},
         {"source_notes", {{"source", number("source")}}}, {"source_controls", {{"source", number("source")}}},
         {"pattern_lanes", {{"pattern", number("pattern")}}}, {"timing", {{"tick", {std::int64_t{960}}}}}, {"device_type", {{"type", text("kj.sampler")}}},
         {"device_operation", {{"channel", number("track")}, {"slot", {std::int64_t{0}}}, {"operation", text("count-attacks")}, {"arguments", {ValueMap{}}}}},

@@ -163,7 +163,7 @@ TEST_CASE("Tempo ramp command supports discovery, preview, undo, redo and format
     std::ostringstream saved;
     write_project(saved, *session.snapshot().project);
     const auto text = saved.str();
-    CHECK(text.starts_with("KJ-PROJECT 25\n"));
+    CHECK(text.starts_with("KJ-PROJECT 28\n"));
     CHECK(text.find("tempo 1 0 60000 1\n") != std::string::npos);
     CHECK(text.find("tempo 3 960 120000\n") != std::string::npos);
     std::istringstream reopened(text);

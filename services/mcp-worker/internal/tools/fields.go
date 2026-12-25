@@ -155,8 +155,10 @@ func descriptionSchema() obj {
 	s := object(obj{
 		"groups": list(entry(nil), "Matched by id or name, created when the name is new."),
 		"tracks": list(entry(obj{
-			"parent": reference("track"), "output": reference("group"),
+			"parent": reference("track"), "output": reference("group or parent track"),
 			"pan": typ("integer"), "mute": typ("boolean"), "solo": typ("boolean"),
+			"role": obj{"type": "string", "enum": []any{"none", "instrument", "take", "microphone", "direct", "room"}},
+			"inverted": obj{"type": "boolean", "description": "invert the polarity before the inserts"},
 			"send": obj{"type": []any{"object", "null"}, "description": "{\"to\": group, \"gain\": centi-dB}: the only send of the track, null for none. Use sends for several"},
 			"sends": list(object(obj{
 				"to": obj{"type": "string", "description": "group by ID, name or $name"}, "gain": typ("integer"), "remove": typ("boolean"),
