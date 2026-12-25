@@ -4,7 +4,7 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 
 ## In flight
 
-- **PLUGIN-002** [#110](https://github.com/gabrielezed/kj-daw/pull/110). [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. The editor and monitor share a presentation host independent of the retained processor. Check commercial editors, WebView2 under the single-process job limit, physical input and mixed DPI before acceptance. Check samplers over 768 MiB.
+- **PLUGIN-002** [#110](https://github.com/gabrielezed/kj-daw/pull/110). [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. Editor and monitor share a presentation host. Check commercial editors, WebView2 under the job limit, physical input and mixed DPI. Check samplers over 768 MiB.
 
 - **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md) implemented. Next: owner listening, recorded voices.
@@ -16,6 +16,8 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Next: check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): next, agent use.
 - **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-007.
+
+- **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230). Next: real multitrack, #232, #231, #233.
 
 ## Next candidates
 

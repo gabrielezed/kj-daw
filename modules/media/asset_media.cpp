@@ -1,15 +1,23 @@
 #include <kj/asset_media.hpp>
+#include <kj/memory_budget.hpp>
 #include <kj/project_file.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
+#include <exception>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace kj {
 namespace {
@@ -73,8 +81,8 @@ Wave inspect(Bytes bytes) {
         const auto mask = little(format.subspan(20, 4));
         if (mask != 0 && !((channels == 1 && mask == 4) || (channels == 2 && mask == 3)))
             throw Error(ErrorCode::format, "Unsupported WAV channel layout");
-    } else if ((encoding != 1 && !floating) || (format.size() != 16 &&
-               (format.size() != 18 || little(format.subspan(16, 2)) != 0))) {
+    } else if (encoding != 1 && !floating) {
+        // Bytes after the first 16 mean nothing for these encodings, and recorders write various ones.
         throw Error(ErrorCode::format, "Unsupported WAV encoding. Select PCM or 32-bit float.");
     }
     if (bits != 8 && bits != 16 && bits != 24 && bits != 32)
@@ -89,27 +97,80 @@ Wave inspect(Bytes bytes) {
     return {rate, channels, width, samples, floating};
 }
 
+template<unsigned Width>
+std::uint32_t word_at(const std::uint8_t* at) {
+    std::uint32_t result{};
+    for (unsigned i = 0; i < Width; ++i) result |= std::uint32_t{at[i]} << (8 * i);
+    return result;
+}
+
+template<unsigned Width>
+void decode_integers(Bytes data, std::span<float> out) {
+    constexpr auto shift = 32 - 8 * Width;
+    constexpr auto half = static_cast<double>(std::uint64_t{1} << (8 * Width - 1));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const auto word = word_at<Width>(data.data() + i * Width);
+        // Eight-bit samples are unsigned. The others are sign-extended from their own width.
+        const auto sample = Width == 1 ? static_cast<std::int32_t>(word) - 128 : static_cast<std::int32_t>(word << shift) >> shift;
+        out[i] = static_cast<float>(sample / half);
+    }
+}
+
 std::vector<float> decode(const Wave& wave) {
     std::vector<float> result(wave.data.size() / wave.width);
-    const auto half = std::uint64_t{1} << (8 * wave.width - 1);
-    for (std::size_t i = 0; i < result.size(); ++i) {
-        const auto word = little(wave.data.subspan(i * wave.width, wave.width));
-        if (wave.floating) {
-            result[i] = std::bit_cast<float>(word);
+    if (wave.floating) {
+        for (std::size_t i = 0; i < result.size(); ++i) {
+            result[i] = std::bit_cast<float>(word_at<4>(wave.data.data() + 4 * i));
             if (!std::isfinite(result[i]) || std::abs(result[i]) > 64.0f)
                 throw Error(ErrorCode::format, "Invalid floating-point audio sample");
-            continue;
         }
-        const auto sample = wave.width == 1
-            ? static_cast<std::int64_t>(word) - 128
-            : static_cast<std::int64_t>(word) - (word >= half ? static_cast<std::int64_t>(2 * half) : 0);
-        result[i] = static_cast<float>(static_cast<double>(sample) / static_cast<double>(half));
+        return result;
+    }
+    switch (wave.width) {
+    case 1: decode_integers<1>(wave.data, result); break;
+    case 2: decode_integers<2>(wave.data, result); break;
+    case 3: decode_integers<3>(wave.data, result); break;
+    default: decode_integers<4>(wave.data, result); break;
     }
     return result;
 }
 
-std::mutex media_mutex;
+// Floats keep every sample of up to 24 bits exactly, so the file can drop its own copy of them.
+bool samples_rebuild_file(const Wave& wave) { return wave.floating || wave.width <= 3; }
+
+AudioAssetFile without_samples(std::vector<std::uint8_t> bytes, const Wave& wave) {
+    if (!samples_rebuild_file(wave)) return {std::move(bytes)};
+    const auto at = static_cast<std::size_t>(wave.data.data() - bytes.data());
+    const auto odd = wave.data.size() % 2;
+    const auto after = at + wave.data.size() + odd;
+    AudioAssetFile file{{}, at, wave.width, wave.floating, odd ? bytes[after - 1] : std::uint8_t{}};
+    file.container.reserve(at + bytes.size() - after);
+    file.container.assign(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(at));
+    std::ranges::fill(std::span(file.container).last(4), std::uint8_t{});
+    file.container.insert(file.container.end(), bytes.begin() + static_cast<std::ptrdiff_t>(after), bytes.end());
+    return file;
+}
+
+std::mutex import_mutex; // One import at a time. Loading a project does not take it.
+std::mutex media_mutex;  // Guards the two below.
 std::map<std::string, std::weak_ptr<const AudioAssetContent>> retained;
+std::uint64_t reserved{}; // Memory promised to recordings that other threads are decoding.
+
+std::shared_ptr<const AudioAssetContent> find_retained(const std::string& digest) {
+    const auto found = retained.find(digest);
+    return found == retained.end() ? nullptr : found->second.lock();
+}
+
+struct Reservation {
+    explicit Reservation(std::uint64_t amount) : bytes(amount) { reserved += bytes; } // Under the lock.
+    ~Reservation() {
+        std::lock_guard lock(media_mutex);
+        reserved -= bytes;
+    }
+    Reservation(const Reservation&) = delete;
+    Reservation& operator=(const Reservation&) = delete;
+    std::uint64_t bytes;
+};
 
 } // namespace
 
@@ -121,23 +182,37 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::admit(std::vector<std::uint
     validate_audio_asset_metadata(metadata);
     if (expected && metadata != *expected)
         throw Error(ErrorCode::format, "Media does not match the expected immutable audio object");
-    if (const auto found = retained.find(metadata.digest); found != retained.end())
-        if (auto content = found->second.lock()) return content;
 
-    std::uint64_t total = bytes.size() + wave.data.size() / wave.width * sizeof(float) + sizeof(AudioAssetContent);
-    for (auto entry = retained.begin(); entry != retained.end();) {
-        if (const auto content = entry->second.lock()) {
-            total += content->encoded().size() + content->samples().size_bytes() + sizeof(AudioAssetContent);
-            ++entry;
-        } else {
-            entry = retained.erase(entry);
+    std::optional<Reservation> reservation;
+    {
+        std::lock_guard lock(media_mutex);
+        if (auto content = find_retained(metadata.digest)) return content;
+        auto used = reserved;
+        for (auto entry = retained.begin(); entry != retained.end();) {
+            if (const auto content = entry->second.lock()) {
+                used += content->memory_bytes();
+                ++entry;
+            } else {
+                entry = retained.erase(entry);
+            }
         }
+        const auto needed = audio_asset_memory(metadata) +
+            (samples_rebuild_file(wave) ? bytes.size() - wave.data.size() : bytes.size());
+        const auto budget = audio_memory_budget();
+        if (used > budget || needed > budget - used)
+            throw Error(ErrorCode::limit, "This recording needs " + memory_text(needed) + " of memory and " +
+                        memory_text(used < budget ? budget - used : 0) + " of the " + memory_text(budget) +
+                        " for recordings and their history are free");
+        reservation.emplace(needed);
     }
-    if (total > retained_audio_asset_bytes) throw Error(ErrorCode::limit, "Audio memory budget exhausted (2 GiB including history)");
     auto samples = decode(wave);
     const auto digest = metadata.digest;
+    auto file = without_samples(std::move(bytes), wave);
     auto content = std::shared_ptr<const AudioAssetContent>(
-        new AudioAssetContent(std::move(metadata), std::move(bytes), std::move(samples)));
+        new AudioAssetContent(std::move(metadata), std::move(file), std::move(samples)));
+    std::lock_guard lock(media_mutex);
+    reserved -= std::exchange(reservation->bytes, 0); // From here the retained content counts instead.
+    if (auto other = find_retained(digest)) return other; // Another thread was faster.
     retained[digest] = content;
     return content;
 }
@@ -158,7 +233,6 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::create(unsigned rate, unsig
     text("fmt "); put(16, 4); put(3, 2); put(channels, 2); put(rate, 4); put(rate * channels * 4, 4); put(channels * 4, 2); put(32, 2);
     text("data"); put(static_cast<std::uint32_t>(data), 4);
     for (const auto sample : interleaved) put(std::bit_cast<std::uint32_t>(std::clamp(sample, -64.0f, 64.0f)), 4);
-    std::lock_guard lock(media_mutex);
     return admit(std::move(bytes), nullptr);
 } catch (const std::bad_alloc&) {
     throw Error(ErrorCode::limit, "Insufficient memory to render audio");
@@ -178,11 +252,60 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::load(const std::filesystem:
     return read(file, &expected);
 }
 
+void AssetMedia::load_all(std::span<AssetLoad> assets, std::span<const std::filesystem::path> folders) {
+    // Decided in order before loading, so that a session over the budget always loads the same recordings.
+    std::uint64_t needed{};
+    std::vector<AssetLoad*> queue;
+    for (auto& asset : assets) {
+        needed += audio_asset_memory(*asset.metadata);
+        if (needed <= audio_memory_budget()) queue.push_back(&asset);
+        else asset.issue = AssetAvailability::resource_limit;
+    }
+    const auto load_one = [&](AssetLoad& asset) {
+        for (const auto& folder : folders) {
+            try {
+                asset.content = load(folder / asset.metadata->digest, *asset.metadata);
+                asset.issue = AssetAvailability::available;
+                return;
+            } catch (const Error& error) {
+                // A damaged object in one folder says more than its absence from another.
+                if (error.code != ErrorCode::missing)
+                    asset.issue = error.code == ErrorCode::limit ? AssetAvailability::resource_limit : AssetAvailability::corrupt;
+            }
+        }
+    };
+    // Reading, hashing and decoding are independent for each recording. Few threads bound the files held at once.
+    std::atomic<std::size_t> next{};
+    std::mutex failure_mutex;
+    std::exception_ptr failure;
+    const auto work = [&]() noexcept {
+        try {
+            for (std::size_t i; (i = next++) < queue.size();) load_one(*queue[i]);
+        } catch (...) {
+            std::lock_guard lock(failure_mutex);
+            failure = std::current_exception();
+            next = queue.size();
+        }
+    };
+    {
+        std::vector<std::jthread> helpers;
+        const auto threads = std::min<std::size_t>({std::max(1u, std::thread::hardware_concurrency()), 4, queue.size()});
+        for (std::size_t i = 1; i < threads; ++i) {
+            try {
+                helpers.emplace_back(work);
+            } catch (const std::system_error&) {
+                break; // This thread does the rest.
+            }
+        }
+        work();
+    }
+    if (failure) std::rethrow_exception(failure);
+}
+
 std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem::path& file,
                                                           const AudioAssetMetadata* expected, Converter convert) try {
-    std::unique_lock lock(media_mutex, std::defer_lock);
-    if (expected) lock.lock();
-    else if (!lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
+    std::unique_lock lock(import_mutex, std::defer_lock);
+    if (!expected && !lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
     auto bytes = [&] {
         try {
             return read_local_file(file, expected ? static_cast<std::size_t>(expected->bytes) : max_audio_asset_bytes);
@@ -267,7 +390,7 @@ void StagedAudioImport::release() noexcept { impl_.reset(); }
 
 std::shared_ptr<const AudioAssetContent> StagedAudioImport::admit(AssetMedia::Converter convert) try {
     if (!impl_ || !impl_->file) throw Error(ErrorCode::io, "No staged audio import is open");
-    std::unique_lock lock(media_mutex, std::defer_lock);
+    std::unique_lock lock(import_mutex, std::defer_lock);
     if (!lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
     auto bytes = impl_->file.read_all();
     const auto format = impl_->probe.format;

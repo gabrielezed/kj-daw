@@ -173,7 +173,6 @@ TrackExportResult export_tracks(const Project& source, const RenderConfig& confi
     };
     notify(ExportStage::preparing);
     const auto project = capture_project(source, options);
-    check_asset_budget(project, stop);
     auto settings = config;
     settings.production_stereo = true;
     if (options.wave.tail != WaveTail::automatic) settings.tail = options.wave.tail != WaveTail::cut;

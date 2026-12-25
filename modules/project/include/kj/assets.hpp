@@ -38,12 +38,29 @@ struct AudioAssetMetadata {
 bool valid_content_digest(std::string_view) noexcept;
 void validate_audio_asset_metadata(const AudioAssetMetadata&);
 
-// Immutable original bytes and interleaved full-rate float samples. Only the media
-// boundary constructs verified content. Snapshot copies share this allocation.
+// Memory that a recording takes once loaded: its samples and the peak cache.
+std::uint64_t audio_asset_memory(const AudioAssetMetadata&) noexcept;
+
+// What a recording's file holds besides its samples, so that the exact file can be written again from them (ADR-090).
+struct AudioAssetFile {
+    // The WAV file with an empty data chunk. The whole file when `width` is 0, because floats cannot return its samples.
+    std::vector<std::uint8_t> container;
+    std::size_t samples_at{}; // Where the samples go in the container
+    unsigned width{};         // Bytes per sample in the file
+    bool floating{};
+    std::uint8_t padding{};   // Follows a data chunk of odd size
+};
+
+// Immutable interleaved full-rate float samples of a recording, with what it takes to rebuild its original bytes.
+// Only the media boundary constructs verified content. Snapshot copies share this allocation.
 class AudioAssetContent {
 public:
     const AudioAssetMetadata& metadata() const noexcept { return metadata_; }
-    std::span<const std::uint8_t> encoded() const noexcept { return encoded_; }
+    // The original file, byte for byte. Builds a new copy at each call.
+    std::vector<std::uint8_t> encoded() const;
+    // The original file with its samples left out, to read other chunks. Files kept whole include them.
+    std::span<const std::uint8_t> container() const noexcept { return file_.container; }
+    std::uint64_t memory_bytes() const noexcept;
     std::span<const float> samples() const noexcept { return samples_; }
     std::span<const AssetWaveformBin> waveform() const noexcept { return waveform_; }
     // Exact minimum, maximum and RMS of one channel over the half-open frame range.
@@ -55,9 +72,9 @@ public:
 
 private:
     friend class AssetMedia;
-    AudioAssetContent(AudioAssetMetadata, std::vector<std::uint8_t>, std::vector<float>);
+    AudioAssetContent(AudioAssetMetadata, AudioAssetFile, std::vector<float>);
     AudioAssetMetadata metadata_;
-    std::vector<std::uint8_t> encoded_;
+    AudioAssetFile file_;
     std::vector<float> samples_;
     std::array<AssetWaveformBin, asset_waveform_bins> waveform_{};
     // peaks_[level][bin * channels + channel]

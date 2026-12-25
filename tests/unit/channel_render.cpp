@@ -5,6 +5,7 @@
 #include <kj/asset_media.hpp>
 #include <kj/channel_render.hpp>
 #include <kj/composition.hpp>
+#include <kj/memory_budget.hpp>
 #include <kj/playback.hpp>
 #include <kj/rendered_audio.hpp>
 
@@ -18,6 +19,11 @@ using Catch::Matchers::WithinAbs;
 namespace {
 constexpr unsigned rate = 8000;
 constexpr Tick beat{960}, bar{3840}; // Half a second and two seconds at 120 BPM.
+
+struct BudgetOverride {
+    explicit BudgetOverride(std::uint64_t bytes) { override_audio_memory_budget(bytes); }
+    ~BudgetOverride() { override_audio_memory_budget(0); }
+};
 
 struct Late final : RetainedProcessor {
     static constexpr std::size_t frames = 37;
@@ -277,8 +283,10 @@ TEST_CASE("RENDER-001 refuses what cannot become an asset", "[audio]") {
     const auto quiet = song.audio(std::vector<float>(800));
     CHECK_THROWS_AS(song.render({.channel = quiet.value}), Error);
 
-    // Ten minutes in stereo do not fit in the project's audio memory at 48 kHz. Refused before rendering.
+    // Ten minutes in stereo take 230 MB at 48 kHz, which must fit in the memory for recordings. Refused before rendering.
     song.edit({AddClip{empty, "Long", {}, {300 * bar.value}}});
+    CHECK_NOTHROW(channel_render_range(song.project(), {.channel = empty.value}));
+    const BudgetOverride budget(200'000'000);
     try {
         (void)channel_render_range(song.project(), {.channel = empty.value});
         FAIL("the range was accepted");

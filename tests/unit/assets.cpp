@@ -1,11 +1,16 @@
 #include <kj/api.hpp>
 #include <kj/asset_media.hpp>
+#include <kj/memory_budget.hpp>
+#include <kj/composition.hpp>
 #include <kj/persistence.hpp>
 #include <kj/playback.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "../../modules/audio/production_render.hpp"
+
 #include <array>
+#include <bit>
 #include <fstream>
 #include <future>
 #include <random>
@@ -51,6 +56,115 @@ void put(const fs::path& path, std::span<const std::uint8_t> bytes) {
     out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     out.close();
     REQUIRE(out.good());
+}
+
+void append(std::vector<std::uint8_t>& bytes, std::uint32_t value, unsigned width) {
+    for (unsigned i = 0; i < width; ++i) bytes.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
+}
+
+void append(std::vector<std::uint8_t>& bytes, std::string_view text) { bytes.insert(bytes.end(), text.begin(), text.end()); }
+
+struct WaveFile {
+    unsigned encoding{1}, channels{1}, width{2};
+    std::size_t format_bytes{16}; // Past 16 the chunk is filled with nonzero bytes.
+    std::vector<std::uint8_t> samples;
+    std::string_view before{}, after{}; // The data of a JUNK chunk before the samples and of a LIST chunk after them.
+    std::uint8_t padding{};
+
+    std::vector<std::uint8_t> bytes() const {
+        std::vector<std::uint8_t> out;
+        append(out, "RIFF"); append(out, 0, 4); append(out, "WAVE");
+        const auto chunk = [&](std::string_view name, std::string_view data) {
+            append(out, name); append(out, static_cast<std::uint32_t>(data.size()), 4); append(out, data);
+            if (data.size() % 2) out.push_back(0);
+        };
+        if (!before.empty()) chunk("JUNK", before);
+        append(out, "fmt "); append(out, static_cast<std::uint32_t>(format_bytes), 4);
+        append(out, encoding, 2); append(out, channels, 2); append(out, 48'000, 4); append(out, 48'000 * channels * width, 4);
+        append(out, channels * width, 2); append(out, 8 * width, 2);
+        out.resize(out.size() + format_bytes - 16, 0x5a);
+        append(out, "data"); append(out, static_cast<std::uint32_t>(samples.size()), 4);
+        out.insert(out.end(), samples.begin(), samples.end());
+        if (samples.size() % 2) out.push_back(padding);
+        if (!after.empty()) chunk("LIST", after);
+        const auto size = out.size() - 8;
+        for (unsigned i = 0; i < 4; ++i) out[4 + i] = static_cast<std::uint8_t>(size >> (8 * i));
+        return out;
+    }
+};
+
+struct BudgetOverride {
+    explicit BudgetOverride(std::uint64_t bytes) { override_audio_memory_budget(bytes); }
+    ~BudgetOverride() { override_audio_memory_budget(0); }
+};
+
+TEST_CASE("Both SHA-256 implementations agree on every length around a block", "[unit][assets]") {
+    std::mt19937 random(7);
+    std::vector<std::uint8_t> bytes(100'003);
+    for (auto& byte : bytes) byte = static_cast<std::uint8_t>(random());
+    for (std::size_t size = 0; size <= 200; ++size) {
+        CAPTURE(size);
+        REQUIRE(sha256(std::span(bytes).first(size)) == sha256_portable(std::span(bytes).first(size)));
+    }
+    CHECK(sha256(bytes) == sha256_portable(bytes));
+}
+
+TEST_CASE("A recording keeps its samples once and still returns its exact file", "[unit][assets]") {
+    TestDirectory dir;
+    const auto source = dir.path / "input.wav";
+    const auto check = [&](const WaveFile& file, bool once) {
+        const auto bytes = file.bytes();
+        put(source, bytes);
+        const auto content = AssetMedia::import(source);
+        CHECK(content->encoded() == bytes);
+        CHECK((content->container().size() < file.samples.size()) == once);
+        CHECK(content->memory_bytes() >= content->samples().size_bytes());
+        CHECK(content->memory_bytes() <= audio_asset_memory(content->metadata()) + (once ? 256 : bytes.size()));
+    };
+    // Every value of 8, 16 and 24 bits.
+    WaveFile every;
+    for (unsigned width = 1; width <= 3; ++width) {
+        CAPTURE(width);
+        every.width = width;
+        every.samples.clear();
+        const auto count = std::uint32_t{1} << (8 * width);
+        every.samples.reserve(std::size_t{count} * width);
+        for (std::uint32_t value = 0; value < count; ++value) append(every.samples, value, width);
+        check(every, true);
+    }
+    std::mt19937 random(11);
+    WaveFile floats{.encoding = 3, .channels = 2, .width = 4, .samples = {}};
+    for (int i = 0; i < 4096; ++i) append(floats.samples, std::bit_cast<std::uint32_t>(static_cast<float>(random()) / 1e9f - 2.0f), 4);
+    append(floats.samples, 0x80000000u, 4); // Negative zero.
+    append(floats.samples, 1, 4);           // The smallest subnormal number.
+    check(floats, true);
+    // Floats cannot return 32-bit integers, so the whole file stays.
+    WaveFile integers{.width = 4, .samples = {}};
+    for (int i = 0; i < 4096; ++i) append(integers.samples, static_cast<std::uint32_t>(random()), 4);
+    check(integers, false);
+    // Other chunks, and a padding byte that is not zero after an odd number of bytes.
+    WaveFile odd{.width = 3, .samples = std::vector<std::uint8_t>(3 * 1001, 0x81), .before = "recorder", .after = "take one", .padding = 0x7f};
+    check(odd, true);
+}
+
+TEST_CASE("Format chunks of PCM and float files may carry more bytes than they need", "[unit][assets]") {
+    TestDirectory dir;
+    const auto source = dir.path / "input.wav";
+    for (const auto width : {2u, 3u, 4u})
+        for (const std::size_t size : {16, 18, 40}) {
+            CAPTURE(width, size);
+            WaveFile file{.encoding = width == 4 ? 3u : 1u, .width = width, .format_bytes = size, .samples = {}};
+            for (int i = 0; i < 64; ++i)
+                append(file.samples, width == 4 ? std::bit_cast<std::uint32_t>(static_cast<float>(i) / 64) : static_cast<std::uint32_t>(i) << (8 * width - 7), width);
+            const auto bytes = file.bytes();
+            put(source, bytes);
+            const auto content = AssetMedia::import(source);
+            CHECK(content->encoded() == bytes);
+            for (int i = 0; i < 64; ++i) REQUIRE(content->samples()[static_cast<std::size_t>(i)] == static_cast<float>(i) / 64);
+        }
+    WaveFile extensible{.encoding = 0xfffe, .format_bytes = 40, .samples = {0, 0}};
+    put(source, extensible.bytes());
+    CHECK_THROWS_AS(AssetMedia::import(source), Error); // Its extra bytes have a meaning, and these are not valid.
 }
 
 TEST_CASE("PCM decoding and SHA-256 are checked against known values", "[unit][assets]") {
@@ -226,6 +340,64 @@ TEST_CASE("Asset snapshots survive undo, duplicate names, first save and portabl
     std::ostringstream page;
     write_asset_page(page, committed.state, {}, 1);
     CHECK(page.str().find("\"nextAfter\":1") != std::string::npos);
+}
+
+TEST_CASE("A session over the memory budget opens in part and says what it needs", "[persistence][assets]") {
+    TestDirectory dir;
+    const auto source = dir.path / "input.wav", file = dir.path / "first.kj";
+    constexpr int recordings = 12;
+    constexpr std::uint32_t frames = 48'000;
+    std::vector<std::vector<std::uint8_t>> originals;
+    {
+        Session session(Project{"Large", 120'000, 1, {}});
+        for (int i = 0; i < recordings; ++i) {
+            WaveFile wave_file{.width = 3, .samples = {}};
+            for (std::uint32_t frame = 0; frame < frames; ++frame) append(wave_file.samples, frame * static_cast<std::uint32_t>(i + 1), 3);
+            originals.push_back(wave_file.bytes());
+            put(source, originals.back());
+            const Command commands[]{AdmitAudioAsset{"Take " + std::to_string(i), AssetMedia::import(source)}};
+            session.commit(session.snapshot().revision, commands);
+        }
+        const auto last = session.snapshot().project->assets.back().id;
+        const Command track[]{AddTrack{"Voice"}};
+        const auto voice = TrackId{session.commit(session.snapshot().revision, track).created.front()};
+        const Command region[]{AddAudioRegion{voice, last, {}, 0, frames}};
+        session.commit(session.snapshot().revision, region);
+        save_project(file, *session.snapshot().project);
+    }
+    // Loaded by several threads, each recording is the right one.
+    {
+        const auto project = load_project(file);
+        REQUIRE(project.assets.size() == recordings);
+        for (std::size_t i = 0; i < recordings; ++i) {
+            REQUIRE(project.assets[i].content);
+            CHECK(project.assets[i].content->encoded() == originals[i]);
+        }
+    }
+    const auto one = audio_asset_memory(load_project(file).assets.front().metadata);
+    const BudgetOverride budget(5 * one);
+    const auto project = load_project(file);
+    for (std::size_t i = 0; i < recordings; ++i)
+        CHECK(project.assets[i].availability() == (i < 5 ? AssetAvailability::available : AssetAvailability::resource_limit));
+    RenderConfig config;
+    config.sample_rate = 48'000;
+    try {
+        (void)prepare_production_render(project, config, make_application_devices(), false, {});
+        FAIL("The export left out a recording");
+    } catch (const Error& error) {
+        CHECK(error.code == ErrorCode::limit);
+        CHECK(std::string(error.what()).find("need " + memory_text(recordings * one) + " of memory and " + memory_text(5 * one)) != std::string::npos);
+    }
+    // The five that loaded fill the budget, also for an import.
+    originals.back()[100] ^= 1;
+    put(source, originals.back());
+    try {
+        (void)AssetMedia::import(source);
+        FAIL("The import fit");
+    } catch (const Error& error) {
+        CHECK(error.code == ErrorCode::limit);
+        CHECK(std::string(error.what()).find("of the " + memory_text(5 * one) + " for recordings") != std::string::npos);
+    }
 }
 
 void add_resource_probe(const float& value, const void*, std::uint64_t, std::span<float> output) noexcept {

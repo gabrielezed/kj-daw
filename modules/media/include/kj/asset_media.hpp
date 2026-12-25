@@ -6,8 +6,16 @@
 
 namespace kj {
 
-inline constexpr std::size_t retained_audio_asset_bytes = max_audio_asset_bytes;
 std::string sha256(std::span<const std::uint8_t>);
+// The same digest without processor instructions, to check them against.
+std::string sha256_portable(std::span<const std::uint8_t>);
+
+// One recording to load, and what came of it.
+struct AssetLoad {
+    const AudioAssetMetadata* metadata;
+    std::shared_ptr<const AudioAssetContent> content{};
+    AssetAvailability issue{AssetAvailability::missing};
+};
 
 class AssetMedia {
 public:
@@ -18,6 +26,8 @@ public:
     static std::shared_ptr<const AudioAssetContent> import_converted(const std::filesystem::path&, Converter);
     static std::shared_ptr<const AudioAssetContent> load(const std::filesystem::path&,
                                                         const AudioAssetMetadata&);
+    // Loads distinct recordings from the first folder that has them, a few at a time. Leaves the failures in the entries.
+    static void load_all(std::span<AssetLoad>, std::span<const std::filesystem::path> folders);
     // Encodes rendered interleaved samples as a 32-bit float WAV asset, for example glued items.
     static std::shared_ptr<const AudioAssetContent> create(unsigned rate, unsigned channels, std::span<const float> interleaved);
 private:
