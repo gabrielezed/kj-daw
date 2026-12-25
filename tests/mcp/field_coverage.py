@@ -16,7 +16,7 @@ EXEMPT = {
 }
 
 PAGED = ("assets", "tempos", "meters", "sources", "resources", "routing", "patterns", "pattern_placements", "automation",
-         "markers")
+         "markers", "relations")
 
 
 async def collect(tool, base, status):
@@ -59,7 +59,7 @@ def compare(text, reads):
     assets, tempos, meters = by_id(reads["assets"]), by_id(reads["tempos"]), by_id(reads["meters"])
     sources, resources, patterns = by_id(reads["sources"]), by_id(reads["resources"]), by_id(reads["patterns"])
     channels = {(row["kind"], str(row["id"])): row for row in reads["routing"]}
-    placements, markers = by_id(reads["pattern_placements"]), by_id(reads["markers"])
+    placements, markers, relations = by_id(reads["pattern_placements"]), by_id(reads["markers"]), by_id(reads["relations"])
     lanes = {(str(row["channelId"]), str(row["slotId"]), row["parameter"]): row for row in reads["automation"]}
     counts = {}
 
@@ -106,6 +106,12 @@ def compare(text, reads):
             check(where + " name", fields[1], row.get("name"))
             check(where + " start", int(fields[2]), row.get("start"))
             check(where + " length", int(fields[3]), row.get("length"))
+        elif record == "relation" and arity(fields, 7, record):
+            row = relations.get(fields[0], {})
+            for key, value in zip(("kind", "from", "to", "state", "author", "note"), fields[1:]):
+                check(f"{where} {key}", value, row.get(key))
+        elif record == "role" and arity(fields, 1, record):
+            check(where, fields[0], resources.get(channel[1], {}).get("role"))
         elif record == "source" and arity(fields, 3, record):
             source = fields[0]
             row = sources.get(source, {})
@@ -222,13 +228,13 @@ def compare(text, reads):
             check(where + " start", int(fields[2]), row.get("start"))
         elif record == "end":
             break
-        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "source", "note", "control", "track",
+        elif record not in ("project", "assets", "audio-asset", "tempo", "meter", "marker", "relation", "role", "source", "note", "control", "track",
                             "parameter", "audio-binding", "lane", "region", "route", "send", "insert", "insert-device",
                             "clip", "automation", "point", "group", "master", "pattern", "pattern-lane",
                             "pattern-placement"):
             problems.append(f"persistent record {record!r} has no public-read mapping")
     # Every stored entity is read, and the reads hold no entity the file lacks.
-    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("source", sources),
+    for record, rows in (("audio-asset", assets), ("tempo", tempos), ("meter", meters), ("marker", markers), ("relation", relations), ("source", sources),
                          ("track", resources), ("pattern", patterns), ("pattern-placement", placements)):
         if counts.get(record, 0) != len(rows):
             problems.append(f"{counts.get(record, 0)} {record} records but {len(rows)} public rows")

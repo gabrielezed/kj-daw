@@ -142,7 +142,7 @@ TEST_CASE("MIX-010 files, descriptions, comparison and combination keep the pola
     std::istringstream again(stored(inverted));
     CHECK(read_project(again) == inverted);
     auto older = stored(inverted);
-    older.replace(older.find("KJ-PROJECT 27"), 13, "KJ-PROJECT 26");
+    older.replace(older.find("KJ-PROJECT 28"), 13, "KJ-PROJECT 26");
     std::istringstream refused(older);
     CHECK_THROWS_AS(read_project(refused), Error);
 

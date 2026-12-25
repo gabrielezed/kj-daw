@@ -109,13 +109,13 @@ public:
         // updates lane-owned sources before source diffs are evaluated.
         static constexpr std::array forward_kinds{
             "asset", "tempo", "meter", "marker", "project", "group", "track", "send", "insert", "pattern", "source", "note", "control", "clip",
-            "audioItem", "patternLane", "patternPlacement", "automation"};
+            "audioItem", "patternLane", "patternPlacement", "automation", "relation"};
         for (const auto* kind : forward_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, false);
         // Phase 2: removals, contents before containers, so referencing clips/items/lanes and tracks are
         // removed before their sources, assets or groups.
         static constexpr std::array reverse_kinds{
-            "automation", "patternPlacement", "patternLane", "pattern", "audioItem", "clip", "note", "control",
+            "relation", "automation", "patternPlacement", "patternLane", "pattern", "audioItem", "clip", "note", "control",
             "insert", "send", "track", "group", "source", "marker", "meter", "tempo", "asset", "project"};
         for (const auto* kind : reverse_kinds)
             for (const auto& key : keys(kind)) entity(kind, key, true);
@@ -557,7 +557,7 @@ private:
         static const std::map<std::string, std::pair<std::string, std::string>> removals{
             {"asset", {"assets.remove", "asset"}},
             {"tempo", {"tempo.remove-point", "point"}}, {"meter", {"meter.remove-point", "point"}},
-            {"marker", {"markers.remove", "marker"}},
+            {"marker", {"markers.remove", "marker"}}, {"relation", {"relations.remove", "relation"}},
             {"group", {"groups.remove", "group"}},
             {"track", {"tracks.remove", "track"}}, {"source", {"sources.remove", "source"}},
             {"note", {"midi.remove-note", "note"}}, {"clip", {"clips.remove", "clip"}},
@@ -593,7 +593,8 @@ private:
                 (kind == "group" && kind_of(key) == "track" && at(ours_, key, "output") == id) ||
                 (kind == "group" && kind_of(key) == "send" && key.ends_with("/send:" + id)) ||
                 ((kind == "track" || kind == "group") && kind_of(key) == "insert" && at(ours_, key, "key") == id) ||
-                (kind == "track" && kind_of(key) == "insert" && at(ours_, key, "notes") == id);
+                (kind == "track" && kind_of(key) == "insert" && at(ours_, key, "notes") == id) ||
+                (kind == "track" && kind_of(key) == "relation" && (at(ours_, key, "from") == id || at(ours_, key, "to") == id));
             if (inside && differs_from_base(key, fields)) return key;
         }
         return std::nullopt;
@@ -651,6 +652,12 @@ private:
             if (const auto r = step(key, "meter.add-point", {number("start", get("start")), number("numerator", get("numerator")),
                                                              number("denominator", get("denominator"))});
                 r && !r->created_timing.empty()) created(key, "meter", r->created_timing.front());
+        } else if (kind == "relation") {
+            const auto from = mapped("track", get("from")), to = mapped("track", get("to"));
+            if (!from || !to) return issue(key, "", "A track of the relation is not in ours");
+            if (const auto r = step(key, "relations.add", {text("kind", get("kind")), number("from", *from), number("to", *to),
+                                                           text("state", get("state")), text("author", get("author")), text("note", get("note"))});
+                r && !r->created.empty()) created(key, "relation", r->created.front());
         } else if (kind == "marker") {
             if (const auto r = step(key, "markers.add", {text("name", get("name")), number("start", get("start")),
                                                          number("length", get("length"))});
@@ -1022,6 +1029,9 @@ private:
                 step(key, "meter.edit-point", {number("point", *id), number("numerator", value("numerator")),
                                                number("denominator", value("denominator"))});
             if (use({"start"})) step(key, "meter.move-point", {number("point", *id), number("start", value("start"))});
+        } else if (kind == "relation") {
+            if (use({"state"})) step(key, "relations.set-state", {number("relation", *id), text("state", value("state"))});
+            if (use({"note"})) step(key, "relations.set-note", {number("relation", *id), text("note", value("note"))});
         } else if (kind == "marker") {
             if (use({"name"})) step(key, "markers.rename", {number("marker", *id), text("name", value("name"))});
             if (use({"start"})) step(key, "markers.move", {number("marker", *id), number("start", value("start"))});
@@ -1034,6 +1044,7 @@ private:
             if (use({"gain"})) step(key, "tracks.set-gain", {number("track", *id), number("gain", value("gain"))});
             if (use({"pan"})) step(key, "tracks.set-pan", {number("track", *id), number("pan", value("pan"))});
             if (use({"mute"})) step(key, "tracks.set-mute", {number("track", *id), flag("mute", value("mute"))});
+            if (use({"role"})) step(key, "tracks.set-role", {number("track", *id), text("role", value("role"))});
             if (use({"inverted"})) step(key, "tracks.set-polarity", {number("track", *id), flag("inverted", value("inverted"))});
             bool use_output = false;
             if (use({"parent"})) {

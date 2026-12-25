@@ -31,6 +31,7 @@ The [persistence specification](../specifications/07-persistence-and-assets.md) 
 | Format 25 | Format 24 with an optional `NOTES_TRACK_ID` after the key of an `insert` record whose effect is played by the notes of another track ([ADR-089](../decisions/0089-notes-for-effects.md)). An effect without a key then writes `0 0` for it. [Golden file of format 24](../../tests/fixtures/lantern-crossing-v24.kj) |
 | Format 26 | The records of format 25. The `OUTPUT` of a `route` record may also be the ID of the parent of the track ([ADR-091](../decisions/0091-a-parent-track-carries-its-children.md)). Migration changes no output. |
 | Format 27 | Format 26 with an optional `INVERTED` flag at the end of a `track` record, written as `1` for a track that inverts its polarity ([ADR-092](../decisions/0092-track-polarity.md)) |
+| Format 28 | Format 27 with `relation ID KIND FROM TO STATE AUTHOR "NOTE"` records after the markers, and an optional `role NAME` record after the bindings of a track ([ADR-093](../decisions/0093-roles-and-relations.md)) |
 
 Formats 1–7 load with master output, no send, no inserts and no groups. IDs share the project watermark. Values are signed descriptor integers. Absent effects retain type, value, ID, bypass and relative order. Installed active effects must prepare successfully before replacing a Session. [ADR-024](../decisions/0024-serial-routing.md)
 

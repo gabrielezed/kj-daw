@@ -134,7 +134,7 @@ public:
         for (const auto& group : groups)
             check_fields(*group.json, group.path, {"as", "id", "name", "gain", "inserts", "automation", "remove"});
         for (const auto& track : tracks)
-            check_fields(*track.json, track.path, {"as", "id", "name", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
+            check_fields(*track.json, track.path, {"as", "id", "name", "role", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
                                                    "instrument", "inserts", "automation", "remove"});
         // Names and existing entities first, so that entries may refer to each other in any order.
         for (auto& group : groups) find_channel(group, true);
@@ -335,6 +335,7 @@ private:
         const auto target = entity_field("track", track.id);
         const auto place = [&](std::string_view name) { return member(track.path, name); };
         if (const auto* label = track.find("name")) step(track.path, "tracks.rename", {target, text_field("name", string(*label, place("name")))});
+        if (const auto* role = track.find("role")) step(track.path, "tracks.set-role", {target, text_field("role", string(*role, place("role")))});
         if (const auto* parent = track.find("parent"))
             step(track.path, "tracks.set-parent", {target, entity_field("parent", parent->kind == Kind::null ? 0 :
                 refer(*parent, place("parent"), project().tracks))});

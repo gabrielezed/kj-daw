@@ -62,7 +62,7 @@ inline var tick_value(Tick value) { return static_cast<juce::int64>(value.value)
 
 enum Method {
     hello, request_access, request_scopes, permissions, describe, discover, discover_timing, discover_production, discover_devices,
-    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list,
+    discover_assets, discover_patterns, discover_routing, disconnect, tracks, clips, notes, sources, source_notes, source_controls, tempos, meters, markers_list, relations_list, connections_list,
     production_tracks, device_tracks, asset_list, resource_tracks, routing_list, patterns_list, lanes_list, placements_list, ordinary_clips, plugins_list, automation_list,
     timing_position, device_describe, device_query, device_values, device_match, presets_list, selection, changes, plan_document, preview, commit, apply_document, undo, redo, history_discover, history_invoke, history_snapshot,
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
@@ -122,6 +122,8 @@ inline constexpr struct MethodInfo {
     {"tempo.list", "project.read", "revision offset limit", "tempos"},
     {"meter.list", "project.read", "revision offset limit", "meters"},
     {"markers.list", "project.read", "revision offset limit", "markers"},
+    {"relations.list", "project.read", "revision offset limit", "relations"},
+    {"tracks.connections", "project.read", "revision trackId offset limit", "connections"},
     {"production.tracks", "project.read", "revision offset limit", "production"},
     {"devices.tracks", "project.read", "revision offset limit", "devices"},
     {"assets.list", "project.read", "revision offset limit", "assets"},
@@ -303,7 +305,7 @@ inline juce::Array<var> method_fields(Method method) {
     const auto revision = field("revision", "revision");
     const auto offset = field("offset", "offset"), limit = field("limit", "limit");
     if ((method >= tracks && method <= automation_list) || method == transport_meters) {
-        const char* parent = method == clips || method == ordinary_clips ? "trackId" : method == notes ? "clipId" :
+        const char* parent = method == clips || method == ordinary_clips || method == connections_list ? "trackId" : method == notes ? "clipId" :
             method == source_notes || method == source_controls ? "sourceId" : method == lanes_list ? "patternId" : nullptr;
         if (parent) return {revision, field(parent, "id"), offset, limit};
         // #98: an optional trailing channel (track, group or 0 for the master) narrows the automation page.

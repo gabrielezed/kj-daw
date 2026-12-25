@@ -180,6 +180,13 @@ const Pattern* find_pattern(const Project& project, PatternId id) {
     return found == project.patterns.end() || found->id != id ? nullptr : &*found;
 }
 
+const Relation* find_relation(const Project& project, RelationKind kind, TrackId a, TrackId b) {
+    const auto found = std::ranges::find_if(project.relations, [&](const Relation& relation) {
+        return relation.kind == kind && ((relation.from == a && relation.to == b) || (relation.from == b && relation.to == a));
+    });
+    return found == project.relations.end() ? nullptr : &*found;
+}
+
 const Marker& find_section(const Project& project, std::string_view name) {
     const auto quoted = '"' + std::string(name) + '"';
     const auto found = std::ranges::find(project.markers, name, &Marker::name);
@@ -530,6 +537,19 @@ void validate(const Project& project) {
         require(!prior_marker || std::tie(prior_marker->start, prior_marker->id) < std::tie(marker.start, marker.id),
                 "Markers must be ordered by start");
         prior_marker = &marker;
+    }
+    if (project.relations.size() > max_relations) throw Error(ErrorCode::limit, "Too many relations");
+    const Relation* prior_relation{};
+    std::set<std::tuple<RelationKind, TrackId, TrackId>> related;
+    for (const auto& relation : project.relations) {
+        check_id(relation.id);
+        require(track_ids.contains(relation.from.value) && track_ids.contains(relation.to.value), "A relation needs two tracks of the project");
+        require(relation.from != relation.to, "A track cannot relate to itself");
+        require(relation.note.empty() || valid_name(relation.note), "Invalid relation note");
+        require(related.emplace(relation.kind, std::min(relation.from, relation.to), std::max(relation.from, relation.to)).second,
+                "Two tracks have one relation of each kind");
+        require(!prior_relation || prior_relation->id < relation.id, "Relations must be ordered by ID");
+        prior_relation = &relation;
     }
 }
 

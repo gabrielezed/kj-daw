@@ -481,6 +481,20 @@ constexpr std::array operations{
     operation<[](Input& r) { return ResizeMarker{entity<MarkerId>(r), tick(r)}; }>(
         "markers.resize", "marker:markerId length:tick"),
     operation<[](Input& r) { return RemoveMarker{entity<MarkerId>(r)}; }>("markers.remove", "marker:markerId"),
+    operation<[](Input& r) { return SetTrackRole{entity<TrackId>(r), item_named<TrackRole>(track_roles, r.name())}; }>(
+        "tracks.set-role", "track:trackId role:string"),
+    operation<[](Input& r) {
+        const auto kind = item_named<RelationKind>(relation_kinds, r.name());
+        const auto from = entity<TrackId>(r), to = entity<TrackId>(r);
+        const auto state = item_named<RelationState>(relation_states, r.name());
+        const auto author = item_named<RelationAuthor>(relation_authors, r.name());
+        return AddRelation{kind, from, to, state, author, r.name()};
+    }>("relations.add", "kind:string from:trackId to:trackId state:string author:string note:string", "relation"),
+    operation<[](Input& r) { return SetRelationState{entity<RelationId>(r), item_named<RelationState>(relation_states, r.name())}; }>(
+        "relations.set-state", "relation:relationId state:string"),
+    operation<[](Input& r) { return SetRelationNote{entity<RelationId>(r), r.name()}; }>(
+        "relations.set-note", "relation:relationId note:string"),
+    operation<[](Input& r) { return RemoveRelation{entity<RelationId>(r)}; }>("relations.remove", "relation:relationId"),
 };
 static_assert([] {
     // Local media handles and editor-owned opaque checkpoints have no wire decoders.
@@ -497,6 +511,13 @@ static_assert([] {
             if (operations[i].name == operations[j].name || operations[i].kind == operations[j].kind) return false;
     return true;
 }());
+
+std::span<const std::string_view> field_choices(std::string_view operation, std::string_view key) {
+    if (operation == "tracks.set-role" && key == "role") return track_roles;
+    if (!operation.starts_with("relations.")) return {};
+    return key == "kind" ? std::span<const std::string_view>(relation_kinds) : key == "state" ? std::span<const std::string_view>(relation_states)
+         : key == "author" ? std::span<const std::string_view>(relation_authors) : std::span<const std::string_view>{};
+}
 
 void write_fields(std::ostream& out, std::string_view input, std::string_view operation_name) {
     out << '[';
@@ -563,6 +584,13 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
             out << ",\"encoding\":\"comma-separated IDs\",\"minItems\":1,\"maxItems\":" << max_batch;
         } else if (type == "digest") {
             out << ",\"pattern\":\"^[0-9a-f]{64}$\",\"query\":\"presets.list\"";
+        } else if (const auto choices = field_choices(operation_name, key); !choices.empty()) {
+            out << ",\"choices\":[";
+            for (std::size_t i = 0; i < choices.size(); ++i) out << (i ? "," : "") << '"' << choices[i] << '"';
+            out << ']';
+            if (operation_name == "relations.add" && key == "kind")
+                out << ",\"meaning\":\"alternative: takes to choose between. double: the same part played again. same-source: recorded from the same "
+                       "performance. bleed: the sound of from is heard in to\"";
         } else if (type == "string") {
             out << ",\"maxUtf8Bytes\":"
                 << (key == "arguments" ? 160 : operation_name.starts_with("devices.") || operation_name.starts_with("inserts.") ? 96 : 160);
@@ -899,7 +927,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.set-polarity" || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.set-polarity" || op.name == "tracks.set-role" || op.name.starts_with("relations.") || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||
@@ -941,7 +969,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
     }
     stream << ",\"queries\":[\"project.snapshot\"";
     if (assets) stream << ",\"assets.list\",\"resources.tracks\"";
-    if (routing) stream << ",\"routing.list\",\"markers.list\"";
+    if (routing) stream << ",\"routing.list\",\"markers.list\",\"relations.list\",\"tracks.connections\"";
     if (patterns)
         stream << ",\"patterns.list\",\"pattern-lanes.list\",\"pattern-placements.list\",\"clips.list-ordinary\"";
     stream << "],"

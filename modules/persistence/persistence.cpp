@@ -259,6 +259,20 @@ Project read_records(std::istream& stream, unsigned format) {
             if (project.markers.size() == max_markers) throw Error(ErrorCode::limit, "Too many markers");
             project.markers.push_back({{record.integer<std::uint64_t>()}, record.name(),
                                        {record.integer<std::int64_t>()}, {record.integer<std::int64_t>()}});
+        } else if (format >= 28 && kind == "relation" && !source && !track) {
+            // Format 28 writes what is known about pairs of tracks between the sections and the sources.
+            if (project.relations.size() == max_relations) throw Error(ErrorCode::limit, "Too many relations");
+            Relation relation;
+            relation.id = {record.integer<std::uint64_t>()};
+            relation.kind = item_named<RelationKind>(relation_kinds, record.word());
+            relation.from = {record.integer<std::uint64_t>()};
+            relation.to = {record.integer<std::uint64_t>()};
+            relation.state = item_named<RelationState>(relation_states, record.word());
+            relation.author = item_named<RelationAuthor>(relation_authors, record.word());
+            relation.note = record.name();
+            project.relations.push_back(std::move(relation));
+        } else if (format >= 28 && kind == "role" && track && track->clips.empty()) {
+            track->role = item_named<TrackRole>(track_roles, record.word());
         } else if (format >= 2 && kind == "source" && !track) {
             project.sources.push_back({{record.integer<std::uint64_t>()}, record.name(),
                                        {record.integer<std::int64_t>()}, {}});
@@ -376,6 +390,12 @@ void write_project(std::ostream& stream, const Project& project) {
             line << "marker " << marker.id.value << ' ' << std::quoted(marker.name) << ' ' << marker.start.value
                  << ' ' << marker.length.value << '\n';
         });
+    for (const auto& relation : project.relations)
+        emit([&](auto& line) {
+            line << "relation " << relation.id.value << ' ' << relation_kinds[static_cast<std::size_t>(relation.kind)] << ' '
+                 << relation.from.value << ' ' << relation.to.value << ' ' << relation_states[static_cast<std::size_t>(relation.state)] << ' '
+                 << relation_authors[static_cast<std::size_t>(relation.author)] << ' ' << std::quoted(relation.note) << '\n';
+        });
     const auto curve_points = [&](const std::vector<AutomationPoint>& points) {
         for (const auto& point : points)
             emit([&](auto& line) {
@@ -438,6 +458,8 @@ void write_project(std::ostream& stream, const Project& project) {
         device_body(device);
         for (const auto& binding : device.audio_bindings)
             emit([&](auto& line) { line << "audio-binding " << binding.id << ' ' << binding.asset.value << '\n'; });
+        if (track.role != TrackRole::none)
+            emit([&](auto& line) { line << "role " << track_roles[static_cast<std::size_t>(track.role)] << '\n'; });
         if (track.parent.value)
             emit([&](auto& line) { line << "lane " << track.parent.value << '\n'; });
         for (const auto& region : track.regions)

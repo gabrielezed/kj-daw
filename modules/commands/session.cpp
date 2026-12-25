@@ -332,6 +332,19 @@ struct Apply {
     void operator()(const MoveMarker& cmd) { get(project.markers, cmd.marker).start = cmd.start; }
     void operator()(const ResizeMarker& cmd) { get(project.markers, cmd.marker).length = cmd.length; }
     void operator()(const RemoveMarker& cmd) { erase(project.markers, cmd.marker); }
+    void operator()(const SetTrackRole& cmd) { get(project.tracks, cmd.track).role = cmd.role; }
+    void operator()(const AddRelation& cmd) {
+        for (const auto track : {cmd.from, cmd.to}) static_cast<void>(get(project.tracks, track));
+        if (cmd.from == cmd.to) throw Error(ErrorCode::invalid, "A track cannot relate to itself");
+        // It says what is already known, a rejected relation included, so that an agent does not propose it again.
+        if (const auto* known = find_relation(project, cmd.kind, cmd.from, cmd.to))
+            throw Error(ErrorCode::invalid, "These tracks already have this relation: " + std::to_string(known->id.value) + ", " +
+                        std::string(relation_states[static_cast<std::size_t>(known->state)]) + ". Change its state or remove it");
+        project.relations.push_back({{allocate()}, cmd.kind, cmd.from, cmd.to, cmd.state, cmd.author, cmd.note});
+    }
+    void operator()(const SetRelationState& cmd) { get(project.relations, cmd.relation).state = cmd.state; }
+    void operator()(const SetRelationNote& cmd) { get(project.relations, cmd.relation).note = cmd.note; }
+    void operator()(const RemoveRelation& cmd) { erase(project.relations, cmd.relation); }
     void operator()(const AddTrack& cmd) {
         auto instrument = devices.default_type().empty() ? DeviceState{} : devices.defaults(devices.default_type());
         project.tracks.push_back({{allocate()}, cmd.name, {}, std::move(instrument)});
@@ -1206,6 +1219,7 @@ struct Apply {
     void operator()(const RemoveTrack& cmd) {
         erase(project.tracks, cmd.track);
         release_key(cmd.track.value);
+        std::erase_if(project.relations, [&](const Relation& relation) { return relation.from == cmd.track || relation.to == cmd.track; });
     }
     void operator()(const AddClip& cmd) {
         auto& target = get(project.tracks, cmd.track).clips;
@@ -1397,7 +1411,7 @@ std::size_t estimated_bytes(const Project& project) {
     };
     std::size_t bytes = sizeof(Project) + lanes(project.master_automation) + chain(project.master_inserts) +
         project.assets.size() * sizeof(AudioAsset) + project.pattern_placements.size() * sizeof(PatternPlacement) +
-        project.markers.size() * sizeof(Marker);
+        project.markers.size() * sizeof(Marker) + project.relations.size() * sizeof(Relation);
     for (const auto& source : project.sources) {
         bytes += sizeof(MidiSource) + source.notes.size() * sizeof(Note);
         for (const auto& lane : source.controls) bytes += sizeof(ControlLane) + lane.points.size() * sizeof(AutomationPoint);

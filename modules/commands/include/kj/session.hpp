@@ -27,6 +27,11 @@ struct RenameMarker { MarkerId marker; std::string name; };
 struct MoveMarker { MarkerId marker; Tick start; };
 struct ResizeMarker { MarkerId marker; Tick length; };
 struct RemoveMarker { MarkerId marker; };
+struct SetTrackRole { TrackId track; TrackRole role; };
+struct AddRelation { RelationKind kind; TrackId from, to; RelationState state; RelationAuthor author; std::string note; };
+struct SetRelationState { RelationId relation; RelationState state; };
+struct SetRelationNote { RelationId relation; std::string note; };
+struct RemoveRelation { RelationId relation; };
 struct AddTrack { std::string name; };
 struct AddChildTrack { TrackId parent; std::string name; };
 struct SetTrackParent { TrackId track, parent; };
@@ -236,7 +241,8 @@ using Command = std::variant<SetTempo, AddTrack, AddChildTrack, SetTrackParent, 
                              ReplaceAutomationRange, RemoveAutomationRange, RepeatAutomationRange, SetSourceControl, ReplaceSourceControlRange, SetRegionFades, SetRegionProperties, SetRegionTimePitch, SetRegionSpeed,
                              SetRegionGroup, SetTakeGain, AddTake, SelectTake, RemoveTake, GlueAudioRegions,
                              InvokeDeviceOperation, InvokeInsertOperation, ApplyDevicePreset, ApplyInsertPreset,
-                             AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker>;
+                             AddMarker, RenameMarker, MoveMarker, ResizeMarker, RemoveMarker,
+                             SetTrackRole, AddRelation, SetRelationState, SetRelationNote, RemoveRelation>;
 using Revision = std::uint64_t;
 
 inline constexpr std::size_t max_batch = 1024;

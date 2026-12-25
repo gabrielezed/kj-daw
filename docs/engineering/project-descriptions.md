@@ -34,7 +34,7 @@ A description states how the mix should be. KJ finds the fewest operations that 
 | Entry | Fields |
 | --- | --- |
 | Group | `as`, `id`, `name`, `gain`, `inserts`, `automation`, `remove` |
-| Track | the same, and `parent`, `pan`, `mute`, `solo`, `inverted`, `output`, `sends` (`to`, `gain`, `pre`, `enabled`, `remove`) or `send` (`to`, `gain`), `instrument` (`type`, `audio`, `parameters`) |
+| Track | the same, and `parent`, `pan`, `mute`, `solo`, `inverted`, `role`, `output`, `sends` (`to`, `gain`, `pre`, `enabled`, `remove`) or `send` (`to`, `gain`), `instrument` (`type`, `audio`, `parameters`) |
 | Master | `gain`, `inserts`, `automation` |
 | Insert | `as`, `id`, `type`, `value`, `bypass`, `parameters`, `key` (`source`, `pre`), `notes` (a track, or `null` for the own one), `remove` |
 | Automation lane | `insert`, `parameter`, `points` with `tick`, `value` and optional `curve` |

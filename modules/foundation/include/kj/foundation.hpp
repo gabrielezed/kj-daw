@@ -48,6 +48,7 @@ using PatternId = Id<struct PatternTag>;
 using PatternLaneId = Id<struct PatternLaneTag>;
 using PatternPlacementId = Id<struct PatternPlacementTag>;
 using MarkerId = Id<struct MarkerTag>;
+using RelationId = Id<struct RelationTag>;
 using AudioRegionId = Id<struct AudioRegionTag>;
 
 struct Tick {

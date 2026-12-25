@@ -122,6 +122,7 @@ struct Fixture {
         name("lane2", "pattern-lanes.add {pattern} {other} \"Lane 2\" 0");
         name("placement", "pattern-placements.add {pattern} 0");
         name("marker", "markers.add \"Verse\" 0 960");
+        name("relation", "relations.add \"double\" {track} {other} \"proposed\" \"agent\" \"\"");
         ids["tempo"] = std::to_string(run("tempo.add-point 3840 90000").created_timing.front());
         ids["meter"] = std::to_string(run("meter.add-point 7680 3 4").created_timing.front());
         run("automation.set {track} 0 \"gain\" 0:0,480:-600");
@@ -258,6 +259,11 @@ inline const std::map<std::string, std::string> samples{
     {"markers.move", "{marker} 960"},
     {"markers.resize", "{marker} 480"},
     {"markers.remove", "{marker}"},
+    {"tracks.set-role", "{track} \"microphone\""},
+    {"relations.add", "\"bleed\" {track} {other} \"proposed\" \"agent\" \"Hi-hat\""},
+    {"relations.set-state", "{relation} \"confirmed\""},
+    {"relations.set-note", "{relation} \"Second-pass\""},
+    {"relations.remove", "{relation}"},
 };
 
 // What some operations need first, in the same batch.

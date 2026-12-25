@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <string_view>
+#include <array>
 #include <kj/timing.hpp>
 #include <kj/devices.hpp>
 #include <kj/assets.hpp>
@@ -102,6 +105,40 @@ struct Marker {
     Tick start;
     Tick length;
     bool operator==(const Marker&) const = default;
+};
+
+// ADR-093: what a track holds, for people and agents that open the session. It changes nothing in the sound.
+enum class TrackRole : unsigned char { none, instrument, take, microphone, direct, room };
+inline constexpr std::array<std::string_view, 6> track_roles{"none", "instrument", "take", "microphone", "direct", "room"};
+
+// ADR-093: something known about two tracks that the project cannot derive by itself. Parents, sends and keys are
+// read from the tracks and never repeated here.
+enum class RelationKind : unsigned char { alternative, doubled, same_source, bleed };
+enum class RelationState : unsigned char { proposed, confirmed, rejected }; // A rejected one stays, so that nobody proposes it again.
+enum class RelationAuthor : unsigned char { musician, agent };
+inline constexpr std::array<std::string_view, 4> relation_kinds{"alternative", "double", "same-source", "bleed"};
+inline constexpr std::array<std::string_view, 3> relation_states{"proposed", "confirmed", "rejected"};
+inline constexpr std::array<std::string_view, 2> relation_authors{"musician", "agent"};
+inline constexpr std::size_t max_relations = 4096;
+
+// Reads a name from one of the lists above. The error names the choices.
+template<class Item, std::size_t Count>
+Item item_named(const std::array<std::string_view, Count>& names, std::string_view text) {
+    const auto found = std::ranges::find(names, text);
+    if (found != names.end()) return static_cast<Item>(found - names.begin());
+    std::string choices;
+    for (const auto name : names) choices += (choices.empty() ? "" : ", ") + std::string(name);
+    throw Error(ErrorCode::invalid, "Expected one of: " + choices);
+}
+
+struct Relation {
+    RelationId id;
+    RelationKind kind{};
+    TrackId from, to; // Bleed: the sound of `from` is heard in `to`. The other kinds read the same both ways.
+    RelationState state{};
+    RelationAuthor author{};
+    std::string note{}; // May be empty.
+    bool operator==(const Relation&) const = default;
 };
 
 inline constexpr int silent_gain = -6001;
@@ -251,6 +288,7 @@ struct Track {
     TrackId parent{};
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
+    TrackRole role{};
     bool operator==(const Track&) const = default;
 };
 
@@ -275,6 +313,7 @@ struct Project {
     std::vector<Automation> master_automation{};
     // Ordered by start, then ID.
     std::vector<Marker> markers{};
+    std::vector<Relation> relations{}; // Ordered by ID.
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -288,6 +327,8 @@ inline constexpr std::size_t max_entities = 100'000;
 inline constexpr std::size_t max_project_device_bytes = 16 * 1024 * 1024;
 void validate(const Project& project);
 // Solo is stored with the track but is not part of the music (ADR-073).
+// The relation of this kind between two tracks, in either direction.
+const Relation* find_relation(const Project&, RelationKind, TrackId, TrackId);
 bool same_music(const Project&, const Project&); // Equal apart from Solo.
 bool any_solo(const Project&) noexcept;
 Project without_solo(Project);
