@@ -693,3 +693,39 @@ TEST_CASE("Every registered instrument and effect can be described on its own", 
     for (const auto* provider : catalog.processor_effects()) describe(provider->id, "effect", provider);
     for (const auto* effect : catalog.effects()) describe(effect->id, "effect", nullptr);
 }
+
+// #187
+TEST_CASE("Resetting a Sampler removes its custom cuts, and one undo brings them back", "[contract][sampler]") {
+    const auto& catalog = application();
+    Session session(Project{"Sampler reset", 120'000, 1, {}}, catalog);
+    const std::vector<float> samples(800, 0.5f);
+    const Command admit[]{AdmitAudioAsset{"Tone", AssetMedia::create(8000, 1, samples)}};
+    const auto asset = std::to_string(session.commit(0, admit).created_assets.front().value);
+    const auto t = std::to_string(session.commit(1, batch("tracks.add \"Sampler\"\n")).created.front());
+    const auto cut = session.commit(2, batch("devices.assign-instrument " + t + " \"kj.sampler\"\n" +
+                                             "devices.bind-audio " + t + " \"sample\" " + asset + '\n' +
+                                             "devices.set-parameter " + t + " \"slices\" \"i:4\"\n" +
+                                             "devices.invoke " + t + " \"set-marker\" \"index=i:1,position=f:35\"\n"));
+    const auto before = track_named(*cut.state.project, "Sampler").instrument;
+    REQUIRE(!before.opaque.empty());
+
+    // The cuts fix the count. The error names the command and the way out.
+    const auto recount = batch("tracks.add \"Other\"\ndevices.set-parameter " + t + " \"slices\" \"i:8\"\n");
+    try {
+        (void)session.preview(cut.state.revision, recount);
+        FAIL("Expected the cuts to refuse another count");
+    } catch (const Error& error) {
+        const auto located = locate_error(error, recount);
+        REQUIRE(located.fault);
+        CHECK(located.fault->index == 1);
+        CHECK(located.fault->operation == "devices.set-parameter");
+        CHECK(std::string_view(located.what()).find("clear-markers") != std::string_view::npos);
+    }
+
+    const auto reset = session.commit(cut.state.revision, batch("devices.reset-parameters " + t + '\n'));
+    const auto& after = track_named(*reset.state.project, "Sampler").instrument;
+    CHECK(after.parameters == catalog.defaults("kj.sampler").parameters);
+    CHECK(after.opaque.empty());
+    CHECK(after.audio_bindings == before.audio_bindings);
+    CHECK(track_named(*session.undo(reset.state.revision).project, "Sampler").instrument == before);
+}

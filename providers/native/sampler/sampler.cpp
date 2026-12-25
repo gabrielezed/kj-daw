@@ -125,7 +125,7 @@ Cuts boundaries(const DeviceState& state) {
     const auto count = static_cast<unsigned>(integral(state, "slices"));
     const auto bytes = state.opaque.view();
     if (!bytes.empty() && bytes.size() != 4 * (count - 1))
-        throw Error(ErrorCode::invalid, "Clear custom markers before changing the slice count");
+        throw Error(ErrorCode::invalid, "Clear custom markers before changing the slice count: invoke \"clear-markers\" first");
     Cuts result{0};
     for (unsigned i = 1; i < count; ++i) {
         auto cut = static_cast<std::uint32_t>(std::uint64_t{scale} * i / count);

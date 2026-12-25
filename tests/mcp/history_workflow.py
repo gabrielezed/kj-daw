@@ -150,6 +150,10 @@ async def run(args):
             assert len(plan["batches"]) == 1 and plan["batches"][0].startswith("KJ-EDIT 1\n")
             assert (await context())["workingSnapshot"] == unchanged["workingSnapshot"]
             await history("combine", checkpoint=second, theirs=first, take=["bad key"], error="arguments")
+            # #187: a key that matches no conflict is reported and changes nothing.
+            assert plan["unusedTake"] == [], plan
+            unused = await history("combine", checkpoint=second, theirs=first, take=["track:999999"])
+            assert unused["unusedTake"] == ["track:999999"] and unused["operations"] == plan["operations"], unused
             assert (await history("checkpoints", offset=0, limit=1))["nextOffset"] == 1
             assert (await history("checkpoints", offset=1, limit=1))["nextOffset"] is None
             asset = folder / "saved.kj.kj-assets" / (await query("assets"))[0]["digest"]

@@ -21,7 +21,7 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 
 - **MCP-001** [#56](https://github.com/gabrielezed/kj-daw/issues/56) (VERIFY): a model-driven musical task passed ([record](../verification/windows-mcp.md)). Next: native consent and listening by the owner.
 - **#151, #179** owner checks: [Solo](../decisions/0073-solo-is-for-listening.md), [Allow All in This Session](../decisions/0069-allow-all-in-this-session.md).
-- **Bug issues** #124, #140, #155, #180, #183 to #186: fixed; owner checks: alerts, MCP tools, tails, slices, large plug-ins (#150).
+- **Bug issues** #124, #140, #155, #180, #183 to #187: fixed; owner checks: alerts, MCP tools, tails, slices, large plug-ins (#150).
 - **#111** [readable values](../decisions/0078-readable-device-values.md), [presets](../decisions/0079-device-presets.md), [files](../decisions/0080-preset-files.md): vendors.
 - **ROUTE-003** [several sends](../decisions/0076-several-sends-per-track.md) (#153): owner check, automation.
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.

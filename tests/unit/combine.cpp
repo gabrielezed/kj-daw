@@ -140,6 +140,15 @@ TEST_CASE("Combination reports conflicts and takes theirs on request", "[unit]")
     CHECK(taken.conflicts.empty());
     REQUIRE(taken.steps.size() == 1);
     CHECK(taken.steps[0].record == "tracks.rename " + track + " \"Theirs\"");
+    CHECK(taken.unused_take.empty());
+    CHECK(plan_text(taken).ends_with(",\"unusedTake\":[]}"));
+
+    // #187: take only resolves conflicts. A key without one is reported and changes nothing.
+    const std::vector<std::string> odd{"track:" + track, "track:999", "tempo", "source:" + std::to_string(first_source(b))};
+    const auto reported = combine_projects(b, ours, theirs, odd);
+    CHECK(reported.steps.size() == 1);
+    CHECK(reported.unused_take == std::vector<std::string>{"source:" + std::to_string(first_source(b)), "tempo", "track:999"});
+    CHECK(plan_text(reported).find("\"unusedTake\":[\"source:") != std::string::npos);
 }
 
 TEST_CASE("Combination treats removal against an edit as a conflict", "[unit]") {

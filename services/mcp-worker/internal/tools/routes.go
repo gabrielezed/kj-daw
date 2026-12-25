@@ -307,7 +307,11 @@ func (c *catalog) historyTool() *definition {
 	}
 	slices.Sort(actions)
 	props := obj{"action": enum(actions), "base": str(), "token": str(), "fields": object(fields)}
-	return &definition{"Omit action for field schemas. Read context at base for a fresh token before invoking an action.", props, nil, func(ctx context.Context, a obj) (obj, live.Error) {
+	about := "Omit action for field schemas. Read context at base for a fresh token before invoking an action."
+	if ops["combine"] != nil {
+		about += " combine plans every change of theirs and writes nothing. Its take only resolves conflicts, it does not choose what to combine: pass the entity keys from conflicts that should follow theirs. Keys that match no conflict come back in unusedTake."
+	}
+	return &definition{about, props, nil, func(ctx context.Context, a obj) (obj, live.Error) {
 		values := dict(a["fields"])
 		if a["fields"] != nil && values == nil {
 			return nil, argError("arguments", nil, "history", "fields", formatReceived(a["fields"]),

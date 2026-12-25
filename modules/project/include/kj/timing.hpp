@@ -88,5 +88,9 @@ inline std::int64_t snap_to(std::int64_t tick, std::int64_t step) {
 }
 void validate_tempo_map(std::span<const TempoPoint>);
 void validate_meter_map(std::span<const MeterPoint>);
+// The points that do not start on a bar line, with the bar lines around them. Each point is measured from the last one
+// before it that does, so a map without these points is aligned. Expects points in order.
+struct MeterOffBar { MeterPoint point; Tick before, after; };
+std::vector<MeterOffBar> meters_off_bar(std::span<const MeterPoint>);
 
 } // namespace kj

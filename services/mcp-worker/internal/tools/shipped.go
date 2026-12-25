@@ -28,9 +28,9 @@ func shippedTools() (map[string]shippedTool, live.Error) {
 	d := json.NewDecoder(bytes.NewReader(shippedMethods))
 	d.UseNumber()
 	if d.Decode(&data) != nil {
-		return nil, live.Version()
+		return nil, live.Fail("response")
 	}
-	c := &catalog{methods: map[string]obj{}, profiles: map[string]obj{}, history: obj{"operations": data["history"]}, audio: data}
+	c := &catalog{client: &live.Client{}, methods: map[string]obj{}, profiles: map[string]obj{}, history: obj{"operations": data["history"]}, audio: data}
 	if e := c.methodsFrom(data); e != nil {
 		return nil, e
 	}
@@ -79,7 +79,7 @@ func (w *worker) missing(name string, tool shippedTool) live.Error {
 	for _, permission := range tool.permissions {
 		if permission == "authorized" || slices.Contains(w.granted, any(permission)) {
 			return live.Error{"code": "method", "message": "The connected KJ does not offer " + name +
-				". This kj-mcp was built for another version of KJ. Nothing was changed."}
+				". This kj-mcp (" + live.Build() + ") was built for another version of KJ. Nothing was changed. After an update, close this client completely and open it again."}
 		}
 	}
 	return live.Error{"code": "permission", "message": name + " needs a permission that this connection does not have: " +

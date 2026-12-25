@@ -14,6 +14,8 @@
 #include <kj/combine.hpp>
 #include <kj/project_plan.hpp>
 #include <kj/queries.hpp>
+#include <kj_build_identity.hpp>
+#include <juce_events/juce_events.h>
 
 #include <array>
 #include <cctype>
@@ -68,7 +70,7 @@ var failure(std::uint64_t id, const Error& source, std::span<const Command> comm
         auto& fields = *details.getDynamicObject();
         if (!error.fault->field.empty()) {
             fields.setProperty("field", utf8(error.fault->field));
-            fields.setProperty("expected", utf8(error.fault->expected));
+            if (!error.fault->expected.empty()) fields.setProperty("expected", utf8(error.fault->expected));
         }
         if (!error.fault->received.empty()) fields.setProperty("received", utf8(error.fault->received));
     }
@@ -145,6 +147,13 @@ unsigned parse_scopes(std::string_view fields) {
 LiveError missing_scope(const char* scope, unsigned granted, std::string message = {}) {
     if (message.empty()) message = std::string("The required permission was not granted: ") + scope;
     return {"permission", std::move(message), nullptr, object({{"required", scope}, {"granted", scope_list(granted)}})};
+}
+
+// The KJ that answers, for a message about two builds that do not fit.
+juce::String product_build() {
+    auto* app = juce::JUCEApplicationBase::getInstance();
+    const auto commit = juce::String(KJ_BUILD_COMMIT).substring(0, 7);
+    return (app ? app->getApplicationVersion() : juce::String("unknown")) + " (" + commit + ")";
 }
 
 // Make extension compatibility decidable before a request for musician consent.
@@ -1633,7 +1642,9 @@ juce::var LiveSession::dispatch(Request& r) {
     if (r.method == hello) {
         return reply(with_versions(object({{"protocol", int(protocol)}, {"apiVersion", int(api_version)},
             {"session", juce::String(session_id)}, {"endpoint", juce::String(platform::LocalPipe::endpoint())},
-            {"runtimeVersion", 1}, {"audioVersion", 1}})));
+            {"runtimeVersion", 1}, {"audioVersion", 1},
+            // Not named "...Version": clients read those as protocol extensions and refuse any value but 1.
+            {"product", product_build()}})));
     }
     if (r.session != session_id) throw LiveError{"session", "The requested session is no longer open"};
     if (r.method == request_access || r.method == request_scopes) {

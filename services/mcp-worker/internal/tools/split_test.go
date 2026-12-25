@@ -60,12 +60,15 @@ func TestLongNoteListsAreSplit(t *testing.T) {
 			if !ok || len(record) > 1024 || strings.Count(list, ";") >= 128 {
 				t.Fatalf("unexpected record of %d bytes: %.60s", len(record), record)
 			}
+			if sources[i+1].first != len(got) {
+				t.Fatalf("record %d starts at note %d instead of %d", i, sources[i+1].first, len(got))
+			}
 			got = append(got, strings.Split(list, ";")...)
 		}
 		if strings.Join(got, ";") != strings.Join(want, ";") {
 			t.Fatal("notes were lost, repeated or reordered")
 		}
-		if last := sources[len(sources)-1]; len(sources) != len(records)-1 || last != (source{2, "tracks.add"}) || sources[1] != (source{1, test.name}) {
+		if last := sources[len(sources)-1]; len(sources) != len(records)-1 || last != (source{2, "tracks.add", 0}) || sources[1] != (source{1, test.name, 0}) {
 			t.Fatalf("unexpected sources: %v", sources)
 		}
 	}
@@ -120,13 +123,17 @@ func TestRecordsThatCannotBeSplitSayWhatFits(t *testing.T) {
 
 // The desktop counts records. The caller reads the index of the operation it sent.
 func TestDesktopErrorsPointAtTheCallersOperation(t *testing.T) {
-	sources := []source{{0, "midi.replace-notes"}, {0, "midi.replace-notes"}, {1, "tracks.add"}}
+	sources := []source{{0, "midi.replace-notes", 0}, {0, "midi.replace-notes", 40}, {1, "tracks.add", 0}}
 	for _, test := range []struct {
 		message, operation, want string
 		record                   int
 		index                    int
 	}{
 		{"command 1 (midi.add-notes): Too many notes", "midi.add-notes", "command 0 (midi.replace-notes): Too many notes", 1, 0},
+		// #187: the index counts in the list the caller sent, not in the piece.
+		{"command 1 (midi.add-notes): Note at index 1: start or duration out of range", "midi.add-notes",
+			"command 0 (midi.replace-notes): Note at index 41: start or duration out of range", 1, 0},
+		{"command 0 (midi.replace-notes): Note at index 1: bad", "midi.replace-notes", "command 0 (midi.replace-notes): Note at index 1: bad", 0, 0},
 		{"command 2 (tracks.add): Bad name", "tracks.add", "command 1 (tracks.add): Bad name", 2, 1},
 		{"command 2: Bad", "", "command 1: Bad", 2, 1},
 	} {

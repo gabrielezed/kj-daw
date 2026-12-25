@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -58,6 +59,22 @@ std::vector<std::size_t> note_indices(const MidiSource& clip, const std::vector<
     return selected;
 }
 
+// Which command of a batch causes a problem that shows only once the whole batch has been applied.
+struct Trace {
+    struct Device {
+        std::uint64_t channel{}; // The track of an instrument.
+        SlotId slot{};           // Zero for an instrument.
+        std::optional<std::size_t> command; // Empty when several commands changed the device.
+    };
+    struct RemovedGroup { GroupId id; std::string name; std::size_t command{}; };
+    struct MeterChange { std::size_t command{}; const char* field{}; };
+    std::size_t command{}; // The one being applied.
+    // DEVICE-002: devices whose cross-field rules wait for the end of the batch.
+    std::vector<Device> devices{};
+    std::vector<RemovedGroup> groups{};
+    std::map<std::uint64_t, MeterChange> meters{}; // Points off a bar line, by ID, with the change that left them there.
+};
+
 struct Apply {
     Project& project;
     const DeviceCatalog& devices;
@@ -67,33 +84,51 @@ struct Apply {
     std::vector<std::uint64_t>& created_timing;
     std::vector<AudioAssetId>& created_assets;
     std::size_t creation_limit;
-    // DEVICE-002: devices whose cross-field rules wait for the end of the batch.
-    std::vector<TrackId> pending_instruments{};
-    std::vector<std::pair<std::uint64_t, SlotId>> pending_inserts{};
+    Trace trace{};
     static constexpr auto deferred = DeviceCatalog::Check::deferred;
 
-    void defer(TrackId track) {
-        if (std::ranges::find(pending_instruments, track) == pending_instruments.end()) pending_instruments.push_back(track);
-    }
+    void defer(TrackId track) { defer(track.value, {}); }
     void defer(std::uint64_t channel, SlotId slot) {
-        if (std::ranges::find(pending_inserts, std::pair{channel, slot}) == pending_inserts.end())
-            pending_inserts.emplace_back(channel, slot);
+        for (auto& device : trace.devices)
+            if (device.channel == channel && device.slot == slot) {
+                if (device.command != trace.command) device.command.reset();
+                return;
+            }
+        trace.devices.push_back({channel, slot, trace.command});
+    }
+    // Remembers which command moved a meter point off a bar line. A later command of the batch can still repair it.
+    void trace_meters(const char* field) {
+        auto points = project.meters;
+        std::ranges::sort(points, {}, &MeterPoint::start);
+        std::map<std::uint64_t, Trace::MeterChange> off;
+        for (const auto& entry : meters_off_bar(points)) {
+            const auto known = trace.meters.find(entry.point.id.value);
+            off.emplace(entry.point.id.value, known == trace.meters.end() ? Trace::MeterChange{trace.command, field} : known->second);
+        }
+        trace.meters = std::move(off);
     }
     // Applies each touched device's provider rules once, to its final state in the batch.
     // Applies the rules between parameters that wait for the end of a batch. A reader in the middle of one keeps a device
     // that breaks them as it is.
     void finish(bool reading = false) {
-        const auto complete = [&](auto& state, auto&& effective) {
+        const auto complete = [&](const Trace::Device& device, auto& state, auto&& effective) {
             try {
                 state = effective(state);
-            } catch (const Error&) {
-                if (!reading) throw;
+            } catch (const Error& error) {
+                if (reading) return;
+                if (!device.command) throw;
+                throw Error(error.code, error.what(), {*device.command, {}, {}, {}, {}});
             }
         };
-        for (const auto track : pending_instruments)
-            if (const auto found = std::ranges::find(project.tracks, track, &Track::id); found != project.tracks.end() && !audio_only(found->instrument))
-                complete(found->instrument, [&](const DeviceState& state) { return devices.effective(state); });
-        for (const auto& [channel, slot] : pending_inserts) {
+        for (const auto& device : trace.devices) {
+            if (device.slot.value) continue;
+            if (const auto found = std::ranges::find(project.tracks, TrackId{device.channel}, &Track::id); found != project.tracks.end() && !audio_only(found->instrument))
+                complete(device, found->instrument, [&](const DeviceState& state) { return devices.effective(state); });
+        }
+        for (const auto& device : trace.devices) {
+            const auto channel = device.channel;
+            const auto slot = device.slot;
+            if (!slot.value) continue;
             auto* inserts = channel == 0 ? &project.master_inserts : nullptr;
             for (auto& group : project.groups) if (group.id.value == channel) inserts = &group.inserts;
             if (!inserts)
@@ -102,7 +137,7 @@ struct Apply {
             if (!inserts) continue;
             const auto insert = std::ranges::find(*inserts, slot, &Insert::id);
             if (insert != inserts->end() && !insert->state.type.empty())
-                complete(insert->state, [&](const DeviceState& state) { return devices.effective_effect(state); });
+                complete(device, insert->state, [&](const DeviceState& state) { return devices.effective_effect(state); });
         }
     }
 
@@ -271,18 +306,24 @@ struct Apply {
     void operator()(const AddMeterPoint& cmd) {
         require_non_initial(cmd.start);
         project.meters.push_back({{allocate_timing(project.meters.size())}, cmd.start, cmd.meter});
+        trace_meters("start");
     }
-    void operator()(const EditMeterPoint& cmd) { get(project.meters, cmd.point).meter = cmd.meter; }
+    void operator()(const EditMeterPoint& cmd) {
+        get(project.meters, cmd.point).meter = cmd.meter;
+        trace_meters("point");
+    }
     void operator()(const MoveMeterPoint& cmd) {
         auto& point = get(project.meters, cmd.point);
         if (point.start == cmd.start) return;
         require_non_initial(point.start);
         require_non_initial(cmd.start);
         point.start = cmd.start;
+        trace_meters("start");
     }
     void operator()(const RemoveMeterPoint& cmd) {
         require_non_initial(get(project.meters, cmd.point).start);
         erase(project.meters, cmd.point);
+        trace_meters("point");
     }
     void operator()(const AddMarker& cmd) {
         project.markers.push_back({{allocate()}, cmd.name, cmd.start, cmd.length});
@@ -668,7 +709,11 @@ struct Apply {
         const auto* provider = devices.resolve(instrument);
         if (!provider) throw Error(ErrorCode::missing, "Instrument provider or state schema is unavailable");
         auto candidate = devices.effective(instrument, deferred);
-        candidate.parameters = devices.defaults(provider->id).parameters;
+        // What the provider keeps outside its parameters returns too, unless it is the state that sparse parameters
+        // override, such as a plug-in's own. Audio stays bound.
+        auto initial = devices.defaults(provider->id);
+        candidate.parameters = std::move(initial.parameters);
+        if (!provider->sparse_parameters) candidate.opaque = std::move(initial.opaque);
         instrument = devices.effective(candidate, deferred);
         defer(cmd.track);
     }
@@ -731,8 +776,10 @@ struct Apply {
     }
     void operator()(const AddGroup& cmd) { project.groups.push_back({{allocate()}, cmd.name}); }
     void operator()(const RemoveGroup& cmd) {
+        auto name = get(project.groups, cmd.group).name;
         erase(project.groups, cmd.group);
         release_key(cmd.group.value);
+        trace.groups.push_back({cmd.group, std::move(name), trace.command}); // Tracks can move away later in the batch.
     }
     void operator()(const SetGroupGain& cmd) { get(project.groups, cmd.group).gain = cmd.gain; }
     void operator()(const SetOutput& cmd) { get(project.tracks, cmd.track).output = cmd.destination; }
@@ -1223,6 +1270,9 @@ struct Apply {
     template<class Owner> void operator()(const InsertNote<Owner>& cmd) {
         source(cmd.owner).notes.push_back({{allocate()}, cmd.note});
     }
+    [[noreturn]] static void refuse_note(std::size_t index, const char* reason) {
+        throw Error(ErrorCode::invalid, "Note at index " + std::to_string(index) + ": " + reason, {0, {}, "notes", {}, {}});
+    }
     static void validate_note_list(const MidiSource& clip, const std::vector<NoteData>& list, bool allow_empty) {
         if (!allow_empty && list.empty())
             throw Error(ErrorCode::invalid, "Note list must contain at least one note");
@@ -1231,12 +1281,12 @@ struct Apply {
         for (std::size_t i = 0; i < list.size(); ++i) {
             const auto& n = list[i];
             if (n.pitch > 127 || n.velocity == 0 || n.velocity > 127)
-                throw Error(ErrorCode::invalid, "Note at index " + std::to_string(i) + ": invalid MIDI pitch or velocity");
+                refuse_note(i, "invalid MIDI pitch or velocity");
             if (n.start.value < 0 || n.start.value > max_tick || n.duration.value <= 0 ||
                 n.duration.value > max_tick || n.start.value > max_tick - n.duration.value)
-                throw Error(ErrorCode::invalid, "Note at index " + std::to_string(i) + ": start or duration out of range");
+                refuse_note(i, "start or duration out of range");
             if (n.start.value + n.duration.value > clip.length.value)
-                throw Error(ErrorCode::invalid, "Note at index " + std::to_string(i) + ": note does not fit in its MIDI source");
+                refuse_note(i, "note does not fit in its MIDI source");
         }
     }
     template<class Owner> void operator()(const InsertNotes<Owner>& cmd) {
@@ -1418,6 +1468,45 @@ struct Draft {
                std::ranges::is_sorted(project.markers, {}, marker_order);
     }
     static std::pair<Tick, MarkerId> marker_order(const Marker& marker) { return {marker.start, marker.id}; }
+    // Applies the command at this position of the batch.
+    void run(std::size_t index, const Command& command) {
+        apply.trace.command = index;
+        std::visit(apply, command);
+    }
+    // Throws, with the command that caused it, for a settled project that breaks a rule because of an earlier command.
+    static void check_causes(const Project& project, const Trace& trace) {
+        if (const auto off = meters_off_bar(project.meters); !off.empty())
+            if (const auto cause = trace.meters.find(off.front().point.id.value); cause != trace.meters.end())
+                throw Error(ErrorCode::invalid, describe_off_bar(off), {cause->second.command, {}, cause->second.field, {}, {}});
+        for (const auto& group : trace.groups)
+            if (const auto users = describe_users(project, group.id); !users.empty())
+                throw Error(ErrorCode::invalid, "Group " + std::to_string(group.id.value) + " \"" + group.name + "\" is still in use by " + users +
+                            ". Send them elsewhere first: routing.output, routing.set-send-destination or routing.remove-send",
+                            {group.command, {}, "group", {}, {}});
+    }
+    static std::string join(const std::vector<std::string>& items) {
+        constexpr std::size_t listed = 8;
+        std::string text;
+        for (std::size_t i = 0; i < std::min(items.size(), listed); ++i) text += (i ? ", " : "") + items[i];
+        if (items.size() > listed) text += " and " + std::to_string(items.size() - listed) + " more";
+        return text;
+    }
+    static std::string describe_off_bar(const std::vector<MeterOffBar>& off) {
+        std::vector<std::string> points;
+        for (const auto& [point, before, after] : off)
+            points.push_back("point " + std::to_string(point.id.value) + " at tick " + std::to_string(point.start.value) +
+                             " (bar lines at " + std::to_string(before.value) + " and " + std::to_string(after.value) + ")");
+        return "This change leaves meter points off a bar line: " + join(points) + ". Move or remove them in the same batch";
+    }
+    static std::string describe_users(const Project& project, GroupId group) {
+        std::vector<std::string> users;
+        for (const auto& track : project.tracks) {
+            const auto name = "track " + std::to_string(track.id.value) + " \"" + track.name + "\"";
+            if (track.output == group) users.push_back(name + " (output)");
+            if (find_send(track, group)) users.push_back(name + " (send)");
+        }
+        return join(users);
+    }
     // The state after a batch: device rules applied once and timing in order.
     static void settle(Apply& apply, bool reading = false) {
         apply.finish(reading);
@@ -1425,7 +1514,7 @@ struct Draft {
         std::ranges::sort(apply.project.meters, {}, &MeterPoint::start);
         std::ranges::sort(apply.project.markers, {}, marker_order);
     }
-    bool settled() const { return apply.pending_instruments.empty() && apply.pending_inserts.empty() && sorted(*project); }
+    bool settled() const { return apply.trace.devices.empty() && sorted(*project); }
     // A settled copy. The draft goes on unsettled, as it would inside a batch.
     std::shared_ptr<Project> settled_copy(bool reading = false) const {
         auto copy = std::make_shared<Project>(*project);
@@ -1433,8 +1522,7 @@ struct Draft {
         auto sources = created_sources;
         auto timing = created_timing;
         auto assets = created_assets;
-        Apply last{*copy, apply.devices, apply.media, ids, sources, timing, assets, apply.creation_limit,
-                   apply.pending_instruments, apply.pending_inserts};
+        Apply last{*copy, apply.devices, apply.media, ids, sources, timing, assets, apply.creation_limit, apply.trace};
         settle(last, reading);
         return copy;
     }
@@ -1479,7 +1567,7 @@ Candidate& Candidate::operator=(Candidate&&) noexcept = default;
 
 void Candidate::restart() {
     draft_ = std::make_unique<Draft>(*base_.project, *devices_, *media_, limits_.created);
-    for (const auto& command : commands_) std::visit(draft_->apply, command);
+    for (std::size_t i = 0; i < commands_.size(); ++i) draft_->run(i, commands_[i]);
     settled_.reset();
 }
 
@@ -1490,7 +1578,7 @@ Candidate::Created Candidate::apply(Command command) {
                assets = draft.created_assets.size();
     commands_.push_back(std::move(command));
     try {
-        std::visit(draft.apply, commands_.back());
+        draft.run(commands_.size() - 1, commands_.back());
     } catch (...) {
         commands_.pop_back();
         restart(); // The command can have changed part of the draft.
@@ -1515,11 +1603,17 @@ const Project& Candidate::project() {
     return *settled_;
 }
 
-void Candidate::check() const { validate(*draft_->settled_copy()); }
+void Candidate::check() const {
+    const auto settled = draft_->settled_copy();
+    Draft::check_causes(*settled, draft_->apply.trace);
+    validate(*settled);
+}
 
 EditResult Candidate::result() const {
     if (commands_.empty()) return {base_, {}};
-    return conclude(base_, draft_->settled_copy(), draft_->created, draft_->created_sources, draft_->created_timing, draft_->created_assets);
+    auto settled = draft_->settled_copy();
+    Draft::check_causes(*settled, draft_->apply.trace);
+    return conclude(base_, std::move(settled), draft_->created, draft_->created_sources, draft_->created_timing, draft_->created_assets);
 }
 
 EditResult Session::prepare(std::span<const Command> commands, BatchLimits limits) const {
@@ -1527,12 +1621,15 @@ EditResult Session::prepare(std::span<const Command> commands, BatchLimits limit
     Draft draft(*state_.project, devices_, media_, limits.created);
     for (std::size_t i = 0; i < commands.size(); ++i) {
         try {
-            std::visit(draft.apply, commands[i]);
+            draft.run(i, commands[i]);
         } catch (const Error& error) {
-            throw Error(error.code, error.what(), {i, {}, {}, {}, {}});
+            auto where = error.fault.value_or(CommandFault{});
+            where.index = i;
+            throw Error(error.code, error.what(), std::move(where));
         }
     }
     Draft::settle(draft.apply);
+    Draft::check_causes(*draft.project, draft.apply.trace);
     return conclude(state_, std::move(draft.project), std::move(draft.created), std::move(draft.created_sources),
                     std::move(draft.created_timing), std::move(draft.created_assets));
 }
