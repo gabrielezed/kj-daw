@@ -65,7 +65,7 @@ kj_module(api modules/api/api.cpp modules/api/queries.cpp modules/api/legacy_dev
 kj_module(signal modules/signal/sample_signal.cpp modules/signal/sample_notes.cpp modules/signal/sample_key.cpp modules/signal/sample_music.cpp modules/signal/sample_attacks.cpp modules/signal/sample_tempo.cpp modules/signal/sample_scales.cpp modules/signal/sample_fit.cpp modules/signal/sample_analysis.cpp modules/signal/spectrum.cpp)
 kj_module(platform modules/platform/atomic_file.cpp modules/platform/output_name.cpp modules/platform/project_file.cpp modules/platform/child_process.cpp)
 kj_module(script_protocol modules/script_protocol/script_frames.cpp)
-kj_module(scripting modules/scripting/script_run.cpp modules/scripting/script_project.cpp modules/scripting/annotations.cpp)
+kj_module(scripting modules/scripting/script_run.cpp modules/scripting/script_project.cpp modules/scripting/script_runs.cpp modules/scripting/annotations.cpp)
 kj_module(media modules/media/asset_media.cpp modules/media/sha256.cpp)
 kj_module(persistence modules/persistence/persistence.cpp modules/persistence/project_storage.cpp modules/persistence/preset_library.cpp)
 kj_module(audio modules/audio/processor_domain.cpp modules/audio/render.cpp modules/audio/playback.cpp modules/audio/wave_export.cpp modules/audio/track_export.cpp

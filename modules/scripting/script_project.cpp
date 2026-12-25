@@ -1,7 +1,10 @@
 #include <kj/script_project.hpp>
+#include <kj/script_runs.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <iterator>
 #include <ostream>
 #include <random>
 
@@ -160,13 +163,13 @@ Report run_on_project(const std::filesystem::path& program, const Snapshot& base
     return report;
 }
 
-void write_report(std::ostream& out, const Report& report, Revision base) {
+namespace {
+Value whole(auto number) { return {static_cast<std::int64_t>(number)}; }
+
+// What a report says beside its state and revisions.
+Record report_fields(const Report& report, Revision base) {
     const auto& outcome = report.outcome;
-    const auto whole = [](auto number) { return Value{static_cast<std::int64_t>(number)}; };
-    Record fields{{"state", {std::string(outcome.failure ? "failed" : "finished")}},
-                  {"revision", {base}},
-                  {"candidateRevision", {report.edit.state.revision}},
-                  {"changed", {report.edit.state.revision != base}},
+    Record fields{{"changed", {report.edit.state.revision != base}},
                   {"seed", {static_cast<std::uint64_t>(report.seed)}},
                   {"result", outcome.result},
                   {"printed", {outcome.printed}},
@@ -200,6 +203,37 @@ void write_report(std::ostream& out, const Report& report, Revision base) {
             if (!text->empty()) error.emplace_back(name, Value{*text});
         if (failure->line) error.emplace_back("line", whole(failure->line));
         fields.emplace_back("error", Value{std::move(error)});
+    }
+    return fields;
+}
+} // namespace
+
+void write_report(std::ostream& out, const Report& report, Revision base) {
+    Record fields{{"state", {std::string(report.outcome.failure ? "failed" : "finished")}},
+                  {"revision", {base}},
+                  {"candidateRevision", {report.edit.state.revision}}};
+    std::ranges::move(report_fields(report, base), std::back_inserter(fields));
+    write_client_json(out, {std::move(fields)});
+}
+
+void write_run(std::ostream& out, const Run& run) {
+    constexpr std::array states{"running", "finished", "committed", "failed", "cancelled"};
+    const auto mode = run.publish ? "commit" : run.mode == Mode::check ? "check" : run.mode == Mode::read ? "read" : "preview";
+    Record fields{{"runId", {run.id}},
+                  {"state", {std::string(states[static_cast<std::size_t>(run.state)])}},
+                  {"mode", {std::string(mode)}},
+                  {"step", {run.step}},
+                  {"baseRevision", {run.base.revision}},
+                  {"elapsedMillis", whole(run.elapsed.count())}};
+    if (run.state == Run::State::running) {
+        fields.emplace_back("progress", Value{run.progress});
+        fields.emplace_back("progressText", Value{run.progress_text});
+    }
+    if (run.report) {
+        if (run.revision) fields.emplace_back("revision", Value{*run.revision});
+        else if (run.state == Run::State::finished && run.mode == Mode::preview)
+            fields.emplace_back("candidateRevision", Value{run.report->edit.state.revision});
+        std::ranges::move(report_fields(*run.report, run.base.revision), std::back_inserter(fields));
     }
     write_client_json(out, {std::move(fields)});
 }
