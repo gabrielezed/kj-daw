@@ -44,10 +44,14 @@ struct Handle {
     }
 };
 
-// The identity of an app container for helper processes. It needs no profile, because a helper stores nothing.
+// The identity of the app container for helper processes. Windows starts no process in a container without a
+// profile, so the first helper creates one for this user, and every later helper finds it.
 struct ContainerIdentity {
     ContainerIdentity() {
-        if (const auto result = DeriveAppContainerSidFromAppContainerName(L"KJ.Helper", &sid); FAILED(result)) {
+        constexpr auto name = L"KJ.Helper";
+        auto result = CreateAppContainerProfile(name, L"KJ helper", L"Confines KJ helper processes", nullptr, 0, &sid);
+        if (result == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) result = DeriveAppContainerSidFromAppContainerName(name, &sid);
+        if (FAILED(result)) {
             SetLastError(static_cast<DWORD>(result));
             fail("Could not isolate the helper process");
         }
