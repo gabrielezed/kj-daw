@@ -276,6 +276,8 @@ Project read_records(std::istream& stream, unsigned format) {
             if (format >= 5) track->instrument = read_device(record, stream, device_bytes);
             else if (format == 4) track->instrument = legacy::read_instrument(record);
             else track->instrument = {std::string(legacy::instrument_id(0)), 1};
+            // Format 27 appends the polarity of a track that inverts it.
+            if (format >= 27 && record.more()) track->mix.inverted = flag(record);
             source = nullptr;
         } else if (format >= 6 && kind == "audio-binding" && track && track->clips.empty()) {
             auto& bindings = track->instrument.audio_bindings;
@@ -429,7 +431,9 @@ void write_project(std::ostream& stream, const Project& project) {
             line << "track " << track.id.value << ' ' << std::quoted(track.name)
                  << ' ' << track.mix.gain << ' ' << track.mix.pan << ' ' << track.mix.mute << ' ' << track.mix.solo
                  << ' ' << std::quoted(device.type) << ' ' << device.schema << ' ' << device.parameters.size()
-                 << ' ' << device.opaque.size() << '\n';
+                 << ' ' << device.opaque.size();
+            if (track.mix.inverted) line << " 1";
+            line << '\n';
         });
         device_body(device);
         for (const auto& binding : device.audio_bindings)

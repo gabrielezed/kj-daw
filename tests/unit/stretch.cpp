@@ -196,7 +196,7 @@ TEST_CASE("CHOP-001 editing, playback and storage follow the played length", "[c
     unchanged.tracks[0].regions[0].pitch = 0;
     write_project(plain, unchanged);
     auto old = plain.str();
-    old.replace(old.find("KJ-PROJECT 26"), 13, "KJ-PROJECT 20");
+    old.replace(old.find("KJ-PROJECT 27"), 13, "KJ-PROJECT 20");
     std::istringstream before(old);
     CHECK(read_project(before) == unchanged);
 

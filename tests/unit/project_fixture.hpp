@@ -150,6 +150,7 @@ inline const std::map<std::string, std::string> samples{
     {"tracks.set-gain", "{track} -600"},
     {"tracks.set-pan", "{track} 100"},
     {"tracks.set-mute", "{track} 1"},
+    {"tracks.set-polarity", "{track} 1"},
     {"tracks.set-solo", "{track} 1"},
     {"master.set-gain", "-600"},
     {"clips.add", "{track} \"New\" 0 960"},

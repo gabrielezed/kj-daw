@@ -305,6 +305,8 @@ constexpr std::array operations{
         "tracks.set-pan", "track:trackId pan:i32"),
     operation<[](Input& r) { return SetTrackMute{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-mute", "track:trackId mute:u32"),
+    operation<[](Input& r) { return SetTrackPolarity{entity<TrackId>(r), flag(r)}; }>(
+        "tracks.set-polarity", "track:trackId inverted:u32"),
     operation<[](Input& r) { return SetTrackSolo{entity<TrackId>(r), flag(r)}; }>(
         "tracks.set-solo", "track:trackId solo:u32"),
     operation<[](Input& r) { return SetMasterGain{r.integer<int>()}; }>("master.set-gain", "gain:i32"),
@@ -584,7 +586,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                 << ",\"default\":" << unit_stretch;
         } else if (key == "colour") {
             out << ",\"encoding\":\"0xRRGGBB as decimal, 0 for the track colour\",\"minimum\":0,\"maximum\":16777215,\"default\":0";
-        } else if (key == "mute" || key == "solo" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
+        } else if (key == "mute" || key == "solo" || key == "inverted" || key == "independent" || key == "bypass" || key == "muted" || key == "reversed" ||
                    key == "select" || key == "others" || key == "ramp" || key == "pre") {
             out << ",\"minimum\":0,\"maximum\":1,\"default\":0";
         } else if (key == "enabled") {
@@ -897,7 +899,7 @@ void write_discovery(std::ostream& stream, const DeviceCatalog& devices, Discove
         if (!routing && (op.name == "tempo.set-ramp" || op.name == "midi.add-notes" || op.name == "midi.replace-notes" ||
                          op.name == "sources.add-notes" || op.name == "sources.set-control" || op.name == "sources.replace-control-range" || op.name == "sources.replace-notes" || op.name == "sources.remove-unused" ||
                          op.name == "tracks.set-parent" || op.name == "tracks.add-child" ||
-                         op.name == "tracks.set-audio" || op.name == "tracks.move" || op.name == "clips.split" ||
+                         op.name == "tracks.set-audio" || op.name == "tracks.set-polarity" || op.name == "tracks.move" || op.name == "clips.split" ||
                          op.name == "devices.remove-instrument" || op.name == "devices.apply-preset" ||
                          op.name.starts_with("audio-regions.") || op.name.starts_with("groups.") ||
                          op.name.starts_with("routing.") || op.name.starts_with("inserts.") ||

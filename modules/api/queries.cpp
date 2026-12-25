@@ -141,7 +141,7 @@ QueryRows track_devices(const Project& project, const DeviceCatalog& devices, bo
             for (auto& binding : std::get<ValueMap>(bindings->data)) restore_id(binding.second);
         return table(field("id", id(track.id.value)), field("name", track.name), field("instrument", std::move(instrument)),
                      field("mixer", table(field("gain", track.mix.gain), field("pan", track.mix.pan), field("mute", track.mix.mute),
-                                          field("solo", track.mix.solo))));
+                                          field("solo", track.mix.solo), field("inverted", track.mix.inverted))));
     });
 }
 

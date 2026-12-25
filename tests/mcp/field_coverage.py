@@ -118,7 +118,7 @@ def compare(text, reads):
         elif record == "control" and arity(fields, 1, record):
             check(where + " listed", True, fields[0] in sources.get(source, {}).get("controls", []))
             lane = {"points": iter([row for row in reads["source_controls"].get(source, []) if row["control"] == fields[0]])}
-        elif record == "track" and arity(fields, 10, record):
+        elif record == "track" and arity(fields, 11 if len(fields) > 10 else 10, record):
             channel = ("track", fields[0])
             row = resources.get(fields[0], {})
             mixer, device = row.get("mixer", {}), row.get("instrument", {})
@@ -127,6 +127,7 @@ def compare(text, reads):
                 check(f"{where} {key}", value, mixer.get(key))
             for key, value in zip(("mute", "solo"), fields[4:6]):
                 check(f"{where} {key}", value == "1", mixer.get(key))
+            check(where + " inverted", fields[10:] == ["1"], mixer.get("inverted"))
             check(where + " device type", fields[6], device.get("deviceType"))
             check(where + " opaque bytes", int(fields[9]), device.get("opaqueBytes"))
             # Reads report the effective state: an older stored schema is read migrated to the current one.

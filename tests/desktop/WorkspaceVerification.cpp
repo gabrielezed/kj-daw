@@ -908,6 +908,20 @@ bool Workspace::verify_production(const juce::File& folder) {
             mixer.setBounds(full);
             require(gain->getSliderStyle() == juce::Slider::LinearVertical, "A tall mixer did not restore its faders");
         }
+        {
+            // MIX-010: the lamp is one edit, and leaves the mix as it was when it goes out.
+            auto* polarity = control<LampButton>(mixer, "Invert polarity");
+            require(polarity && polarity->isVisible() && !polarity->getToggleState(), "The polarity lamp is missing");
+            const auto start = state.view.revision;
+            for (const bool on : {true, false}) {
+                polarity->setToggleState(on, juce::dontSendNotification);
+                polarity->onClick();
+                require(state.view.project->tracks.front().mix.inverted == on && polarity->getToggleState() == on,
+                        "The polarity lamp did not change the track");
+                if (on) require(image(mixer, run.getChildFile("mixer-polarity.png"), 1), "Polarity capture failed");
+            }
+            require(state.view.revision == start + 2, "The polarity lamp did not make one transaction per click");
+        }
         const auto base = state.view.revision;
         gain->onDragStart();
         gain->setValue(-10, juce::sendNotificationSync);

@@ -1034,6 +1034,7 @@ private:
             if (use({"gain"})) step(key, "tracks.set-gain", {number("track", *id), number("gain", value("gain"))});
             if (use({"pan"})) step(key, "tracks.set-pan", {number("track", *id), number("pan", value("pan"))});
             if (use({"mute"})) step(key, "tracks.set-mute", {number("track", *id), flag("mute", value("mute"))});
+            if (use({"inverted"})) step(key, "tracks.set-polarity", {number("track", *id), flag("inverted", value("inverted"))});
             bool use_output = false;
             if (use({"parent"})) {
                 const auto parent = mapped("track", value("parent"));

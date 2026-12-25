@@ -134,7 +134,7 @@ public:
         for (const auto& group : groups)
             check_fields(*group.json, group.path, {"as", "id", "name", "gain", "inserts", "automation", "remove"});
         for (const auto& track : tracks)
-            check_fields(*track.json, track.path, {"as", "id", "name", "parent", "gain", "pan", "mute", "solo", "output", "send", "sends",
+            check_fields(*track.json, track.path, {"as", "id", "name", "parent", "gain", "pan", "mute", "solo", "inverted", "output", "send", "sends",
                                                    "instrument", "inserts", "automation", "remove"});
         // Names and existing entities first, so that entries may refer to each other in any order.
         for (auto& group : groups) find_channel(group, true);
@@ -341,6 +341,8 @@ private:
         if (const auto* gain = track.find("gain")) step(track.path, "tracks.set-gain", {target, number_field("gain", integer(*gain, place("gain")))});
         if (const auto* pan = track.find("pan")) step(track.path, "tracks.set-pan", {target, number_field("pan", integer(*pan, place("pan")))});
         if (const auto* mute = track.find("mute")) step(track.path, "tracks.set-mute", {target, number_field("mute", boolean(*mute, place("mute")))});
+        if (const auto* inverted = track.find("inverted"))
+            step(track.path, "tracks.set-polarity", {target, number_field("inverted", boolean(*inverted, place("inverted")))});
         if (const auto* solo = track.find("solo")) step(track.path, "tracks.set-solo", {target, number_field("solo", boolean(*solo, place("solo")))});
         if (const auto* output = track.find("output"))
             step(track.path, "routing.output", {target, entity_field("destination", output->kind == Kind::null ? 0 :

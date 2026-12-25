@@ -338,6 +338,7 @@ struct ChannelRoute {
     int static_gain{}, static_pan{};
     bool stereo{}, silent{};
     bool muted{}; // By its own switch or by a parent. `silent` also covers the solo of another track.
+    bool inverted{}; // The polarity of its own material and its children, before the effects.
     bool passes{}; // Open for a soloed child, without the channel's own material.
     bool tapped{}; // Feeds a key, so it is processed even when it is silent.
     bool delayed() const noexcept {
@@ -429,6 +430,7 @@ StereoLevel track_level(const MixPlan&, std::size_t track, const LevelPreview& =
 // The place of a send among those of every track, for previews and ramps.
 constexpr std::size_t send_index(std::size_t track, std::size_t send) noexcept { return track * max_sends + send; }
 static_assert(send_index(playback_max_tracks - 1, max_sends - 1) <= 0xffff);
+inline float polarity_level(const ChannelRoute& route) noexcept { return route.inverted ? -1.0f : 1.0f; }
 SendLevel send_level(const MixPlan&, std::size_t track, std::size_t send, const LevelPreview& = {}) noexcept;
 float group_level(const MixPlan&, std::size_t group, const LevelPreview& = {}) noexcept;
 float master_level(const MixPlan&, const LevelPreview& = {}) noexcept;
@@ -450,6 +452,7 @@ struct MixRamp {
     std::span<const float> groups_from{};
     LevelPreview preview{};
     ItemRamp item{};
+    std::span<const float> polarity_from{}; // By channel, so that a change of polarity does not click.
 };
 
 // With `until`, notes and audio items end there at the latest and later ones are left out.

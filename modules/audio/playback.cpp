@@ -750,6 +750,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             mix.folders.push_back({static_cast<std::uint16_t>(mix.tracks.size())});
         }
         route.passes = audible.passes;
+        route.inverted = track.mix.inverted;
         for (const auto& send : track.sends)
             route.sends.push_back({send.id, destination(send.destination), {}, send.gain, send.pre, send.enabled});
         route.chain = chain(track.id.value, track.inserts);
@@ -1207,6 +1208,16 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         } else if (!stereo && (!route.chain.empty() || delayed)) {
             other = std::span(work.right).first(left.size());
             std::ranges::copy(mono, other.begin());
+        }
+        const auto polarity = polarity_level(route);
+        const auto polarity_from = smoothing && !ramp.polarity_from.empty() ? ramp.polarity_from[channel] : polarity;
+        if (polarity != 1.0f || polarity_from != 1.0f) {
+            const bool split = other.data() != mono.data();
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                const auto sign = smoothing ? std::lerp(polarity_from, polarity, position(j)) : polarity;
+                mono[j] *= sign;
+                if (split) other[j] *= sign;
+            }
         }
         capture(work.sources, channel, mono, other);
         if constexpr (Profiled) record(profile->track_node[channel], track_t0, true);

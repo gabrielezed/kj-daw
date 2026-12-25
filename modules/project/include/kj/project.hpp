@@ -115,6 +115,7 @@ struct TrackMix {
     int gain{}, pan{};
     bool mute{};
     bool solo{}; // Listening state, not music (ADR-073): no revision, no undo step, and exports ignore it by default.
+    bool inverted{}; // Polarity (ADR-092): the signal is multiplied by -1 before the inserts, children included.
     bool operator==(const TrackMix&) const = default;
 };
 

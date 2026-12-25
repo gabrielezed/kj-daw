@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../components/LampButton.hpp"
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
@@ -11,7 +12,8 @@ namespace kj::ui {
 class Mixer final : public juce::Component {
     class Strip final : public juce::Component {
     public:
-        Strip(Mixer& workspace, TrackId track, bool bus = false) : id(track), mixer(workspace), is_group(bus) {
+        Strip(Mixer& workspace, TrackId track, bool bus = false) : id(track), mixer(workspace), is_group(bus),
+            polarity(workspace.theme, juce::String::charToString(0x00d8), "Invert the polarity of the track before its effects, for example of a microphone that thins out the others") {
             addAndMakeVisible(name);
             // Channel 0 is the master bus.
             fx.onClick = [this] {
@@ -82,7 +84,10 @@ class Mixer final : public juce::Component {
             solo.setTooltip("Hear only the soloed tracks. For listening: no undo step, and exports ignore it unless you ask");
             mute.onClick = [this] { mixer.commit(SetTrackMute{id, mute.getToggleState()}, mixer.state.view.revision); };
             solo.onClick = [this] { mixer.commit(SetTrackSolo{id, solo.getToggleState()}, mixer.state.view.revision); };
-            for (juce::Component* control : std::array<juce::Component*, 4>{&instrument, &pan, &mute, &solo})
+            polarity.setTitle("Invert polarity");
+            polarity.setClickingTogglesState(true);
+            polarity.onClick = [this] { mixer.commit(SetTrackPolarity{id, polarity.getToggleState()}, mixer.state.view.revision); };
+            for (juce::Component* control : std::array<juce::Component*, 5>{&instrument, &pan, &mute, &solo, &polarity})
                 addAndMakeVisible(control);
         }
 
@@ -129,6 +134,7 @@ class Mixer final : public juce::Component {
                 instrument.setButtonText(juce::String(device_label(mixer.state.devices, track->instrument)));
                 if (!pan_gesture) pan.setValue(track->mix.pan / 10.0, juce::dontSendNotification);
                 mute.setToggleState(track->mix.mute, juce::dontSendNotification);
+                polarity.setToggleState(track->mix.inverted, juce::dontSendNotification);
                 solo.setToggleState(track->mix.solo, juce::dontSendNotification);
                 show_sends(*track);
             }
@@ -181,6 +187,7 @@ class Mixer final : public juce::Component {
         void resized() override {
             auto area = getLocalBounds().reduced(4, 5);
             automated.setBounds(getWidth() - 24, 6, 20, 17);
+            polarity.setBounds(4, 6, 27, 17);
             area.removeFromTop(19);
             name.setBounds(area.removeFromTop(26));
             area.removeFromTop(3);
@@ -244,7 +251,9 @@ class Mixer final : public juce::Component {
             const auto line = [&](const juce::String& value, int y, juce::Colour ink) {
                 text(g, value, {4, y, getWidth() - 8, 20}, ink, 12, true, juce::Justification::centred);
             };
-            line(master_strip ? "MAIN" : is_group ? "BUS" : "CH   " + juce::String(static_cast<juce::int64>(id.value)), 4, p.muted);
+            if (master_strip || is_group) line(master_strip ? "MAIN" : "BUS", 4, p.muted);
+            else text(g, "CH " + juce::String(static_cast<juce::int64>(id.value)), {32, 4, getWidth() - 32 - (automated.isVisible() ? 25 : 4), 20},
+                      p.muted, 12, true, juce::Justification::centred);
             if (master_strip) line("Master", 27, p.ink);
             else line("OUT  " + route, 106, p.ink);
             if (master_strip) line("STEREO", 106, p.muted);
@@ -330,6 +339,7 @@ class Mixer final : public juce::Component {
         bool is_group{};
         GroupId group{};
         juce::TextButton name, instrument, fx{"FX"}, mute{"Mute"}, solo{"Solo"}, automated{"A"};
+        LampButton polarity;
         juce::Slider gain{juce::Slider::LinearVertical, juce::Slider::TextBoxBelow},
             pan{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxRight};
         std::optional<Revision> gain_gesture, pan_gesture;

@@ -950,6 +950,7 @@ private:
         std::array<SendLevel, playback_max_tracks * max_sends> sends_from{}, sends_target{}; // By send_index().
         std::array<std::pair<SendId, std::size_t>, playback_max_tracks * max_sends> sends{}; // And its group.
         std::array<float, max_groups> groups_from{}, groups_target{};
+        std::array<float, playback_max_tracks> polarity_from{}, polarity_target{};
         float master_from{}, master_target{};
         ItemRamp item{};
         unsigned ramp_elapsed{}, ramp_frames{}, clip_frames{};
@@ -1210,6 +1211,7 @@ private:
                 const auto next = track_level(live.mix, i, level);
                 retarget(work.from[i].left, work.target[i].left, next.left);
                 retarget(work.from[i].right, work.target[i].right, next.right);
+                retarget(work.polarity_from[i], work.polarity_target[i], polarity_level(live.mix.routes[i]));
                 const auto& sends = live.mix.routes[i].sends;
                 for (std::size_t k = 0; k < sends.size(); ++k) {
                     const auto at = send_index(i, k);
@@ -1262,7 +1264,8 @@ private:
             if (!mix_stereo(plan, live.mix, next_frame, l, r, work.scratch, peaks,
                     {std::span(work.from).first(channels), work.master_from, work.ramp_elapsed, work.ramp_frames,
                      std::span<const SendLevel>(work.sends_from).first(channels * max_sends),
-                     std::span(work.groups_from).first(live.mix.groups.size()), level, work.item}, tap.get())) {
+                     std::span(work.groups_from).first(live.mix.groups.size()), level, work.item,
+                     std::span<const float>(work.polarity_from).first(channels)}, tap.get())) {
                 // The compensation no longer matches the processors. Suppress the callback, hold the
                 // cursor and invalidate the epoch.
                 continuous = false;

@@ -17,8 +17,8 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
 - **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 
-- **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session, then #231, #233.
-- **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232): owner check.
+- **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session, #233.
+- **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232), **MIX-010** [polarity](../decisions/0092-track-polarity.md): owner check.
 
 ## Next candidates
 
