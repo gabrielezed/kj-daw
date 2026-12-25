@@ -1071,6 +1071,91 @@ bool Workspace::verify_production(const juce::File& folder) {
         require(viewport && viewport->getHorizontalScrollBar().isVisible(), "Mixer channels cannot scroll horizontally");
         viewport->setViewPosition(300, 0);
         require(viewport->getViewPositionX() == 300, "Track mixer could not navigate to later channels");
+        {
+            // #242: every group has its strip, whoever adds it, and the outputs and sends lead there.
+            const auto before = state.view.project;
+            const auto selection = state.selection.track;
+            const auto strips = [&] {
+                std::vector<juce::Slider*> found;
+                const auto collect = [&](auto& self, juce::Component& parent) -> void {
+                    for (auto* child : parent.getChildren()) {
+                        if (auto* slider = dynamic_cast<juce::Slider*>(child); slider && slider->getTitle() == "Group gain") found.push_back(slider);
+                        self(self, *child);
+                    }
+                };
+                collect(collect, mixer);
+                std::ranges::sort(found, {}, [&](const auto* slider) { return mixer.getLocalPoint(slider, juce::Point<int>{}).x; });
+                return found;
+            };
+            const auto levels = [&] {
+                const auto found = strips();
+                return std::ranges::equal(found, state.view.project->groups, [](const auto* slider, const Group& item) {
+                    return std::abs(slider->getValue() - item.gain / 100.0) < 0.001;
+                });
+            };
+            require(strips().size() == 1, "The only group has no strip of its own");
+            const GroupId room{state.commit({AddGroup{"Room"}}).front()};
+            const GroupId delay{state.commit({AddGroup{"Delay"}}).front()};
+            state.commit({SetGroupGain{room, -300}, SetGroupGain{delay, -900}});
+            const auto three = strips();
+            require(three.size() == 3 && levels() && state.selection.track == selection, "Groups added elsewhere did not get their strips at once");
+            auto* bank = control<juce::Viewport>(mixer, "Mixer groups");
+            require(bank && bank->isVisible(), "The groups have no section in the mixer");
+            for (auto* slider : three)
+                require(bank->getLocalBounds().contains(bank->getLocalArea(slider, slider->getLocalBounds())), "Three groups do not fit in the mixer");
+            require(image(mixer, run.getChildFile("mixer-groups.png"), 1), "Groups capture failed");
+            three[1]->setValue(-6, juce::sendNotificationSync);
+            require(state.view.project->groups[1].gain == -600 && levels(), "A group fader changed another group");
+            dispatch(undo);
+            require(levels(), "Undo did not reach the group strip");
+            state.commit({RemoveGroup{room}});
+            require(strips().size() == 2 && levels(), "A removed group kept its strip");
+            dispatch(undo);
+            require(strips().size() == 3 && levels(), "Undo did not bring the group strip back");
+            for (int i = static_cast<int>(state.view.project->groups.size()); i < static_cast<int>(max_groups); ++i)
+                state.commit({AddGroup{"Bus " + std::to_string(i)}});
+            require(strips().size() == max_groups && strips()[2] == three[2], "The mixer does not show every group");
+            const auto last = state.view.project->groups.back().id;
+            const auto first_track = state.view.project->tracks.front().id;
+            state.commit({SetOutput{first_track, last}, AddSend{first_track, delay, -300}});
+            const auto in_view = [&](std::size_t index) {
+                auto* strip = strips()[index]->getParentComponent();
+                return bank->getLocalBounds().contains(bank->getLocalArea(strip, strip->getLocalBounds()).withHeight(1));
+            };
+            const auto full = mixer.getBounds();
+            // The docked mixer at its smallest height hides the signal path.
+            mixer.set_docked(true);
+            mixer.setBounds(full.withHeight(220));
+            bank->setViewPosition(0, 0);
+            require(!in_view(max_groups - 1), "Sixteen groups left no room for the tracks");
+            auto* output = control<juce::Button>(mixer, "Output: " + juce::String(state.view.project->groups.back().name));
+            require(output && output->isEnabled(), "The strip does not name its output");
+            output->onClick();
+            require(in_view(max_groups - 1) && state.selection.track == selection, "The output did not lead to its group");
+            for (std::size_t i = 0; i < max_groups; ++i) {
+                bank->setViewPosition(static_cast<int>(i) * strips()[i]->getParentComponent()->getWidth(), 0);
+                require(in_view(i), "The smallest docked mixer hides a group");
+            }
+            require(image(mixer, run.getChildFile("mixer-groups-docked.png"), 1), "Docked groups capture failed");
+            mixer.setBounds(full);
+            mixer.set_docked(false);
+            // The signal path has a row for the same send, which does not lead anywhere.
+            const auto find_row = [&](auto& self, juce::Component& parent) -> SendRow* {
+                for (auto* child : parent.getChildren()) {
+                    if (auto* found = dynamic_cast<SendRow*>(child); found && found->follow && found->level.getTitle() == "Send level to Delay") return found;
+                    if (auto* found = self(self, *child)) return found;
+                }
+                return nullptr;
+            };
+            auto* row = find_row(find_row, mixer);
+            require(row, "The strip does not show its send");
+            const juce::Point<int> name{row->getWidth() / 2, row->getHeight() / 2};
+            row->mouseUp(mouse(*row, name));
+            require(in_view(2), "The send did not lead to its group");
+            require(image(mixer, run.getChildFile("mixer-groups-sixteen.png"), 1), "Sixteen groups capture failed");
+            while (*state.view.project != *before) dispatch(undo);
+            require(strips().size() == 1 && levels(), "Undo left strips of groups that are gone");
+        }
         const auto bus_file = run.getChildFile("bus.kj");
         const auto save_bus = [&] {
             state.save(bus_file.getFullPathName().toWideCharPointer());
