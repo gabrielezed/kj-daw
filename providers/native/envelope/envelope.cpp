@@ -273,6 +273,7 @@ private:
         glide_left_ = 0;
         window_.clear();
         fast_ = slow_ = 0;
+        body_ = {};
         open_ = false;
         armed_ = true;
         since_ = never / 2;
@@ -287,7 +288,7 @@ private:
     void update(bool now) noexcept {
         for (auto& channel : cuts_) { channel.low.rest(); channel.high.rest(); }
         for (auto& stage : memory_) stage.rest();
-        for (auto* value : {&fast_, &slow_}) if (*value < 1e-30) *value = 0;
+        for (auto* value : {&fast_, &slow_, &body_[0], &body_[1]}) if (std::abs(*value) < 1e-30) *value = 0;
         // Knobs and lanes arrive within about 5 ms, switches and choices at once.
         const auto share = 1 - dsp::keep(static_cast<double>(rate_) / tick_frames, .0015);
         const auto before = now_;
@@ -322,7 +323,7 @@ private:
             if (high_cut_) channel.high.tune(rate_, now_[key_high_cut]);
         }
         limit_ = dsp::amplitude(now_[threshold]);
-        contrast_ = dsp::amplitude(18 - .15 * now_[sensitivity]);
+        contrast_ = dsp::amplitude(15 - .12 * now_[sensitivity]);
         pause_ = static_cast<std::uint64_t>(std::lround(now_[hold_off] * rate_ / 1000));
 
         depth_.aim(now_[volume] / 100, now);
@@ -520,7 +521,13 @@ private:
         const auto level = std::max(std::abs(ear[0]), std::abs(ear[1]));
         meters_[read_key] = std::max(meters_[read_key], static_cast<float>(level));
         const auto crest = static_cast<double>(window_.push(static_cast<float>(level), window_frames_));
-        fast_ = std::max(level, fast_ * fast_keep_);
+        // The body of a kick or a bass hides the next hit, so what lies below 300 Hz counts less.
+        double edge = 0;
+        for (std::size_t c = 0; c < 2; ++c) {
+            body_[c] += (ear[c] - body_[c]) * body_share_;
+            edge = std::max(edge, std::abs(ear[c] - body_[c]));
+        }
+        fast_ = std::max(edge, fast_ * fast_keep_);
         ++since_;
         if (mode_ == Trigger::level) {
             if (!open_ && level >= limit_ && since_ >= pause_) {
@@ -582,7 +589,9 @@ private:
     dsp::SlidingMaximum window_;
     double limit_{}, contrast_{}, fast_{}, slow_{};
     std::uint64_t pause_{}, since_{never / 2};
-    const double fast_keep_{dsp::keep(rate_, .02)}, rise_{1 - dsp::keep(rate_, .05)}, fall_{1 - dsp::keep(rate_, .02)};
+    const double fast_keep_{dsp::keep(rate_, .012)}, rise_{1 - dsp::keep(rate_, .02)}, fall_{1 - dsp::keep(rate_, .01)},
+        body_share_{1 - std::exp(-2 * std::numbers::pi * 300 / rate_)};
+    std::array<double, 2> body_{};
 
     Smooth sustain_, depth_, key_share_, wet_, g_;
     std::array<Smooth, 2> k_{};

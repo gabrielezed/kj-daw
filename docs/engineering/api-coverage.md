@@ -96,6 +96,7 @@ The [workspace studies](../design/layouts.md) add no callable operations. Destin
 | Up or down | `inserts.move channel slot position` |
 | Bypass or parameter | `inserts.bypass channel slot bypass`, `inserts.set channel slot value` |
 | Sidechain source and Pre/Post | `inserts.set-key channel slot source pre`, source `0` for none. Reads: `key` in `routing.list`, `keyInput` in discovery |
+| Notes source of an effect | `inserts.set-notes channel slot source`, source `0` for the effect's own track ([ADR-087](../decisions/0087-notes-for-effects.md)). Reads: `notes` in `routing.list`, `noteInput` in discovery |
 | Master FX chain | All `inserts.*` operations with channel 0. [Master-only dirty status](../verification/windows-mix-foundation.md) uses the existing project query. Prepared delay is desktop-only. |
 | FX chain: plug-in parameter | `inserts.set-parameter channel slot parameter value` with `b:`, `i:` or `f:` values. Plug-in editor gestures commit a desktop-local insert checkpoint. |
 | Drag a track header to a new position | `tracks.move track parent position` |
