@@ -1,4 +1,4 @@
-# ADR-081 | Lua 5.5 in one process per run
+# ADR-085 | Lua 5.5 in one process per run
 
 Status: accepted by the owner with the [specification](../specifications/12-scripting-runtime.md) (D1, D2), S1 implemented, SCRIPT-001, [#133](https://github.com/gabrielezed/kj-daw/issues/133). Replaces the scripting part of [ADR-005](0005-scripting-and-mcp.md).
 

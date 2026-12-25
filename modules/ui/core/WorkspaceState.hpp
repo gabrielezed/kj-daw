@@ -203,6 +203,7 @@ public:
         session = std::move(updated);
         version_base.clear();
         ++generation;
+        ++baseline;
         view = initial;
         saved = initial.project;
         path = std::move(destination);
@@ -280,6 +281,7 @@ public:
             owner->save_undo({entries.undo, entries.redo});
         } catch (const std::exception&) {}
         saved = snapshot;
+        ++baseline;
         path = std::move(published_path);
         if (storage != owner) {
             ++history_epoch;
@@ -374,6 +376,7 @@ public:
     Selection selection;
     std::filesystem::path path;
     std::uint64_t generation{};
+    std::uint64_t baseline{}; // Changes when a document is opened or saved: earlier unsaved work was kept or given up.
     std::string version_base;
     std::uint64_t history_epoch{};
     bool live_restore{};

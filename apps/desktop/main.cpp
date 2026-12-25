@@ -265,6 +265,7 @@ public:
         properties.setStorageParameters(options);
         window = std::make_unique<Window>(devices, properties.getUserSettings());
         window->workspace().set_device_panels(panels);
+        window->workspace().set_autosave(kj::default_autosave_folder());
 #ifdef KJ_VST3_HOST
         external = std::make_unique<kj::vst3::Host>(devices, [this](std::string_view type) { window->workspace().refresh_devices(type); });
         kj::ui::Workspace::PluginHost plugins;

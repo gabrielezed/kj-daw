@@ -1,5 +1,6 @@
 #include <kj/api.hpp>
 #include <kj/midi_file.hpp>
+#include <kj/autosave.hpp>
 #include <kj/persistence.hpp>
 #include <kj/preset_library.hpp>
 #include <kj/analysis.hpp>
@@ -50,6 +51,9 @@ constexpr auto usage =
     "kj-headless inspect PROJECT | validate PROJECT\n"
     "kj-headless recover PROJECT status|publish|keep-saved\n"
     "kj-headless recover PROJECT copy NEW_OUTPUT\n"
+    "kj-headless list-autosaves\n"
+    "kj-headless recover-autosave AUTOSAVE_ID NEW_OUTPUT\n"
+    "kj-headless discard-autosave AUTOSAVE_ID\n"
     "kj-headless migrate PROJECT NEW_OUTPUT\n"
     "kj-headless versions PROJECT | checkpoint PROJECT NAME\n"
     "kj-headless diff PROJECT_A PROJECT_B\n"
@@ -820,6 +824,14 @@ int run(const std::vector<std::string>& args) {
         } else {
             throw Error(ErrorCode::invalid, "Invalid project recovery choice");
         }
+    } else if (size == 1 && op == "list-autosaves") {
+        for (const auto& copy : list_autosaves(default_autosave_folder()))
+            std::cout << copy.id << ' ' << copy.created << ' ' << std::quoted(copy.source.name) << ' '
+                      << std::quoted(utf8(copy.source.project)) << (copy.project_changed ? " changed" : "") << '\n';
+    } else if (size == 3 && op == "recover-autosave") {
+        copy_autosave(default_autosave_folder(), args[1], path(args[2]));
+    } else if (size == 2 && op == "discard-autosave") {
+        AutosaveSession::open(default_autosave_folder(), args[1]).discard();
     } else if (size == 2 && op == "versions") {
         const auto history = ProjectStorage(path(args[1])).versions();
         for (const auto& variant : history.variants)

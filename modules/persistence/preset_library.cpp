@@ -1,4 +1,5 @@
 #include "device_records.hpp"
+#include "storage_files.hpp"
 
 #include <kj/asset_media.hpp>
 #include <kj/atomic_file.hpp>
@@ -238,27 +239,30 @@ void write_preset_file(const fs::path& path, std::span<const std::uint8_t> bytes
     file.publish();
 }
 
-fs::path default_preset_folder() {
+fs::path user_folder(const char* name, const char* folder, bool local) {
 #ifdef _WIN32
-    const auto variable = [](const wchar_t* name) -> fs::path {
+    const auto variable = [](const char* key) -> fs::path {
+        const std::wstring wide(key, key + std::string_view(key).size());
         wchar_t* value{};
         std::size_t size{};
-        if (_wdupenv_s(&value, &size, name) != 0 || !value) return {};
+        if (_wdupenv_s(&value, &size, wide.c_str()) != 0 || !value) return {};
         const std::unique_ptr<wchar_t, decltype(&std::free)> owner(value, &std::free);
         return fs::path(value);
     };
-    if (auto chosen = variable(L"KJ_PRESETS"); !chosen.empty()) return chosen;
-    const auto base = variable(L"APPDATA");
+    if (auto chosen = variable(name); !chosen.empty()) return chosen;
+    const auto base = variable(local ? "LOCALAPPDATA" : "APPDATA");
 #else
-    const auto variable = [](const char* name) -> fs::path {
-        const char* value = std::getenv(name);
+    const auto variable = [](const char* key) -> fs::path {
+        const char* value = std::getenv(key);
         return value ? fs::path(value) : fs::path{};
     };
-    if (auto chosen = variable("KJ_PRESETS"); !chosen.empty()) return chosen;
-    auto base = variable("XDG_DATA_HOME");
-    if (base.empty() && !variable("HOME").empty()) base = variable("HOME") / ".local" / "share";
+    if (auto chosen = variable(name); !chosen.empty()) return chosen;
+    auto base = variable(local ? "XDG_STATE_HOME" : "XDG_DATA_HOME");
+    if (base.empty() && !variable("HOME").empty()) base = variable("HOME") / ".local" / (local ? "state" : "share");
 #endif
-    return base.empty() ? fs::path{} : base / "KJ" / "Presets";
+    return base.empty() ? fs::path{} : base / "KJ" / folder;
 }
+
+fs::path default_preset_folder() { return user_folder("KJ_PRESETS", "Presets", false); }
 
 } // namespace kj

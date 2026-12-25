@@ -194,7 +194,7 @@ jobs:
           # A test whose program is missing here fails as "Not Run".
           $fixtures = 'kj-vst3-abi-fixture_VST3', 'kj-vst3-effect-fixture_VST3'
           $targets = switch ($env:SHARD) {
-            'core' { 'kj-headless', 'kj-tests', 'kj-core-without-providers', 'kj-export-probe', 'kj-timing-probe', 'kj-storage-faults', 'kj-wave-synth-bench' }
+            'core' { 'kj-headless', 'kj-tests', 'kj-core-without-providers', 'kj-export-probe', 'kj-autosave-probe', 'kj-timing-probe', 'kj-storage-faults', 'kj-wave-synth-bench' }
             'desktop' { @('kj-headless', 'kj-desktop', 'kj-provider-test-desktop') + $fixtures }
             default { @('kj-headless', 'kj-desktop') + $fixtures }
           }

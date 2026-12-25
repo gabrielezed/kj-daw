@@ -13,9 +13,11 @@
 #include "AssetLibrary.hpp"
 #include "AudioRenderPanel.hpp"
 #include "PluginFolders.hpp"
+#include "RecoveryPanel.hpp"
 #include "RenderPanel.hpp"
 #include "SettingsPanel.hpp"
 #include "Versions.hpp"
+#include "../core/Autosaver.hpp"
 #include "../core/RecentFiles.hpp"
 #include "../core/Splash.hpp"
 #include "../core/WaveExportTask.hpp"
@@ -40,7 +42,7 @@ enum Action {
     versions_view, save_checkpoint, item_properties,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
-    clear_recent, settings_view,
+    clear_recent, settings_view, recover_unsaved,
     recent_project = 2000 // And the ones after it, one per entry of the list.
 };
 
@@ -59,6 +61,8 @@ public:
     void request_replace(std::function<void()> continuation);
     void request_app_close(std::function<void()> continuation);
     void stop_live();
+    // PERSIST-002: keeps recovery copies of unsaved work in this folder and offers the ones that an ended KJ left there.
+    void set_autosave(std::filesystem::path folder);
     bool load(const juce::File& file, bool as_copy = false);
     // Shows the progress of a project given at launch until the main window can be used or has a question to ask.
     struct Startup {
@@ -236,7 +240,7 @@ private:
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window, render_view, audio_render_view;
+    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window, recovery_window, render_view, audio_render_view;
     RenderPanel* render_panel{}; // Lives in render_view while it is open.
     RenderSettings render_settings;
     SettingsPanel* settings_panel{}; // Lives in settings_window while it is open.
@@ -287,6 +291,23 @@ private:
     struct PluginBatch;
     static Document read_document(const std::filesystem::path&, std::shared_ptr<ProjectStorage> owner);
     bool present(Document);
+    // PERSIST-002 autosave. The panel lives in recovery_window while it is open.
+    static constexpr int default_autosave_minutes = 2;
+    int autosave_minutes{default_autosave_minutes}; // Zero is off.
+    std::unique_ptr<Autosaver> autosaver;
+    RecoveryPanel* recovery_panel{};
+    std::future<std::vector<AutosaveInfo>> recovery_scan;
+    std::optional<std::vector<AutosaveInfo>> recovery_found; // Waits until the window can show a question.
+    bool recovery_asked{};
+    void set_autosave_minutes(int);
+    void tick_autosave();
+    void find_unsaved_work(bool asked);
+    void show_unsaved_work(std::vector<AutosaveInfo>);
+    void save_unsaved_work(const AutosaveInfo&);
+    void delete_unsaved_work(const AutosaveInfo&);
+    void open_unsaved_work(const AutosaveInfo&);
+    struct RecoveredDocument;
+    void recovered(RecoveredDocument);
     void opened(Document);
     void begin_opening(const LoadStep&);
     void show_step(const LoadStep&);

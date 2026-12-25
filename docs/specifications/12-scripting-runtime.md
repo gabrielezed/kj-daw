@@ -42,7 +42,7 @@ Raising the limits would fix two rows. A script fixes all five, and works in cli
 | D6 | **No new permission scope and no second approval.** A run has exactly the grant of its caller | A script can do nothing that the same client could not do call by call |
 | D7 | **One MCP tool**, `kj_run_script` | Small tool list. Details stay in discovery |
 
-[ADR-081](../decisions/0081-lua-script-process.md) records D1 and D2. [ADR-084](../decisions/0084-scripts-in-the-open-project.md) records D6 and amends [ADR-008](../decisions/0008-authorized-local-session-access.md), which gave a grant no script authority.
+[ADR-085](../decisions/0085-lua-script-process.md) records D1 and D2. [ADR-084](../decisions/0084-scripts-in-the-open-project.md) records D6 and amends [ADR-008](../decisions/0008-authorized-local-session-access.md), which gave a grant no script authority.
 
 ## 4. Runtime choice
 

@@ -1,6 +1,6 @@
 # ADR-005 Scripting and MCP
 
-**Status.** Replaced for scripting by [ADR-081](0081-lua-script-process.md). [ADR-045](0045-native-mcp-worker.md) records the implemented MCP worker decision.
+**Status.** Replaced for scripting by [ADR-085](0085-lua-script-process.md). [ADR-045](0045-native-mcp-worker.md) records the implemented MCP worker decision.
 
 **Context and constraints.** A musician can work with an authorized external agent. Scripts may be untrusted, may run for arbitrary time and must leave the project recoverable.
 

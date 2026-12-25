@@ -10,7 +10,7 @@ add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp
 target_sources(kj-tests PRIVATE unit/device_reuse.cpp)
 target_sources(kj-tests PRIVATE unit/history_steps.cpp)
 target_sources(kj-tests PRIVATE unit/sampler_stereo.cpp unit/sample_attacks.cpp)
-target_sources(kj-tests PRIVATE unit/argument_errors.cpp unit/discovery_ranges.cpp unit/device_values.cpp unit/device_reader.cpp unit/presets.cpp)
+target_sources(kj-tests PRIVATE unit/argument_errors.cpp unit/discovery_ranges.cpp unit/device_values.cpp unit/device_reader.cpp unit/presets.cpp unit/autosave.cpp)
 target_sources(kj-tests PRIVATE unit/transient_validation.cpp)
 target_sources(kj-tests PRIVATE unit/dynamics_effects.cpp)
 target_sources(kj-tests PRIVATE unit/midi_file.cpp unit/request_notifications.cpp)
@@ -128,6 +128,13 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/integration/long_form_export.py" "$<TARGET_FILE:kj-headless>"
         "$<TARGET_FILE:kj-export-probe>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
     set_tests_properties(long-form-export-workflow PROPERTIES LABELS "audio;integration" TIMEOUT 300 COST 100)
+
+    add_executable(kj-autosave-probe integration/autosave_probe.cpp)
+    kj_configure(kj-autosave-probe)
+    target_link_libraries(kj-autosave-probe PRIVATE kj_commands kj_persistence kj_media)
+    add_test(NAME autosave-process-kill COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/integration/autosave_kill.py" "$<TARGET_FILE:kj-headless>" "$<TARGET_FILE:kj-autosave-probe>")
+    set_tests_properties(autosave-process-kill PROPERTIES LABELS "integration;persistence" TIMEOUT 120)
 
     add_executable(kj-timing-probe integration/timing_probe.cpp)
     kj_configure(kj-timing-probe)

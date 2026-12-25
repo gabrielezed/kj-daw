@@ -1,6 +1,6 @@
 # ADR-083 | Script binding and Linux sandbox
 
-Status: implemented, SCRIPT-001 package S3, [#133](https://github.com/gabrielezed/kj-daw/issues/133). Builds on [ADR-081](0081-lua-script-process.md) and [ADR-082](0082-shared-typed-operations-and-queries.md).
+Status: implemented, SCRIPT-001 package S3, [#133](https://github.com/gabrielezed/kj-daw/issues/133). Builds on [ADR-085](0085-lua-script-process.md) and [ADR-082](0082-shared-typed-operations-and-queries.md).
 
 **Context.** S1 runs Lua without a system sandbox, and S2 gives the core candidates and typed operations. A client needs both joined, and may only run a script that the system confines.
 
