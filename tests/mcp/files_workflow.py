@@ -235,6 +235,7 @@ async def run(args):
             # ADR-094: the first file of a project without a folder is asked about even with Allow All, later ones are not.
             await step(directory, "new-project", app)
             existing = set(outputs.iterdir())
+            assert (await tool_status(client))["state"] == "session"  # The other project ended the connection.
             session = (await invoke(client, "connect", endpoint=endpoint, scopes=["project.read"]))["session"]
             await step(directory, "pair-new", app)
             status = await tool_status(client)
