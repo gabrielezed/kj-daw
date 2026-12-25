@@ -4,7 +4,7 @@
 
 namespace kj::ui {
 
-// The track whose notes play an effect (ADR-087).
+// The track whose notes play an effect (ADR-089).
 class NotesPanel final : public juce::Component {
 public:
     struct Source { TrackId id; juce::String name; };

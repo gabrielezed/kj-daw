@@ -602,7 +602,7 @@ struct InstrumentProvider {
     // use it: they keep asking for the exact build. Unset when states do not depend on the build.
     std::function<DeviceState(const DeviceState&)> adopt{};
     std::optional<DevicePresetFiles> preset_files{};
-    // ADR-087: an effect that notes can play. ProcessorContext::history and the events of the block carry those of one track.
+    // ADR-089: an effect that notes can play. ProcessorContext::history and the events of the block carry those of one track.
     bool note_input{};
 };
 

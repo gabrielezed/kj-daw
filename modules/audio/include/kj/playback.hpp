@@ -145,7 +145,7 @@ struct ProcessorTrack {
     struct Control { unsigned id; std::vector<std::uint32_t> events; };
     std::vector<Control> controls{};
 };
-// The notes of one track for the effects that they play (ADR-087), whatever its instrument, mute or solo is.
+// The notes of one track for the effects that they play (ADR-089), whatever its instrument, mute or solo is.
 struct NoteFeed {
     // An effect that starts in the middle first gets at least this many earlier events, and the notes held before those.
     static constexpr std::size_t history = 64, held = 64;

@@ -6,7 +6,7 @@
 
 | `trigger` | Starts | Ends |
 | --- | --- | --- |
-| Notes | A note of the notes source between `note-low` and `note-high` ([ADR-087](../decisions/0087-notes-for-effects.md)). `velocity` shrinks soft notes. With Legato a note does not start it again while another is held | With the last held note |
+| Notes | A note of the notes source between `note-low` and `note-high` ([ADR-089](../decisions/0089-notes-for-effects.md)). `velocity` shrinks soft notes. With Legato a note does not start it again while another is held | With the last held note |
 | Level | The key reaches `threshold` | The highest level of 25 ms falls 3 dB below it |
 | Hits | The key rises above its recent average and `threshold` | By itself: hits always play once |
 | Tempo | Every `rate` from the start of the project | After `gate` percent of the interval. At 100 % it starts again without an end |

@@ -136,7 +136,7 @@ struct Insert {
     bool bypass{};
     DeviceState state{};
     InsertKey key{};
-    TrackId notes{}; // The track whose notes play this effect (ADR-087). Zero is the insert's own track.
+    TrackId notes{}; // The track whose notes play this effect (ADR-089). Zero is the insert's own track.
     bool operator==(const Insert&) const = default;
 };
 

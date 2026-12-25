@@ -1,4 +1,4 @@
-// ADR-087 (#209): effects that the notes of a track play.
+// ADR-089 (#209): effects that the notes of a track play.
 #include <kj/api.hpp>
 #include <kj/channel_render.hpp>
 #include <kj/combine.hpp>

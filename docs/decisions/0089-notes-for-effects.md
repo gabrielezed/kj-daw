@@ -1,4 +1,4 @@
-# ADR-087 | Notes that play an effect
+# ADR-089 | Notes that play an effect
 
 Status: proposed, implemented for MIX-009 ([#209](https://github.com/gabrielezed/kj-daw/issues/209)). Extends [ADR-029](0029-processor-effects.md) and [ADR-055](0055-sidechain-keys.md).
 

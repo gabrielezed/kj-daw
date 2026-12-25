@@ -1,4 +1,4 @@
-// MIX-009 (#209, ADR-087): the Envelope effect alone.
+// MIX-009 (#209, ADR-089): the Envelope effect alone.
 #include <kj/composition.hpp>
 #include <kj/timing.hpp>
 
