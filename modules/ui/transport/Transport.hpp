@@ -623,9 +623,14 @@ public:
             const auto* provider = devices.resolve(instrument);
             if (provider && provider->create_processor) {
                 // One extra tick delivers the note-off even for zero-tail processors.
-                queued_preview = std::make_shared<const Project>("Audition", 120'000, 4,
+                Project preview("Audition", 120'000, 4,
                     std::vector<Track>{{{1}, "Preview", {{{2}, "Preview", {}, {321}, {1}}}, instrument}},
                     std::vector<MidiSource>{{{1}, "Preview", {321}, {{{3}, {{}, {320}, pitch, velocity}}}}}, 2);
+                if (project && !instrument.audio_bindings.empty()) {
+                    preview.assets = project->assets;
+                    preview.next_asset_id = project->next_asset_id;
+                }
+                queued_preview = std::make_shared<const Project>(std::move(preview));
                 preview_epoch = device_epoch.load();
                 finish_preview(preview_epoch);
                 last_error.clear();

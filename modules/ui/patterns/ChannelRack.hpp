@@ -115,12 +115,18 @@ public:
         vertical.removeListener(this);
     }
 
+    // A sound that an instrument offers in groups, or a whole group of them.
+    struct OfferedSound { const InstrumentProvider* provider; const DeviceOperation* operation; ParameterChoice choice; bool kit; };
+    // Adds a track with a lane for each sound, all in one undo step. With a group name they play into a new group.
+    void add_sounds(const OfferedSound& from, std::span<const ParameterChoice> sounds, const std::string& group = {});
+
     std::function<void(const juce::String&)> report;
     std::function<void()> piano_opened;
     std::function<void(TrackId)> edit_instrument;
     std::function<void(unsigned, unsigned, TrackId)> audition;
     // Without a tempo the loop starts again. With one, zero for the tempo of the song, it goes on from its place.
     std::function<void(PatternId, std::optional<unsigned>)> loop_pattern;
+    std::function<void(const DeviceState&)> hear; // Plays an instrument that is not in the project.
     std::function<Tick()> placement_tick;
 
     bool cancel() {
@@ -527,6 +533,7 @@ private:
     void pattern_menu();
     void lane_menu();
     void track_menu(bool rebind);
+    void choose_kit(const OfferedSound& from);
     void edit_text(juce::String title, juce::String label, juce::String initial,
                    std::function<void(const juce::String&)> submit);
     template<class Action> void perform(Action action) {
