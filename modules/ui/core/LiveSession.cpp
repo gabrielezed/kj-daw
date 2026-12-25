@@ -447,7 +447,8 @@ struct LiveSession::Request {
     // The byte counts of the source and of its JSON arguments, then both texts as they are.
     void read_script(std::istream& input) {
         std::string line;
-        if (!read_record(input, line) || line != "KJ-SCRIPT 1") throw Error(ErrorCode::format, "Unknown script signature");
+        if (!read_record(input, line) || line != "KJ-SCRIPT 1") throw Error(ErrorCode::format, "This request holds no script. An older kj-mcp sends it so. "
+            "Close the client completely, open it again, and use the kj-mcp that came with this KJ");
         if (!read_record(input, line)) throw Error(ErrorCode::format, "Missing script sizes");
         Record sizes(line);
         const auto source = sizes.integer<std::size_t>(), args = sizes.integer<std::size_t>();

@@ -297,3 +297,14 @@ func TestProjectDescription(t *testing.T) {
 		t.Fatal("accepted a description that is not an object")
 	}
 }
+
+func TestMethodWithAnUnknownBodyIsNotOffered(t *testing.T) {
+	c := &catalog{methods: map[string]obj{
+		"future.run":  {"name": "future.run", "permission": "project.read", "fields": []any{obj{"name": "source", "type": "string", "follows": "KJ-FUTURE 1"}}},
+		"future.stop": {"name": "future.stop", "permission": "project.read", "fields": []any{obj{"name": "runId", "type": "digest"}}},
+	}}
+	defs := c.definitions()
+	if defs["kj_future_run"] != nil || defs["kj_future_stop"] == nil {
+		t.Fatalf("a tool that cannot work is offered, or a plain one is missing: %v", defs)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"runtime/debug"
 	"strconv"
@@ -49,6 +50,33 @@ func (c *Client) Version() Error {
 	return Error{"code": "version", "message": "This kj-mcp and the open KJ do not fit together. kj-mcp is " + Build() + " and KJ is " + desktop +
 		". Nothing was changed. If KJ was updated, close this client completely, also from the notification area, and open it again so that it starts the new kj-mcp. If that does not help, use the kj-mcp that came with this KJ.",
 		"details": Object{"worker": Build(), "desktop": desktop}}
+}
+
+// describeBuilds names both builds in a status, and says so when they are not from the same package. That is allowed,
+// because the protocol decides what works, but an old kj-mcp lacks the newer tools and nothing else would show it.
+func (c *Client) describeBuilds(status Object) {
+	worker := Build()
+	status["workerBuild"], status["workerPid"] = worker, os.Getpid()
+	if c.product == "" {
+		return
+	}
+	status["desktopBuild"] = c.product
+	if differ(worker, c.product) {
+		status["buildWarning"] = "This kj-mcp and the open KJ are different builds, so some tools may be missing or outdated. Tell the musician. After an update of KJ, close this client completely and open it again, and check that its configuration has a single kj entry, for the kj-mcp beside KJ.exe."
+	}
+}
+
+// differ compares the names that Build gives. A build that does not know its commit is never reported.
+func differ(a, b string) bool {
+	versionA, commitA, _ := strings.Cut(strings.TrimSuffix(a, ")"), " (")
+	versionB, commitB, _ := strings.Cut(strings.TrimSuffix(b, ")"), " (")
+	if versionA != versionB {
+		return true
+	}
+	if len(commitA) < 7 || len(commitB) < 7 || commitA == "unknown" || commitB == "unknown" {
+		return false
+	}
+	return commitA[:7] != commitB[:7]
 }
 
 var digest = regexp.MustCompile("^[0-9a-f]{64}$")
@@ -206,6 +234,7 @@ func (c *Client) Status(ctx context.Context) (Object, Error) {
 	c.state = "authorized"
 	result["audioVersion"] = c.audioVersion
 	result["state"], result["endpoint"], result["uncertainWrite"] = c.state, c.endpoint, c.uncertain != nil
+	c.describeBuilds(result)
 	if c.uncertain != nil {
 		c.uncertain.inspected = true
 	}

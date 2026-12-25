@@ -3,6 +3,7 @@
 ## Unreleased
 
 - #230: large multitrack sessions. Exports no longer stop at 256 MiB of audio, so the mix and the separate tracks of a recorded band can be written. Each recording is held once in memory, and recordings may take half of the memory of the computer, at least 2 GiB. Projects open faster, and can hold 512 effects instead of 128. When a session does not fit, the message says how much memory it needs and how much is available ([ADR-090](docs/decisions/0090-one-copy-of-each-recording.md)).
+- #216: agents can tell when an old `kj-mcp` is in use. `kj_session_status` names the builds of both programs and warns when they differ, a tool that this `kj-mcp` cannot use is no longer listed, and the guide says how to remove an old entry ([MCP guide](docs/engineering/mcp.md)).
 - #218: imported MP3 files start where the original did. KJ removes the silence that the encoder added when the file states it, and says when it does not. MP3 files at 24 kHz and below now import too. Audio already in your projects does not move.
 - #219: the first file that an agent saves or exports from a project that was never saved goes into a new folder for that project, never into another project's. KJ asks where once, even with Allow All in This Session, and **Settings > Saving** sets the folder that holds new projects ([ADR-094](docs/decisions/0094-a-folder-for-each-new-project.md)).
 - #217: PCM and 32-bit float WAV files with extra bytes in their format chunk now import.

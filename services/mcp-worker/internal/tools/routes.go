@@ -87,6 +87,8 @@ func (c *catalog) definitions() map[string]*definition {
 				suffix = "result"
 			}
 			jobs[prefix+"."+suffix] = m
+		case unknownBody(m):
+			continue // A newer KJ. A tool without the body could only fail, and its error would name something else.
 		default:
 			tool := "kj_" + strings.NewReplacer(".", "_", "-", "_").Replace(name)
 			switch name {
@@ -129,6 +131,14 @@ func (c *catalog) definitions() map[string]*definition {
 		defs["kj_audio_job"] = c.group(jobs, "kind.action", "List or manage your audio jobs. List before resubmitting after a lost reply.")
 	}
 	return defs
+}
+
+// unknownBody finds a method whose request continues after the header in a grammar that this worker cannot write.
+func unknownBody(m obj) bool {
+	return slices.ContainsFunc(list(m["fields"]), func(raw any) bool {
+		follows := get(dict(raw), "follows")
+		return follows != "" && follows != editBatch && follows != importBatch && follows != planDocument
+	})
 }
 
 func (c *catalog) group(routes map[string]obj, selector, description string) *definition {

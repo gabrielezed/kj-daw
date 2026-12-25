@@ -54,3 +54,33 @@ func TestExactRevision(t *testing.T) {
 		t.Fatal("revision must be an exact unsigned decimal string")
 	}
 }
+
+func TestBuildsAreComparedByCommit(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"0.1.0 (abcdef0)", "0.1.0 (abcdef0)", false},
+		{"0.1.0 (abcdef0)", "0.1.0 (abcdef012)", false},
+		{"0.1.0 (abcdef0)", "0.1.0 (1234567)", true},
+		{"0.1.0 (abcdef0)", "0.2.0 (abcdef0)", true},
+		{"0.1.0 (unknown)", "0.1.0 (1234567)", false},
+	} {
+		if got := differ(c.a, c.b); got != c.want {
+			t.Errorf("differ(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+}
+
+func TestStatusNamesBothBuilds(t *testing.T) {
+	status := Object{}
+	(&Client{product: "9.8.7 (abcdef0)"}).describeBuilds(status)
+	if status["workerBuild"] != Build() || status["desktopBuild"] != "9.8.7 (abcdef0)" || status["buildWarning"] == nil || status["workerPid"] == nil {
+		t.Fatalf("different builds are not reported: %#v", status)
+	}
+	status = Object{}
+	(&Client{product: Build()}).describeBuilds(status)
+	if status["buildWarning"] != nil {
+		t.Fatalf("equal builds raise a warning: %#v", status)
+	}
+}
