@@ -135,7 +135,7 @@ public:
     }
 
 private:
-    static constexpr int width = 1000, gap = 8, row = 122, second = 224, third = second + row + gap, cell = 70, stages = 8 * cell + 8, volume_width = 100;
+    static constexpr int width = 960, gap = 8, row = 122, second = 224, third = second + row + gap, cell = 66, stages = 8 * cell + 8, volume_width = 100;
     struct Caption { juce::Component* control; juce::String name; juce::Rectangle<int> area; };
     struct Placed { const ParameterDescriptor* descriptor; juce::Component* control; };
 

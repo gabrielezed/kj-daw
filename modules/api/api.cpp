@@ -1106,6 +1106,13 @@ void write_device_query(std::ostream& out, const Project& project, const DeviceC
 }
 
 namespace {
+std::string choice_group(const ParameterChoice& choice) {
+    if (choice.group.empty()) return {};
+    std::ostringstream text;
+    text << ",\"group\":" << std::quoted(choice.group);
+    return text.str();
+}
+
 void write_parameter(std::ostream& stream, const InstrumentProvider& provider, const ParameterDescriptor& parameter, bool effect) {
     constexpr std::string_view kinds[]{"boolean", "integer", "continuous", "choice"};
     stream << "{\"id\":" << std::quoted(parameter.id) << ",\"label\":" << std::quoted(parameter.label)
@@ -1153,7 +1160,7 @@ void write_parameter(std::ostream& stream, const InstrumentProvider& provider, c
     for (const auto& choice : parameter.choices) {
         if (!first_choice) stream << ',';
         first_choice = false;
-        stream << "{\"value\":" << choice.value << ",\"label\":" << std::quoted(choice.label) << '}';
+        stream << "{\"value\":" << choice.value << ",\"label\":" << std::quoted(choice.label) << choice_group(choice) << '}';
     }
     stream << "]}";
 }
@@ -1175,7 +1182,7 @@ void write_operations(std::ostream& stream, const InstrumentProvider& provider, 
             if (!field.description.empty()) stream << ",\"description\":" << std::quoted(field.description);
             stream << ",\"choices\":[";
             for (std::size_t j = 0; j < field.choices.size(); ++j)
-                stream << (j ? "," : "") << "{\"value\":" << field.choices[j].value << ",\"label\":" << std::quoted(field.choices[j].label) << '}';
+                stream << (j ? "," : "") << "{\"value\":" << field.choices[j].value << ",\"label\":" << std::quoted(field.choices[j].label) << choice_group(field.choices[j]) << '}';
             stream << "]}";
         }
         stream << ']';
@@ -1284,7 +1291,7 @@ void write_device_type(std::ostream& stream, const ListedDevice& device, bool in
               "otherwise millionths 0..1000000 of the range\"},\"midiControls\":";
     if (provider.create_processor)
         stream << "{\"operation\":\"sources.set-control\",\"controls\":[\"pitch-bend\",\"pressure\",\"cc0..cc119\"],"
-                  "\"note\":\"sent to the plug-in, which decides what they do\"}";
+                  "\"note\":\"sent to the instrument, which decides what they do\"}";
     else if (provider.modulation)
         stream << "{\"operation\":\"sources.set-control\",\"controls\":[\"pitch-bend\",\"cc7\",\"cc11\",\"cc64\"],"
                   "\"note\":\"pitch bend over the bend range parameter, volume, expression and sustain pedal\"}";

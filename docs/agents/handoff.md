@@ -27,9 +27,9 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 - **RENDER-001** [Render to Audio](../decisions/0075-render-to-audio.md) (#152) with VST3, **UX-008** Settings (#171, #128): owner checks.
 - **MIX-005** [Limiter](../engineering/native-limiter.md) (#173): listening.
 - **PERSIST-002** [autosave](../decisions/0081-autosave.md) (#196), **PERSIST-003** [older projects](../decisions/0086-saving-older-projects-in-place.md): owner check.
-- **MIX-008** [Distortion](../engineering/native-distortion.md) (#192), **MIX-009** [Envelope](../engineering/native-envelope.md) (#209): listening, CPU.
+- **MIX-008** [Distortion](../engineering/native-distortion.md) (#192), **MIX-009** [Envelope](../engineering/native-envelope.md) (#209), **INST-004** [Drum](../engineering/native-drum.md) (#210): listening, CPU.
 - **INST-003** [Wave Synth](../engineering/native-wave-synth.md) (#112): owner review of the [panel](../decisions/0068-dedicated-device-panels.md).
 
 ## Owner checks still open
 
-Windows listening for Sampler loops, crossfades and slices; native DPI, physical keyboard and mouse checks for the workspace; owner listening for VST3 effects and compensation. Details in [pending owner acceptance](../verification/owner-acceptance.md).
+Windows listening for Sampler loops, crossfades and slices; native DPI, physical keyboard and mouse checks for the workspace; owner listening for VST3 effects and compensation. [Details](../verification/owner-acceptance.md).

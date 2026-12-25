@@ -74,7 +74,11 @@ std::string encode_parameter(const ParameterValue&);
 ParameterValue decode_parameter(std::string_view);
 
 enum class ParameterKind { boolean, integer, continuous, choice };
-struct ParameterChoice { std::int32_t value; std::string_view label; };
+struct ParameterChoice {
+    std::int32_t value;
+    std::string_view label;
+    std::string_view group{}; // Choices of a group stand together. Editors show a menu for each group.
+};
 // DEVICE-001 (ADR-039): published cross-parameter rules. The provider's validate() enforces them;
 // discovery publishes them so clients can order interdependent edits.
 enum class ParameterRelation { less, less_or_equal, greater, greater_or_equal };
@@ -267,6 +271,9 @@ struct ResolvedAudioAsset {
 struct ProcessorSetup {
     unsigned rate, max_block, channels;
     bool offline;
+    // The bound audio of an instrument with `audio_bindings` (ADR-088), valid during create_processor. A binding without audio
+    // is left out. Keep `owner` to keep the samples.
+    std::span<const ResolvedAudioAsset> audio{};
 };
 struct ProcessorTiming {
     unsigned latency;

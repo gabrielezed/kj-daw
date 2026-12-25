@@ -85,6 +85,7 @@ struct ProcessorLane : ProcessorLease {
     std::uint64_t owner{};
     SlotId slot{}; // Zero is the track instrument.
     std::shared_ptr<LiveHealth> monitor;
+    std::vector<std::shared_ptr<const void>> audio{}; // The bound audio that the device was made with.
     std::vector<std::string> timed_parameters{}; // Of a provider that takes points, in descriptor order (ADR-066).
     std::int64_t tail{};
     std::uint64_t reported_underruns{};

@@ -3,6 +3,7 @@
 #include "../components/TimeGrid.hpp"
 #include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
+#include "../components/SoundChoice.hpp"
 #include "../core/Text.hpp"
 #include "../transport/DeviceHosting.hpp"
 #include "../core/WorkspaceState.hpp"
@@ -249,6 +250,7 @@ public:
     std::function<bool(const InstrumentProvider*)> has_original;
     std::function<void(TrackId)> open_original;
     std::function<void(TrackId)> audition;
+    std::function<void(TrackId, unsigned velocity)> play;
     std::function<void(const HostingRecord&)> restart;
     std::function<void(const juce::String&)> report;
     std::function<void(const juce::String&)> notify; // Good news, such as an exported preset.
@@ -301,11 +303,10 @@ private:
             } else {
                 auto box = std::make_unique<juce::ComboBox>();
                 menu = box.get();
-                for (const auto& choice : operation.arguments.front().choices)
-                    menu->addItem(juce::String(std::string(choice.label)), menu->getNumItems() + 1);
+                add_choices(*menu->getRootMenu(), operation.arguments.front(), 1);
                 menu->setTextWhenNothingSelected(label);
                 menu->onChange = [this] {
-                    if (const auto item = menu->getSelectedItemIndex(); item >= 0) run(arguments(static_cast<std::size_t>(item)));
+                    if (const auto item = menu->getSelectedId()) run(arguments(static_cast<std::size_t>(item - 1)));
                 };
                 control = std::move(box);
             }
@@ -448,6 +449,7 @@ private:
         showing = provider;
         scroll.setViewPosition(0, 0);
         if (!provider) return;
+        const bool dedicated = panels && panels->has(provider->id); // It places the audio of the instrument itself.
         for (const auto& descriptor : provider->audio_bindings) {
             auto& field = *bindings.emplace_back(std::make_unique<BindingField>(descriptor));
             const auto label = juce::String(std::string(descriptor.label));
@@ -458,8 +460,10 @@ private:
                 if (choice > 0) apply(BindDeviceAudio{track, std::string(field.descriptor.id),
                     choice == 1 ? AudioAssetId{} : field.choices[static_cast<std::size_t>(choice - 2)]});
             };
-            rows.addAndMakeVisible(field.label);
-            rows.addAndMakeVisible(field.control);
+            if (!dedicated) {
+                rows.addAndMakeVisible(field.label);
+                rows.addAndMakeVisible(field.control);
+            }
             if (std::ranges::any_of(provider->parameters, [&](const auto& p) { return p.binding == descriptor.id; })) {
                 field.markers = std::make_unique<SourceMarkers>(theme);
                 field.markers->setTitle(label + " markers");
@@ -476,6 +480,7 @@ private:
                         std::string(parameter.id), typed, type_id}};
                     commit(commands, gesture->base);
                 };
+                if (dedicated) continue;
                 rows.addAndMakeVisible(*field.markers);
                 field.analysis = std::make_unique<SourceAnalysis>(theme, *provider, descriptor.id, *field.markers);
                 field.analysis->invoke = [this, &field](std::vector<DeviceInvocation> calls) {
@@ -491,7 +496,7 @@ private:
                 rows.addAndMakeVisible(*field.analysis);
             }
         }
-        if (!has_markers())
+        if (!has_markers() || dedicated)
             for (const auto& operation : provider->operations) {
                 if (!operation.offered || operation.reads_audio || operation.arguments.size() > 1) continue;
                 auto& offer = *offers.emplace_back(std::make_unique<Offer>(operation));
@@ -511,7 +516,11 @@ private:
                 for (const auto& call : calls)
                     commands.push_back(InvokeDeviceOperation{track, std::string(call.operation), encode_operation_arguments(call.arguments)});
                 commit(commands, state.view.revision);
-            }});
+            }, {}, {}, nullptr, {}, {}, {}, {}, [this](std::string_view binding) {
+                const auto found = std::ranges::find_if(bindings, [&](const auto& field) { return field->descriptor.id == binding; });
+                jassert(found != bindings.end() && (*found)->markers);
+                return DevicePanelHost::Source{(*found)->control, *(*found)->markers};
+            }, [this](unsigned velocity) { if (play) play(track, velocity); }});
             if (panel) {
                 rows.addAndMakeVisible(*panel);
                 panel->sendLookAndFeelChange();

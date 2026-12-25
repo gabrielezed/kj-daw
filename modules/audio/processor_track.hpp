@@ -31,8 +31,9 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     const auto binding = std::ranges::find_if(bindings, [&](const ProcessorBinding& b) {
         return b.owner == owner && b.slot == slot && b.type == state.type;
     });
-    // The callback may still be playing an adopted lane. Read only its immutable timing here.
-    if (!setup.offline && binding != bindings.end() && binding->lane) return binding->lane;
+    // The callback may still be playing an adopted lane. Read only what never changes here.
+    if (!setup.offline && binding != bindings.end() && binding->lane &&
+        std::ranges::equal(binding->lane->audio, setup.audio, {}, {}, &ResolvedAudioAsset::owner)) return binding->lane;
     auto lane = std::make_shared<ProcessorLane>();
     lane->owner = owner;
     lane->slot = slot;
@@ -41,6 +42,7 @@ std::shared_ptr<ProcessorLane> activate_lane(std::uint64_t owner, SlotId slot,
     lane->migrate_parameter = provider.migrate_parameter;
     lane->in_place = provider.in_place_changes;
     lane->note_input = provider.note_input;
+    for (const auto& audio : setup.audio) lane->audio.push_back(audio.owner);
     if (provider.timed_parameters)
         for (const auto& parameter : provider.parameters) lane->timed_parameters.emplace_back(parameter.id);
     for (const auto& parameter : provider.parameters)
@@ -398,8 +400,16 @@ void prepare_processor(PlaybackPlan& plan, const InstrumentProvider& provider, c
 
     prepare_boundaries(plan, project, looping);
     check_audio_stop(stop);
+    // An instrument without its audio still plays what it generates itself. The plan names the track.
+    std::vector<ResolvedAudioAsset> audio;
+    try {
+        audio = resolve_device_audio(project, provider, state);
+    } catch (const Error& error) {
+        if (error.code != ErrorCode::missing) throw;
+        plan.unavailable.push_back(id);
+    }
     track.lane = activate_lane(id.value, {}, provider, state,
-                               {plan.rate, playback_block, 2, offline}, domain, stop, bindings);
+                               {plan.rate, playback_block, 2, offline, audio}, domain, stop, bindings);
     const ProcessorTiming timing{track.lane->latency, track.lane->tail};
     const auto max_tail = std::uint64_t(plan.rate) * provider.post_note_seconds;
     if (timing.latency > playback_block)

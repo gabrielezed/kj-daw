@@ -32,6 +32,7 @@ target_sources(kj-tests PRIVATE unit/wave_synth_user_waves.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_midi_controls.cpp)
 target_sources(kj-tests PRIVATE unit/instrument_automation.cpp unit/effect_host.cpp unit/compressor.cpp unit/limiter.cpp unit/multiband.cpp unit/equalizer.cpp unit/distortion.cpp unit/envelope.cpp unit/effect_notes.cpp)
 target_sources(kj-tests PRIVATE unit/wave_synth_patches.cpp)
+target_sources(kj-tests PRIVATE unit/drum.cpp)
 target_sources(kj-tests PRIVATE unit/script_frames.cpp unit/script_run.cpp unit/script_project.cpp unit/script_runs.cpp unit/script_sandbox.cpp)
 target_compile_definitions(kj-tests PRIVATE KJ_SCRIPT_PROGRAM="$<TARGET_FILE:kj-script>")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32)
@@ -52,7 +53,7 @@ target_compile_definitions(kj-tests PRIVATE KJ_TEST_FIXTURES="${CMAKE_CURRENT_SO
     KJ_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_include_directories(kj-tests PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui" "${PROJECT_SOURCE_DIR}/providers/native")
 target_link_libraries(kj-tests PRIVATE Catch2::Catch2WithMain kj_api kj_audio kj_persistence kj_media kj_platform kj_media_services
-    kj_application_devices kj_sampler kj_wave_synth Threads::Threads)
+    kj_application_devices kj_sampler kj_wave_synth kj_drum Threads::Threads)
 # The two long tiers are split so that `ctest --parallel` can spread them over the cores. COST starts them first.
 foreach(tier contract persistence)
     add_test(NAME ${tier} COMMAND kj-tests "[${tier}]")
