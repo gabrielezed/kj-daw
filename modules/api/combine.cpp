@@ -127,10 +127,20 @@ public:
             }
         for (const auto& [key, fields] : base_)
             if (!handled_.contains(key) && !theirs_.contains(key)) issue(key, "", "Unrecognized entity kind");
+        for (const auto& key : take_)
+            if (!used_.contains(key) && std::ranges::find(plan_.conflicts, key, &CombineConflict::entity) == plan_.conflicts.end())
+                plan_.unused_take.push_back(key);
         return std::move(plan_);
     }
 
 private:
+    // Whether the caller resolved this conflict in favor of theirs. Ask only where there is one.
+    bool taken(const std::string& key) {
+        if (!take_.contains(key)) return false;
+        used_.insert(key);
+        return true;
+    }
+
     static std::string kind_of(const std::string& key) {
         if (key.find("/automation:") != std::string::npos) return "automation";
         if (key.find("/control:") != std::string::npos) return "control";
@@ -306,7 +316,7 @@ private:
                     return out;
                 };
                 const auto ob = order_in(base_), oo = order_in(ours_), ot = order_in(theirs_);
-                if (ot != ob && ot != oo && oo != ob && !take_.contains(conflict_key)) {
+                if (ot != ob && ot != oo && oo != ob && !taken(conflict_key)) {
                     plan_.conflicts.push_back({conflict_key, "position", json_list(ob), json_list(oo), json_list(ot)});
                     continue;
                 }
@@ -371,7 +381,7 @@ private:
                     return out;
                 };
                 const auto ob = order_in(base_), oo = order_in(ours_), ot = order_in(theirs_);
-                if (ot != ob && ot != oo && oo != ob && !take_.contains(owner)) {
+                if (ot != ob && ot != oo && oo != ob && !taken(owner)) {
                     plan_.conflicts.push_back({owner, "position", json_list(ob), json_list(oo), json_list(ot)});
                     continue;
                 }
@@ -425,7 +435,7 @@ private:
                     return out;
                 };
                 const auto ob = order_in(base_), oo = order_in(ours_), ot = order_in(theirs_);
-                if (ot != ob && ot != oo && oo != ob && !take_.contains(conflict_key)) {
+                if (ot != ob && ot != oo && oo != ob && !taken(conflict_key)) {
                     plan_.conflicts.push_back({conflict_key, "position", json_list(ob), json_list(oo), json_list(ot)});
                     continue;
                 }
@@ -454,7 +464,6 @@ private:
     // Three-way merge of one entity's fields; returns the fields whose value ours should take, or nothing when
     // the entity is unchanged by theirs or in conflict.
     std::optional<Fields> merged(const std::string& kind, const std::string& key) {
-        const bool take = take_.contains(key);
         const bool instrument_switched =
             kind == "track" && at(theirs_, key, "instrument.type") != at(base_, key, "instrument.type");
         Fields result;
@@ -467,7 +476,7 @@ private:
             if (name == "position") continue; // Order follows from additions, removals and reordered().
             const auto b = at(base_, key, name), o = at(ours_, key, name), t = at(theirs_, key, name);
             if (t == b || t == o) continue;
-            if (o != b && !take) {
+            if (o != b && !taken(key)) {
                 plan_.conflicts.push_back({key, name, b, o, t});
                 conflict = true;
                 continue;
@@ -505,7 +514,7 @@ private:
         }
         if (!in_theirs || theirs_.at(key) == base_.at(key)) return;
         if (!in_ours) {
-            if (!take_.contains(key)) plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
+            if (!taken(key)) plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
             else add(kind, key); // Restore theirs' entity when explicitly taken.
             return;
         }
@@ -515,12 +524,12 @@ private:
     void remove(const std::string& kind, const std::string& key, bool in_ours) {
         if (!in_ours) return; // Removed on both sides.
         if (removed_with_owner(kind, key)) return; // Owner removal handles both deletion and child-edit conflicts.
-        if (ours_.at(key) != base_.at(key) && !take_.contains(key)) {
+        if (ours_.at(key) != base_.at(key) && !taken(key)) {
             plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
             return;
         }
         // Removing a container also removes what ours added to or changed in it: that is a conflict too.
-        if (const auto content = changed_content(key); content && !take_.contains(key)) {
+        if (const auto content = changed_content(key); content && !taken(key)) {
             plan_.conflicts.push_back({key, *content, std::nullopt, json_quote("changed in ours"), std::nullopt});
             return;
         }
@@ -689,7 +698,7 @@ private:
             if (!track || !destination) return issue(key, "", "The send's track or group is not in ours");
             // Two versions can both add it, with settings that differ.
             if (send_of(key)) {
-                if (!take_.contains(key)) plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
+                if (!taken(key)) plan_.conflicts.push_back({key, "", std::nullopt, std::nullopt, std::nullopt});
                 else change(kind, key, f, true);
                 return;
             }
@@ -1217,7 +1226,7 @@ private:
 
     Entities base_, ours_, theirs_;
     const Project& theirs_project_;
-    std::set<std::string> take_, handled_;
+    std::set<std::string> take_, used_, handled_;
     std::map<std::string, std::uint64_t> created_;
     Session scratch_;
     CombinePlan plan_;
@@ -1301,7 +1310,7 @@ void write_combine_plan(std::ostream& out, const CombinePlan& plan) {
         out << (i ? "," : "") << "{\"entity\":" << json_quote(u.entity) << ",\"field\":" << json_quote(u.field)
             << ",\"reason\":" << json_quote(u.reason) << '}';
     }
-    out << "]}";
+    out << "],\"unusedTake\":" << json_list(plan.unused_take) << '}';
 }
 
 } // namespace kj

@@ -8,12 +8,12 @@ import (
 func TestCorrelatedError(t *testing.T) {
 	ticket := strings.Repeat("b", 64)
 	reply := []byte(`{"protocol":1,"id":"42","ok":false,"error":{"code":"unauthorized","reason":"denied","message":"no ` + ticket + `","ticket":"` + ticket + `"}}`)
-	_, e := decode(reply, "42", ticket)
+	_, e := (&Client{}).decode(reply, "42", ticket)
 	if e.Code() != "unauthorized" || e["reason"] != "denied" || e["message"] != "no [redacted]" || e["ticket"] != nil {
 		t.Fatal("wrong error envelope or credential exposure")
 	}
 	for _, data := range [][]byte{reply, []byte("{"), []byte(`{"ok":true}`), {0xff}} {
-		if _, e := decode(data, "43", ticket); e.Code() != "response" {
+		if _, e := (&Client{}).decode(data, "43", ticket); e.Code() != "response" {
 			t.Fatal("accepted corrupt or uncorrelated response")
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -70,6 +71,7 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 			delete(out, "methodSchemaVersion")
 		case "protocol", "methodSchemaVersion", "apiVersion", "runtimeVersion", "historyVersion", "audioVersion", "routingVersion":
 			out[d.mode] = 2
+			out["product"] = "9.8.7 (abcdef0)"
 		}
 	case "session.request-scopes":
 		if words[len(words)-1] != "transport.read,transport.control" {
@@ -574,7 +576,17 @@ func TestNegotiation(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			peer := start(t, field)
 			response := peer.call("connect", obj{"endpoint": endpoint}, "version")
-			if get(dict(response["error"]), "message") == "" || peer.call("session_status", obj{}, "")["state"] != "disconnected" {
+			// #187: both builds are named, or KJ is said not to report its own.
+			message, desktop := get(dict(response["error"]), "message"), "KJ is 9.8.7 (abcdef0)"
+			if field == "legacy" {
+				desktop = "KJ is a version that it does not report"
+			}
+			for _, part := range []string{desktop, "kj-mcp is " + live.Build(), "close this client completely"} {
+				if !strings.Contains(message, part) {
+					t.Fatalf("%q does not say %q", message, part)
+				}
+			}
+			if peer.call("session_status", obj{}, "")["state"] != "disconnected" {
 				t.Fatal("missing incompatibility diagnostic or residual binding")
 			}
 		})

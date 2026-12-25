@@ -405,6 +405,12 @@ run(combined_report apply "${source}" "${WORK}/combined.kje" "${WORK}/combined.k
 run(combined_diff diff "${WORK}/combined.kj" "${variation}")
 string(JSON combined_left GET "${combined_diff}" changeCount)
 run(nothing combine "${source}" "${variation}" "${variation}")
+# #187: a key of --take that matches no conflict is reported.
+run(unknown_take combine "${source}" "${source}" "${variation}" --take track:999)
+string(JSON unknown_key GET "${unknown_take}" unusedTake 0)
+if(NOT unknown_key STREQUAL "track:999")
+    message(FATAL_ERROR "An unknown key was not reported: ${unknown_take}")
+endif()
 string(JSON nothing_steps GET "${nothing}" stepCount)
 if(NOT plan_steps EQUAL 4 OR NOT plan_conflicts EQUAL 0 OR NOT plan_unsupported EQUAL 0
     OR NOT combined_left EQUAL 0 OR NOT nothing_steps EQUAL 0)

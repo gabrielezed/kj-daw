@@ -31,7 +31,7 @@ type worker struct {
 
 func Run(ctx context.Context, p pipe.Transport) error {
 	w := &worker{client: live.Client{Pipe: p}}
-	w.server = mcp.NewServer(&mcp.Implementation{Name: "kj-mcp", Version: "0.1.0"}, &mcp.ServerOptions{
+	w.server = mcp.NewServer(&mcp.Implementation{Name: "kj-mcp", Version: live.Product}, &mcp.ServerOptions{
 		Instructions: "Select an explicit local endpoint. Every tool is listed from the start, but only the session tools work until kj_session_status reports the musician's approval, and each one needs its scope. Discover fields and read one exact revision. Preview before committing only musician-approved edits. Use kj_run_script for loops, many notes and edits computed from existing material, never a second kj-mcp. Inspect status and material before resolving lost writes.",
 	})
 	w.sessions()
