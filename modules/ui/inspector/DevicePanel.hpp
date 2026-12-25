@@ -29,6 +29,10 @@ struct DevicePanelHost {
     struct Channel { std::uint64_t id; juce::String name; };
     std::function<std::vector<Channel>()> channels{};
     std::function<void(std::uint64_t channel)> watch{};
+    // For instruments. The picker and the waveform with markers of an audio binding. Both belong to the editor.
+    struct Source { juce::Component& picker; juce::Component& waveform; };
+    std::function<Source(std::string_view binding)> source{};
+    std::function<void(unsigned velocity)> play{}; // Plays one note with the committed sound.
 };
 
 // The dedicated editor of a device type. It reads the public state and changes it only through its host, so everything
@@ -59,6 +63,8 @@ public:
         const auto found = panels.find(host.provider.id);
         return found == panels.end() ? nullptr : found->second(std::move(host));
     }
+
+    bool has(std::string_view type) const { return panels.contains(type); }
 
 private:
     std::map<std::string, Factory, std::less<>> panels;

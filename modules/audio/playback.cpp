@@ -256,7 +256,7 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
                                     region.reversed, std::move(prepared), region.id, linear_gain(region.take_gain), region.muted});
             plan.frames = std::max(plan.frames, end);
         }
-        if (missing) plan.unavailable.push_back(track.id);
+        if (missing && (plan.unavailable.empty() || plan.unavailable.back() != track.id)) plan.unavailable.push_back(track.id);
         effects();
     }
     // ADR-031 tails: sum serial chains and take the maximum at each fan-in, like compensation.
