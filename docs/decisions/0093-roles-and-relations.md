@@ -1,6 +1,6 @@
 # ADR-093 | Roles and relations of tracks
 
-Status: proposed, implemented in part for ROUTE-005 (#233). The owner asked for a knowledge graph in the project file on December 25, 2026.
+Status: proposed, implemented for ROUTE-005 (#233). The owner asked for a knowledge graph in the project file on December 25, 2026.
 
 **Context.** An agent that opens a multitrack session does not know which microphones recorded the same amplifier, which takes are alternatives and which are doubles. It guessed again in every session.
 
@@ -11,6 +11,7 @@ Status: proposed, implemented in part for ROUTE-005 (#233). The owner asked for 
 - **Rejected relations stay.** Adding one again fails and names the known one, so an agent does not repeat a proposal that the musician refused.
 - **What can be derived is not stored.** Parents, outputs, sends, keys and recordings come from the tracks. `tracks.connections` returns them with the relations of one track, in one read.
 - **Phase is a measurement, not a kind.** Delay and polarity belong to a pair with the same source or with bleed. `relations.measure` writes them, only when somebody asks. It compares the two recordings with a classical cross-correlation inside the transaction, as glue does ([ADR-038](0038-host-rendered-derived-media.md)), and saves a few numbers with the relation, no files. They describe the two recordings, so they stay true when items move. `heard` in the reads adds the places of the items and the polarity switches of the tracks.
+- **The musician decides in one window.** Roles and Relations lists the proposals of the selected track, or of every track, and confirms, rejects, measures, adds and removes them with the public operations.
 - **Mix judgments stay out.** "The guitar masks the vocal" stops being true at the next fader move.
 - **Format 28** adds `role` and `relation` records. Removing a track removes its relations in the same undo step.
 

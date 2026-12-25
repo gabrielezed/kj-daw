@@ -2477,6 +2477,41 @@ bool Workspace::verify(const juce::File& folder) {
             require(height_of(source_track) == arrangement.lane_height, "Reset did not restore the default height");
             state.commit({RemoveTrack{child_id}});
 
+            {
+                // ROUTE-005: roles and relations follow the selected track, and a proposal of an agent is decided here.
+                const auto first = state.view.project->tracks.front().id, last = state.view.project->tracks.back().id;
+                state.selection.choose(first, {}, false);
+                state.publish();
+                require(keyPressed(juce::KeyPress('k', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&
+                        relations_window && relations_panel, "Ctrl+Alt+K did not open Roles and Relations");
+                require(relations_panel->visible_relations() == 0, "Unrelated tracks have relations");
+                const auto press = [&](const char* title) {
+                    auto* button = control<juce::Button>(*relations_panel, title);
+                    require(button && button->isEnabled(), title);
+                    button->onClick();
+                };
+                press("Role microphone");
+                require(state.view.project->tracks.front().role == TrackRole::microphone, "The role lamp did not change the track");
+                state.commit({AddRelation{RelationKind::same_source, first, last, RelationState::proposed, RelationAuthor::agent, "Same guitar"}});
+                require(relations_panel->visible_relations() == 1 && relations_panel->details().contains("Agent") &&
+                        relations_panel->details().contains("Same guitar"), "The proposal of an agent is not listed");
+                press("Relation confirmed");
+                require(state.view.project->relations.back().state == RelationState::confirmed, "The lamp did not confirm the relation");
+                relations_panel->choose(5, last);
+                press("Add relation");
+                const auto& bleed = state.view.project->relations.back();
+                require(bleed.kind == RelationKind::bleed && bleed.from == last && bleed.to == first && bleed.author == RelationAuthor::musician,
+                        "Picks Up did not add bleed from the other track");
+                require(image(*relations_window, run.getChildFile("relations.png"), 1.0f), "Cannot capture Roles and Relations");
+                press("Remove relation");
+                require(state.view.project->relations.size() == 1, "Remove did not remove the selected relation");
+                relations_window.reset();
+                relations_panel = nullptr;
+                for (int edit = 0; edit < 5; ++edit) dispatch(undo);
+                require(state.view.project->relations.empty() && state.view.project->tracks.front().role == TrackRole::none,
+                        "Each control must make one undo step");
+            }
+
             // Versions: Ctrl+Alt+V opens the panel, checkpoints stack on the variant, an older version opens
             // as unsaved changes and a new variant starts from it.
             require(keyPressed(juce::KeyPress('v', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier, 0)) &&

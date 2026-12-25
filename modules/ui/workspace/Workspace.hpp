@@ -16,6 +16,7 @@
 #include "RecoveryPanel.hpp"
 #include "RenderPanel.hpp"
 #include "SettingsPanel.hpp"
+#include "RelationsPanel.hpp"
 #include "Versions.hpp"
 #include "../core/Autosaver.hpp"
 #include "../core/RecentFiles.hpp"
@@ -39,7 +40,7 @@ enum Action {
     mixer_view, export_reference_wave, assets_view, import_audio, channel_rack, rescan_plugins, import_tracks, add_child, split_items,
     mixer_dock, layout_producer, layout_engineer, go_start, go_end, plugin_folders, plugin_report,
     cut_items, toggle_snap, automation_view, track_taller, track_shorter, cycle_folder, reset_track_layout,
-    versions_view, save_checkpoint, item_properties,
+    versions_view, save_checkpoint, item_properties, relations_view,
     split_time_selection, trim_time_selection, delete_time_selection, group_items, ungroup_items, glue_items, normalize_items, next_take, implode_takes,
     typing_keys, record_keys, automation_lanes_view, section_at_playhead, preview_automation, system_notifications,
     clear_recent, settings_view, recover_unsaved,
@@ -240,7 +241,7 @@ private:
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window, recovery_window, render_view, audio_render_view;
+    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window, relations_window, recovery_window, render_view, audio_render_view;
     RenderPanel* render_panel{}; // Lives in render_view while it is open.
     RenderSettings render_settings;
     SettingsPanel* settings_panel{}; // Lives in settings_window while it is open.
@@ -262,8 +263,10 @@ private:
     void end_export_progress();
     // HISTORY-001 versions. The panel lives in versions_window while it is open.
     VersionsPanel* versions_panel{};
+    RelationsPanel* relations_panel{}; // Lives in relations_window while it is open.
     bool keep_track_layout{};
     void show_versions();
+    void show_relations();
     void refresh_versions();
     bool version_action(const std::function<void(ProjectStorage&)>& action);
     void open_version(ProjectStorage&, const std::string& id);
