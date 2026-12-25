@@ -5,7 +5,7 @@ FetchContent_Declare(Catch2
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
 )
 FetchContent_MakeAvailable(Catch2)
-add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp unit/listening_validation.cpp unit/sample_analysis.cpp unit/sample_fit.cpp unit/mix_graph.cpp unit/project_diff.cpp unit/combine.cpp unit/project_plan.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp
+add_executable(kj-tests unit/core.cpp unit/audio_analysis.cpp unit/listening.cpp unit/listening_validation.cpp unit/sample_analysis.cpp unit/sample_fit.cpp unit/mix_graph.cpp unit/project_diff.cpp unit/combine.cpp unit/project_plan.cpp unit/timing.cpp unit/instruments.cpp unit/assets.cpp unit/mp3_gapless.cpp
     unit/sampler.cpp unit/patterns.cpp unit/editing.cpp unit/effects.cpp unit/compensation.cpp unit/automation.cpp unit/fades.cpp unit/history.cpp unit/items.cpp unit/coverage.cpp)
 target_sources(kj-tests PRIVATE unit/device_reuse.cpp)
 target_sources(kj-tests PRIVATE unit/history_steps.cpp)

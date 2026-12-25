@@ -239,17 +239,16 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::create(unsigned rate, unsig
 }
 
 std::shared_ptr<const AudioAssetContent> AssetMedia::import(const std::filesystem::path& file) {
-    return read(file, nullptr);
+    return read(file, nullptr).content;
 }
 
-std::shared_ptr<const AudioAssetContent> AssetMedia::import_converted(const std::filesystem::path& file,
-                                                                      Converter convert) {
+ImportedAudio AssetMedia::import_converted(const std::filesystem::path& file, Converter convert) {
     return read(file, nullptr, convert);
 }
 
 std::shared_ptr<const AudioAssetContent> AssetMedia::load(const std::filesystem::path& file,
                                                           const AudioAssetMetadata& expected) {
-    return read(file, &expected);
+    return read(file, &expected).content;
 }
 
 void AssetMedia::load_all(std::span<AssetLoad> assets, std::span<const std::filesystem::path> folders) {
@@ -302,8 +301,7 @@ void AssetMedia::load_all(std::span<AssetLoad> assets, std::span<const std::file
     if (failure) std::rethrow_exception(failure);
 }
 
-std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem::path& file,
-                                                          const AudioAssetMetadata* expected, Converter convert) try {
+ImportedAudio AssetMedia::read(const std::filesystem::path& file, const AudioAssetMetadata* expected, Converter convert) try {
     std::unique_lock lock(import_mutex, std::defer_lock);
     if (!expected && !lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
     auto bytes = [&] {
@@ -317,8 +315,10 @@ std::shared_ptr<const AudioAssetContent> AssetMedia::read(const std::filesystem:
     }();
     if (expected && bytes.size() != expected->bytes)
         throw Error(ErrorCode::format, "Managed audio object has an unexpected length");
-    if (convert) bytes = convert(bytes);
-    return admit(std::move(bytes), expected);
+    if (!convert) return {admit(std::move(bytes), expected)};
+    auto converted = convert(bytes);
+    bytes = {};
+    return {admit(std::move(converted.wave), expected), converted.delay};
 } catch (const std::bad_alloc&) {
     throw Error(ErrorCode::limit, "Insufficient memory to import audio");
 } catch (const std::filesystem::filesystem_error& error) {
@@ -388,18 +388,18 @@ const AudioFileProbe& StagedAudioImport::info() const {
 
 void StagedAudioImport::release() noexcept { impl_.reset(); }
 
-std::shared_ptr<const AudioAssetContent> StagedAudioImport::admit(AssetMedia::Converter convert) try {
+ImportedAudio StagedAudioImport::admit(AssetMedia::Converter convert) try {
     if (!impl_ || !impl_->file) throw Error(ErrorCode::io, "No staged audio import is open");
     std::unique_lock lock(import_mutex, std::defer_lock);
     if (!lock.try_lock()) throw Error(ErrorCode::conflict, "Another media import or inspection is active");
     auto bytes = impl_->file.read_all();
     const auto format = impl_->probe.format;
     impl_->file.close();
-    if (format != "WAV") {
-        if (!convert) throw Error(ErrorCode::format, "Audio format requires a converter");
-        bytes = convert(bytes);
-    }
-    return AssetMedia::admit(std::move(bytes), nullptr);
+    if (format == "WAV") return {AssetMedia::admit(std::move(bytes), nullptr)};
+    if (!convert) throw Error(ErrorCode::format, "Audio format requires a converter");
+    auto converted = convert(bytes);
+    bytes = {};
+    return {AssetMedia::admit(std::move(converted.wave), nullptr), converted.delay};
 } catch (const std::bad_alloc&) {
     throw Error(ErrorCode::limit, "Insufficient memory to import audio");
 } catch (const std::filesystem::filesystem_error& error) {

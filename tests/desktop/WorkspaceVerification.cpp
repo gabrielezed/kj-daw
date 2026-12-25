@@ -1,3 +1,4 @@
+#include "workspace/AudioImport.hpp"
 #include "workspace/Workspace.hpp"
 #include "workspace/AudioSettings.hpp"
 #include "workspace/PluginSettings.hpp"
@@ -695,6 +696,18 @@ void Workspace::verify_assets_ui(const juce::File& folder, std::function<void(bo
                 verify_assets_ui(folder, done, step + 1);
             });
             return;
+        }
+        if (!codecs) {
+            // #218: a click at frame 4,000 of 9,600, encoded with LAME. Only the decoder of the desktop can show where it lands.
+            const auto mp3 = file_path(fixture_file("click.mp3"));
+            const auto peak = [](const ImportedAudio& audio) {
+                const auto& samples = audio.content->samples();
+                return std::ranges::max_element(samples, {}, [](float value) { return std::abs(value); }) - samples.begin();
+            };
+            const auto exact = audio_import::read(mp3), whole = audio_import::read(mp3, audio_import::convert_whole);
+            require(exact.delay && exact.delay->known && exact.delay->removed_start == 1105 &&
+                    exact.content->metadata().frames == 9600 && std::abs(peak(exact) - 4000) <= 1, "An MP3 click moved");
+            require(whole.delay && !whole.delay->known && std::abs(peak(whole) - 5105) <= 1, "The whole MP3 lost its delay");
         }
         if (codecs) {
             require(state.view.project->tracks.size() == 6 && state.view.project->assets.size() == 6,
@@ -1820,6 +1833,9 @@ void Workspace::verify_settings(const juce::File& run) {
         panel.show("Saving");
         require(lit(*host, "2 MIN") && host->autosave_minutes == 2, "Autosave does not start at two minutes");
         click(*host, "5 MIN");
+        require(host->projects_folder().getFileName() == "KJ Projects", "New projects have no folder of their own");
+        host->set_projects_folder(run.getChildFile("Songs"));
+        panel.sync();
         require(image(panel, run.getChildFile("settings-saving.png"), 2.0f), "Cannot capture Saving");
         require(host->state.view.project == project && !host->state.dirty() && !host->state.history_available(false),
                 "A setting changed the project");
@@ -1828,7 +1844,8 @@ void Workspace::verify_settings(const juce::File& run) {
         juce::PropertiesFile prefs(file, juce::PropertiesFile::Options{});
         const auto host = start(prefs);
         require(!host->dark && host->dock_mixer && host->layout_choice.getSelectedId() == 2 && host->snap.getSelectedId() == 3 &&
-                    !host->roll.typing_keyboard && host->transport.auditions_follow_automation() && host->autosave_minutes == 5,
+                    !host->roll.typing_keyboard && host->transport.auditions_follow_automation() && host->autosave_minutes == 5 &&
+                    host->projects_folder() == run.getChildFile("Songs"),
                 "A restart lost the settings");
         for (const auto* key : {"darkTheme", "typingKeyboard", "workspaceLayout", "browserWidth", "audioDevice"}) prefs.setValue(key, "damaged");
         prefs.setValue("snapRestore", 99);
@@ -3325,56 +3342,58 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             const auto outputs = folder.getChildFile("outputs");
             require(outputs.createDirectory().wasOk(), "Cannot create the isolated output folder");
             const std::filesystem::path root(outputs.getFullPathName().toWideCharPointer());
-            live.file_actions.folder = [root] { return root; };
-            const auto request = [&](bool exporting, const wchar_t* name) {
+            live.file_actions.projects_folder = [root] { return root; };
+            const auto own = root / "Glass"; // ADR-094: the folder that a project gets with its first file.
+            const auto request = [&](bool exporting, const wchar_t* name, const std::filesystem::path& parent, bool fresh = false) {
                 require(wait([&] { return live.pending_file().has_value(); }, 10s), "Expected a pending save or export");
                 const auto pending = *live.pending_file();
                 require((pending.kind != LiveSession::FileRequest::Kind::save) == exporting && pending.path.filename() == name &&
-                            std::filesystem::equivalent(pending.path.parent_path(), root) && pending.content.empty() != exporting,
+                            pending.path.parent_path() == parent && pending.new_folder == fresh &&
+                            std::filesystem::exists(parent) != fresh && pending.content.empty() != exporting,
                         "Unexpected destination or content in the confirmation");
                 return pending.id;
             };
             checkpoint("pair-reader", [&] { approve(false); });
             checkpoint("pair-files", [&] { approve(false); });
-            checkpoint("deny-save", [&] { live.decide_file(request(false, L"Glass.kj"), false); });
+            checkpoint("deny-save", [&] { live.decide_file(request(false, L"Glass.kj", own, true), false); });
             checkpoint("timeout-save", [&] {
-                request(false, L"Glass.kj");
+                request(false, L"Glass.kj", own, true);
                 live.advance_grant_clock(LiveSession::approval_window + 1min);
                 live.tick();
                 require(!live.pending_file(), "The pending save did not expire");
             });
             checkpoint("conflict-save", [&] {
-                const auto id = request(false, L"Glass.kj");
+                const auto id = request(false, L"Glass.kj", own, true);
                 state.commit({RenameTrack{state.view.project->tracks.front().id, "Renamed"}});
                 bool refused = false;
                 try { live.decide_file(id, true); } catch (const Error& error) { refused = error.code == ErrorCode::conflict; }
-                require(refused && state.path.empty(), "A save replaced the revision that the client observed");
+                require(refused && state.path.empty() && !std::filesystem::exists(own), "A save replaced the revision that the client observed");
             });
             checkpoint("allow-save", [&] {
-                live.decide_file(request(false, L"Glass.kj"), true);
+                live.decide_file(request(false, L"Glass.kj", own, true), true);
                 require(state.path.filename() == "Glass.kj" && !state.dirty(), "Save As did not attach the new file");
             });
             checkpoint("choose-save", [&] {
                 // The musician picked another location in the native dialog.
-                live.decide_file(request(false, L"Glass 2.kj"), true, root / "Chosen.kj");
+                live.decide_file(request(false, L"Glass 2.kj", own), true, root / "Chosen.kj");
                 require(state.path.filename() == "Chosen.kj", "The chosen location was not used");
             });
-            checkpoint("deny-export", [&] { live.decide_file(request(true, L"Drop A.wav"), false); });
-            checkpoint("allow-export", [&] { live.decide_file(request(true, L"Drop A.wav"), true); });
+            checkpoint("deny-export", [&] { live.decide_file(request(true, L"Drop A.wav", root), false); });
+            checkpoint("allow-export", [&] { live.decide_file(request(true, L"Drop A.wav", root), true); });
             checkpoint("allow-second", [&] {
-                live.decide_file(request(true, L"Drop A 2.wav"), true);
+                live.decide_file(request(true, L"Drop A 2.wav", root), true);
                 require(wait([&] { return !export_busy; }, 20s), "The second export did not finish");
             });
             // ADR-074: one answer covers every file of a track export, in a folder that must not exist.
             checkpoint("allow-tracks", [&] {
                 require(live.pending_file() || wait([&] { return live.pending_file().has_value(); }, 10s), "Expected a track export");
                 require(live.pending_file()->files >= 2, "The confirmation hides how many files it covers");
-                live.decide_file(request(true, L"Stems"), true);
+                live.decide_file(request(true, L"Stems", root), true);
                 require(wait([&] { return !export_busy; }, 20s), "The track export did not finish");
             });
             // ADR-069: Allow All from one confirmation answers it and every later one of that client.
             checkpoint("allow-all-export", [&] {
-                const auto id = request(true, L"Drop A 3.wav");
+                const auto id = request(true, L"Drop A 3.wav", root);
                 bool refused = false;
                 try { live.allow_all("unknown"); } catch (const Error& error) { refused = error.code == ErrorCode::missing; }
                 require(refused && live.pending_file(), "An unknown request was allowed for the session");
@@ -3401,7 +3420,7 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
             });
             checkpoint("pair-again", [&] { approve(false); });
             checkpoint("cancel-export", [&] {
-                live.decide_file(request(true, L"Cancelled.wav"), true);
+                live.decide_file(request(true, L"Cancelled.wav", root), true);
                 cancel_wave_export();
                 require(wait([&] { return !export_busy; }, 20s), "The cancelled export did not stop");
             });
@@ -3412,6 +3431,17 @@ int Workspace::verify_live(const juce::File& folder, const juce::String& mode) {
                 require(load(outputs.getChildFile("Chosen.kj")) && state.view.project->markers == markers,
                         "The named section did not survive save and reopen");
                 require(image(*this, folder.getChildFile("sections-lane.png"), 1), "Could not capture the sections lane");
+            });
+            // ADR-094: a project without a folder is asked about once even with Allow All, and never shares a folder.
+            checkpoint("new-project", [&] { state.replace(Project{*state.view.project}); });
+            checkpoint("pair-new", [&] {
+                require(live.pending().has_value(), "Expected the client in the new project");
+                live.allow_all(live.pending()->ticket);
+            });
+            const auto folder_name = std::filesystem::path(juce::String(state.display_name()).toWideCharPointer());
+            checkpoint("first-export", [&] {
+                live.decide_file(request(true, L"First.wav", root / folder_name, true), true);
+                require(wait([&] { return !export_busy; }, 20s), "The first export did not finish");
             });
             checkpoint("done", [&] { stop_live(); });
             report_file.replaceWithText("PASS: confirmed Save As and WAV export, denial, timeout, conflict, cancellation, sections.");
@@ -4337,7 +4367,7 @@ int kj::ui::Workspace::verify_vst3_live(const juce::File& folder) {
             }
             throw std::runtime_error("VST3 desktop test step timed out");
         };
-        live.file_actions.folder = [root = file_path(folder)] { return root; };
+        live.file_actions.projects_folder = [root = file_path(folder)] { return root; };
         const auto checkpoint = [&](const char* name, auto action) {
             wait([&] { return folder.getChildFile(juce::String(name) + ".request").existsAsFile(); });
             action();

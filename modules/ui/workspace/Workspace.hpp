@@ -300,6 +300,8 @@ private:
     std::optional<std::vector<AutosaveInfo>> recovery_found; // Waits until the window can show a question.
     bool recovery_asked{};
     void set_autosave_minutes(int);
+    juce::File projects_folder() const; // Holds one folder for each project that an agent saves first.
+    void set_projects_folder(const juce::File&); // Empty for the default.
     void tick_autosave();
     void find_unsaved_work(bool asked);
     void show_unsaved_work(std::vector<AutosaveInfo>);

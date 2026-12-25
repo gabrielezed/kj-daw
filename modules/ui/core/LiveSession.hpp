@@ -56,6 +56,7 @@ public:
         Kind kind{};
         std::size_t files{};        // Of an export of separate tracks, whose path is a new folder. Zero for one file.
         std::filesystem::path path; // Proposed destination, free when the request arrived, or the file to import.
+        bool new_folder{};          // The project was never saved, so KJ creates the folder of the path for it (ADR-094).
         std::string content;        // Section or tick range, sample format and tail of an export, or the preset and its device.
     };
 
@@ -72,8 +73,8 @@ public:
         // Starts a render of a channel into the project (ADR-075), or returns null while another render or export runs.
         std::function<std::shared_ptr<AudioRenderTask>(std::shared_ptr<const Project>, ChannelRenderRequest, RenderPlacement)> render_audio;
         std::function<bool()> exporting = [] { return false; };
-        // Destination folder for a project that was never saved.
-        std::function<std::filesystem::path()> folder;
+        // Where the folders of new projects are created.
+        std::function<std::filesystem::path()> projects_folder;
     } file_actions;
 
     LiveSession(WorkspaceState& workspace, Transport& controller);
@@ -163,6 +164,8 @@ private:
     std::unique_ptr<PendingImport> import_request;
     Clock::time_point import_deadline{};
     std::deque<RequestOutcome> import_outcomes;
+    // The folder of the open project while it was never saved, once the musician let a client write there.
+    std::filesystem::path home;
     std::unique_ptr<PendingFile> file_request;
     Clock::time_point file_deadline{};
     std::optional<RunningExport> running_export;
@@ -196,6 +199,8 @@ private:
     // A refused base also says what changed after it, so the client can keep what is still true (ADR-073).
     juce::var refusal(const Request& request, const Error& error) const;
     void cancel_export();
+    // The folder that belongs to the open project, or empty when it has none yet.
+    std::filesystem::path own_folder() const { return state.path.empty() ? home : state.path.parent_path(); }
     void run_preset(PendingFile&, const std::filesystem::path&, bool replace);
     // Records the outcome of an export that the workspace finished.
     void advance_export();

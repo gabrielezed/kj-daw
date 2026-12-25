@@ -199,12 +199,14 @@ private:
     SettingsSwitch typing, previews;
 };
 
-// PERSIST-002: how often KJ keeps a recovery copy of unsaved work.
+// PERSIST-002: how often KJ keeps a recovery copy of unsaved work. ADR-094: where new projects of an agent go.
 class SavingSettings final : public SettingsSection {
 public:
     struct Link {
         std::function<int()> minutes; // Zero is off.
         std::function<void(int)> set_minutes;
+        std::function<juce::String()> folder;
+        std::function<void()> choose_folder;
         std::function<void()> restore;
     };
 
@@ -212,18 +214,34 @@ public:
         fill(intervals, {{"OFF", "Keeps no recovery copies"}, {"1 MIN", "One minute after a change"}, {"2 MIN", "Two minutes after a change"},
                          {"5 MIN", "Five minutes after a change"}, {"10 MIN", "Ten minutes after a change"}},
              [this](int index) { link.set_minutes(choices[static_cast<std::size_t>(index)]); });
-        entries = {{"Autosave", "recovery crash copy interval minutes backup unsaved", controls(intervals)}};
-        preferred_height = 134;
+        entries = {{"Autosave", "recovery crash copy interval minutes backup unsaved", controls(intervals)},
+                   {"Projects folder", "new project agent save export location directory documents", {&choose}}};
+        choose.onClick = [this] { link.choose_folder(); };
+        back.addAndMakeVisible(choose);
+        preferred_height = 134 + gap + 116;
         sync();
     }
-    void sync() override { light(intervals, static_cast<int>(std::ranges::find(choices, link.minutes()) - choices.begin())); }
+    void sync() override {
+        light(intervals, static_cast<int>(std::ranges::find(choices, link.minutes()) - choices.begin()));
+        if (const auto now = link.folder(); now != folder) {
+            folder = now;
+            repaint();
+        }
+    }
     void restore() override { link.restore(); }
     void resized() override {
         back.setBounds(getLocalBounds());
         back.panels.clear();
-        auto inner = panel(getLocalBounds().removeFromTop(134), "Autosave");
+        auto area = getLocalBounds();
+        auto inner = panel(area.removeFromTop(134), "Autosave");
         row(inner.removeFromTop(29), intervals, 84);
         note = inner.withTrimmedTop(6);
+        area.removeFromTop(gap);
+        inner = panel(area.removeFromTop(116), "Projects Folder");
+        auto line = inner.removeFromTop(29);
+        choose.setBounds(line.removeFromRight(130));
+        folder_text = line.withTrimmedRight(8);
+        folder_note = inner.withTrimmedTop(6);
     }
     void paintOverChildren(juce::Graphics& g) override {
         auto lines = note;
@@ -231,13 +249,20 @@ public:
                                  "Your project file changes only when you save. KJ offers the copy at the next start.",
                                  "Changes still open in a plug-in's own window are not in the copy."})
             text(g, line, lines.removeFromTop(18), theme.colors.muted, 12);
+        text(g, folder, folder_text, theme.colors.ink, 13);
+        lines = folder_note;
+        for (const auto* line : {"When an agent saves or exports a project that was never saved, KJ creates a folder",
+                                 "for that project here, and asks you first. Saved projects keep their own folder."})
+            text(g, line, lines.removeFromTop(18), theme.colors.muted, 12);
     }
 
 private:
     static constexpr std::array choices{0, 1, 2, 5, 10};
     Link link;
     Bank intervals;
-    juce::Rectangle<int> note;
+    juce::TextButton choose{"Choose Folder..."};
+    juce::String folder;
+    juce::Rectangle<int> note, folder_text, folder_note;
 };
 
 // The sections on the left, the open one on the right, and a search that lists single settings by name.

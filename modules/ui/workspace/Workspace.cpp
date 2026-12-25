@@ -158,7 +158,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         return run_audio_render(std::move(project), std::move(request), std::move(placement), true);
     };
     live.file_actions.exporting = [this] { return export_busy; };
-    live.file_actions.folder = [this] { return file_path(recent.start(RecentFiles::Kind::projects, state.path)); };
+    live.file_actions.projects_folder = [this] { return file_path(projects_folder()); };
 #endif
     export_status.setTitle("Export status");
     export_progress.setTitle("Export progress");
@@ -1578,7 +1578,8 @@ FileTexts file_texts(FileKind kind) {
 }
 
 constexpr auto allow_all_note = "\n\nAllow All in This Session also stops KJ from asking about this client's later "
-                                "imports, saves and exports, until the project closes or the client disconnects.";
+                                "imports, saves and exports, until the project closes or the client disconnects. KJ still asks once where the "
+                                "first file of a project that was never saved goes.";
 } // namespace
 
 // A footer button while a request waits for the musician. It only opens the review dialog.
@@ -1656,7 +1657,8 @@ void Workspace::review_connection() {
             "\n\nReading and editing include running scripts, which can reach only this project."
             "\n\nAccess lasts 30 minutes, and KJ asks before every import, new project file and export."
             "\n\nAllow All in This Session gives this client every permission, including saving, exporting and replacing the "
-            "working music with a saved version. KJ stops asking until the project closes or the client disconnects.",
+            "working music with a saved version. KJ stops asking until the project closes or the client disconnects, except once "
+            "for where the first file of a project that was never saved goes.",
         juce::MessageBoxIconType::WarningIcon, this);
     if (request->scopes) dialog->addButton("Allow", 1);
     else {
@@ -1741,6 +1743,7 @@ void Workspace::review_file() {
         texts.asks + juce::String(state.display_name()) +
         (request->kind == FileKind::tracks ? ".\n\nNew folder: " : ".\n\nFile: ") + file.getFileName() + "\nFolder: " + file.getParentDirectory().getFullPathName();
     const bool preset = request->kind == FileKind::preset_export || request->kind == FileKind::preset_import;
+    if (request->new_folder) message += "\n\nThis project was never saved. KJ creates this folder for it, and later files go there too.";
     if (request->kind == FileKind::save) message += "\n\nThe new file becomes the open project.";
     else message += (preset ? "\nPreset: " : "\nContent: ") + juce::String::fromUTF8(request->content.c_str());
     message += allow_all_note;
@@ -2815,15 +2818,21 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
         throw Error(ErrorCode::limit, "Select up to 16 audio files per import or one original file to restore");
     if (asset_job.joinable()) asset_job.join();
     const auto guard = juce::Component::SafePointer<Workspace>(this);
-    asset_job = std::jthread([guard, files = std::move(files), restore, generation, base, drop](std::stop_token stop) {
+    const auto* original = restore.value ? find_asset(*state.view.project, restore) : nullptr;
+    asset_job = std::jthread([guard, files = std::move(files), restore, generation, base, drop,
+                              digest = original ? original->metadata.digest : std::string()](std::stop_token stop) {
         std::vector<Command> changes;
         juce::String failure, importing;
+        int late{}; // MP3 files that do not state the silence before their sound.
         try {
             for (const auto& file : files) {
                 if (stop.stop_requested()) return;
                 importing = file.getFileName();
-                auto content = audio_import::read(file_path(file));
+                auto [content, delay] = audio_import::read(file_path(file));
+                if (delay && !delay->known) ++late;
                 if (restore.value) {
+                    if (delay && delay->known && content->metadata().digest != digest)
+                        content = audio_import::read(file_path(file), audio_import::convert_whole).content;
                     changes.emplace_back(ReattachAudioAsset{restore, std::move(content)});
                 } else {
                     auto name = file.getFileNameWithoutExtension().toStdString();
@@ -2834,7 +2843,7 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
         } catch (const std::exception& e) {
             failure = importing + "  /  " + error_text(e);
         }
-        juce::MessageManager::callAsync([guard, changes = std::move(changes), failure, restore, generation, base, drop]() mutable {
+        juce::MessageManager::callAsync([guard, changes = std::move(changes), failure, late, restore, generation, base, drop]() mutable {
             if (!guard) return;
             guard->asset_busy = false;
             guard->assets.set_busy(false);
@@ -2867,7 +2876,8 @@ void Workspace::import_assets(juce::Array<juce::File> files, AudioAssetId restor
                 }
                 guard->assets.select(restore.value ? restore : edit.created_assets.front());
                 guard->report(restore.value ? "Audio asset restored" :
-                    "Imported " + juce::String(static_cast<int>(edit.created_assets.size())) + " audio asset(s)", false);
+                    "Imported " + juce::String(static_cast<int>(edit.created_assets.size())) + " audio asset(s)" +
+                        (late ? "  /  " + juce::String(late) + " MP3 without delay data may start a little late" : juce::String()), false);
             } catch (const std::exception& e) { guard->report(error_text(e)); }
         });
     });
@@ -3200,6 +3210,18 @@ void Workspace::set_autosave_minutes(int minutes) {
     if (preferences) preferences->setValue("autosaveMinutes", minutes);
 }
 
+juce::File Workspace::projects_folder() const {
+    const auto chosen = preferences ? preferences->getValue("projectsFolder") : juce::String();
+    if (juce::File::isAbsolutePath(chosen)) return juce::File(chosen);
+    return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("KJ Projects");
+}
+
+void Workspace::set_projects_folder(const juce::File& folder) {
+    if (!preferences) return;
+    if (folder == juce::File{}) preferences->removeValue("projectsFolder");
+    else preferences->setValue("projectsFolder", folder.getFullPathName());
+}
+
 void Workspace::tick_autosave() {
     if (!autosaver) return;
     autosaver->tick(state);
@@ -3348,7 +3370,19 @@ void Workspace::show_settings(const juce::String& section) {
         }}));
     pages.push_back(std::make_unique<SavingSettings>(theme, SavingSettings::Link{
         [this] { return autosave_minutes; }, [this](int minutes) { set_autosave_minutes(minutes); },
-        [this] { set_autosave_minutes(default_autosave_minutes); }}));
+        [this] { return projects_folder().getFullPathName(); },
+        [this] {
+            // The folder need not exist yet, so the dialog starts at the nearest one that does.
+            auto start = projects_folder();
+            while (!start.isDirectory() && start != start.getParentDirectory()) start = start.getParentDirectory();
+            file_dialog(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                        "Choose the folder for new projects", {}, start,
+                        [this](const juce::File& folder) { set_projects_folder(folder); });
+        },
+        [this] {
+            set_autosave_minutes(default_autosave_minutes);
+            set_projects_folder({});
+        }}));
     auto* panel = new SettingsPanel(theme, std::move(pages));
     panel->opened = [this](const juce::String& name) { settings_section = name; };
     panel->close = [frame = window.get()] { frame->closeButtonPressed(); };

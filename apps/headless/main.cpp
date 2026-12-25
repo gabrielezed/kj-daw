@@ -744,7 +744,7 @@ int run(const std::vector<std::string>& args) {
         if (!current.saved) throw Error(ErrorCode::missing, "Create the destination project before importing");
         if (current.candidate) throw Error(ErrorCode::conflict, "Resolve the interrupted project save first");
         auto staged = StagedAudioImport::inspect(path(args[2]), false, false);
-        const auto content = staged.admit();
+        const auto content = staged.admit().content;
         const Command command = AdmitAudioAsset{args[3], content};
         Session session(std::move(*current.saved), devices);
         const auto edit = session.commit(0, std::span{&command, 1u});

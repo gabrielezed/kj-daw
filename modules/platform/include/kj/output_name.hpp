@@ -19,6 +19,12 @@ std::filesystem::path available_output(const std::filesystem::path& folder, cons
 // The same for a new folder: "Name", then "Name 2" and so on.
 std::filesystem::path available_folder(const std::filesystem::path& parent, const std::string& name);
 
+// Creates that new folder and the parents it needs. Throws conflict when something has taken the name.
+void create_new_folder(const std::filesystem::path& folder);
+
+// Whether a KJ project lies directly in the folder. A folder that cannot be read counts as one that has a project.
+bool holds_project(const std::filesystem::path& folder);
+
 // Turns any text into a part of a file name that every supported platform can store, at most this many bytes long and
 // cut between characters. Empty when nothing is left.
 std::string file_name_part(std::string_view text, std::size_t max_bytes);

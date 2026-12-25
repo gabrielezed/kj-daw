@@ -932,7 +932,7 @@ struct LiveSession::PendingImport {
     std::vector<StagedAudioImport> staged;
     bool batch{}; // Reports a list of assets and names the file that failed.
     bool approved{};
-    std::vector<std::shared_ptr<const AudioAssetContent>> contents;
+    std::vector<ImportedAudio> contents;
 };
 
 namespace {
@@ -976,6 +976,7 @@ LiveSession::~LiveSession() = default;
 void LiveSession::start() {
     if (pipe) return;
     session_id = platform::LocalPipe::random_id();
+    if (generation != state.generation) home.clear();
     generation = state.generation;
     pipe = std::make_unique<platform::LocalPipe>([this](auto bytes, auto pid, const auto& cancelled) {
         return receive(std::move(bytes), pid, cancelled);
@@ -1061,6 +1062,7 @@ void LiveSession::synchronize() {
         pairing.reset();
         drop_requests();
         lost.clear();
+        home.clear();
         session_id = platform::LocalPipe::random_id();
         generation = state.generation;
     }
@@ -1163,6 +1165,12 @@ std::string path_text(const std::filesystem::path& path) {
     return {reinterpret_cast<const char*>(text.data()), text.size()};
 }
 
+// A project's name as a folder that every platform can store.
+std::string project_folder_name(const std::string& project) {
+    try { return output_file_name(file_name_part(project, max_output_name_bytes), ""); }
+    catch (const Error&) { return "New Project"; }
+}
+
 var file_receipt(const char* state, const std::string& id, const std::filesystem::path& path, Revision revision) {
     return object({{"state", state}, {"requestId", id.empty() ? var{} : var(juce::String(id))},
         {"fileName", utf8(path_text(path.filename()))}, {"path", utf8(path_text(path))}, {"revision", number(revision)}});
@@ -1207,11 +1215,30 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
         fail("denied", file_words(kind).denied_code, file_words(kind).denied);
         return;
     }
+    // Created only once the musician agreed, and taken back when nothing could start.
+    struct Folder {
+        std::filesystem::path path;
+        ~Folder() {
+            std::error_code ignored;
+            if (!path.empty()) std::filesystem::remove(path, ignored); // Refuses a folder with files.
+        }
+    } created;
     try {
         const auto& path = chosen.empty() ? request->info.path : chosen;
+        if (chosen.empty() && request->info.new_folder) {
+            create_new_folder(path.parent_path());
+            created.path = path.parent_path();
+        }
+        const auto started = [&] {
+            created.path.clear();
+            // A folder that the musician chose for an export serves the next files too, unless it is another project's.
+            if (request->info.new_folder && (chosen.empty() ||
+                (kind != FileRequest::Kind::preset_export && !holds_project(path.parent_path())))) home = path.parent_path();
+        };
         const bool overwrite = !chosen.empty() && replace;
         if (kind == FileRequest::Kind::preset_export || kind == FileRequest::Kind::preset_import) {
             run_preset(*request, path, overwrite);
+            started();
             return;
         }
         if (kind != FileRequest::Kind::save) {
@@ -1227,12 +1254,14 @@ void LiveSession::decide_file(const std::string& id, bool allow, const std::file
             }
             if (!task) throw LiveError{"busy", "Another export is running"};
             running_export = RunningExport{id, request->owner, request->base, std::move(task)};
+            started();
             return;
         }
         if (state.view.revision != request->base)
             throw Error(ErrorCode::conflict, "Working revision changed during save confirmation");
         state.require_synchronized();
         file_actions.save(path, !overwrite);
+        started();
         record_outcome(file_outcomes, {id, request->owner, "completed", {}, {}, file_receipt("completed", id, state.path, request->base)});
     } catch (const LiveError& error) {
         fail("failed", error.code, error.message);
@@ -1364,14 +1393,18 @@ void LiveSession::advance_import() {
     try {
         std::vector<Command> commands;
         for (std::size_t i = 0; i < files.size(); ++i)
-            commands.push_back(AdmitAudioAsset{files[i].name, request->contents[i]});
+            commands.push_back(AdmitAudioAsset{files[i].name, request->contents[i].content});
         const auto edited = state.commit_result(commands, request->base, files.size());
         const auto describe = [&](std::size_t i) {
-            const auto& media = request->contents[i]->metadata();
-            return object({{"assetId", number(edited.created_assets[i].value)}, {"name", utf8(files[i].name)},
+            const auto& [content, delay] = request->contents[i];
+            const auto& media = content->metadata();
+            auto asset = object({{"assetId", number(edited.created_assets[i].value)}, {"name", utf8(files[i].name)},
                 {"sampleRateHz", int(media.rate)}, {"channels", int(media.channels)},
                 {"frames", static_cast<juce::int64>(media.frames)}, {"digest", juce::String(media.digest)},
                 {"bytes", static_cast<juce::int64>(media.bytes)}, {"mediaType", juce::String(media.media_type)}});
+            if (delay) asset.getDynamicObject()->setProperty("encoderDelay", object({{"known", delay->known},
+                {"removedStartFrames", number(delay->removed_start)}, {"removedEndFrames", number(delay->removed_end)}}));
+            return asset;
         };
         auto result = request->batch ? object({}) : describe(0);
         auto& out = *result.getDynamicObject();
@@ -1841,13 +1874,20 @@ juce::var LiveSession::dispatch(Request& r) {
         return grant.runtime_response;
     }
     if (r.method == describe) {
+        // Where the next new file goes. A client that may write none does not learn the musician's folders.
+        var destination;
+        if (grant.scopes & (scope_for("project.save") | scope_for("audio.export") | scope_for("presets.manage"))) {
+            const auto own = own_folder();
+            destination = object({{"folder", utf8(path_text(own.empty() ? file_actions.projects_folder() : own))},
+                {"belongsToProject", !own.empty()}, {"confirmationRequired", !grant.allow_all || own.empty()}});
+        }
         return reply(with_hosting(object({{"session", juce::String(session_id)}, {"apiVersion", int(api_version)},
             {"projectName", utf8(state.display_name())}, {"storedName", utf8(project.name)}, {"revision", number(snapshot.revision)},
             {"milliBpm", int(project.initial_tempo())}, {"initialMilliBpm", int(project.initial_tempo())},
             {"variableTempo", project.tempos.size() > 1}, {"trackCount", int(project.tracks.size())},
             {"sourceCount", int(project.sources.size())}, {"dirty", state.dirty()},
             {"fileName", state.path.empty() ? var{} : utf8(path_text(state.path.filename()))},
-            {"saveAsRequired", state.save_as_required()},
+            {"saveAsRequired", state.save_as_required()}, {"destination", destination},
             {"markerCount", int(project.markers.size())},
             {"patternCount", int(project.patterns.size())}, {"patternPlacementCount", int(project.pattern_placements.size())},
             {"canUndo", state.history_available(false)}, {"canRedo", state.history_available(true)},
@@ -2228,12 +2268,19 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
     const auto ask = [&](std::unique_ptr<PendingFile> request) {
         auto result = file_receipt("pending", request->info.id, request->info.path, state.view.revision);
         result.getDynamicObject()->setProperty("approvalSeconds", static_cast<int>(std::chrono::seconds(approval_window).count()));
-        request->approved = grant.allow_all;
+        // Nobody has seen where a project without a folder goes, so the first file is always asked about.
+        request->approved = grant.allow_all && !request->info.new_folder;
         file_request = std::move(request);
         file_deadline = grant_now() + approval_window;
         return reply(result);
     };
-    const auto folder = [&] { return state.path.empty() ? file_actions.folder() : state.path.parent_path(); };
+    // ADR-094: a project that was never saved gets a new folder of its own, never one that holds other files.
+    const auto propose = [&](PendingFile& request, const std::string& project_name, auto name) {
+        auto folder = own_folder();
+        request.info.new_folder = folder.empty();
+        if (folder.empty()) folder = available_folder(file_actions.projects_folder(), project_folder_name(project_name));
+        request.info.path = name(folder);
+    };
     using Kind = FileRequest::Kind;
     if (r.method == preset_export || r.method == preset_import) {
         if (import_request || file_request) throw LiveError{"busy", "Another confirmation is pending"};
@@ -2256,7 +2303,8 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
             request->provider = &preset_file_provider(state.devices, preset.type);
             request->preset = r.preset;
             request->name = preset.name;
-            request->info.path = available_output(folder(), output_file_name(r.name_arg, request->provider->preset_files->extension));
+            const auto name = output_file_name(r.name_arg, request->provider->preset_files->extension);
+            propose(*request, state.display_name(), [&](const auto& folder) { return available_output(folder, name); });
         }
         request->info.content = "\"" + request->name + "\" for " + std::string(request->provider->name);
         return ask(std::move(request));
@@ -2304,9 +2352,16 @@ juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
         }
     }
     if (request->info.kind == Kind::tracks) {
-        request->info.path = available_folder(folder(), output_file_name(r.name_arg, ""));
-        AtomicFolder::target(request->info.path); // Refuses a reserved name before the musician is asked.
-    } else request->info.path = available_output(folder(), output_file_name(r.name_arg, r.method == export_wav ? ".wav" : ".kj"));
+        const auto name = output_file_name(r.name_arg, "");
+        propose(*request, state.display_name(), [&](const auto& folder) { return available_folder(folder, name); });
+        // Refuses a reserved name before the musician is asked. The check needs a folder that exists.
+        if (!request->info.new_folder) AtomicFolder::target(request->info.path);
+    } else {
+        const bool saving = r.method == project_save_as;
+        const auto name = output_file_name(r.name_arg, saving ? ".kj" : ".wav");
+        propose(*request, saving ? name.substr(0, name.rfind('.')) : state.display_name(),
+                [&](const auto& folder) { return available_output(folder, name); });
+    }
     return ask(std::move(request));
 }
 

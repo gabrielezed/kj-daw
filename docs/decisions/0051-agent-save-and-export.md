@@ -10,7 +10,7 @@ An agent connected through the live session could write a whole project and rend
 
 **Permissions.** Two scopes, `project.save` and `audio.export`, each require `project.read`. No other scope and no legacy pairing implies them.
 
-**Destination authority.** A client proposes a file name, never a path. KJ rejects separators, characters and device names that some supported platform cannot store, control characters, a leading or trailing space or dot, and names above 120 bytes. It appends `.kj` or `.wav`. The folder is the one of the open project, or the user's documents folder for a project that was never saved.
+**Destination authority.** A client proposes a file name, never a path. KJ rejects separators, characters and device names that some supported platform cannot store, control characters, a leading or trailing space or dot, and names above 120 bytes. It appends `.kj` or `.wav`. The folder is the one of the open project, or a new folder for a project that was never saved ([ADR-094](0094-a-folder-for-each-new-project.md)).
 
 | Method | Confirmation | Effect |
 | --- | --- | --- |
