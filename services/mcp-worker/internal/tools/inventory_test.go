@@ -8,8 +8,22 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gabrielezed/kj-daw/services/mcp-worker/internal/live"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// The worker names its version in errors and in the MCP handshake, so it has to be the version of the build.
+func TestProductVersion(t *testing.T) {
+	source, err := os.ReadFile("../../../../CMakeLists.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	number := regexp.MustCompile(`project\([^)]*VERSION ([0-9.]+)`).FindSubmatch(source)
+	label := regexp.MustCompile(`KJ_PRODUCT_VERSION "\$\{PROJECT_VERSION\}([^"]*)"`).FindSubmatch(source)
+	if number == nil || label == nil || string(number[1])+string(label[1]) != live.Product {
+		t.Fatalf("live.Product is %s, not the version in CMakeLists.txt", live.Product)
+	}
+}
 
 // Generate the documentation inventory with the same grouping and aliases as
 // the worker. Windows conformance compares the SDK list after real approval.

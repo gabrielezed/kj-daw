@@ -14,6 +14,7 @@ import (
 type source struct {
 	index int
 	name  string
+	first int // The position of the record's first item in the caller's list.
 }
 
 const defaultRecordBytes = 1024
@@ -40,9 +41,9 @@ func (c *catalog) continuation(name string) string {
 	return next
 }
 
-// fit returns the records for one operation. A note list that does not fit one record becomes several (#157). Any
+// fit returns the records for one operation, and the position in the caller's list of each record's first item. A note list that does not fit one record becomes several (#157). Any
 // other record that is too long is refused with its size and, for a list, how many items fit.
-func (c *catalog) fit(index int, alias string, op obj, parts []string) ([]string, live.Error) {
+func (c *catalog) fit(index int, alias string, op obj, parts []string) ([]string, []int, live.Error) {
 	name, limit := get(op, "name"), c.recordBytes()
 	write := func(name string, parts []string) string {
 		record := strings.Join(append([]string{name}, parts...), " ")
@@ -77,7 +78,7 @@ func (c *catalog) fit(index int, alias string, op obj, parts []string) ([]string
 		items = strings.Split(parts[at], separator)
 	}
 	if len(record) <= limit && (most == 0 || len(items) <= most) {
-		return []string{record}, nil
+		return []string{record}, []int{0}, nil
 	}
 
 	// take returns the record with as many leading items as fit, and their number.
@@ -100,7 +101,7 @@ func (c *catalog) fit(index int, alias string, op obj, parts []string) ([]string
 		return write(name, chunk), count
 	}
 	if at < 0 {
-		return nil, argError("limit", &index, name, "", fmt.Sprintf("%d bytes", len(record)),
+		return nil, nil, argError("limit", &index, name, "", fmt.Sprintf("%d bytes", len(record)),
 			allowed, "the operation is too long for one command")
 	}
 	if most > 0 {
@@ -121,18 +122,22 @@ func (c *catalog) fit(index int, alias string, op obj, parts []string) ([]string
 			allowed, reason)
 		details := dict(e["details"])
 		details["bytes"], details["maxBytes"], details["items"], details["itemsThatFit"] = len(record), limit, len(items), count
-		return nil, e
+		return nil, nil, e
 	}
-	records := []string{}
+	records, firsts, sent := []string{}, []int{}, 0
 	for command := name; len(items) > 0; command = next {
 		chunk, count := take(command, items)
 		if count == 0 {
-			return nil, argError("limit", &index, name, field, "", allowed, "one item does not fit a command")
+			return nil, nil, argError("limit", &index, name, field, "", allowed, "one item does not fit a command")
 		}
-		records, items = append(records, chunk), items[count:]
+		records, firsts, items = append(records, chunk), append(firsts, sent), items[count:]
+		sent += count
 	}
-	return records, nil
+	return records, firsts, nil
 }
+
+// The desktop counts the notes of one record.
+var notePosition = regexp.MustCompile(`\bNote at index ([0-9]+)`)
 
 var commandPrefix = regexp.MustCompile(`^command ([0-9]+)( \([^)]*\))?`)
 
@@ -155,7 +160,13 @@ func atSource(e live.Error, sources []source) live.Error {
 			if match[2] != "" {
 				prefix += " (" + from.name + ")"
 			}
-			e["message"] = prefix + message[len(match[0]):]
+			e["message"] = prefix + notePosition.ReplaceAllStringFunc(message[len(match[0]):], func(text string) string {
+				n, err := strconv.Atoi(notePosition.FindStringSubmatch(text)[1])
+				if err != nil {
+					return text
+				}
+				return "Note at index " + strconv.Itoa(from.first+n)
+			})
 		}
 	}
 	details := dict(e["details"])

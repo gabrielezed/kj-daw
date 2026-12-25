@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +23,32 @@ func (e Error) Code() string { s, _ := e["code"].(string); return s }
 
 func Fail(code string) Error { return Error{"code": code, "message": "KJ worker: " + code} }
 
-func Version() Error {
-	return Error{"code": "version", "message": "Incompatible KJ desktop. Requires live protocol, operation API and method schema version 1. Supported extension versions: 1."}
+// Product is the KJ version this worker ships with. A test compares it with the build.
+const Product = "0.1.0-alpha.6"
+
+// Build names this worker as the desktop names itself in session.hello: the version and the short commit.
+func Build() string {
+	commit := "unknown"
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" && len(s.Value) >= 7 {
+				commit = s.Value[:7]
+			}
+		}
+	}
+	return Product + " (" + commit + ")"
+}
+
+// Version reports two builds that do not fit. Neither side can tell which one is older, but after an update it is
+// usually a client that still runs the kj-mcp it started before.
+func (c *Client) Version() Error {
+	desktop := c.product
+	if desktop == "" {
+		desktop = "a version that it does not report"
+	}
+	return Error{"code": "version", "message": "This kj-mcp and the open KJ do not fit together. kj-mcp is " + Build() + " and KJ is " + desktop +
+		". Nothing was changed. If KJ was updated, close this client completely, also from the notification area, and open it again so that it starts the new kj-mcp. If that does not help, use the kj-mcp that came with this KJ.",
+		"details": Object{"worker": Build(), "desktop": desktop}}
 }
 
 var digest = regexp.MustCompile("^[0-9a-f]{64}$")
@@ -42,6 +67,7 @@ type Client struct {
 	id                               uint64
 	project                          bool
 	audioVersion                     any
+	product                          string // The build of the desktop, once it said hello.
 	uncertain                        *pending
 }
 
@@ -121,8 +147,12 @@ func (c *Client) Connect(ctx context.Context, endpoint string, scopes any) (Obje
 	if e != nil {
 		return nil, e
 	}
+	c.product, _ = hello["product"].(string)
+	if len(c.product) > 64 {
+		c.product = ""
+	}
 	if !Compatible(hello) || hello["protocol"] == nil || hello["apiVersion"] == nil || hello["methodSchemaVersion"] == nil {
-		return nil, Version()
+		return nil, c.Version()
 	}
 	session, _ := hello["session"].(string)
 	if hello["endpoint"] != endpoint || !digest.MatchString(session) {
@@ -171,7 +201,7 @@ func (c *Client) Status(ctx context.Context) (Object, Error) {
 		return nil, Fail("response")
 	}
 	if result["apiVersion"] != json.Number("1") || !Compatible(result) {
-		return nil, Version()
+		return nil, c.Version()
 	}
 	c.state = "authorized"
 	result["audioVersion"] = c.audioVersion
@@ -307,7 +337,7 @@ func (c *Client) send(ctx context.Context, p *pending, sequence string) (Object,
 			e = Fail("unavailable")
 		}
 	} else {
-		result, e = decode(data, p.id, c.ticket)
+		result, e = c.decode(data, p.id, c.ticket)
 		if e == nil && sequence == "write" && !receipt(result) {
 			e = Fail("response")
 		}
@@ -369,7 +399,7 @@ func receipt(o Object) bool {
 	return true
 }
 
-func decode(data []byte, id, ticket string) (Object, Error) {
+func (c *Client) decode(data []byte, id, ticket string) (Object, Error) {
 	var reply struct {
 		Protocol int
 		ID       string
@@ -383,7 +413,7 @@ func decode(data []byte, id, ticket string) (Object, Error) {
 		return nil, Fail("response")
 	}
 	if reply.Protocol != 1 {
-		return nil, Version()
+		return nil, c.Version()
 	}
 	if *reply.OK && reply.Result != nil {
 		if ticket != "" {

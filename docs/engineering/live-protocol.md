@@ -24,7 +24,7 @@ Hello advertises the discovery extension versions before consent. Hello and the 
 
 | Method | Header fields | Access and result |
 | --- | --- | --- |
-| `session.hello` | — | Public. Returns `protocol`, `apiVersion`, `session` and `endpoint`. |
+| `session.hello` | — | Public. Returns `protocol`, `apiVersion`, `session`, `endpoint` and `product`, the version and short commit of this KJ for messages about builds that do not fit. |
 | `session.request` | Quoted client label | Public with the discovered session ID. Returns a random `ticket` and `approvalSeconds`, the time the musician has to answer. |
 | `session.describe` | — | Read. Returns session/API identity, `projectName` (the name KJ shows: the file name once saved), `storedName` (the name inside the project), `revision`, `milliBpm`, `trackCount`, `markerCount`, `dirty`, `fileName` (null when never saved), `saveAsRequired` (true when `project.save` has no file to write), `canUndo`, `canRedo`, `undoStep` and `redoStep` (names of the next steps, empty when unnamed), `soloTracks` (IDs of the soloed tracks), `permissions` and `confirmationRequired` (false when the musician chose Allow All in This Session). |
 | `api.discover` | — | Read. Returns the 29-operation legacy command schema plus `live` method, permission and limit descriptors. `live.timingVersion: 1` advertises the timing extension. |

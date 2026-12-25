@@ -38,23 +38,23 @@ func (c *catalog) read(ctx context.Context, name string) (obj, live.Error) {
 
 func (c *catalog) methodsFrom(data obj) live.Error {
 	if !live.Compatible(data) || len(list(data["methods"])) == 0 {
-		return live.Version()
+		return c.client.Version()
 	}
 	for _, raw := range list(data["methods"]) {
 		m := dict(raw)
 		name := get(m, "name")
 		if !identifier.MatchString(name) || list(m["fields"]) == nil {
-			return live.Version()
+			return c.client.Version()
 		}
 		for _, f := range list(m["fields"]) {
 			if get(dict(f), "name") == "" || !knownField(dict(f)) {
-				return live.Version()
+				return c.client.Version()
 			}
 		}
 		switch get(m, "sequence") {
 		case "", "write", "runtime", "audio":
 		default:
-			return live.Version()
+			return c.client.Version()
 		}
 		c.methods[name] = m
 	}
@@ -68,7 +68,7 @@ func (c *catalog) profile(ctx context.Context, name string) live.Error {
 	}
 	meta := dict(data["live"])
 	if data["apiVersion"] != json.Number("1") || meta["protocol"] != json.Number("1") || meta["methodSchemaVersion"] != json.Number("1") || !live.Compatible(meta) {
-		return live.Version()
+		return c.client.Version()
 	}
 	if name == "api.discover" || name == "api.discover-routing" {
 		if e := c.methodsFrom(meta); e != nil {
@@ -81,11 +81,11 @@ func (c *catalog) profile(ctx context.Context, name string) live.Error {
 		op := dict(item)
 		key := get(op, "name")
 		if !identifier.MatchString(key) || list(op["fields"]) == nil {
-			return live.Version()
+			return c.client.Version()
 		}
 		for _, raw := range list(op["fields"]) {
 			if !knownField(dict(raw)) {
-				return live.Version()
+				return c.client.Version()
 			}
 		}
 	}
@@ -125,16 +125,16 @@ func (w *worker) refresh(ctx context.Context) live.Error {
 				return e
 			}
 			if data["historyVersion"] != json.Number("1") {
-				return live.Version()
+				return w.client.Version()
 			}
 			for _, raw := range list(data["operations"]) {
 				op := dict(raw)
 				if list(op["fieldSchema"]) == nil {
-					return live.Version()
+					return w.client.Version()
 				}
 				for _, f := range list(op["fieldSchema"]) {
 					if !knownField(dict(f)) {
-						return live.Version()
+						return w.client.Version()
 					}
 				}
 			}
@@ -162,7 +162,7 @@ func (w *worker) refresh(ctx context.Context) live.Error {
 	defs := c.definitions()
 	for _, name := range w.bootstrap {
 		if defs[name] != nil {
-			return live.Version()
+			return w.client.Version()
 		}
 	}
 	w.publish(c, defs)

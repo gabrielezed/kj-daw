@@ -15,6 +15,31 @@ from field_coverage import collect, compare
 from live_workflow import desktop, invoke, marker, op, step
 
 
+async def refusals(tool, track, source, base):
+    """#187: an error names the command that caused it, its field and what is in the way."""
+    async def refused(*operations):
+        error = (await tool("preview_transaction", base=base, error="invalid", operations=list(operations)))["error"]
+        return error["message"], error["details"]
+
+    # KJ receives the list in pieces. The index is the one of the list sent here.
+    notes = [[i * 10, 10, 60, 100] for i in range(200)]
+    notes[150] = [3840, 10, 60, 100]
+    message, details = await refused(op("tracks.add", name="A"), op("sources.add-notes", source=source, notes=notes))
+    assert "Note at index 150:" in message, message
+    assert (details["command"], details["operation"], details["field"]) == (1, "sources.add-notes", "notes"), details
+
+    message, details = await refused(
+        {**op("groups.add", name="Refused bus"), "as": "$bus"},
+        op("routing.output", track=track, destination="$bus"),
+        op("groups.remove", group="$bus"))
+    assert "Refused bus" in message and f"track {track} " in message, message
+    assert (details["command"], details["operation"], details["field"]) == (2, "groups.remove", "group"), details
+
+    message, details = await refused(op("meter.add-point", start=3841, numerator=4, denominator=4))
+    assert "at tick 3841 (bar lines at " in message, message
+    assert (details["command"], details["operation"], details["field"]) == (0, "meter.add-point", "start"), details
+
+
 async def pages(tool, kind, base):
     items, offset = [], 0
     while offset is not None:
@@ -120,6 +145,14 @@ async def sampler_configuration(tool, measure, base, provider, binding, assets):
         # The configured snare window has no stable pitch, so matching fails without a new revision.
         await tool("preview_transaction", base=current, error="invalid",
                    operations=[op("devices.invoke", track=track, operation="match-root", arguments="none")])
+        # #187: custom cuts fix the slice count until a reset, which removes them.
+        cut = [op("devices.set-parameter", track=track, parameter="slices", value="i:4"),
+               op("devices.invoke", track=track, operation="set-marker", arguments="index=i:1,position=f:35")]
+        await tool("preview_transaction", base=current, operations=[*cut, op("devices.reset-parameters", track=track)])
+        fixed = await tool("preview_transaction", base=current, error="invalid",
+                           operations=[*cut, op("devices.set-parameter", track=track, parameter="slices", value="i:8")])
+        assert "clear-markers" in fixed["error"]["message"], fixed
+    await refusals(tool, track, source, current)
     return {"track": track, "before": revision, "current": current, "expected": expected, "baseline": baseline,
             "parameters": instrument["parameters"]}
 

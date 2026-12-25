@@ -169,18 +169,30 @@ void validate_tempo_map(std::span<const TempoPoint> points) {
 
 void validate_meter_map(std::span<const MeterPoint> points) {
     validate_points(points);
-    auto prior = points.front();
     for (const auto& point : points) {
         const auto [numerator, denominator] = point.meter;
         require(numerator >= 1 && numerator <= 32 &&
                 (denominator == 1 || denominator == 2 || denominator == 4 ||
                  denominator == 8 || denominator == 16 || denominator == 32),
                 "Unsupported meter: use 1 to 32 beats and a denominator of 1, 2, 4, 8, 16 or 32");
-        if ((point.start.value - prior.start.value) % prior.meter.bar_ticks() != 0)
-            throw Error(ErrorCode::invalid, "Meter point at tick " + std::to_string(point.start.value) +
-                        " is off a bar boundary; adjust the point or the preceding signature");
-        prior = point;
     }
+    if (const auto off = meters_off_bar(points); !off.empty())
+        throw Error(ErrorCode::invalid, "Meter point at tick " + std::to_string(off.front().point.start.value) +
+                    " is off a bar boundary; adjust the point or the preceding signature");
+}
+
+std::vector<MeterOffBar> meters_off_bar(std::span<const MeterPoint> points) {
+    std::vector<MeterOffBar> off;
+    if (points.empty()) return off;
+    auto prior = points.front();
+    for (const auto& point : points) {
+        const auto bar = prior.meter.denominator ? prior.meter.bar_ticks() : 0;
+        if (bar <= 0) break; // An unsupported signature is an error of its own.
+        const auto past = (point.start.value - prior.start.value) % bar;
+        if (past != 0) off.push_back({point, {point.start.value - past}, {point.start.value - past + bar}});
+        else prior = point;
+    }
+    return off;
 }
 
 unsigned tempo_at(std::span<const TempoPoint> points, Tick tick) noexcept {

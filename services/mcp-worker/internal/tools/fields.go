@@ -708,12 +708,12 @@ func (c *catalog) batch(operation, field string, f obj, value any) ([]string, []
 					`"$" and 1 to 32 letters, digits, - or _`, `invalid value for field "as"`)
 			}
 		}
-		split, e := c.fit(idx, alias, op, parts)
+		split, firsts, e := c.fit(idx, alias, op, parts)
 		if e != nil {
 			return nil, nil, e
 		}
-		for _, record := range split {
-			records, sources = append(records, record), append(sources, source{idx, name})
+		for i, record := range split {
+			records, sources = append(records, record), append(sources, source{idx, name, firsts[i]})
 		}
 	}
 	if max, ok := f["maxItems"].(json.Number); ok {

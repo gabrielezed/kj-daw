@@ -59,7 +59,11 @@ public:
             return List{*find_value(timing, "musicalPosition")};
         });
         bind("check", [this](const List&) {
-            candidate_.check();
+            try {
+                candidate_.check();
+            } catch (const Error& error) {
+                throw locate_error(error, candidate_.commands());
+            }
             return List{};
         });
         bind("progress", [this](const List& arguments) {
@@ -155,9 +159,12 @@ Report run_on_project(const std::filesystem::path& program, const Snapshot& base
         try {
             report.edit = binding.candidate().result();
             report.commands = binding.candidate().commands();
-        } catch (const Error& error) {
+        } catch (const Error& source) {
+            const auto error = locate_error(source, binding.candidate().commands());
+            const auto where = error.fault.value_or(CommandFault{});
             report.outcome.result = {};
-            report.outcome.failure = Failure{.code = std::string(code_name(error.code)), .message = std::string("The project would not be valid: ") + error.what()};
+            report.outcome.failure = Failure{.code = std::string(code_name(error.code)), .message = std::string("The project would not be valid: ") + error.what(),
+                                             .operation = where.operation, .field = where.field};
         }
     }
     return report;
