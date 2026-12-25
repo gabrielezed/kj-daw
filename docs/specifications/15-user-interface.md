@@ -24,6 +24,7 @@ Edit > Settings (Ctrl+,) opens one window for the preferences of this computer. 
 | Plug-ins | Folders searched for VST3 plug-ins, with their state, rescan and scan report, also from Track > Plug-ins. It has no defaults to restore. |
 | Appearance | Theme and workspace layout. Its defaults are the dark theme and the panels of the first start. |
 | Editing | Snap, typing keyboard and previews that follow automation. |
+| Saving | Autosave interval, or off. |
 
 Other settings apply at once. The menus and the toolbar stay, and the window reads the same values from their owner, so the two cannot differ. A damaged value in the settings file gives its default and leaves the others alone. A section appears only when its settings work. Agents have no access to these settings. A new section derives from `SettingsSection` in `modules/ui/workspace/SettingsPanel.hpp`.
 
@@ -64,3 +65,5 @@ KJ keeps one entry on the taskbar and in Alt+Tab, like REAPER. FX chains, plug-i
 Plug-ins need no approval ([ADR-030](../decisions/0030-automatic-plugin-discovery.md)). KJ scans for them at startup and lists them in Add FX, Track Instrument and the Channel Rack; a plug-in loads when first chosen or when an opened project uses it. Track > Plug-ins offers Plug-in Folders, Rescan Plug-ins and Scan Report. Plug-in Folders lists the standard locations and the added folders, each with a lamp, its plug-in count or its problem. Added folders can be changed and removed. Progress and results appear in the status bar.
 
 A borderless splash opens first, centered on the display, with the KJ mark, the version, the current step and an LED progress row. It has no minimum time. It closes when the main window can be used, or earlier when KJ has to ask about recovery or read-only access or report an error. Child processes, scans, verification modes and `--build-info` never show it. Reading a project and starting its plug-ins run on workers. File > Open shows the same steps in a modal panel over the workspace. Until the project is ready, editing, playback and live requests wait. A plug-in that a later scan finds loads in the background. The status bar names plug-ins that failed, and the tracks and channels whose plug-ins were not found.
+
+After a KJ that ended without closing its project, the next start lists the unsaved work, newest first, with name, time, age and file ([ADR-081](../decisions/0081-autosave.md)). The list floats over the usable window and waits for other questions. **Open** makes the work unsaved changes of its file, **Save as New File** leaves the open project alone, **Delete Copy** asks first, and **Later** or Escape decides nothing. File > Recover Unsaved Work opens the same list.

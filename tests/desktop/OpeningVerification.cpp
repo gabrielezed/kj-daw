@@ -1,5 +1,6 @@
 // Opening a project: the message thread keeps running, nothing can use the project before it is ready, plug-ins that
-// fail or are missing are named, and questions appear without the splash in front of them.
+// fail or are missing are named, and questions appear without the splash in front of them. Unsaved work of an earlier
+// process opens without touching its file.
 #include "workspace/Workspace.hpp"
 #include "core/Paths.hpp"
 
@@ -36,6 +37,9 @@ private:
     std::unique_ptr<ProjectStorage> writer;
     int phase{}, ticks{}, loading_ticks{};
     bool ready{}, captured{};
+    juce::File copies{folder.getChildFile("Autosave")}, work{folder.getChildFile("Work.kj")};
+    juce::String before;
+    AutosaveInfo never_saved;
 
     Startup observer() {
         ready = false;
@@ -130,11 +134,60 @@ private:
             if (dialog) return;
             host.open(folder.getChildFile("held.kj"), observer());
             phase = 4;
-        } else if (ready && dialog) {
+        } else if (phase == 4) {
+            if (!ready || !dialog) return;
             require(dialog->getName() == "Open read-only?", "The question was not shown");
             juce::ModalComponentManager::getInstance()->cancelAllModalComponents();
+            leave_unsaved_work();
+            host.set_autosave(file_path(copies));
+            phase = 5;
+        } else if (phase == 5) {
+            if (dialog || !host.recovery_found) return;
+            const auto found = *std::exchange(host.recovery_found, std::nullopt);
+            require(found.size() == 2 && found[0].source.project.empty() && found[1].source.name == "Work", "The unsaved work was not found");
+            never_saved = found[0];
+            host.show_unsaved_work(found);
+            require(host.recovery_panel && host.recovery_panel->count() == 2 && host.recovery_panel->selected()->id == found[0].id,
+                    "The unsaved work is not listed");
+            require(image(*host.recovery_panel, folder.getChildFile("unsaved-work.png")), "Cannot capture the unsaved work");
+            host.open_unsaved_work(found[1]);
+            require(host.state.opening, "Recovering blocked the caller");
+            phase = 6;
+        } else if (phase == 6) {
+            if (host.state.opening) return;
+            require(host.state.refers_to(file_path(work)) && host.state.dirty() && host.state.view.project->tracks[0].name == "Unsaved" &&
+                    host.message.contains("Save to keep it"), "The recovered work is not an unsaved change of its file");
+            require(work.loadFileAsString() == before, "Recovering changed the project file");
+            require(copies.getNumberOfChildFiles(juce::File::findDirectories) == 2, "The copy was removed before a save");
+            host.save_project_to(file_path(work));
+            require(!host.state.dirty() && work.loadFileAsString() != before, "The recovered work was not saved");
+            phase = 7;
+        } else if (phase == 7) {
+            if (copies.getNumberOfChildFiles(juce::File::findDirectories) != 1) return; // The worker removes the saved one.
+            host.open_unsaved_work(never_saved);
+            phase = 8;
+        } else if (phase == 8) {
+            if (host.state.opening) return;
+            require(host.state.path.empty() && host.state.dirty() && host.state.view.project->name == "Sketch" &&
+                    host.message.contains("Save As"), "Work that was never saved did not open as a new project");
+            host.autosaver->close(); // As when the musician closes KJ without saving.
+            require(copies.getNumberOfChildFiles(juce::File::findDirectories) == 0, "Closing kept work that was given up");
             finish(true);
         }
+    }
+    // What two KJ processes leave when they end without closing their projects.
+    void leave_unsaved_work() {
+        for (const auto& old : {copies, work, folder.getChildFile("Work.kj.kj-recovery"), folder.getChildFile("Work.kj.kj-history")})
+            old.deleteRecursively();
+        auto project = *host.state.view.project;
+        for (auto& track : project.tracks) track.instrument = {}; // Missing plug-ins have their own message.
+        ProjectStorage(file_path(work)).save(project);
+        before = work.loadFileAsString();
+        project.tracks[0].name = "Unsaved";
+        AutosaveSession::create(file_path(copies)).write(project, {"Work", file_path(work)});
+        std::this_thread::sleep_for(std::chrono::milliseconds(5)); // The list is sorted by time.
+        project.name = "Sketch";
+        AutosaveSession::create(file_path(copies)).write(project, {"Sketch", {}});
     }
     void timerCallback() override {
         if (!host.guarded([&] { advance(); }, folder)) finish(false);

@@ -21,4 +21,8 @@ The desktop asks before opening a file read-only, keeps edits in memory after a 
 
 Headless recovery acquires a writer even for `recover PROJECT status`, which also performs safe cleanup. `recover PROJECT publish` promotes a ready candidate, `recover PROJECT keep-saved` discards it when a valid saved version exists, and `recover PROJECT copy NEW_OUTPUT` preserves it in a new file before a separate choice for the original.
 
+## Unsaved work
+
+Autosave is separate from this journal ([ADR-081](../decisions/0081-autosave.md)). It keeps copies of unsaved work in `KJ/Autosave` of the user's local application data and never writes beside or over a project. `list-autosaves` prints the ID, the time in milliseconds, the name and the path of each document left by a KJ that ended, and `changed` when the project file is no longer the one the copy was based on. `recover-autosave ID NEW_OUTPUT` saves it as a new project and keeps the copy. `discard-autosave ID` removes it.
+
 Native API references are [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers), [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw) and [CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew).

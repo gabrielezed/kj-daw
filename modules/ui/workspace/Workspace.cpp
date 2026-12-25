@@ -66,6 +66,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         dock_height = stored_int(*preferences, "mixerDockHeight", dock_height, 220, 8192);
         roll.typing_keyboard = stored_flag(*preferences, "typingKeyboard", true);
         transport.follow_automation(stored_flag(*preferences, "previewAutomation", false));
+        autosave_minutes = stored_int(*preferences, "autosaveMinutes", default_autosave_minutes, 0, 60);
     }
     setWantsKeyboardFocus(true);
     setLookAndFeel(&theme);
@@ -458,6 +459,7 @@ Workspace::~Workspace() {
     settings_panel = nullptr;
     settings_window.reset();
     versions_window.reset();
+    recovery_window.reset();
     render_view.reset();
     audio_render_view.reset();
     close_fx_editor();
@@ -862,6 +864,7 @@ void Workspace::timerCallback() {
     if (mixer.isVisible()) mixer.tick(transport);
     show_fx_readings();
     state.preset_work.poll();
+    tick_autosave();
 #ifdef _WIN32
     live.tick();
     update_notifications();
@@ -966,6 +969,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
         projects.addSeparator();
         projects.addItem(clear_recent, "Clear List");
         m.addSubMenu("Open Recent", projects, !recent.projects().isEmpty());
+        m.addItem(recover_unsaved, "Recover Unsaved Work...", autosaver != nullptr);
         m.addItem(recover_project, "Recover Project...");
         m.addSeparator();
         m.addItem(save, "Save    Ctrl+S");
@@ -1218,6 +1222,8 @@ void Workspace::dispatch(int action) {
             });
         } else if (action >= recent_project && action < recent_project + RecentFiles::limit) {
             open_recent(action - recent_project);
+        } else if (action == recover_unsaved) {
+            find_unsaved_work(true);
         } else if (action == clear_recent) {
             recent.clear();
         } else if (action == open_project || action == recover_project) {
@@ -1774,6 +1780,7 @@ void Workspace::request_close(std::function<void()> continuation) {
 #ifdef KJ_ENABLE_DESKTOP_VERIFICATION
     if (cancelled_save_prompts) { ++*cancelled_save_prompts; return; }
 #endif
+    if (autosaver) autosaver->protect(state); // The computer may shut down before anyone answers.
     const auto guard = juce::Component::SafePointer<Workspace>(this);
     juce::AlertWindow::showAsync(juce::MessageBoxOptions()
         .withIconType(juce::MessageBoxIconType::WarningIcon)
@@ -1916,6 +1923,7 @@ void Workspace::request_app_close(std::function<void()> continuation) {
     request_close([this, continuation = std::move(continuation)]() mutable {
         close_after_export = std::move(continuation);
         setEnabled(false);
+        if (autosaver) autosaver->close();
         close_properties();
 #ifdef _WIN32
         live.stop();
@@ -2261,6 +2269,10 @@ void Workspace::set_device_editor(std::function<bool(const InstrumentProvider*)>
 void Workspace::set_plugin_host(PluginHost host) {
     plugin_host = std::move(host);
     state.offers = plugin_host.offers;
+    if (state.offers.prepare) state.offers.prepare = [this, prepare = state.offers.prepare](const std::string& type) {
+        if (autosaver) autosaver->protect(state); // The first use of a plug-in can take KJ down.
+        prepare(type);
+    };
 }
 
 void Workspace::refresh_devices(std::string_view new_type) {
@@ -3130,6 +3142,114 @@ void Workspace::reset_layout() {
     resized();
 }
 
+void Workspace::set_autosave(std::filesystem::path folder) {
+    if (folder.empty()) return;
+    autosaver = std::make_unique<Autosaver>(std::move(folder));
+    autosaver->set_interval(std::chrono::minutes(autosave_minutes));
+    find_unsaved_work(false);
+}
+
+void Workspace::set_autosave_minutes(int minutes) {
+    autosave_minutes = minutes;
+    if (autosaver) autosaver->set_interval(std::chrono::minutes(minutes));
+    if (preferences) preferences->setValue("autosaveMinutes", minutes);
+}
+
+void Workspace::tick_autosave() {
+    if (!autosaver) return;
+    autosaver->tick(state);
+    if (const auto problem = autosaver->take_error()) {
+        try { std::rethrow_exception(problem); }
+        catch (const std::exception& e) { report("Autosave failed. Save your project to protect it  /  " + error_text(e)); }
+    }
+    if (recovery_scan.valid() && recovery_scan.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            auto copies = recovery_scan.get();
+            if (recovery_asked || recovery_panel || !copies.empty()) recovery_found = std::move(copies);
+        } catch (const std::exception& e) { report(error_text(e)); }
+        recovery_asked = false;
+    }
+    if (recovery_found && isShowing() && !state.opening && !chooser && !juce::Component::getCurrentlyModalComponent())
+        show_unsaved_work(*std::exchange(recovery_found, std::nullopt));
+}
+
+// The question asked from the menu is answered also when there is nothing to recover.
+void Workspace::find_unsaved_work(bool asked) {
+    if (!autosaver) return;
+    recovery_asked |= asked;
+    if (recovery_scan.valid()) return;
+    recovery_scan = std::async(std::launch::async, [folder = autosaver->folder()] {
+        prune_autosaves(folder);
+        return list_autosaves(folder);
+    });
+}
+
+void Workspace::show_unsaved_work(std::vector<AutosaveInfo> copies) {
+    if (recovery_window) {
+        recovery_panel->show(std::move(copies));
+        recovery_window->toFront(true);
+        return;
+    }
+    juce::Component::SafePointer<Workspace> guard(this);
+    const auto dismiss = [guard] {
+        if (!guard) return;
+        guard->recovery_panel = nullptr;
+        guard->recovery_window.reset();
+    };
+    auto window = std::make_unique<DeviceWindow>("Recover Unsaved Work", dismiss);
+    window->escape_closes = true;
+    window->setBackgroundColour(theme.colors.panel);
+    window->setResizeLimits(560, 240, 1600, 1000);
+    auto* panel = new RecoveryPanel(theme);
+    panel->close = [frame = window.get()] { frame->closeButtonPressed(); };
+    panel->open_copy = [guard, dismiss](const AutosaveInfo& copy) {
+        // The window would cover the question about the open project.
+        juce::MessageManager::callAsync([guard, dismiss, copy] {
+            dismiss();
+            if (guard) guard->open_unsaved_work(copy);
+        });
+    };
+    panel->save_copy = [this](const AutosaveInfo& copy) { save_unsaved_work(copy); };
+    panel->delete_copy = [this](const AutosaveInfo& copy) { delete_unsaved_work(copy); };
+    recovery_panel = panel;
+    window->setContentOwned(panel, true);
+    window->setLookAndFeel(&theme);
+    window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+    recovery_window = std::move(window);
+    recovery_window->setVisible(true);
+    recovery_window->toFront(true);
+    panel->show(std::move(copies));
+}
+
+void Workspace::save_unsaved_work(const AutosaveInfo& copy) {
+    file_dialog(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+        "Save recovered work as a new project", "*.kj", recent.start(RecentFiles::Kind::projects, copy.source.project),
+        [this, copy](const juce::File& chosen) {
+            const auto file = output_file(chosen, "kj");
+            copy_autosave(autosaver->folder(), copy.id, file_path(file));
+            AutosaveSession::open(autosaver->folder(), copy.id).discard();
+            recent.add(file);
+            report("Recovered work saved  /  " + file.getFileName(), false);
+            find_unsaved_work(false);
+        });
+}
+
+void Workspace::delete_unsaved_work(const AutosaveInfo& copy) {
+    const auto guard = juce::Component::SafePointer<Workspace>(this);
+    juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+        .withIconType(juce::MessageBoxIconType::WarningIcon)
+        .withTitle("Delete this unsaved work?")
+        .withMessage("The recovery copy of " + RecoveryPanel::label(copy) + " from " + RecoveryPanel::when(copy) +
+                     " will be deleted. " + (copy.source.project.empty() ? "It was never saved to a file." : "The project file stays as it is."))
+        .withButton("Delete").withButton("Cancel").withAssociatedComponent(recovery_panel),
+        [guard, copy](int button) {
+            if (!guard || button != 1) return;
+            try { AutosaveSession::open(guard->autosaver->folder(), copy.id).discard(); }
+            catch (const std::exception& e) { guard->report(error_text(e)); }
+            guard->find_unsaved_work(false);
+        });
+}
+
 void Workspace::show_settings(const juce::String& section) {
     if (settings_window) {
         settings_panel->show(section);
@@ -3181,6 +3301,9 @@ void Workspace::show_settings(const juce::String& section) {
             roll.set_typing_keyboard(true);
             set_preview_automation(false);
         }}));
+    pages.push_back(std::make_unique<SavingSettings>(theme, SavingSettings::Link{
+        [this] { return autosave_minutes; }, [this](int minutes) { set_autosave_minutes(minutes); },
+        [this] { set_autosave_minutes(default_autosave_minutes); }}));
     auto* panel = new SettingsPanel(theme, std::move(pages));
     panel->opened = [this](const juce::String& name) { settings_section = name; };
     panel->close = [frame = window.get()] { frame->closeButtonPressed(); };
