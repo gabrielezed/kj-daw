@@ -262,6 +262,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
         return asset_busy || export_busy || applying_device || applying_fx || (fx_session.phase && fx_session.phase() != EditorPhase::failed) || state.editor_pending();
     };
     arrangement.render_audio = [this](TrackId track, bool items) { show_audio_render(track.value, items); };
+    arrangement.show_relations = [this] { show_relations(); };
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
@@ -470,6 +471,7 @@ Workspace::~Workspace() {
     settings_panel = nullptr;
     settings_window.reset();
     versions_window.reset();
+    relations_window.reset();
     recovery_window.reset();
     render_view.reset();
     audio_render_view.reset();
@@ -692,6 +694,10 @@ void Workspace::change_theme() {
     status.setColour(juce::Label::textColourId, warning ? theme.colors.danger : theme.colors.ink);
     sendLookAndFeelChange();
     if (fx_editor_window) fx_editor_window->sendLookAndFeelChange();
+    if (relations_window) {
+        relations_window->setBackgroundColour(theme.colors.panel);
+        relations_window->sendLookAndFeelChange();
+    }
     if (render_panel) render_panel->apply_theme();
     if (audio_render_panel) audio_render_panel->apply_theme();
     if (settings_panel) {
@@ -704,6 +710,7 @@ void Workspace::change_theme() {
 
 void Workspace::refresh() {
     if (arrangement.item_panel) arrangement.item_panel->load();
+    if (relations_panel) relations_panel->refresh();
     if (show_instruments) instruments.list.updateContent();
     if (!show_mixer) {
         const bool editable = state.selection.editing(*state.view.project).source != nullptr;
@@ -1082,6 +1089,7 @@ juce::PopupMenu Workspace::getMenuForIndex(int index, const juce::String&) {
             m.addSubMenu("Plug-ins", plugins);
         }
         m.addItem(instrument_view, "Track Instrument...", state.selection.track.value != 0);
+        m.addItem(relations_view, "Roles and Relations...    Ctrl+Alt+K");
         m.addItem(render_to_audio, "Render to Audio...");
     } else if (index == 4) {
         m.addItem(play, transport.running() ? "Pause    Space" : "Play    Space");
@@ -1159,6 +1167,7 @@ bool Workspace::keyPressed(const juce::KeyPress& key) {
     if (ctrl && key.getModifiers().isAltDown()) {
         if (code == 's' || code == 'S') { dispatch(save_checkpoint); return true; }
         if (code == 'v' || code == 'V') { dispatch(versions_view); return true; }
+        if (code == 'k' || code == 'K') { dispatch(relations_view); return true; }
         if (code == 'r' || code == 'R') { dispatch(render_window); return true; }
     }
     if (ctrl) {
@@ -1366,6 +1375,7 @@ void Workspace::dispatch(int action) {
             else if (selected.value) report("Select a track that has subtracks to change its folder view.", false);
         } else if (action == reset_track_layout) arrangement.reset_track_heights();
         else if (action == versions_view) show_versions();
+        else if (action == relations_view) show_relations();
         else if (action == split_time_selection || action == trim_time_selection || action == delete_time_selection)
             edit_time_selection(action);
         else if (action == glue_items) glue_selection();
@@ -2993,6 +3003,32 @@ void Workspace::show_versions() {
     refresh_versions();
     versions_window->setVisible(true);
     versions_window->toFront(true);
+}
+
+void Workspace::show_relations() {
+    if (!relations_window) {
+        juce::Component::SafePointer<Workspace> guard(this);
+        auto window = std::make_unique<DeviceWindow>("Roles and Relations", [guard] {
+            if (!guard) return;
+            guard->relations_panel = nullptr;
+            guard->relations_window.reset();
+        });
+        window->escape_closes = true;
+        window->setBackgroundColour(theme.colors.panel);
+        window->setLookAndFeel(&theme);
+        auto* panel = new RelationsPanel(state, theme);
+        panel->apply = [this](Command command, Revision base) {
+            try { state.commit(std::array{std::move(command)}, base); }
+            catch (const std::exception& error) { report(error_text(error)); }
+        };
+        relations_panel = panel;
+        window->setContentOwned(panel, true);
+        window->setResizeLimits(520, 400, 4096, 4096);
+        window->centreAroundComponent(this, window->getWidth(), window->getHeight());
+        relations_window = std::move(window);
+    }
+    relations_window->setVisible(true);
+    relations_window->toFront(true);
 }
 
 void Workspace::show_render() {

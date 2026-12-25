@@ -131,6 +131,21 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "numerator", number(meter.meter.numerator));
         Builder::set(e, "denominator", number(meter.meter.denominator));
     }
+    for (const auto& relation : project.relations) {
+        const auto name = [](auto item) { return json_text(std::string(name_of(item))); };
+        auto& e = b.add("relation", "relation:" + number(relation.id.value));
+        Builder::set(e, "kind", name(relation.kind));
+        Builder::set(e, "from", number(relation.from.value));
+        Builder::set(e, "to", number(relation.to.value));
+        Builder::set(e, "state", name(relation.state));
+        Builder::set(e, "author", name(relation.author));
+        Builder::set(e, "note", json_text(relation.note));
+        const auto& m = relation.measured;
+        Builder::set(e, "measured", !m ? std::string("null") : "{\"from\":" + number(m->from.value) + ",\"to\":" + number(m->to.value) +
+            ",\"delayUs\":" + number(m->delay_us) + ",\"inverted\":" + boolean(m->inverted) + ",\"strength\":" + number(std::uint64_t{m->strength}) +
+            ",\"clarity\":" + number(std::uint64_t{m->clarity}) + ",\"start\":" + number(m->start) + ",\"frames\":" + number(m->frames) +
+            ",\"version\":" + number(std::uint64_t{m->version}) + '}');
+    }
     for (const auto& marker : project.markers) {
         auto& e = b.add("marker", "marker:" + number(marker.id.value));
         Builder::set(e, "name", json_text(marker.name));
@@ -175,9 +190,11 @@ std::vector<ProjectEntity> project_entities(const Project& project) {
         Builder::set(e, "name", json_text(track.name));
         Builder::set(e, "parent", number(track.parent.value));
         Builder::set(e, "output", number(track.output.value));
+        Builder::set(e, "role", json_text(std::string(name_of(track.role))));
         Builder::set(e, "gain", number(track.mix.gain));
         Builder::set(e, "pan", number(track.mix.pan));
         Builder::set(e, "mute", boolean(track.mix.mute));
+        Builder::set(e, "inverted", boolean(track.mix.inverted));
         Builder::device(e, "instrument.", track.instrument);
         for (const auto& clip : track.clips) {
             auto& c = b.add("clip", "clip:" + number(clip.id.value));

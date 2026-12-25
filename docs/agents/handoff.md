@@ -6,18 +6,19 @@ Keep owner projects, listening archives and builds. Every push uploads a `KJ-win
 
 - **PLUGIN-002** [#110](https://github.com/gabrielezed/kj-daw/pull/110). [ADR-049](../decisions/0049-vst3-process-isolation.md) proposed. [Windows tests](../verification/windows-vst3-isolation.md) exercise editor crashes, hangs, both checkpoint paths and audio continuity. Editor and monitor share a presentation host. Check commercial editors, WebView2 under the job limit, physical input and mixed DPI. Check samplers over 768 MiB.
 
-- **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)) implemented, VERIFY.
+- **ANALYSIS-001** [ADR-040](../decisions/0040-listening-analysis.md) and the track table ([ADR-056](../decisions/0056-track-table.md)): VERIFY.
 - **ANALYSIS-002 and 003** [sample analysis](../decisions/0062-sample-analysis.md), [tempo and fit](../decisions/0063-confirmed-tempo-and-fit-advice.md) implemented. Next: owner listening, recorded voices.
 - **AUTO-002 and MIDI-004** instrument automation and MIDI controls ([ADR-058](../decisions/0058-instrument-automation-and-midi-controls.md)) implemented. Next: owner listening, then MIDI files in live and MCP.
-- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented. Next: real agent use.
-- **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: owner listening, then lengths that follow the tempo.
+- **AGENT-002** project descriptions ([ADR-059](../decisions/0059-project-descriptions.md)) implemented. Next: agent use.
+- **CHOP-001** region pitch and stretch ([ADR-057](../decisions/0057-region-pitch-and-stretch.md)) implemented. Next: listening, lengths that follow the tempo.
 - **MIX-002** [serial compensation](../decisions/0031-serial-compensation-proposal.md) includes timing invalidation and cascaded tails. Check isolated chains under load.
 
 - **API-004-EXPORT and TIME-003** (#78, #82): agent save, export and sections. Next: check dialogs, SECTIONS lane, [Render window](../decisions/0061-render-options.md), [separate tracks](../decisions/0074-separate-track-files.md), then FLAC/MP3.
-- **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): next, agent use.
-- **UX-003** audio-only tracks ([ADR-048](../decisions/0048-audio-only-tracks.md)); next UX-004 to UX-007.
+- **SCRIPT-001** [Lua](../specifications/12-scripting-runtime.md) (#133): agent use.
+- **UX-003** [audio-only tracks](../decisions/0048-audio-only-tracks.md).
 
-- **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230). Next: real multitrack, #232, #231, #233.
+- **AUDIO-006** [large sessions](../decisions/0090-one-copy-of-each-recording.md) (#230): real session.
+- **ROUTE-004** [parent tracks](../decisions/0091-a-parent-track-carries-its-children.md) (#232), **MIX-010** [polarity](../decisions/0092-track-polarity.md), **ROUTE-005** [relations](../decisions/0093-roles-and-relations.md) (#233): owner check.
 
 ## Next candidates
 

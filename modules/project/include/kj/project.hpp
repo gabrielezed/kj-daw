@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <string_view>
+#include <array>
 #include <kj/timing.hpp>
 #include <kj/devices.hpp>
 #include <kj/assets.hpp>
@@ -104,6 +107,58 @@ struct Marker {
     bool operator==(const Marker&) const = default;
 };
 
+// ADR-093: what a track holds, for people and agents that open the session. It changes nothing in the sound.
+enum class TrackRole : unsigned char { none, instrument, take, microphone, direct, room };
+inline constexpr std::array<std::string_view, 6> track_roles{"none", "instrument", "take", "microphone", "direct", "room"};
+
+// ADR-093: something known about two tracks that the project cannot derive by itself. Parents, sends and keys are
+// read from the tracks and never repeated here.
+enum class RelationKind : unsigned char { alternative, doubled, same_source, bleed };
+enum class RelationState : unsigned char { proposed, confirmed, rejected }; // A rejected one stays, so that nobody proposes it again.
+enum class RelationAuthor : unsigned char { musician, agent };
+inline constexpr std::array<std::string_view, 4> relation_kinds{"alternative", "double", "same-source", "bleed"};
+inline constexpr std::array<std::string_view, 3> relation_states{"proposed", "confirmed", "rejected"};
+inline constexpr std::array<std::string_view, 2> relation_authors{"musician", "agent"};
+inline constexpr std::size_t max_relations = 4096;
+
+constexpr std::string_view name_of(TrackRole item) { return track_roles[static_cast<std::size_t>(item)]; }
+constexpr std::string_view name_of(RelationKind item) { return relation_kinds[static_cast<std::size_t>(item)]; }
+constexpr std::string_view name_of(RelationState item) { return relation_states[static_cast<std::size_t>(item)]; }
+constexpr std::string_view name_of(RelationAuthor item) { return relation_authors[static_cast<std::size_t>(item)]; }
+// Reads a name from one of the lists above. The error names the choices.
+template<class Item, std::size_t Count>
+Item item_named(const std::array<std::string_view, Count>& names, std::string_view text) {
+    const auto found = std::ranges::find(names, text);
+    if (found != names.end()) return static_cast<Item>(found - names.begin());
+    std::string choices;
+    for (const auto name : names) choices += (choices.empty() ? "" : ", ") + std::string(name);
+    throw Error(ErrorCode::invalid, "Expected one of: " + choices);
+}
+
+// How two recordings of the same sound relate, measured by KJ. It belongs to the recordings, which never change, so it
+// stays true after every edit. Delays count from the start of each file.
+struct PairMeasurement {
+    AudioAssetId from, to;
+    std::int64_t delay_us{}; // The sound is this much later in the file `to` than in the file `from`.
+    bool inverted{};
+    unsigned strength{}, clarity{}; // Permille: how much agrees, and how far the other polarity falls behind.
+    std::uint64_t start{}, frames{}; // The compared range of `from`.
+    unsigned version{}; // Of the analysis.
+    bool clear() const noexcept { return strength >= 200 && clarity >= 100; }
+    bool operator==(const PairMeasurement&) const = default;
+};
+
+struct Relation {
+    RelationId id;
+    RelationKind kind{};
+    TrackId from, to; // Bleed: the sound of `from` is heard in `to`. The other kinds read the same both ways.
+    RelationState state{};
+    RelationAuthor author{};
+    std::string note{}; // May be empty.
+    std::optional<PairMeasurement> measured{}; // Same source and bleed only.
+    bool operator==(const Relation&) const = default;
+};
+
 inline constexpr int silent_gain = -6001;
 inline constexpr int min_gain = -6000;
 inline constexpr int max_gain = 1200;
@@ -115,6 +170,7 @@ struct TrackMix {
     int gain{}, pan{};
     bool mute{};
     bool solo{}; // Listening state, not music (ADR-073): no revision, no undo step, and exports ignore it by default.
+    bool inverted{}; // Polarity (ADR-092): the signal is multiplied by -1 before the inserts, children included.
     bool operator==(const TrackMix&) const = default;
 };
 
@@ -244,12 +300,13 @@ struct Track {
     std::vector<MidiClip> clips;
     DeviceState instrument{};
     TrackMix mix{};
-    GroupId output{};
+    GroupId output{}; // A group, zero for the master, or the ID of the parent track (ADR-091).
     std::vector<Send> sends{};
     std::vector<Insert> inserts{};
     TrackId parent{};
     std::vector<AudioRegion> regions{};
     std::vector<Automation> automation{};
+    TrackRole role{};
     bool operator==(const Track&) const = default;
 };
 
@@ -274,6 +331,7 @@ struct Project {
     std::vector<Automation> master_automation{};
     // Ordered by start, then ID.
     std::vector<Marker> markers{};
+    std::vector<Relation> relations{}; // Ordered by ID.
 
     Project() = default;
     Project(std::string name, unsigned initial_tempo, std::uint64_t next_id,
@@ -287,6 +345,21 @@ inline constexpr std::size_t max_entities = 100'000;
 inline constexpr std::size_t max_project_device_bytes = 16 * 1024 * 1024;
 void validate(const Project& project);
 // Solo is stored with the track but is not part of the music (ADR-073).
+inline bool measurable(RelationKind kind) noexcept { return kind == RelationKind::same_source || kind == RelationKind::bleed; }
+// The recordings that two tracks play together, untouched by stretch, pitch or reverse. Cuts of one pair of files that
+// keep their distance count as one. Of several pairs it is the one that sounds together the longest.
+struct PlacedPair {
+    AudioAssetId from, to;
+    std::int64_t shift{};  // Frames that `to` is placed later than `from`, from file start to file start.
+    unsigned rate{};
+    std::uint64_t start{}, end{}, together{}; // The span in `from`, and how much of it sounds.
+};
+std::optional<PlacedPair> placed_pair(const Project&, TrackId from, TrackId to, const PairMeasurement* of = nullptr);
+// What a measured pair does in the arrangement now: with the places of its items and the polarity switches up to the top.
+struct HeardPair { std::int64_t delay_us{}; bool inverted{}; };
+std::optional<HeardPair> heard_pair(const Project&, const Relation&);
+// The relation of this kind between two tracks, in either direction.
+const Relation* find_relation(const Project&, RelationKind, TrackId, TrackId);
 bool same_music(const Project&, const Project&); // Equal apart from Solo.
 bool any_solo(const Project&) noexcept;
 Project without_solo(Project);
@@ -309,11 +382,23 @@ std::vector<ResolvedAudioAsset> resolve_device_audio(const Project&, const Instr
 // The take gain in centi-dB that brings `peak` to `target` centi-dBFS, as Normalize Items sets it.
 // Silence needs no gain and returns 0.
 int normalization_take_gain(float peak, int target = 0) noexcept;
+// ADR-091: a track whose output is its parent plays through it, with the parent's effects, fader and pan.
+inline bool plays_into_parent(const Track& track) noexcept {
+    return track.parent.value != 0 && track.output.value == track.parent.value;
+}
+// What a track gives to the mix besides its fader, following the parents that it plays through.
+struct TrackAudibility {
+    bool carries{};   // Other tracks play through it.
+    bool muted{};     // By its own switch or by that of a parent.
+    bool soloed_out{};// Solo elsewhere silences it.
+    bool passes{};    // Solo of a child keeps it open, only for what plays through it.
+};
+std::vector<TrackAudibility> track_audibility(const Project&); // In the order of the tracks.
 // The track's send to this group, or null.
 const Send* find_send(const Track&, GroupId) noexcept;
 bool uses_audio_asset(const Project&, AudioAssetId) noexcept;
 // Track and group IDs in an order where every channel follows the channels it hears through its input or
-// through a key. Empty when no insert has a key. Throws when a key closes a loop.
+// through a key. Empty when no insert has a key and no track plays through its parent. Throws when a key closes a loop.
 std::vector<std::uint64_t> keyed_channel_order(const Project&);
 // Tracks and then groups that effects on a channel may use as a key without closing a loop. Zero is the master.
 std::vector<std::uint64_t> key_sources(const Project&, std::uint64_t channel);

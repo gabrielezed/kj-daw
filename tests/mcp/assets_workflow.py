@@ -351,6 +351,9 @@ async def routing_entities(tool, base, track):
     source = made["createdSources"][0]
     edited = await tool("commit_transaction", base=made["revision"], operations=[
         op("routing.output", track=track, destination=group),
+        op("tracks.set-polarity", track=track, inverted=1),
+        op("tracks.set-role", track=track, role="instrument"),
+        op("relations.add", kind="same-source", **{"from": track}, to=child, state="proposed", author="agent", note="MCP pair"),
         op("routing.send", track=child, destination=group, gain=-600),
         op("tracks.set-parent", track=child, parent=track),
         op("inserts.add", channel=track, type="kj.drive", value=600),

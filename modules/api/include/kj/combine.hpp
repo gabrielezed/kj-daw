@@ -2,6 +2,7 @@
 
 #include <kj/devices.hpp>
 #include <kj/project.hpp>
+#include <kj/session.hpp>
 
 #include <iosfwd>
 #include <optional>
@@ -45,7 +46,8 @@ inline constexpr std::size_t combine_max_take = 4096;
 
 // `take` lists entity keys whose conflicts resolve to theirs. It does not select what to combine.
 CombinePlan combine_projects(const Project& base, const Project& ours, const Project& theirs,
-                             std::span<const std::string> take, const DeviceCatalog& = empty_device_catalog);
+                             std::span<const std::string> take, const DeviceCatalog& = empty_device_catalog,
+                             const MediaServices& = no_media_services);
 // {"stepCount","operations":[{name,fields}],"batch":"KJ-EDIT 1\n...","created":[{from,to}],"conflicts":[...],"unsupported":[...],"unusedTake":[...]}
 void write_combine_plan(std::ostream&, const CombinePlan&);
 

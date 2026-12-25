@@ -15,6 +15,7 @@
 #include <kj/project_plan.hpp>
 #include <kj/queries.hpp>
 #include <kj_build_identity.hpp>
+#include <kj/media_services.hpp>
 #include <juce_events/juce_events.h>
 
 #include <array>
@@ -627,7 +628,7 @@ struct LiveSession::Request {
         }
         if ((method >= tracks && method <= automation_list) || method == transport_meters) {
             base = header.integer<Revision>();
-            if (method == clips || method == notes || method == source_notes || method == source_controls || method == ordinary_clips ||
+            if (method == clips || method == notes || method == source_notes || method == source_controls || method == ordinary_clips || method == connections_list ||
                 method == lanes_list) parent = header.integer<std::uint64_t>();
             offset = header.integer<std::size_t>();
             count = header.integer<std::size_t>();
@@ -1608,7 +1609,7 @@ juce::var LiveSession::history_result(const Request& r, unsigned scopes) {
         (void) lookup(r.destination);
         std::ostringstream out;
         write_combine_plan(out, combine_projects(writer->open_version(r.checkpoint), working,
-                                                 writer->open_version(r.destination), r.take, state.devices));
+                                                 writer->open_version(r.destination), r.take, state.devices, application_media_services()));
         auto result = juce::JSON::parse(juce::String::fromUTF8(out.str().c_str()));
         result.getDynamicObject()->setProperty("base", juce::String(r.checkpoint));
         result.getDynamicObject()->setProperty("theirs", juce::String(r.destination));
@@ -1935,7 +1936,7 @@ juce::var LiveSession::dispatch(Request& r) {
         for (const auto& edge : report.tracks) {
             juce::Array<var> sends;
             for (const auto& send : edge.sends) sends.add(object({{"id", number(send.id)}, {"delayFrames", number(send.delay)}}));
-            tracks.add(object({{"id", number(edge.id)}, {"chainFrames", number(edge.chain)},
+            tracks.add(object({{"id", number(edge.id)}, {"inputFrames", number(edge.input)}, {"chainFrames", number(edge.chain)},
                 {"outputDelayFrames", number(edge.output_delay)},
                 {"sendDelayFrames", number(edge.sends.empty() ? 0 : edge.sends.front().delay)}, {"sends", sends}}));
         }

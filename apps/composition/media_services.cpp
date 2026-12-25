@@ -10,6 +10,7 @@ const MediaServices& application_media_services() {
             const auto glued = glue_regions(project, regions);
             return DerivedAudio{glued.start, AssetMedia::create(glued.rate, glued.channels, glued.samples)};
         },
+        [](const Project& project, const PlacedPair& pair) { return measure_pair(project, pair); },
     };
     return services;
 }

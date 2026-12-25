@@ -161,7 +161,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
         return mix.keys[stage.key].wait;
     };
 
-    std::vector<std::size_t> track_tails(mix.routes.size(), no_graph_index);
+    std::vector<std::size_t> track_heads(mix.routes.size(), no_graph_index), track_tails(mix.routes.size(), no_graph_index);
     for (std::size_t channel = 0; channel < plan.tracks.size() && channel < mix.routes.size(); ++channel) {
         const auto track_id = plan.tracks[channel];
         const auto found = std::ranges::find(project.tracks, track_id, &Track::id);
@@ -183,6 +183,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
                 tail = stage_idx;
             }
         }
+        track_heads[channel] = track_idx;
         track_tails[channel] = tail;
     }
 
@@ -231,7 +232,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
         const auto& route = mix.routes[c];
         const auto from = track_tails[c];
         if (from == no_graph_index) continue;
-        const auto target = route.output < group_heads.size() ? group_heads[route.output] : master_idx;
+        const auto target = route.parent != no_channel ? track_heads[route.parent] : route.output < group_heads.size() ? group_heads[route.output] : master_idx;
         graph.edges.push_back({from, target, "main", route.output_delay});
         for (const auto& send : route.sends)
             if (send.group < group_heads.size()) graph.edges.push_back({from, group_heads[send.group], "send", send.delay});
@@ -247,7 +248,7 @@ MixGraph build_mix_graph(const Project& project, const PlaybackPlan& plan, const
                           : group < group_tails.size() ? group_tails[group] : no_graph_index;
         if (from != no_graph_index) graph.edges.push_back({from, node, "key", key.delay});
     }
-    if (!keyed.empty()) order_nodes(graph);
+    if (!keyed.empty() || !mix.folders.empty()) order_nodes(graph);
 
     // Sort edges deterministically by (from, to, kind) so topological DP sees edges in causal order.
     std::ranges::sort(graph.edges, [](const MixGraphEdge& a, const MixGraphEdge& b) {

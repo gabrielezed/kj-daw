@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <ostream>
+#include <set>
 #include <sstream>
 
 namespace kj {
@@ -25,6 +26,8 @@ constexpr std::array queries{
     ProjectQuery{"tempos", ""},
     ProjectQuery{"meters", ""},
     ProjectQuery{"markers", ""},
+    ProjectQuery{"relations", ""},
+    ProjectQuery{"connections", "track:trackId"},
     ProjectQuery{"production", ""},
     ProjectQuery{"devices", ""},
     ProjectQuery{"assets", ""},
@@ -139,9 +142,9 @@ QueryRows track_devices(const Project& project, const DeviceCatalog& devices, bo
         auto instrument = written([&](std::ostream& out) { write_instrument_state(out, devices, track.instrument, historical, include_audio); });
         if (auto* bindings = member(instrument, "audioBindings"))
             for (auto& binding : std::get<ValueMap>(bindings->data)) restore_id(binding.second);
-        return table(field("id", id(track.id.value)), field("name", track.name), field("instrument", std::move(instrument)),
+        return table(field("id", id(track.id.value)), field("name", track.name), field("role", name_of(track.role)), field("instrument", std::move(instrument)),
                      field("mixer", table(field("gain", track.mix.gain), field("pan", track.mix.pan), field("mute", track.mix.mute),
-                                          field("solo", track.mix.solo))));
+                                          field("solo", track.mix.solo), field("inverted", track.mix.inverted))));
     });
 }
 
@@ -294,6 +297,60 @@ Value every_page(const char* container, const char* list, Write write) {
     return whole;
 }
 
+ValueMap relation_row(const Project& project, const Relation& relation) {
+    Value measured, heard;
+    if (const auto& m = relation.measured)
+        measured = {table(field("from", id(m->from.value)), field("to", id(m->to.value)), field("delayUs", m->delay_us), field("inverted", m->inverted),
+                          field("clear", m->clear()), field("strength", m->strength), field("clarity", m->clarity), field("start", id(m->start)),
+                          field("frames", id(m->frames)), field("version", m->version))};
+    if (const auto now = heard_pair(project, relation)) heard = {table(field("delayUs", now->delay_us), field("inverted", now->inverted))};
+    return table(field("id", id(relation.id.value)), field("kind", name_of(relation.kind)), field("from", id(relation.from.value)),
+                 field("to", id(relation.to.value)), field("state", name_of(relation.state)),
+                 field("author", name_of(relation.author)), field("note", relation.note),
+                 field("measured", std::move(measured)), field("heard", std::move(heard)));
+}
+
+// ADR-093: everything one track is connected to. The stored relations come first, then what its place, routing and items say.
+QueryRows connections(const Project& project, TrackId id_of_track) {
+    const auto track = std::ranges::find(project.tracks, id_of_track, &Track::id);
+    if (track == project.tracks.end()) throw Error(ErrorCode::missing, "Track does not exist");
+    std::vector<ValueMap> rows;
+    const auto add = [&](const char* connection, const char* name, std::uint64_t other) -> ValueMap& {
+        return rows.emplace_back(table(field("connection", connection), field(name, id(other))));
+    };
+    for (const auto& relation : project.relations)
+        if (relation.from == track->id || relation.to == track->id) {
+            auto& row = add("relation", "track", (relation.from == track->id ? relation.to : relation.from).value);
+            for (auto& item : relation_row(project, relation)) row.push_back(std::move(item));
+        }
+    if (track->parent.value) add("parent", "track", track->parent.value);
+    for (const auto& child : project.tracks)
+        if (child.parent == track->id) add("child", "track", child.id.value);
+    if (!plays_into_parent(*track)) add("output", "group", track->output.value);
+    for (const auto& send : track->sends) add("send", "group", send.destination.value);
+    const auto effects = [&](std::uint64_t channel, const std::vector<Insert>& inserts) {
+        for (const auto& insert : inserts) {
+            const auto listen = [&](const char* connection, std::uint64_t source) {
+                if (!source || (source != track->id.value && channel != track->id.value)) return;
+                // Heard by an effect on the channel, or the source that an effect of this track hears.
+                const bool heard = source == track->id.value;
+                auto& row = add(connection, "channel", heard ? channel : source);
+                row.emplace_back("slot", id(insert.id.value));
+                row.emplace_back("direction", one(heard ? "to" : "from"));
+            };
+            listen("key", insert.key.channel);
+            listen("notes", insert.notes.value);
+        }
+    };
+    for (const auto& other : project.tracks) effects(other.id.value, other.inserts);
+    for (const auto& group : project.groups) effects(group.id.value, group.inserts);
+    effects(0, project.master_inserts);
+    std::set<AudioAssetId> recordings;
+    for (const auto& region : track->regions)
+        if (recordings.insert(region.asset).second) add("recording", "asset", region.asset.value);
+    return rows_of(std::move(rows), [](const ValueMap& row) { return row; });
+}
+
 } // namespace
 
 std::span<const ProjectQuery> project_queries() { return queries; }
@@ -343,6 +400,8 @@ QueryRows project_rows(std::string_view kind, const Project& project, const Devi
         return rows_of(project.markers, [](const Marker& marker) {
             return table(field("id", id(marker.id.value)), field("name", marker.name), field("start", at(marker.start)), field("length", at(marker.length)));
         });
+    if (kind == "relations") return rows_of(project.relations, [&project](const Relation& relation) { return relation_row(project, relation); });
+    if (kind == "connections") return connections(project, TrackId{parent});
     if (kind == "production" || kind == "devices" || kind == "resources")
         return track_devices(project, devices, kind == "production", kind == "resources");
     if (kind == "assets")
