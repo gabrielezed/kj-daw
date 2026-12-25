@@ -601,6 +601,7 @@ void write_fields(std::ostream& out, std::string_view input, std::string_view op
                                      ((operation_name == "pattern-lanes.add" || operation_name == "inserts.set-key" || operation_name == "inserts.set-notes") && key == "source");
             out << ",\"minimum\":" << (allows_zero ? 0 : 1)
                 << ",\"maximum\":" << max_entity_id;
+            if (operation_name == "routing.output" && key == "destination") out << ",\"accepts\":\"a group, the parent track, or 0 for the master\"";
         }
         out << '}';
         if (end == std::string_view::npos) break;

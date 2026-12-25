@@ -14,7 +14,10 @@ namespace {
 
 constexpr double silence = 1.5849e-5; // -96 dBFS, where 16 bits end.
 
-bool plays_into(const Track& track, GroupId group) { return track.output == group || find_send(track, group); }
+// A group, or a parent track with the same ID as an output (ADR-091).
+bool plays_into(const Track& track, std::uint64_t channel) {
+    return track.output.value == channel || (channel && find_send(track, {channel}));
+}
 
 const Track* track_of(const Project& project, std::uint64_t id) {
     const auto found = std::ranges::find(project.tracks, TrackId{id}, &Track::id);
@@ -92,9 +95,9 @@ Project isolate(const Project& source, const ChannelRenderRequest& request) {
         if (!needed.insert(id).second) continue;
         const auto* track = track_of(project, id);
         const auto* group = track ? nullptr : group_of(project, id);
-        if (group)
+        if (track || group)
             for (const auto& member : project.tracks)
-                if (plays_into(member, group->id)) open.push_back(member.id.value);
+                if (plays_into(member, id)) open.push_back(member.id.value);
         if (dry(id) || (!track && !group)) continue;
         for (const auto& insert : track ? track->inserts : group->inserts)
             if (insert.key.channel && !insert.bypass) open.push_back(insert.key.channel);
@@ -109,7 +112,10 @@ Project isolate(const Project& source, const ChannelRenderRequest& request) {
     for (const auto& group : project.groups) plays(group.id.value, group.inserts);
     for (auto& track : project.tracks) {
         const auto id = track.id.value;
-        if (id == request.channel) track.mix.mute = false;
+        if (id == request.channel) {
+            track.mix.mute = false;
+            track.output = {}; // Nothing after the channel matters, and a muted parent would silence it.
+        }
         if (!needed.contains(id)) {
             if (!played.contains(id)) track.clips.clear();
             track.regions.clear();
@@ -151,10 +157,20 @@ TickRange channel_render_range(const Project& project, const ChannelRenderReques
     const auto extent = playback_extent(project);
     Extent played;
     if (!request.items.empty()) played = chosen_extent(project, *track, request.items);
-    else if (track) add_track(played, project, *track);
-    else if (group) {
-        for (const auto& member : project.tracks)
-            if (plays_into(member, group->id)) add_track(played, project, member);
+    else if (track || group) {
+        // Children come after their parent, so one pass finds those of children too.
+        std::set<std::uint64_t> channels{request.channel};
+        for (const auto& member : project.tracks) {
+            const bool feeds = track ? plays_into_parent(member) && channels.contains(member.parent.value) : plays_into(member, group->id.value);
+            if (member.id.value != request.channel && !feeds) continue;
+            channels.insert(member.id.value);
+            add_track(played, project, member);
+        }
+        // A group also hears the children of the tracks that feed it.
+        if (group)
+            for (const auto& member : project.tracks)
+                if (plays_into_parent(member) && channels.contains(member.parent.value) && channels.insert(member.id.value).second)
+                    add_track(played, project, member);
     } else played.add({}, extent);
     if (played.empty()) throw Error(ErrorCode::invalid, "There is nothing to render on this channel");
     const auto ticks = request.range.value_or(TickRange{played.start, std::min(played.end, extent)});
@@ -188,7 +204,7 @@ ChannelRender render_channel(const Project& source, const ChannelRenderRequest& 
     if (const auto* track = request.channel ? track_of(project, request.channel) : nullptr) {
         node = static_cast<std::size_t>(std::ranges::find(render.plan.tracks, track->id) - render.plan.tracks.begin());
         if (node == channels) throw Error(ErrorCode::invalid, "This track is silent in the chosen range");
-        latency = request.before_effects ? 0 : render.mix.routes[node].chain_latency;
+        latency = request.before_effects ? render.mix.routes[node].input_latency : render.mix.routes[node].chain_latency;
     } else if (request.channel) {
         const auto index = static_cast<std::size_t>(
             std::ranges::find(render.mix.groups, GroupId{request.channel}, &GroupMix::id) - render.mix.groups.begin());

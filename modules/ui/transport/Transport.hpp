@@ -339,7 +339,7 @@ public:
     // The applied compensation of the published schedule and mix. Message thread.
     struct LatencyReport {
         struct Send { std::uint64_t id, delay; };
-        struct Track { std::uint64_t id, chain, output_delay; std::vector<Send> sends; };
+        struct Track { std::uint64_t id, input, chain, output_delay; std::vector<Send> sends; };
         struct Group { std::uint64_t id, input, chain, output_delay; };
         struct Insert { std::uint64_t owner, slot, latency; };
         bool available{};
@@ -357,7 +357,7 @@ public:
         report = {true, plan.rate, mix.latency, mix.master_input_latency, mix.master_chain_latency, {}, {}, {}};
         for (std::size_t i = 0; i < mix.routes.size() && i < plan.tracks.size(); ++i) {
             const auto& route = mix.routes[i];
-            report.tracks.push_back({plan.tracks[i].value, route.chain_latency, route.output_delay, {}});
+            report.tracks.push_back({plan.tracks[i].value, route.input_latency, route.chain_latency - route.input_latency, route.output_delay, {}});
             for (const auto& send : route.sends) report.tracks.back().sends.push_back({send.id.value, send.delay});
         }
         for (const auto& group : mix.groups)
@@ -427,7 +427,7 @@ public:
             const auto reuse = same_output && current->loop == loop &&
                 std::ranges::equal(prepared->tracks, project->tracks, [&](const Track& a, const Track& b) {
                     // Automation of the instrument shapes prepared notes, so it belongs to the schedule.
-                    return a.id == b.id && a.clips == b.clips &&
+                    return a.id == b.id && a.clips == b.clips && a.parent == b.parent && plays_into_parent(a) == plays_into_parent(b) &&
                            hosts.settled(*project, b.id.value, {}, *current->schedule).value_or(a.instrument == b.instrument) &&
                            a.regions == b.regions && same_instrument_automation(a, b, devices);
                 }) && prepared->tempos == project->tempos && prepared->meters == project->meters &&

@@ -1,6 +1,6 @@
 # Processing graph
 
-**Implemented initial serial path.** MIDI occurrences feed the assigned instrument. Track output passes through gain, pan, mute and solo, then the master sum and gain. Float processing has headroom up to the device or PCM16 clamp. The immutable occurrence schedule and prepared mix are published separately from mutable callback scratch and meters. [ADR-015](../decisions/0015-native-track-processing.md) and the [production contract](../engineering/native-production.md) specify ownership and compatibility.
+**Implemented initial serial path.** MIDI occurrences feed the assigned instrument. Track output passes through gain, pan, mute and solo, then its parent track, a group or the master sum and gain. Float processing has headroom up to the device or PCM16 clamp. The immutable occurrence schedule and prepared mix are published separately from mutable callback scratch and meters. [ADR-015](../decisions/0015-native-track-processing.md) and the [production contract](../engineering/native-production.md) specify ownership and compatibility.
 
 **Proposed contract for REQ-06.** A node declares channel/event ports, block constraints, latency and availability. Chains, instrument paths, sends, returns, sidechains and buses yield causal edges. Compile a stable topological execution order. Reject zero-delay cycles. Model allowed feedback through a declared delay boundary. Buffer reuse follows liveness, prevents cross-worker writes to shared buffers and supports fan-out. Graph updates carry a revision and publish at block boundaries.
 

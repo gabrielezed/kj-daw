@@ -168,7 +168,9 @@ class Mixer final : public juce::Component {
         void describe(const std::vector<Insert>& chain, GroupId output) {
             const auto& groups = mixer.state.view.project->groups;
             const auto target = std::ranges::find(groups, output, &Group::id);
-            route = target == groups.end() ? "Master" : juce::String(target->name);
+            const auto& tracks = mixer.state.view.project->tracks;
+            const auto parent = std::ranges::find(tracks, TrackId{output.value}, &Track::id);
+            route = target != groups.end() ? juce::String(target->name) : parent != tracks.end() ? juce::String(parent->name) : juce::String("Master");
             const auto enabled = std::ranges::count_if(chain, [](const auto& item) { return !item.bypass; });
             inserts = "FX   " + juce::String(static_cast<int>(enabled)) + " / " + juce::String(static_cast<int>(chain.size()));
             fx.setButtonText(chain.empty() ? juce::String("FX") : inserts);

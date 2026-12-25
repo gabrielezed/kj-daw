@@ -18,4 +18,4 @@ Acceptance requires duplicate-ID and dangling-reference rejection, stable identi
 
 [Format 8](../engineering/project-formats.md) adds stable stereo groups, two distinct track destinations and owned insert slots. See [ADR-024](../decisions/0024-serial-routing.md) for allocator, deletion and topology rules.
 
-A track may own instrument material and one complete audio asset starting at a project tick. Up to 64 tracks may hold audio. Parent IDs describe contiguous preorder with at most eight levels. Removing a parent with children fails. Routing stays explicit. See [ADR-025](../decisions/0025-track-lanes.md).
+A track may own instrument material and one complete audio asset starting at a project tick. Up to 64 tracks may hold audio. Parent IDs describe contiguous preorder with at most eight levels. Removing a parent with children fails. The output of a track is the master, a group or its own parent, which then processes it ([ADR-025](../decisions/0025-track-lanes.md), [ADR-091](../decisions/0091-a-parent-track-carries-its-children.md)).

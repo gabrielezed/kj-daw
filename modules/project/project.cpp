@@ -221,13 +221,39 @@ struct ChannelGraph {
 };
 }
 
+std::vector<TrackAudibility> track_audibility(const Project& project) {
+    const auto& tracks = project.tracks;
+    const bool solo = any_solo(project);
+    std::vector<TrackAudibility> result(tracks.size());
+    std::unordered_map<std::uint64_t, std::size_t> position;
+    std::vector<std::size_t> into(tracks.size(), tracks.size());
+    std::vector<bool> heard(tracks.size()), reached(tracks.size());
+    for (std::size_t i = 0; i < tracks.size(); ++i) { // Parents come first.
+        position.emplace(tracks[i].id.value, i);
+        if (const auto parent = position.find(tracks[i].parent.value); plays_into_parent(tracks[i]) && parent != position.end())
+            into[i] = parent->second;
+        const bool inside = into[i] < tracks.size();
+        if (inside) result[into[i]].carries = true;
+        result[i].muted = tracks[i].mix.mute || (inside && result[into[i]].muted);
+        heard[i] = tracks[i].mix.solo || (inside && heard[into[i]]);
+    }
+    for (std::size_t i = tracks.size(); i-- > 0;) {
+        reached[i] = reached[i] || heard[i];
+        if (into[i] < tracks.size() && reached[i]) reached[into[i]] = true;
+        result[i].soloed_out = solo && !reached[i];
+        result[i].passes = solo && reached[i] && !heard[i];
+    }
+    return result;
+}
+
 std::vector<std::uint64_t> keyed_channel_order(const Project& project) {
     const auto keyed = [](const std::vector<Insert>& inserts) {
         return std::ranges::any_of(inserts, [](const Insert& insert) { return insert.key.channel != 0; });
     };
     if (!keyed(project.master_inserts) &&
         std::ranges::none_of(project.tracks, [&](const Track& track) { return keyed(track.inserts); }) &&
-        std::ranges::none_of(project.groups, [&](const Group& group) { return keyed(group.inserts); })) return {};
+        std::ranges::none_of(project.groups, [&](const Group& group) { return keyed(group.inserts); }) &&
+        std::ranges::none_of(project.tracks, plays_into_parent)) return {};
     const ChannelGraph graph(project);
     std::vector<std::size_t> waiting(graph.channels.size());
     for (const auto& targets : graph.listeners) for (const auto target : targets) ++waiting[target];
@@ -412,7 +438,7 @@ void validate(const Project& project) {
         require(valid_name(track.name), "Invalid track name");
         require(track.mix.gain >= silent_gain && track.mix.gain <= max_gain &&
                 track.mix.pan >= -pan_limit && track.mix.pan <= pan_limit, "Invalid track gain or pan");
-        require(destination(track.output), "Missing stereo group");
+        require(plays_into_parent(track) || destination(track.output), "A track plays into a group, the master or its parent");
         if (track.sends.size() > max_sends) throw Error(ErrorCode::limit, "A track has at most 8 sends");
         SendId prior_send{};
         for (const auto& send : track.sends) {

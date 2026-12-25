@@ -1894,7 +1894,7 @@ juce::var LiveSession::dispatch(Request& r) {
         for (const auto& edge : report.tracks) {
             juce::Array<var> sends;
             for (const auto& send : edge.sends) sends.add(object({{"id", number(send.id)}, {"delayFrames", number(send.delay)}}));
-            tracks.add(object({{"id", number(edge.id)}, {"chainFrames", number(edge.chain)},
+            tracks.add(object({{"id", number(edge.id)}, {"inputFrames", number(edge.input)}, {"chainFrames", number(edge.chain)},
                 {"outputDelayFrames", number(edge.output_delay)},
                 {"sendDelayFrames", number(edge.sends.empty() ? 0 : edge.sends.front().delay)}, {"sends", sends}}));
         }

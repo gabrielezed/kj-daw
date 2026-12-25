@@ -90,6 +90,7 @@
 | [ADR-088](0088-audio-in-running-instruments.md) | Bound audio for running instruments, grouped choices, sounds and kits as new tracks | Proposed, implemented, INST-004 |
 | [ADR-089](0089-notes-for-effects.md) | Notes of a track that play an effect, with the recent past after a jump | Proposed, implemented, MIX-009 |
 | [ADR-090](0090-one-copy-of-each-recording.md) | Recordings kept once in memory, a budget that follows the computer, exports without their own limit | Proposed, implemented, AUDIO-006 |
+| [ADR-091](0091-a-parent-track-carries-its-children.md) | A parent track processes its children, outputs may name the parent, format 26 | Accepted, implemented, ROUTE-004 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

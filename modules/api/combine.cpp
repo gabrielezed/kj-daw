@@ -1034,15 +1034,24 @@ private:
             if (use({"gain"})) step(key, "tracks.set-gain", {number("track", *id), number("gain", value("gain"))});
             if (use({"pan"})) step(key, "tracks.set-pan", {number("track", *id), number("pan", value("pan"))});
             if (use({"mute"})) step(key, "tracks.set-mute", {number("track", *id), flag("mute", value("mute"))});
+            bool use_output = false;
             if (use({"parent"})) {
                 const auto parent = mapped("track", value("parent"));
-                if (parent) step(key, "tracks.set-parent", {number("track", *id), number("parent", *parent)});
+                if (parent) {
+                    step(key, "tracks.set-parent", {number("track", *id), number("parent", *parent)});
+                    // Moving a track can change its output (ADR-091), so the one theirs chose is written after it.
+                    if (theirs_.contains(key)) use_output = true;
+                }
                 else issue(key, "parent", "The parent track is not in ours");
             }
-            if (use({"output"})) {
-                const auto group = mapped("group", value("output"));
-                if (group) step(key, "routing.output", {number("track", *id), number("destination", *group)});
-                else issue(key, "output", "The output group is not in ours");
+            if (use({"output"}) || use_output) {
+                const auto output = value("output");
+                const auto target = theirs_.contains("track:" + output) || ours_.contains("track:" + output) ? mapped("track", output) : mapped("group", output);
+                const auto now = scratch_.snapshot().project;
+                const auto live = std::ranges::find(now->tracks, TrackId{*id}, &Track::id);
+                if (!target) issue(key, "output", "The output is not in ours");
+                else if (!use_output || live->output.value != *target)
+                    step(key, "routing.output", {number("track", *id), number("destination", *target)});
             }
             if (use({"instrument.type"})) {
                 left.erase("instrument.schema");

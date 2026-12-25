@@ -10,9 +10,11 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <map>
 #include <numbers>
 #include <queue>
 #include <ranges>
+#include <set>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <xmmintrin.h>
 #endif
@@ -186,6 +188,8 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     // Summed serial insert tail per track that reaches the mix, in project track order.
     std::vector<std::pair<const Track*, std::uint64_t>> track_tails;
     std::size_t modulation_cells{};
+    std::set<TrackId> carriers; // Tracks that others play through have a channel even without material.
+    for (const auto& track : project.tracks) if (plays_into_parent(track)) carriers.insert(track.parent);
     for (const auto& track : project.tracks) {
         check_audio_stop(stop);
         const auto channel = plan.tracks.size();
@@ -252,6 +256,11 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
             if (plan.voices.size() != initial) plan.tracks.push_back(track.id);
         };
         prepare_notes();
+        if (carriers.contains(track.id) && channel == plan.tracks.size()) {
+            if (channel >= playback_max_tracks)
+                throw RenderLimitError("tracks", std::to_string(channel + 1), std::to_string(playback_max_tracks));
+            plan.tracks.push_back(track.id);
+        }
         const auto effects = [&] {
             if (plan.tracks.empty() || plan.tracks.back() != track.id) return;
             std::uint64_t chain{};
@@ -288,6 +297,11 @@ static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, cons
     // ADR-031 tails: sum serial chains and take the maximum at each fan-in, like compensation.
     const auto cap = std::uint64_t{rate} * playback_effect_tail_seconds;
     std::uint64_t master_input{};
+    std::map<TrackId, std::uint64_t> children;
+    for (auto& [track, chain] : track_tails | std::views::reverse) { // Children first.
+        if (const auto input = children.find(track->id); input != children.end()) chain += input->second;
+        if (plays_into_parent(*track)) children[track->parent] = std::max(children[track->parent], chain);
+    }
     for (const auto& [track, chain] : track_tails)
         if (!track->output.value) master_input = std::max(master_input, chain);
     for (const auto& group : project.groups) {
@@ -567,16 +581,17 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
             continue;
         }
         auto& route = mix.routes[node];
-        route.chain_latency = chain_latency(route.chain, mix.keys, heard);
+        route.chain_latency = route.input_latency + chain_latency(route.chain, mix.keys, heard, route.input_latency);
         const auto feed = [&](std::size_t group) {
             if (group != max_groups) mix.groups[group].input_latency = std::max(mix.groups[group].input_latency, route.chain_latency);
         };
-        feed(route.output);
+        if (route.parent == no_channel) feed(route.output);
+        else mix.routes[route.parent].input_latency = std::max(mix.routes[route.parent].input_latency, route.chain_latency);
         for (const auto& send : route.sends) feed(send.group);
     }
     std::uint64_t master = 0;
     for (const auto& route : mix.routes)
-        if (route.output == max_groups) master = std::max(master, route.chain_latency);
+        if (route.parent == no_channel && route.output == max_groups) master = std::max(master, route.chain_latency);
     for (const auto& group : mix.groups) master = std::max(master, group.input_latency + group.chain_latency);
     mix.master_input_latency = master;
     mix.master_chain_latency = chain_latency(mix.master_chain, mix.keys, heard, master);
@@ -598,7 +613,8 @@ void compensate(MixPlan& mix, CompensationPool* pool) {
     };
     for (std::size_t channel = 0; channel < mix.routes.size(); ++channel) {
         auto& route = mix.routes[channel];
-        route.output_delay = (route.output == max_groups ? master : mix.groups[route.output].input_latency) - route.chain_latency;
+        if (route.input_latency) route.own_line = line(route.input_latency);
+        route.output_delay = (route.parent != no_channel ? mix.routes[route.parent].input_latency : route.output == max_groups ? master : mix.groups[route.output].input_latency) - route.chain_latency;
         if (route.output_delay) route.output_line = line(route.output_delay);
         for (auto& send : route.sends) {
             send.delay = mix.groups[send.group].input_latency - route.chain_latency;
@@ -632,7 +648,8 @@ bool same_compensation(const MixPlan& a, const MixPlan& b) noexcept {
         const auto& x = a.routes[i];
         const auto& y = b.routes[i];
         // A line also belongs to its send, so the signal of a removed one never plays into another group.
-        if (x.output_delay != y.output_delay || x.output_line != y.output_line ||
+        if (x.output_delay != y.output_delay || x.output_line != y.output_line || x.parent != y.parent ||
+            x.input_latency != y.input_latency || x.own_line != y.own_line ||
             !std::ranges::equal(x.sends, y.sends, [](const SendRoute& p, const SendRoute& q) {
                 return p.delay == q.delay && p.line == q.line && (!p.delay || (p.id == q.id && p.group == q.group));
             })) return false;
@@ -706,27 +723,37 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
     mix.master_chain = chain(0, project.master_inserts);
     const auto destination = [&](GroupId id) -> std::size_t {
         if (!id.value) return max_groups;
-        auto found = std::ranges::find(mix.groups, id, &GroupMix::id);
+        const auto found = std::ranges::find(mix.groups, id, &GroupMix::id);
         if (found == mix.groups.end()) throw Error(ErrorCode::invalid, "Missing group");
         return static_cast<std::size_t>(found - mix.groups.begin());
     };
     const auto production = !mix.groups.empty() || !project.master_inserts.empty() || force_production || !plan.stereo_channels.empty() || plan.historical_type.empty() || project.master_gain != 0 ||
-        std::ranges::any_of(project.tracks, [&plan](const Track& track) {
+        std::ranges::any_of(project.tracks, plays_into_parent) || std::ranges::any_of(project.tracks, [&plan](const Track& track) {
             const auto& type = track.instrument.type.empty() ? plan.default_type : track.instrument.type;
             return !track.regions.empty() || !track.inserts.empty() || track.mix != TrackMix{} || type != plan.historical_type ||
                    !track.automation.empty();
         }) || !project.master_automation.empty();
     mix.tracks.reserve(plan.tracks.size());
-    const bool solo = std::ranges::any_of(project.tracks, [](const Track& track) { return track.mix.solo; });
-    for (const auto& track : project.tracks) {
+    const auto audibility = track_audibility(project);
+    for (std::size_t position = 0; position < project.tracks.size(); ++position) {
+        const auto& track = project.tracks[position];
         if (mix.tracks.size() == plan.tracks.size()) break;
         if (track.id != plan.tracks[mix.tracks.size()]) continue;
+        const auto& audible = audibility[position];
         auto& route = mix.routes.emplace_back();
-        route.output = destination(track.output);
+        // Tracks are in preorder, so the parent already has its channel.
+        if (plays_into_parent(track))
+            route.parent = static_cast<std::size_t>(std::ranges::find(plan.tracks, track.parent) - plan.tracks.begin());
+        else route.output = destination(track.output);
+        if (audible.carries) {
+            route.folder = mix.folders.size();
+            mix.folders.push_back({static_cast<std::uint16_t>(mix.tracks.size())});
+        }
+        route.passes = audible.passes;
         for (const auto& send : track.sends)
             route.sends.push_back({send.id, destination(send.destination), {}, send.gain, send.pre, send.enabled});
         route.chain = chain(track.id.value, track.inserts);
-        route.silent = track.mix.mute || (solo && !track.mix.solo);
+        route.silent = audible.muted || audible.soloed_out;
         route.static_gain = track.mix.gain;
         route.static_pan = track.mix.pan;
         if (!production) {
@@ -735,10 +762,10 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
             mix.tracks.push_back({plan.historical_scale, plan.historical_scale});
             continue;
         }
-        const auto gain = track.mix.mute || (solo && !track.mix.solo) ? 0.0f : linear_gain(track.mix.gain);
-        route.stereo = std::ranges::binary_search(plan.stereo_channels, mix.tracks.size()) || (!plan.regions.empty() && !track.regions.empty()) ||
+        const auto gain = route.silent ? 0.0f : linear_gain(track.mix.gain);
+        route.stereo = audible.carries || std::ranges::binary_search(plan.stereo_channels, mix.tracks.size()) || (!plan.regions.empty() && !track.regions.empty()) ||
             std::ranges::any_of(plan.processors, [&](const auto& lane) { return lane.channel == mix.tracks.size(); });
-        route.muted = track.mix.mute;
+        route.muted = audible.muted;
         for (auto& send : route.sends) send.level = resolve_send(route, send, send.gain);
         if (const auto* lane = find_lane(track.automation, "gain")) route.gain_curve = resolve_curve(plan, *lane);
         if (const auto* lane = find_lane(track.automation, "pan")) route.pan_curve = resolve_curve(plan, *lane);
@@ -763,7 +790,7 @@ MixPlan prepare_mix(const Project& project, const PlaybackPlan& plan, bool force
         if (key.source < mix.routes.size()) mix.routes[key.source].tapped = true;
         else if (key.source - mix.routes.size() < mix.groups.size()) mix.groups[key.source - mix.routes.size()].tapped = true;
     }
-    if (!mix.keys.empty()) {
+    if (!mix.keys.empty() || !mix.folders.empty()) {
         for (const auto id : keyed_channel_order(project)) {
             if (const auto track = std::ranges::find(plan.tracks, TrackId{id}); track != plan.tracks.end())
                 mix.order.push_back(static_cast<std::size_t>(track - plan.tracks.begin()));
@@ -992,6 +1019,11 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         if (channels < work.active.size()) work.active[channels++] = channel;
     for (const auto channel : mix.compensated_channels)
         if (channels < work.active.size()) work.active[channels++] = channel;
+    for (auto& folder : mix.folders) {
+        std::fill_n(folder.audio.left.begin(), left.size(), 0.0f);
+        std::fill_n(folder.audio.right.begin(), right.size(), 0.0f);
+        if (channels < work.active.size()) work.active[channels++] = folder.channel;
+    }
     auto* lines = mix.compensation ? mix.compensation->lines.data() : nullptr;
     for (const auto& automation : mix.parameters) {
         // Block-rate parameter automation at the position the stage hears.
@@ -1101,10 +1133,11 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
         const bool wide = !plugin && std::ranges::binary_search(plan.stereo_channels, channel);
         const bool stereo = plugin || audio || wide;
         const bool delayed = route.delayed();
-        if (!stereo && !delayed && !route.tapped && !pre_fader && work.sources.empty() && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) return;
+        const bool folder = route.folder != no_channel;
+        if (!folder && !stereo && !delayed && !route.tapped && !pre_fader && work.sources.empty() && gain.left == 0 && gain.right == 0 && initial.left == 0 && initial.right == 0) return;
         auto mono = std::span(work.mono).first(left.size());
         std::ranges::fill(mono, 0.0f);
-        auto other = stereo ? std::span(work.right).first(left.size()) : mono;
+        auto other = stereo || folder ? std::span(work.right).first(left.size()) : mono;
         if (wide) std::ranges::fill(other, 0.0f);
         for (auto index = work.first[channel]; index != none; index = work.next[index]) {
             const auto& voice = plan.voices[work.voice[index]];
@@ -1155,7 +1188,23 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 }
             }
         }
-        if (!stereo && (!route.chain.empty() || delayed)) {
+        if (folder) {
+            // The children arrive in stereo, so the channel balances the sum. Its own mono notes keep their centre level.
+            if (!stereo) {
+                const auto centre = channel_level(1.0f, 0, false).left;
+                for (std::size_t j = 0; j < mono.size(); ++j) other[j] = mono[j] *= centre;
+            }
+            if (route.passes) {
+                std::ranges::fill(mono, 0.0f);
+                std::ranges::fill(other, 0.0f);
+            }
+            if (route.own_line != no_delay_line) lines[route.own_line].process(mono, other);
+            const auto& children = mix.folders[route.folder].audio;
+            for (std::size_t j = 0; j < mono.size(); ++j) {
+                mono[j] += children.left[j];
+                other[j] += children.right[j];
+            }
+        } else if (!stereo && (!route.chain.empty() || delayed)) {
             other = std::span(work.right).first(left.size());
             std::ranges::copy(mono, other.begin());
         }
@@ -1193,8 +1242,10 @@ bool mix_stereo_impl(const PlaybackPlan& plan, const MixPlan& mix, std::uint64_t
                 work.outputs[channel].right[j] = other[j] * fader.right;
             }
         const auto track_post_t0 = now();
-        auto* out_l = route.output == max_groups ? left.data() : work.buses[route.output].left.data();
-        auto* out_r = route.output == max_groups ? right.data() : work.buses[route.output].right.data();
+        auto* bus = route.parent != no_channel ? &mix.folders[mix.routes[route.parent].folder].audio
+            : route.output != max_groups ? &work.buses[route.output] : nullptr;
+        auto* out_l = bus ? bus->left.data() : left.data();
+        auto* out_r = bus ? bus->right.data() : right.data();
         StereoLevel peak;
         // The signal after the fader, then each edge on its own delay line before summing.
         auto el = std::span(work.edge_left).first(mono.size());

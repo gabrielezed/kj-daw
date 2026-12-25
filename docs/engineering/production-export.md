@@ -36,7 +36,7 @@ kj-headless render song.kj stems --stereo --tracks all --effects both --format p
 kj-headless render song.kj stems --stereo --tracks 3,5 --effects before --keep-both
 ```
 
-`--tracks` takes `all` or track and group IDs, `--effects` takes `before`, `after` (default) or `both`. Range, rate, format, dither and tail work as for a mix. `--overwrite` and `--loudness` do not apply. The report lists the files, the skipped channels and whether the files add up to the mix. [ADR-074](../decisions/0074-separate-track-files.md)
+`--tracks` takes `all` or track and group IDs, `--effects` takes `before`, `after` (default) or `both`. Range, rate, format, dither and tail work as for a mix. `--overwrite` and `--loudness` do not apply. A parent track holds its children, so `all` leaves out parents without material of their own. The report lists the files, the skipped channels and whether the files add up to the mix. [ADR-074](../decisions/0074-separate-track-files.md)
 
 ## Timing and storage
 

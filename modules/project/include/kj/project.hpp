@@ -244,7 +244,7 @@ struct Track {
     std::vector<MidiClip> clips;
     DeviceState instrument{};
     TrackMix mix{};
-    GroupId output{};
+    GroupId output{}; // A group, zero for the master, or the ID of the parent track (ADR-091).
     std::vector<Send> sends{};
     std::vector<Insert> inserts{};
     TrackId parent{};
@@ -309,11 +309,23 @@ std::vector<ResolvedAudioAsset> resolve_device_audio(const Project&, const Instr
 // The take gain in centi-dB that brings `peak` to `target` centi-dBFS, as Normalize Items sets it.
 // Silence needs no gain and returns 0.
 int normalization_take_gain(float peak, int target = 0) noexcept;
+// ADR-091: a track whose output is its parent plays through it, with the parent's effects, fader and pan.
+inline bool plays_into_parent(const Track& track) noexcept {
+    return track.parent.value != 0 && track.output.value == track.parent.value;
+}
+// What a track gives to the mix besides its fader, following the parents that it plays through.
+struct TrackAudibility {
+    bool carries{};   // Other tracks play through it.
+    bool muted{};     // By its own switch or by that of a parent.
+    bool soloed_out{};// Solo elsewhere silences it.
+    bool passes{};    // Solo of a child keeps it open, only for what plays through it.
+};
+std::vector<TrackAudibility> track_audibility(const Project&); // In the order of the tracks.
 // The track's send to this group, or null.
 const Send* find_send(const Track&, GroupId) noexcept;
 bool uses_audio_asset(const Project&, AudioAssetId) noexcept;
 // Track and group IDs in an order where every channel follows the channels it hears through its input or
-// through a key. Empty when no insert has a key. Throws when a key closes a loop.
+// through a key. Empty when no insert has a key and no track plays through its parent. Throws when a key closes a loop.
 std::vector<std::uint64_t> keyed_channel_order(const Project&);
 // Tracks and then groups that effects on a channel may use as a key without closing a loop. Zero is the master.
 std::vector<std::uint64_t> key_sources(const Project&, std::uint64_t channel);

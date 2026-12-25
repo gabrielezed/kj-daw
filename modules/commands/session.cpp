@@ -342,7 +342,15 @@ struct Apply {
         Track child{{allocate()}, cmd.name, {}};
         if (!devices.default_type().empty()) child.instrument = devices.defaults(devices.default_type());
         child.parent = cmd.parent;
+        child.output = {cmd.parent.value};
         project.tracks.insert(parent + 1, std::move(child));
+    }
+    // ADR-091: a track that played through its parent follows the new one, and a root track that went to the master
+    // goes through the parent it moves into. Any other output was chosen and stays.
+    static void nest(Track& track, TrackId parent) {
+        if (track.parent == parent) return;
+        if (plays_into_parent(track) || (!track.parent.value && !track.output.value)) track.output = {parent.value};
+        track.parent = parent;
     }
     void operator()(const SetTrackParent& cmd) {
         auto& tracks = project.tracks;
@@ -360,7 +368,7 @@ struct Apply {
             ++last;
         }
         if (subtree.contains(cmd.parent)) throw Error(ErrorCode::invalid, "Cannot nest a track inside itself or a descendant");
-        first->parent = cmd.parent;
+        nest(*first, cmd.parent);
         const auto destination = cmd.parent.value ? parent + 1 : tracks.end();
         if (destination < first) std::rotate(destination, first, last);
         else if (destination > last) std::rotate(first, last, destination);
@@ -388,7 +396,7 @@ struct Apply {
         if (subtree.contains(cmd.parent)) throw Error(ErrorCode::invalid, "Cannot nest a track inside itself or a descendant");
         std::vector<Track> moved(std::make_move_iterator(first), std::make_move_iterator(last));
         tracks.erase(first, last);
-        moved.front().parent = cmd.parent;
+        nest(moved.front(), cmd.parent);
         std::size_t siblings = 0;
         auto destination = tracks.end();
         std::set<TrackId> inside{cmd.parent};

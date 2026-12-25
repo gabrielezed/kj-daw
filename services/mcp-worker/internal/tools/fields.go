@@ -155,7 +155,7 @@ func descriptionSchema() obj {
 	s := object(obj{
 		"groups": list(entry(nil), "Matched by id or name, created when the name is new."),
 		"tracks": list(entry(obj{
-			"parent": reference("track"), "output": reference("group"),
+			"parent": reference("track"), "output": reference("group or parent track"),
 			"pan": typ("integer"), "mute": typ("boolean"), "solo": typ("boolean"),
 			"send": obj{"type": []any{"object", "null"}, "description": "{\"to\": group, \"gain\": centi-dB}: the only send of the track, null for none. Use sends for several"},
 			"sends": list(object(obj{
