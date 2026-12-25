@@ -34,18 +34,65 @@ The desktop runs on Windows x64. The core and the command-line tool also build o
 
 ![Piano Roll showing a four-bar chord progression and its velocity lane](docs/images/piano-roll.png)
 
-**Built-in instruments.** The Sampler slices and loops audio. The Wave Synth layers three oscillators.
+**Built-in instruments.** The Wave Synth layers three oscillators, with waves you can draw and a modulation matrix. Drum builds one sound per track from a tone, noise, metal and your own sample, and starts from 64 factory sounds or a whole kit.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/wave-synth.png" alt="Wave Synth panel with waveform screens, filter, envelopes, LFOs and modulation matrix"></td>
+    <td width="50%"><img src="docs/images/drum.png" alt="Drum panel with a picture of the hit and its tone, noise, metal and sample sections"></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/engineering/native-wave-synth.md">Wave Synth</a></td>
+    <td align="center"><a href="docs/engineering/native-drum.md">Drum</a></td>
+  </tr>
+</table>
+
+**Built-in effects.** Each main mixing effect has a panel that draws what it does while the music plays. The EQ has sixteen bands, which can also move with the level of the sound or of another track.
+
+![EQ panel with five bands over the spectrum before and after the effect](docs/images/equalizer.png)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/compressor.png" alt="Compressor panel with level history, gain reduction and curve"></td>
+    <td width="50%"><img src="docs/images/multiband.png" alt="Multiband Dynamics panel with three bands over the spectrum"></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/engineering/native-compressor.md">Compressor</a>, five styles</td>
+    <td align="center"><a href="docs/engineering/native-multiband.md">Multiband Dynamics</a>, up to six bands</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/distortion.png" alt="Distortion panel with its curve and the shaped wave"></td>
+    <td width="50%"><img src="docs/images/envelope.png" alt="Envelope panel with a drawn shape and the last five seconds"></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/engineering/native-distortion.md">Distortion</a>, seven styles</td>
+    <td align="center"><a href="docs/engineering/native-envelope.md">Envelope</a>, started by notes, level, hits or tempo</td>
+  </tr>
+</table>
+
+**Working with samples.** The Sampler slices and loops audio. KJ finds the notes, likely keys and tempo of a recording, and **FITS HERE?** says where it clashes with the tracks under it and which transpositions may sit better. It is advice: you listen and decide.
 
 <table>
   <tr>
     <td width="50%"><img src="docs/images/sampler.png" alt="Sampler editor with a drum break waveform and its sample, pitch and playback knobs"></td>
-    <td width="50%"><img src="docs/images/wave-synth.png" alt="Wave Synth editor with the knob panels of its three oscillators"></td>
+    <td width="50%"><img src="docs/images/sample-fit.png" alt="Item Properties with the tempo, analysis and fit panels of an audio item"></td>
   </tr>
   <tr>
-    <td align="center">Sampler</td>
-    <td align="center">Wave Synth</td>
+    <td align="center"><a href="docs/engineering/native-sampler.md">Sampler</a></td>
+    <td align="center"><a href="docs/engineering/sample-fit.md">Sample fit</a></td>
   </tr>
 </table>
+
+## Recently added
+
+- **Lua scripts.** One program can write or rework a whole arrangement, from the command line or through an agent in the open project. It runs in a sandbox and lands as one undo step ([guide](docs/engineering/scripting.md)).
+- **Render to Audio and separate tracks.** Turn a track, group or the master into audio inside the project, or export every track to its own file.
+- **Presets.** Save the sound of any instrument or effect, VST3 included, and recall it in every project. Import and export `.vstpreset` files.
+- **Several sends per track.** Feed up to eight groups at once, before or after the fader.
+- **Recovery copies.** KJ keeps unsaved work aside and offers it again after a crash.
+- **Pattern loops at the right tempo.** A looped pattern plays at the tempo of the place where the song uses it.
+
+The [changelog](CHANGELOG.md) has the rest.
 
 ## A session with an agent
 
@@ -60,7 +107,7 @@ Setup for Codex and other MCP clients is in the [MCP guide](docs/engineering/mcp
 
 This list describes what is implemented, not what is finished.
 
-Arrangement with nested tracks, MIDI clips, reusable patterns and a Channel Rack; Piano Roll with a typing keyboard; audio import, regions, takes and fades; tempo and meter maps; a mixer with groups, sends, inserts and automation; built-in Poly Synth, Wave Synth and Sampler; VST3 instruments and effects on Windows; recoverable saves and long stereo WAV export. See [current state](docs/agents/current-state.md) for the boundaries.
+Arrangement with nested tracks, MIDI clips, reusable patterns and a Channel Rack; Piano Roll with a typing keyboard; audio import, regions, takes and fades; tempo and meter maps; a mixer with groups, sends, sidechain, inserts and automation; built-in Poly Synth, Wave Synth, Drum and Sampler; native mixing effects; VST3 instruments and effects on Windows; recoverable saves with autosave; WAV export of the mix or of separate tracks; sandboxed Lua scripts. See [current state](docs/agents/current-state.md) for the boundaries.
 
 ## Build
 
