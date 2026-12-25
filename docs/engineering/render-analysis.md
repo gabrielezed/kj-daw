@@ -87,7 +87,7 @@ Queued cancellation discards inputs without starting work. Running cancellation 
 | Method | Fields after ticket |
 | --- | --- |
 | `audio.discover` | — |
-| `render.submit` | `revision\|candidate baseRevision sampleRateHz full\|ticks [startTick endTick]` |
+| `render.submit` | `revision\|candidate\|run baseRevision sampleRateHz full\|ticks [startTick endTick] [runId]` |
 | `analysis.submit` | `renderId waveformBins full\|frames [startFrame endFrame] [analyzers all\|ID,... [bars] [events] [compare renderId\|stems trackId,...]]` |
 | `analysis.tracks` | `baseRevision sampleRateHz full\|ticks\|section [startTick endTick \| "section"] barsPerSection all\|ID,... [trackId,...]` |
 | `analysis.asset` | `baseRevision assetId full\|frames [startFrame endFrame] [summary [phraseOffset]]` |

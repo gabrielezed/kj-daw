@@ -31,7 +31,7 @@ function Invoke-KjLiveFrame {
         $body = $utf8.GetBytes($Frame)
         $header = [BitConverter]::GetBytes([uint32]$body.Length)
         $null = $stream.WriteAsync($header, 0, $header.Length, $deadline.Token).GetAwaiter().GetResult()
-        if ($body.Length -le 70KB) {
+        if ($body.Length -le 136KB) {
             $null = $stream.WriteAsync($body, 0, $body.Length, $deadline.Token).GetAwaiter().GetResult()
         }
         Read-KjLiveBytes $stream $header $deadline.Token
@@ -61,6 +61,19 @@ function Invoke-KjLive {
     $frame = "KJ-LIVE 1 $Id $Method $Session $Ticket $Fields`n"
     if ($null -ne $Commands) { $frame += "KJ-EDIT 1`n" + ($Commands -join "`n") + "`n" }
     Invoke-KjLiveFrame -Endpoint $Endpoint -Frame $frame
+}
+
+# The source and the JSON arguments follow the header as they are, after their byte counts.
+function Invoke-KjScript {
+    param(
+        [Parameter(Mandatory)][string]$Endpoint, [Parameter(Mandatory)][string]$Session, [Parameter(Mandatory)][string]$Ticket,
+        [Parameter(Mandatory)][uint64]$Id, [Parameter(Mandatory)][string]$Base, [Parameter(Mandatory)][string]$Source,
+        [ValidateSet('check', 'read', 'preview', 'commit')][string]$Mode = 'preview',
+        [string]$Json = '', [string]$Step = 'Script'
+    )
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $sizes = "$($utf8.GetByteCount($Source)) $($utf8.GetByteCount($Json))"
+    Invoke-KjLiveFrame -Endpoint $Endpoint -Frame "KJ-LIVE 1 $Id script.run $Session $Ticket $Base $Mode 7 `"$Step`"`nKJ-SCRIPT 1`n$sizes`n$Source$Json"
 }
 
 function Request-KjLiveAccess {

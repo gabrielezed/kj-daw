@@ -180,6 +180,21 @@ async def run_path(args):
             refined = await analyze(candidate_id, waveform_bins=16)
             assert refined["measurements"]["peakLinear"] <= objective + 1 / 32767
             assert refined["measurements"]["rmsLinear"] < first["measurements"]["rmsLinear"] < reference["rmsLinear"]
+            # SCRIPT-001: a script previews the same edit, and its run is what the render hears.
+            scripted = await call(operator, "run_script", session=session, base=base, args=selected[0]["fields"],
+                                  source="kj.midi.edit_note(kj.args)")
+            assert scripted["state"] == "finished", scripted
+            run_render = await call(operator, "render_audio", session=session, base=base, run_id=scripted["runId"], **inputs)
+            heard_run = (await ready("render", run_render["jobId"]))["render"]["source"]
+            assert heard_run["baseRevision"] == base and heard_run["kind"] == "transaction-candidate", heard_run
+            measured_run = await analyze(run_render["jobId"], waveform_bins=16)
+            assert measured_run["measurements"] == refined["measurements"]
+            assert measured_run["waveform"] == refined["waveform"]
+            await job("analysis", "release", measured_run["jobId"])
+            held.remove(("analysis", measured_run["jobId"]))
+            await job("render", "release", run_render["jobId"])
+            await call(operator, "run_script", session=session, run_id=scripted["runId"], action="release")
+            await call(operator, "render_audio", session=session, base=base, run_id=scripted["runId"], error="missing")
             # ANALYSIS-001: listening analyzers per bar, and the candidate measured against the baseline.
             heard = await analyze(baseline_id, analyzers=["loudness", "bands"], bars=True)
             assert heard["listening"]["analyzers"][0] == {"id": "loudness", "version": 1}

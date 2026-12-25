@@ -1,6 +1,6 @@
 # Current state
 
-What works today. Inventories: [generated state](generated-state.md). Ticket status: the [backlog](../roadmap/backlog.md). Most user-facing features are VERIFY: implemented and tested, with owner listening or interaction acceptance still open ([pending checks](../verification/owner-acceptance.md)).
+Inventories: [generated state](generated-state.md). Ticket status: the [backlog](../roadmap/backlog.md). Most user-facing features are VERIFY: implemented and tested, with owner listening or interaction acceptance still open ([pending checks](../verification/owner-acceptance.md)).
 
 | Area | Status | Boundary |
 | --- | --- | --- |
@@ -13,5 +13,5 @@ What works today. Inventories: [generated state](generated-state.md). Ticket sta
 | Plug-ins | Windows x64 VST3 instruments and effects | [PLUGIN-002](../verification/windows-vst3-isolation.md) isolates discovery, admission, DSP and original editors. Live processor and editor status, explicit restart. [Shown values](../decisions/0078-readable-device-values.md) and [presets](../decisions/0079-device-presets.md) for agents. First use can stall. WebView2 untested. No AU or CLAP. |
 | Desktop | Production and Mixing workspaces | Arrangement, Channel Rack, Piano Roll with typing keyboard, floating mixer and FX chains, Sampler editor, audio import, audio-only tracks (UX-003), dark theme by default, splash, background opening (UX-007), recent projects, Settings, Windows alerts (unverified). [Desktop contract](../specifications/15-user-interface.md) |
 | Agent integration | Authorized Windows live session and [MCP worker](../engineering/mcp.md) `kj-mcp` | Scoped approval covers project access, confirmed audio import (`assets.import`, [ADR-046](../decisions/0046-authorized-audio-asset-import.md)), confirmed save and WAV export ([ADR-051](../decisions/0051-agent-save-and-export.md)), shared history, transport, render, listening analysis, comparisons, stems and a track table. Tools come from typed live methods and are listed before approval ([ADR-071](../decisions/0071-tools-listed-before-approval.md)). CI-packaged, no installer. Pipe client is Windows only. |
-| Scripting | [Lua](../engineering/scripting.md), Linux CLI | Desktop, MCP. |
+| Scripting | [Lua](../engineering/scripting.md), CLI, live, MCP | Sandbox review |
 | Not started | SDK, recording, macOS | SDK-001, AUDIO-001. |

@@ -66,9 +66,13 @@ target_sources(kj-desktop PRIVATE ${KJ_DESKTOP_SOURCES})
 if(MSVC)
     set_source_files_properties(${KJ_DESKTOP_SOURCES} PROPERTIES COMPILE_OPTIONS "/W4;/utf-8")
 endif()
-target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio kj_platform kj_application_devices kj_media_services
+target_link_libraries(kj-desktop PRIVATE kj_api kj_persistence kj_media kj_audio kj_platform kj_application_devices kj_media_services kj_scripting
     juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats
 )
+# Scripts run in their own program, which KJ starts from its own folder.
+add_dependencies(kj-desktop kj-script)
+add_custom_command(TARGET kj-desktop POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:kj-script>" "$<TARGET_FILE_DIR:kj-desktop>" VERBATIM)
 if(WIN32)
     target_sources(kj-desktop PRIVATE
         "${PROJECT_SOURCE_DIR}/modules/ui/core/LiveSession.cpp"
@@ -234,7 +238,7 @@ if(BUILD_TESTING)
         target_include_directories(kj-provider-test-desktop PRIVATE "${PROJECT_SOURCE_DIR}/modules/ui")
         target_compile_definitions(kj-provider-test-desktop PRIVATE JUCE_ASIO=${KJ_JUCE_ASIO} JUCE_JACK=${KJ_JUCE_JACK} JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
         target_link_libraries(kj-provider-test-desktop PRIVATE kj_api kj_platform kj_persistence kj_media kj_audio
-            kj_application_devices kj_media_services kj_test_provider juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats)
+            kj_application_devices kj_media_services kj_scripting kj_test_provider juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats)
         add_test(NAME device-provider-editor COMMAND kj-provider-test-desktop
             --verify-ui "${CMAKE_BINARY_DIR}/provider-editor-verification")
         set_tests_properties(device-provider-editor PROPERTIES LABELS "desktop;architecture" TIMEOUT 20)

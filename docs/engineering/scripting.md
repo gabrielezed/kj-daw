@@ -1,6 +1,6 @@
 # Lua scripts
 
-A script is one Lua 5.5 program that edits and reads a project through the public operations and queries. The [specification](../specifications/12-scripting-runtime.md) is the contract. Today only `kj-headless` on Linux runs scripts. The desktop follows with S4 and MCP with S5.
+A script is one Lua 5.5 program that edits and reads a project through the public operations and queries. The [specification](../specifications/12-scripting-runtime.md) is the contract. `kj-headless` runs scripts on Linux and Windows, and the desktop runs them for a client with the [`script.*` methods](live-protocol.md). An agent uses the MCP tool [`kj_run_script`](mcp.md#tools-and-recovery).
 
 ```text
 kj-headless script PROJECT SCRIPT.lua OUTPUT [--args JSON] [--seed N] [--report]
@@ -32,16 +32,26 @@ return { track = track }
 - `pcall` returns an error table with `code`, `message`, `operation`, `field`, `expected`, `received` and `line`. A failed operation changes nothing.
 - The same source, arguments, seed and project give the same result. There is no clock, file or network.
 
+## In the open project
+
+- A script has the permissions of its client and no more. `mode` is `check` (compile only), `read`, `preview` or `commit`.
+- One script runs at a time. The footer shows its step name, its `kj.progress` and **Stop Script**. Editing and playback go on.
+- A commit is one undo step. If the project changed since the script started, it gets `conflict` and nothing changes.
+- `kj.query.selection()`, `kj.query.plugins()` and `kj.query.presets{ type = ... }` exist only here.
+
 ## In the code
 
 | Part | Place |
 | --- | --- |
 | Lua, values, limits inside the process | `apps/script-host/runtime.cpp` |
 | Linux sandbox | `apps/script-host/sandbox.cpp` |
+| Windows sandbox | `modules/platform/child_process.cpp` |
 | Process, deadlines, checked frames | `modules/scripting/script_run.cpp` |
 | `kj` table, candidate, report | `modules/scripting/script_project.cpp` |
+| Runs of an open project | `modules/scripting/script_runs.cpp` |
+| Live methods | `dispatch_script` in `modules/ui/core/LiveSession.cpp` |
 | Annotations | `modules/scripting/annotations.cpp` |
 
-A new operation or project query appears in Lua without further work. A client adds its own reads, such as the selection, and loads devices through `script::Hooks`.
+A new operation or project query appears in Lua without further work. A client adds its own reads, such as the selection, and loads devices through `script::Hooks` or `script::RunRequest`.
 
 The song of the specification, 21 tracks and 10,752 notes, took 91 to 117 ms from start to report in a Debug build on a cloud container. This is not evidence for Windows or a release build.

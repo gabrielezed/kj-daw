@@ -294,12 +294,11 @@ public:
         return commit_result(commands, base, creation_limit).created;
     }
     EditResult commit_result(std::span<const Command> commands, Revision base,
-                             std::size_t creation_limit = std::numeric_limits<std::size_t>::max(),
-                             const HistoryStep* step = nullptr) {
+                             BatchLimits limits = {}, const HistoryStep* step = nullptr) {
         if (commands.empty()) return {view, {}};
         check_edit(commands);
-        auto result = step ? session->commit(base, commands, creation_limit, *step)
-                           : session->commit(base, commands, creation_limit);
+        auto result = step ? session->commit(base, commands, limits, *step)
+                           : session->commit(base, commands, limits);
         if (result.state.project != view.project) { // Solo keeps the revision.
             view = result.state;
             publish();

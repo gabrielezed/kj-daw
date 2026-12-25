@@ -83,6 +83,7 @@
 | [ADR-081](0081-lua-script-process.md) | Lua 5.5 in one process per run, frame protocol and time limits | Accepted, package S1 of #133 |
 | [ADR-082](0082-shared-typed-operations-and-queries.md) | Typed operation fields, `creates`, private candidates and one module for project reads | Implemented, package S2 of #133 |
 | [ADR-083](0083-script-binding-and-linux-sandbox.md) | Lua binding generated from the registries, system call filter on Linux | Implemented, package S3 of #133 |
+| [ADR-084](0084-scripts-in-the-open-project.md) | Scripts with the grant of their client, one run per project, app container on Windows | Implemented, package S4 of #133 |
 
 Status shows the current standing; a record's own status line may be older. A record that is fully replaced moves to [the archive](../archive/README.md). ADR-009 is there, replaced by ADR-045. Where a later record supersedes part of one, the Status column names it.
 

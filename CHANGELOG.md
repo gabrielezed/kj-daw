@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- #133: `kj-headless script` runs a Lua program on a project and writes the result to a new file, on Linux for now. Scripts use every operation and query, run in a sandboxed process with time and memory limits, and report the line of an error. `discover-script` writes type annotations for editors ([guide](docs/engineering/scripting.md)).
+- #133: `kj-headless script` runs a Lua program on a project and writes the result to a new file. Scripts use every operation and query, run in a sandboxed process with time and memory limits, and report the line of an error. `discover-script` writes type annotations for editors ([guide](docs/engineering/scripting.md)). An authorized client can run one in the open project through the local session. The footer shows its name and progress with **Stop Script**, you keep working meanwhile, and the result is one Undo. Agents use the MCP tool `kj_run_script`, and can render and measure a preview before they commit exactly that ([ADR-084](docs/decisions/0084-scripts-in-the-open-project.md)).
 
 - #133: agents see in discovery which entity each operation creates, and `kj-headless query PROJECT KIND` answers every project query that the live session has, such as `query Song.kj notes clip=12`. Changing an instrument parameter and removing the instrument in the same batch now works ([ADR-082](docs/decisions/0082-shared-typed-operations-and-queries.md)).
 

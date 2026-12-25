@@ -30,6 +30,7 @@ type desktop struct {
 	catalogReads int
 	valueReads   int
 	importPolls  int
+	scriptPolls  int
 	cancelled    bool
 }
 
@@ -202,6 +203,13 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 					obj{"name": "assetOnly", "type": "flag", "optional": true},
 					obj{"name": "muteOriginal", "type": "flag", "optional": true},
 				}},
+				obj{"name": "script.run", "permission": "project.read", "sequence": "write", "fields": []any{base,
+					obj{"name": "mode", "type": "enum", "enum": []any{"check", "read", "preview", "commit"}, "default": "preview"},
+					obj{"name": "seed", "type": "integer", "optional": true}, obj{"name": "step", "type": "string", "optional": true},
+					obj{"name": "source", "type": "string", "maxUtf8Bytes": 65536}, obj{"name": "args", "type": "string", "maxUtf8Bytes": 65536, "optional": true}}},
+				obj{"name": "script.status", "permission": "authorized", "fields": []any{obj{"name": "runId", "type": "digest"}}},
+				obj{"name": "script.commit", "permission": "project.write", "sequence": "write", "fields": []any{obj{"name": "runId", "type": "digest"}}},
+				obj{"name": "script.release", "permission": "authorized", "fields": []any{obj{"name": "runId", "type": "digest"}}},
 				obj{"name": "bounce.status", "permission": "audio.render", "fields": []any{obj{"name": "jobId", "type": "digest", "optional": false}}},
 				obj{"name": "files.status", "permission": "authorized", "fields": id},
 				obj{"name": "files.cancel", "permission": "authorized", "fields": id},
@@ -302,6 +310,20 @@ func (d *desktop) Exchange(ctx context.Context, address string, body []byte) ([]
 		out = obj{"cancelled": true}
 	case "project.save":
 		out = obj{"state": "completed", "revision": "7", "fileName": "Song.kj"}
+	case "script.run":
+		d.last, d.scriptPolls = string(body), 0
+		out = obj{"runId": session, "state": "running"}
+	case "script.status":
+		if d.scriptPolls++; d.scriptPolls == 1 {
+			fail("busy") // Another client holds the pipe for a moment.
+			break
+		}
+		_, sent, _ := strings.Cut(d.last, session+" "+secret+" ")
+		out = obj{"runId": words[6], "state": "finished", "result": sent}
+	case "script.commit":
+		out = obj{"runId": words[6], "state": "committed", "revision": "8", "changed": true}
+	case "script.release":
+		out = obj{"released": true}
 	case "analysis.tracks", "analysis.asset", "analysis.fit", "bounce.submit", "bounce.status":
 		out = obj{"id": session, "state": "queued", "record": strings.TrimSpace(strings.SplitN(string(body), " "+secret+" ", 2)[1])}
 	case "project.save-as", "export.wav", "export.tracks":
@@ -986,4 +1008,39 @@ func TestSectionRange(t *testing.T) {
 	}
 	p.call("analyze_audio", obj{"session": session, "render_id": session, "section": "Drop A",
 		"frame_range": obj{"start": 0, "end": 1}}, "arguments")
+}
+
+func TestRunScript(t *testing.T) {
+	p := start(t, "files")
+	p.authorize()
+	run := obj{"session": session, "base": "7", "source": "return 'però'\n"}
+	if got := p.call("run_script", run, ""); got["state"] != "finished" || got["result"] != "7 preview -\nKJ-SCRIPT 1\n15 0\nreturn 'però'\n" {
+		t.Fatalf("unexpected script request: %#v", got)
+	}
+	maps.Copy(run, obj{"mode": "commit", "seed": 5, "step": "Hats", "args": obj{"density": 0.5}})
+	if got := p.call("run_script", run, ""); got["result"] != "7 commit 5 \"Hats\"\nKJ-SCRIPT 1\n15 15\nreturn 'però'\n{\"density\":0.5}" {
+		t.Fatalf("unexpected script options: %#v", got)
+	}
+	if got := p.call("run_script", obj{"session": session, "run_id": session, "action": "commit"}, ""); got["state"] != "committed" || got["revision"] != "8" {
+		t.Fatalf("unexpected commit of a run: %#v", got)
+	}
+	if got := p.call("run_script", obj{"session": session, "run_id": session, "action": "release"}, ""); got["released"] != true {
+		t.Fatalf("unexpected release: %#v", got)
+	}
+	for _, wrong := range []obj{
+		{"base": "7"}, {"source": "return 1"}, {"base": "7", "source": "return 1", "mode": "publish"}, {"base": "7", "source": "return 1", "args": "x"},
+		{"action": "commit"}, {"run_id": session, "source": "return 1"}, {"run_id": session, "action": "pause"},
+	} {
+		wrong["session"] = session
+		p.call("run_script", wrong, "arguments")
+	}
+	p.call("run_script", obj{"session": session, "base": "7", "source": strings.Repeat("-", 65537)}, "limit")
+}
+
+func TestLuaCall(t *testing.T) {
+	got := luaCall(obj{"name": "audio-regions.set-fades", "fields": []any{obj{"name": "region", "type": "audioRegionId"},
+		obj{"name": "end", "type": "tick", "minimum": json.Number("0")}, obj{"name": "notes", "type": "noteList"}}})
+	if got != `kj.audio_regions.set_fades{ region = region, ["end"] = 0, notes = { { 0, 480, 60, 100 } } }` {
+		t.Fatal(got)
+	}
 }

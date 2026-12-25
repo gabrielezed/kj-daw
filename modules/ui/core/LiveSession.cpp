@@ -1,5 +1,7 @@
 #include "LiveSession.hpp"
 #include "LiveMethods.hpp"
+
+#include <kj/child_process.hpp>
 #include "../transport/Transport.hpp"
 #include "../workspace/AudioImport.hpp"
 
@@ -30,6 +32,7 @@ constexpr unsigned protocol = 1;
 constexpr std::size_t discovery_device_budget = 1536 * 1024;
 constexpr std::size_t page_device_budget = 1024 * 1024;
 constexpr std::size_t creation_limit = 8192;
+constexpr std::size_t request_limit = 70 * 1024; // A script may use the larger limit of the pipe.
 
 struct LiveError { const char* code; std::string message; const char* reason{}; var details{}; };
 
@@ -148,7 +151,7 @@ LiveError missing_scope(const char* scope, unsigned granted, std::string message
 var with_versions(var data) {
     auto& out = *data.getDynamicObject();
     for (const auto* key : {"timingVersion", "productionVersion", "deviceVersion", "assetVersion",
-                            "patternVersion", "routingVersion", "hostingVersion", "editorVersion", "historyVersion", "methodSchemaVersion"})
+                            "patternVersion", "routingVersion", "hostingVersion", "editorVersion", "historyVersion", "methodSchemaVersion", "scriptVersion"})
         out.setProperty(key, 1);
     return data;
 }
@@ -281,11 +284,38 @@ var musical_location(const MusicalPosition& location) {
 
 // Loads discovered plug-in types that a batch adds or assigns, as choosing them in the desktop does.
 // A type nothing offers is left for the command's own validation to reject.
+const std::string* named_device(const Command& command) {
+    if (const auto* insert = std::get_if<AddInsert>(&command)) return &insert->type;
+    if (const auto* assign = std::get_if<AssignInstrument>(&command)) return &assign->type;
+    return nullptr;
+}
+
 void load_offered(WorkspaceState& state, std::span<const Command> commands) {
-    for (const auto& command : commands) {
-        if (const auto* insert = std::get_if<AddInsert>(&command)) state.offers.ensure(state.devices, insert->type);
-        else if (const auto* assign = std::get_if<AssignInstrument>(&command)) state.offers.ensure(state.devices, assign->type);
-    }
+    for (const auto& command : commands)
+        if (const auto* type = named_device(command)) state.offers.ensure(state.devices, *type);
+}
+
+// What the musician has selected, with at most `most` notes and clips.
+ValueMap selection_fields(const WorkspaceState& state, std::size_t most) {
+    const auto& selected = state.selection;
+    const auto ids = [&](const auto& set) {
+        ValueList list;
+        for (const auto id : set) {
+            if (list.size() == most) break;
+            list.push_back({id.value});
+        }
+        return Value{std::move(list)};
+    };
+    const auto* source = selected.editing(*state.view.project).source;
+    return {{"trackId", {selected.track.value}}, {"clipId", {selected.clip.value}}, {"clipIds", ids(selected.clips)},
+        {"noteIds", ids(selected.notes)}, {"patternId", {selected.pattern.value}}, {"patternLaneId", {selected.pattern_lane.value}},
+        {"patternPlacementId", {selected.pattern_placement.value}}, {"sourceId", {source ? source->id.value : 0}},
+        {"truncated", {selected.notes.size() > most || selected.clips.size() > most}}};
+}
+
+ValueMap offer_fields(const DeviceOffer& offer, const DeviceCatalog& devices) {
+    return {{"type", {offer.type}}, {"name", {offer.name}}, {"publisher", {offer.publisher}},
+        {"kind", {std::string(offer.instrument ? "instrument" : "effect")}}, {"loaded", {DeviceOffers::loaded(devices, offer.type)}}};
 }
 
 var name_map(const BatchNames& names) {
@@ -391,10 +421,31 @@ struct LiveSession::Request {
     std::string named_batch; // An edit whose names need the project to resolve.
     BatchNames names;
     const HistoryOperation* operation{};
+    script::Request script;
+    bool publish{}; // The script commits its own result.
 
     bool writing() const { return method >= plan_document && method <= redo; }
     bool describes() const { return method == plan_document || method == apply_document; }
-    bool replayable() const { return (method >= commit && method <= redo) || (operation && operation->mutation); }
+    bool replayable() const {
+        return (method >= commit && method <= redo) || (operation && operation->mutation) || method == script_run || method == script_commit;
+    }
+    bool scripting() const { return method >= script_run && method <= script_release; }
+
+    // The byte counts of the source and of its JSON arguments, then both texts as they are.
+    void read_script(std::istream& input) {
+        std::string line;
+        if (!read_record(input, line) || line != "KJ-SCRIPT 1") throw Error(ErrorCode::format, "Unknown script signature");
+        if (!read_record(input, line)) throw Error(ErrorCode::format, "Missing script sizes");
+        Record sizes(line);
+        const auto source = sizes.integer<std::size_t>(), args = sizes.integer<std::size_t>();
+        sizes.end();
+        if (source > script::max_source_bytes || args > script::max_json_bytes)
+            throw Error(ErrorCode::limit, "A script and its arguments hold at most 64 KiB each");
+        const std::string body(std::istreambuf_iterator<char>(input), {});
+        if (body.size() != source + args) throw Error(ErrorCode::format, "The script sizes do not match its text");
+        script.source = body.substr(0, source);
+        if (args) script.args = read_json(std::string_view(body).substr(source));
+    }
 
     static std::vector<TrackId> read_tracks(Record& record, std::size_t limit) { return read_tracks(record.word(), limit); }
     static std::vector<TrackId> read_tracks(const std::string& word, std::size_t limit) {
@@ -500,6 +551,7 @@ struct LiveSession::Request {
         const auto found = std::ranges::find(methods, name, &MethodInfo::name);
         if (found == std::end(methods)) throw LiveError{"method", "Unknown live method"};
         method = static_cast<Method>(found - methods);
+        if (method != script_run && raw.size() > request_limit) throw Error(ErrorCode::limit, "Frame exceeds the protocol size limit");
         session = header.word();
         credential = header.word();
         if ((method == hello ? session != "-" : !opaque_id(session)) ||
@@ -639,6 +691,27 @@ struct LiveSession::Request {
             step = header.name();
             if (!valid_name(*step) || step->size() > max_step_name_bytes) throw Error(ErrorCode::invalid, "Invalid step name");
         }
+        if (method == script_run) {
+            base = header.integer<Revision>();
+            const auto mode = header.word();
+            constexpr std::array modes{"check", "read", "preview", "commit"};
+            const auto chosen = std::ranges::find(modes, mode) - modes.begin();
+            if (chosen == std::ssize(modes)) throw Error(ErrorCode::invalid, "Invalid script mode");
+            publish = chosen == 3;
+            script.mode = static_cast<script::Mode>(std::min<std::ptrdiff_t>(chosen, 2));
+            if (const auto seed = header.word(); seed != "-") {
+                Record value(seed);
+                script.seed = value.integer<std::int64_t>();
+                value.end();
+            }
+            if (header.more()) {
+                step = header.name();
+                if (!valid_name(*step) || step->size() > max_step_name_bytes) throw Error(ErrorCode::invalid, "Invalid step name");
+            }
+        } else if (scripting()) {
+            audio_id = header.word();
+            if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid script run ID");
+        }
         if (method == assets_import) {
             base = header.integer<Revision>();
             import_files.push_back(read_import_file(header));
@@ -673,7 +746,8 @@ struct LiveSession::Request {
         if (method == render_submit) {
             const auto source = header.word();
             const auto kind = source.starts_with("checkpoint-") ? source.substr(11) : source;
-            if (kind != "revision" && kind != "candidate" && kind != "revision-stereo" && kind != "candidate-stereo")
+            if (kind != "revision" && kind != "candidate" && kind != "revision-stereo" && kind != "candidate-stereo" &&
+                source != "run" && source != "run-stereo")
                 throw Error(ErrorCode::invalid, "Invalid render source");
             candidate = kind == "candidate" || kind == "candidate-stereo";
             render_config.production_stereo = source.ends_with("-stereo");
@@ -683,6 +757,10 @@ struct LiveSession::Request {
             if (source.starts_with("checkpoint")) {
                 checkpoint = header.word();
                 if (!opaque_id(checkpoint)) throw Error(ErrorCode::invalid, "Invalid checkpoint");
+            }
+            if (source.starts_with("run")) {
+                audio_id = header.word();
+                if (!opaque_id(audio_id)) throw Error(ErrorCode::invalid, "Invalid script run ID");
             }
         } else if (method == analysis_tracks) {
             base = header.integer<Revision>();
@@ -783,6 +861,8 @@ struct LiveSession::Request {
                 commands = read_batch(records);
                 if (commands.empty() || commands.size() > batch_limit) refuse_batch_size();
             }
+        } else if (method == script_run) {
+            read_script(input);
         } else if (describes()) {
             if (!read_record(input, line) || line != "KJ-PLAN 1") throw Error(ErrorCode::format, "Unknown description signature");
             document.assign(std::istreambuf_iterator<char>(input), {});
@@ -870,7 +950,8 @@ std::uint64_t LiveSession::ImportRequest::bytes() const {
 }
 
 LiveSession::LiveSession(WorkspaceState& workspace, Transport& controller)
-    : state(workspace), transport(controller), audio(workspace.devices) {}
+    : state(workspace), transport(controller), audio(workspace.devices),
+      scripts(program_beside("kj-script"), workspace.devices, application_media_services()) {}
 
 LiveSession::~LiveSession() = default;
 
@@ -915,12 +996,14 @@ void LiveSession::drop_requests_for(const std::string& owner) {
     if (running_export && same_ticket(running_export->owner, owner)) cancel_export();
     if (running_preset && same_ticket(running_preset->owner, owner)) running_preset.reset();
     // The workspace owns the render. A finished one ignores the stop.
+    scripts.drop(owner);
     std::erase_if(bounces, [&](const Bounce& job) { return same_ticket(job.owner, owner) && (job.task->stop.request_stop(), true); });
     for (auto* outcomes : {&import_outcomes, &file_outcomes})
         std::erase_if(*outcomes, [&](const RequestOutcome& item) { return same_ticket(item.owner, owner); });
 }
 
 void LiveSession::drop_requests() {
+    scripts.clear();
     import_request.reset();
     import_outcomes.clear();
     file_request.reset();
@@ -1305,6 +1388,11 @@ juce::String LiveSession::status() const {
     if (import_request && import_request->approved)
         return "Local access: importing audio " + juce::String(import_request->contents.size()) + " of " +
             juce::String(import_request->info.files.size());
+    // A run that is over in a moment does not flicker in the footer.
+    if (const auto run = scripts.active(); run && run->elapsed > script_shown_after)
+        return "Script \"" + utf8(run->step).toString() + "\"" +
+            (run->progress > 0 ? " " + juce::String(static_cast<int>(run->progress * 100)) + "%" : juce::String()) +
+            (run->progress_text.empty() ? juce::String() : ": " + utf8(run->progress_text).toString());
     if (grants.empty()) return "Local access: waiting for a client";
     return "Local access: " + juce::String(grants.size()) +
         (grants.size() == 1 ? " authorized client" : " authorized clients") +
@@ -1375,6 +1463,7 @@ void LiveSession::tick() {
         if (job) job->result.set_value(failure(job->request.id, "internal", "Could not execute the live request"));
     }
     if (state.opening) return;
+    scripts.service([this](const auto& run, auto commands) { return commit_script(run, commands); });
     advance_import();
     advance_file();
     advance_export();
@@ -1643,6 +1732,7 @@ juce::var LiveSession::dispatch(Request& r) {
         }
         return reply(object({{"cancelled", false}}));
     }
+    if (r.scripting()) return dispatch_script(r, grant);
     if ((r.method >= project_save && r.method <= files_cancel) || r.method == preset_export || r.method == preset_import)
         return dispatch_files(r, grant);
     std::optional<Project> stored;
@@ -1750,21 +1840,9 @@ juce::var LiveSession::dispatch(Request& r) {
         return reply(discovery(grant.scopes, state.devices, profiles[r.method - discover]));
     }
     if (r.method == selection) {
-        juce::Array<var> notes_selected, clips_selected;
-        for (const auto id : state.selection.notes) {
-            if (notes_selected.size() == page_limit) break;
-            notes_selected.add(number(id.value));
-        }
-        for (const auto id : state.selection.clips) {
-            if (clips_selected.size() == page_limit) break;
-            clips_selected.add(number(id.value));
-        }
-        return reply(object({{"revision", number(snapshot.revision)}, {"trackId", number(state.selection.track.value)},
-            {"clipId", number(state.selection.clip.value)}, {"clipIds", clips_selected}, {"noteIds", notes_selected},
-            {"patternId", number(state.selection.pattern.value)}, {"patternLaneId", number(state.selection.pattern_lane.value)},
-            {"patternPlacementId", number(state.selection.pattern_placement.value)},
-            {"sourceId", number(state.selection.editing(project).source ? state.selection.editing(project).source->id.value : 0)},
-            {"truncated", state.selection.notes.size() > page_limit || state.selection.clips.size() > page_limit}}));
+        ValueMap fields{{"revision", {snapshot.revision}}};
+        std::ranges::move(selection_fields(state, page_limit), std::back_inserter(fields));
+        return reply(client_value({std::move(fields)}));
     }
     if (r.method == changes) {
         if (r.count == 0 || r.count > page_limit) throw Error(ErrorCode::invalid, "Invalid page range");
@@ -1924,9 +2002,7 @@ juce::var LiveSession::dispatch(Request& r) {
         // offered type on first use, as choosing it in the desktop does.
         auto offers = state.offers.list ? state.offers.list() : std::vector<DeviceOffer>{};
         return reply(with_hosting(page(snapshot.revision, offers, r.offset, r.count, [&](const DeviceOffer& offer) {
-            return object({{"type", juce::String(offer.type)}, {"name", juce::String(offer.name)},
-                {"publisher", juce::String(offer.publisher)}, {"kind", offer.instrument ? "instrument" : "effect"},
-                {"loaded", DeviceOffers::loaded(state.devices, offer.type)}});
+            return client_value({offer_fields(offer, state.devices)});
         })));
     }
     const auto try_batch = [&](std::span<const Command> commands) {
@@ -1998,6 +2074,93 @@ juce::var LiveSession::dispatch(Request& r) {
         return grant.last_response;
     }
     throw LiveError{"method", "Unknown live method"};
+}
+
+// SCRIPT-001 (ADR-084). A script works on a private candidate with the grant of its client, and its commit is one edit.
+juce::var LiveSession::dispatch_script(const Request& r, Grant& grant) {
+    const auto& owner = grant.client.ticket;
+    const auto describe = [&](const script::Run& run) {
+        std::ostringstream out;
+        script::write_run(out, run);
+        return success(r.id, juce::JSON::parse(juce::String::fromUTF8(out.str().c_str())));
+    };
+    if (r.method == script_status) return describe(scripts.find(r.audio_id, owner));
+    if (r.method == script_cancel) {
+        scripts.cancel(r.audio_id, owner);
+        return describe(scripts.find(r.audio_id, owner));
+    }
+    if (r.method == script_release) {
+        scripts.release(r.audio_id, owner);
+        return success(r.id, object({{"released", true}}));
+    }
+    const bool edits = r.method == script_run && r.script.mode == script::Mode::preview;
+    if (edits && !(grant.scopes & project_write))
+        throw missing_scope("project.write", grant.scopes, "A script that edits requires project.write. Mode read only reads");
+    if (r.id == grant.last_write && r.raw == grant.last_request && !grant.last_response.isVoid()) return grant.last_response;
+    if (r.id <= grant.last_write) throw LiveError{"duplicate_request", "Write request ID was already used"};
+    grant.last_request = r.raw;
+    grant.last_response = var{};
+    grant.last_write = r.id;
+    try {
+        if (r.method == script_commit) {
+            grant.last_response = describe(scripts.commit(r.audio_id, owner, [this](const auto& run, auto commands) { return commit_script(run, commands); }));
+            return grant.last_response;
+        }
+        if (r.base != state.view.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
+        script::RunRequest request;
+        request.id = platform::LocalPipe::random_id();
+        request.owner = owner;
+        if (r.step) request.step = *r.step;
+        request.base = state.view;
+        request.request = r.script;
+        request.publish = r.publish;
+        request.needs_preparation = [&devices = state.devices](const Command& command) {
+            const auto* type = named_device(command);
+            return type && !DeviceOffers::loaded(devices, *type);
+        };
+        request.prepare = [this](const Command& command) { load_offered(state, {&command, 1}); };
+        request.admit = [scopes = grant.scopes](const DeviceOperation& operation) {
+            if (operation.reads_audio && !(scopes & scope_for("audio.analyze")))
+                throw Error(ErrorCode::invalid, "This device query reads audio and requires audio.analyze");
+        };
+        const auto none = [](const ValueMap& fields) {
+            if (!fields.empty()) throw Error(ErrorCode::format, "This query has no fields");
+        };
+        request.queries["selection"] = [selected = selection_fields(state, std::numeric_limits<std::size_t>::max()), none](const ValueMap& fields) {
+            none(fields);
+            return Value{selected};
+        };
+        request.queries["plugins"] = [this, none](const ValueMap& fields) {
+            none(fields);
+            ValueList rows;
+            if (state.offers.list)
+                for (const auto& offer : state.offers.list()) rows.push_back({offer_fields(offer, state.devices)});
+            return Value{std::move(rows)};
+        };
+        request.queries["presets"] = [this](const ValueMap& fields) {
+            const auto* type = fields.empty() ? nullptr : find_value(fields, "type");
+            const auto* filter = type ? std::get_if<std::string>(&type->data) : nullptr;
+            if (fields.size() > 1 || (!fields.empty() && !filter)) throw Error(ErrorCode::format, "Expected only type, the ID of a device type");
+            std::ostringstream data;
+            write_preset_page(data, state.presets.list(), state.devices, filter ? *filter : std::string{}, 0, std::numeric_limits<std::size_t>::max());
+            return *find_value(std::get<ValueMap>(read_json(data.str()).data), "items");
+        };
+        const auto id = request.id;
+        scripts.start(std::move(request));
+        grant.last_response = describe(scripts.find(id, owner));
+    } catch (const script::RunBusy& busy) {
+        grant.last_response = failure(r.id, "busy", "Another script is running", nullptr,
+            object({{"step", utf8(busy.step)}, {"elapsedMillis", static_cast<juce::int64>(busy.elapsed.count())}}));
+    } catch (const Error& error) {
+        grant.last_response = refusal(r, error);
+    }
+    return grant.last_response;
+}
+
+Revision LiveSession::commit_script(const script::Run& run, std::span<const Command> commands) {
+    // Its own owner, so two runs with one name stay two undo steps.
+    const HistoryStep step{++grant_serial, run.step};
+    return state.commit_result(commands, run.base.revision, {script::max_created, script::max_commands}, &step).state.revision;
 }
 
 juce::var LiveSession::dispatch_files(const Request& r, const Grant& grant) {
@@ -2234,6 +2397,16 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                 if (r.base != current.revision) throw Error(ErrorCode::conflict, "The observed revision changed");
                 audio.check_capacity();
                 RenderSource source{current.project, session_id, r.base, {}};
+                std::vector<Command> scripted;
+                if (!r.audio_id.empty()) {
+                    auto run = scripts.find(r.audio_id, owner);
+                    if (run.state != script::Run::State::finished || run.mode != script::Mode::preview)
+                        throw Error(ErrorCode::invalid, "Only a finished preview can be rendered");
+                    if (run.base.revision != r.base) throw Error(ErrorCode::conflict, "The script ran on another revision");
+                    source.project = run.report->edit.state.project;
+                    source.candidate = platform::LocalPipe::random_id();
+                    scripted = std::move(run.report->commands);
+                }
                 if (!r.checkpoint.empty()) {
                     auto project = history_writer(state)->open_version(r.checkpoint);
                     require_media(project);
@@ -2253,7 +2426,7 @@ juce::var LiveSession::dispatch_audio(Request& r, Grant& grant) {
                     source.project = state.preview(r.commands, r.base, creation_limit).state.project;
                     source.candidate = platform::LocalPipe::random_id();
                 }
-                source.project = rendered(std::move(source.project), r.commands);
+                source.project = rendered(std::move(source.project), scripted.empty() ? r.commands : scripted);
                 auto config = r.render_config;
                 config.domain = &transport.domain();
                 if (r.section) config.range = section_range(*source.project, *r.section);

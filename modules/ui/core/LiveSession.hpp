@@ -6,6 +6,7 @@
 #include "WorkspaceState.hpp"
 #include <kj/audio_jobs.hpp>
 #include <kj/local_pipe.hpp>
+#include <kj/script_runs.hpp>
 #include <juce_core/juce_core.h>
 
 #include <chrono>
@@ -96,6 +97,10 @@ public:
     juce::String status() const;
     juce::StringArray connections() const;
     bool enabled() const { return bool(pipe); }
+    // The script that a client runs now, for the footer. The musician can stop any of them.
+    std::optional<script::Run> running_script() const { return scripts.active(); }
+    static constexpr std::chrono::milliseconds script_shown_after{300};
+    void stop_script() { scripts.cancel_active(); }
 
 #ifdef KJ_ENABLE_LIVE_VERIFICATION
     void advance_grant_clock(std::chrono::minutes elapsed) { grant_clock_offset += elapsed; }
@@ -169,6 +174,7 @@ private:
     std::mutex mailbox_lock;
     std::shared_ptr<Exchange> mailbox;
     AudioJobs audio;
+    script::ScriptRuns scripts;
     DeviceReader reader;
     // Destroy the pipe before the mailbox and job service it can access.
     std::unique_ptr<platform::LocalPipe> pipe;
@@ -194,6 +200,8 @@ private:
     // Records the outcome of an export that the workspace finished.
     void advance_export();
     juce::var dispatch_files(const Request&, const Grant&);
+    juce::var dispatch_script(const Request&, Grant&);
+    Revision commit_script(const script::Run&, std::span<const Command>);
     std::string receive(std::string, std::uint32_t, const platform::LocalPipe::Cancelled&);
     juce::var dispatch(Request&);
     juce::var history_result(const Request&, unsigned scopes);

@@ -17,7 +17,7 @@ namespace kj::platform {
 namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
-constexpr DWORD max_request = 70 * 1024;
+constexpr DWORD max_request = 136 * 1024; // Of a script. The gateway holds every other request to less.
 constexpr DWORD max_response = 2 * 1024 * 1024;
 constexpr char limit_response[] = R"({"protocol":1,"id":null,"ok":false,"error":{"code":"limit","message":"Frame exceeds the protocol size limit"}})";
 

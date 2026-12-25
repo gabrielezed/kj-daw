@@ -219,6 +219,33 @@ func (c *Client) Call(ctx context.Context, session, method, fields string, recor
 	return c.call(ctx, method, session, c.ticket, fields, records, sequence)
 }
 
+// maxRecords bounds every request but a script.
+const maxRecords = 70 * 1024
+
+func scriptBody(source, args string) string {
+	return fmt.Sprintf("KJ-SCRIPT 1\n%d %d\n%s%s", len(source), len(args), source, args)
+}
+
+// Script starts a run. Its source and JSON arguments follow the header as they are, after their byte counts.
+func (c *Client) Script(ctx context.Context, session, fields, source, args string) (Object, Error) {
+	if c.ticket == "" || session != c.session {
+		return nil, Fail("session")
+	}
+	if c.uncertain != nil {
+		return nil, Fail("uncertain")
+	}
+	if c.id == ^uint64(0) {
+		return nil, Fail("limit")
+	}
+	c.id++
+	id := strconv.FormatUint(c.id, 10)
+	body := fmt.Sprintf("KJ-LIVE 1 %s script.run %s %s %s\n%s", id, session, c.ticket, fields, scriptBody(source, args))
+	if len(body) > pipe.MaxRequest {
+		return nil, Fail("limit")
+	}
+	return c.send(ctx, &pending{id: id, body: []byte(body)}, "write")
+}
+
 func (c *Client) call(ctx context.Context, method, session, ticket, fields string, records []string, sequence string) (Object, Error) {
 	if c.id == ^uint64(0) {
 		return nil, Fail("limit")
@@ -241,7 +268,7 @@ func (c *Client) call(ctx context.Context, method, session, ticket, fields strin
 		}
 	}
 	body := []byte(strings.Join(lines, "\n") + "\n")
-	if len(body) > pipe.MaxRequest {
+	if len(body) > maxRecords {
 		return nil, Fail("limit")
 	}
 	return c.send(ctx, &pending{id: id, body: body}, sequence)
@@ -318,6 +345,10 @@ func validRevision(value any) bool {
 }
 
 func receipt(o Object) bool {
+	if run, ok := o["runId"].(string); ok { // The state of a script, which lists created IDs by kind.
+		state, _ := o["state"].(string)
+		return digest.MatchString(run) && state != ""
+	}
 	if _, ok := o["changed"].(bool); !ok || !validRevision(o["revision"]) {
 		return false
 	}

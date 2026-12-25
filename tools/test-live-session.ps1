@@ -53,6 +53,16 @@ function Notes-Kj($Grant, $Revision, $Clip) {
     Assert-Kj $response.ok "Note query failed ($($response.error.code))."
     $response.result.items
 }
+function Wait-KjScript($Grant, $Started) {
+    Assert-Kj $Started.ok "The script did not start ($($Started.error.code): $($Started.error.message))."
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $status = Invoke-KjLive @Grant -Method 'script.status' -Fields $Started.result.runId
+        Assert-Kj ($status.ok -and [DateTime]::UtcNow -lt $deadline) 'A script did not end.'
+        if ($status.result.state -ne 'running') { return $status.result }
+        Start-Sleep -Milliseconds 20
+    } while ($true)
+}
 function Commit-Kj($Grant, $Revision, $Id, $Commands) {
     Invoke-KjLive @Grant -Method 'transaction.commit' -Id $Id -Fields $Revision -Commands $Commands
 }
@@ -82,7 +92,8 @@ try {
     Denied-Kj (Invoke-KjLiveFrame $endpoint 'KJ-LIVE 99 1 session.hello - -') 'version'
     Denied-Kj (Invoke-KjLiveFrame $endpoint 'KJ-LIVE 1 1 example.missing - -') 'method'
     Denied-Kj (Invoke-KjLiveFrame $endpoint 'KJ-LIVE 1 bad session.hello - -') 'format'
-    Denied-Kj (Invoke-KjLiveFrame $endpoint ('x' * 72000)) 'limit'
+    Denied-Kj (Invoke-KjLiveFrame $endpoint ('x' * 140000)) 'limit'
+    Denied-Kj (Invoke-KjLiveFrame $endpoint ("KJ-LIVE 1 1 session.hello - -`n" + 'x' * 72000)) 'limit'
 
     $withdrawn = Request-KjLiveAccess $endpoint 'KJ verification withdrawn request'
     Assert-Kj (Invoke-KjLive @withdrawn -Method 'session.disconnect').ok 'A pending request could not be withdrawn.'
@@ -203,7 +214,43 @@ try {
     [IO.File]::WriteAllText((Join-Path $run 'cancel.release'), '')
     Wait-KjFile 'cancel.done'
     Assert-Kj ((Describe-Kj $writeA).revision -eq $moved.result.revision) 'An abandoned request mutated the project.'
+
+    # SCRIPT-001: preview, one commit, one active run, limits of the grant and Stop.
+    $song = "for i = 1, 3 do kj.tracks.add{ name = kj.args.name .. i } end`nreturn { selected = kj.query.selection().clipId, tracks = #kj.query.tracks() }"
+    $endless = "kj.progress(0.5, 'Turning')`nwhile true do end"
+    $before = Describe-Kj $writeA
+    Denied-Kj (Invoke-KjScript @read -Id 20 -Base $before.revision -Source $song) 'permission'
+    Denied-Kj (Invoke-KjScript @writeA -Id 20 -Base '0' -Source $song) 'conflict'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $preview = Wait-KjScript $writeA (Invoke-KjScript @writeA -Id 21 -Base $before.revision -Source $song -Json '{"name":"Città "}' -Step 'Three tracks')
+    $scriptMilliseconds = $clock.ElapsedMilliseconds
+    Assert-Kj ($preview.state -eq 'finished' -and $preview.result.tracks -eq $before.trackCount + 3 -and $preview.result.selected -eq $clip.id -and
+        $preview.created.track.Count -eq 3 -and (Describe-Kj $writeA).revision -eq $before.revision) "Unexpected script preview ($($preview.error.message))."
+    Denied-Kj (Invoke-KjLive @writeB -Method 'script.status' -Fields $preview.runId) 'missing'
+    $committed = Invoke-KjLive @writeA -Method 'script.commit' -Id 22 -Fields $preview.runId
+    $after = Describe-Kj $writeA
+    Assert-Kj ($committed.ok -and $committed.result.state -eq 'committed' -and $committed.result.revision -eq $after.revision -and
+        $after.trackCount -eq $before.trackCount + 3 -and $after.undoStep -ceq 'Three tracks') 'The previewed script was not committed as one named step.'
+    $undone = Invoke-KjLive @writeA -Method 'history.undo' -Id 23 -Fields $after.revision
+    Assert-Kj ($undone.ok -and (Describe-Kj $writeA).trackCount -eq $before.trackCount) 'One undo did not remove the script.'
+
+    $running = Invoke-KjScript @writeB -Id 20 -Base $undone.result.revision -Source $endless -Step 'Endless'
+    Assert-Kj ($running.ok -and $running.result.state -eq 'running') 'The script did not start.'
+    $busy = Invoke-KjScript @writeA -Id 24 -Base $undone.result.revision -Source $song
+    Denied-Kj $busy 'busy'
+    Assert-Kj ($busy.error.details.step -ceq 'Endless') 'Busy did not name the active script.'
+    Step-Kj 'script-stop'
+    Assert-Kj ((Wait-KjScript $writeB $running).state -eq 'cancelled') 'Stop did not cancel the script.'
+
+    # Ending the grant stops its script. An edit during a run makes the commit fail.
+    Assert-Kj (Invoke-KjScript @read -Id 21 -Base $undone.result.revision -Source $endless -Mode 'read').ok 'A read-only script did not start.'
     Assert-Kj (Invoke-KjLive @read -Method 'session.disconnect').ok 'Client disconnect failed.'
+    $slow = Invoke-KjScript @writeA -Id 25 -Base $undone.result.revision -Source "for i = 1, 3e7 do end`nkj.tracks.add{ name = 'Late' }" -Mode 'commit'
+    Assert-Kj $slow.ok "The script of a closed grant still ran ($($slow.error.code))."
+    Assert-Kj (Commit-Kj $writeB $undone.result.revision 21 @('project.set-tempo 131000')).ok 'An edit during a script was refused.'
+    $slow = Wait-KjScript $writeA $slow
+    Assert-Kj ($slow.state -eq 'failed' -and $slow.error.code -eq 'conflict' -and
+        (Describe-Kj $writeA).trackCount -eq $before.trackCount) 'A script overwrote a newer edit.'
     Denied-Kj (Invoke-KjLive @read -Method 'session.describe') 'unauthorized'
     Step-Kj 'replace'
     Denied-Kj (Commit-Kj $writeA '0' 10 @('midi.remove-note 3')) 'session'
@@ -235,7 +282,8 @@ try {
     } finally { $idle.Dispose() }
     Assert-Kj ($desktop.WaitForExit(5000) -and $desktop.ExitCode -eq 0) 'Desktop verification returned a failure.'
     Assert-Kj ($endpoint -cnotin @(Get-KjLiveEndpoint)) 'Endpoint still exists after shutdown.'
-    'PASS: two processes, current-user DACL, approval gating, registry, pagination, replay, invalid and stale requests, preview, live edits, shared history, save/reopen, competing clients, expiry, revocation, queued cancellation and I/O shutdown.' |
+    'PASS: two processes, current-user DACL, approval gating, registry, pagination, replay, invalid and stale requests, preview, live edits, shared history, save/reopen, competing clients, expiry, revocation, queued cancellation, scripts and I/O shutdown.',
+        "Script of three tracks, from call to report: $scriptMilliseconds ms." |
         Set-Content -LiteralPath $clientLog
     Get-Content -LiteralPath $clientLog,$log
 } catch {

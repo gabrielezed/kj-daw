@@ -1,6 +1,6 @@
 # Scripting runtime
 
-**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. The owner started development on December 24, 2026. Implemented: S1 to S3. Only `kj-headless` on Linux runs scripts.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
+**Status: contract for REQ-08, SCRIPT-001, approved by the owner on December 23, 2026. The owner started development on December 24, 2026. Implemented: S1 to S5, the first release.** Owner direction of [December 20, 2026](../reference/owner-direction-2026-12-20.md) makes general-purpose musical scripting strategic priority 2. On December 23, 2026 the owner chose Lua and asked for this extended specification.
 
 A client sends one Lua program. KJ runs it in an isolated process against a private candidate of the open project, then previews or commits the result as one undo step. The script uses the operations and queries that already exist. It is a real programming language, never a catalogue of genre generators or macros.
 
@@ -42,7 +42,7 @@ Raising the limits would fix two rows. A script fixes all five, and works in cli
 | D6 | **No new permission scope and no second approval.** A run has exactly the grant of its caller | A script can do nothing that the same client could not do call by call |
 | D7 | **One MCP tool**, `kj_run_script` | Small tool list. Details stay in discovery |
 
-[ADR-081](../decisions/0081-lua-script-process.md) records D1 and D2. S4 records D6, because [ADR-008](../decisions/0008-authorized-local-session-access.md) says that a grant carries no script authority.
+[ADR-081](../decisions/0081-lua-script-process.md) records D1 and D2. [ADR-084](../decisions/0084-scripts-in-the-open-project.md) records D6 and amends [ADR-008](../decisions/0008-authorized-local-session-access.md), which gave a grant no script authority.
 
 ## 4. Runtime choice
 

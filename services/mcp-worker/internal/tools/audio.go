@@ -25,6 +25,9 @@ func (c *catalog) submission(method obj) *definition {
 			d.add(key, f)
 		}
 	}
+	if d.props["run_id"] != nil {
+		dict(d.props["run_id"])["description"] = "a finished preview of kj_run_script, instead of operations"
+	}
 	d.run = func(ctx context.Context, a obj) (obj, live.Error) {
 		opName := get(method, "name")
 		var records []string
@@ -61,6 +64,13 @@ func (c *catalog) submission(method obj) *definition {
 			if a["profile"] != nil && !slices.Contains(list(c.audio["renderProfiles"]), a["profile"]) {
 				return nil, argError("arguments", nil, opName, "profile", formatReceived(a["profile"]),
 					describeSchema(d.props["profile"]), `invalid value for field "profile"`)
+			}
+			if a["run_id"] != nil {
+				if a["operations"] != nil || a["checkpoint"] != nil {
+					return nil, argError("arguments", nil, opName, "run_id", formatReceived(a["run_id"]),
+						`omitted with "operations" or "checkpoint"`, "choose one source")
+				}
+				kind = "run"
 			}
 			if a["profile"] == "production-stereo" {
 				kind += "-stereo"
@@ -103,6 +113,13 @@ func (c *catalog) submission(method obj) *definition {
 				return nil, e
 			}
 			parts = append(parts, checkpoint)
+		}
+		if a["run_id"] != nil {
+			run, e := encodeField("run_id")
+			if e != nil {
+				return nil, e
+			}
+			parts = append(parts, run)
 		}
 		for _, flag := range []string{"bars", "events"} {
 			if _, ok := a[flag].(bool); !ok && a[flag] != nil {

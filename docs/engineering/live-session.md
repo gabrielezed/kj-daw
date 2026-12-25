@@ -40,4 +40,4 @@ if ($preview.ok -and $preview.result.changed) {
 
 Open the first clip in the GUI, check its velocity lane and play it. Press Ctrl+Z, read the new revision and note velocities from the client, then redo with Ctrl+Shift+Z. Save As to a disposable file and reopen it. The reopened clip should keep the edited velocities and the previous session credential should be rejected. Reconnect if needed. If a transaction receives `conflict`, read the new revision and deliberately recompute the edit. To end access before reopening, call `Invoke-KjLive @kj -Method session.disconnect` or use **Session → Revoke All Access**. Remove the ticket variable with `Remove-Variable kj`.
 
-The [MCP adapter](mcp.md) consumes this revisioned query and command boundary with its own cancellation and permission mapping. Embedded scripts need a separate execution budget and share the same document authority and registry.
+The [MCP adapter](mcp.md) consumes this revisioned query and command boundary with its own cancellation and permission mapping. [Lua scripts](scripting.md) run through the same boundary with their own limits.

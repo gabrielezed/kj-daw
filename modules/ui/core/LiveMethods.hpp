@@ -10,6 +10,7 @@
 #include <kj/output_name.hpp>
 #include <kj/persistence.hpp>
 #include <kj/project_plan.hpp>
+#include <kj/script_run.hpp>
 #include <kj/value.hpp>
 #include <kj/track_export.hpp>
 #include <kj/wave_export.hpp>
@@ -67,6 +68,7 @@ enum Method {
     assets_import, assets_import_files, assets_import_status, assets_import_cancel,
     project_save, project_save_as, export_wav, export_tracks, files_status, files_cancel,
     preset_save, preset_rename, preset_remove, preset_export, preset_import,
+    script_run, script_status, script_commit, script_cancel, script_release,
     runtime_discover, transport_status, device_status,
     transport_play, transport_pause, transport_stop, transport_seek, transport_pattern_loop, transport_restart_effect, transport_restart_instrument, transport_meters, transport_latency,
     audio_discover, render_submit, render_list, render_status, render_describe, render_cancel, render_release,
@@ -175,6 +177,12 @@ inline constexpr struct MethodInfo {
     // ADR-080: preset files that other hosts read too. The musician confirms each file. Follow it with files.status.
     {"presets.export", "presets.manage", "preset \"name\""},
     {"presets.import", "presets.manage", "\"type\" \"path\" \"name\""},
+    // SCRIPT-001 (ADR-084): one Lua program, run on a private candidate. Preview and commit also need project.write.
+    {"script.run", "project.read", "baseRevision check|read|preview|commit seed|- [\"step\"] + KJ-SCRIPT source and arguments"},
+    {"script.status", "authorized", "runId"},
+    {"script.commit", "project.write", "runId"},
+    {"script.cancel", "authorized", "runId"},
+    {"script.release", "authorized", "runId"},
     {"runtime.discover", "authorized", ""},
     {"transport.status", "transport.read", ""},
     {"device.status", "device.read", ""},
@@ -188,7 +196,7 @@ inline constexpr struct MethodInfo {
     {"transport.meters", "transport.read", "revision offset limit", "meters_live"},
     {"transport.latency", "transport.read", ""},
     {"audio.discover", "authorized", ""},
-    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo] baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] [checkpointId] [+ KJ-EDIT batch for candidate]"},
+    {"render.submit", "audio.render", "[checkpoint-](revision|candidate)[-stereo]|run[-stereo] baseRevision sampleRateHz full|ticks|section [startTick endTick | \"section\"] [checkpointId|runId] [+ KJ-EDIT batch for candidate]"},
     {"render.list", "audio.render", ""},
     {"render.status", "audio.render", "jobId"},
     {"render.describe", "audio.render", "jobId"},
@@ -375,6 +383,17 @@ inline juce::Array<var> method_fields(Method method) {
         if (method == export_wav) fields.add(field("solo", "flag", true));
         return fields;
     }
+    case script_run: {
+        auto mode = choices("mode", {"check", "read", "preview", "commit"});
+        mode.getDynamicObject()->setProperty("default", "preview");
+        // Known types, because a worker refuses a desktop whose field types it does not know.
+        auto source = field("source", "string"), args = field("args", "string", true);
+        for (auto* text : {&source, &args}) text->getDynamicObject()->setProperty("follows", "KJ-SCRIPT 1");
+        source.getDynamicObject()->setProperty("maxUtf8Bytes", int(script::max_source_bytes));
+        args.getDynamicObject()->setProperty("maxUtf8Bytes", int(script::max_json_bytes));
+        return {base, mode, field("seed", "integer", true), field("step", "string", true), source, args};
+    }
+    case script_status: case script_commit: case script_cancel: case script_release: return {field("runId", "digest")};
     case files_status: case files_cancel: return {field("requestId", "digest")};
     case assets_import_status: case assets_import_cancel: return {field("importId", "digest")};
     case transport_restart_instrument: return {field("channelId", "id"), field("type", "string"), field("generation", "id")};
@@ -384,9 +403,10 @@ inline juce::Array<var> method_fields(Method method) {
     case transport_pattern_loop: return {field("patternId", "id")};
     case render_submit: return {
         choices("source", {"revision", "candidate", "revision-stereo", "candidate-stereo",
-            "checkpoint-revision", "checkpoint-candidate", "checkpoint-revision-stereo", "checkpoint-candidate-stereo"}),
+            "checkpoint-revision", "checkpoint-candidate", "checkpoint-revision-stereo", "checkpoint-candidate-stereo", "run", "run-stereo"}),
         base, field("sampleRateHz", "integer"), choices("range", {"full", "ticks", "section"}),
         field("startTick", "tick", true), field("endTick", "tick", true), field("section", "string", true), field("checkpointId", "digest", true),
+        field("runId", "digest", true),
         named_batch(true)};
     case analysis_submit: return {field("renderId", "digest"), field("waveformBins", "integer"),
         choices("range", {"full", "frames", "section"}), field("startFrame", "integer", true), field("endFrame", "integer", true),
@@ -443,7 +463,7 @@ inline var methods_for(unsigned scopes, std::size_t first, std::size_t end = std
         auto entry = object({{"name", method.name}, {"permission", method.permission},
             {"parameters", method.parameters}, {"fields", method_fields(index)}, {"granted", !bit || (scopes & bit) != 0}});
         if (method.query_kind) entry.getDynamicObject()->setProperty("queryKind", method.query_kind);
-        if (index >= commit && index <= redo) entry.getDynamicObject()->setProperty("sequence", "write");
+        if ((index >= commit && index <= redo) || index == script_run || index == script_commit) entry.getDynamicObject()->setProperty("sequence", "write");
         if (index >= transport_play && index <= transport_restart_instrument) entry.getDynamicObject()->setProperty("sequence", "runtime");
         if (index == render_submit || index == analysis_submit || index == analysis_tracks || index == analysis_asset || index == analysis_fit || index == bounce_submit) entry.getDynamicObject()->setProperty("sequence", "audio");
         if (std::string_view(method.name) == "transport.seek")
