@@ -2,14 +2,28 @@
 
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
+#include "../components/InsertRow.hpp"
 #include "../components/PresetButton.hpp"
 #include "../components/RestartSwitch.hpp"
 #include "../transport/DeviceHosting.hpp"
 
 namespace kj::ui {
 
+inline const std::vector<Insert>* find_chain(const Project& project, std::uint64_t channel) {
+    if (channel == 0) return &project.master_inserts;
+    for (const auto& group : project.groups) if (group.id.value == channel) return &group.inserts;
+    for (const auto& track : project.tracks) if (track.id.value == channel) return &track.inserts;
+    return nullptr;
+}
+inline juce::String channel_label(const Project& project, std::uint64_t channel) {
+    if (channel == 0) return "Master";
+    for (const auto& group : project.groups) if (group.id.value == channel) return "Group " + juce::String::fromUTF8(group.name.c_str());
+    for (const auto& track : project.tracks) if (track.id.value == channel) return juce::String::fromUTF8(track.name.c_str());
+    return {};
+}
+
 // The insert chain of one track, group or master, in processing order. Every control maps to an insert
-// command against the displayed revision. Plug-in editors are opened by the workspace.
+// command against the displayed revision. A click opens an effect and a drag moves it. Editors are opened by the workspace.
 class FxChain final : public juce::Component {
 public:
     std::function<void(Command, Revision)> apply;
@@ -68,12 +82,18 @@ public:
 
     FxChain(WorkspaceState& workspace, Theme& appearance) : state(workspace), theme(appearance) {
         setTitle("FX chain");
+        setSize(440, 8 * 2 + 28 + 8 + static_cast<int>(rows.size()) * 30 + 6 + 24 + 28);
         setWantsKeyboardFocus(true);
-        for (auto* child : std::array<juce::Component*, 10>{&heading, &add, &remove, &up, &down, &bypass, &edit, &presets, &control, &value})
+        for (auto* child : std::array<juce::Component*, 6>{&add, &remove, &bypass, &presets, &control, &value})
             addAndMakeVisible(child);
-        heading.setFont(font(15, true));
         add.setTooltip("Add an effect to the end of the chain");
-        edit.setTooltip("Open the plug-in editor (double-click a slot)");
+        drag.chain = [this] { return InsertDrag::describe(owner, state.generation, slots()); };
+        drag.bounds = [this](std::size_t row) { return rows[row].bounds; };
+        drag.changed = [this] { repaint(); };
+        drag.drop = [this](SlotId slot, unsigned position) {
+            chosen = slot;
+            submit(MoveInsert{owner, slot, position});
+        };
         for (std::size_t i = 0; i < rows.size(); ++i) {
             auto& row = rows[i];
             addChildComponent(row.power);
@@ -94,20 +114,21 @@ public:
                 select(static_cast<int>(i));
                 toggle_bypass();
             };
+            row.name.attach(drag, i);
+            row.name.setWantsKeyboardFocus(false); // The chain has the keys: arrows select, Enter opens.
+            row.name.setTooltip("Click to open. Drag to reorder (Alt+Up, Alt+Down)");
             row.name.onClick = [this, i] {
-                const auto now = juce::Time::getMillisecondCounter();
-                const bool twice = active == static_cast<int>(i) && now - clicked < 400;
-                clicked = now;
                 select(static_cast<int>(i));
-                if (twice) open_selected();
+                open_selected();
+            };
+            row.name.menu = [this, i] {
+                select(static_cast<int>(i));
+                show_row_menu();
             };
         }
         add.onClick = [this] { show_add_menu(); };
         remove.onClick = [this] { if (current()) submit(RemoveInsert{owner, current()->id}); };
-        up.onClick = [this] { move(-1); };
-        down.onClick = [this] { move(1); };
         bypass.onClick = [this] { toggle_bypass(); };
-        edit.onClick = [this] { open_selected(); };
         presets.target = [this]() -> std::optional<PresetButton::Target> {
             const auto* slot = current();
             return slot ? std::optional(PresetButton::Target{owner, slot->id}) : std::nullopt;
@@ -132,24 +153,31 @@ public:
     std::uint64_t channel() const noexcept { return owner; }
 
     void show(std::uint64_t channel_id) {
-        if (owner != channel_id) active = 0;
+        if (owner != channel_id) { active = 0; chosen = {}; }
         owner = channel_id;
         refresh();
     }
+
+    juce::String title() const { return "FX  /  " + channel_label(*state.view.project, owner); }
+    void cancel_drag() { drag.cancel(); }
 
     // Returns false once the displayed channel no longer exists.
     bool refresh() {
         const auto* chain = slots();
         base = state.view.revision;
         generation = state.generation;
+        drag.check();
         if (!chain) {
             for (auto& row : rows) { row.power.setVisible(false); row.name.setVisible(false); row.editor.setVisible(false); row.restart.setVisible(false); }
             return false;
         }
-        heading.setText("FX  /  " + juce::String(label()), juce::dontSendNotification);
         count = static_cast<int>(chain->size());
+        // The selection stays on its effect when the order changes.
+        if (const auto found = std::ranges::find(*chain, chosen, &Insert::id); found != chain->end())
+            active = static_cast<int>(found - chain->begin());
         if (active >= count) active = count - 1;
         if (active < 0 && count) active = 0;
+        chosen = current() ? current()->id : SlotId{};
         for (std::size_t i = 0; i < rows.size(); ++i) {
             auto& row = rows[i];
             const bool used = static_cast<int>(i) < count;
@@ -171,10 +199,7 @@ public:
         remove.setEnabled(slot != nullptr);
         bypass.setEnabled(slot != nullptr);
         bypass.setButtonText(slot && slot->bypass ? "Enable" : "Bypass");
-        up.setEnabled(slot && active > 0);
-        down.setEnabled(slot && active + 1 < count);
         const auto* kernel = slot ? state.devices.effect(slot->type) : nullptr;
-        edit.setEnabled(slot && !slot->state.type.empty() && has_editor && has_editor(slot->type));
         presets.setEnabled(slot && !slot->state.type.empty() && state.devices.processor_effect(slot->type));
         value.setVisible(kernel != nullptr);
         if (kernel) {
@@ -193,20 +218,18 @@ public:
 
     void paint(juce::Graphics& g) override {
         g.fillAll(theme.colors.panel);
-        g.setColour(theme.colors.line);
-        g.drawHorizontalLine(42, 0, static_cast<float>(getWidth()));
     }
+    void paintOverChildren(juce::Graphics& g) override { drag.paint(g, theme.colors); }
 
     void resized() override {
         auto area = getLocalBounds().reduced(10, 8);
-        heading.setBounds(area.removeFromTop(26));
-        area.removeFromTop(10);
         auto toolbar = area.removeFromTop(28);
-        const auto width = toolbar.getWidth() / 7;
-        for (auto* button : std::array<juce::TextButton*, 7>{&add, &remove, &up, &down, &bypass, &edit, &presets}) button->setBounds(toolbar.removeFromLeft(width).reduced(2, 0));
+        const auto width = toolbar.getWidth() / 4;
+        for (auto* button : std::array<juce::TextButton*, 4>{&add, &bypass, &presets, &remove}) button->setBounds(toolbar.removeFromLeft(width).reduced(2, 0));
         area.removeFromTop(8);
         for (auto& row : rows) {
             auto line = area.removeFromTop(30).reduced(0, 2);
+            row.bounds = line;
             row.power.setBounds(line.removeFromLeft(44));
             line.removeFromLeft(4);
             if (row.restart.isVisible()) row.restart.setBounds(line.removeFromRight(112).reduced(3, 0));
@@ -219,6 +242,10 @@ public:
     }
 
     bool keyPressed(const juce::KeyPress& key) override {
+        if (key == juce::KeyPress::escapeKey) return drag.cancel(); // Otherwise the panel closes.
+        const bool alt = key.getModifiers().isAltDown() && !key.getModifiers().isCtrlDown();
+        if (alt && key.isKeyCode(juce::KeyPress::upKey)) { move(-1); return true; }
+        if (alt && key.isKeyCode(juce::KeyPress::downKey)) { move(1); return true; }
         if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) { remove.triggerClick(); return true; }
         if (key == juce::KeyPress::upKey) { select(std::max(0, active - 1)); return true; }
         if (key == juce::KeyPress::downKey) { select(std::min(count - 1, active + 1)); return true; }
@@ -228,38 +255,28 @@ public:
 
 private:
     struct Row {
-        juce::TextButton power, name;
+        juce::TextButton power;
+        InsertRow name;
+        juce::Rectangle<int> bounds;
         RestartSwitch restart;
         EditorSwitch editor;
         std::optional<HostingRecord> fault;
     };
     WorkspaceState& state;
     Theme& theme;
+    InsertDrag drag;
     std::array<Row, max_chain> rows;
-    juce::Label heading, control;
-    juce::TextButton add{"+ Add FX"}, remove{"Remove"}, up{"Up"}, down{"Down"}, bypass{"Bypass"}, edit{"Edit"};
+    juce::Label control;
+    juce::TextButton add{"+ Add FX"}, remove{"Remove"}, bypass{"Bypass"};
     PresetButton presets{state, theme};
     juce::Slider value;
     std::optional<Revision> gesture;
     std::uint64_t owner{}, generation{};
     Revision base{};
     int count{}, active{};
-    juce::uint32 clicked{};
+    SlotId chosen{}; // The effect at `active`, wherever it moves.
 
-    const std::vector<Insert>* slots() const {
-        const auto& project = *state.view.project;
-        if (owner == 0) return &project.master_inserts;
-        for (const auto& group : project.groups) if (group.id.value == owner) return &group.inserts;
-        for (const auto& track : project.tracks) if (track.id.value == owner) return &track.inserts;
-        return nullptr;
-    }
-    std::string label() const {
-        const auto& project = *state.view.project;
-        if (owner == 0) return "Master";
-        for (const auto& group : project.groups) if (group.id.value == owner) return "Group " + group.name;
-        for (const auto& track : project.tracks) if (track.id.value == owner) return track.name;
-        return {};
-    }
+    const std::vector<Insert>* slots() const { return find_chain(*state.view.project, owner); }
     juce::String describe(const Insert& slot) const {
         if (const auto* kernel = state.devices.effect(slot.type)) return juce::String(std::string(kernel->name));
         if (const auto* processor = state.devices.processor_effect(slot.type)) return juce::String(std::string(processor->name));
@@ -273,23 +290,52 @@ private:
         if (generation == state.generation && apply) apply(std::move(command), base);
     }
     void select(int index) {
+        const auto* chain = slots();
         active = index;
+        chosen = chain && index >= 0 && index < static_cast<int>(chain->size()) ? (*chain)[static_cast<std::size_t>(index)].id : SlotId{};
         refresh();
     }
     void move(int delta) {
         const auto* slot = current();
         const auto position = active + delta;
         if (!slot || position < 0 || position >= count) return;
-        const auto id = slot->id;
-        active = position;
-        submit(MoveInsert{owner, id, static_cast<unsigned>(position)});
+        submit(MoveInsert{owner, slot->id, static_cast<unsigned>(position)});
     }
     void toggle_bypass() {
         if (const auto* slot = current()) submit(BypassInsert{owner, slot->id, !slot->bypass});
     }
     void open_selected() {
         const auto* slot = current();
-        if (slot && !slot->state.type.empty() && open_editor) open_editor(owner, slot->id);
+        if (openable(slot) && open_editor) open_editor(owner, slot->id);
+    }
+    // A missing plug-in or a single control has nothing to open.
+    bool openable(const Insert* slot) const {
+        return slot && !slot->state.type.empty() && has_editor && has_editor(slot->type);
+    }
+    void show_row_menu() {
+        const auto* slot = current();
+        if (!slot) return;
+        enum Choice { open = 1, toggle, preset, take_out };
+        juce::PopupMenu menu;
+        menu.addItem(open, "Open", openable(slot));
+        menu.addItem(toggle, slot->bypass ? "Enable" : "Bypass");
+        menu.addItem(preset, "Presets...", presets.isEnabled());
+        menu.addSeparator();
+        menu.addItem(take_out, "Remove");
+        menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
+            [guard = juce::Component::SafePointer<FxChain>(this), channel = owner, session = generation, id = slot->id](int choice) {
+                // The chain can change while the menu is open.
+                if (!guard || !choice || guard->owner != channel || guard->generation != session) return;
+                const auto* chain = guard->slots();
+                if (!chain) return;
+                const auto found = std::ranges::find(*chain, id, &Insert::id);
+                if (found == chain->end()) return;
+                guard->select(static_cast<int>(found - chain->begin()));
+                if (choice == open) guard->open_selected();
+                else if (choice == toggle) guard->toggle_bypass();
+                else if (choice == preset) guard->presets.triggerClick();
+                else guard->submit(RemoveInsert{channel, id});
+            });
     }
     void show_add_menu() {
         juce::PopupMenu menu;
@@ -327,10 +373,12 @@ private:
                     catch (const std::exception& e) { if (guard->report) guard->report(error_text(e)); return; }
                     if (!guard) return;
                     guard->active = guard->count;
+                    guard->chosen = {};
                     guard->submit(AddInsert{guard->owner, type, 0});
                 } else if (choice < 1000 && static_cast<std::size_t>(choice - 1) < statics.size()) {
                     const auto* p = statics[static_cast<std::size_t>(choice - 1)];
                     guard->active = guard->count;
+                    guard->chosen = {};
                     guard->submit(AddInsert{guard->owner, std::string(p->id), p->initial});
                 }
             });

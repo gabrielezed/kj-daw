@@ -17,7 +17,8 @@ public:
 HWND native(Window& window) { return static_cast<HWND>(window.getWindowHandle()); }
 
 // The editor manages its own Z order. Never attach the two input queues, even
-// indirectly via an owner. Only raise over KJ when KJ itself is foreground.
+// indirectly via an owner. Only raise over KJ when KJ itself is foreground, with
+// its main window or with a dialog. KJ grants the permission (#238).
 void follow(HWND main, HWND editor) {
     if (!main) return;
     if (IsIconic(main) || !IsWindowVisible(main)) {
@@ -25,10 +26,10 @@ void follow(HWND main, HWND editor) {
         return;
     }
     if (!IsWindowVisible(editor)) ShowWindow(editor, SW_SHOWNOACTIVATE);
-    if (GetForegroundWindow() == main && GetWindow(main, GW_HWNDPREV) != editor) {
-        // Another editor or a KJ dialog may already be above the main window.
-        for (auto h = GetWindow(main, GW_HWNDPREV); h; h = GetWindow(h, GW_HWNDPREV))
-            if (h == editor) return;
+    DWORD desktop{};
+    GetWindowThreadProcessId(main, &desktop);
+    if (has_foreground(desktop) && !is_above(editor, main)) {
+        // Stay below a KJ dialog that is above the main window.
         const auto above = GetWindow(main, GW_HWNDPREV);
         const auto anchor = above && (GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST) ? HWND_TOP : above;
         SetWindowPos(editor, anchor, 0, 0, 0, 0,

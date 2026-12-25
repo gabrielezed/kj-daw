@@ -223,8 +223,9 @@ jobs:
           $code = $LASTEXITCODE
           if ($env:SHARD -eq 'vst3-isolation') {
             # The desktop is a GUI process, so its verification errors only reach this file.
-            if ($code) { Get-Content .local/build/msvc-debug/isolation-faults.txt -ErrorAction SilentlyContinue }
+            if ($code) { Get-Content .local/build/msvc-debug/isolation-faults.txt, .local/build/msvc-debug/editor-isolation.txt -ErrorAction SilentlyContinue }
             else {
+              Get-Content .local/build/msvc-debug/editor-isolation.txt
               Copy-Item .local/build/msvc-debug/isolation.tsv .local/reports/
               Get-Content .local/reports/isolation.tsv
             }

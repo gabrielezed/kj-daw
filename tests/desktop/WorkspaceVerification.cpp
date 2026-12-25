@@ -883,6 +883,22 @@ bool Workspace::verify_production(const juce::File& folder) {
         require(type && properties_popup && control<juce::ComboBox>(instrument_editor, "Oscillator waveform") &&
                 control<juce::Slider>(instrument_editor, "Release"), "The instrument editor controls are missing");
         require(image(*this, folder.getChildFile("instrument-editor.png"), 1), "Could not capture the instrument editor");
+        {
+            // #240: the X closes the panel without an edit, and the panel opens again.
+            const auto revision = state.view.revision;
+            auto* close = control<CloseButton>(instrument_editor, "Close panel");
+            require(close && close->isVisible() && close->getWantsKeyboardFocus() &&
+                    instrument_editor.getLocalBounds().contains(close->getBounds()), "The instrument panel has no X");
+            close->onClick();
+            require(!properties_popup && !instrument_editor.getParentComponent() && state.view.revision == revision,
+                    "The X did not close the instrument panel");
+            dispatch(instrument_view);
+            auto* box = dynamic_cast<juce::CallOutBox*>(instrument_editor.getParentComponent());
+            require(box && box->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not close the instrument panel");
+            close_properties();
+            dispatch(instrument_view);
+            type = control<juce::ComboBox>(instrument_editor, "Instrument type");
+        }
         type->setSelectedId(1, juce::sendNotificationSync);
         require(state.view.project->tracks.front().instrument.type == "kj.reference-sine",
                 "Instrument selection did not reach the project");
@@ -1025,9 +1041,8 @@ bool Workspace::verify_production(const juce::File& folder) {
         auto* create = control<juce::TextButton>(mixer, "+ Group");
         auto* destination = control<juce::ComboBox>(mixer, "Output destination");
         auto* insert = control<juce::ComboBox>(mixer, "Add insert");
-        auto* move = control<juce::TextButton>(mixer, "Down");
         auto* bypass = control<juce::TextButton>(mixer, "Bypass");
-        require(create && destination && insert && move && bypass, "Missing routing controls");
+        require(create && destination && insert && bypass, "Missing routing controls");
         create->onClick();
         const auto group = state.view.project->groups.front().id;
         destination->setSelectedId(2, juce::sendNotificationSync);
@@ -1044,7 +1059,23 @@ bool Workspace::verify_production(const juce::File& folder) {
         parameter->onDragEnd();
         require(state.view.project == original, "Cancelled gesture published an edit");
         require(original->tracks.front().inserts.size() == 2, "Missing insert chain");
-        move->onClick();
+        {
+            // The first insert is dragged below the second.
+            auto& path = *bypass->getParentComponent();
+            std::vector<InsertRow*> rows;
+            for (auto* child : path.getChildren()) if (auto* row = dynamic_cast<InsertRow*>(child)) rows.push_back(row);
+            require(rows.size() == max_chain, "The signal path has no insert rows");
+            const juce::Point<int> down{30, 8};
+            const auto below = down.translated(0, rows[1]->getBottom() - rows[0]->getY());
+            rows[0]->mouseDown(mouse(*rows[0], down));
+            rows[0]->mouseDrag(mouse(*rows[0], below, 1, down, true));
+            require(path.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not cancel the insert drag");
+            rows[0]->mouseUp(mouse(*rows[0], below, 1, down, true));
+            require(state.view.project == original, "A cancelled insert drag published an edit");
+            rows[0]->mouseDown(mouse(*rows[0], down));
+            rows[0]->mouseDrag(mouse(*rows[0], below, 1, down, true));
+            rows[0]->mouseUp(mouse(*rows[0], below, 1, down, true));
+        }
         bypass->onClick();
         const auto& moved = state.view.project->tracks.front().inserts.back();
         require(moved.bypass && moved.id == original->tracks.front().inserts.front().id, "Reorder lost identity");
@@ -1504,18 +1535,95 @@ bool Workspace::verify_production(const juce::File& folder) {
                 state.publish();
             }
             show_fx(0);
-            require(fx_window && fx_chain.isShowing() && fx_chain.channel() == 0, "The master FX chain did not open");
-            require(image(fx_chain, run.getChildFile("fx-master.png"), 1), "Master FX capture failed");
-            fx_window.reset();
+            require(chain_panel.isVisible() && fx_chain.channel() == 0 && chain_panel.getTitle() == "FX  /  Master", "The master FX chain did not open");
+            require(image(chain_panel, run.getChildFile("fx-master.png"), 1), "Master FX capture failed");
+            require(chain_panel.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !chain_panel.isVisible(), "Escape did not close the FX chain");
             show_fx(drums.value);
-            require(fx_window && fx_chain.isShowing(), "The FX chain window did not open");
-            require(fx_window->getPeer() &&
-                    !(fx_window->getPeer()->getStyleFlags() & juce::ComponentPeer::windowAppearsOnTaskbar),
-                    "The FX chain window has its own taskbar entry");
+            require(chain_panel.isVisible() && chain_panel.getParentComponent() == this && !chain_panel.isOnDesktop() &&
+                    panel_room().contains(chain_panel.getBounds()), "The FX chain is not a panel inside the workspace");
             require(control<juce::TextButton>(fx_chain, "Presets") && control<juce::TextButton>(instrument_editor, "Presets"),
                     "A device has no preset menu");
-            require(image(fx_chain, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
-            fx_window.reset();
+            require(image(chain_panel, run.getChildFile("fx-chain.png"), 1), "FX chain capture failed");
+            {
+                // #239: a drag moves an effect in one step, a click opens it, and closing changes nothing.
+                const auto before = state.view.project;
+                const std::array commands{Command{AddInsert{0, "kj.compressor", 0}}, Command{AddInsert{0, "kj.filter", 0}},
+                                          Command{AddInsert{0, "kj.distortion", 0}}, Command{AddInsert{0, "kj.limiter", 0}}};
+                state.commit(commands, state.view.revision);
+                show_fx(0);
+                const auto order = [&] {
+                    std::vector<SlotId> ids;
+                    for (const auto& insert : state.view.project->master_inserts) ids.push_back(insert.id);
+                    return ids;
+                };
+                const auto initial = order();
+                const auto first = initial.size() - 4, last = initial.size() - 1;
+                std::vector<InsertRow*> rows;
+                for (auto* child : fx_chain.getChildren()) if (auto* row = dynamic_cast<InsertRow*>(child)) rows.push_back(row);
+                const juce::Point<int> down{40, 12};
+                const auto drag = [&](std::size_t from, std::size_t to, const std::function<void()>& before_release = {}) {
+                    const auto target = down.translated(0, rows[to]->getY() - rows[from]->getY() + (to < from ? -8 : 8));
+                    rows[from]->mouseDown(mouse(*rows[from], down));
+                    rows[from]->mouseDrag(mouse(*rows[from], target, 1, down, true));
+                    if (before_release) before_release();
+                    rows[from]->mouseUp(mouse(*rows[from], target, 1, down, true));
+                };
+                const auto revision = state.view.revision;
+                drag(last, first, [&] {
+                    require(image(*this, run.getChildFile("fx-drag.png"), 1), "FX drag capture failed");
+                });
+                auto expected = initial;
+                std::rotate(expected.begin() + static_cast<std::ptrdiff_t>(first), expected.end() - 1, expected.end());
+                require(order() == expected && state.view.revision == revision + 1, "Dragging the last effect did not move it first in one step");
+                require(!fx_session.phase, "Dragging an effect opened it");
+                dispatch(undo);
+                require(order() == initial, "One undo did not restore the order");
+                const auto still = state.view.revision;
+                drag(first, last, [&] {
+                    require(fx_chain.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && chain_panel.isVisible(),
+                            "Escape did not cancel only the drag");
+                });
+                drag(first, first);
+                require(state.view.revision == still && order() == initial, "A cancelled drag or a drop in place changed the project");
+                drag(first, last, [&] { state.commit({RemoveInsert{0, initial[first + 1]}}); });
+                require(state.view.revision == still + 1, "A drag went on after the chain changed");
+                dispatch(undo);
+                require(fx_chain.keyPressed(juce::KeyPress(juce::KeyPress::downKey, juce::ModifierKeys::altModifier, 0)), "Alt+Down is missing");
+                require(state.view.revision == still + 3, "Alt+Down did not move the selected effect");
+                dispatch(undo);
+
+                const auto kept = state.view.revision;
+                rows[first]->onClick();
+                require(fx_session.phase && fx_slot == initial[first] && effect_panel.isVisible() && effect_panel.getTitle() == "Compressor  /  Master",
+                        "One click did not open the effect");
+                require(panel_room().contains(effect_panel.getBounds()) && !effect_panel.isOnDesktop(), "The effect panel is not inside the workspace");
+                require(image(*this, run.getChildFile("fx-panels.png"), 1), "FX panels capture failed");
+                rows[first]->onClick();
+                require(effect_panel.isVisible() && fx_slot == initial[first], "A second click closed the effect");
+                const auto corner = effect_panel.getPosition();
+                effect_panel.mouseDown(mouse(effect_panel, {60, 10}));
+                effect_panel.mouseDrag(mouse(effect_panel, {80, 50}, 1, {60, 10}, true));
+                require(effect_panel.getPosition() != corner && panel_room().contains(effect_panel.getBounds()), "The effect panel did not move");
+                require(effect_panel.keyPressed(juce::KeyPress(juce::KeyPress::deleteKey)) &&
+                        !effect_panel.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)), "The panel passes the wrong keys to the workspace");
+                const auto size = getBounds();
+                setSize(850, 600);
+                require(panel_room().contains(effect_panel.getBounds()) && panel_room().contains(chain_panel.getBounds()),
+                        "A small window left a panel out of reach");
+                require(image(*this, run.getChildFile("fx-panels-small.png"), 1), "Small FX panels capture failed");
+                setSize(size.getWidth(), size.getHeight());
+                const auto close = [](PanelFrame& panel) {
+                    auto* button = control<CloseButton>(panel, "Close panel");
+                    require(button && button->getWantsKeyboardFocus(), "A panel has no X");
+                    button->onClick();
+                };
+                close(effect_panel);
+                require(!effect_panel.isVisible() && !fx_session.phase && chain_panel.isVisible(), "The X of the effect did not close only the effect");
+                close(chain_panel);
+                require(!chain_panel.isVisible() && state.view.revision == kept, "The X of the chain did not close it, or changed the project");
+                for (int i = 0; i < 4 && *state.view.project != *before; ++i) dispatch(undo);
+                require(*state.view.project == *before, "The chain edits did not undo");
+            }
             {
                 // #101: a native effect opens a panel of knobs in real units, and each edit is one public command.
                 const auto before = state.view.project;
@@ -1525,9 +1633,9 @@ bool Workspace::verify_production(const juce::File& folder) {
                 state.publish();
                 require(fx_chain.has_editor("kj.filter"), "A native effect has no editor");
                 show_fx_editor(drums.value, slot);
-                require(fx_editor_window != nullptr, "The native effect editor did not open");
-                auto* cutoff = control<juce::Slider>(*fx_editor_window, "Frequency");
-                auto* response = control<juce::ComboBox>(*fx_editor_window, "Response");
+                require(effect_panel.isVisible(), "The native effect editor did not open");
+                auto* cutoff = control<juce::Slider>(effect_panel, "Frequency");
+                auto* response = control<juce::ComboBox>(effect_panel, "Response");
                 require(cutoff && response && cutoff->getTextFromValue(1500) == "1.50 kHz", "The effect controls are missing");
                 require(std::abs(cutoff->valueToProportionOfLength(std::sqrt(20.0 * 20000.0)) - 0.5) < 1e-6,
                         "The frequency knob is not logarithmic");
@@ -1537,7 +1645,7 @@ bool Workspace::verify_production(const juce::File& folder) {
                 const auto& device = state.view.project->tracks.front().inserts.back().state;
                 require(state.view.revision == revision + 2 && std::get<double>(*device_value(device, "frequency")) == 120.0 &&
                         std::get<std::int32_t>(*device_value(device, "mode")) == 2, "The effect panel did not commit its edits");
-                require(image(*fx_editor_window->getContentComponent(), run.getChildFile("effect-editor.png"), 2),
+                require(image(*effect_panel.content(), run.getChildFile("effect-editor.png"), 2),
                         "Effect editor capture failed");
                 dispatch(automation_lanes_view);
                 require(image(arrangement, run.getChildFile("effect-automation.png"), 2), "Effect automation capture failed");
@@ -1550,7 +1658,7 @@ bool Workspace::verify_production(const juce::File& folder) {
                     // #117: drawing across the steps of a bank commits once, and 32 steps widen the panel.
                     state.commit({AddInsert{drums.value, "kj.step-gate", 0}});
                     show_fx_editor(drums.value, state.view.project->tracks.front().inserts.back().id);
-                    auto* bank = control<StepBank>(*fx_editor_window, "Level steps");
+                    auto* bank = control<StepBank>(effect_panel, "Level steps");
                     require(bank && bank->shown() == 16, "The step gate does not show 16 steps");
                     const auto revision = state.view.revision;
                     bank->mouseDown(mouse(*bank, {13, 30}));
@@ -1561,11 +1669,11 @@ bool Workspace::verify_production(const juce::File& folder) {
                     };
                     require(state.view.revision == revision + 1 && level("level-1") > level("level-4") &&
                             level("level-4") > level("level-8") && level("level-9") == 100, "The drawn steps were not committed together");
-                    require(image(*fx_editor_window->getContentComponent(), run.getChildFile("step-gate.png"), 2), "Step gate capture failed");
-                    auto* count = control<juce::ComboBox>(*fx_editor_window, "Steps");
+                    require(image(*effect_panel.content(), run.getChildFile("step-gate.png"), 2), "Step gate capture failed");
+                    auto* count = control<juce::ComboBox>(effect_panel, "Steps");
                     require(count, "The step count is missing");
                     count->setSelectedId(2, juce::sendNotificationSync);
-                    require(bank->shown() == 32 && fx_editor_window->getContentComponent()->getWidth() >= 32 * StepBank::step_width,
+                    require(bank->shown() == 32 && effect_panel.content()->getWidth() >= 32 * StepBank::step_width,
                             "32 steps did not fit the panel");
                     close_fx_editor();
                     for (int i = 0; i < 3; ++i) dispatch(undo);
@@ -1576,9 +1684,9 @@ bool Workspace::verify_production(const juce::File& folder) {
                     state.commit({AddInsert{drums.value, "kj.compressor", 0}});
                     show_fx_editor(drums.value, state.view.project->tracks.front().inserts.back().id);
                     const auto key = [&] { return state.view.project->tracks.front().inserts.back().key; };
-                    auto* source = control<juce::ComboBox>(*fx_editor_window, "Sidechain source");
-                    auto* pre = control<juce::Button>(*fx_editor_window, "PRE");
-                    auto* post = control<juce::Button>(*fx_editor_window, "POST");
+                    auto* source = control<juce::ComboBox>(effect_panel, "Sidechain source");
+                    auto* pre = control<juce::Button>(effect_panel, "PRE");
+                    auto* post = control<juce::Button>(effect_panel, "POST");
                     require(source && pre && post && !pre->isEnabled() && source->getSelectedId() == 1 &&
                             source->getItemText(1) == juce::String::fromUTF8(state.view.project->tracks.at(1).name.c_str()),
                             "The sidechain panel is incomplete");
@@ -1587,7 +1695,7 @@ bool Workspace::verify_production(const juce::File& folder) {
                     pre->onClick();
                     require(key() == InsertKey{kick, true} && pre->getToggleState() && !post->getToggleState(),
                             "The Pre tap was not committed");
-                    require(image(*fx_editor_window->getContentComponent(), run.getChildFile("sidechain.png"), 2), "Sidechain capture failed");
+                    require(image(*effect_panel.content(), run.getChildFile("sidechain.png"), 2), "Sidechain capture failed");
                     dispatch(undo);
                     require(post->getToggleState(), "Undo did not refresh the sidechain panel");
                     close_fx_editor();
@@ -1598,8 +1706,8 @@ bool Workspace::verify_production(const juce::File& folder) {
                     if (!fx_chain.has_editor(provider->id)) continue;
                     state.commit({AddInsert{drums.value, std::string(provider->id), 0}});
                     show_fx_editor(drums.value, state.view.project->tracks.front().inserts.back().id);
-                    require(fx_editor_window != nullptr, "An effect editor did not open");
-                    require(image(*fx_editor_window->getContentComponent(),
+                    require(effect_panel.isVisible(), "An effect editor did not open");
+                    require(image(*effect_panel.content(),
                                   run.getChildFile("effect-" + juce::String(std::string(provider->id)) + ".png"), 1),
                             "An effect editor capture failed");
                     close_fx_editor();

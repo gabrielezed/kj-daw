@@ -76,19 +76,34 @@ struct Mapping {
     Mailbox* data;
 };
 
+// Whether a top-level window is above another one. The bound guards against an order that changes meanwhile.
+inline bool is_above(HWND window, HWND other) {
+    auto h = GetWindow(other, GW_HWNDPREV);
+    for (int i = 0; h && i < 4096; ++i, h = GetWindow(h, GW_HWNDPREV))
+        if (h == window) return true;
+    return false;
+}
+inline bool has_foreground(DWORD process) {
+    DWORD owner{};
+    const auto window = GetForegroundWindow();
+    return window && GetWindowThreadProcessId(window, &owner) && owner == process;
+}
+
 struct Connection {
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     Handle mapping{CreateFileMappingW(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE, 0, sizeof(Mailbox), nullptr)};
     Mapping view{mapping.value};
     Peer peer;
     Link link;
-    HWND window{};
+    HWND window{}, desktop{};
+    bool permit{true}; // TEMPORARY measurement
     explicit Connection(const ScanEntry& entry, const DeviceState& state, HWND main)
         : peer(entry, state, ProcessorSetup{48000, frames_limit, 2, false}, false, false, true,
                initialize(main)) {}
 
     // Called on the launch worker. Resume does not wait for vendor code.
     HANDLE initialize(HWND main) {
+        desktop = main;
         view.data->main_window = reinterpret_cast<U64>(main);
         return mapping.value;
     }
@@ -107,8 +122,16 @@ struct Connection {
     }
     void submit(Action action) {
         check(window != nullptr, "Plug-in editor is still opening");
+        allow_front(action);
         view.data->command = link.begin(action);
         check(SetEvent(peer.send0.value) != 0, "Could not signal the plug-in editor");
+    }
+    // Windows lets a process bring its window to the front only with permission, which the editor loses when another
+    // application gets the input. KJ has the foreground at this moment and passes it on, without touching the window (#238).
+    void allow_front(Action action) const {
+        if (!permit) return;
+        if (desktop && has_foreground(GetCurrentProcessId()) && (action == Action::front || !is_above(window, desktop)))
+            AllowSetForegroundWindow(peer.local->child);
     }
 };
 

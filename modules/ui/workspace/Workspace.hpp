@@ -10,6 +10,7 @@
 #include "../transport/Transport.hpp"
 #include "Mixer.hpp"
 #include "FxChain.hpp"
+#include "../components/PanelFrame.hpp"
 #include "AssetLibrary.hpp"
 #include "AudioRenderPanel.hpp"
 #include "PluginFolders.hpp"
@@ -241,7 +242,14 @@ private:
     void apply_device_checkpoint(DeviceState, std::optional<DeviceParameter>);
     std::function<bool(const InstrumentProvider*)> editor_available;
     FxChain fx_chain{state, theme};
-    std::unique_ptr<juce::DocumentWindow> fx_window, settings_window, versions_window, relations_window, recovery_window, render_view, audio_render_view;
+    // #239: the chain and the native effect that is open, as panels over the workspace.
+    PanelFrame chain_panel{theme}, effect_panel{theme};
+    bool chain_placed{}, effect_placed{}; // Later openings keep the place that the musician chose.
+    juce::TooltipWindow tips{this};
+    juce::Rectangle<int> panel_room() const;
+    void close_chain();
+    void title_effect_panel();
+    std::unique_ptr<juce::DocumentWindow> settings_window, versions_window, relations_window, recovery_window, render_view, audio_render_view;
     RenderPanel* render_panel{}; // Lives in render_view while it is open.
     RenderSettings render_settings;
     SettingsPanel* settings_panel{}; // Lives in settings_window while it is open.
@@ -271,7 +279,6 @@ private:
     bool version_action(const std::function<void(ProjectStorage&)>& action);
     void open_version(ProjectStorage&, const std::string& id);
     EditorSession fx_session;
-    std::unique_ptr<juce::DocumentWindow> fx_editor_window; // Panels KJ draws. Original editors own their window.
     std::uint64_t fx_owner{}, fx_editor_id{}, fx_generation{};
     SlotId fx_slot{};
     DeviceState fx_base;
@@ -480,6 +487,7 @@ private:
     void remember_audio_device();
     void show_properties(juce::Point<int> anchor);
     void close_properties();
+    void close_instrument();
     void show_instrument(TrackId);
     void show_channel_rack();
     void audition_note(unsigned pitch, unsigned velocity, TrackId);
