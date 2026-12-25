@@ -3,6 +3,7 @@
 #include "../components/TimeGrid.hpp"
 #include "../core/WorkspaceState.hpp"
 #include "../core/Text.hpp"
+#include "LoopTempoReadout.hpp"
 
 namespace kj::ui {
 
@@ -69,7 +70,8 @@ public:
             if (const auto* lane = selected_lane(); lane && audition)
                 audition(pitch_value(), velocity_value(), lane->track);
         };
-        loop.onClick = [this] { if (loop_pattern) loop_pattern(state.selection.pattern); };
+        loop.onClick = [this] { if (loop_pattern) loop_pattern(state.selection.pattern, std::nullopt); };
+        tempo.chosen = [this](unsigned milli_bpm) { if (loop_pattern) loop_pattern(state.selection.pattern, milli_bpm); };
         place.onClick = [this] { if (placement_tick) place_at(placement_tick()); };
         pitch.setTitle("Trigger MIDI pitch");
         pitch.setRange(0, 127, 1);
@@ -122,8 +124,9 @@ public:
     std::function<void()> piano_opened;
     std::function<void(TrackId)> edit_instrument;
     std::function<void(unsigned, unsigned, TrackId)> audition;
+    // Without a tempo the loop starts again. With one, zero for the tempo of the song, it goes on from its place.
+    std::function<void(PatternId, std::optional<unsigned>)> loop_pattern;
     std::function<void(const DeviceState&)> hear; // Plays an instrument that is not in the project.
-    std::function<void(PatternId)> loop_pattern;
     std::function<Tick()> placement_tick;
 
     bool cancel() {
@@ -180,6 +183,8 @@ public:
         if (playhead != next) { playhead = next; repaint(); }
     }
 
+    void show_tempo(const LoopTempo& used, bool looping) { tempo.show(used, looping, selected_pattern() != nullptr); }
+
     void place_at(Tick target) {
         if (const auto* pattern = selected_pattern()) {
             perform([&] {
@@ -199,9 +204,9 @@ public:
         const auto lay = [](juce::Component& component, juce::Rectangle<int>& row, int width) {
             component.setBounds(row.removeFromLeft(width).reduced(2, 1));
         };
-        lay(patterns, top, std::clamp(getWidth() - 478, 116, 240));
+        lay(patterns, top, std::clamp(getWidth() - 572, 116, 240));
         lay(create, top, 60); lay(more, top, 78); lay(lane_add, top, 86);
-        lay(loop, top, 105); lay(place, top, 118);
+        lay(loop, top, 105); lay(tempo, top, 94); lay(place, top, 118);
         lay(lane_actions, second, 68); lay(roll, second, 86); lay(instrument, second, 90);
         lay(listen, second, 74); lay(resolution, second, 106);
         lay(pitch_label, second, 37); lay(pitch, second, 64);
@@ -371,12 +376,13 @@ private:
         roll{"Piano Roll"}, instrument{"Instrument"}, listen{"Audition"}, loop{"Loop Pattern"},
         place{"Place at Cursor"}, apply_velocity{"Set Velocity"};
     juce::Slider pitch, velocity;
+    LoopTempoReadout tempo{theme};
     juce::Label pitch_label, velocity_label;
     juce::ScrollBar horizontal{false}, vertical{true};
 
-    auto controls() -> std::array<juce::Component*, 18> {
+    auto controls() -> std::array<juce::Component*, 19> {
         return {&patterns, &resolution, &create, &more, &lane_add, &lane_actions, &roll, &instrument,
-                &listen, &loop, &place, &apply_velocity, &pitch, &velocity, &pitch_label, &velocity_label,
+                &listen, &loop, &tempo, &place, &apply_velocity, &pitch, &velocity, &pitch_label, &velocity_label,
                 &horizontal, &vertical};
     }
     const Pattern* selected_pattern() const { return find_pattern(*state.view.project, state.selection.pattern); }

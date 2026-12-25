@@ -133,14 +133,40 @@ Tick playback_extent(const Project& project) {
     return extent;
 }
 
+LoopTempo pattern_loop_tempo(const Project& project, PatternId id, Tick playhead, std::optional<unsigned> chosen) {
+    const auto* pattern = find_pattern(project, id);
+    std::optional<Tick> first, under;
+    const auto earliest = [](std::optional<Tick>& found, Tick start) { found = std::min(found.value_or(start), start); };
+    if (pattern)
+        for (const auto& placement : project.pattern_placements) {
+            if (placement.pattern != id) continue;
+            earliest(first, placement.start);
+            if (placement.start <= playhead && playhead.value < placement.start.value + pattern->length.value)
+                earliest(under, placement.start);
+        }
+    const auto place = under ? playhead : first.value_or(Tick{});
+    const auto next = std::ranges::upper_bound(project.tempos, place, {}, &TempoPoint::start);
+    const auto ramped = std::prev(next)->ramp && next != project.tempos.end();
+    return {chosen.value_or(tempo_at(project.tempos, ramped ? under.value_or(place) : place)),
+            MeterIndex(project.meters).position(place).meter,
+            chosen ? LoopTempoSource::chosen : under ? LoopTempoSource::playhead :
+            first ? LoopTempoSource::placement : LoopTempoSource::initial};
+}
+
 static PlaybackPlan prepare_schedule(const Project& project, unsigned rate, const DeviceCatalog& devices,
                                      std::stop_token stop, const Pattern* preview, std::size_t sounding_limit, bool offline,
                                      ProcessorDomain* domain, std::optional<std::pair<Tick, Tick>> window = std::nullopt,
                                      std::span<const ProcessorBinding> bindings = {},
-                                     std::optional<Tick> until = std::nullopt) {
+                                     std::optional<Tick> until = std::nullopt, const LoopTempo& loop = {}) {
     check_audio_stop(stop);
-    PlaybackPlan plan{rate, TempoIndex{project.tempos, rate}, preview ? preview->length : playback_extent(project),
+    const TempoPoint held{{1}, {}, loop.milli_bpm};
+    const auto tempos = preview ? std::span{&held, 1} : std::span{project.tempos};
+    PlaybackPlan plan{rate, TempoIndex{tempos, rate}, preview ? preview->length : playback_extent(project),
                       0, {}, {}, {}};
+    if (preview) {
+        plan.looping = true;
+        plan.boundaries.push_back({0, loop.milli_bpm, loop.meter});
+    }
     plan.effects = devices.effects();
     plan.historical_type = devices.historical().type;
     plan.default_type = devices.default_type();
@@ -315,13 +341,13 @@ PlaybackPlan prepare_retained_render(const Project& project, unsigned rate, cons
     return prepare_schedule(project, rate, devices, stop, nullptr, 8192, true, domain, window);
 }
 
-PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, unsigned rate,
+PlaybackPlan prepare_pattern_playback(const Project& project, PatternId id, const LoopTempo& loop, unsigned rate,
                                       const DeviceCatalog& devices, std::stop_token stop, ProcessorDomain* domain,
                                       std::span<const ProcessorBinding> bindings) {
     validate(project);
     const auto* pattern = find_pattern(project, id);
     if (!pattern) throw Error(ErrorCode::missing, "Pattern no longer exists");
-    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false, domain, {}, bindings);
+    return prepare_schedule(project, rate, devices, stop, pattern, playback_max_occurrences, false, domain, {}, bindings, {}, loop);
 }
 
 PreparedNote prepare_audition(const DeviceCatalog& devices, const DeviceState& state,

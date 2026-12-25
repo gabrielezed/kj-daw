@@ -357,6 +357,59 @@ void verify_capacity(const DeviceCatalog& catalog) {
     for (int i = 0; i < 5'000 && !transport.drained(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     require(transport.domain().outstanding() == 0, "Instruments were not released");
 }
+
+// ADR-087: a pattern loops at the tempo where it is used, and another tempo for listening keeps its place.
+void verify_loop_tempo(const DeviceCatalog& catalog) {
+    Live live(catalog, {AddPattern{"Main", {3'840}}, AddTempoPoint{{3'840}, 140'000}, AddMeterPoint{{3'840}, {3, 4}}});
+    auto& transport = live.transport;
+    const auto pattern = live.state.project->patterns.front().id;
+    live.edit({AddPatternLane{pattern, track, "Lead"}, PlacePattern{pattern, {3'840}}});
+    const auto source = live.state.project->patterns.front().lanes.front().source;
+    live.edit({AddSourceNote{source, note(0, 1'600, 48)}});
+    const auto expect = [&](unsigned bpm, LoopTempoSource place, const std::string& what) {
+        const auto& loop = transport.loop_tempo();
+        const auto clock = transport.clock(TempoIndex::milliseconds(live.state.project->tempos), MeterIndex(live.state.project->meters));
+        require(loop && loop->milli_bpm == bpm && loop->source == place && clock.milli_bpm == bpm && clock.location.meter == Meter{3, 4}, what);
+    };
+    const auto ticks = [&](int blocks) {
+        const auto from = transport.position().value;
+        live.run(blocks);
+        return transport.position().value - from;
+    };
+    const auto near = [](std::int64_t value, std::int64_t wanted) { return std::abs(value - wanted) <= 2; };
+    const auto before = live.state;
+
+    require(transport.loop_pattern(pattern, live.state.project) == TransportError::none, "The loop was refused");
+    live.settle();
+    expect(140'000, LoopTempoSource::placement, "The loop does not take the tempo of its placement");
+    require(transport.running() && near(ticks(120), 1'120), "The loop does not play at 140 BPM"); // Half a second.
+    require(std::ranges::any_of(live.left, [](float v) { return v != 0; }), "The loop is silent");
+
+    require(transport.loop_pattern(pattern, live.state.project, 70'000) == TransportError::none, "The chosen tempo was refused");
+    live.settle();
+    expect(70'000, LoopTempoSource::chosen, "The chosen tempo is not in use");
+    require(transport.running() && near(transport.position().value, 1'120), "Another tempo lost the place in the loop");
+    require(near(ticks(120), 560), "The loop does not play at the chosen tempo");
+
+    require(transport.loop_pattern(pattern, live.state.project) == TransportError::none, "The restart was refused");
+    live.settle();
+    expect(70'000, LoopTempoSource::chosen, "A restart lost the chosen tempo");
+    require(transport.position().value == 0, "A restart did not begin at the start");
+    require(transport.loop_pattern(pattern, live.state.project, 0) == TransportError::none, "Following the song was refused");
+    live.settle();
+    expect(140'000, LoopTempoSource::placement, "The loop does not follow the song again");
+    require(live.session.snapshot().revision == before.revision, "Listening changed the project");
+
+    live.edit({AddTempoPoint{{1'920}, 100'000}, MovePatternPlacement{live.state.project->pattern_placements.front().id, {5'760}}});
+    expect(140'000, LoopTempoSource::placement, "Moving the pattern lost its tempo");
+    transport.stop();
+    live.settle();
+    require(!transport.loop_tempo(), "The loop tempo outlived the loop");
+    transport.seek({6'000});
+    require(transport.loop_pattern(pattern, live.state.project) == TransportError::none, "The loop at the playhead was refused");
+    live.settle();
+    expect(140'000, LoopTempoSource::playhead, "The loop does not follow the playhead");
+}
 } // namespace
 
 int verify_continuity() {
@@ -380,5 +433,6 @@ int verify_continuity() {
     check("random edits", verify_random_edits);
     check("concurrent edits", verify_concurrent_edits);
     check("capacity", verify_capacity);
+    check("pattern loop tempo", verify_loop_tempo);
     return failed;
 }

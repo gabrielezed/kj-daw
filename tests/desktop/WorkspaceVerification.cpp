@@ -249,6 +249,30 @@ bool Workspace::verify_channel_rack(const juce::File& folder) {
         timerCallback();
         rack.resolution.setSelectedId(3, juce::dontSendNotification);
         rack.resolution.onChange();
+        {
+            // The readout beside Loop Pattern, with or without an audio device (ADR-087).
+            const auto before = state.view;
+            const auto song = pattern_loop_tempo(*before.project, state.selection.pattern, transport.position());
+            require(!rack.tempo.isEnabled() && rack.tempo.getValue() * 1000 == song.milli_bpm, "The rack does not show the tempo of the next loop");
+            rack.loop.onClick();
+            timerCallback();
+            require(transport.loop_tempo() == song && rack.tempo.isEnabled(), "The loop does not use the tempo that was shown");
+            rack.tempo.setValue(97, juce::sendNotificationSync);
+            timerCallback();
+            require(transport.loop_tempo()->milli_bpm == 97'000 && transport.loop_tempo()->source == LoopTempoSource::chosen &&
+                    effective_tempo.getText() == "97 BPM", "The readout did not set the tempo of the loop");
+            require(image(*this, evidence.getChildFile("rack-loop-tempo.png"), 2), "Loop tempo capture failed");
+            effective_tempo.showEditor();
+            effective_tempo.getCurrentTextEditor()->setText("88.5");
+            effective_tempo.hideEditor(false);
+            require(transport.loop_tempo()->milli_bpm == 88'500, "The transport tempo did not set the tempo of the loop");
+            rack.tempo.chosen(0);
+            require(transport.loop_tempo() == song, "The loop does not follow the song again");
+            transport.stop();
+            timerCallback();
+            require(!rack.tempo.isEnabled() && state.view.project == before.project && state.view.revision == before.revision,
+                    "Choosing a tempo for listening changed the project");
+        }
         rack.open_roll();
         dark = false;
         change_theme();
