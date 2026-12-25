@@ -10,7 +10,7 @@ from mcp.client.stdio import StdioServerParameters
 
 BOOTSTRAP = {"kj_list_sessions", "kj_connect", "kj_session_status", "kj_disconnect", "kj_resolve_write"}
 BOUND = {"kj_discover_operations", "kj_history", "kj_query", "kj_preview_transaction",
-         "kj_commit_transaction", "kj_project_plan", "kj_project_apply", "kj_undo", "kj_redo", "kj_assets_import", "kj_assets_import_files",
+         "kj_commit_transaction", "kj_project_plan", "kj_project_apply", "kj_run_script", "kj_undo", "kj_redo", "kj_assets_import", "kj_assets_import_files",
          "kj_project_save", "kj_project_save_as", "kj_export_wav", "kj_export_tracks", "kj_files_status", "kj_files_cancel",
          "kj_presets_save", "kj_presets_rename", "kj_presets_remove", "kj_presets_export", "kj_presets_import",
          "kj_runtime_discover", "kj_transport_status",
@@ -50,7 +50,7 @@ async def check():
 
     params = parameters()
     raw = subprocess.run(
-        [params.command, *params.args], cwd=params.cwd, input=b"x" * (128 * 1024 + 1) + b"\n",
+        [params.command, *params.args], cwd=params.cwd, input=b"x" * (512 * 1024 + 1) + b"\n",
         capture_output=True, timeout=10,
     )
     assert not raw.stdout
