@@ -14,7 +14,7 @@ An agent connected through the live session could write a whole project and rend
 
 | Method | Confirmation | Effect |
 | --- | --- | --- |
-| `project.save` | None beyond the granted scope | Saves the project over its own file, as Ctrl+S does. A project without a writable file of its own (new, read-only or an older format) fails with `destination_required`. |
+| `project.save` | None beyond the granted scope | Saves the project over its own file, as Ctrl+S does. A project without a writable file of its own (new or read-only) fails with `destination_required`. One of an older format is saved in place ([ADR-086](0086-saving-older-projects-in-place.md)). |
 | `project.save-as` | One per request | Saves to a new file, which becomes the open project. |
 | `export.wav` | One per request | Exports stereo PCM16 of the whole arrangement, a tick range or a [named section](0052-named-sections.md) through the streamed exporter of the desktop. |
 | `files.status`, `files.cancel` | None | Follow or cancel the caller's own request. |

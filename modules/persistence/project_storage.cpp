@@ -320,6 +320,35 @@ struct ProjectStorage::Impl {
         }
     }
 
+    // ADR-086: the exact file of an older format stays beside the project before the first save replaces it.
+    void keep_original(unsigned format) const {
+        const auto bytes = read_bytes(target, project_bytes);
+        if (fingerprint(bytes) != base)
+            throw Error(ErrorCode::conflict, "The project changed on disk. Save As to preserve your edits.");
+        for (int copy = 1;; ++copy) {
+            auto kept = target;
+            kept += ".format-" + std::to_string(format) + (copy == 1 ? "" : "-" + std::to_string(copy)) + ".bak";
+            if (fs::exists(fs::symlink_status(kept))) {
+                // An interrupted save may have kept this file already.
+                if (fs::is_regular_file(fs::symlink_status(kept)) && fs::file_size(kept) == bytes.size() &&
+                    read_bytes(kept, project_bytes) == bytes) return;
+                continue;
+            }
+            remove_record(media_stage);
+            try {
+                write_new_local_file(media_stage, {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
+                flush_project_file(media_stage);
+                publish_project_file(media_stage, kept, false);
+                flush_project_directory(target.parent_path());
+            } catch (...) {
+                remove_record(media_stage);
+                throw;
+            }
+            storage_checkpoint("original-kept");
+            return;
+        }
+    }
+
     void ensure_assets(const Project& project, const std::optional<Document>& saved, bool stage_content) const {
         std::map<std::string_view, const AudioAssetMetadata*> prior;
         std::map<std::string_view, const AudioAsset*> unique;
@@ -405,16 +434,18 @@ ProjectRecovery ProjectStorage::open() const {
     return result;
 }
 
-void ProjectStorage::save(const Project& project) {
+void ProjectStorage::save(const Project& project, OlderFile older) {
     auto& store = *impl_;
     validate(project);
     const auto current = store.unchanged();
-    if (current.saved && current.saved->format < project_format_version)
+    const bool upgrade = current.saved && current.saved->format < project_format_version;
+    if (upgrade && older == OlderFile::refuse)
         throw Error(ErrorCode::version, "Save to a new project file to preserve the original format");
     if (current.candidate || current.confirmed)
         throw Error(ErrorCode::conflict, "Resolve the interrupted save before saving to this project.");
     if (current.interrupted) store.clean();
     store.ensure_assets(project, current.saved, true);
+    if (upgrade) store.keep_original(current.saved->format);
 
     const auto prepare = store.intent_data(store.base);
     flush_project_directory(store.target.parent_path());

@@ -11,7 +11,7 @@ struct Workspace::Document {
     std::optional<ProjectStorage::UndoEntries> undo;
     std::optional<Project> read_only; // The saved project when KJ cannot own the file.
     juce::String reason, error;
-    bool migrate{}, undo_lost{};
+    bool older{}, undo_lost{};
 
     bool asks() const { return error.isEmpty() && (read_only || content.candidate); }
 };
@@ -30,8 +30,8 @@ Workspace::Document Workspace::read_document(const std::filesystem::path& path, 
         result.content = result.owner->open();
         if (result.content.candidate) return result;
         if (!result.content.saved) throw Error(ErrorCode::missing, "The project file does not exist.");
-        result.migrate = result.content.saved_format < project_format_version;
-        if (!result.migrate) {
+        result.older = result.content.saved_format < project_format_version;
+        if (!result.older) {
             try { result.undo = result.owner->load_undo(); }
             catch (const std::exception&) { result.undo_lost = true; }
         }
@@ -63,14 +63,14 @@ bool Workspace::present(Document document) {
             show_recovery(std::move(document.owner), document.content.saved.has_value());
             return true;
         }
-        state.replace(std::move(*document.content.saved), document.owner->path(), document.owner, document.migrate);
+        state.replace(std::move(*document.content.saved), document.owner->path(), document.owner);
         if (document.undo) {
             try { state.restore_history(*document.undo); }
             catch (const std::exception&) { document.undo_lost = true; }
         }
         if (document.content.interrupted) report("An incomplete save was set aside. The last saved version is open.", false);
         else if (document.undo_lost) report("The saved undo history could not be read. The project opened without it.", false);
-        else if (document.migrate) report("Opened an older project  /  Save As to keep the original", false);
+        else if (document.older) report("Opened an older project  /  The first save keeps a copy of the original file", false);
         else report("Opened  /  " + juce_path(document.path).getFileName(), false);
         return true;
     } catch (const std::exception& e) { report(error_text(e)); return false; }
@@ -156,7 +156,7 @@ void Workspace::recovered(RecoveredDocument document) {
         if (document.error.isNotEmpty()) throw Error(ErrorCode::io, document.error.toStdString());
         auto& file = document.file;
         const bool attached = file && file->error.isEmpty() && !file->asks() && file->content.saved;
-        if (attached) state.replace(std::move(*file->content.saved), file->owner->path(), file->owner, file->migrate);
+        if (attached) state.replace(std::move(*file->content.saved), file->owner->path(), file->owner);
         else state.replace(Project{"Untitled", 120'000, 1, {}});
         state.restore_version(std::move(document.content->project));
         autosaver->adopt(std::move(*document.session), state);

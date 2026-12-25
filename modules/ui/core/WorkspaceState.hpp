@@ -196,7 +196,7 @@ public:
     }
 
     void replace(Project project, std::filesystem::path destination = {},
-                 std::shared_ptr<ProjectStorage> owner = {}, bool migrate = false) {
+                 std::shared_ptr<ProjectStorage> owner = {}) {
         require_synchronized();
         auto updated = std::make_unique<Session>(std::move(project), devices, application_media_services());
         auto initial = updated->snapshot();
@@ -208,7 +208,6 @@ public:
         saved = initial.project;
         path = std::move(destination);
         storage = std::move(owner);
-        needs_migration = migrate;
         selection = {};
         publish();
     }
@@ -257,7 +256,7 @@ public:
         return name.empty() ? view.project->name : std::string(name.begin(), name.end());
     }
     bool read_only() const { return !path.empty() && !storage; }
-    bool save_as_required() const { return read_only() || needs_migration; }
+    bool save_as_required() const { return path.empty() || read_only(); }
     // With create_only the save fails with conflict when a project already exists at a new destination.
     void save(const std::filesystem::path& destination, bool create_only = false) {
         const auto snapshot = view.project;
@@ -274,7 +273,7 @@ public:
         }
         // Allocate the new path before publishing so workspace bookkeeping can finish without I/O.
         auto published_path = owner->path();
-        owner->save(*snapshot);
+        owner->save(*snapshot, ProjectStorage::OlderFile::keep_copy);
         // The undo history travels with the saved file. Losing it never fails the save itself.
         try {
             const auto entries = session->history();
@@ -288,7 +287,6 @@ public:
             version_base.clear();
         }
         storage = std::move(owner);
-        needs_migration = false;
     }
     std::shared_ptr<ProjectStorage> writer() const { return storage; }
     std::vector<std::uint64_t> commit(std::span<const Command> commands, Revision base,
@@ -399,7 +397,6 @@ private:
     std::optional<TempoIndex> elapsed_index;
     std::optional<MeterIndex> meter_index;
     std::optional<MeterIndex> local_meter;
-    bool needs_migration{};
 };
 
 } // namespace kj::ui
