@@ -1,4 +1,5 @@
 #include "ChannelRack.hpp"
+#include "KitPicker.hpp"
 
 #include <charconv>
 
@@ -124,6 +125,9 @@ void ChannelRack::track_menu(bool rebind) {
     const auto count = static_cast<int>(tracks.size());
     juce::PopupMenu menu, new_track;
     std::vector<std::pair<std::string, std::string>> choices;
+    constexpr int first_sound = 1 << 20; // Above every track and instrument.
+    std::vector<OfferedSound> offered;
+    std::vector<std::pair<juce::String, juce::PopupMenu>> sound_menus;
     for (int i = 0; i < count; ++i) {
         const auto& track = tracks[static_cast<std::size_t>(i)];
         menu.addItem(i + 1, juce::String(track.name) + " / " + juce::String(device_label(state.devices, track.instrument)));
@@ -133,13 +137,39 @@ void ChannelRack::track_menu(bool rebind) {
         for (const auto& offer : state.offers.pending(state.devices, true)) choices.emplace_back(offer.type, offer.name);
         int next = count;
         for (const auto& choice : choices) new_track.addItem(++next, juce::String(choice.second));
+        // An instrument that sorts its sounds into groups also offers a track with one sound, and several sounds at once.
+        next = first_sound;
+        for (const auto* provider : state.devices.instruments()) {
+            const auto* operation = sound_operation(*provider);
+            if (!operation) continue;
+            const auto& sounds = operation->arguments.front();
+            juce::PopupMenu single, kits;
+            add_choices(single, sounds, next);
+            for (std::size_t i = 0; i < sounds.choices.size(); ++i, ++next) offered.push_back({provider, operation, sounds.choices[i], false});
+            for (const auto group : choice_groups(sounds)) {
+                kits.addItem(next++, juce::String(std::string(group)) + "...");
+                offered.push_back({provider, operation, {0, group, group}, true});
+            }
+            const auto name = juce::String(std::string(provider->name));
+            sound_menus.push_back({name + " Sound", single});
+            sound_menus.push_back({name + " Kit", kits});
+        }
         menu.addSubMenu("New Instrument Track", new_track);
+        for (const auto& [name, part] : sound_menus) menu.addSubMenu("New " + name, part);
     }
     const SafePointer<ChannelRack> rack(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(rebind ? lane_actions : lane_add),
-        [rack, pattern_id, lane_id, base, project_generation, count, rebind, choices](int item) {
+        [rack, pattern_id, lane_id, base, project_generation, count, rebind, choices, offered](int item) {
             if (!rack || item == 0 || rack->state.generation != project_generation ||
                 rack->state.view.revision != base || rack->state.selection.pattern != pattern_id) return;
+            if (item >= first_sound) {
+                const auto index = static_cast<std::size_t>(item - first_sound);
+                if (index >= offered.size()) return;
+                const auto& sound = offered[index];
+                if (sound.kit) rack->choose_kit(sound);
+                else rack->perform([&] { rack->add_sounds(sound, std::array{sound.choice}); });
+                return;
+            }
             rack->perform([&] {
                 auto& state = rack->state;
                 std::vector<std::uint64_t> ids;
@@ -173,6 +203,49 @@ void ChannelRack::track_menu(bool rebind) {
                 if (created_track.value != 0 && rack->edit_instrument) rack->edit_instrument(created_track);
             });
         });
+}
+
+void ChannelRack::add_sounds(const OfferedSound& from, std::span<const ParameterChoice> sounds, const std::string& group) {
+    const auto pattern_id = state.selection.pattern;
+    if (sounds.empty() || !pattern_id.value) return;
+    const auto base = state.view.revision;
+    std::vector<Command> commands;
+    if (!group.empty()) commands.emplace_back(AddGroup{group});
+    for (const auto& sound : sounds) commands.emplace_back(AddTrack{std::string(sound.label)});
+    // The IDs that these commands create, to use them in the same undo step.
+    const auto made = state.preview(commands, base, commands.size()).created;
+    const std::size_t first = group.empty() ? 0 : 1;
+    for (std::size_t i = 0; i < sounds.size(); ++i) {
+        const TrackId track{made[first + i]};
+        const std::array arguments{DeviceParameter{std::string(from.operation->arguments.front().id), sounds[i].value}};
+        commands.emplace_back(AssignInstrument{track, std::string(from.provider->id)});
+        commands.emplace_back(InvokeDeviceOperation{track, std::string(from.operation->id), encode_operation_arguments(arguments)});
+        if (first) commands.emplace_back(SetOutput{track, GroupId{made.front()}});
+        commands.emplace_back(AddPatternLane{pattern_id, track, std::string(sounds[i].label)});
+    }
+    const auto ids = state.commit(commands, base);
+    state.selection.pattern_lane = {ids.back()};
+    if (state.selection.editing_pattern_lane) state.selection.choose_lane(pattern_id, *selected_lane());
+    state.publish();
+}
+
+void ChannelRack::choose_kit(const OfferedSound& from) {
+    auto picker = std::make_unique<KitPicker>(theme, from.operation->arguments.front(), from.choice.group);
+    const SafePointer<ChannelRack> rack(this);
+    const SafePointer<KitPicker> shown(picker.get());
+    picker->hear = [rack, from](std::int32_t sound) {
+        if (!rack || !rack->hear) return;
+        const auto state = rack->state.devices.effective(rack->state.devices.defaults(from.provider->id));
+        const std::array arguments{DeviceParameter{std::string(from.operation->arguments.front().id), sound}};
+        rack->hear(from.operation->mutate({state, {}, arguments}));
+    };
+    picker->accept = [rack, from, shown, generation = state.generation, pattern = state.selection.pattern](const std::vector<ParameterChoice>& chosen) {
+        if (rack && rack->state.generation == generation && rack->state.selection.pattern == pattern)
+            rack->perform([&] { rack->add_sounds(from, chosen, std::string(from.choice.group)); });
+        if (shown)
+            if (auto* box = shown->findParentComponentOfClass<juce::CallOutBox>()) box->dismiss();
+    };
+    juce::CallOutBox::launchAsynchronously(std::move(picker), lane_add.getScreenBounds(), nullptr);
 }
 
 } // namespace kj::ui

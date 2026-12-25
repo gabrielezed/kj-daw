@@ -263,12 +263,14 @@ void check_semantics(const InstrumentProvider& provider, const ParameterDescript
     }
 }
 
+bool valid_choice(const ParameterChoice& choice) { return valid_name(choice.label) && (choice.group.empty() || valid_name(choice.group)); }
+
 bool valid_field(const ParameterDescriptor& field) {
     return valid_device_id(field.id) && field.kind <= ParameterKind::choice && valid_name(field.label) &&
            (field.unit.empty() || valid_name(field.unit)) && (field.description.empty() || valid_name(field.description)) &&
            std::isfinite(field.minimum) && std::isfinite(field.maximum) && std::isfinite(field.step) && field.step >= 0 &&
            field.minimum <= field.maximum && field.binding.empty() && field.active_when.empty() && field.constraints.empty() &&
-           std::ranges::all_of(field.choices, [](const auto& choice) { return valid_name(choice.label); });
+           std::ranges::all_of(field.choices, valid_choice);
 }
 
 // API-010: operation tables are data the catalog validates before anything can invoke them.
@@ -338,7 +340,7 @@ std::size_t descriptor_bytes(const ParameterDescriptor& field) {
                             field.group.size() + field.description.size());
     for (const auto& condition : field.active_when) bytes += 48 + 2 * condition.parameter.size() + 12 * condition.values.size();
     for (const auto& constraint : field.constraints) bytes += 64 + 2 * constraint.parameter.size();
-    for (const auto& choice : field.choices) bytes += 48 + 2 * choice.label.size();
+    for (const auto& choice : field.choices) bytes += 48 + 2 * (choice.label.size() + choice.group.size());
     return bytes;
 }
 
@@ -397,7 +399,8 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
             (!instrument->fingerprint.empty() && !valid_name(instrument->fingerprint)) ||
             (int(instrument->prepare != nullptr) + int(instrument->prepare_with_audio != nullptr) +
              int(instrument->create_processor != nullptr)) != 1 ||
-            (instrument->audio_bindings.empty() != (instrument->prepare_with_audio == nullptr)) ||
+            (instrument->audio_bindings.empty() ? instrument->prepare_with_audio != nullptr
+                                                : instrument->prepare != nullptr || instrument->isolated_processing) ||
             instrument->audio_bindings.size() > device_max_audio_bindings ||
             instrument->post_note_seconds > device_max_tail_seconds ||
             !instrument->schema || instrument->parameters.size() > (instrument->sparse_parameters ? device_max_descriptors : device_max_parameters) ||
@@ -412,7 +415,7 @@ DeviceCatalog::DeviceCatalog(std::span<const InstrumentProvider* const> instrume
                 (!parameter.group.empty() && !valid_name(parameter.group)) ||
                 !std::isfinite(parameter.minimum) || !std::isfinite(parameter.maximum) ||
                 !std::isfinite(parameter.step) || parameter.step < 0 ||
-                std::ranges::any_of(parameter.choices, [](const auto& choice) { return !valid_name(choice.label); }))
+                !std::ranges::all_of(parameter.choices, valid_choice))
                 throw Error(ErrorCode::invalid, "Invalid parameter descriptor");
             validate_parameter(parameter, parameter.initial);
             if (!parameter.binding.empty() && (parameter.kind == ParameterKind::boolean ||

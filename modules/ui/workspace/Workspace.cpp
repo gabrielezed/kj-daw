@@ -262,6 +262,7 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     arrangement.report = roll.report = inspector.report = [this](const juce::String& error) { report(error); };
     instrument_editor.report = arrangement.report;
     instrument_editor.audition = [this](TrackId track) { audition_note(60, 100, track); };
+    instrument_editor.play = [this](TrackId track, unsigned velocity) { audition_note(60, velocity, track); };
     instrument_editor.hear = [this](TrackId track, std::string_view parameter, const ParameterValue* value) {
         if (value) transport.deliver(track, *state.view.project, parameter, *value);
         else transport.cancel_parameter_preview();
@@ -381,6 +382,9 @@ Workspace::Workspace(const DeviceCatalog& catalog, juce::PropertiesFile* setting
     rack.report = arrangement.report;
     rack.piano_opened = arrangement.pianoOpened;
     rack.edit_instrument = [this](TrackId track) { show_instrument(track); };
+    rack.hear = [this](const DeviceState& instrument) {
+        if (!transport.audition(60, 100, instrument, state.view.project.get()) && transport.error().isNotEmpty()) report(transport.error());
+    };
     rack.audition = [this](unsigned pitch, unsigned velocity, TrackId track) { audition_note(pitch, velocity, track); };
     rack.loop_pattern = [this](PatternId id) {
         const auto result = transport.loop_pattern(id, state.view.project);
