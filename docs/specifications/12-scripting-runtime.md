@@ -360,5 +360,5 @@ S1 to S5 are the first release. The bridge problem of section 1 is solved only w
 ## 16. Open questions
 
 1. Does the AppContainer work from every folder in which a musician unpacks KJ, or must KJ grant read access to `kj-script` first? S1 tests this early.
-2. How long does the process take to start on Windows with antivirus active? If it exceeds 200 ms, keep one process ready.
+2. How long does the process take to start on Windows with antivirus active? The first measurement, on a CI machine, is 10 ms for start, answer and exit. If a musician's computer exceeds 200 ms, keep one process ready.
 3. Are 20,000 commands and 50,000 created entities enough for real sessions? S5 measures them on agent tasks.

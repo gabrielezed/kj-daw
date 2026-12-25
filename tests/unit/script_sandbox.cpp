@@ -20,6 +20,7 @@
 #include <fstream>
 #include <thread>
 #include <utility>
+#include <vector>
 #endif
 
 using namespace kj;
@@ -106,14 +107,15 @@ std::filesystem::path containers() {
     return std::filesystem::path(local) / "Packages";
 }
 
-std::size_t left_containers(const std::wstring& owner) {
-    std::size_t count = 0;
+// The folders that Windows keeps for the helpers of one KJ process.
+std::vector<std::filesystem::path> helper_folders(const std::wstring& owner) {
+    std::vector<std::filesystem::path> folders;
     WIN32_FIND_DATAW found{};
     const auto search = FindFirstFileW((containers() / (L"KJ.Helper." + owner + L".*")).c_str(), &found);
-    if (search == INVALID_HANDLE_VALUE) return 0;
-    do ++count; while (FindNextFileW(search, &found));
+    if (search == INVALID_HANDLE_VALUE) return folders;
+    do folders.push_back(containers() / found.cFileName); while (FindNextFileW(search, &found));
     FindClose(search);
-    return count;
+    return folders;
 }
 
 struct Folder {
@@ -220,21 +222,33 @@ TEST_CASE("Helper processes share nothing", "[scripting]") {
         REQUIRE(waiting.read({reinterpret_cast<char*>(&id), sizeof id}));
         CHECK(outside(KJ_SANDBOX_PROBE, 'd', std::to_wstring(id)) == 'y');
         CHECK(attempt(KJ_SANDBOX_PROBE, 'd', std::to_wstring(id)) == 'n');
-        CHECK(left_containers(self) == 1);
+        CHECK(helper_folders(self).size() == 1);
     }
-    const auto wrote = attempt(KJ_SANDBOX_PROBE, 'c');
-    INFO("Writing into the folder of the container: " << wrote);
-    CHECK((wrote == 'y' || wrote == 'n'));
-    CHECK(left_containers(self) == 0);
+    CHECK(helper_folders(self).empty());
+
+    // What broken-out code could leave in its own folder goes with the helper.
+    char wrote{};
+    {
+        ChildProcess writing(KJ_SANDBOX_PROBE, memory_limit);
+        const auto folders = helper_folders(self);
+        REQUIRE(folders.size() == 1);
+        const auto message = (folders.front() / "AC" / "left.txt").wstring();
+        REQUIRE(writing.write("w"));
+        REQUIRE(writing.write({reinterpret_cast<const char*>(message.c_str()), (message.size() + 1) * sizeof(wchar_t)}));
+        REQUIRE(writing.read({&wrote, 1}));
+        CHECK(std::filesystem::exists(message) == (wrote == 'y'));
+    }
+    WARN("Writing into the folder of its own container: " << wrote);
+    CHECK(helper_folders(self).empty());
 
     // A container whose KJ was killed. No process has this ID.
     const std::wstring dead = L"4294967292", abandoned = L"KJ.Helper." + dead + L".1";
     PSID sid{};
     REQUIRE(SUCCEEDED(CreateAppContainerProfile(abandoned.c_str(), L"KJ test", L"KJ test", nullptr, 0, &sid)));
     FreeSid(sid);
-    REQUIRE(left_containers(dead) == 1);
+    REQUIRE(helper_folders(dead).size() == 1);
     CHECK(attempt(KJ_SANDBOX_PROBE, '0') == 'y');
-    CHECK(left_containers(dead) == 0);
+    CHECK(helper_folders(dead).empty());
 }
 
 TEST_CASE("A killed helper releases its reader while other programs start", "[scripting]") {

@@ -55,11 +55,8 @@ int main() {
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <sddl.h>
 
-#include <cstddef>
 #include <string>
-#include <vector>
 
 namespace {
 // The parent sends a zero-terminated value after the action: a path, a port, a process ID or a handle.
@@ -117,21 +114,6 @@ char policies() {
     return 'y';
 }
 
-// Writes into the folder that Windows gives to the container.
-char leaves_a_file() {
-    std::vector<std::byte> bytes(1024);
-    DWORD size{};
-    if (!GetTokenInformation(GetCurrentProcessToken(), TokenAppContainerSid, bytes.data(), static_cast<DWORD>(bytes.size()), &size)) return 'e';
-    const auto encode = imported<decltype(ConvertSidToStringSidW)>(L"advapi32.dll", "ConvertSidToStringSidW");
-    const auto locate = imported<HRESULT WINAPI(PCWSTR, PWSTR*)>(L"userenv.dll", "GetAppContainerFolderPath");
-    LPWSTR sid{};
-    PWSTR folder{};
-    if (!encode || !locate || !encode(reinterpret_cast<const TOKEN_APPCONTAINER_INFORMATION*>(bytes.data())->TokenAppContainer, &sid) ||
-        FAILED(locate(sid, &folder)))
-        return 'e';
-    return opened(CreateFileW((std::wstring(folder) + L"\\left.txt").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
-}
-
 char attempt(char action, const std::wstring& text) {
     switch (action) {
         case '0': return 'y';
@@ -156,7 +138,6 @@ char attempt(char action, const std::wstring& text) {
         case 'd': return opened(OpenProcess(PROCESS_DUP_HANDLE, FALSE, std::stoul(text)));
         case 'h': SetEvent(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(std::stoull(text)))); return 'y';
         case 'p': return policies();
-        case 'c': return leaves_a_file();
         case 'i': { // Gives its process ID and waits.
             const auto self = GetCurrentProcessId();
             DWORD count{};
