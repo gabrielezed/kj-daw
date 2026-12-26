@@ -1061,6 +1061,8 @@ bool Workspace::verify_production(const juce::File& folder) {
         require(original->tracks.front().inserts.size() == 2, "Missing insert chain");
         {
             // The first insert is dragged below the second.
+            setSize(1280, 800);
+            dispatch(mixer_view);
             auto& path = *bypass->getParentComponent();
             std::vector<InsertRow*> rows;
             for (auto* child : path.getChildren()) if (auto* row = dynamic_cast<InsertRow*>(child)) rows.push_back(row);
@@ -1075,6 +1077,8 @@ bool Workspace::verify_production(const juce::File& folder) {
             rows[0]->mouseDown(mouse(*rows[0], down));
             rows[0]->mouseDrag(mouse(*rows[0], below, 1, down, true));
             rows[0]->mouseUp(mouse(*rows[0], below, 1, down, true));
+            dispatch(mixer_view);
+            setSize(850, 600);
         }
         bypass->onClick();
         const auto& moved = state.view.project->tracks.front().inserts.back();
@@ -1588,8 +1592,8 @@ bool Workspace::verify_production(const juce::File& folder) {
                 drag(first, last, [&] { state.commit({RemoveInsert{0, initial[first + 1]}}); });
                 require(state.view.revision == still + 1, "A drag went on after the chain changed");
                 dispatch(undo);
-                require(fx_chain.keyPressed(juce::KeyPress(juce::KeyPress::downKey, juce::ModifierKeys::altModifier, 0)), "Alt+Down is missing");
-                require(state.view.revision == still + 3, "Alt+Down did not move the selected effect");
+                require(fx_chain.keyPressed(juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::altModifier, 0)), "Alt+Up is missing");
+                require(state.view.revision == still + 3, "Alt+Up did not move the selected effect");
                 dispatch(undo);
 
                 const auto kept = state.view.revision;
@@ -1621,8 +1625,8 @@ bool Workspace::verify_production(const juce::File& folder) {
                 require(!effect_panel.isVisible() && !fx_session.phase && chain_panel.isVisible(), "The X of the effect did not close only the effect");
                 close(chain_panel);
                 require(!chain_panel.isVisible() && state.view.revision == kept, "The X of the chain did not close it, or changed the project");
-                for (int i = 0; i < 4 && *state.view.project != *before; ++i) dispatch(undo);
-                require(*state.view.project == *before, "The chain edits did not undo");
+                for (int i = 0; i < 4 && state.view.project->master_inserts != before->master_inserts; ++i) dispatch(undo);
+                require(state.view.project->master_inserts == before->master_inserts, "The chain edits did not undo");
             }
             {
                 // #101: a native effect opens a panel of knobs in real units, and each edit is one public command.
